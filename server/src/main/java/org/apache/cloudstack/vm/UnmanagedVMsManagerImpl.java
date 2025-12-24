@@ -128,6 +128,8 @@ import com.cloud.exception.AgentUnavailableException;
 import com.cloud.exception.InsufficientAddressCapacityException;
 import com.cloud.exception.InsufficientCapacityException;
 import com.cloud.exception.InsufficientVirtualNetworkCapacityException;
+import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.exception.OperationCancelledException;
 import com.cloud.exception.OperationTimedoutException;
 import com.cloud.exception.PermissionDeniedException;
 import com.cloud.exception.ResourceAllocationException;
@@ -2600,7 +2602,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         CheckConvertInstanceAnswer checkConvertInstanceAnswer;
         try {
             checkConvertInstanceAnswer = (CheckConvertInstanceAnswer) agentManager.send(convertHost.getId(), cmd);
-        } catch (AgentUnavailableException | OperationTimedoutException e) {
+        } catch (AgentUnavailableException | OperationTimedoutException | OperationCancelledException e) {
             throw Exceptions.cloudRuntimeException("vm.import.convert.support.check.failed",
                     Map.of("host", convertHost, "instanceName", sourceVM, "error", StringUtils.defaultString(e.getMessage())));
         }
@@ -2761,7 +2763,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         Answer convertAnswer;
         try {
             convertAnswer = agentManager.send(convertHost.getId(), convertInstanceCommand);
-        } catch (AgentUnavailableException | OperationTimedoutException e) {
+        } catch (AgentUnavailableException | OperationTimedoutException | OperationCancelledException e) {
             throw Exceptions.cloudRuntimeException("vm.import.convert.command.send.failed",
                     Map.of("host", convertHost, "error", StringUtils.defaultString(e.getMessage())));
         }
@@ -2786,7 +2788,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 throw Exceptions.cloudRuntimeException("vm.import.convert.import.process.failed",
                         Map.of("instanceName", sourceVM, "host", importHost, "error", StringUtils.defaultString(importAnswer.getDetails())));
             }
-        } catch (AgentUnavailableException | OperationTimedoutException e) {
+        } catch (AgentUnavailableException | OperationTimedoutException | OperationCancelledException e) {
             cleanupConvertedDisks = true;
             throw Exceptions.cloudRuntimeException("vm.import.convert.import.command.send.failed",
                     Map.of("host", importHost, "error", StringUtils.defaultString(e.getMessage())), e);

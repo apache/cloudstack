@@ -236,6 +236,7 @@
     "vm.expunge.concurrent.operation": "Concurrent operation while expunging the Instance.",
     "vm.expunge.destroy.first": "Please destroy the Instance before expunging it.",
     "vm.expunge.failed": "Failed to expunge Instance with specified ID.",
+    "vm.expunge.operation.cancelled": "Operation cancelled while expunging the Instance.",
     "vm.expunge.operation.timeout": "Operation timed out while expunging the Instance.",
     "vm.expunge.permission.denied": "Account does not have permission for expunging the Instance.",
     "vm.expunge.sharedfs.not.supported": "Operation not supported on Shared FileSystem Instance.",
