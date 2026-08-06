@@ -16,6 +16,7 @@
 // under the License.
 package com.cloud.ha;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -38,10 +39,12 @@ import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.managed.context.ManagedContext;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
@@ -137,6 +140,10 @@ public class HighAvailabilityManagerImplTest {
     @Mock
     private HaWorkVO mockWork;
 
+    @Mock
+    private ConfigKey<Boolean> haEnabledConfig;
+    private ConfigKey<Boolean> originalHaEnabled;
+
     HighAvailabilityManagerImpl highAvailabilityManager;
     HighAvailabilityManagerImpl highAvailabilityManagerSpy;
     static Method processWorkMethod = null;
@@ -153,6 +160,7 @@ public class HighAvailabilityManagerImplTest {
     @Before
     public void setup() throws IllegalArgumentException,
             IllegalAccessException, NoSuchFieldException, SecurityException {
+        originalHaEnabled = HighAvailabilityManagerImpl.VmHaEnabled;
         highAvailabilityManager = new HighAvailabilityManagerImpl();
         for (Field injectField : HighAvailabilityManagerImpl.class.getDeclaredFields()) {
             if (injectField.isAnnotationPresent(Inject.class)) {
@@ -172,6 +180,11 @@ public class HighAvailabilityManagerImplTest {
             }
         }
         highAvailabilityManagerSpy = Mockito.spy(highAvailabilityManager);
+    }
+
+    @After
+    public void restoreVmHaEnabled() {
+        HighAvailabilityManagerImpl.VmHaEnabled = originalHaEnabled;
     }
 
     @Test
@@ -265,6 +278,155 @@ public class HighAvailabilityManagerImplTest {
         Mockito.when(vm.getHypervisorType()).thenReturn(HypervisorType.VMware);
 
         highAvailabilityManager.scheduleRestart(vm, true);
+    }
+
+    private void configureVmHa(boolean enabled) {
+        HighAvailabilityManagerImpl.VmHaEnabled = haEnabledConfig;
+        Mockito.when(haEnabledConfig.valueIn(1L)).thenReturn(enabled);
+    }
+
+    @Test
+    public void scheduleRestartVMInErrorState() {
+        HighAvailabilityManagerImpl.VmHaEnabled = Mockito.spy(originalHaEnabled);
+        VMInstanceVO vm = createVmForProcessing(VirtualMachine.State.Error);
+
+        for (boolean investigate : new boolean[] {true, false}) {
+            highAvailabilityManager.scheduleRestart(vm, investigate);
+            Mockito.verifyNoInteractions(HighAvailabilityManagerImpl.VmHaEnabled, _haDao, _itMgr, _alertMgr);
+        }
+    }
+
+    @Test
+    public void restartVMInErrorStateCompletesBeforeHaConfigurationCheck() throws ReflectiveOperationException {
+        VMInstanceVO vm = createVmForProcessing(VirtualMachine.State.Error);
+        Mockito.when(_instanceDao.findById(1L)).thenReturn(vm);
+        HighAvailabilityManagerImpl.VmHaEnabled = Mockito.spy(originalHaEnabled);
+
+        for (VirtualMachine.State previousState : Arrays.asList(VirtualMachine.State.Stopped, VirtualMachine.State.Error)) {
+            HaWorkVO work = createWorkForProcessing(WorkType.HA, previousState);
+
+            processWorkMethod.invoke(highAvailabilityManager, work);
+
+            assertEquals(Step.Done, work.getStep());
+            assertEquals(0, work.getTimesTried());
+            Mockito.verify(_haDao).update(2L, work);
+        }
+        Mockito.verifyNoMoreInteractions(_haDao);
+        Mockito.verifyNoInteractions(HighAvailabilityManagerImpl.VmHaEnabled, _itMgr, _hostDao, _alertMgr, userVmManager, volumeMgr);
+    }
+
+    private VMInstanceVO createVmForProcessing(VirtualMachine.State state) {
+        VMInstanceVO vm = new VMInstanceVO(1L, 1L, "vm-1", "i-1-VM", VirtualMachine.Type.User,
+                1L, HypervisorType.KVM, 1L, 1L, 1L, 1L, true);
+        vm.setState(state);
+        vm.setDataCenterId(1L);
+        vm.setHostId(1L);
+        vm.setUuid("vm-1");
+        return vm;
+    }
+
+    private HaWorkVO createWorkForProcessing(WorkType type, VirtualMachine.State previousState) throws ReflectiveOperationException {
+        HaWorkVO work = new HaWorkVO(1L, VirtualMachine.Type.User, type, Step.Scheduled,
+                1L, previousState, 0, 0L, null);
+        Field id = HaWorkVO.class.getDeclaredField("id");
+        id.setAccessible(true);
+        id.set(work, 2L);
+        return work;
+    }
+
+    @Test
+    public void restartVMNotInErrorStateWithHADisabledStillRetries() throws ReflectiveOperationException {
+        VMInstanceVO vm = createVmForProcessing(VirtualMachine.State.Running);
+        Mockito.when(_instanceDao.findById(1L)).thenReturn(vm);
+        configureVmHa(false);
+
+        HaWorkVO work = createWorkForProcessing(WorkType.HA, VirtualMachine.State.Stopped);
+
+        processWorkMethod.invoke(highAvailabilityManager, work);
+
+        assertEquals(Step.Scheduled, work.getStep());
+        assertEquals(1, work.getTimesTried());
+        // An exception also reschedules the work, but replaces the saved state with Running.
+        assertEquals(VirtualMachine.State.Stopped, work.getPreviousState());
+        Mockito.verify(haEnabledConfig).valueIn(1L);
+        Mockito.verify(_haDao).update(2L, work);
+        Mockito.verifyNoInteractions(_itMgr, _hostDao, _alertMgr, userVmManager, volumeMgr);
+    }
+
+    @Test
+    public void errorVMStillProcessesStopAndDestroyWork() throws Exception {
+        VMInstanceVO vm = createVmForProcessing(VirtualMachine.State.Error);
+        Mockito.when(_instanceDao.findById(1L)).thenReturn(vm);
+        Mockito.when(_itMgr.findById(1L)).thenReturn(vm);
+        configureVmHa(true);
+
+        InOrder cleanup = Mockito.inOrder(_itMgr, _haDao);
+        for (WorkType type : Arrays.asList(WorkType.Stop, WorkType.CheckStop, WorkType.ForceStop, WorkType.Destroy)) {
+            HaWorkVO work = createWorkForProcessing(type, VirtualMachine.State.Error);
+
+            processWorkMethod.invoke(highAvailabilityManager, work);
+
+            assertEquals(Step.Done, work.getStep());
+            assertEquals(0, work.getTimesTried());
+            cleanup.verify(_itMgr).findById(1L);
+            if (type == WorkType.Destroy) {
+                cleanup.verify(_itMgr).destroy("vm-1", false);
+            } else {
+                cleanup.verify(_itMgr).advanceStop("vm-1", type == WorkType.ForceStop);
+            }
+            cleanup.verify(_haDao).update(2L, work);
+        }
+        Mockito.verifyNoMoreInteractions(_itMgr, _haDao);
+    }
+
+    @Test
+    public void restartVMNotInErrorStateContinuesProcessing() throws ReflectiveOperationException {
+        VMInstanceVO vm = createVmForProcessing(VirtualMachine.State.Running);
+        Mockito.when(_instanceDao.findById(1L)).thenReturn(vm);
+        Mockito.when(_itMgr.findById(1L)).thenReturn(vm);
+        Mockito.when(_hostDao.findById(1L)).thenReturn(hostVO);
+        Mockito.when(hostVO.getDataCenterId()).thenReturn(vm.getDataCenterId());
+        Investigator investigator = Mockito.mock(CheckOnAgentInvestigator.class);
+        Mockito.when(investigator.isAgentAlive(hostVO)).thenReturn(Status.Up);
+        highAvailabilityManager.setInvestigators(Arrays.asList(investigator));
+        configureVmHa(true);
+
+        HaWorkVO work = createWorkForProcessing(WorkType.HA, VirtualMachine.State.Running);
+        work.setStep(Step.Investigating);
+        work.setReasonType(HighAvailabilityManager.ReasonType.HostMaintenance);
+
+        processWorkMethod.invoke(highAvailabilityManager, work);
+
+        assertEquals(Step.Done, work.getStep());
+        Mockito.verify(investigator).isAgentAlive(hostVO);
+        Mockito.verify(_haDao).update(2L, work);
+        Mockito.verify(_itMgr).findById(1L);
+        Mockito.verifyNoMoreInteractions(_itMgr);
+    }
+
+    @Test
+    public void vmEnteringErrorAfterDispatchCompletesBeforeRetryChecks() throws ReflectiveOperationException {
+        VMInstanceVO scheduledVm = createVmForProcessing(VirtualMachine.State.Stopped);
+        Mockito.when(_instanceDao.findById(1L)).thenReturn(scheduledVm);
+        VMInstanceVO currentVm = createVmForProcessing(VirtualMachine.State.Error);
+        Mockito.when(_itMgr.findById(1L)).thenReturn(currentVm);
+        configureVmHa(true);
+
+        for (Step step : Arrays.asList(Step.Scheduled, Step.Investigating)) {
+            HaWorkVO work = createWorkForProcessing(WorkType.HA, VirtualMachine.State.Stopped);
+            work.setStep(step);
+            work.setReasonType(HighAvailabilityManager.ReasonType.HostMaintenance);
+
+            processWorkMethod.invoke(highAvailabilityManager, work);
+
+            assertEquals(Step.Done, work.getStep());
+            assertEquals(0, work.getTimesTried());
+            Mockito.verify(_haDao).update(2L, work);
+        }
+        Mockito.verify(_itMgr, Mockito.times(2)).findById(1L);
+        Mockito.verifyNoMoreInteractions(_itMgr);
+        Mockito.verifyNoInteractions(_hostDao, _alertMgr, userVmManager, volumeMgr);
+        Mockito.verifyNoMoreInteractions(_haDao);
     }
 
     @Test
