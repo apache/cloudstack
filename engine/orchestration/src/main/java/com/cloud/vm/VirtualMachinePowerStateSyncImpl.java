@@ -27,7 +27,6 @@ import javax.inject.Inject;
 
 import org.apache.cloudstack.framework.messagebus.MessageBus;
 import org.apache.cloudstack.framework.messagebus.PublishScope;
-import org.apache.cloudstack.utils.cache.LazyCache;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.collections.MapUtils;
 import org.apache.logging.log4j.LogManager;
@@ -36,8 +35,6 @@ import org.apache.logging.log4j.Logger;
 import com.cloud.agent.api.HostVmStateReportEntry;
 import com.cloud.configuration.ManagementServiceConfiguration;
 import com.cloud.host.Host;
-import com.cloud.host.HostVO;
-import com.cloud.host.dao.HostDao;
 import com.cloud.utils.DateUtil;
 import com.cloud.vm.dao.VMInstanceDao;
 
@@ -46,16 +43,7 @@ public class VirtualMachinePowerStateSyncImpl implements VirtualMachinePowerStat
 
     @Inject MessageBus _messageBus;
     @Inject VMInstanceDao _instanceDao;
-    @Inject HostDao hostDao;
     @Inject ManagementServiceConfiguration mgmtServiceConf;
-
-    private LazyCache<Long, VMInstanceVO> vmCache;
-    private LazyCache<Long, HostVO> hostCache;
-
-    public VirtualMachinePowerStateSyncImpl() {
-        vmCache = new LazyCache<>(16, 10, this::getVmFromId);
-        hostCache = new LazyCache<>(16, 10, this::getHostFromId);
-    }
 
     @Override
     public void resetHostSyncState(Host host) {
@@ -65,14 +53,14 @@ public class VirtualMachinePowerStateSyncImpl implements VirtualMachinePowerStat
 
     @Override
     public void processHostVmStateReport(long hostId, Map<String, HostVmStateReportEntry> report) {
-        logger.debug("Process host VM state report. host: {}", hostCache.get(hostId));
+        logger.debug("Process host VM state report. host id: {}", hostId);
         Map<Long, VirtualMachine.PowerState> translatedInfo = convertVmStateReport(report);
         processReport(hostId, translatedInfo, false);
     }
 
     @Override
     public void processHostVmStatePingReport(long hostId, Map<String, HostVmStateReportEntry> report, boolean force) {
-        logger.debug("Process host VM state report from ping process. host: {}", hostCache.get(hostId));
+        logger.debug("Process host VM state report from ping process. host id: {}", hostId);
         Map<Long, VirtualMachine.PowerState> translatedInfo = convertVmStateReport(report);
         processReport(hostId, translatedInfo, force);
     }
@@ -90,13 +78,13 @@ public class VirtualMachinePowerStateSyncImpl implements VirtualMachinePowerStat
         }
         for (Long vmId : vmIds) {
             if (MapUtils.isEmpty(notUpdated) || !notUpdated.containsKey(vmId)) {
-                logger.debug("VM state report is updated. {}, {}, power state: {}",
-                        () -> hostCache.get(hostId), () -> vmCache.get(vmId), () -> instancePowerStates.get(vmId));
+                logger.debug("VM state report is updated. Host id {}, VM id {}, power state: {}",
+                        hostId, vmId, instancePowerStates.get(vmId));
                 _messageBus.publish(null, VirtualMachineManager.Topics.VM_POWER_STATE,
                         PublishScope.GLOBAL, vmId);
                 continue;
             }
-            logger.trace("VM power state does not change, skip DB writing. {}", () -> vmCache.get(vmId));
+            logger.trace("VM power state does not change, skip DB writing. VM id {}", vmId);
         }
     }
 
@@ -143,7 +131,7 @@ public class VirtualMachinePowerStateSyncImpl implements VirtualMachinePowerStat
                     vmStateUpdateTime = instance.getCreated();
                 }
             }
-            logger.debug("Detected missing VM. host: {}, vm id: {}({}), power state: {}, last state update: {}",
+            logger.debug("Detected missing VM. Host id: {}, vm id: {}({}), power state: {}, last state update: {}",
                     hostId,
                     instance.getId(),
                     instance.getUuid(),
@@ -166,8 +154,8 @@ public class VirtualMachinePowerStateSyncImpl implements VirtualMachinePowerStat
     }
 
     private void processReport(long hostId, Map<Long, VirtualMachine.PowerState> translatedInfo, boolean force) {
-        logger.debug("Process VM state report. {}, number of records in report: {}. VMs: [{}]",
-                () -> hostCache.get(hostId),
+        logger.debug("Process VM state report. Host id {}, number of records in report: {}. VMs: [{}]",
+                () -> hostId,
                 translatedInfo::size,
                 () -> translatedInfo.entrySet().stream().map(entry -> entry.getKey() + ":" + entry.getValue())
                         .collect(Collectors.joining(", ")) + "]");
@@ -175,7 +163,7 @@ public class VirtualMachinePowerStateSyncImpl implements VirtualMachinePowerStat
 
         processMissingVmReport(hostId, translatedInfo.keySet(), force);
 
-        logger.debug("Done with process of VM state report. host: {}", () -> hostCache.get(hostId));
+        logger.debug("Done with process of VM state report. Host id: {}", hostId);
     }
 
     public Map<Long, VirtualMachine.PowerState> convertVmStateReport(Map<String, HostVmStateReportEntry> states) {
@@ -193,13 +181,5 @@ public class VirtualMachinePowerStateSyncImpl implements VirtualMachinePowerStat
             }
         }
         return map;
-    }
-
-    protected VMInstanceVO getVmFromId(long vmId) {
-        return _instanceDao.findById(vmId);
-    }
-
-    protected HostVO getHostFromId(long hostId) {
-        return hostDao.findById(hostId);
     }
 }
