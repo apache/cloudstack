@@ -16,6 +16,7 @@
 // under the License.
 package com.cloud.agent;
 
+import java.util.List;
 import java.util.Map;
 
 import org.apache.cloudstack.framework.config.ConfigKey;
@@ -186,4 +187,5 @@ public interface AgentManager extends JobCancellationHandler {
     /** Answered from an in-memory view kept by the cancelled-jobs poller. */
     boolean isJobCancelled(Long jobId);
 
+    List<String> getAvoidMsList();
 }
