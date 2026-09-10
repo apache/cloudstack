@@ -134,21 +134,14 @@ public class OntapStorageConstants {
     /** vm_snapshot_details key for ONTAP FlexVolume-level VM snapshots. */
     public static final String ONTAP_FLEXVOL_SNAPSHOT = "ontapFlexVolSnapshot";
 
-    public static final String SERIAL_NUMBER = "serial_number";
+    /** Name prefix of the LUN that caches a template on the FlexVol, suffixed with the template id. */
+    public static final String TEMPLATE_LUN_PREFIX = "cs_tmpl_";
 
     /**
-     * NAA format designator.
-     * {@code 6} = "IEEE Registered Extended" (128-bit WWID).
+     * Key of the {@code volume_details} row that {@code StorageSystemDataMotionStrategy} writes
+     * immediately before {@code createAsync} when a volume is to be cloned from a template already
+     * cached on this pool. The value is the CloudStack template id. The literal must stay in sync
+     * with the string used by the orchestrator.
      */
-    public static final String NAA_IEEE_REG_EXT = "6";
-    /**
-     * NetApp's IEEE-registered OUI. Lookup: https://standards-oui.ieee.org/ → "NetApp, Inc."
-     */
-    public static final String NETAPP_OUI = "00a098";
-    /**
-     *  the 4-bit pad nibble
-     * <p>The full WWID is {@code NETAPP_NAA_PREFIX} + {@code serial_number_hex} (12 ASCII
-     * bytes of the LUN serial, hex-encoded), yielding 32 hex chars / 128 bits.</p>
-     */
-    public static final String NETAPP_NAA_PREFIX = NAA_IEEE_REG_EXT + NETAPP_OUI + "0";
+    public static final String CLONE_OF_TEMPLATE = "cloneOfTemplate";
 }
