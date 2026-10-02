@@ -385,8 +385,8 @@ public class GenericOIDCOAuth2ProviderTest {
         doReturn(metadata()).when(provider).getMetadata(registration);
         doReturn("token-for-first").when(provider).exchangeAuthorizationCode(eq("first-code"), any(), any());
         doReturn("token-for-second").when(provider).exchangeAuthorizationCode(eq("second-code"), any(), any());
-        doReturn("first@example.com").when(provider).validateAndExtractEmail(eq("token-for-first"), any(), any());
-        doReturn("second@example.com").when(provider).validateAndExtractEmail(eq("token-for-second"), any(), any());
+        doReturn("first@example.com").when(provider).validateAndExtractEmail(eq("token-for-first"), any(), any(), any());
+        doReturn("second@example.com").when(provider).validateAndExtractEmail(eq("token-for-second"), any(), any(), any());
 
         assertEquals("first@example.com", provider.verifySecretCodeAndFetchEmail("first-code", null, REGISTRATION));
         assertEquals("second@example.com", provider.verifySecretCodeAndFetchEmail("second-code", null, REGISTRATION));
@@ -398,7 +398,7 @@ public class GenericOIDCOAuth2ProviderTest {
     @Test(expected = CloudRuntimeException.class)
     public void testVerifyUserRejectsAnEmailThatDoesNotMatchTheToken() {
         when(oauthProviderDao.findByProviderAndDomainWithGlobalFallback(REGISTRATION, null)).thenReturn(registration);
-        doReturn("someone-else@example.com").when(provider).resolveEmail(registration, "code");
+        doReturn("someone-else@example.com").when(provider).resolveEmail(registration, "code", null);
 
         provider.verifyUser("user@example.com", "code", null, REGISTRATION);
     }
@@ -410,12 +410,12 @@ public class GenericOIDCOAuth2ProviderTest {
     @Test
     public void testLoginAfterVerificationDoesNotRedeemTheCodeAgain() {
         when(oauthProviderDao.findByProviderAndDomainWithGlobalFallback(REGISTRATION, null)).thenReturn(registration);
-        doReturn("user@example.com").when(provider).resolveEmail(registration, "code");
+        doReturn("user@example.com").when(provider).resolveEmail(registration, "code", null);
 
         assertEquals("user@example.com", provider.verifySecretCodeAndFetchEmail("code", null, REGISTRATION));
         assertTrue(provider.verifyUser("user@example.com", "code", null, REGISTRATION));
 
-        verify(provider, times(1)).resolveEmail(registration, "code");
+        verify(provider, times(1)).resolveEmail(registration, "code", null);
     }
 
     /**
@@ -427,31 +427,31 @@ public class GenericOIDCOAuth2ProviderTest {
     public void testCachedEmailIsReusedWhenTheLoginResolvesToADifferentDomainScope() {
         when(oauthProviderDao.findByProviderAndDomainWithGlobalFallback(REGISTRATION, null)).thenReturn(registration);
         when(oauthProviderDao.findByProviderAndDomainWithGlobalFallback(REGISTRATION, 1L)).thenReturn(registration);
-        doReturn("user@example.com").when(provider).resolveEmail(registration, "code");
+        doReturn("user@example.com").when(provider).resolveEmail(registration, "code", null);
 
         assertEquals("user@example.com", provider.verifySecretCodeAndFetchEmail("code", null, REGISTRATION));
         assertTrue(provider.verifyUser("user@example.com", "code", 1L, REGISTRATION));
 
-        verify(provider, times(1)).resolveEmail(registration, "code");
+        verify(provider, times(1)).resolveEmail(registration, "code", null);
     }
 
     @Test
     public void testVerifiedCodeIsServedFromTheCacheOnlyOnce() {
         when(oauthProviderDao.findByProviderAndDomainWithGlobalFallback(REGISTRATION, null)).thenReturn(registration);
-        doReturn("user@example.com").when(provider).resolveEmail(registration, "code");
+        doReturn("user@example.com").when(provider).resolveEmail(registration, "code", null);
 
         provider.verifySecretCodeAndFetchEmail("code", null, REGISTRATION);
         provider.verifyUser("user@example.com", "code", null, REGISTRATION);
         provider.verifyUser("user@example.com", "code", null, REGISTRATION);
 
-        verify(provider, times(2)).resolveEmail(registration, "code");
+        verify(provider, times(2)).resolveEmail(registration, "code", null);
     }
 
     @Test(expected = CloudRuntimeException.class)
     public void testAnotherCodeIsNeverAnsweredFromTheCache() {
         when(oauthProviderDao.findByProviderAndDomainWithGlobalFallback(REGISTRATION, null)).thenReturn(registration);
-        doReturn("user@example.com").when(provider).resolveEmail(registration, "user-code");
-        doThrow(new CloudRuntimeException("invalid_grant")).when(provider).resolveEmail(registration, "unrelated-code");
+        doReturn("user@example.com").when(provider).resolveEmail(registration, "user-code", null);
+        doThrow(new CloudRuntimeException("invalid_grant")).when(provider).resolveEmail(registration, "unrelated-code", null);
 
         provider.verifySecretCodeAndFetchEmail("user-code", null, REGISTRATION);
         provider.verifyUser("user@example.com", "unrelated-code", null, REGISTRATION);
@@ -465,8 +465,8 @@ public class GenericOIDCOAuth2ProviderTest {
         other.setIssuerUrl(ISSUER);
         when(oauthProviderDao.findByProviderAndDomainWithGlobalFallback(REGISTRATION, null)).thenReturn(registration);
         when(oauthProviderDao.findByProviderAndDomainWithGlobalFallback("other-idp", null)).thenReturn(other);
-        doReturn("user@example.com").when(provider).resolveEmail(registration, "code");
-        doThrow(new CloudRuntimeException("invalid_grant")).when(provider).resolveEmail(other, "code");
+        doReturn("user@example.com").when(provider).resolveEmail(registration, "code", null);
+        doThrow(new CloudRuntimeException("invalid_grant")).when(provider).resolveEmail(other, "code", null);
 
         provider.verifySecretCodeAndFetchEmail("code", null, REGISTRATION);
         provider.verifyUser("user@example.com", "code", null, "other-idp");

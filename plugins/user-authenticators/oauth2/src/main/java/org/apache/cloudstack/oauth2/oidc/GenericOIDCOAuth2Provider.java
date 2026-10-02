@@ -161,7 +161,7 @@ public class GenericOIDCOAuth2Provider extends AdapterBase implements UserOAuth2
         OauthProviderVO registration = findRegistration(providerName, domainId);
         String verifiedEmail = verifiedEmailCache.asMap().remove(verifiedEmailKey(registration, secretCode));
         if (verifiedEmail == null) {
-            verifiedEmail = resolveEmail(registration, secretCode);
+            verifiedEmail = resolveEmail(registration, secretCode, null);
         }
         if (StringUtils.isBlank(verifiedEmail) || !email.equals(verifiedEmail)) {
             throw new CloudRuntimeException("Unable to verify the email address with the provided secret");
@@ -181,10 +181,6 @@ public class GenericOIDCOAuth2Provider extends AdapterBase implements UserOAuth2
         String email = resolveEmail(registration, secretCode, nonce);
         verifiedEmailCache.put(verifiedEmailKey(registration, secretCode), email);
         return email;
-    }
-
-    protected String resolveEmail(OauthProviderVO registration, String secretCode) {
-        return resolveEmail(registration, secretCode, null);
     }
 
     protected String resolveEmail(OauthProviderVO registration, String secretCode, String nonce) {
