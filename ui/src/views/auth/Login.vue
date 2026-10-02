@@ -533,8 +533,7 @@ export default {
     loginWithGenericOidc (provider) {
       this.handleDomain()
       this.$store.commit('SET_OAUTH_PROVIDER_USED_TO_LOGIN', provider.provider)
-      const discoveryUrl = provider.issuerurl.replace(/\/$/, '') + '/.well-known/openid-configuration'
-      return fetch(discoveryUrl).then(response => response.json()).then(config => {
+      const redirectToProvider = (authorizationEndpoint) => {
         const state = this.randomToken()
         const nonce = this.randomToken()
         try {
@@ -549,9 +548,17 @@ export default {
           state: state,
           nonce: nonce
         }
-        const authorizeUrl = new URL(config.authorization_endpoint)
+        const authorizeUrl = new URL(authorizationEndpoint)
         Object.entries(options).forEach(([key, value]) => authorizeUrl.searchParams.set(key, value))
         window.location.href = authorizeUrl.toString()
+      }
+      if (provider.authorizeurl) {
+        redirectToProvider(provider.authorizeurl)
+        return
+      }
+      const discoveryUrl = provider.issuerurl.replace(/\/$/, '') + '/.well-known/openid-configuration'
+      return fetch(discoveryUrl).then(response => response.json()).then(config => {
+        redirectToProvider(config.authorization_endpoint)
       }).catch(() => {
         this.$notification.error({
           message: this.$t('label.error'),
