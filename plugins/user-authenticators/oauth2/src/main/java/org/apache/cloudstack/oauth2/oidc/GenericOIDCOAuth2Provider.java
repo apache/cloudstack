@@ -172,17 +172,26 @@ public class GenericOIDCOAuth2Provider extends AdapterBase implements UserOAuth2
 
     @Override
     public String verifySecretCodeAndFetchEmail(String secretCode, Long domainId, String providerName) {
+        return verifySecretCodeAndFetchEmail(secretCode, domainId, providerName, null);
+    }
+
+    @Override
+    public String verifySecretCodeAndFetchEmail(String secretCode, Long domainId, String providerName, String nonce) {
         OauthProviderVO registration = findRegistration(providerName, domainId);
-        String email = resolveEmail(registration, secretCode);
+        String email = resolveEmail(registration, secretCode, nonce);
         verifiedEmailCache.put(verifiedEmailKey(registration, secretCode), email);
         return email;
     }
 
     protected String resolveEmail(OauthProviderVO registration, String secretCode) {
+        return resolveEmail(registration, secretCode, null);
+    }
+
+    protected String resolveEmail(OauthProviderVO registration, String secretCode, String nonce) {
         OIDCMetadata metadata = getMetadata(registration);
         String idToken = exchangeAuthorizationCode(secretCode, registration, metadata);
 
-        return validateAndExtractEmail(idToken, registration, metadata);
+        return validateAndExtractEmail(idToken, registration, metadata, nonce);
     }
 
     /**
@@ -286,6 +295,10 @@ public class GenericOIDCOAuth2Provider extends AdapterBase implements UserOAuth2
     }
 
     protected String validateAndExtractEmail(String idToken, OauthProviderVO provider, OIDCMetadata metadata) {
+        return validateAndExtractEmail(idToken, provider, metadata, null);
+    }
+
+    protected String validateAndExtractEmail(String idToken, OauthProviderVO provider, OIDCMetadata metadata, String nonce) {
         JwsJwtCompactConsumer consumer = new JwsJwtCompactConsumer(idToken);
 
         verifySignature(consumer, metadata, provider);
@@ -296,6 +309,10 @@ public class GenericOIDCOAuth2Provider extends AdapterBase implements UserOAuth2
         }
         validateAudience(claims, provider.getClientId());
         validateTokenTime(claims);
+
+        if (StringUtils.isNotBlank(nonce) && !nonce.equals(claims.getClaim("nonce"))) {
+            throw new CloudAuthenticationException("The id_token nonce does not match the login request");
+        }
 
         Object emailClaim = claims.getClaim("email");
         String email = emailClaim instanceof String ? (String) emailClaim : null;
