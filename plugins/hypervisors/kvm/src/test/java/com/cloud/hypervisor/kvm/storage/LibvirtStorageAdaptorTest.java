@@ -253,6 +253,38 @@ public class LibvirtStorageAdaptorTest {
         Assert.assertFalse(error.contains(CEPH_KEY));
     }
 
+    private boolean retryUmountWithMountpointExitValue(int exitValue) {
+        mockScript.when(() -> Script.runSimpleBashScriptForExitValue(Mockito.startsWith("mountpoint -q "))).thenReturn(exitValue);
+        return libvirtStorageAdaptor.retryUmountOfRemovedPool(Mockito.mock(Connect.class), String.valueOf(UUID.randomUUID()));
+    }
+
+    @Test
+    public void testRetryUmountOfRemovedPoolSucceedsWhenPathIsNoLongerAMountPoint() {
+        Assert.assertTrue(retryUmountWithMountpointExitValue(32));
+        Assert.assertTrue(retryUmountWithMountpointExitValue(1));
+    }
+
+    @Test
+    public void testRetryUmountOfRemovedPoolFailsWhenPathIsStillAMountPoint() {
+        Assert.assertFalse(retryUmountWithMountpointExitValue(0));
+    }
+
+    /**
+     * Script returns -1 when the check could not run or timed out, and bash 127 when mountpoint is missing. Neither
+     * says that the path was unmounted.
+     */
+    @Test
+    public void testRetryUmountOfRemovedPoolFailsWhenMountPointCheckDoesNotRun() {
+        Assert.assertFalse(retryUmountWithMountpointExitValue(-1));
+        Assert.assertFalse(retryUmountWithMountpointExitValue(127));
+    }
+
+    /**
+     * Each round takes a fresh uuid, so it starts with no entry for the pool. Every caller arrives with its own String
+     * instance, the way the agent does when the uuid is parsed out of a separate command payload for each request: the
+     * instances are equal but they are not the same object. Every increment must be counted, so the pool stays in use
+     * until the last release.
+     */
     @Test(timeout = 120000)
     public void testStoragePoolRefCountCountsEveryConcurrentIncrement() throws Exception {
         final LibvirtStorageAdaptor adaptor = new LibvirtStorageAdaptor(null);
@@ -263,18 +295,11 @@ public class LibvirtStorageAdaptorTest {
 
         try {
             for (int round = 0; round < rounds; round++) {
-                // A fresh uuid each round, so every round starts with no entry for the pool.
                 final String uuid = String.valueOf(UUID.randomUUID());
                 final List<Future<?>> futures = new ArrayList<>();
 
                 for (int i = 0; i < threads; i++) {
                     futures.add(executor.submit(() -> {
-                        /*
-                         * Every caller arrives with its own String instance, the way the
-                         * agent does when the uuid is parsed out of a separate command
-                         * payload for each request. The instances are equal but they are
-                         * not the same object.
-                         */
                         final String ownInstance = new String(uuid);
                         try {
                             barrier.await();
@@ -289,7 +314,6 @@ public class LibvirtStorageAdaptorTest {
                     future.get(60, TimeUnit.SECONDS);
                 }
 
-                // Every increment must be counted, so the pool stays in use until the last release.
                 for (int i = 1; i < threads; i++) {
                     Assert.assertTrue("Round " + round + ": pool should still be in use after " + i
                             + " of " + threads + " releases", adaptor.decStoragePoolRefCount(uuid));
@@ -304,7 +328,8 @@ public class LibvirtStorageAdaptorTest {
 
     /**
      * Holds a delete of {@code deleteUuid} part way through its teardown, then starts a create of
-     * {@code createUuid} and reports whether that create completed while the delete was still held.
+     * {@code createUuid} and reports whether that create completed while the delete was still held. A create of the
+     * same pool is still waiting on the delete after two seconds, which is what it must do.
      */
     private boolean createRanDuringDelete(String deleteUuid, String createUuid) throws Exception {
         final LibvirtStorageAdaptor adaptor = Mockito.spy(new LibvirtStorageAdaptor(null));
@@ -333,8 +358,7 @@ public class LibvirtStorageAdaptorTest {
                     "/export/secondary", null, Storage.StoragePoolType.NetworkFilesystem, null, false));
             try {
                 create.get(2, TimeUnit.SECONDS);
-            } catch (TimeoutException e) {
-                // still waiting on the delete, which is what a create of the same pool must do
+            } catch (TimeoutException ignored) {
             }
 
             releaseDelete.countDown();
@@ -347,13 +371,13 @@ public class LibvirtStorageAdaptorTest {
         }
     }
 
+    /**
+     * A delete that has dropped the last reference goes on to destroy and unmount the pool. A create that found the
+     * still active pool and took a reference in between would have it torn down underneath it, so the create has to
+     * wait for the teardown to finish.
+     */
     @Test(timeout = 120000)
     public void testCreateStoragePoolWaitsForDeleteOfSamePool() throws Exception {
-        /*
-         * A delete that has dropped the last reference goes on to destroy and unmount the pool. A
-         * create that found the still active pool and took a reference in between would have it torn
-         * down underneath it, so the create has to wait for the teardown to finish.
-         */
         final String uuid = String.valueOf(UUID.randomUUID());
         Assert.assertFalse("create of a pool ran while that pool was being deleted",
                 createRanDuringDelete(uuid, new String(uuid)));
