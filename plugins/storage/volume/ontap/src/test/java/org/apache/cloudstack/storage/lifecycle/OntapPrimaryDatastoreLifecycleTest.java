@@ -49,12 +49,14 @@ import org.apache.cloudstack.storage.datastore.db.StoragePoolDetailsDao;
 import org.apache.cloudstack.storage.service.model.AccessGroup;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.alert.AlertManager;
+import com.cloud.capacity.CapacityManager;
 import java.util.Map;
 import java.util.List;
 import java.util.ArrayList;
 import com.cloud.utils.Pair;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verify;
@@ -63,7 +65,7 @@ import static org.mockito.Mockito.withSettings;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.mockito.ArgumentMatchers.contains;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -107,6 +109,9 @@ public class OntapPrimaryDatastoreLifecycleTest {
     @Mock
     private AlertManager _alertMgr;
 
+    @Mock
+    private CapacityManager _capacityMgr;
+
     // Mock object that implements both DataStore and PrimaryDataStoreInfo
     // This is needed because attachCluster(DataStore) casts DataStore to PrimaryDataStoreInfo internally
     private DataStore dataStore;
@@ -131,6 +136,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
         when(_clusterDao.findById(1L)).thenReturn(clusterVO);
 
         when(storageStrategy.connect()).thenReturn(true);
+        when(storageStrategy.isAff()).thenReturn(true);
         when(storageStrategy.getNetworkInterface()).thenReturn(new Pair<>("testNetworkInterface", null));
 
         Volume volume = new Volume();
@@ -241,6 +247,68 @@ public class OntapPrimaryDatastoreLifecycleTest {
     @Test
     public void testInitialize_nfsPoolKeepsNetworkFilesystemType() {
         assertEquals(Storage.StoragePoolType.NetworkFilesystem, initializeAndCapturePoolType("NFS3"));
+    }
+
+    private Long initializeAndCaptureCapacityIops(Map<String, Object> dsInfos) {
+        try (MockedStatic<StorageProviderFactory> storageProviderFactory = Mockito.mockStatic(StorageProviderFactory.class)) {
+            storageProviderFactory.when(() -> StorageProviderFactory.getStrategy(any())).thenReturn(storageStrategy);
+            ontapPrimaryDatastoreLifecycle.initialize(dsInfos);
+        }
+        ArgumentCaptor<PrimaryDataStoreParameters> captor = ArgumentCaptor.forClass(PrimaryDataStoreParameters.class);
+        verify(_dataStoreHelper).createPrimaryDataStore(captor.capture());
+        return captor.getValue().getCapacityIops();
+    }
+
+    @Test
+    public void testInitialize_blankCapacityIopsLeavesPoolWithoutIopsCeiling() {
+        assertNull(initializeAndCaptureCapacityIops(buildDsInfosForProtocol("NFS3")));
+    }
+
+    @Test
+    public void testInitialize_capacityIopsIsStoredOnPool() {
+        Map<String, Object> dsInfos = buildDsInfosForProtocol("NFS3");
+        dsInfos.put("capacityIops", 5000L);
+
+        assertEquals(Long.valueOf(5000L), initializeAndCaptureCapacityIops(dsInfos));
+    }
+
+    @Test
+    public void testInitialize_persistsAffPlatformDetail() {
+        Map<String, String> details = initializeAndCaptureDetails(buildDsInfosForProtocol("NFS3"));
+
+        assertEquals("true", details.get(OntapStorageConstants.IS_AFF));
+        verify(storageStrategy).isAff();
+    }
+
+    @Test
+    public void testInitialize_persistsFasPlatformDetail() {
+        when(storageStrategy.isAff()).thenReturn(false);
+
+        Map<String, String> details = initializeAndCaptureDetails(buildDsInfosForProtocol("NFS3"));
+
+        assertEquals("false", details.get(OntapStorageConstants.IS_AFF));
+    }
+
+    private Map<String, String> initializeAndCaptureDetails(Map<String, Object> dsInfos) {
+        try (MockedStatic<StorageProviderFactory> storageProviderFactory = Mockito.mockStatic(StorageProviderFactory.class)) {
+            storageProviderFactory.when(() -> StorageProviderFactory.getStrategy(any())).thenReturn(storageStrategy);
+            ontapPrimaryDatastoreLifecycle.initialize(dsInfos);
+        }
+        ArgumentCaptor<PrimaryDataStoreParameters> captor = ArgumentCaptor.forClass(PrimaryDataStoreParameters.class);
+        verify(_dataStoreHelper).createPrimaryDataStore(captor.capture());
+        return captor.getValue().getDetails();
+    }
+
+    @Test
+    public void testInitialize_nonPositiveCapacityIopsIsRejected() {
+        Map<String, Object> dsInfos = buildDsInfosForProtocol("NFS3");
+        dsInfos.put("capacityIops", 0L);
+
+        Exception ex = assertThrows(InvalidParameterValueException.class,
+                () -> ontapPrimaryDatastoreLifecycle.initialize(dsInfos));
+
+        assertTrue(ex.getMessage().contains("IOPS capacity must be greater than 0"));
+        verify(_dataStoreHelper, never()).createPrimaryDataStore(any());
     }
 
     @Test
@@ -1244,6 +1312,44 @@ public class OntapPrimaryDatastoreLifecycleTest {
                     () -> ontapPrimaryDatastoreLifecycle.updateStoragePool(storagePool, details));
             verify(storageStrategy, never()).updateStorageVolume(any());
         }
+    }
+
+    @Test
+    public void testUpdateStoragePool_capacityIopsBelowAllocated_throwsInvalidParameterValueException() {
+        StoragePool storagePool = mock(StoragePool.class);
+        when(storagePool.getId()).thenReturn(1L);
+        when(storagePool.getName()).thenReturn("test-pool");
+
+        Map<String, String> details = new HashMap<>();
+        details.put(PrimaryDataStoreLifeCycle.CAPACITY_IOPS, "400");
+        details.put(OntapStorageConstants.VOLUME_UUID, "flex-vol-uuid-123");
+        details.put("protocol", "NFS3");
+
+        when(_capacityMgr.getUsedIops(any(StoragePoolVO.class))).thenReturn(900L);
+
+        Exception ex = assertThrows(InvalidParameterValueException.class,
+                () -> ontapPrimaryDatastoreLifecycle.updateStoragePool(storagePool, details));
+
+        assertTrue(ex.getMessage().contains("900 IOPS are already allocated"));
+        verify(storageStrategy, never()).updateStorageVolume(any(Volume.class));
+    }
+
+    @Test
+    public void testUpdateStoragePool_capacityIopsAboveAllocated_isAccepted() {
+        StoragePool storagePool = mock(StoragePool.class);
+        when(storagePool.getId()).thenReturn(1L);
+        when(storagePool.getName()).thenReturn("test-pool");
+
+        Map<String, String> details = new HashMap<>();
+        details.put(PrimaryDataStoreLifeCycle.CAPACITY_IOPS, "2000");
+        details.put("protocol", "NFS3");
+        // No CAPACITY_BYTES key — only the IOPS ceiling is being raised.
+
+        when(_capacityMgr.getUsedIops(any(StoragePoolVO.class))).thenReturn(900L);
+
+        ontapPrimaryDatastoreLifecycle.updateStoragePool(storagePool, details);
+
+        verify(storageStrategy, never()).updateStorageVolume(any(Volume.class));
     }
 
     @Test
