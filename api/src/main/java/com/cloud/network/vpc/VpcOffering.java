@@ -88,4 +88,8 @@ public interface VpcOffering extends InternalIdentity, Identity {
     boolean isConserveMode();
 
     Integer getPublicNetworkRate();
+
+    Integer getPublicMultiqueueNumber();
+
+    Integer getPrivateGatewayMultiqueueNumber();
 }
