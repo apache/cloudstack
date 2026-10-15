@@ -230,6 +230,9 @@ export default {
       return (text.length <= length) ? text : (text.substring(0, length - 3) + '...')
     },
     retrieveFieldLabel (fieldName) {
+      if (fieldName === 'duration' && this.apiName.includes('listAsyncJobs')) {
+        fieldName = 'period'
+      }
       if (fieldName === 'resourceid' && this.isResourceAlertsView()) {
         fieldName = 'resource'
       }
@@ -260,6 +263,9 @@ export default {
       }
     },
     getStaticFieldValue (key, value) {
+      if (key === 'duration' && this.apiName.includes('listAsyncJobs')) {
+        return this.$t({ 1: 'label.last.hour', 24: 'label.last.24.hours', 168: 'label.last.7.days' }[value] || 'label.period')
+      }
       let formattedValue = ''
       if (this.isResourceAlertsView() && ['resourcetype', 'metric', 'severity'].includes(key)) {
         return resourceAlertLabel(key, value)
