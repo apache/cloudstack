@@ -1057,7 +1057,10 @@ public abstract class StorageStrategy {
                     operationName);
             return;
         }
-        jobPollForSuccess(response.getJob().getUuid(), maxRetries, pollIntervalMs);
+        String jobUuid = response.getJob().getUuid();
+        if (!Boolean.TRUE.equals(jobPollForSuccess(jobUuid, maxRetries, pollIntervalMs))) {
+            throw new CloudRuntimeException("ONTAP job [" + jobUuid + "] failed for operation [" + operationName + "]");
+        }
     }
 
     /**
