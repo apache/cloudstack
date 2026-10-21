@@ -33,11 +33,14 @@ import com.cloud.event.EventVO;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.PermissionDeniedException;
 import com.cloud.projects.Project.ListProjectResourcesCriteria;
+import com.cloud.storage.Snapshot;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeVO;
+import com.cloud.storage.dao.SnapshotDao;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.Account;
 import com.cloud.user.AccountManager;
+import com.cloud.user.User;
 import com.cloud.utils.Pair;
 import com.cloud.utils.Ternary;
 import com.cloud.utils.component.ManagerBase;
@@ -85,11 +88,16 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import javax.inject.Inject;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -105,6 +113,12 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
     private static final Logger logger = LogManager.getLogger(KMSManagerImpl.class);
     private static final Map<String, KMSProvider> kmsProviderMap = new HashMap<>();
     private static final String DATABASE_PROVIDER_NAME = "database";
+    // Wrap algorithms that detect a wrong KEK or a modified blob.
+    private static final Set<String> AUTHENTICATED_WRAP_ALGORITHMS = Set.of("AES/GCM/NoPadding", "AES/KWP/NoPadding");
+    private static final Set<Integer> VALID_DEK_SIZE_BITS = Set.of(128, 192, 256);
+    // 4.23 migrated the base64 text of the legacy passphrase (64 characters) instead of its 48 raw bytes.
+    private static final int LEGACY_MIGRATED_KEY_LENGTH = 64;
+    private static final int LEGACY_PASSPHRASE_LENGTH = 48;
     private ExecutorService kmsOperationExecutor;
 
     @Inject
@@ -137,8 +151,13 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
 
     @Inject
     private PassphraseDao passphraseDao;
+    @Inject
+    private SnapshotDao snapshotDao;
     private List<KMSProvider> kmsProviders;
     private ScheduledExecutorService rewrapExecutor;
+    private ScheduledExecutorService keyFormatRepairExecutor;
+    // Id of the last key checked by the key format repair; only used by its single thread
+    private long keyFormatRepairCursor = 0;
 
 
     @Override
@@ -203,8 +222,16 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
         }
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * Tries the KEK version recorded with the key first, then the {@link #listFallbackKekVersions fallback versions}.
+     * Every unwrap, and every failed one, is {@link #recordKmsKeyEvent recorded as an event} on the KMS key.
+     *
+     * @throws KMSException {@code KEK_NOT_FOUND} if no KEK version could be tried, e.g. the recorded one was archived
+     *                      and its KEK deleted
+     */
     @Override
-    @ActionEvent(eventType = EventTypes.EVENT_KMS_KEY_UNWRAP, eventDescription = "unwrapping key")
     public byte[] unwrapKey(Long wrappedKeyId) throws KMSException {
         KMSWrappedKeyVO wrappedVO = kmsWrappedKeyDao.findById(wrappedKeyId);
         if (wrappedVO == null) {
@@ -216,59 +243,103 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
             throw KMSException.kekNotFound("KMS key not found for wrapped key: " + wrappedKeyId);
         }
 
+        try {
+            return unwrapKeyWithAnyVersion(wrappedVO, kmsKey);
+        } catch (RuntimeException e) {
+            recordKmsKeyEvent(kmsKey, false, EventTypes.EVENT_KMS_KEY_UNWRAP, String.format(
+                    "Failed to unwrap key (wrapped key uuid: %s) using KMS key: %s (uuid: %s): %s",
+                    wrappedVO.getUuid(), kmsKey.getName(), kmsKey.getUuid(), e.getMessage()));
+            throw e;
+        }
+    }
+
+    /**
+     * Unwraps the key with the KEK version recorded with it or, failing that, with one of the
+     * {@link #listFallbackKekVersions fallback versions}.
+     */
+    private byte[] unwrapKeyWithAnyVersion(KMSWrappedKeyVO wrappedVO, KMSKeyVO kmsKey) {
+        Long wrappedKeyId = wrappedVO.getId();
         Exception lastException = null;
 
-        if (wrappedVO.getKekVersionId() != null) {
-            KMSKekVersionVO version = kmsKekVersionDao.findById(wrappedVO.getKekVersionId());
-            if (version != null && version.getStatus() != KMSKekVersionVO.Status.Archived) {
-                HSMProfileVO hsmProfile = hsmProfileDao.findById(version.getHsmProfileId());
-                if (!hsmProfile.isEnabled()) {
-                    throw KMSException.providerNotInitialized("HSM profile is not enabled for wrapped key: " + version);
-                }
-                try {
-                    byte[] dek = getUnwrappedKey(wrappedVO, kmsKey, version, hsmProfile);
-
-                    CallContext.current().setEventResourceId(kmsKey.getId());
-                    CallContext.current().setEventResourceType(ApiCommandResourceType.KmsKey);
-                    CallContext.current().setEventDetails(String.format(
-                            "Unwrapped %s key (wrapped key uuid: %s) using KMS key: %s (uuid: %s) with KEK version %d",
-                            kmsKey.getPurpose().getName(), wrappedVO.getUuid(), kmsKey.getName(), kmsKey.getUuid(), version.getVersionNumber()));
-
-                    logger.debug("Successfully unwrapped key {} with KEK version {}", wrappedKeyId, version.getVersionNumber());
-                    return dek;
-                } catch (Exception e) {
-                    lastException = e;
-                    logger.warn("Failed to unwrap with version {}: {}", version.getVersionNumber(), e.getMessage(), e);
-                }
+        KMSKekVersionVO recordedVersion = getRecordedKekVersion(wrappedVO);
+        if (recordedVersion != null) {
+            HSMProfileVO hsmProfile = getEnabledHsmProfile(recordedVersion);
+            try {
+                return unwrapKeyWithVersion(wrappedVO, kmsKey, recordedVersion, hsmProfile, "");
+            } catch (Exception e) {
+                lastException = e;
+                logger.warn("Failed to unwrap with version {}: {}", recordedVersion.getVersionNumber(), e.getMessage(), e);
             }
         }
 
-        // Fallback: try all available versions for decryption
-        List<KMSKekVersionVO> versions = kmsKekVersionDao.getVersionsForDecryption(kmsKey.getId());
-        for (KMSKekVersionVO version : versions) {
-            HSMProfileVO hsmProfile = hsmProfileDao.findById(version.getHsmProfileId());
-            if (!hsmProfile.isEnabled()) {
-                throw KMSException.providerNotInitialized("HSM profile is not enabled for wrapped key: " + version);
-            }
+        for (KMSKekVersionVO version : listFallbackKekVersions(wrappedVO, kmsKey, recordedVersion)) {
+            HSMProfileVO hsmProfile = getEnabledHsmProfile(version);
             try {
-                byte[] dek = getUnwrappedKey(wrappedVO, kmsKey, version, hsmProfile);
-
-                CallContext.current().setEventResourceId(kmsKey.getId());
-                CallContext.current().setEventResourceType(ApiCommandResourceType.KmsKey);
-                CallContext.current().setEventDetails(String.format(
-                        "Unwrapped %s key (wrapped key uuid: %s) using KMS key: %s (uuid: %s) with KEK version %d (fallback)",
-                        kmsKey.getPurpose().getName(), wrappedVO.getUuid(), kmsKey.getName(), kmsKey.getUuid(), version.getVersionNumber()));
-
-                logger.info("Successfully unwrapped key {} with KEK version {} (fallback)",
-                        wrappedKeyId, version.getVersionNumber());
-                return dek;
+                return unwrapKeyWithVersion(wrappedVO, kmsKey, version, hsmProfile, " (fallback)");
             } catch (Exception e) {
                 lastException = e;
                 logger.warn("Failed to unwrap with version {}: {}", version.getVersionNumber(), e.getMessage(), e);
             }
         }
 
+        if (lastException == null) {
+            throw KMSException.kekNotFound("No usable KEK version for wrapped key " + wrappedKeyId);
+        }
         throw KMSException.wrapUnwrapFailed("Failed to unwrap key: no available KEK version for wrapped key " + wrappedKeyId, lastException);
+    }
+
+    /**
+     * @return the KEK version the key was wrapped with, or null if none is recorded or it no longer exists
+     * @throws KMSException {@code KEK_NOT_FOUND} if the recorded version is archived: the rewrap worker deleted its
+     *                      KEK, and no other KEK can unwrap the key
+     */
+    private KMSKekVersionVO getRecordedKekVersion(KMSWrappedKeyVO wrappedVO) {
+        if (wrappedVO.getKekVersionId() == null) {
+            return null;
+        }
+        KMSKekVersionVO recordedVersion = kmsKekVersionDao.findById(wrappedVO.getKekVersionId());
+        if (recordedVersion != null && recordedVersion.getStatus() == KMSKekVersionVO.Status.Archived) {
+            throw KMSException.kekNotFound(String.format("KEK version %d of wrapped key %s is archived",
+                    recordedVersion.getVersionNumber(), wrappedVO.getUuid()));
+        }
+        return recordedVersion;
+    }
+
+    /**
+     * Returns the other KEK versions of the KMS key to try, newest first, if the recorded version can't unwrap the
+     * key. Only for an authenticated wrap algorithm: with CBC another KEK can unwrap the blob to a wrong key without
+     * an error, and a rewrap would then lose the real key for good.
+     */
+    private List<KMSKekVersionVO> listFallbackKekVersions(KMSWrappedKeyVO wrappedVO, KMSKeyVO kmsKey,
+                                                          KMSKekVersionVO recordedVersion) {
+        if (!AUTHENTICATED_WRAP_ALGORITHMS.contains(wrappedVO.getWrapAlgorithm())) {
+            return Collections.emptyList();
+        }
+        return kmsKekVersionDao.getVersionsForDecryption(kmsKey.getId()).stream()
+                .filter(version -> recordedVersion == null || !version.getId().equals(recordedVersion.getId()))
+                .sorted(Comparator.comparing(KMSKekVersionVO::getVersionNumber).reversed())
+                .collect(Collectors.toList());
+    }
+
+    private HSMProfileVO getEnabledHsmProfile(KMSKekVersionVO version) {
+        HSMProfileVO hsmProfile = hsmProfileDao.findById(version.getHsmProfileId());
+        if (!hsmProfile.isEnabled()) {
+            throw KMSException.providerNotInitialized("HSM profile is not enabled for wrapped key: " + version);
+        }
+        return hsmProfile;
+    }
+
+    private byte[] unwrapKeyWithVersion(KMSWrappedKeyVO wrappedVO, KMSKeyVO kmsKey, KMSKekVersionVO version,
+                                        HSMProfileVO hsmProfile, String fallback) throws Exception {
+        byte[] dek = getUnwrappedKey(wrappedVO, kmsKey, version, hsmProfile);
+
+        recordKmsKeyEvent(kmsKey, true, EventTypes.EVENT_KMS_KEY_UNWRAP, String.format(
+                "Unwrapped %s key (wrapped key uuid: %s) using KMS key: %s (uuid: %s) with KEK version %d%s",
+                kmsKey.getPurpose().getName(), wrappedVO.getUuid(), kmsKey.getName(), kmsKey.getUuid(),
+                version.getVersionNumber(), fallback));
+
+        logger.debug("Successfully unwrapped key {} with KEK version {}{}", wrappedVO.getId(), version.getVersionNumber(), fallback);
+        return dek;
     }
 
     private byte[] getUnwrappedKey(KMSWrappedKeyVO wrappedVO, KMSKeyVO kmsKey,
@@ -276,18 +347,38 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
         KMSProvider provider = getKMSProvider(hsmProfile.getProtocol());
 
         WrappedKey wrapped = new WrappedKey(wrappedVO.getUuid(), version.getKekLabel(), kmsKey.getPurpose(),
-                kmsKey.getAlgorithm(), wrappedVO.getWrappedBlob(),
+                wrappedVO.getWrapAlgorithm(), wrappedVO.getWrappedBlob(),
                 hsmProfile.getProtocol(), wrappedVO.getCreated(), kmsKey.getZoneId());
         return retryOperation(() -> provider.unwrapKey(wrapped, version.getHsmProfileId()));
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * The new key, or the failure to create it, is {@link #recordKmsKeyEvent recorded as an event} on the KMS key.
+     */
     @Override
-    @ActionEvent(eventType = EventTypes.EVENT_KMS_KEY_WRAP, eventDescription = "generating key with specified KEK")
     public WrappedKey generateVolumeKeyWithKek(KMSKey kmsKey, Long callerAccountId) throws KMSException {
         if (kmsKey == null) {
             throw KMSException.kekNotFound("KMS key not found");
         }
 
+        try {
+            return generateAndPersistVolumeKey(kmsKey);
+        } catch (RuntimeException e) {
+            recordKmsKeyEvent(kmsKey, false, EventTypes.EVENT_KMS_KEY_WRAP, String.format(
+                    "Failed to generate a volume key using KMS key: %s (uuid: %s): %s", kmsKey.getName(),
+                    kmsKey.getUuid(), e.getMessage()));
+            throw e;
+        }
+    }
+
+    /**
+     * Generates a volume key with the active KEK version of the KMS key and stores the wrapped key.
+     *
+     * @return the wrapped key, with the uuid of its stored record
+     */
+    private WrappedKey generateAndPersistVolumeKey(KMSKey kmsKey) {
         if (!kmsKey.isEnabled()) {
             throw KMSException.invalidParameter("KMS key is not enabled: " + kmsKey);
         }
@@ -308,6 +399,9 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
         KMSProvider provider = getKMSProvider(hsmProfile.getProtocol());
 
         int dekSize = KMSDekSizeBits.value();
+        if (!VALID_DEK_SIZE_BITS.contains(dekSize)) {
+            throw KMSException.invalidParameter(KMSDekSizeBits.key() + " must be 128, 192 or 256: " + dekSize);
+        }
         WrappedKey wrappedKey;
         try {
             wrappedKey = retryOperation(() -> provider.generateAndWrapDek(KeyPurpose.VOLUME_ENCRYPTION,
@@ -315,6 +409,7 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
                     activeVersion.getHsmProfileId()));
             KMSWrappedKeyVO wrappedKeyVO = new KMSWrappedKeyVO(kmsKey.getId(), activeVersion.getId(),
                     kmsKey.getZoneId(), wrappedKey.getWrappedKeyMaterial());
+            wrappedKeyVO.setWrapAlgorithm(wrappedKey.getAlgorithm());
             wrappedKeyVO = kmsWrappedKeyDao.persist(wrappedKeyVO);
 
             // Volume creation code looks up by UUID and sets volume.kmsWrappedKeyId
@@ -331,9 +426,7 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
             throw handleKmsException(e);
         }
 
-        CallContext.current().setEventResourceId(kmsKey.getId());
-        CallContext.current().setEventResourceType(ApiCommandResourceType.KmsKey);
-        CallContext.current().setEventDetails(String.format(
+        recordKmsKeyEvent(kmsKey, true, EventTypes.EVENT_KMS_KEY_WRAP, String.format(
                 "Generated %s key (wrapped key uuid: %s) using KMS key: %s (uuid: %s) with KEK version %d",
                 kmsKey.getPurpose().getName(), wrappedKey.getUuid(), kmsKey.getName(), kmsKey.getUuid(), activeVersion.getVersionNumber()));
 
@@ -348,6 +441,29 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
             throw KMSException.kekNotFound("No active KEK version found for KMS key ID: " + kmsKeyId);
         }
         return activeVersion;
+    }
+
+    /**
+     * Records a completed event on the KMS key for a wrap or unwrap. These are recorded explicitly instead of with
+     * {@link ActionEvent}: its interceptor only sees calls through the Spring proxy, so it misses calls from within
+     * this class (e.g. the rewrap worker) and wraps done as part of another operation. It also takes the event's
+     * resource from the {@link CallContext}, which belongs to the operation the key is used for, e.g. a VM start.
+     * <p>
+     * A failure to record the event is only logged: it must neither fail the key operation (e.g. that VM start) nor
+     * hide the error of a failed one.
+     */
+    private void recordKmsKeyEvent(KMSKey kmsKey, boolean success, String eventType, String description) {
+        CallContext ctx = CallContext.current();
+        long userId = ctx != null ? ctx.getCallingUserId() : User.UID_SYSTEM;
+        long startEventId = ctx != null ? ctx.getStartEventId() : 0L;
+        try {
+            ActionEventUtils.onCompletedActionEvent(userId, kmsKey.getAccountId(),
+                    success ? EventVO.LEVEL_INFO : EventVO.LEVEL_ERROR, eventType, true, description, kmsKey.getId(),
+                    ApiCommandResourceType.KmsKey.toString(), startEventId);
+        } catch (RuntimeException e) {
+            logger.warn("Failed to record {} event for KMS key {}: {}. Event: {}", eventType, kmsKey, e.getMessage(),
+                    description, e);
+        }
     }
 
     @Override
@@ -442,10 +558,10 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
             throw new InvalidParameterValueException("A KMS key with name " + name + " already exists in this account");
         }
 
-        KMSKeyVO kmsKey = new KMSKeyVO(name, description, "", purpose,
-                accountId, domainId, zoneId, "AES/GCM/NoPadding", keyBits);
-
         KMSProvider provider = getKMSProvider(profile.getProtocol());
+        KMSKeyVO kmsKey = new KMSKeyVO(name, description, "", purpose,
+                accountId, domainId, zoneId, provider.getWrapAlgorithm(hsmProfileId), keyBits);
+
         String kekLabel = purpose.generateKekLabel(domainId, accountId, kmsKey.getUuid(), 1);
 
         String providerKekLabel;
@@ -455,6 +571,7 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
         } catch (Exception e) {
             throw handleKmsException(e);
         }
+        verifyKekCanWrap(provider, purpose, providerKekLabel, profile);
 
         kmsKey.setKekLabel(providerKekLabel);
         kmsKey.setHsmProfileId(finalProfileId);
@@ -587,20 +704,43 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
 
         KMSWrappedKeyVO wrappedKey = kmsWrappedKeyDao.findById(vol.getKmsWrappedKeyId());
         if (wrappedKey != null) {
-            List<VolumeVO> volumes = volumeDao.findByKmsWrappedKeyId(vol.getKmsWrappedKeyId());
-            if (CollectionUtils.isNotEmpty(volumes)) {
-                for (VolumeVO volume : volumes) {
-                    if (volume.getId() != vol.getId()) {
-                        logger.warn("KMS Wrapped Key {} is still in use by volume {}, cannot delete",
-                                wrappedKey, volume);
-                        return false;
-                    }
-                }
+            VolumeVO otherVolume = findOtherVolumeUsingKey(wrappedKey, vol);
+            if (otherVolume != null) {
+                logger.debug("KMS Wrapped Key {} is still in use by volume {}, cannot delete", wrappedKey, otherVolume);
+                return false;
+            }
+            if (isNeededBySnapshots(wrappedKey)) {
+                logger.debug("KMS Wrapped Key {} is still needed by snapshots of volume {} or of another volume "
+                        + "sharing it, keeping it", wrappedKey, vol);
+                return false;
             }
             logger.info("Deleted KMS Wrapped Key {} for volume {}", wrappedKey, vol);
             return kmsWrappedKeyDao.remove(wrappedKey.getId());
         }
         return true;
+    }
+
+    /**
+     * Returns a volume other than {@code vol} that uses the wrapped key, or null if there is none. Sharing a key is
+     * normal after a volume migration: the source and the new volume use the same key.
+     */
+    private VolumeVO findOtherVolumeUsingKey(KMSWrappedKeyVO wrappedKey, Volume vol) {
+        List<VolumeVO> volumes = volumeDao.findByKmsWrappedKeyId(wrappedKey.getId());
+        if (CollectionUtils.isEmpty(volumes)) {
+            return null;
+        }
+        return volumes.stream().filter(volume -> volume.getId() != vol.getId()).findFirst().orElse(null);
+    }
+
+    /**
+     * Whether a snapshot that isn't destroyed exists for any volume (removed volumes included) that uses the
+     * wrapped key. Restoring or deleting such a snapshot needs the key of its volume.
+     */
+    private boolean isNeededBySnapshots(KMSWrappedKeyVO wrappedKey) {
+        List<Long> volumeIds = volumeDao.listIncludingRemovedByKmsWrappedKeyId(wrappedKey.getId()).stream()
+                .map(VolumeVO::getId).collect(Collectors.toList());
+        return snapshotDao.searchByVolumes(volumeIds).stream()
+                .anyMatch(snapshot -> snapshot.getState() != Snapshot.State.Destroyed);
     }
 
     @Override
@@ -629,29 +769,48 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
 
         List<KMSKekVersionVO> kekVersions = kmsKekVersionDao.listByKmsKeyId(key.getId());
         for (KMSKekVersionVO kekVersion : kekVersions) {
-            try {
-                HSMProfileVO hsmProfile = hsmProfileDao.findById(kekVersion.getHsmProfileId());
-                if (hsmProfile != null) {
-                    KMSProvider provider = getKMSProvider(hsmProfile.getProtocol());
-                    provider.deleteKek(kekVersion.getKekLabel());
-                    logger.info("Deleted KEK {} (v{}) from provider {}",
-                            kekVersion.getKekLabel(), kekVersion.getVersionNumber(), provider.getProviderName());
-                }
-            } catch (Exception e) {
-                logger.warn("Failed to delete KEK {} (v{}) from provider during KMS key deletion: {}",
-                        kekVersion.getKekLabel(), kekVersion.getVersionNumber(), e.getMessage());
-                ActionEventUtils.onCompletedActionEvent(CallContext.current().getCallingUserId(),
-                        key.getAccountId(), EventVO.LEVEL_WARN, EventTypes.EVENT_KMS_KEY_DELETE, true,
-                        String.format("Failed to delete KEK %s from provider during KMS key deletion", kekVersion.getKekLabel()),
-                        key.getId(), ApiCommandResourceType.KmsKey.toString(), CallContext.current().getStartEventId());
-            }
+            deleteKekOfVersion(key, kekVersion);
         }
 
         kmsKeyDao.remove(key.getId());
         logger.info("Deleted KMS key {}", key);
     }
 
+    /**
+     * Deletes the KEK of a version of a KMS key that is being deleted from its provider. A KEK that is already gone,
+     * e.g. of an archived version whose KEK the rewrap worker deleted, counts as deleted.
+     *
+     * @throws CloudRuntimeException if the KEK can't be deleted, so that the KMS key is kept and the KEK material
+     *                               isn't left in the HSM without any reference to it
+     */
+    private void deleteKekOfVersion(KMSKeyVO key, KMSKekVersionVO kekVersion) {
+        try {
+            HSMProfileVO hsmProfile = hsmProfileDao.findById(kekVersion.getHsmProfileId());
+            if (hsmProfile != null) {
+                KMSProvider provider = getKMSProvider(hsmProfile.getProtocol());
+                provider.deleteKek(kekVersion.getKekLabel());
+                logger.info("Deleted KEK {} (v{}) from provider {}",
+                        kekVersion.getKekLabel(), kekVersion.getVersionNumber(), provider.getProviderName());
+            }
+        } catch (Exception e) {
+            if (e instanceof KMSException && ((KMSException) e).getErrorType() == KMSException.ErrorType.KEK_NOT_FOUND) {
+                logger.info("KEK {} (v{}) is already gone from the provider", kekVersion.getKekLabel(),
+                        kekVersion.getVersionNumber());
+                return;
+            }
+            logger.warn("Failed to delete KEK {} (v{}) from provider during KMS key deletion: {}",
+                    kekVersion.getKekLabel(), kekVersion.getVersionNumber(), e.getMessage());
+            ActionEventUtils.onCompletedActionEvent(CallContext.current().getCallingUserId(),
+                    key.getAccountId(), EventVO.LEVEL_WARN, EventTypes.EVENT_KMS_KEY_DELETE, true,
+                    String.format("Failed to delete KEK %s from provider during KMS key deletion", kekVersion.getKekLabel()),
+                    key.getId(), ApiCommandResourceType.KmsKey.toString(), CallContext.current().getStartEventId());
+            throw new CloudRuntimeException(String.format("Failed to delete KEK %s from provider, KMS key %s was "
+                    + "not deleted: %s", kekVersion.getKekLabel(), key.getUuid(), e.getMessage()), e);
+        }
+    }
+
     @Override
+    @ActionEvent(eventType = EventTypes.EVENT_KMS_KEY_ROTATE, eventDescription = "rotating KMS key")
     public String rotateKMSKey(RotateKMSKeyCmd cmd) throws KMSException {
         Account caller = CallContext.current().getCallingAccount();
         Integer keyBits = cmd.getKeyBits();
@@ -726,6 +885,8 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
             final HSMProfileVO finalHSMProfile = newHSMProfile;
             String newKekId = retryOperation(
                     () -> provider.createKek(kmsKey.getPurpose(), finalNewKekLabel, keyBits, newProfileId));
+            verifyKekCanWrap(provider, kmsKey.getPurpose(), newKekId, finalHSMProfile);
+            String newWrapAlgorithm = provider.getWrapAlgorithm(newProfileId);
 
             try {
                 KMSKekVersionVO newVersion = Transaction
@@ -740,6 +901,7 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
                                 logger.info("Updated KMS key {} to use HSM profile {}", kmsKey, finalHSMProfile);
                             }
                             kmsKey.setKekLabel(finalNewKekLabel);
+                            kmsKey.setAlgorithm(newWrapAlgorithm);
                             kmsKeyDao.update(kmsKey.getId(), kmsKey);
                             return version;
                         });
@@ -754,22 +916,65 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
                         "Database update failed during KEK rotation for kmsKey {}. Attempting to delete orphaned KEK "
                                 + "{} from provider {}",
                         kmsKey, newKekId, provider.getProviderName());
-                try {
-                    provider.deleteKek(newKekId);
-                } catch (KMSException ex) {
-                    logger.error("Failed to delete orphaned KEK {} from provider {} after DB failure: {}",
-                            newKekId, provider.getProviderName(), ex.getMessage());
-                    ActionEventUtils.onCompletedActionEvent(CallContext.current().getCallingUserId(),
-                            kmsKey.getAccountId(), EventVO.LEVEL_WARN, EventTypes.EVENT_KMS_KEY_ROTATE, true,
-                            String.format("Failed to delete orphaned KEK %s from provider after DB rollback failure", newKekId),
-                            kmsKey.getId(), ApiCommandResourceType.KmsKey.toString(), CallContext.current().getStartEventId());
-                }
+                deleteOrphanedKek(provider, kmsKey, newKekId, newProfileId);
                 throw e;
             }
 
         } catch (Exception e) {
             logger.error("KEK rotation failed for kmsKey {}: {}", kmsKey, e.getMessage());
             throw handleKmsException(e);
+        }
+    }
+
+    /**
+     * Deletes a KEK created by a rotation whose database update was rolled back. Without its version row the
+     * provider can't find the KEK's HSM profile by itself, so the profile is passed explicitly. A failure is logged
+     * and recorded as a warning event, as the KEK is then left in the HSM.
+     */
+    private void deleteOrphanedKek(KMSProvider provider, KMSKeyVO kmsKey, String kekId, Long hsmProfileId) {
+        try {
+            provider.deleteKek(kekId, hsmProfileId);
+        } catch (KMSException ex) {
+            logger.error("Failed to delete orphaned KEK {} from provider {} after DB failure: {}",
+                    kekId, provider.getProviderName(), ex.getMessage());
+            ActionEventUtils.onCompletedActionEvent(CallContext.current().getCallingUserId(),
+                    kmsKey.getAccountId(), EventVO.LEVEL_WARN, EventTypes.EVENT_KMS_KEY_ROTATE, true,
+                    String.format("Failed to delete orphaned KEK %s from provider after DB rollback failure", kekId),
+                    kmsKey.getId(), ApiCommandResourceType.KmsKey.toString(), CallContext.current().getStartEventId());
+        }
+    }
+
+    /**
+     * Wraps and unwraps a random key with a newly created KEK, so an HSM that doesn't support the profile's wrap
+     * algorithm (e.g. GCM with a caller-supplied IV in FIPS mode) fails here rather than at the first volume
+     * creation or rewrap. On failure the KEK is deleted again.
+     */
+    private void verifyKekCanWrap(KMSProvider provider, KeyPurpose purpose, String kekLabel, HSMProfileVO profile) {
+        String algorithm = null;
+        byte[] testKey = new byte[32];
+        new SecureRandom().nextBytes(testKey);
+        byte[] unwrapped = null;
+        try {
+            algorithm = provider.getWrapAlgorithm(profile.getId());
+            WrappedKey wrapped = provider.wrapKey(testKey, purpose, kekLabel, profile.getId());
+            unwrapped = provider.unwrapKey(wrapped, profile.getId());
+            if (!Arrays.equals(testKey, unwrapped)) {
+                throw KMSException.wrapUnwrapFailed("unwrapped key does not match the original");
+            }
+        } catch (Exception e) {
+            try {
+                provider.deleteKek(kekLabel, profile.getId());
+            } catch (Exception ex) {
+                logger.warn("Failed to delete KEK {} from HSM profile {} after a failed wrap test: {}", kekLabel,
+                        profile, ex.getMessage());
+            }
+            throw KMSException.wrapUnwrapFailed(String.format("HSM profile %s could not wrap and unwrap a key with %s: %s",
+                    profile.getName(), algorithm, e.getMessage()), e);
+        } finally {
+            Arrays.fill(testKey, (byte) 0);
+            if (unwrapped != null) {
+                Arrays.fill(unwrapped, (byte) 0);
+            }
         }
     }
 
@@ -882,7 +1087,7 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
         return successCount;
     }
 
-    private boolean migrateVolumeToKmsKey(KMSProvider provider, VolumeVO volume, KMSKey kmsKey,
+    boolean migrateVolumeToKmsKey(KMSProvider provider, VolumeVO volume, KMSKey kmsKey,
                                           KMSKekVersionVO activeVersion) {
         if (volume.getAccountId() != kmsKey.getAccountId()) {
             throw new InvalidParameterValueException(
@@ -897,27 +1102,14 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
             return false;
         }
 
-        // PassphraseVO.getPassphrase() returns Base64-encoded bytes matching KVM/QEMU
-        // format
-        byte[] passphraseBytes = passphrase.getPassphrase();
+        byte[] passphraseBytes = decodeLegacyPassphrase(passphrase);
         try {
-            WrappedKey wrappedKey = provider.wrapKey(
-                    passphraseBytes,
-                    KeyPurpose.VOLUME_ENCRYPTION,
-                    activeVersion.getKekLabel(),
-                    activeVersion.getHsmProfileId());
-
-            KMSWrappedKeyVO wrappedKeyVO = new KMSWrappedKeyVO(
-                    kmsKey.getId(),
-                    activeVersion.getId(),
-                    volume.getDataCenterId(),
-                    wrappedKey.getWrappedKeyMaterial());
-            wrappedKeyVO = kmsWrappedKeyDao.persist(wrappedKeyVO);
-
-            volume.setKmsWrappedKeyId(wrappedKeyVO.getId());
-            volume.setKmsKeyId(kmsKey.getId());
-            volume.setPassphraseId(null);
-            volumeDao.update(volume.getId(), volume);
+            KMSWrappedKeyVO wrappedKeyVO = wrapPassphraseOfVolume(provider, volume, passphraseBytes, kmsKey,
+                    activeVersion);
+            recordKmsKeyEvent(kmsKey, true, EventTypes.EVENT_KMS_KEY_WRAP, String.format(
+                    "Wrapped the passphrase of volume %s (wrapped key uuid: %s) using KMS key: %s (uuid: %s) with "
+                            + "KEK version %d", volume.getUuid(), wrappedKeyVO.getUuid(), kmsKey.getName(),
+                    kmsKey.getUuid(), activeVersion.getVersionNumber()));
 
             ActionEventUtils.onCompletedActionEvent(CallContext.current().getCallingUserId(),
                     kmsKey.getAccountId(), EventVO.LEVEL_INFO, EventTypes.EVENT_VOLUME_MIGRATE_TO_KMS, true,
@@ -928,6 +1120,68 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
             if (passphraseBytes != null) {
                 Arrays.fill(passphraseBytes, (byte) 0);
             }
+        }
+    }
+
+    /**
+     * Wraps the legacy passphrase of the volume with the active KEK version, points the volume to the new wrapped
+     * key and removes the passphrase if no other volume uses it. A failure is
+     * {@link #recordKmsKeyEvent recorded as an event} on the KMS key.
+     *
+     * @return the stored wrapped key
+     */
+    private KMSWrappedKeyVO wrapPassphraseOfVolume(KMSProvider provider, VolumeVO volume, byte[] passphraseBytes,
+                                                   KMSKey kmsKey, KMSKekVersionVO activeVersion) {
+        try {
+            WrappedKey wrappedKey = provider.wrapKey(
+                    passphraseBytes,
+                    KeyPurpose.VOLUME_ENCRYPTION,
+                    activeVersion.getKekLabel(),
+                    activeVersion.getHsmProfileId());
+
+            Long passphraseId = volume.getPassphraseId();
+            return Transaction.execute((TransactionCallbackWithException<KMSWrappedKeyVO, KMSException>) status -> {
+                KMSWrappedKeyVO wrappedKeyVO = new KMSWrappedKeyVO(
+                        kmsKey.getId(),
+                        activeVersion.getId(),
+                        volume.getDataCenterId(),
+                        wrappedKey.getWrappedKeyMaterial());
+                wrappedKeyVO.setWrapAlgorithm(wrappedKey.getAlgorithm());
+                wrappedKeyVO = kmsWrappedKeyDao.persist(wrappedKeyVO);
+
+                volume.setKmsWrappedKeyId(wrappedKeyVO.getId());
+                volume.setKmsKeyId(kmsKey.getId());
+                volume.setPassphraseId(null);
+                volumeDao.update(volume.getId(), volume);
+
+                removePassphraseIfUnused(passphraseId);
+                return wrappedKeyVO;
+            });
+        } catch (RuntimeException e) {
+            recordKmsKeyEvent(kmsKey, false, EventTypes.EVENT_KMS_KEY_WRAP, String.format(
+                    "Failed to wrap the passphrase of volume %s using KMS key: %s (uuid: %s) with KEK version %d: %s",
+                    volume.getUuid(), kmsKey.getName(), kmsKey.getUuid(), activeVersion.getVersionNumber(),
+                    e.getMessage()));
+            throw e;
+        }
+    }
+
+    /**
+     * Returns the raw bytes of a legacy passphrase, which is stored as base64 text. That text is what qemu/libvirt
+     * get as the LUKS passphrase, and {@code VolumeObject.getPassphrase()} base64-encodes an unwrapped KMS key, so
+     * a volume whose KMS key wraps the raw bytes keeps exactly the same passphrase.
+     */
+    private static byte[] decodeLegacyPassphrase(PassphraseVO passphrase) {
+        return Base64.getDecoder().decode(passphrase.getPassphraseString());
+    }
+
+    /**
+     * Removes a legacy passphrase once no volume (removed volumes included) refers to it anymore, so a volume key
+     * isn't left behind in the passphrase table.
+     */
+    private void removePassphraseIfUnused(Long passphraseId) {
+        if (volumeDao.listIncludingRemovedByPassphraseId(passphraseId).isEmpty()) {
+            passphraseDao.remove(passphraseId);
         }
     }
 
@@ -1058,25 +1312,30 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
                 cmd.getVendorName());
         profile.setIsPublic(isPublic);
         profile = hsmProfileDao.persist(profile);
-
-        if (cmd.getDetails() != null) {
-            for (Map.Entry<String, String> entry : cmd.getDetails().entrySet()) {
-                String key = entry.getKey();
-                String value = entry.getValue();
-
-                if (isSensitiveKey(key)) {
-                    value = DBEncryptionUtil.encrypt(value);
-                }
-
-                hsmProfileDetailsDao.persist(profile.getId(), key, value);
-            }
-        }
+        persistHSMProfileDetails(profile.getId(), details);
 
         CallContext.current().setEventResourceId(profile.getId());
         CallContext.current().setEventResourceType(ApiCommandResourceType.HsmProfile);
         CallContext.current().setEventDetails(String.format("Created HSM profile: %s (uuid: %s)", profile.getName(), profile.getUuid()));
 
         return profile;
+    }
+
+    /**
+     * Stores the details of a new HSM profile, encrypting the sensitive ones. The details are the validated ones,
+     * which include the defaults the provider filled in during validation (e.g. the wrap algorithm).
+     */
+    private void persistHSMProfileDetails(long profileId, Map<String, String> details) {
+        for (Map.Entry<String, String> entry : details.entrySet()) {
+            String key = entry.getKey();
+            String value = entry.getValue();
+
+            if (isSensitiveKey(key)) {
+                value = DBEncryptionUtil.encrypt(value);
+            }
+
+            hsmProfileDetailsDao.persist(profileId, key, value);
+        }
     }
 
     @Override
@@ -1331,9 +1590,17 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
 
         hsmProfileDao.update(profile.getId(), profile);
 
+        String testingOnlyWarning = "";
+        if (Boolean.TRUE.equals(cmd.getEnabled()) && DATABASE_PROVIDER_NAME.equalsIgnoreCase(profile.getProtocol())) {
+            testingOnlyWarning = ". The database provider stores KEKs in the CloudStack database and is meant for "
+                    + "testing only, it is not a substitute for an HSM";
+            logger.warn("HSM profile {} was enabled{}", profile, testingOnlyWarning);
+        }
+
         CallContext.current().setEventResourceId(profile.getId());
         CallContext.current().setEventResourceType(ApiCommandResourceType.HsmProfile);
-        CallContext.current().setEventDetails(String.format("Updated HSM profile: %s (uuid: %s)", profile.getName(), profile.getUuid()));
+        CallContext.current().setEventDetails(String.format("Updated HSM profile: %s (uuid: %s)%s", profile.getName(),
+                profile.getUuid(), testingOnlyWarning));
 
         return profile;
     }
@@ -1610,6 +1877,7 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
         }
 
         scheduleRewrapWorker();
+        scheduleKeyFormatRepair();
 
         return true;
     }
@@ -1754,12 +2022,29 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
                 successCount, failureCount);
     }
 
+    /**
+     * Unwraps the key and wraps it again with the new KEK version. Both the unwrap and the wrap, or their failure,
+     * are {@link #recordKmsKeyEvent recorded as events} on the KMS key.
+     */
     void rewrapSingleKey(KMSWrappedKeyVO wrappedKeyVO, KMSKeyVO kmsKey,
                          KMSKekVersionVO newVersion, KMSProvider provider) {
         byte[] dek = null;
         try {
             dek = unwrapKey(wrappedKeyVO.getId());
+            wrapWithNewKekVersion(wrappedKeyVO, dek, kmsKey, newVersion, provider);
+        } finally {
+            if (dek != null) {
+                Arrays.fill(dek, (byte) 0);
+            }
+        }
+    }
 
+    /**
+     * Wraps the key with the new KEK version and stores the new blob in the wrapped key record.
+     */
+    private void wrapWithNewKekVersion(KMSWrappedKeyVO wrappedKeyVO, byte[] dek, KMSKeyVO kmsKey,
+                                       KMSKekVersionVO newVersion, KMSProvider provider) {
+        try {
             WrappedKey newWrapped = provider.wrapKey(
                     dek,
                     kmsKey.getPurpose(),
@@ -1768,17 +2053,242 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
 
             wrappedKeyVO.setKekVersionId(newVersion.getId());
             wrappedKeyVO.setWrappedBlob(newWrapped.getWrappedKeyMaterial());
+            wrappedKeyVO.setWrapAlgorithm(newWrapped.getAlgorithm());
             kmsWrappedKeyDao.update(wrappedKeyVO.getId(), wrappedKeyVO);
+        } catch (RuntimeException e) {
+            recordKmsKeyEvent(kmsKey, false, EventTypes.EVENT_KMS_KEY_WRAP, String.format(
+                    "Failed to rewrap key (wrapped key uuid: %s) with new KEK version %d: %s",
+                    wrappedKeyVO.getUuid(), newVersion.getVersionNumber(), e.getMessage()));
+            throw e;
+        }
+        recordKmsKeyEvent(kmsKey, true, EventTypes.EVENT_KMS_KEY_WRAP, String.format(
+                "Rewrapped %s key (wrapped key uuid: %s) with new KEK version %d", kmsKey.getPurpose().getName(),
+                wrappedKeyVO.getUuid(), newVersion.getVersionNumber()));
+    }
 
-            ActionEventUtils.onCompletedActionEvent(CallContext.current().getCallingUserId(), kmsKey.getAccountId(),
-                    EventVO.LEVEL_INFO, EventTypes.EVENT_KMS_KEY_WRAP, true,
-                    String.format("Rewrapped %s key (wrapped key uuid: %s) with new KEK version %d", kmsKey.getPurpose().getName(), wrappedKeyVO.getUuid(), newVersion.getVersionNumber()),
-                    kmsKey.getId(), ApiCommandResourceType.KmsKey.toString(), CallContext.current().getStartEventId());
+    /**
+     * 4.23 migrated legacy volume passphrases to KMS as their base64 text instead of their raw bytes, so those
+     * volumes got a wrong passphrase. The upgrade flags every wrapped key that existed at that point; this task
+     * checks each one once and rewraps the affected ones with the raw bytes. A key that can't be unwrapped (e.g. the
+     * HSM is down) stays flagged and is retried. The task stops once no flagged key is left.
+     */
+    private void scheduleKeyFormatRepair() {
+        if (kmsWrappedKeyDao.listFormatCheckPending(0, 1).isEmpty()) {
+            return;
+        }
+        ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "KMSKeyFormatRepair");
+            t.setDaemon(true);
+            return t;
+        });
+        keyFormatRepairExecutor = executor;
+        executor.scheduleWithFixedDelay(new ManagedContextRunnable() {
+            @Override
+            protected void runInContext() {
+                try {
+                    if (repairKeyFormatBatch()) {
+                        logger.info("All KMS wrapped keys flagged at the upgrade from 4.23 have been checked");
+                        executor.shutdown();
+                    }
+                } catch (final Exception e) {
+                    logger.error("Error while checking the format of KMS wrapped keys", e);
+                }
+            }
+        }, 30, 60, TimeUnit.SECONDS);
+    }
+
+    /**
+     * Checks the next batch of flagged keys. A batch ends at the first key that can't be checked (e.g. its HSM is
+     * down), so the lock shared with the rewrap worker isn't held through retries; the next batch resumes after that
+     * key so it doesn't block the others.
+     *
+     * @return true when no flagged key is left
+     */
+    boolean repairKeyFormatBatch() {
+        GlobalLock lock = GlobalLock.getInternLock("kms.rewrap.worker");
+        try {
+            if (!lock.lock(5)) {
+                return false;
+            }
+            try {
+                List<KMSWrappedKeyVO> keys = kmsWrappedKeyDao.listFormatCheckPending(keyFormatRepairCursor,
+                        KMSRewrapBatchSize.value());
+                if (keys.isEmpty()) {
+                    boolean done = keyFormatRepairCursor == 0;
+                    keyFormatRepairCursor = 0;
+                    return done;
+                }
+                for (KMSWrappedKeyVO key : keys) {
+                    keyFormatRepairCursor = key.getId();
+                    try {
+                        repairKeyFormat(key);
+                    } catch (Exception e) {
+                        logger.warn("Could not check the format of KMS wrapped key {}, will retry: {}", key, e.getMessage());
+                        logger.debug("Failed to check the format of KMS wrapped key {}", key, e);
+                        break;
+                    }
+                }
+                return false;
+            } finally {
+                lock.unlock();
+            }
         } finally {
-            if (dek != null) {
-                Arrays.fill(dek, (byte) 0);
+            lock.releaseRef();
+        }
+    }
+
+    /**
+     * Checks a flagged key and repairs it if 4.23 migrated it in the wrong format, then clears its flag. A key that
+     * is gone for good ({@code KEK_NOT_FOUND}, e.g. its KMS key or KEK was deleted) has nothing to repair and is
+     * marked checked too.
+     *
+     * @throws KMSException if the key can't be unwrapped for any other reason, so it stays flagged and is retried
+     */
+    private void repairKeyFormat(KMSWrappedKeyVO wrappedKeyVO) {
+        byte[] key;
+        try {
+            key = unwrapKey(wrappedKeyVO.getId());
+        } catch (KMSException e) {
+            if (e.getErrorType() != KMSException.ErrorType.KEK_NOT_FOUND) {
+                throw e;
+            }
+            logger.warn("KMS wrapped key {} can't be unwrapped anymore, not checking its format: {}", wrappedKeyVO,
+                    e.getMessage());
+            markFormatChecked(wrappedKeyVO);
+            return;
+        }
+        byte[] passphrase = decodeLegacyMigratedKey(key);
+        try {
+            if (passphrase != null) {
+                rewrapLegacyMigratedKey(wrappedKeyVO, passphrase);
+            }
+            markFormatChecked(wrappedKeyVO);
+        } finally {
+            Arrays.fill(key, (byte) 0);
+            if (passphrase != null) {
+                Arrays.fill(passphrase, (byte) 0);
             }
         }
+    }
+
+    /**
+     * Rewraps a key that 4.23 migrated in the wrong format with the raw passphrase, and records an event for each
+     * volume that uses it. The key is left as it is if {@link #listVolumesCreatedAfterMigration} finds a volume
+     * that may need the passphrase 4.23 used; that is left to the admin.
+     */
+    private void rewrapLegacyMigratedKey(KMSWrappedKeyVO wrappedKeyVO, byte[] passphrase) {
+        List<VolumeVO> createdAfterMigration = listVolumesCreatedAfterMigration(wrappedKeyVO);
+        if (!createdAfterMigration.isEmpty()) {
+            logger.warn("Not repairing KMS wrapped key {}, which 4.23 migrated in a wrong format: volume(s) {} were "
+                    + "created after the migration, and they or their snapshots may be encrypted with the passphrase "
+                    + "4.23 used. Check these volumes manually.", wrappedKeyVO, createdAfterMigration);
+            return;
+        }
+
+        KMSKeyVO kmsKey = kmsKeyDao.findById(wrappedKeyVO.getKmsKeyId());
+        KMSKekVersionVO activeVersion = getActiveKekVersion(kmsKey.getId());
+        HSMProfileVO hsmProfile = hsmProfileDao.findById(activeVersion.getHsmProfileId());
+        KMSProvider provider = getKMSProvider(hsmProfile.getProtocol());
+        WrappedKey rewrapped = wrapRawPassphrase(provider, passphrase, wrappedKeyVO, kmsKey, activeVersion);
+        wrappedKeyVO.setKekVersionId(activeVersion.getId());
+        wrappedKeyVO.setWrappedBlob(rewrapped.getWrappedKeyMaterial());
+        wrappedKeyVO.setWrapAlgorithm(rewrapped.getAlgorithm());
+
+        for (VolumeVO volume : volumeDao.findByKmsWrappedKeyId(wrappedKeyVO.getId())) {
+            logger.info("Repaired the KMS key of volume {}, which was migrated to KMS by 4.23", volume);
+            ActionEventUtils.onCompletedActionEvent(CallContext.current().getCallingUserId(),
+                    volume.getAccountId(), EventVO.LEVEL_INFO, EventTypes.EVENT_VOLUME_MIGRATE_TO_KMS, true,
+                    String.format("Repaired the KMS key of the volume, which was migrated to KMS key %s by 4.23",
+                            kmsKey.getUuid()),
+                    volume.getId(), ApiCommandResourceType.Volume.toString(), CallContext.current().getStartEventId());
+        }
+    }
+
+    /**
+     * Wraps the raw passphrase of a key that 4.23 migrated in the wrong format with the active KEK version. The wrap,
+     * or its failure, is {@link #recordKmsKeyEvent recorded as an event} on the KMS key.
+     */
+    private WrappedKey wrapRawPassphrase(KMSProvider provider, byte[] passphrase, KMSWrappedKeyVO wrappedKeyVO,
+                                         KMSKeyVO kmsKey, KMSKekVersionVO activeVersion) {
+        WrappedKey rewrapped;
+        try {
+            rewrapped = wrapWithOperationTimeout(provider, passphrase, kmsKey, activeVersion);
+        } catch (RuntimeException e) {
+            recordKmsKeyEvent(kmsKey, false, EventTypes.EVENT_KMS_KEY_WRAP, String.format(
+                    "Failed to rewrap key (wrapped key uuid: %s), which 4.23 migrated in a wrong format, with KEK "
+                            + "version %d: %s", wrappedKeyVO.getUuid(), activeVersion.getVersionNumber(),
+                    e.getMessage()));
+            throw e;
+        }
+        recordKmsKeyEvent(kmsKey, true, EventTypes.EVENT_KMS_KEY_WRAP, String.format(
+                "Rewrapped %s key (wrapped key uuid: %s), which 4.23 migrated in a wrong format, with the raw "
+                        + "passphrase and KEK version %d", kmsKey.getPurpose().getName(), wrappedKeyVO.getUuid(),
+                activeVersion.getVersionNumber()));
+        return rewrapped;
+    }
+
+    /**
+     * Returns the volumes using the key that were created after 4.23 migrated it and that exist or still have
+     * snapshots, e.g. the copy made by a storage migration on 4.23. Such a volume was encrypted with the passphrase
+     * 4.23 derived from the key, so repairing the key would make it and its snapshots unreadable.
+     */
+    private List<VolumeVO> listVolumesCreatedAfterMigration(KMSWrappedKeyVO wrappedKeyVO) {
+        return volumeDao.listIncludingRemovedByKmsWrappedKeyId(wrappedKeyVO.getId()).stream()
+                .filter(volume -> volume.getCreated().after(wrappedKeyVO.getCreated()))
+                .filter(this::existsOrHasSnapshots)
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * Wraps the key with the active KEK version, with retries and the operation timeout. The timeout makes sure an
+     * HSM that stops responding can't keep the lock shared with the rewrap worker held.
+     */
+    private WrappedKey wrapWithOperationTimeout(KMSProvider provider, byte[] key, KMSKeyVO kmsKey,
+                                                KMSKekVersionVO activeVersion) {
+        try {
+            return retryOperation(() -> provider.wrapKey(key, kmsKey.getPurpose(), activeVersion.getKekLabel(),
+                    activeVersion.getHsmProfileId()));
+        } catch (Exception e) {
+            throw handleKmsException(e);
+        }
+    }
+
+    /**
+     * Whether the volume exists or, if it was removed, still has a snapshot that isn't destroyed. Such a snapshot is
+     * encrypted with the passphrase its volume had.
+     */
+    private boolean existsOrHasSnapshots(VolumeVO volume) {
+        if (volume.getRemoved() == null && volume.getState() != Volume.State.Expunged) {
+            return true;
+        }
+        return snapshotDao.listByVolumeId(volume.getId()).stream()
+                .anyMatch(snapshot -> snapshot.getState() != Snapshot.State.Destroyed);
+    }
+
+    private void markFormatChecked(KMSWrappedKeyVO wrappedKeyVO) {
+        wrappedKeyVO.setFormatCheckPending(false);
+        kmsWrappedKeyDao.update(wrappedKeyVO.getId(), wrappedKeyVO);
+    }
+
+    /**
+     * @return the raw passphrase if {@code key} is the base64 text of a 48-byte legacy passphrase, as 4.23 migrated
+     * it, otherwise null
+     */
+    static byte[] decodeLegacyMigratedKey(byte[] key) {
+        if (key.length != LEGACY_MIGRATED_KEY_LENGTH) {
+            return null;
+        }
+        byte[] decoded;
+        try {
+            decoded = Base64.getDecoder().decode(key);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        if (decoded.length != LEGACY_PASSPHRASE_LENGTH || !Arrays.equals(Base64.getEncoder().encode(decoded), key)) {
+            Arrays.fill(decoded, (byte) 0);
+            return null;
+        }
+        return decoded;
     }
 
     @Override
@@ -1786,6 +2296,10 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
         if (rewrapExecutor != null) {
             rewrapExecutor.shutdownNow();
             rewrapExecutor = null;
+        }
+        if (keyFormatRepairExecutor != null) {
+            keyFormatRepairExecutor.shutdownNow();
+            keyFormatRepairExecutor = null;
         }
         kmsOperationExecutor.shutdownNow();
         return super.stop();
