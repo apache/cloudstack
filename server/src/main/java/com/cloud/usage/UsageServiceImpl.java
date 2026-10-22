@@ -34,6 +34,8 @@ import org.apache.cloudstack.api.command.admin.usage.RemoveRawUsageRecordsCmd;
 import org.apache.cloudstack.api.response.ListResponse;
 import org.apache.cloudstack.api.response.UsageJobResponse;
 import org.apache.cloudstack.context.CallContext;
+import org.apache.cloudstack.framework.config.ConfigKey;
+import org.apache.cloudstack.framework.config.Configurable;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.usage.Usage;
 import org.apache.cloudstack.usage.UsageService;
@@ -89,7 +91,7 @@ import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.dao.VMInstanceDao;
 
 @Component
-public class UsageServiceImpl extends ManagerBase implements UsageService, Manager {
+public class UsageServiceImpl extends ManagerBase implements UsageService, Manager, Configurable {
 
     //ToDo: Move implementation to ManagaerImpl
 
@@ -574,5 +576,16 @@ public class UsageServiceImpl extends ManagerBase implements UsageService, Manag
         jobResponse.setHeartbeat(job.getHeartbeat());
         jobResponse.setObjectName("usagejobs");
         return jobResponse;
+    }
+
+    @Override
+    public String getConfigComponentName() {
+        return UsageService.class.getSimpleName();
+    }
+
+    @Override
+    public ConfigKey<?>[] getConfigKeys() {
+        return new ConfigKey<?>[] {UsageAggregationTimezone, UsageExecutionTimezone, UsageSanityCheckInterval,
+                UsageStatsJobAggregationRange, UsageStatsJobExecTime, EnableUsageServer};
     }
 }
