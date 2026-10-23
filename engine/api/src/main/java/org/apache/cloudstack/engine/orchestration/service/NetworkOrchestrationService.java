@@ -196,7 +196,7 @@ public interface NetworkOrchestrationService {
         }
     }
 
-    ConfigKey<String> NetworkLBHaproxyStatsVisbility = new ConfigKey<>("Network", String.class,
+    ConfigKey<String> NetworkLBHaproxyStatsVisibility = new ConfigKey<>("Network", String.class,
             "network.loadbalancer.haproxy.stats.visibility", "global",
             "Load Balancer(haproxy) stats visibility, the value can be one of the following six parameters : global,guest-network,link-local,disabled,all,default",
             true, ConfigKey.Kind.Select, "global,guest-network,link-local,disabled,all,default");
