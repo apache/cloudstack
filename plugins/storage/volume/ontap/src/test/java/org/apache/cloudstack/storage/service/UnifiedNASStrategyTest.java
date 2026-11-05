@@ -1369,42 +1369,6 @@ public class UnifiedNASStrategyTest {
     }
 
     @Test
-    public void testCloneCloudStackVolume_SnapshotSource_SendsSnapshotName() {
-        VolumeObject volumeObject = mock(VolumeObject.class);
-        VolumeVO volumeVO = mock(VolumeVO.class);
-        when(volumeObject.getId()).thenReturn(100L);
-        when(volumeDao.findById(100L)).thenReturn(volumeVO);
-        when(volumeDao.update(anyLong(), any(VolumeVO.class))).thenReturn(true);
-
-        Map<String, String> details = new HashMap<>();
-        details.put(OntapStorageConstants.VOLUME_NAME, "flexvol1");
-        details.put(OntapStorageConstants.VOLUME_UUID, "flexvol-uuid-1");
-        when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(details);
-
-        FileInfo source = new FileInfo();
-        source.setPath("source-file-uuid");
-        CloudStackVolume request = new CloudStackVolume();
-        request.setDatastoreId("1");
-        request.setVolumeInfo(volumeObject);
-        request.setFile(source);
-        request.setDestinationPath("new-volume-uuid");
-        request.setSnapshotName("snap_cs200");
-
-        when(nasFeignClient.cloneFile(anyString(), any(FileCloneRequest.class))).thenReturn(new JobResponse());
-
-        CloudStackVolume result = strategy.cloneCloudStackVolume(request);
-
-        assertEquals("new-volume-uuid", result.getFile().getPath());
-        assertEquals("snap_cs200", result.getSnapshotName());
-        ArgumentCaptor<FileCloneRequest> captor = ArgumentCaptor.forClass(FileCloneRequest.class);
-        verify(nasFeignClient).cloneFile(anyString(), captor.capture());
-        assertEquals("source-file-uuid", captor.getValue().getSourcePath());
-        assertEquals("new-volume-uuid", captor.getValue().getDestinationPath());
-        assertNotNull(captor.getValue().getSnapshot());
-        assertEquals("snap_cs200", captor.getValue().getSnapshot().getName());
-    }
-
-    @Test
     public void testResizeCloudStackVolume_AppliesQosAfterFileGrow() {
         VolumeObject volumeObject = mock(VolumeObject.class);
         VolumeVO volumeVO = mock(VolumeVO.class);
@@ -1616,5 +1580,35 @@ public class UnifiedNASStrategyTest {
         assertTrue(exception.getMessage().contains("deleted-volume.qcow2"));
     }
 
+    @Test
+    public void testCloneCloudStackVolume_SnapshotSource_UsesSnapshotSourcePath() {
+        VolumeObject volumeObject = mock(VolumeObject.class);
+        VolumeVO volumeVO = mock(VolumeVO.class);
+        when(volumeObject.getId()).thenReturn(100L);
+        when(volumeDao.findById(100L)).thenReturn(volumeVO);
+        when(volumeDao.update(anyLong(), any(VolumeVO.class))).thenReturn(true);
 
+        Map<String, String> details = new HashMap<>();
+        details.put(OntapStorageConstants.VOLUME_NAME, "flexvol1");
+        details.put(OntapStorageConstants.VOLUME_UUID, "flexvol-uuid-1");
+        when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(details);
+
+        FileInfo source = new FileInfo();
+        source.setPath("./.snapshot/snap_cs200/source-file-uuid");
+        CloudStackVolume request = new CloudStackVolume();
+        request.setDatastoreId("1");
+        request.setVolumeInfo(volumeObject);
+        request.setFile(source);
+        request.setDestinationPath("new-volume-uuid");
+
+        when(nasFeignClient.cloneFile(anyString(), any(FileCloneRequest.class))).thenReturn(new JobResponse());
+
+        CloudStackVolume result = strategy.cloneCloudStackVolume(request);
+
+        assertEquals("new-volume-uuid", result.getFile().getPath());
+        ArgumentCaptor<FileCloneRequest> captor = ArgumentCaptor.forClass(FileCloneRequest.class);
+        verify(nasFeignClient).cloneFile(anyString(), captor.capture());
+        assertEquals("./.snapshot/snap_cs200/source-file-uuid", captor.getValue().getSourcePath());
+        assertEquals("new-volume-uuid", captor.getValue().getDestinationPath());
+    }
 }
