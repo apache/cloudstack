@@ -35,6 +35,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
@@ -67,8 +68,12 @@ public class CABackgroundTaskTest {
     private Map<String, X509Certificate> certMap = new HashMap<>();
     private CAManagerImpl.CABackgroundTask task;
 
+    private MockedStatic<ManagementServerNode> node;
+
     @Before
     public void setUp() throws Exception {
+        node = Mockito.mockStatic(ManagementServerNode.class);
+        node.when(ManagementServerNode::getManagementServerId).thenReturn(123L);
         host.setManagementServerId(ManagementServerNode.getManagementServerId());
         task = new CAManagerImpl.CABackgroundTask(caManager, hostDao);
         final KeyPair keypair = CertUtils.generateRandomKeyPair(1024);
@@ -80,6 +85,7 @@ public class CABackgroundTaskTest {
 
     @After
     public void tearDown() throws Exception {
+        node.close();
         certMap.clear();
         Mockito.reset(caManager);
         Mockito.reset(hostDao);

@@ -18,6 +18,7 @@
 package com.cloud.server;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -28,11 +29,15 @@ import org.junit.Test;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.beans.factory.BeanCreationException;
+import org.springframework.context.support.GenericApplicationContext;
+import org.springframework.beans.factory.xml.XmlBeanDefinitionReader;
 
 import com.cloud.cluster.ManagementServerHostVO;
 import com.cloud.cluster.dao.ManagementServerHostDao;
 import com.cloud.utils.db.Filter;
 import com.cloud.utils.db.GlobalLock;
+import com.cloud.utils.db.Merovingian2;
 import com.cloud.utils.db.Transaction;
 import com.cloud.utils.db.TransactionCallbackNoReturn;
 import com.cloud.utils.net.MacAddress;
@@ -42,6 +47,45 @@ public class ManagementServerIdentityTest {
     // Use different values for the saved ID and the ID from the network card
     private static final long SAVED_ID = 123L;
     private static final long CHANGED_MAC_ID = 456L;
+
+    // The real Spring setup must start the ID component before the lock controller
+    @Test
+    public void springStartsIdentityBeforeFirstConsumer() {
+        checkSpringStartup(false);
+    }
+
+    // A bad ID must stop Spring startup before the lock controller uses it
+    @Test
+    public void springReportsIdentityFailureBeforeStartingConsumer() {
+        checkSpringStartup(true);
+    }
+
+    private void checkSpringStartup(boolean invalid) {
+        Object previousId = ReflectionTestUtils.getField(ManagementServerNode.class, "s_nodeId");
+        String previousSetting = System.getProperty("management.server.id");
+        try (MockedStatic<Merovingian2> locks = mockStatic(Merovingian2.class);
+                GenericApplicationContext context = new GenericApplicationContext()) {
+            ReflectionTestUtils.setField(ManagementServerNode.class, "s_nodeId", null);
+            System.setProperty("management.server.id", invalid ? "invalid" : "123");
+            new XmlBeanDefinitionReader(context).loadBeanDefinitions(
+                    "classpath:META-INF/cloudstack/system/spring-server-system-context.xml");
+            if (invalid) {
+                assertThrows(BeanCreationException.class, context::refresh);
+                locks.verifyNoInteractions();
+            } else {
+                context.refresh();
+                assertEquals(123L, ManagementServerNode.getManagementServerId());
+                locks.verify(() -> Merovingian2.createLockController(123L));
+            }
+        } finally {
+            ReflectionTestUtils.setField(ManagementServerNode.class, "s_nodeId", previousId);
+            if (previousSetting == null) {
+                System.clearProperty("management.server.id");
+            } else {
+                System.setProperty("management.server.id", previousSetting);
+            }
+        }
+    }
 
     // Return the saved ID even when the network card gives a different ID
     @Test

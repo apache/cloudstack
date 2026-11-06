@@ -16,6 +16,7 @@
 // under the License.
 package org.apache.cloudstack.secondarystorage;
 
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
@@ -30,6 +31,8 @@ import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.commons.lang3.StringUtils;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.apache.cloudstack.utils.identity.ManagementServerNode;
+import org.mockito.MockedStatic;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
@@ -61,7 +64,15 @@ public class SecondaryStorageManagerImplTest {
 
     @Spy
     @InjectMocks
-    private SecondaryStorageManagerImpl secondaryStorageManager;
+    private SecondaryStorageManagerImpl secondaryStorageManager = createManager();
+
+    // Give this test a server ID without starting CloudStack
+    private static SecondaryStorageManagerImpl createManager() {
+        try (MockedStatic<ManagementServerNode> node = Mockito.mockStatic(ManagementServerNode.class)) {
+            node.when(ManagementServerNode::getManagementServerId).thenReturn(123L);
+            return new SecondaryStorageManagerImpl();
+        }
+    }
 
     @Mock
     private ServiceOffering serviceOffering;

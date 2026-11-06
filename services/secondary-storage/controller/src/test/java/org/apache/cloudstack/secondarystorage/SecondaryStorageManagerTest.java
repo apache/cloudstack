@@ -17,6 +17,7 @@
 
 package org.apache.cloudstack.secondarystorage;
 
+
 import static org.mockito.AdditionalMatchers.not;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyLong;
@@ -34,6 +35,8 @@ import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
+import org.apache.cloudstack.utils.identity.ManagementServerNode;
+import org.mockito.MockedStatic;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
@@ -61,7 +64,15 @@ public class SecondaryStorageManagerTest {
     NetworkModel _networkModel;
 
     @InjectMocks
-    SecondaryStorageManagerImpl _ssMgr = new SecondaryStorageManagerImpl();
+    SecondaryStorageManagerImpl _ssMgr = createManager();
+
+    // Give this test a server ID without starting CloudStack
+    private static SecondaryStorageManagerImpl createManager() {
+        try (MockedStatic<ManagementServerNode> node = Mockito.mockStatic(ManagementServerNode.class)) {
+            node.when(ManagementServerNode::getManagementServerId).thenReturn(123L);
+            return new SecondaryStorageManagerImpl();
+        }
+    }
 
     private AutoCloseable closeable;
 

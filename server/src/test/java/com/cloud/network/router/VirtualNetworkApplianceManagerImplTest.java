@@ -246,7 +246,15 @@ public class VirtualNetworkApplianceManagerImplTest {
     private RouterControlHelper _routerControlHelper;
 
     @InjectMocks
-    private VirtualNetworkApplianceManagerImpl virtualNetworkApplianceManagerImpl;
+    private VirtualNetworkApplianceManagerImpl virtualNetworkApplianceManagerImpl = createManager();
+
+    // Give this test a server ID without starting CloudStack
+    private static VirtualNetworkApplianceManagerImpl createManager() {
+        try (org.mockito.MockedStatic<ManagementServerNode> node = Mockito.mockStatic(ManagementServerNode.class)) {
+            node.when(ManagementServerNode::getManagementServerId).thenReturn(123L);
+            return new VirtualNetworkApplianceManagerImpl();
+        }
+    }
 
     @Mock
     private NetworkModel _networkModel;
@@ -294,47 +302,50 @@ public class VirtualNetworkApplianceManagerImplTest {
 
     @Test
     public void testUpdateSite2SiteVpnConnectionState() throws Exception{
+        try (org.mockito.MockedStatic<ManagementServerNode> node = Mockito.mockStatic(ManagementServerNode.class)) {
+            node.when(ManagementServerNode::getManagementServerId).thenReturn(123L);
 
-        DomainRouterVO router = new DomainRouterVO(1L, 1L, 1L, "First testing router", 1L, Hypervisor.HypervisorType.XenServer, 1L, 1L, 1L, 1L, false, VirtualRouter.RedundantState.PRIMARY, true, true, 1L);
-        router.setState(VirtualMachine.State.Running);
-        router.setPrivateIpAddress("192.168.50.15");
+            DomainRouterVO router = new DomainRouterVO(1L, 1L, 1L, "First testing router", 1L, Hypervisor.HypervisorType.XenServer, 1L, 1L, 1L, 1L, false, VirtualRouter.RedundantState.PRIMARY, true, true, 1L);
+            router.setState(VirtualMachine.State.Running);
+            router.setPrivateIpAddress("192.168.50.15");
 
-        List<DomainRouterVO> routers = new ArrayList<DomainRouterVO>();
-        routers.add(router);
+            List<DomainRouterVO> routers = new ArrayList<DomainRouterVO>();
+            routers.add(router);
 
-        Site2SiteVpnConnectionVO conn = new Site2SiteVpnConnectionVO(1L, 1L, 1L, 1L, false);
-        Site2SiteVpnConnectionVO conn1 = new Site2SiteVpnConnectionVO(1L, 1L, 1L, 1L, false);
-        conn.setState(Site2SiteVpnConnection.State.Disconnected);
-        conn1.setState(Site2SiteVpnConnection.State.Disconnected);
-        List<Site2SiteVpnConnectionVO> conns = new ArrayList<Site2SiteVpnConnectionVO>();
-        conns.add(conn);
-        conns.add(conn1);
+            Site2SiteVpnConnectionVO conn = new Site2SiteVpnConnectionVO(1L, 1L, 1L, 1L, false);
+            Site2SiteVpnConnectionVO conn1 = new Site2SiteVpnConnectionVO(1L, 1L, 1L, 1L, false);
+            conn.setState(Site2SiteVpnConnection.State.Disconnected);
+            conn1.setState(Site2SiteVpnConnection.State.Disconnected);
+            List<Site2SiteVpnConnectionVO> conns = new ArrayList<Site2SiteVpnConnectionVO>();
+            conns.add(conn);
+            conns.add(conn1);
 
-        Site2SiteCustomerGatewayVO gw = new Site2SiteCustomerGatewayVO("Testing gateway", 1L, 1L, "192.168.50.15", "Guest List", "ipsecPsk", "ikePolicy", "espPolicy", 1L, 1L, true, true, false, "ike");
-        HostVO hostVo = new HostVO(1L, "Testing host", Host.Type.Routing, "192.168.50.15", "privateNetmask", "privateMacAddress", "publicIpAddress", "publicNetmask", "publicMacAddress", "storageIpAddress", "storageNetmask", "storageMacAddress", "deuxStorageIpAddress", "duxStorageNetmask", "deuxStorageMacAddress", "guid", Status.Up, "version", "iqn", new Date() , 1L, 1L, 1L, 1L, "parent", 20L, Storage.StoragePoolType.Gluster);
-        hostVo.setManagementServerId(ManagementServerNode.getManagementServerId());
+            Site2SiteCustomerGatewayVO gw = new Site2SiteCustomerGatewayVO("Testing gateway", 1L, 1L, "192.168.50.15", "Guest List", "ipsecPsk", "ikePolicy", "espPolicy", 1L, 1L, true, true, false, "ike");
+            HostVO hostVo = new HostVO(1L, "Testing host", Host.Type.Routing, "192.168.50.15", "privateNetmask", "privateMacAddress", "publicIpAddress", "publicNetmask", "publicMacAddress", "storageIpAddress", "storageNetmask", "storageMacAddress", "deuxStorageIpAddress", "duxStorageNetmask", "deuxStorageMacAddress", "guid", Status.Up, "version", "iqn", new Date() , 1L, 1L, 1L, 1L, "parent", 20L, Storage.StoragePoolType.Gluster);
+            hostVo.setManagementServerId(ManagementServerNode.getManagementServerId());
 
-        ArrayList<String> ipList = new ArrayList<>();
-        ipList.add("192.168.50.15");
+            ArrayList<String> ipList = new ArrayList<>();
+            ipList.add("192.168.50.15");
 
-        _s2sConnCommand = new CheckS2SVpnConnectionsCommand(ipList);
+            _s2sConnCommand = new CheckS2SVpnConnectionsCommand(ipList);
 
-        when(_s2sVpnMgr.getConnectionsForRouter(router)).thenReturn(conns);
-        when(_s2sVpnConnectionDao.persist(conn)).thenReturn(null);
-        when(_s2sCustomerGatewayDao.findById(conn.getCustomerGatewayId())).thenReturn(gw);
-        when(_hostDao.findById(router.getHostId())).thenReturn(hostVo);
-        when(_routerControlHelper.getRouterControlIp(router.getId())).thenReturn("192.168.50.15");
-        doReturn(_s2sVpnAnswer).when(_agentMgr).easySend(nullable(Long.class), nullable(CheckS2SVpnConnectionsCommand.class));
-        when(_s2sVpnAnswer.getResult()).thenReturn(true);
-        when(_s2sVpnConnectionDao.acquireInLockTable(conn.getId())).thenReturn(conn);
-        when(_s2sVpnAnswer.isIPPresent("192.168.50.15")).thenReturn(true);
-        when(_s2sVpnAnswer.isConnected("192.168.50.15")).thenReturn(true);
-        lenient().doNothing().when(_alertMgr).sendAlert(any(AlertManager.AlertType.class), anyLong(), anyLong(), anyString(), anyString());
+            when(_s2sVpnMgr.getConnectionsForRouter(router)).thenReturn(conns);
+            when(_s2sVpnConnectionDao.persist(conn)).thenReturn(null);
+            when(_s2sCustomerGatewayDao.findById(conn.getCustomerGatewayId())).thenReturn(gw);
+            when(_hostDao.findById(router.getHostId())).thenReturn(hostVo);
+            when(_routerControlHelper.getRouterControlIp(router.getId())).thenReturn("192.168.50.15");
+            doReturn(_s2sVpnAnswer).when(_agentMgr).easySend(nullable(Long.class), nullable(CheckS2SVpnConnectionsCommand.class));
+            when(_s2sVpnAnswer.getResult()).thenReturn(true);
+            when(_s2sVpnConnectionDao.acquireInLockTable(conn.getId())).thenReturn(conn);
+            when(_s2sVpnAnswer.isIPPresent("192.168.50.15")).thenReturn(true);
+            when(_s2sVpnAnswer.isConnected("192.168.50.15")).thenReturn(true);
+            lenient().doNothing().when(_alertMgr).sendAlert(any(AlertManager.AlertType.class), anyLong(), anyLong(), anyString(), anyString());
 
-        virtualNetworkApplianceManagerImpl.updateSite2SiteVpnConnectionState(routers);
+            virtualNetworkApplianceManagerImpl.updateSite2SiteVpnConnectionState(routers);
 
-        for(Site2SiteVpnConnection connection : conns){
-            assertEquals(Site2SiteVpnConnection.State.Connected, connection.getState());
+            for(Site2SiteVpnConnection connection : conns){
+                assertEquals(Site2SiteVpnConnection.State.Connected, connection.getState());
+            }
         }
     }
 

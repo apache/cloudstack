@@ -17,9 +17,13 @@
 
 package com.cloud.cluster;
 
+import org.mockito.Mockito;
+
 import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.apache.cloudstack.utils.identity.ManagementServerNode;
+import org.mockito.MockedStatic;
 import org.mockito.InjectMocks;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -27,7 +31,15 @@ import org.springframework.test.util.ReflectionTestUtils;
 @RunWith(MockitoJUnitRunner.class)
 public class ClusterManagerImplTest {
     @InjectMocks
-    ClusterManagerImpl clusterManager = new ClusterManagerImpl();
+    ClusterManagerImpl clusterManager = createManager();
+
+    // Give this test a server ID without starting CloudStack
+    private static ClusterManagerImpl createManager() {
+        try (MockedStatic<ManagementServerNode> node = Mockito.mockStatic(ManagementServerNode.class)) {
+            node.when(ManagementServerNode::getManagementServerId).thenReturn(123L);
+            return new ClusterManagerImpl();
+        }
+    }
 
     @Test
     public void testGetSelfNodeIP() {

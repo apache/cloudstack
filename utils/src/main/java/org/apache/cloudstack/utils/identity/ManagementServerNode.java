@@ -45,22 +45,27 @@ public class ManagementServerNode extends AdapterBase implements SystemIntegrity
         }
     }
 
-    // Other components call this to get the same server ID
+    // Return the ID loaded by start without reading a file or the database
     public static synchronized long getManagementServerId() {
         if (s_nodeId == null) {
-            s_nodeId = ManagementServerId.get();
+            throw new CloudRuntimeException("Management server ID has not been initialized; start ManagementServerNode first");
         }
         return s_nodeId;
     }
 
-    // Check the ID during startup. Log an error and stop if the check fails
+    // Load the ID during startup before other components need it
     @Override
     public boolean start() {
-        try {
-            check();
-        } catch (Exception e) {
-            logger.error("System integrity check exception", e);
-            System.exit(1);
+        synchronized (ManagementServerNode.class) {
+            try {
+                if (s_nodeId == null) {
+                    s_nodeId = ManagementServerId.get();
+                }
+                check();
+            } catch (Exception e) {
+                logger.error("Unable to initialize the management server ID", e);
+                throw new CloudRuntimeException("Unable to initialize the management server ID", e);
+            }
         }
         return true;
     }
