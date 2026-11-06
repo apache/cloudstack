@@ -27,6 +27,8 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.util.OptionalLong;
+import java.util.ServiceLoader;
 import java.util.function.LongSupplier;
 
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -45,12 +47,20 @@ final class ManagementServerId {
         try {
             // Use the ID from management.server.id if it is set
             // Otherwise, read the saved ID from the file at path
-            // If the file does not exist, create an ID from the MAC address and save it
-            return load(path, System.getProperty("management.server.id"), () -> MacAddress.getMacAddress().toLong());
+            // If the file does not exist, look for the old ID in the database first
+            return load(path, System.getProperty("management.server.id"), ManagementServerId::initialId);
         } catch (IOException | IllegalArgumentException e) {
             // Stop with a clear error instead of silently choosing a different identity
             throw new CloudRuntimeException("Unable to load the management server ID from " + path, e);
         }
+    }
+
+    // Recover the old server ID before asking a network card for a new one
+    private static long initialId() {
+        ManagementServerIdProvider provider = ServiceLoader.load(ManagementServerIdProvider.class)
+                .findFirst().orElseThrow(() -> new CloudRuntimeException("Management server ID database lookup is unavailable"));
+        OptionalLong existingId = provider.findExistingId();
+        return existingId.isPresent() ? existingId.getAsLong() : MacAddress.getMacAddress().toLong();
     }
 
     static long load(Path path, String configuredId, LongSupplier initialId) throws IOException {
@@ -74,7 +84,7 @@ final class ManagementServerId {
                 return parse(new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
             }
 
-            // First startup: obtain the initial MAC-derived ID and validate it
+            // With no saved file, recover the old ID or create one for a new server
             long id = parse(Long.toString(initialId.getAsLong()));
             // Write in the same directory so the completed file can be renamed atomically
             Path temporary = Files.createTempFile(path.toAbsolutePath().getParent(), "management-server-id-", ".tmp");

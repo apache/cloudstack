@@ -31,6 +31,9 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.ServiceLoader;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
@@ -43,6 +46,7 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import com.cloud.utils.exception.CloudRuntimeException;
+import com.cloud.utils.net.MacAddress;
 
 public class ManagementServerIdTest {
 
@@ -184,6 +188,63 @@ public class ManagementServerIdTest {
             System.clearProperty("management.server.id");
             Files.writeString(path, "invalid", StandardCharsets.UTF_8);
             assertThrows(CloudRuntimeException.class, ManagementServerId::get);
+        } finally {
+            restoreProperty("management.server.id.file", previousFile);
+            restoreProperty("management.server.id", previousId);
+        }
+    }
+
+    // Save the database ID on upgrade even when the network card gives another ID
+    @Test
+    public void recoversDatabaseIdBeforeMacAndKeepsItOnRestart() throws IOException {
+        checkDatabaseRecovery(OptionalLong.of(111L), false);
+    }
+
+    // Only a server with no matching database record gets a MAC based ID
+    @Test
+    public void newServerUsesMacWhenDatabaseHasNoRecord() throws IOException {
+        checkDatabaseRecovery(OptionalLong.empty(), false);
+    }
+
+    // Failed database lookups must not leave a new permanent ID file
+    @Test
+    public void databaseFailureDoesNotCreateIdFile() throws IOException {
+        checkDatabaseRecovery(OptionalLong.empty(), true);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void checkDatabaseRecovery(OptionalLong recovered, boolean fail) throws IOException {
+        String previousFile = System.getProperty("management.server.id.file");
+        String previousId = System.getProperty("management.server.id");
+        Path path = idFile();
+        ServiceLoader<ManagementServerIdProvider> loader = Mockito.mock(ServiceLoader.class);
+        ManagementServerIdProvider provider = Mockito.mock(ManagementServerIdProvider.class);
+        try (MockedStatic<ServiceLoader> services = Mockito.mockStatic(ServiceLoader.class);
+                MockedStatic<MacAddress> mac = Mockito.mockStatic(MacAddress.class)) {
+            System.setProperty("management.server.id.file", path.toString());
+            System.clearProperty("management.server.id");
+            services.when(() -> ServiceLoader.load(ManagementServerIdProvider.class)).thenReturn(loader);
+            Mockito.when(loader.findFirst()).thenReturn(Optional.of(provider));
+            if (fail) {
+                Mockito.when(provider.findExistingId()).thenThrow(new CloudRuntimeException("Database unavailable"));
+                assertThrows(CloudRuntimeException.class, ManagementServerId::get);
+                assertFalse(Files.exists(path));
+                mac.verifyNoInteractions();
+            } else {
+                Mockito.when(provider.findExistingId()).thenReturn(recovered);
+                MacAddress address = Mockito.mock(MacAddress.class);
+                mac.when(MacAddress::getMacAddress).thenReturn(address);
+                Mockito.when(address.toLong()).thenReturn(222L);
+                long expected = recovered.orElse(222L);
+                assertEquals(expected, ManagementServerId.get());
+                assertEquals(Long.toString(expected), Files.readString(path).trim());
+                Mockito.when(provider.findExistingId()).thenThrow(new AssertionError("Saved IDs must skip the database"));
+                assertEquals(expected, ManagementServerId.get());
+                Mockito.verify(provider).findExistingId();
+                if (recovered.isPresent()) {
+                    mac.verifyNoInteractions();
+                }
+            }
         } finally {
             restoreProperty("management.server.id.file", previousFile);
             restoreProperty("management.server.id", previousId);

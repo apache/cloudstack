@@ -204,9 +204,15 @@ These options can be added to `JAVA_OPTS` in `/etc/default/cloudstack-management
 * `-Dmanagement.server.id=123456789` overrides the ID with a positive number
   unique to this server. It does not change the saved file.
 
-If interface order already changed before upgrading, set `management.server.id`
-to this server's original `msid` from `cloud.mshost` before the first start.
-Keep that override configured on later starts.
+On the first start without an ID file, the server looks in `cloud.mshost` for
+non-removed records matching `cluster.node.IP` (default `127.0.0.1`). It saves
+and reuses the `msid` with the latest `last_update`. Only a server with no
+matching records gets an initial ID from a network card. Database lookup
+failures stop startup rather than saving a different ID.
+
+If different IDs share the latest timestamp, startup stops. Check the matching
+records and use `management.server.id` to choose the intended ID. This override
+does not create an ID file, so keep it configured on later starts.
 
 ## Notes
 

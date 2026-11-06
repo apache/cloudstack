@@ -29,8 +29,8 @@ import com.cloud.utils.exception.CloudRuntimeException;
 // Holds the management server ID and shares it with other CloudStack components
 public class ManagementServerNode extends AdapterBase implements SystemIntegrityChecker {
 
-    // Load the ID once and keep the same value for the life of this process
-    private static final long s_nodeId = ManagementServerId.get();
+    // Keep the ID after it has been loaded successfully
+    private static Long s_nodeId;
 
     // Register this component to run early during CloudStack startup
     public ManagementServerNode() {
@@ -40,13 +40,16 @@ public class ManagementServerNode extends AdapterBase implements SystemIntegrity
     // A valid server ID must be greater than zero
     @Override
     public void check() {
-        if (s_nodeId <= 0) {
+        if (getManagementServerId() <= 0) {
             throw new CloudRuntimeException("Unable to get the management server node id");
         }
     }
 
     // Other components call this to get the same server ID
-    public static long getManagementServerId() {
+    public static synchronized long getManagementServerId() {
+        if (s_nodeId == null) {
+            s_nodeId = ManagementServerId.get();
+        }
         return s_nodeId;
     }
 

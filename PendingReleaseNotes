@@ -43,7 +43,8 @@ example.ver.1 > example.ver.2:
 4.22.1.0 > 4.22.2.0:
   * Management servers now reuse a saved ID after restarts, so network interface
     reordering does not change their identity. Keep the ID file during upgrades
-    and restores. See INSTALL.md for the file location and ID settings.
+    and restores. On the first start without a file, reuse the most recently
+    used ID for this server IP from mshost. See INSTALL.md for details.
   * Old non-Up management server records no longer cause agents to avoid an IP
     that also has an Up record.
 
