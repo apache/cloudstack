@@ -134,6 +134,49 @@ public class ManagementServerIdRecoveryTest {
         }
     }
 
+    // Read the recorded IP without changing the server record
+    @Test
+    public void readsIpForExistingId() throws SQLException {
+        checkRecordedIp(true, false);
+    }
+
+    // A fresh ID has no recorded IP yet
+    @Test
+    public void missingIdHasNoRecordedIp() throws SQLException {
+        checkRecordedIp(false, false);
+    }
+
+    // A broken lookup must not let a possible clone continue
+    @Test
+    public void recordedIpLookupFailureStopsStartup() throws SQLException {
+        checkRecordedIp(false, true);
+    }
+
+    private void checkRecordedIp(boolean exists, boolean fail) throws SQLException {
+        TransactionLegacy transaction = mock(TransactionLegacy.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        try (MockedStatic<TransactionLegacy> transactions = mockStatic(TransactionLegacy.class)) {
+            transactions.when(() -> TransactionLegacy.open("CheckManagementServerIdentity")).thenReturn(transaction);
+            when(transaction.prepareStatement("SELECT service_ip FROM mshost WHERE msid = ?")).thenReturn(statement);
+            if (fail) {
+                when(statement.executeQuery()).thenThrow(new SQLException("Unavailable"));
+                assertThrows(CloudRuntimeException.class, () -> new ManagementServerIdProviderImpl().findServiceIp(111L));
+            } else {
+                when(statement.executeQuery()).thenReturn(records);
+                when(records.next()).thenReturn(exists);
+                if (exists) {
+                    when(records.getString("service_ip")).thenReturn(" 192.0.2.1 ");
+                    assertEquals("192.0.2.1", new ManagementServerIdProviderImpl().findServiceIp(111L).get());
+                } else {
+                    assertFalse(new ManagementServerIdProviderImpl().findServiceIp(111L).isPresent());
+                }
+            }
+            verify(statement).setLong(1, 111L);
+            verify(statement).close();
+            verify(transaction).close();
+        }
+    }
+
     // Make sure the ID helper can discover the real database lookup
     @Test
     public void databaseProviderIsDiscoverable() {

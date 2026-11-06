@@ -23,6 +23,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.Objects;
 import java.util.OptionalLong;
+import java.util.Optional;
 
 import org.apache.cloudstack.utils.identity.ManagementServerIdProvider;
 
@@ -36,7 +37,7 @@ public class ManagementServerIdProviderImpl implements ManagementServerIdProvide
     @Override
     public OptionalLong findExistingId() {
         // Use the same IP setting and default as the cluster manager
-        String serviceIp = DbProperties.getDbProperties().getProperty("cluster.node.IP", "127.0.0.1").trim();
+        String serviceIp = getServiceIp();
         try (TransactionLegacy transaction = TransactionLegacy.open("RecoverManagementServerId");
                 PreparedStatement statement = transaction.prepareStatement(FIND_EXISTING_ID)) {
             statement.setString(1, serviceIp);
@@ -46,6 +47,25 @@ public class ManagementServerIdProviderImpl implements ManagementServerIdProvide
         } catch (SQLException e) {
             // A broken database connection must not make us save a new ID
             throw new CloudRuntimeException("Unable to recover the management server ID for " + serviceIp, e);
+        }
+    }
+
+    @Override
+    public String getServiceIp() {
+        return DbProperties.getDbProperties().getProperty("cluster.node.IP", "127.0.0.1").trim();
+    }
+
+    @Override
+    public Optional<String> findServiceIp(long id) {
+        // Read only so a rejected clone cannot change the original server record
+        try (TransactionLegacy transaction = TransactionLegacy.open("CheckManagementServerIdentity");
+                PreparedStatement statement = transaction.prepareStatement("SELECT service_ip FROM mshost WHERE msid = ?")) {
+            statement.setLong(1, id);
+            try (ResultSet records = statement.executeQuery()) {
+                return records.next() ? Optional.of(records.getString("service_ip").trim()) : Optional.empty();
+            }
+        } catch (SQLException e) {
+            throw new CloudRuntimeException("Unable to check the recorded IP for management server ID " + id, e);
         }
     }
 

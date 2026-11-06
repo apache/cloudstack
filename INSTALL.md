@@ -214,6 +214,36 @@ If different IDs share the latest timestamp, startup stops. Check the matching
 records and use `management.server.id` to choose the intended ID. This override
 does not create an ID file, so keep it configured on later starts.
 
+### Copied servers and IP changes
+
+At startup, the server checks the chosen ID against `cloud.mshost`. If the ID
+is recorded with a different IP from `cluster.node.IP`, startup stops before
+registration and logs the ID, both IPs, and the settings below. The ID file and
+the database record stay unchanged until you make a choice. A database failure
+also stops startup. This check does not identify clones using the same IP, or
+IDs absent from this database; existing same-IP conflict checks still apply.
+
+Add the appropriate option to `JAVA_OPTS` before starting the service again:
+
+* **New cloned server:** set `-Dmanagement.server.id.reset.from=111`, replacing
+  `111` with the copied ID shown in the log. Remove any `management.server.id`
+  override first. The server creates a random positive ID not found in `mshost`
+  and atomically replaces its local ID file. It does not change the original
+  server's record. The setting only replaces that named old ID, so keeping it
+  temporarily does not create another ID on later starts. Remove it after a
+  successful start. Run the clone with its own IP and its own local disk, never
+  with the original server's shared ID file. A copied explicit ID override must
+  also be removed or deliberately replaced with a unique one.
+* **Same server moved to a new IP:** stop the original instance, then set
+  `-Dmanagement.server.id.previous.ip=192.0.2.1`, using the recorded old IP shown
+  in the log. The server keeps its ID and normal registration updates its IP.
+  Remove this confirmation after a successful start. A different recorded old
+  IP will still be rejected.
+
+These are startup settings, not an interactive prompt. Do not reset the ID of
+the original server during an ordinary restart or upgrade. Keep the copied ID
+file until you make the choice; deleting it can trigger recovery from `mshost`.
+
 ## Notes
 
 If you will be using Xen as your hypervisor, please download [vhd-util](https://download.cloudstack.org/tools/vhd-util)

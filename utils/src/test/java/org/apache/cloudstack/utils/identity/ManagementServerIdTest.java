@@ -176,7 +176,7 @@ public class ManagementServerIdTest {
         String previousFile = System.getProperty("management.server.id.file");
         String previousId = System.getProperty("management.server.id");
         Path path = folder.newFile("id").toPath();
-        try {
+        try (ProviderMock lookup = new ProviderMock()) {
             System.setProperty("management.server.id.file", path.toString());
             System.clearProperty("management.server.id");
             Files.writeString(path, "42\n", StandardCharsets.UTF_8);
@@ -248,6 +248,176 @@ public class ManagementServerIdTest {
         } finally {
             restoreProperty("management.server.id.file", previousFile);
             restoreProperty("management.server.id", previousId);
+        }
+    }
+
+    // Keep the ID when the database already records this server IP
+    @Test
+    public void matchingIpIsAllowed() {
+        ManagementServerId.validate(111L, provider("192.0.2.1", "192.0.2.1"), null);
+    }
+
+    // Stop a possible clone and tell the admin the two choices
+    @Test
+    public void differentIpRequiresExplicitChoice() {
+        CloudRuntimeException error = assertThrows(CloudRuntimeException.class,
+                () -> ManagementServerId.validate(111L, provider("192.0.2.1", "192.0.2.2"), null));
+        assertTrue(error.getMessage().contains("192.0.2.1"));
+        assertTrue(error.getMessage().contains("192.0.2.2"));
+        assertTrue(error.getMessage().contains("reset.from=111"));
+        assertTrue(error.getMessage().contains("previous.ip=192.0.2.1"));
+    }
+
+    // The original server may keep its ID after confirming its recorded old IP
+    @Test
+    public void confirmedIpMoveKeepsIdentity() {
+        ManagementServerId.validate(111L, provider("192.0.2.1", "192.0.2.2"), "192.0.2.1");
+        assertThrows(CloudRuntimeException.class,
+                () -> ManagementServerId.validate(111L, provider("192.0.2.1", "192.0.2.2"), "192.0.2.3"));
+    }
+
+    // An ID that has not been registered yet is allowed
+    @Test
+    public void unregisteredIdIsAllowed() {
+        ManagementServerId.validate(222L, provider("192.0.2.1", "192.0.2.2"), null);
+    }
+
+    // A rejected clone must keep the copied file untouched
+    @Test
+    public void rejectedCloneDoesNotChangeSavedId() throws IOException {
+        Path path = folder.newFile("copied-id").toPath();
+        Files.writeString(path, "111\n");
+        assertThrows(CloudRuntimeException.class, () -> ManagementServerId.load(path, null, unexpectedLookup(),
+                id -> ManagementServerId.validate(id, provider("192.0.2.1", "192.0.2.2"), null), null, unexpectedLookup()));
+        assertEquals("111\n", Files.readString(path));
+    }
+
+    // A conflicting first ID must not create a permanent file
+    @Test
+    public void rejectedInitialIdDoesNotCreateFile() {
+        assertThrows(CloudRuntimeException.class, () -> ManagementServerId.load(idFile(), null, () -> 111L,
+                id -> ManagementServerId.validate(id, provider("192.0.2.1", "192.0.2.2"), null), null, unexpectedLookup()));
+        assertFalse(Files.exists(idFile()));
+    }
+
+    // Replace the copied ID once and keep the replacement on later starts
+    @Test
+    public void cloneResetIsPersistentAndRepeatSafe() throws IOException {
+        Path path = folder.newFile("copied-id").toPath();
+        Files.writeString(path, "111\n");
+        ManagementServerIdProvider lookup = provider("192.0.2.1", "192.0.2.2");
+        assertEquals(222L, ManagementServerId.load(path, null, unexpectedLookup(),
+                id -> ManagementServerId.validate(id, lookup, null), "111", () -> 222L));
+        assertEquals("222\n", Files.readString(path));
+        assertEquals(222L, ManagementServerId.load(path, null, unexpectedLookup(),
+                id -> ManagementServerId.validate(id, lookup, null), "111", unexpectedLookup()));
+    }
+
+    // A reset needs a copied file and must not compete with an explicit ID
+    @Test
+    public void rejectsInvalidResetRequests() {
+        assertThrows(IllegalArgumentException.class, () -> ManagementServerId.load(idFile(), null,
+                unexpectedLookup(), id -> { }, "111", unexpectedLookup()));
+        assertThrows(IllegalArgumentException.class, () -> ManagementServerId.load(idFile(), "123",
+                unexpectedLookup(), id -> { }, "111", unexpectedLookup()));
+        assertThrows(IllegalArgumentException.class, () -> ManagementServerId.load(idFile(), null,
+                unexpectedLookup(), id -> { }, "bad", unexpectedLookup()));
+        assertFalse(Files.exists(idFile()));
+    }
+
+    // A bad replacement must leave the old file unchanged
+    @Test
+    public void rejectedReplacementKeepsOldFile() throws IOException {
+        Path path = folder.newFile("copied-id").toPath();
+        Files.writeString(path, "111\n");
+        assertThrows(IllegalArgumentException.class, () -> ManagementServerId.load(path, null,
+                unexpectedLookup(), id -> { }, "111", () -> 111L));
+        assertThrows(CloudRuntimeException.class, () -> ManagementServerId.load(path, null,
+                unexpectedLookup(), id -> { throw new CloudRuntimeException("Lookup failed"); }, "111", () -> 222L));
+        assertEquals("111\n", Files.readString(path));
+    }
+
+    // A failed replacement write must preserve the original ID file
+    @Test
+    public void failedResetWriteKeepsOldFile() throws IOException {
+        Path path = folder.newFile("copied-id").toPath();
+        Files.writeString(path, "111\n");
+        try (MockedStatic<FileChannel> channels = Mockito.mockStatic(FileChannel.class, Mockito.CALLS_REAL_METHODS)) {
+            channels.when(() -> FileChannel.open(Mockito.any(Path.class), Mockito.eq(java.nio.file.StandardOpenOption.WRITE)))
+                    .thenThrow(new IOException("Write failed"));
+            assertThrows(IOException.class, () -> ManagementServerId.load(path, null,
+                    unexpectedLookup(), id -> { }, "111", () -> 222L));
+        }
+        assertEquals("111\n", Files.readString(path));
+        assertEquals(222L, ManagementServerId.load(path, null, unexpectedLookup(), id -> { }, "111", () -> 222L));
+    }
+
+    // Skip zero and IDs that are already recorded in the database
+    @Test
+    public void choosesUnusedPositiveCloneId() {
+        ManagementServerIdProvider lookup = provider("192.0.2.1", "192.0.2.2");
+        java.util.Iterator<Long> values = List.of(0L, 111L, 222L).iterator();
+        assertEquals(222L, ManagementServerId.freshId(lookup, () -> values.next()));
+        assertThrows(CloudRuntimeException.class, () -> ManagementServerId.freshId(lookup, () -> 111L));
+    }
+
+    // The real settings must keep a moved server ID or reset a copied ID only once
+    @Test
+    public void startupSettingsHandleIpMoveAndCloneReset() throws IOException {
+        String oldFile = System.getProperty("management.server.id.file");
+        String oldId = System.getProperty("management.server.id");
+        String oldIp = System.getProperty("management.server.id.previous.ip");
+        String oldReset = System.getProperty("management.server.id.reset.from");
+        Path path = folder.newFile("copied-id").toPath();
+        Files.writeString(path, "111\n");
+        try (ProviderMock lookup = new ProviderMock()) {
+            Mockito.when(lookup.provider.findServiceIp(111L)).thenReturn(Optional.of("192.0.2.1"));
+            Mockito.when(lookup.provider.getServiceIp()).thenReturn("192.0.2.2");
+            System.setProperty("management.server.id.file", path.toString());
+            System.clearProperty("management.server.id");
+            System.clearProperty("management.server.id.previous.ip");
+            System.clearProperty("management.server.id.reset.from");
+            assertThrows(CloudRuntimeException.class, ManagementServerId::get);
+            assertEquals("111\n", Files.readString(path));
+            System.setProperty("management.server.id.previous.ip", "192.0.2.1");
+            assertEquals(111L, ManagementServerId.get());
+            System.clearProperty("management.server.id.previous.ip");
+            System.setProperty("management.server.id.reset.from", "111");
+            long replacement = ManagementServerId.get();
+            assertTrue(replacement > 0 && replacement != 111L);
+            assertEquals(Long.toString(replacement), Files.readString(path).trim());
+            assertEquals(replacement, ManagementServerId.get());
+        } finally {
+            restoreProperty("management.server.id.file", oldFile);
+            restoreProperty("management.server.id", oldId);
+            restoreProperty("management.server.id.previous.ip", oldIp);
+            restoreProperty("management.server.id.reset.from", oldReset);
+        }
+    }
+
+    private ManagementServerIdProvider provider(String recordedIp, String currentIp) {
+        ManagementServerIdProvider lookup = Mockito.mock(ManagementServerIdProvider.class);
+        Mockito.when(lookup.findServiceIp(111L)).thenReturn(Optional.of(recordedIp));
+        Mockito.when(lookup.getServiceIp()).thenReturn(currentIp);
+        return lookup;
+    }
+
+    // Supply a fake database lookup without opening a real database connection
+    private static class ProviderMock implements AutoCloseable {
+        final ManagementServerIdProvider provider = Mockito.mock(ManagementServerIdProvider.class);
+        final MockedStatic<ServiceLoader> services;
+
+        @SuppressWarnings("unchecked")
+        ProviderMock() {
+            ServiceLoader<ManagementServerIdProvider> loader = Mockito.mock(ServiceLoader.class);
+            Mockito.when(loader.findFirst()).thenReturn(Optional.of(provider));
+            services = Mockito.mockStatic(ServiceLoader.class);
+            services.when(() -> ServiceLoader.load(ManagementServerIdProvider.class)).thenReturn(loader);
+        }
+
+        @Override
+        public void close() {
+            services.close();
         }
     }
 

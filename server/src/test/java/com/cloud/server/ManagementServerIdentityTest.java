@@ -25,6 +25,12 @@ import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 import org.apache.cloudstack.utils.identity.ManagementServerNode;
+import java.util.Properties;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import com.cloud.utils.db.DbProperties;
+import com.cloud.utils.db.TransactionLegacy;
 import org.junit.Test;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -60,16 +66,57 @@ public class ManagementServerIdentityTest {
         checkSpringStartup(true);
     }
 
+    // A copied explicit ID must stop startup before the lock controller runs
+    @Test
+    public void springRejectsCopiedIdBeforeFirstConsumer() {
+        checkSpringStartup(false, "192.0.2.1", null, true);
+    }
+
+    // Confirming the recorded old IP lets the same server keep its ID
+    @Test
+    public void springAllowsConfirmedIpMove() {
+        checkSpringStartup(false, "192.0.2.1", "192.0.2.1", false);
+    }
+
+    // Confirming an unrelated IP must not bypass the conflict check
+    @Test
+    public void springRejectsWrongIpConfirmation() {
+        checkSpringStartup(false, "192.0.2.1", "192.0.2.3", true);
+    }
+
     private void checkSpringStartup(boolean invalid) {
+        checkSpringStartup(invalid, null, null, invalid);
+    }
+
+    private void checkSpringStartup(boolean invalid, String recordedIp, String confirmation, boolean expectFailure) {
         Object previousId = ReflectionTestUtils.getField(ManagementServerNode.class, "s_nodeId");
         String previousSetting = System.getProperty("management.server.id");
-        try (MockedStatic<Merovingian2> locks = mockStatic(Merovingian2.class);
+        String previousIp = System.getProperty("management.server.id.previous.ip");
+        Properties properties = new Properties();
+        properties.setProperty("cluster.node.IP", "192.0.2.2");
+        TransactionLegacy transaction = mock(TransactionLegacy.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        ResultSet records = mock(ResultSet.class);
+        try (MockedStatic<DbProperties> db = mockStatic(DbProperties.class);
+                MockedStatic<TransactionLegacy> transactions = mockStatic(TransactionLegacy.class);
+                MockedStatic<Merovingian2> locks = mockStatic(Merovingian2.class);
                 GenericApplicationContext context = new GenericApplicationContext()) {
+            db.when(DbProperties::getDbProperties).thenReturn(properties);
+            transactions.when(() -> TransactionLegacy.open("CheckManagementServerIdentity")).thenReturn(transaction);
+            when(transaction.prepareStatement("SELECT service_ip FROM mshost WHERE msid = ?")).thenReturn(statement);
+            when(statement.executeQuery()).thenReturn(records);
+            when(records.next()).thenReturn(recordedIp != null);
+            when(records.getString("service_ip")).thenReturn(recordedIp);
             ReflectionTestUtils.setField(ManagementServerNode.class, "s_nodeId", null);
             System.setProperty("management.server.id", invalid ? "invalid" : "123");
+            if (confirmation == null) {
+                System.clearProperty("management.server.id.previous.ip");
+            } else {
+                System.setProperty("management.server.id.previous.ip", confirmation);
+            }
             new XmlBeanDefinitionReader(context).loadBeanDefinitions(
                     "classpath:META-INF/cloudstack/system/spring-server-system-context.xml");
-            if (invalid) {
+            if (expectFailure) {
                 assertThrows(BeanCreationException.class, context::refresh);
                 locks.verifyNoInteractions();
             } else {
@@ -77,8 +124,15 @@ public class ManagementServerIdentityTest {
                 assertEquals(123L, ManagementServerNode.getManagementServerId());
                 locks.verify(() -> Merovingian2.createLockController(123L));
             }
+        } catch (SQLException e) {
+            throw new AssertionError(e);
         } finally {
             ReflectionTestUtils.setField(ManagementServerNode.class, "s_nodeId", previousId);
+            if (previousIp == null) {
+                System.clearProperty("management.server.id.previous.ip");
+            } else {
+                System.setProperty("management.server.id.previous.ip", previousIp);
+            }
             if (previousSetting == null) {
                 System.clearProperty("management.server.id");
             } else {

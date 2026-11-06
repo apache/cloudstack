@@ -45,6 +45,9 @@ example.ver.1 > example.ver.2:
     reordering does not change their identity. Keep the ID file during upgrades
     and restores. On the first start without a file, reuse the most recently
     used ID for this server IP from mshost. See INSTALL.md for details.
+  * Management server startup rejects IDs recorded at a different IP until an
+    operator confirms an IP move or requests a fresh ID for a cloned server.
+    See INSTALL.md for the startup settings and detection limits.
   * Old non-Up management server records no longer cause agents to avoid an IP
     that also has an Up record.
 
