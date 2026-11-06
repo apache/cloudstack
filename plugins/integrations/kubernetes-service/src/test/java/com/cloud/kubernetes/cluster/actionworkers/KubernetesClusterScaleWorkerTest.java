@@ -20,6 +20,7 @@ import com.cloud.kubernetes.cluster.KubernetesCluster;
 import com.cloud.kubernetes.cluster.KubernetesClusterVmMapVO;
 import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
 import com.cloud.kubernetes.cluster.KubernetesClusterVO;
+import com.cloud.kubernetes.cluster.dao.KubernetesClusterDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterVmMapDao;
 import com.cloud.network.dao.NetworkDao;
 import com.cloud.user.dao.AccountDao;
@@ -29,8 +30,11 @@ import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.utils.Pair;
 import com.cloud.utils.ssh.SshHelper;
 import com.cloud.vm.UserVmVO;
+import com.cloud.utils.exception.CloudRuntimeException;
+import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.dao.UserVmDao;
+import com.cloud.vm.dao.VMInstanceDao;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -43,9 +47,11 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Date;
 import java.util.Map;
+import java.util.Set;
 
 import static com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClusterNodeType.CONTROL;
 import static com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClusterNodeType.DEFAULT;
@@ -67,6 +73,7 @@ public class KubernetesClusterScaleWorkerTest {
     private NetworkDao networkDao;
     @Mock
     private AccountDao accountDao;
+    private VMInstanceDao vmInstanceDao;
 
     private KubernetesClusterScaleWorker worker;
 
@@ -80,6 +87,23 @@ public class KubernetesClusterScaleWorkerTest {
         worker.userVmDao = userVmDao;
         worker.networkDao = networkDao;
         worker.accountDao = accountDao;
+    }
+
+    @Test
+    public void testScaleClusterRefusedAfterStateChangeKeepsLaunchPermission() {
+        Mockito.when(kubernetesCluster.getState()).thenReturn(KubernetesCluster.State.Running);
+        KubernetesClusterScaleWorker spyWorker = Mockito.spy(new KubernetesClusterScaleWorker(kubernetesCluster,
+                new java.util.HashMap<>(), 5L, null, false, null, null, clusterManager));
+        Mockito.doNothing().when(spyWorker).init();
+        KubernetesClusterVO current = Mockito.mock(KubernetesClusterVO.class);
+        Mockito.when(current.getState()).thenReturn(KubernetesCluster.State.Scaling);
+        spyWorker.kubernetesClusterDao = Mockito.mock(KubernetesClusterDao.class);
+        Mockito.when(spyWorker.kubernetesClusterDao.findById(Mockito.anyLong())).thenReturn(current);
+
+        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class, spyWorker::scaleCluster);
+
+        Assert.assertTrue(e.getMessage().contains("went from Running to Scaling state"));
+        Mockito.verify(spyWorker, Mockito.never()).deleteTemplateLaunchPermission();
     }
 
     @Test
@@ -149,6 +173,7 @@ public class KubernetesClusterScaleWorkerTest {
         KubernetesCluster kubernetesCluster = Mockito.mock(KubernetesCluster.class);
         KubernetesClusterManagerImpl clusterManager = Mockito.mock(KubernetesClusterManagerImpl.class);
         KubernetesClusterScaleWorker worker = new KubernetesClusterScaleWorker(kubernetesCluster, new java.util.HashMap<>(), 2L, null, false, null, null, clusterManager);
+        worker.vmInstanceDao = vmInstanceDao;
         KubernetesClusterScaleWorker spyWorker = Mockito.spy(worker);
 
         KubernetesClusterVmMapVO vm1 = Mockito.mock(KubernetesClusterVmMapVO.class);
@@ -179,6 +204,7 @@ public class KubernetesClusterScaleWorkerTest {
         KubernetesCluster kubernetesCluster = Mockito.mock(KubernetesCluster.class);
 
         KubernetesClusterScaleWorker worker = new KubernetesClusterScaleWorker(kubernetesCluster, new java.util.HashMap<>(), 3L, null, false, null, null, clusterManager);
+        worker.vmInstanceDao = vmInstanceDao;
         KubernetesClusterScaleWorker spyWorker = Mockito.spy(worker);
 
         KubernetesClusterVmMapVO vm1 = Mockito.mock(KubernetesClusterVmMapVO.class);
@@ -471,5 +497,46 @@ public class KubernetesClusterScaleWorkerTest {
     @Test
     public void getKubernetesNodesIsNullWhenNoNodeIsListed() {
         Assert.assertNull(listNodes(new Pair<>(true, "")));
+    private KubernetesClusterVmMapVO mockWorkerVmMap(long vmId, VirtualMachine.State state) {
+        Mockito.lenient().when(vmMap.isExternalNode()).thenReturn(false);
+        Mockito.lenient().when(vmMap.isControlNode()).thenReturn(false);
+        Mockito.lenient().when(vmMap.isEtcdNode()).thenReturn(false);
+        VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+        Mockito.lenient().when(vmInstanceDao.findById(vmId)).thenReturn(vm);
+    public void testGetWorkerNodesToRemovePrefersNodesDown() {
+        KubernetesClusterScaleWorker worker = new KubernetesClusterScaleWorker(kubernetesCluster, new java.util.HashMap<>(), 2L, null, false, null, null, clusterManager);
+        worker.vmInstanceDao = vmInstanceDao;
+        KubernetesClusterVmMapVO vm1 = mockWorkerVmMap(1L, VirtualMachine.State.Running);
+        KubernetesClusterVmMapVO vm2 = mockWorkerVmMap(2L, VirtualMachine.State.Stopped);
+        KubernetesClusterVmMapVO vm3 = mockWorkerVmMap(3L, VirtualMachine.State.Running);
+        KubernetesClusterVmMapVO vm4 = mockWorkerVmMap(4L, VirtualMachine.State.Running);
+        Mockito.doReturn(Arrays.asList(vm1, vm2, vm3, vm4)).when(spyWorker).getKubernetesClusterVMMaps();
+        List<KubernetesClusterVmMapVO> toRemove = spyWorker.getWorkerNodesToRemove();
+        // The stopped node goes first, then the last running node as before
+        Assert.assertEquals(2, toRemove.size());
+        Assert.assertTrue(toRemove.contains(vm2));
+        Assert.assertTrue(toRemove.contains(vm4));
+    public void testGetDownNodeCountIgnoresEtcdNodes() {
+        KubernetesClusterScaleWorker worker = new KubernetesClusterScaleWorker(kubernetesCluster, new java.util.HashMap<>(), 2L, null, false, null, null, clusterManager);
+        worker.vmInstanceDao = vmInstanceDao;
+        KubernetesClusterVmMapVO running = mockWorkerVmMap(1L, VirtualMachine.State.Running);
+        KubernetesClusterVmMapVO stopped = mockWorkerVmMap(2L, VirtualMachine.State.Stopped);
+        KubernetesClusterVmMapVO etcd = mockWorkerVmMap(3L, VirtualMachine.State.Stopped);
+        Mockito.when(etcd.isEtcdNode()).thenReturn(true);
+        Mockito.doReturn(Arrays.asList(running, stopped, etcd)).when(spyWorker).getKubernetesClusterVMMaps();
+        Assert.assertEquals(1L, spyWorker.getDownNodeCount(Collections.emptySet()));
+        // Newly provisioned VMs aren't left out of the ready nodes
+        Assert.assertEquals(0L, spyWorker.getDownNodeCount(Set.of(2L)));
+    public void testIsVmDown() {
+        Assert.assertTrue(KubernetesClusterScaleWorker.isVmDown(VirtualMachine.State.Stopped));
+        Assert.assertTrue(KubernetesClusterScaleWorker.isVmDown(VirtualMachine.State.Shutdown));
+        Assert.assertTrue(KubernetesClusterScaleWorker.isVmDown(VirtualMachine.State.Error));
+        Assert.assertTrue(KubernetesClusterScaleWorker.isVmDown(VirtualMachine.State.Destroyed));
+        Assert.assertTrue(KubernetesClusterScaleWorker.isVmDown(VirtualMachine.State.Expunging));
+        // The VM may still be running in these
+        Assert.assertFalse(KubernetesClusterScaleWorker.isVmDown(VirtualMachine.State.Running));
+        Assert.assertFalse(KubernetesClusterScaleWorker.isVmDown(VirtualMachine.State.Migrating));
+        Assert.assertFalse(KubernetesClusterScaleWorker.isVmDown(VirtualMachine.State.Unknown));
+        Assert.assertFalse(KubernetesClusterScaleWorker.isVmDown(VirtualMachine.State.Starting));
     }
 }
