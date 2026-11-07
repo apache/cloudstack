@@ -255,7 +255,7 @@ public class KubernetesClusterUpgradeWorker extends KubernetesClusterActionWorke
         filterOutManualUpgradeNodesFromClusterUpgrade();
         Map<Long, Pair<String, Integer>> nodeSshIpPorts = resolveNodeSshIpPorts();
         retrieveScriptFiles();
-        stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.UpgradeRequested);
+        transitToOperationState(KubernetesCluster.Event.UpgradeRequested);
         attachIsoKubernetesVMs(clusterVMs, upgradeVersion);
         upgradeKubernetesClusterNodes(nodeSshIpPorts);
         detachIsoKubernetesVMs(clusterVMs);
