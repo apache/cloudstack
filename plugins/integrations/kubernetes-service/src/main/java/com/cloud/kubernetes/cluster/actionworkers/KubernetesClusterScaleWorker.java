@@ -17,7 +17,6 @@
 
 package com.cloud.kubernetes.cluster.actionworkers;
 
-import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -101,7 +100,9 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
     private Long minSize;
     private Long maxSize;
     private Boolean isAutoscalingEnabled;
-    private long scaleTimeoutTime;
+    protected long scaleTimeoutTime;
+    /** How many times to try to drain a node that is being removed, as scale-down did before. */
+    private static final int SCALE_DOWN_DRAIN_ATTEMPTS = 3;
 
     public KubernetesClusterScaleWorker(final KubernetesCluster kubernetesCluster, final KubernetesClusterManagerImpl clusterManager) {
         super(kubernetesCluster, clusterManager);
@@ -377,51 +378,92 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
     }
 
     /**
-     * Drains the node, then deletes the node object. A node whose VM is down is not drained: the VM
-     * runs no pods, and draining its NotReady node would wait for pod deletions that the node can
-     * never confirm. Deleting the node object is enough.
+     * Deletes the Kubernetes node object of a VM that is being removed from the cluster. The node has been drained
+     * already, see {@link #drainNodesToRemove(List)}. A failed attempt is retried after waiting.
      */
     private boolean removeKubernetesClusterNode(final String ipAddress, final int port, final UserVm userVm, final int retries, final int waitDuration) {
-        File pkFile = getManagementServerSshPublicKeyFile();
-        int retryCounter = 0;
-        String hostName = userVm.getHostName();
-        if (StringUtils.isNotEmpty(hostName)) {
-            hostName = hostName.toLowerCase();
-        }
-        final boolean drain = !isVmDown(userVm.getState());
-        while (retryCounter < retries) {
-            retryCounter++;
+        final String hostName = getKubernetesNodeName(userVm);
+        for (int attempt = 1; attempt <= retries; attempt++) {
+            if (attempt > 1 && !sleepBeforeRetry(waitDuration)) {
+                break;
+            }
             try {
-                if (drain) {
-                    Pair<Boolean, String> result = SshHelper.sshExecute(ipAddress, port, getControlNodeLoginUser(),
-                            pkFile, null, String.format("sudo /opt/bin/kubectl drain %s --ignore-daemonsets --delete-emptydir-data", hostName),
-                            10000, 10000, 60000);
-                    if (!result.first()) {
-                        logger.warn("Draining node: {} on VM: {} in Kubernetes cluster: {} unsuccessful", hostName, userVm, kubernetesCluster);
-                        break;
-                    }
-                }
-                Pair<Boolean, String> result = SshHelper.sshExecute(ipAddress, port, getControlNodeLoginUser(),
-                        pkFile, null, String.format("sudo /opt/bin/kubectl delete node %s", hostName),
-                        10000, 10000, 30000);
+                Pair<Boolean, String> result = executeSshCommand(ipAddress, port,
+                        String.format("sudo /opt/bin/kubectl delete node %s --ignore-not-found", hostName), 10000, 10000, 30000);
                 if (result.first()) {
                     return true;
                 }
-                logger.warn("Deleting node: {} on VM: {} in Kubernetes cluster: {} unsuccessful", hostName, userVm, kubernetesCluster);
-                break;
+                logger.warn("Deleting node: {} on VM: {} in Kubernetes cluster: {} unsuccessful: {}", hostName, userVm, kubernetesCluster, result.second());
             } catch (Exception e) {
-                String msg = String.format("Failed to remove Kubernetes cluster: %s node: %s on VM: %s", kubernetesCluster, hostName, userVm);
-                logger.warn(msg, e);
+                logger.warn("Failed to remove Kubernetes cluster: {} node: {} on VM: {}", kubernetesCluster, hostName, userVm, e);
             }
-            try {
-                Thread.sleep(waitDuration);
-            } catch (InterruptedException ie) {
-                logger.error("Error while waiting for Kubernetes cluster: {} node: {} on VM: {} removal", kubernetesCluster, hostName, userVm, ie);
-            }
-            retryCounter++;
         }
         return false;
     }
+
+    /**
+     * Drains the nodes that are being removed, before any of them is removed. All of them are cordoned first, so
+     * that the pods evicted from one are not moved to another one that is going away. If a node can't be drained,
+     * the nodes cordoned here are uncordoned, while a node cordoned by someone else stays cordoned, and the
+     * scale-down stops with nothing removed. The nodes are still working members of the cluster, so the cluster goes
+     * back to the state it was in, Running or Stopped, or Alert for a cluster scaled from Alert, and the scale fails.
+     * A node whose VM is down is neither cordoned nor drained: the VM runs no pods, and draining its NotReady node
+     * would wait for pod deletions that the node can never confirm. Deleting the node object is enough.
+     *
+     * @return the nodes that were cordoned here, as opposed to the ones that were cordoned already
+     */
+    protected List<UserVmVO> drainNodesToRemove(final List<UserVmVO> vms) throws CloudRuntimeException {
+        List<UserVmVO> cordoned = new ArrayList<>();
+        String failure = null;
+        for (UserVmVO vm : vms) {
+            if (isVmDown(vm.getState())) {
+                continue;
+            }
+            final boolean cordonedAlready = isNodeCordoned(vm);
+            String output;
+            try {
+                Pair<Boolean, String> result = executeSshCommand(publicIpAddress, sshPort,
+                        String.format("sudo /opt/bin/kubectl cordon %s", getKubernetesNodeName(vm)), 10000, 10000, 30000);
+                if (result.first()) {
+                    if (!cordonedAlready) {
+                        cordoned.add(vm);
+                    }
+                    continue;
+                }
+                output = result.second();
+            } catch (Exception e) {
+                output = e.getMessage();
+            }
+            failure = String.format("unable to cordon Kubernetes node: %s on VM: %s: %s", getKubernetesNodeName(vm), vm, output);
+            break;
+        }
+        if (failure == null) {
+            for (UserVmVO vm : vms) {
+                if (isVmDown(vm.getState())) {
+                    continue;
+                }
+                if (System.currentTimeMillis() > scaleTimeoutTime) {
+                    failure = String.format("scaling action timed out before Kubernetes node: %s on VM: %s was drained", getKubernetesNodeName(vm), vm);
+                    break;
+                }
+                Pair<Boolean, String> drained = drainKubernetesClusterNode(publicIpAddress, sshPort, vm, SCALE_DOWN_DRAIN_ATTEMPTS, DRAIN_RETRY_WAIT, scaleTimeoutTime);
+                if (!drained.first()) {
+                    failure = String.format("unable to drain Kubernetes node: %s on VM: %s: %s", getKubernetesNodeName(vm), vm, drained.second());
+                    break;
+                }
+            }
+        }
+        if (failure == null) {
+            return cordoned;
+        }
+        uncordonNodes(cordoned);
+        String message = String.format("Scaling failed for Kubernetes cluster %s, %s. No node was removed", kubernetesCluster, failure);
+        logger.error(message);
+        stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.State.Alert.equals(originalState) ?
+                KubernetesCluster.Event.OperationFailed : KubernetesCluster.Event.OperationSucceeded);
+        throw new CloudRuntimeException(message);
+    }
+
 
     private void validateKubernetesClusterScaleOfferingParameters() throws CloudRuntimeException {
         if (KubernetesCluster.State.Created.equals(originalState)) {
@@ -515,49 +557,44 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
                     "cluster %s, unable to update network rules", kubernetesCluster),
                     kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed, e);
         }
-        for (KubernetesClusterVmMapVO vmMapVO : vmMaps) {
-            UserVmVO userVM = userVmDao.findById(vmMapVO.getVmId());
-            List<PortForwardingRuleVO> nodeSshRules = sshIp == null ? Collections.emptyList()
-                    : listNodeSshPortForwardingRules(sshIp, vmMapVO.getVmId());
-            logger.info("Removing vm {} from cluster {}", userVM, kubernetesCluster);
-            if (!removeKubernetesClusterNode(publicIpAddress, sshPort, userVM, 3, 30000)) {
-                logTransitStateAndThrow(Level.ERROR, String.format("Scaling failed for Kubernetes" +
-                        " cluster %s, failed to remove Kubernetes node: %s running on VM : %s",
-                        kubernetesCluster, userVM.getHostName(), userVM), kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
-            }
-            CallContext vmContext = CallContext.register(CallContext.current(),
-                    ApiCommandResourceType.VirtualMachine);
-            vmContext.setEventResourceId(userVM.getId());
-            try {
-                UserVm vm = userVmService.destroyVm(userVM.getId(), true);
-                if (!userVmManager.expunge(userVM)) {
-                    logTransitStateAndThrow(Level.ERROR, String.format("Scaling Kubernetes cluster %s failed, unable to expunge VM '%s'."
-                            , kubernetesCluster, vm), kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
+        List<UserVmVO> vms = vmMaps.stream().map(vmMapVO -> userVmDao.findById(vmMapVO.getVmId())).collect(Collectors.toList());
+        List<UserVmVO> cordoned = drainNodesToRemove(vms);
+        // Index of the first VM whose Kubernetes node is still in the cluster
+        int firstInCluster = 0;
+        try {
+            for (int i = 0; i < vmMaps.size(); i++) {
+                // No timeout check here: the nodes are drained, and stopping part way would leave the cluster
+                // with some of them removed and the node count not updated
+                UserVmVO userVM = vms.get(i);
+                List<PortForwardingRuleVO> nodeSshRules = sshIp == null ? Collections.emptyList()
+                        : listNodeSshPortForwardingRules(sshIp, vmMaps.get(i).getVmId());
+                logger.info("Removing vm {} from cluster {}", userVM, kubernetesCluster);
+                if (!removeKubernetesClusterNode(publicIpAddress, sshPort, userVM, 3, 30000)) {
+                    logTransitStateAndThrow(Level.ERROR, String.format("Scaling failed for Kubernetes" +
+                            " cluster %s, failed to remove Kubernetes node: %s running on VM : %s",
+                            kubernetesCluster, userVM.getHostName(), userVM), kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
                 }
-            } catch (ResourceUnavailableException e) {
-                logTransitStateAndThrow(Level.ERROR, String.format("Scaling Kubernetes cluster %s failed, unable to remove VM ID: %s",
-                        kubernetesCluster, userVM), kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed, e);
-            } finally {
-                CallContext.unregister();
-            }
-            boolean sshRulesRemoved = true;
-            if (sshIp != null) {
-                try {
-                    sshRulesRemoved = removeNodeSshRules(sshIp, nodeSshRules, network.getVpcId() == null);
-                } catch (RuntimeException e) {
-                    logger.error("Failed to remove the SSH network rules of VM {} of Kubernetes cluster {}", userVM, kubernetesCluster, e);
-                    sshRulesRemoved = false;
+                firstInCluster = i + 1;
+                destroyRemovedNodeVm(vmMaps.get(i), userVM);
+                boolean sshRulesRemoved = true;
+                if (sshIp != null) {
+                    try {
+                        sshRulesRemoved = removeNodeSshRules(sshIp, nodeSshRules, network.getVpcId() == null);
+                    } catch (RuntimeException e) {
+                        logger.error("Failed to remove the SSH network rules of VM {} of Kubernetes cluster {}", userVM, kubernetesCluster, e);
+                        sshRulesRemoved = false;
+                    }
+                }
+                if (!sshRulesRemoved) {
+                    logTransitStateAndThrow(Level.ERROR, String.format("Scaling Kubernetes cluster %s failed, unable to remove the SSH network rules of VM %s",
+                            kubernetesCluster, userVM), kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
                 }
             }
-            kubernetesClusterVmMapDao.expunge(vmMapVO.getId());
-            if (!sshRulesRemoved) {
-                logTransitStateAndThrow(Level.ERROR, String.format("Scaling Kubernetes cluster %s failed, unable to remove the SSH network rules of VM %s",
-                        kubernetesCluster, userVM), kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
-            }
-            if (System.currentTimeMillis() > scaleTimeoutTime) {
-                logTransitStateAndThrow(Level.WARN, String.format("Scaling Kubernetes cluster %s failed, scaling action timed out",
-                        kubernetesCluster), kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
-            }
+        } catch (CloudRuntimeException e) {
+            // The nodes that are still in the cluster were drained above and would stay unschedulable
+            List<UserVmVO> inCluster = vms.subList(firstInCluster, vms.size());
+            uncordonNodes(cordoned.stream().filter(inCluster::contains).collect(Collectors.toList()));
+            throw e;
         }
 
         if (sshIp != null && network.getVpcId() == null) {
@@ -569,6 +606,26 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
                         kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed, e);
             }
         }
+    }
+
+    /** Destroys and expunges the VM of a node that has been deleted from the Kubernetes cluster. */
+    private void destroyRemovedNodeVm(final KubernetesClusterVmMapVO vmMapVO, final UserVmVO userVM) throws CloudRuntimeException {
+        CallContext vmContext = CallContext.register(CallContext.current(),
+                ApiCommandResourceType.VirtualMachine);
+        vmContext.setEventResourceId(userVM.getId());
+        try {
+            UserVm vm = userVmService.destroyVm(userVM.getId(), true);
+            if (!userVmManager.expunge(userVM)) {
+                logTransitStateAndThrow(Level.ERROR, String.format("Scaling Kubernetes cluster %s failed, unable to expunge VM '%s'."
+                        , kubernetesCluster, vm), kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
+            }
+        } catch (ResourceUnavailableException e) {
+            logTransitStateAndThrow(Level.ERROR, String.format("Scaling Kubernetes cluster %s failed, unable to remove VM ID: %s",
+                    kubernetesCluster, userVM), kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed, e);
+        } finally {
+            CallContext.unregister();
+        }
+        kubernetesClusterVmMapDao.expunge(vmMapVO.getId());
     }
 
     private void scaleDownKubernetesClusterSize() throws CloudRuntimeException {

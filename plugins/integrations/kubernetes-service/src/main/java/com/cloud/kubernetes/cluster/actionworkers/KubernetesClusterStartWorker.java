@@ -972,8 +972,10 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
     }
 
     /**
-     * Marks a cluster in Alert as Running once it is healthy, unless an operation started on it while the checks ran:
-     * that operation now owns the cluster's state, and completing it here would end that state early.
+     * Moves a cluster in Alert back to Running when all of its nodes are Ready and its API server, kubeconfig and
+     * dashboard are available. The cluster is left as it is if an operation started on it while the checks ran, for
+     * example a retry of an upgrade: that operation now owns the cluster's state, and completing it here would end that
+     * state early.
      */
     public boolean reconcileAlertCluster() {
         init();
