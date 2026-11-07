@@ -47,6 +47,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.Vector;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import javax.naming.ConfigurationException;
 import javax.xml.parsers.ParserConfigurationException;
@@ -1401,14 +1403,16 @@ public abstract class CitrixResourceBase extends ServerResourceBase implements S
 
         Map<String, String> guestOsDetails = vmSpec.getGuestOsDetails();
 
-        if (guestOsDetails != null) {
-            if (guestOsDetails.containsKey("xenserver.dynamicMin")) {
-                recommendedMemoryMin = Long.parseLong(guestOsDetails.get("xenserver.dynamicMin"));
-            }
+        if (guestOsDetails != null && guestOsDetails.containsKey("xenserver.dynamicMin")) {
+            recommendedMemoryMin = Long.parseLong(guestOsDetails.get("xenserver.dynamicMin"));
+        }
 
-            if (guestOsDetails.containsKey("xenserver.dynamicMax")) {
-                recommendedMemoryMax = Long.parseLong(guestOsDetails.get("xenserver.dynamicMax"));
-            }
+        if (guestOsDetails != null && guestOsDetails.containsKey("xenserver.dynamicMax")) {
+            // The guest OS detail takes precedence
+            recommendedMemoryMax = Long.parseLong(guestOsDetails.get("xenserver.dynamicMax"));
+        } else {
+            // Otherwise use the template's recommended memory-static-max
+            recommendedMemoryMax = getTemplateRecommendedMemoryMax(vmr);
         }
 
         if (isDmcEnabled(conn, host) && vmSpec.isEnableDynamicallyScaleVm()) {
@@ -3319,6 +3323,22 @@ public abstract class CitrixResourceBase extends ServerResourceBase implements S
             return dynamicMaxRam;
         }
         return staticMax;
+    }
+
+    /**
+     * Returns the memory-static-max restriction from the template's XenServer recommendations,
+     * or 0 when the template has none.
+     */
+    private long getTemplateRecommendedMemoryMax(final VM.Record templateRecord) {
+        final String recommendations = templateRecord.recommendations;
+        if (recommendations == null || recommendations.isEmpty()) {
+            return 0L;
+        }
+        final Matcher matcher = Pattern.compile("<restriction field=\"memory-static-max\" max=\"(\\d+)\"").matcher(recommendations);
+        if (matcher.find()) {
+            return Long.parseLong(matcher.group(1));
+        }
+        return 0L;
     }
 
     private long getStaticMin(final String os, final boolean b, final long dynamicMinRam, final long dynamicMaxRam, final long recommendedValue) {
