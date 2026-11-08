@@ -30,4 +30,6 @@ public interface KubernetesClusterAffinityGroupMapDao extends GenericDao<Kuberne
     int removeByClusterId(long clusterId);
 
     List<KubernetesClusterAffinityGroupMapVO> listByAffinityGroupId(long affinityGroupId);
+
+    int removeByClusterIdAndNodeType(long clusterId, String nodeType);
 }
