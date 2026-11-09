@@ -993,6 +993,14 @@ public class KubernetesClusterActionWorker {
     }
 
     /**
+     * Whether the rule is on the given public IP address.
+     */
+    protected boolean isRuleOnAddress(final PortForwardingRuleVO rule, final String address) {
+        IPAddressVO ip = ipAddressDao.findById(rule.getSourceIpAddressId());
+        return ip != null && ip.getAddress() != null && ip.getAddress().addr().equals(address);
+    }
+
+    /**
      * Moves the cluster on with the given event. Once this worker has started its operation with
      * {@link #transitToOperationState}, it only moves the cluster out of the state that the operation last moved it
      * to: a cluster it never moved, or that has moved on since, may be held by another operation by now.
