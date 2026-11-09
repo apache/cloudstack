@@ -48,6 +48,23 @@ fi
 ISO_MOUNT_DIR=/mnt/k8sdisk
 BINARIES_DIR=${ISO_MOUNT_DIR}/
 
+unmount_iso() {
+  while mountpoint -q "${ISO_MOUNT_DIR}"; do
+    if ! umount "${ISO_MOUNT_DIR}" && ! umount -l "${ISO_MOUNT_DIR}"; then
+      echo "Warning: Unable to unmount ${ISO_MOUNT_DIR}"
+      return 0
+    fi
+  done
+  if [ -d "${ISO_MOUNT_DIR}" ] && ! rmdir "${ISO_MOUNT_DIR}"; then
+    echo "Warning: Unable to remove ${ISO_MOUNT_DIR}"
+  fi
+}
+
+# An attempt that failed after mounting the ISO leaves it mounted. Mounting it again stacks a second mount on top, and
+# the cleanup at the end then fails.
+unmount_iso
+trap unmount_iso EXIT
+
 OFFLINE_INSTALL_ATTEMPT_SLEEP=5
 MAX_OFFLINE_INSTALL_ATTEMPTS=10
 offline_attempts=1
@@ -160,7 +177,7 @@ if [ -d "$BINARIES_DIR" ]; then
     fi
   fi
 
-  umount "${ISO_MOUNT_DIR}" && rmdir "${ISO_MOUNT_DIR}"
+  unmount_iso
   if [ "$EJECT_ISO_FROM_OS" = true ] && [ "$iso_drive_path" != "" ]; then
     eject "${iso_drive_path}"
   fi
