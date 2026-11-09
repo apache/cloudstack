@@ -1631,8 +1631,13 @@ class IpTablesExecutor:
         rvpn = CsRemoteAccessVpn("remoteaccessvpn", self.config)
         rvpn.process()
 
-        lb = CsLoadBalancer("loadbalancer", self.config)
-        lb.process()
+        # The flushes above emptied the IPv6 and egress rules, so finish the firewall before failing on a load balancer error
+        lb_error = None
+        try:
+            CsLoadBalancer("loadbalancer", self.config).process()
+        except Exception as e:
+            logging.error("Load balancer config failed, applying the firewall before failing: %s" % e)
+            lb_error = e
 
         logging.debug("Configuring iptables rules")
         nf = CsNetfilters()
@@ -1665,6 +1670,9 @@ class IpTablesExecutor:
 
         # Save nftables configuration
         CsHelper.save_iptables("nft list ruleset", "/etc/iptables/rules.nftables")
+
+        if lb_error:
+            raise lb_error
 
 def main(argv):
     # The file we are currently processing, if it is "cmd_line.json" everything will be processed.
