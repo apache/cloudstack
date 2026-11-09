@@ -53,6 +53,10 @@ import com.cloud.agent.api.to.VirtualMachineTO;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.VolumeDao;
+import org.apache.cloudstack.engine.subsystem.api.storage.VolumeService;
+import com.cloud.event.UsageEventUtils;
+import com.cloud.event.EventTypes;
+import org.mockito.MockedStatic;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
@@ -86,6 +90,9 @@ public class StorageSystemDataMotionStrategyTest {
     private ImageStore destinationStore;
     @Mock
     private PrimaryDataStoreDao primaryDataStoreDao;
+    @Mock
+    private VolumeService volumeService;
+
     @Mock
     private VolumeDao volumeDao;
     @Mock
