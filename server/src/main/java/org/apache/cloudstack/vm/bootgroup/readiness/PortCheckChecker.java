@@ -158,6 +158,10 @@ public class PortCheckChecker implements ReadinessChecker {
             return logAndReturn(rule, vm, new Result(InstanceBootGroupReadinessRule.Status.Error, "No answer from the VR's host"));
         }
 
+        if (!(answer instanceof InstanceReadinessCheckAnswer)) {
+            return logAndReturn(rule, vm, new Result(InstanceBootGroupReadinessRule.Status.Error,
+                    "Unexpected answer type from the VR's host: " + answer.getClass().getSimpleName()));
+        }
         Map<String, String> executionDetails = ((InstanceReadinessCheckAnswer) answer).getExecutionDetails();
         String exitCode = executionDetails.get(InstanceReadinessCheckAnswer.EXITCODE);
         if ("0".equals(exitCode)) {
