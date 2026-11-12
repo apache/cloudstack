@@ -989,13 +989,13 @@ public class InstanceBootGroupApiServiceImplTest {
         when(instanceBootGroupMemberDao.searchAndCountByBootGroupId(GROUP_ID))
                 .thenReturn(new com.cloud.utils.Pair<>(new ArrayList<>(Arrays.asList(member1, member2, member3)), 3));
         when(userVmDao.findById(VM_ID)).thenReturn(newVm(VM_ID, "vm1", "vm1host", ACCOUNT_ID, VirtualMachine.State.Running));
-        when(userVmDao.findById(VM2_ID)).thenReturn(newVm(VM2_ID, "vm2", "vm2host", ACCOUNT_ID, VirtualMachine.State.Running));
-        when(userVmDao.findById(999L)).thenReturn(newVm(999L, "vm3", "vm3host", ACCOUNT_ID, VirtualMachine.State.Running));
 
         ListResponse<InstanceBootGroupMemberResponse> response = service.listInstanceBootGroupMembers(cmd);
 
         assertEquals("pagesize=1 must return exactly 1 member, not every member in the group",
                 1, response.getResponses().size());
+        assertEquals("the total count must still reflect every member, not just the current page",
+                3, response.getCount().intValue());
     }
 
     @Test

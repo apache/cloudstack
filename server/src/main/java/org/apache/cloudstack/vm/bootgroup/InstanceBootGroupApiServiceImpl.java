@@ -520,12 +520,42 @@ public class InstanceBootGroupApiServiceImpl implements InstanceBootGroupService
 
         List<InstanceBootGroupMemberVO> members = result.first();
         members.sort(Comparator.comparingInt(InstanceBootGroupMemberVO::getBootOrder));
+
+        String keyword = cmd.getKeyword();
+        if (keyword != null) {
+            members = members.stream()
+                    .filter(member -> StringUtils.containsIgnoreCase(resolveMemberName(member), keyword))
+                    .collect(Collectors.toList());
+        }
+        int totalCount = members.size();
+
+        Long startIndex = cmd.getStartIndex();
+        Long pageSize = cmd.getPageSizeVal();
+        if (startIndex != null && pageSize != null && pageSize > 0) {
+            int from = (int) Math.min(startIndex, members.size());
+            int to = (int) Math.min(from + pageSize, members.size());
+            members = members.subList(from, to);
+        }
+
         boolean includeReadiness = cmd.isReadinessDetailRequested();
         boolean includeChildren = cmd.isChildrenDetailRequested();
         boolean ignoreVmState = cmd.isIgnoreInstanceState();
         ListResponse<InstanceBootGroupMemberResponse> response = new ListResponse<>();
-        response.setResponses(members.stream().map(member -> createInstanceBootGroupMemberResponse(member, includeReadiness, includeChildren, ignoreVmState)).collect(Collectors.toList()), result.second());
+        response.setResponses(members.stream().map(member -> createInstanceBootGroupMemberResponse(member, includeReadiness, includeChildren, ignoreVmState)).collect(Collectors.toList()), totalCount);
         return response;
+    }
+
+    /**
+     * Lightweight name-only lookup used for keyword filtering, before paying for the full response
+     * (readiness computation, children, etc.) on every member in the group.
+     */
+    private String resolveMemberName(InstanceBootGroupMemberVO member) {
+        if (member.getMemberType() == InstanceBootGroupMember.MemberType.VirtualMachine) {
+            UserVmVO vm = userVmDao.findById(member.getMemberId());
+            return vm == null ? null : StringUtils.defaultIfEmpty(vm.getDisplayName(), vm.getHostName());
+        }
+        InstanceGroupVO instanceGroup = instanceGroupDao.findById(member.getMemberId());
+        return instanceGroup == null ? null : instanceGroup.getName();
     }
 
     @Override
