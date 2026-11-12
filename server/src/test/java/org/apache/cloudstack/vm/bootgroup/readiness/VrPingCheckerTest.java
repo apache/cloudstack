@@ -237,6 +237,23 @@ public class VrPingCheckerTest {
         assertEquals(1, captor.getValue().getWait());
     }
 
+    /**
+     * If the agent/transport returns some other Answer subtype instead of
+     * {@link InstanceReadinessCheckAnswer} (e.g. a generic failure/unsupported Answer on a dispatch
+     * problem), the current unguarded cast throws an uncaught ClassCastException rather than
+     * reporting Error. Fails now; should pass once an instanceof guard is added before the cast.
+     */
+    @Test
+    public void testCheckHandlesUnexpectedAnswerTypeGracefully() {
+        InstanceReadinessCheckCommand cmd = new InstanceReadinessCheckCommand(IP, false);
+        com.cloud.agent.api.Answer wrongTypeAnswer = new com.cloud.agent.api.Answer(cmd, false, "unexpected");
+        when(agentManager.easySend(eq(HOST_ID), any())).thenReturn(wrongTypeAnswer);
+
+        ReadinessChecker.Result result = checker.check(rule(), null, VM_ID, 60000);
+
+        assertEquals(InstanceBootGroupReadinessRule.Status.Error, result.getStatus());
+    }
+
     private InstanceReadinessCheckAnswer readinessAnswer(boolean result, String details) {
         InstanceReadinessCheckCommand cmd = new InstanceReadinessCheckCommand(IP, false);
         return new InstanceReadinessCheckAnswer(cmd, result, details);

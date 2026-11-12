@@ -978,4 +978,63 @@ public class InstanceBootGroupReadinessRuleManagerImplTest {
         verify(instanceBootGroupReadinessCheckResultDao).upsert(eq(RULE_ID), eq(0L), eq(Status.Error),
                 eq("Invalid threshold configuration: COUNT=abc"), any(Date.class));
     }
+
+    // ==================================================================
+    // Quorum recomputes against live group membership, not a snapshot
+    // ==================================================================
+
+    /**
+     * Baseline: with the full 4-member group counted, 1 ready member does not meet a 100% COUNT
+     * threshold. This passes today — it establishes the correct starting point for the next test.
+     */
+    @Test
+    public void testEvaluateInstanceQuorumFullMembershipCountedCorrectly() {
+        List<InstanceGroupVMMapVO> members = new ArrayList<>();
+        for (long i = 0; i < 4; i++) {
+            members.add(new InstanceGroupVMMapVO(GROUP_ID, VM_ID + i));
+            stubNoRuleVm(VM_ID + i, i < 1 ? VirtualMachine.State.Running : VirtualMachine.State.Stopped);
+        }
+        Status status = evaluateQuorum(thresholdDetails("PERCENTAGE", "100"), members, Collections.emptySet());
+        assertEquals(Status.NotReady, status);
+    }
+
+    /**
+     * {@code evaluateInstanceQuorum} calls {@code instanceGroupVMMapDao.listByGroupId} fresh
+     * on every evaluation — there is no snapshot of who was in the group when the tier started
+     * waiting. This test documents the CURRENT (buggy) behavior: the SAME 100%-of-4 quorum rule
+     * flips from NotReady to Ready purely because 3 of 4 members vanished (were expunged) between
+     * two polls, not because readiness improved — with nothing logged about the membership having
+     * shrunk. Unlike the other reproduction tests in this class, this one currently PASSES (it
+     * documents the bug rather than failing against it), because the real fix requires threading a
+     * frozen membership snapshot through {@code evaluateInstanceGroupReadiness}/
+     * {@code evaluateInstanceQuorum} — a signature change the team hasn't made yet, so a precise
+     * "fails now" assertion isn't possible without guessing that shape. Once the snapshot is added,
+     * INVERT this assertion (expect the second evaluation to also report NotReady, or an
+     * Error/warning) rather than deleting it.
+     */
+    @Test
+    public void testEvaluateInstanceQuorumFlipsToReadyWhenMembersVanishMidWait() {
+        InstanceBootGroupReadinessRuleVO quorumRule = ruleVO(RULE_ID, BOOT_GROUP_ID, MemberType.InstanceGroup, GROUP_ID, RuleType.MemberQuorum, true);
+        when(instanceBootGroupReadinessRuleDao.listEnabledByItem(BOOT_GROUP_ID, MemberType.InstanceGroup, GROUP_ID))
+                .thenReturn(Collections.singletonList(quorumRule));
+        when(instanceBootGroupReadinessRuleDetailsDao.getDetails(RULE_ID)).thenReturn(thresholdDetails("PERCENTAGE", "100"));
+
+        List<InstanceGroupVMMapVO> fourMembers = new ArrayList<>();
+        for (long i = 0; i < 4; i++) {
+            fourMembers.add(new InstanceGroupVMMapVO(GROUP_ID, VM_ID + i));
+            stubNoRuleVm(VM_ID + i, i < 1 ? VirtualMachine.State.Running : VirtualMachine.State.Stopped);
+        }
+        List<InstanceGroupVMMapVO> oneMemberLeft = Collections.singletonList(fourMembers.get(0)); // the one that was Ready
+
+        // evaluateInstanceGroupReadiness calls listByGroupId twice per invocation (once itself, once
+        // inside evaluateInstanceQuorum) — pair each invocation's two calls to the same member list.
+        when(instanceGroupVMMapDao.listByGroupId(GROUP_ID))
+                .thenReturn(fourMembers, fourMembers, oneMemberLeft, oneMemberLeft);
+
+        Status first = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet());
+        assertEquals("first poll: all 4 members counted, only 1 ready -> correctly NotReady", Status.NotReady, first);
+
+        Status second = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet());
+        assertEquals("second poll (3 of 4 members vanished): the survivor alone now satisfies \"100%\"", Status.Ready, second);
+    }
 }

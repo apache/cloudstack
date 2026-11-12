@@ -22,6 +22,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.lang.reflect.Field;
+
+import org.apache.cloudstack.api.ACL;
 import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.ServerApiException;
@@ -114,5 +117,20 @@ public class RebootInstanceBootGroupCmdTest extends BaseBootGroupCmdTest {
         RebootInstanceBootGroupCmd cmd = createCmd();
         when(instanceBootGroupService.rebootInstanceBootGroup(cmd)).thenThrow(new CloudRuntimeException("cannot reboot"));
         cmd.execute();
+    }
+
+    /**
+     * Without an {@code @ACL} annotation on the {@code id} parameter, the framework's synchronous
+     * pre-queue ownership check never runs for this command — a caller can queue a reboot against
+     * ANY account's boot group id, and the real check only happens later, inside the async job.
+     * Fails now; should pass once {@code @ACL(accessType = AccessType.OperateEntry)} is added to
+     * the field.
+     */
+    @Test
+    public void testIdParameterHasAclAnnotation() throws Exception {
+        Field idField = RebootInstanceBootGroupCmd.class.getDeclaredField("id");
+        assertNotNull("the 'id' parameter must be annotated with @ACL so the framework checks " +
+                "ownership of the target boot group before the reboot is queued, not just the caller's own account",
+                idField.getAnnotation(ACL.class));
     }
 }
