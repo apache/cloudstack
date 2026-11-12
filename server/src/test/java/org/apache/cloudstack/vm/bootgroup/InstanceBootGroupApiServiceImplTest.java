@@ -525,7 +525,7 @@ public class InstanceBootGroupApiServiceImplTest {
         when(userVmDao.findById(VM_ID)).thenReturn(vm);
         when(instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.VirtualMachine, VM_ID)).thenReturn(null);
         when(instanceBootGroupMemberDao.countByBootGroupId(GROUP_ID)).thenReturn(0);
-        when(instanceBootGroupMemberDao.listByBootGroupIdAndEqualOrHigherOrder(GROUP_ID, 0)).thenReturn(new ArrayList<>());
+        when(instanceBootGroupMemberDao.listByBootGroupIdAndHigherOrder(GROUP_ID, 0)).thenReturn(new ArrayList<>());
         when(instanceBootGroupMemberDao.persist(any(InstanceBootGroupMemberVO.class))).thenAnswer(inv -> inv.getArgument(0));
 
         InstanceBootGroupMember result = service.addMemberToInstanceBootGroup(cmd);
@@ -569,7 +569,7 @@ public class InstanceBootGroupApiServiceImplTest {
         when(instanceGroupDao.findById(INSTANCE_GROUP_ID)).thenReturn(instanceGroup);
         when(instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.InstanceGroup, INSTANCE_GROUP_ID)).thenReturn(null);
         when(instanceBootGroupMemberDao.countByBootGroupId(GROUP_ID)).thenReturn(0);
-        when(instanceBootGroupMemberDao.listByBootGroupIdAndEqualOrHigherOrder(GROUP_ID, 0)).thenReturn(new ArrayList<>());
+        when(instanceBootGroupMemberDao.listByBootGroupIdAndHigherOrder(GROUP_ID, 0)).thenReturn(new ArrayList<>());
         when(instanceBootGroupMemberDao.persist(any(InstanceBootGroupMemberVO.class))).thenAnswer(inv -> inv.getArgument(0));
 
         InstanceBootGroupMember result = service.addMemberToInstanceBootGroup(cmd);
@@ -683,7 +683,7 @@ public class InstanceBootGroupApiServiceImplTest {
     }
 
     @Test
-    public void testAddMemberToInstanceBootGroupShiftsCollidingSiblingsUp() {
+    public void testAddMemberToInstanceBootGroupShiftsOnlySiblingsAboveTheTargetOrder() {
         AddMemberToInstanceBootGroupCmd cmd = mock(AddMemberToInstanceBootGroupCmd.class);
         when(cmd.getId()).thenReturn(GROUP_ID);
         when(cmd.getOrder()).thenReturn(2);
@@ -699,26 +699,19 @@ public class InstanceBootGroupApiServiceImplTest {
         InstanceBootGroupMemberVO siblingAtOrder = newMember(2L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 12L, 2);
         InstanceBootGroupMemberVO siblingAbove = newMember(3L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 13L, 5);
         when(instanceBootGroupMemberDao.countByBootGroupId(GROUP_ID)).thenReturn(3);
-        when(instanceBootGroupMemberDao.listByBootGroupIdAndEqualOrHigherOrder(GROUP_ID, 2)).thenReturn(Arrays.asList(siblingAtOrder, siblingAbove));
+        when(instanceBootGroupMemberDao.listByBootGroupIdAndHigherOrder(GROUP_ID, 2)).thenReturn(Arrays.asList(siblingAbove));
         when(instanceBootGroupMemberDao.persist(any(InstanceBootGroupMemberVO.class))).thenAnswer(inv -> inv.getArgument(0));
 
         service.addMemberToInstanceBootGroup(cmd);
 
         verify(instanceBootGroupMemberDao, never()).update(eq(1L), any());
+        verify(instanceBootGroupMemberDao, never()).update(eq(2L), any());
         ArgumentCaptor<InstanceBootGroupMemberVO> captor = ArgumentCaptor.forClass(InstanceBootGroupMemberVO.class);
-        verify(instanceBootGroupMemberDao).update(eq(2L), captor.capture());
-        assertEquals(3, captor.getValue().getBootOrder());
         verify(instanceBootGroupMemberDao).update(eq(3L), captor.capture());
         assertEquals(6, captor.getValue().getBootOrder());
+        assertEquals("sibling already at the target order coexists instead of being bumped", 2, siblingAtOrder.getBootOrder());
     }
 
-    /**
-     * Two members added at the same explicit boot order must be able to coexist in that one
-     * tier — today {@code shiftSiblingOrdersForInsert} bumps ANY sibling whose order is
-     * {@code >= order}, so an existing sibling already sitting at the exact requested order is
-     * wrongly displaced to order+1 instead of being left alone to share the tier. This fails now
-     * (the sibling gets bumped) and should pass once the shift condition is narrowed to {@code >}.
-     */
     @Test
     public void testAddMemberToInstanceBootGroupCoexistsWithExistingMemberAtTheSameOrder() {
         AddMemberToInstanceBootGroupCmd cmd = mock(AddMemberToInstanceBootGroupCmd.class);
@@ -734,7 +727,7 @@ public class InstanceBootGroupApiServiceImplTest {
 
         InstanceBootGroupMemberVO existingSiblingAtSameOrder = newMember(1L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 11L, 0);
         when(instanceBootGroupMemberDao.countByBootGroupId(GROUP_ID)).thenReturn(1);
-        when(instanceBootGroupMemberDao.listByBootGroupIdAndEqualOrHigherOrder(GROUP_ID, 0)).thenReturn(Arrays.asList(existingSiblingAtSameOrder));
+        when(instanceBootGroupMemberDao.listByBootGroupIdAndHigherOrder(GROUP_ID, 0)).thenReturn(new ArrayList<>());
         when(instanceBootGroupMemberDao.persist(any(InstanceBootGroupMemberVO.class))).thenAnswer(inv -> inv.getArgument(0));
 
         service.addMemberToInstanceBootGroup(cmd);
@@ -837,7 +830,7 @@ public class InstanceBootGroupApiServiceImplTest {
     }
 
     @Test
-    public void testUpdateInstanceBootGroupMemberMoveDownShiftsBetweenSiblingsDown() {
+    public void testUpdateInstanceBootGroupMemberMoveDownShiftsOnlyStrictlyBetweenSiblingsDown() {
         UpdateInstanceBootGroupMemberCmd cmd = mock(UpdateInstanceBootGroupMemberCmd.class);
         when(cmd.getId()).thenReturn(MEMBER_ID);
         when(cmd.getOrder()).thenReturn(3);
@@ -847,27 +840,28 @@ public class InstanceBootGroupApiServiceImplTest {
         when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(group);
 
         InstanceBootGroupMemberVO siblingUnaffectedLow = newMember(11L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 1L, 0);
-        InstanceBootGroupMemberVO siblingB = newMember(12L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 2L, 2);
-        InstanceBootGroupMemberVO siblingC = newMember(13L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 3L, 3);
+        InstanceBootGroupMemberVO siblingBetween = newMember(12L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 2L, 2);
+        InstanceBootGroupMemberVO siblingAtDestination = newMember(13L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 3L, 3);
         InstanceBootGroupMemberVO siblingUnaffectedHigh = newMember(14L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 4L, 5);
         when(instanceBootGroupMemberDao.listByBootGroupIdAndOrderRange(GROUP_ID, 1, 3))
-                .thenReturn(Arrays.asList(member, siblingB, siblingC));
+                .thenReturn(Arrays.asList(siblingBetween));
 
         service.updateInstanceBootGroupMember(cmd);
 
         verify(instanceBootGroupMemberDao, never()).update(eq(11L), any());
+        verify(instanceBootGroupMemberDao, never()).update(eq(13L), any());
         verify(instanceBootGroupMemberDao, never()).update(eq(14L), any());
         ArgumentCaptor<InstanceBootGroupMemberVO> captor = ArgumentCaptor.forClass(InstanceBootGroupMemberVO.class);
         verify(instanceBootGroupMemberDao).update(eq(12L), captor.capture());
         assertEquals(1, captor.getValue().getBootOrder());
-        verify(instanceBootGroupMemberDao).update(eq(13L), captor.capture());
-        assertEquals(2, captor.getValue().getBootOrder());
         verify(instanceBootGroupMemberDao).update(eq(MEMBER_ID), captor.capture());
         assertEquals(3, captor.getValue().getBootOrder());
+        assertEquals("sibling already at the destination order coexists instead of being bumped",
+                3, siblingAtDestination.getBootOrder());
     }
 
     @Test
-    public void testUpdateInstanceBootGroupMemberMoveUpShiftsBetweenSiblingsUp() {
+    public void testUpdateInstanceBootGroupMemberMoveUpShiftsOnlyStrictlyBetweenSiblingsUp() {
         UpdateInstanceBootGroupMemberCmd cmd = mock(UpdateInstanceBootGroupMemberCmd.class);
         when(cmd.getId()).thenReturn(MEMBER_ID);
         when(cmd.getOrder()).thenReturn(1);
@@ -877,23 +871,24 @@ public class InstanceBootGroupApiServiceImplTest {
         when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(group);
 
         InstanceBootGroupMemberVO siblingUnaffectedLow = newMember(11L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 1L, 0);
-        InstanceBootGroupMemberVO siblingB = newMember(12L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 2L, 1);
-        InstanceBootGroupMemberVO siblingC = newMember(13L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 3L, 2);
+        InstanceBootGroupMemberVO siblingAtDestination = newMember(12L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 2L, 1);
+        InstanceBootGroupMemberVO siblingBetween = newMember(13L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 3L, 2);
         InstanceBootGroupMemberVO siblingUnaffectedHigh = newMember(14L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 4L, 4);
         when(instanceBootGroupMemberDao.listByBootGroupIdAndOrderRange(GROUP_ID, 1, 3))
-                .thenReturn(Arrays.asList(member, siblingB, siblingC));
+                .thenReturn(Arrays.asList(siblingBetween));
 
         service.updateInstanceBootGroupMember(cmd);
 
         verify(instanceBootGroupMemberDao, never()).update(eq(11L), any());
+        verify(instanceBootGroupMemberDao, never()).update(eq(12L), any());
         verify(instanceBootGroupMemberDao, never()).update(eq(14L), any());
         ArgumentCaptor<InstanceBootGroupMemberVO> captor = ArgumentCaptor.forClass(InstanceBootGroupMemberVO.class);
-        verify(instanceBootGroupMemberDao).update(eq(12L), captor.capture());
-        assertEquals(2, captor.getValue().getBootOrder());
         verify(instanceBootGroupMemberDao).update(eq(13L), captor.capture());
         assertEquals(3, captor.getValue().getBootOrder());
         verify(instanceBootGroupMemberDao).update(eq(MEMBER_ID), captor.capture());
         assertEquals(1, captor.getValue().getBootOrder());
+        assertEquals("sibling already at the destination order coexists instead of being bumped",
+                1, siblingAtDestination.getBootOrder());
     }
 
     // ---------------------------------------------------------------- listInstanceBootGroupMembers / readiness

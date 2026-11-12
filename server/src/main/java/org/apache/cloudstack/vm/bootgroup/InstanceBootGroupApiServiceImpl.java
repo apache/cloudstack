@@ -368,12 +368,13 @@ public class InstanceBootGroupApiServiceImpl implements InstanceBootGroupService
     }
 
     /**
-     * Makes room for a new member at {@code order} by bumping every existing member already at or
-     * past it up by one slot, rather than letting the new member silently share that order.
+     * Makes room for a new member at {@code order} by bumping every existing member strictly past
+     * it up by one slot. A member already sitting at exactly {@code order} is left alone and
+     * shares that order (tier) with the new member instead of being displaced.
      */
     private void shiftSiblingOrdersForInsert(long groupId, int order) {
         List<InstanceBootGroupMemberVO> siblings =
-                instanceBootGroupMemberDao.listByBootGroupIdAndEqualOrHigherOrder(groupId, order);
+                instanceBootGroupMemberDao.listByBootGroupIdAndHigherOrder(groupId, order);
         for (InstanceBootGroupMemberVO sibling : siblings) {
             sibling.setBootOrder(sibling.getBootOrder() + 1);
             instanceBootGroupMemberDao.update(sibling.getId(), sibling);
@@ -450,8 +451,10 @@ public class InstanceBootGroupApiServiceImpl implements InstanceBootGroupService
     }
 
     /**
-     * Shifts every other member between the old and new position by one slot — list-reorder
-     * semantics, not just moving the single member whose order was explicitly given.
+     * Shifts every other member strictly between the old and new position by one slot. A sibling
+     * already sitting at exactly {@code oldOrder} or exactly {@code newOrder} is left alone, so the
+     * moved member ends up sharing a tier at {@code newOrder} instead of displacing whoever is
+     * already there.
      */
     private void shiftSiblingOrders(InstanceBootGroupMemberVO member, int oldOrder, int newOrder) {
         int low = Math.min(oldOrder, newOrder);
