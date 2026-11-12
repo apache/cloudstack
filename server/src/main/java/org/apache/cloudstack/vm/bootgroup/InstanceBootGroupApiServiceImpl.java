@@ -876,6 +876,11 @@ public class InstanceBootGroupApiServiceImpl implements InstanceBootGroupService
         return member == null ? null : member.getBootGroupId();
     }
 
+    @Override
+    public InstanceBootGroup findInstanceBootGroup(long id) {
+        return instanceBootGroupDao.findById(id);
+    }
+
     private InstanceBootGroupReadinessRuleResponse createInstanceBootGroupReadinessRuleResponse(InstanceBootGroupReadinessRule rule, boolean inherited, long statusVmId) {
         InstanceBootGroupReadinessRuleResponse response = new InstanceBootGroupReadinessRuleResponse();
         response.setId(rule.getUuid());

@@ -78,4 +78,6 @@ public interface InstanceBootGroupService {
 
     Long getInstanceBootGroupIdForMember(long memberId);
 
+    InstanceBootGroup findInstanceBootGroup(long id);
+
 }

@@ -34,6 +34,7 @@ import org.apache.cloudstack.vm.bootgroup.InstanceBootGroup;
 import org.junit.Test;
 
 import com.cloud.event.EventTypes;
+import com.cloud.user.Account;
 import com.cloud.utils.exception.CloudRuntimeException;
 
 public class StartInstanceBootGroupCmdTest extends BaseBootGroupCmdTest {
@@ -54,7 +55,19 @@ public class StartInstanceBootGroupCmdTest extends BaseBootGroupCmdTest {
     @Test
     public void testGetEntityOwnerId() throws Exception {
         StartInstanceBootGroupCmd cmd = createCmd();
-        assertEquals(ACCOUNT_ID, cmd.getEntityOwnerId());
+        InstanceBootGroup group = mock(InstanceBootGroup.class);
+        when(group.getAccountId()).thenReturn(ACCOUNT_ID + 1);
+        when(instanceBootGroupService.findInstanceBootGroup(ENTITY_ID)).thenReturn(group);
+
+        assertEquals(ACCOUNT_ID + 1, cmd.getEntityOwnerId());
+    }
+
+    @Test
+    public void testGetEntityOwnerIdFallsBackToSystemWhenGroupNotFound() throws Exception {
+        StartInstanceBootGroupCmd cmd = createCmd();
+        when(instanceBootGroupService.findInstanceBootGroup(ENTITY_ID)).thenReturn(null);
+
+        assertEquals(Account.ACCOUNT_ID_SYSTEM, cmd.getEntityOwnerId());
     }
 
     @Test
