@@ -255,9 +255,6 @@ public class InstanceBootGroupApiServiceImplTest {
         when(cmd.getDomainId()).thenReturn(DOMAIN_ID);
         when(cmd.getProjectId()).thenReturn(null);
         when(cmd.getReadinessAttemptTimeoutSeconds()).thenReturn(10L);
-        when(cmd.getReadinessMaxRetryAttempts()).thenReturn(null);
-        when(cmd.getReadinessRebootOnRetry()).thenReturn(null);
-        when(cmd.getReadinessInitialDelaySeconds()).thenReturn(null);
 
         Account owner = mock(Account.class);
         when(owner.getId()).thenReturn(ACCOUNT_ID);
@@ -417,6 +414,7 @@ public class InstanceBootGroupApiServiceImplTest {
         UpdateInstanceBootGroupCmd cmd = mock(UpdateInstanceBootGroupCmd.class);
         when(cmd.getId()).thenReturn(GROUP_ID);
         when(cmd.getName()).thenReturn("samename");
+        when(cmd.getReadinessAttemptTimeoutSeconds()).thenReturn(null);
         InstanceBootGroupVO group = newGroup(GROUP_ID, "samename", ACCOUNT_ID);
         when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(group);
 

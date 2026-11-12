@@ -278,12 +278,19 @@ public class InstanceBootGroupApiServiceImpl implements InstanceBootGroupService
         });
     }
 
+    /** Below this, a VM barely has time to boot before its first readiness check already times out. */
+    private static final long MIN_READINESS_ATTEMPT_TIMEOUT_SECONDS = 60;
+
     private void setOrClearOverride(long bootGroupId, String key, long value) {
         if (value < 0) {
             instanceBootGroupDetailsDao.setDetail(bootGroupId, key, null);
-        } else {
-            instanceBootGroupDetailsDao.setDetail(bootGroupId, key, String.valueOf(value));
+            return;
         }
+        if (InstanceBootGroupManagerImpl.ReadinessAttemptTimeoutSeconds.key().equals(key) && value < MIN_READINESS_ATTEMPT_TIMEOUT_SECONDS) {
+            throw new InvalidParameterValueException("Readiness attempt timeout must be at least "
+                    + MIN_READINESS_ATTEMPT_TIMEOUT_SECONDS + " seconds");
+        }
+        instanceBootGroupDetailsDao.setDetail(bootGroupId, key, String.valueOf(value));
     }
 
     @Override
