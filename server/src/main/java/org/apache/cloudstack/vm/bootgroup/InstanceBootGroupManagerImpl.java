@@ -45,6 +45,7 @@ import org.apache.cloudstack.vm.bootgroup.readiness.InstanceBootGroupReadinessRu
 import org.apache.cloudstack.vm.bootgroup.readiness.InstanceBootGroupReadinessRuleService;
 import org.springframework.stereotype.Component;
 
+import com.cloud.exception.ResourceUnavailableException;
 import com.cloud.utils.component.ManagerBase;
 import com.cloud.utils.concurrency.NamedThreadFactory;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -198,7 +199,7 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
                     UserVmVO vm = userVmDao.findById(vmId);
                     boolean alreadyRunning = vm != null && VirtualMachine.State.Running.equals(vm.getState());
                     if (vm != null && !alreadyRunning) {
-                        userVmService.startVirtualMachine(vm, null);
+                        startVirtualMachineWithTransientRetry(vm);
                     }
                     anchorInitialDelay(group, progressByVmId.get(vmId), vm, alreadyRunning);
                 }, true);
@@ -212,6 +213,42 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
         }
 
         logger.info("{} start completed ({}ms)", group, System.currentTimeMillis() - groupStartedAtMs);
+    }
+
+    private static final int START_TRANSIENT_RETRY_ATTEMPTS = 3;
+    private static final long START_TRANSIENT_RETRY_BACKOFF_MS = 2000L;
+
+    /**
+     * A VM start can fail with {@link ResourceUnavailableException} for reasons that are typically
+     * brief (e.g. the destination host's agent restarting) rather than permanent — retry a bounded
+     * number of times with a short backoff before letting the failure escalate to a tier/group abort.
+     * Any other exception (e.g. insufficient capacity) is not retried here.
+     */
+    private void startVirtualMachineWithTransientRetry(UserVmVO vm) throws ResourceUnavailableException {
+        ResourceUnavailableException lastFailure;
+        int attempt = 1;
+        while (true) {
+            try {
+                userVmService.startVirtualMachine(vm, null);
+                return;
+            } catch (ResourceUnavailableException e) {
+                lastFailure = e;
+            } catch (Exception e) {
+                throw new CloudRuntimeException("Failed to start " + vm, e);
+            }
+            if (attempt >= START_TRANSIENT_RETRY_ATTEMPTS) {
+                throw lastFailure;
+            }
+            logger.warn("Transient failure starting {} (attempt {}/{}): {} — retrying after {}ms",
+                    vm, attempt, START_TRANSIENT_RETRY_ATTEMPTS, lastFailure.getMessage(), START_TRANSIENT_RETRY_BACKOFF_MS);
+            try {
+                Thread.sleep(START_TRANSIENT_RETRY_BACKOFF_MS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw lastFailure;
+            }
+            attempt++;
+        }
     }
 
     /**
