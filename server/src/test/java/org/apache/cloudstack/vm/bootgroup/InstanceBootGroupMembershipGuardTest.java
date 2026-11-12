@@ -39,7 +39,9 @@ import com.cloud.vm.InstanceGroupVMMapVO;
 import com.cloud.vm.UserVmManager;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.dao.InstanceBootGroupMemberDao;
+import com.cloud.vm.dao.InstanceBootGroupReadinessCheckResultDao;
 import com.cloud.vm.dao.InstanceBootGroupReadinessRuleDao;
+import com.cloud.vm.dao.InstanceBootGroupReadinessRuleDetailsDao;
 import com.cloud.vm.dao.InstanceGroupVMMapDao;
 import com.cloud.vm.dao.UserVmDao;
 
@@ -72,6 +74,12 @@ public class InstanceBootGroupMembershipGuardTest {
 
     @Mock
     InstanceBootGroupReadinessRuleDao instanceBootGroupReadinessRuleDao;
+
+    @Mock
+    InstanceBootGroupReadinessRuleDetailsDao instanceBootGroupReadinessRuleDetailsDao;
+
+    @Mock
+    InstanceBootGroupReadinessCheckResultDao instanceBootGroupReadinessCheckResultDao;
 
     @Mock
     UserVmVO vm;
@@ -286,6 +294,24 @@ public class InstanceBootGroupMembershipGuardTest {
 
         guard.removeInstanceGroupBootGroupMembershipIfPresent(FIRST_GROUP_ID);
 
+        org.mockito.Mockito.verify(instanceBootGroupMemberDao).expunge(999L);
+    }
+
+    @Test
+    public void testRemoveInstanceGroupBootGroupMembershipIfPresentAlsoDeletesItsReadinessRules() {
+        InstanceBootGroupMemberVO member = mock(InstanceBootGroupMemberVO.class);
+        when(member.getId()).thenReturn(999L);
+        when(member.getBootGroupId()).thenReturn(BOOT_GROUP_ID);
+        when(instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.InstanceGroup, FIRST_GROUP_ID))
+                .thenReturn(member);
+        InstanceBootGroupReadinessRuleVO rule = mock(InstanceBootGroupReadinessRuleVO.class);
+        when(rule.getId()).thenReturn(500L);
+        when(instanceBootGroupReadinessRuleDao.listByItem(BOOT_GROUP_ID, InstanceBootGroupMember.MemberType.InstanceGroup, FIRST_GROUP_ID))
+                .thenReturn(Collections.singletonList(rule));
+
+        guard.removeInstanceGroupBootGroupMembershipIfPresent(FIRST_GROUP_ID);
+
+        org.mockito.Mockito.verify(instanceBootGroupReadinessRuleDao).remove(500L);
         org.mockito.Mockito.verify(instanceBootGroupMemberDao).expunge(999L);
     }
 

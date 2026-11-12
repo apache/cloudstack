@@ -80,4 +80,11 @@ public interface InstanceBootGroupService {
 
     InstanceBootGroup findInstanceBootGroup(long id);
 
+    /**
+     * Deletes every instance boot group owned directly by this account (with the same cascade as
+     * {@link #deleteInstanceBootGroup}), called as part of account cleanup. Returns false if any
+     * group could not be fully cleaned up.
+     */
+    boolean deleteInstanceBootGroupsByAccount(long accountId);
+
 }

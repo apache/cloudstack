@@ -205,11 +205,42 @@ public class InstanceBootGroupApiServiceImpl implements InstanceBootGroupService
     @ActionEvent(eventType = EventTypes.EVENT_INSTANCE_BOOT_GROUP_DELETE, eventDescription = "deleting Instance Boot Group")
     public boolean deleteInstanceBootGroup(DeleteInstanceBootGroupCmd cmd) {
         InstanceBootGroupVO group = getGroupAndCheckAccess(cmd.getId());
+        return deleteBootGroupCascade(group);
+    }
+
+    @Override
+    public boolean deleteInstanceBootGroupsByAccount(long accountId) {
+        boolean success = true;
+        for (InstanceBootGroupVO group : instanceBootGroupDao.listByAccountId(accountId)) {
+            if (!deleteBootGroupCascade(group)) {
+                success = false;
+            }
+        }
+        return success;
+    }
+
+    private boolean deleteBootGroupCascade(InstanceBootGroupVO group) {
         return Transaction.execute((TransactionCallback<Boolean>) status -> {
+            List<InstanceBootGroupReadinessRuleVO> rules = instanceBootGroupReadinessRuleDao.searchAndCountByBootGroupId(
+                    group.getId(), null, null, null, null, null, null, null).first();
+            for (InstanceBootGroupReadinessRuleVO rule : rules) {
+                cascadeDeleteReadinessRule(rule);
+            }
             instanceBootGroupMemberDao.deleteByBootGroupId(group.getId());
             instanceBootGroupDao.remove(group.getId());
             return true;
         });
+    }
+
+    /**
+     * Mirrors {@link org.apache.cloudstack.vm.bootgroup.readiness.InstanceBootGroupReadinessRuleManagerImpl#deleteReadinessRule}'s
+     * own cascade, for call sites here that remove a member/group and must take its readiness
+     * rule(s) down with it instead of leaving them dangling.
+     */
+    private void cascadeDeleteReadinessRule(InstanceBootGroupReadinessRuleVO rule) {
+        instanceBootGroupReadinessRuleDetailsDao.removeDetails(rule.getId());
+        instanceBootGroupReadinessCheckResultDao.deleteByRuleId(rule.getId());
+        instanceBootGroupReadinessRuleDao.remove(rule.getId());
     }
 
     @Override
@@ -421,6 +452,10 @@ public class InstanceBootGroupApiServiceImpl implements InstanceBootGroupService
             throw new InvalidParameterValueException("Unable to find boot group member with ID: " + cmd.getId());
         }
         getGroupAndCheckAccess(member.getBootGroupId());
+        for (InstanceBootGroupReadinessRuleVO rule : instanceBootGroupReadinessRuleDao.listByItem(
+                member.getBootGroupId(), member.getMemberType(), member.getMemberId())) {
+            cascadeDeleteReadinessRule(rule);
+        }
         instanceBootGroupMemberDao.expunge(member.getId());
         return true;
     }

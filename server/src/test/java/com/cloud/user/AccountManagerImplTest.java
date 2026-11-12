@@ -238,6 +238,7 @@ public class AccountManagerImplTest extends AccountManagentImplTestBase {
         Mockito.lenient().when(securityChecker.checkAccess(Mockito.any(Account.class), Mockito.any(Domain.class))).thenReturn(true);
         Mockito.when(_vmSnapshotDao.listByAccountId(Mockito.anyLong())).thenReturn(new ArrayList<VMSnapshotVO>());
         Mockito.when(_autoscaleMgr.deleteAutoScaleVmGroupsByAccount(account)).thenReturn(true);
+        Mockito.when(instanceBootGroupService.deleteInstanceBootGroupsByAccount(42L)).thenReturn(true);
 
         List<SSHKeyPairVO> sshkeyList = new ArrayList<SSHKeyPairVO>();
         SSHKeyPairVO sshkey = new SSHKeyPairVO();
@@ -254,6 +255,7 @@ public class AccountManagerImplTest extends AccountManagentImplTestBase {
         Assert.assertTrue(accountManagerImpl.deleteUserAccount(42L));
         // assert that this was a clean delete
         Mockito.verify(_accountDao, Mockito.never()).markForCleanup(Mockito.eq(42L));
+        Mockito.verify(instanceBootGroupService).deleteInstanceBootGroupsByAccount(42L);
     }
 
     @Test

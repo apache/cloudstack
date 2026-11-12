@@ -293,6 +293,8 @@ public class InstanceBootGroupApiServiceImplTest {
         when(cmd.getId()).thenReturn(GROUP_ID);
         InstanceBootGroupVO group = newGroup(GROUP_ID, "group1", ACCOUNT_ID);
         when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(group);
+        when(instanceBootGroupReadinessRuleDao.searchAndCountByBootGroupId(eq(GROUP_ID), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new com.cloud.utils.Pair<>(new ArrayList<>(), 0));
 
         try (MockedStatic<Transaction> transactionMock = Mockito.mockStatic(Transaction.class)) {
             transactionMock.when(() -> Transaction.execute(any(TransactionCallback.class))).thenAnswer(invocation -> {
@@ -344,6 +346,42 @@ public class InstanceBootGroupApiServiceImplTest {
         when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(null);
 
         service.deleteInstanceBootGroup(cmd);
+    }
+
+    @Test
+    public void testDeleteInstanceBootGroupsByAccountDeletesEveryGroupOwnedByTheAccount() {
+        InstanceBootGroupVO groupOne = newGroup(GROUP_ID, "group1", ACCOUNT_ID);
+        InstanceBootGroupVO groupTwo = newGroup(GROUP_ID + 1, "group2", ACCOUNT_ID);
+        when(instanceBootGroupDao.listByAccountId(ACCOUNT_ID)).thenReturn(Arrays.asList(groupOne, groupTwo));
+        when(instanceBootGroupReadinessRuleDao.searchAndCountByBootGroupId(eq(GROUP_ID), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new com.cloud.utils.Pair<>(new ArrayList<>(), 0));
+        when(instanceBootGroupReadinessRuleDao.searchAndCountByBootGroupId(eq(GROUP_ID + 1), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new com.cloud.utils.Pair<>(new ArrayList<>(), 0));
+
+        try (MockedStatic<Transaction> transactionMock = Mockito.mockStatic(Transaction.class)) {
+            transactionMock.when(() -> Transaction.execute(any(TransactionCallback.class))).thenAnswer(invocation -> {
+                TransactionCallback<Boolean> callback = invocation.getArgument(0);
+                return callback.doInTransaction(null);
+            });
+
+            boolean result = service.deleteInstanceBootGroupsByAccount(ACCOUNT_ID);
+
+            assertTrue(result);
+            verify(instanceBootGroupMemberDao).deleteByBootGroupId(GROUP_ID);
+            verify(instanceBootGroupDao).remove(GROUP_ID);
+            verify(instanceBootGroupMemberDao).deleteByBootGroupId(GROUP_ID + 1);
+            verify(instanceBootGroupDao).remove(GROUP_ID + 1);
+        }
+    }
+
+    @Test
+    public void testDeleteInstanceBootGroupsByAccountNoOpWhenAccountHasNoGroups() {
+        when(instanceBootGroupDao.listByAccountId(ACCOUNT_ID)).thenReturn(new ArrayList<>());
+
+        boolean result = service.deleteInstanceBootGroupsByAccount(ACCOUNT_ID);
+
+        assertTrue(result);
+        verify(instanceBootGroupDao, never()).remove(anyLong());
     }
 
     // ---------------------------------------------------------------- updateInstanceBootGroup

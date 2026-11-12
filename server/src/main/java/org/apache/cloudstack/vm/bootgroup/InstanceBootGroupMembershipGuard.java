@@ -33,7 +33,9 @@ import com.cloud.vm.InstanceGroupVMMapVO;
 import com.cloud.vm.UserVmManager;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.dao.InstanceBootGroupMemberDao;
+import com.cloud.vm.dao.InstanceBootGroupReadinessCheckResultDao;
 import com.cloud.vm.dao.InstanceBootGroupReadinessRuleDao;
+import com.cloud.vm.dao.InstanceBootGroupReadinessRuleDetailsDao;
 import com.cloud.vm.dao.InstanceGroupVMMapDao;
 import com.cloud.vm.dao.UserVmDao;
 
@@ -65,6 +67,12 @@ public class InstanceBootGroupMembershipGuard {
 
     @Inject
     private InstanceBootGroupReadinessRuleDao instanceBootGroupReadinessRuleDao;
+
+    @Inject
+    private InstanceBootGroupReadinessRuleDetailsDao instanceBootGroupReadinessRuleDetailsDao;
+
+    @Inject
+    private InstanceBootGroupReadinessCheckResultDao instanceBootGroupReadinessCheckResultDao;
 
     /**
      * Rejects a VM that is a VNF appliance, currently in any AutoScale VM group, or already an
@@ -179,6 +187,12 @@ public class InstanceBootGroupMembershipGuard {
     public void removeInstanceGroupBootGroupMembershipIfPresent(long instanceGroupId) {
         InstanceBootGroupMemberVO member = instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.InstanceGroup, instanceGroupId);
         if (member != null) {
+            for (InstanceBootGroupReadinessRuleVO rule : instanceBootGroupReadinessRuleDao.listByItem(
+                    member.getBootGroupId(), InstanceBootGroupMember.MemberType.InstanceGroup, instanceGroupId)) {
+                instanceBootGroupReadinessRuleDetailsDao.removeDetails(rule.getId());
+                instanceBootGroupReadinessCheckResultDao.deleteByRuleId(rule.getId());
+                instanceBootGroupReadinessRuleDao.remove(rule.getId());
+            }
             instanceBootGroupMemberDao.expunge(member.getId());
         }
     }
