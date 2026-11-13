@@ -99,6 +99,10 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
             "instance.boot.group.readiness.check.concurrency", "10",
             "Maximum number of instances within a single boot-order tier whose readiness is checked concurrently during boot group orchestration, so one slow check cannot delay every other instance's check in the same poll. Global only, not overridable per boot group.", true);
 
+    public static final ConfigKey<Long> ActionDispatchConcurrency = new ConfigKey<>("Advanced", Long.class,
+            "instance.boot.group.action.dispatch.concurrency", "10",
+            "Maximum number of instances within a single boot-order tier whose start/stop/reboot action is dispatched concurrently during boot group orchestration, so one slow hypervisor call cannot delay every other instance's action in the same tier. Global only, not overridable per boot group.", true);
+
     public static final ConfigKey<Long> MaxMembersPerBootGroup = new ConfigKey<>("Advanced", Long.class,
             "instance.boot.group.max.members", "10",
             "Maximum number of members that can be added to a single instance boot group.", true, ConfigKey.Scope.Domain);
@@ -141,7 +145,7 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
     @Override
     public ConfigKey<?>[] getConfigKeys() {
         return new ConfigKey<?>[]{ReadinessAttemptTimeoutSeconds, ReadinessMaxRetryAttempts, ReadinessPollIntervalSeconds, ReadinessInitialDelaySeconds, ReadinessRebootOnRetry, ReadinessCheckConcurrency,
-                MaxMembersPerBootGroup};
+                ActionDispatchConcurrency, MaxMembersPerBootGroup};
     }
 
     /** In-memory-only per-VM progress for a single start attempt — never persisted. Package-visible
@@ -559,7 +563,7 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
                 actionName, group, vmIds.size(), vmIds);
         long actionStartedAtMs = System.currentTimeMillis();
         CallContext callerContext = CallContext.current();
-        int threadCount = Math.max(1, Math.min(vmIds.size(), ReadinessCheckConcurrency.value().intValue()));
+        int threadCount = Math.max(1, Math.min(vmIds.size(), ActionDispatchConcurrency.value().intValue()));
         ExecutorService executor = Executors.newFixedThreadPool(
                 threadCount, new NamedThreadFactory("InstanceBootGroup-" + actionName));
 

@@ -36,6 +36,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
@@ -1000,13 +1001,13 @@ public class InstanceBootGroupManagerImplTest {
         when(vm2.getState()).thenReturn(VirtualMachine.State.Running);
         when(userVmDao.findById(VM_ID_2)).thenReturn(vm2);
 
-        ReflectionTestUtils.setField(InstanceBootGroupManagerImpl.ReadinessCheckConcurrency, "_value", 0L);
+        ReflectionTestUtils.setField(InstanceBootGroupManagerImpl.ActionDispatchConcurrency, "_value", 0L);
         try {
             // Executors.newFixedThreadPool throws IllegalArgumentException for a non-positive pool
             // size; a misconfigured (<=0) concurrency setting must not be able to take down a stop.
             manager.stopInstanceBootGroup(group, false);
         } finally {
-            ReflectionTestUtils.setField(InstanceBootGroupManagerImpl.ReadinessCheckConcurrency, "_value", null);
+            ReflectionTestUtils.setField(InstanceBootGroupManagerImpl.ActionDispatchConcurrency, "_value", null);
         }
 
         verify(userVmService).stopVirtualMachine(VM_ID_1, false);
@@ -1062,7 +1063,8 @@ public class InstanceBootGroupManagerImplTest {
     @Test
     public void testGetConfigKeysReturnsAllKeys() {
         ConfigKey<?>[] keys = manager.getConfigKeys();
-        assertEquals(7, keys.length);
+        assertEquals(8, keys.length);
+        assertTrue(Arrays.asList(keys).contains(InstanceBootGroupManagerImpl.ActionDispatchConcurrency));
     }
 
     @Test
