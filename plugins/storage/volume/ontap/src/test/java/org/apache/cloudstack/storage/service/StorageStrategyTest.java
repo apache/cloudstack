@@ -170,6 +170,14 @@ public class StorageStrategyTest {
         }
 
         @Override
+        public CloudStackVolume copyCloudStackVolume(org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo srcVolumeInfo,
+                org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo destVolumeInfo,
+                org.apache.cloudstack.storage.datastore.db.StoragePoolVO destStoragePool,
+                Map<String, String> destDetails, int timeoutSeconds) {
+            return null;
+        }
+
+        @Override
         public void resizeCloudStackVolume(CloudStackVolume cloudstackVolume, long sizeInBytes) {
         }
 
@@ -1611,15 +1619,19 @@ public class StorageStrategyTest {
     // ========== updateStorageVolume() Tests ==========
 
     @Test
-    void testDeleteFlexVolSnapshotForCloudStackVolume_Feign404_TreatedAsSuccess() {
-        FeignException notFoundException = mock(FeignException.class);
-        when(notFoundException.status()).thenReturn(404);
-        when(snapshotFeignClient.deleteSnapshot(anyString(), eq("fv-uuid-1"), eq("snap-uuid-1")))
-                .thenThrow(notFoundException);
+    public void testUpdateStorageVolume_positive() {
+        // Setup
+        Volume volume = new Volume();
+        volume.setUuid("vol-uuid-resize");
+        volume.setName("flexvol-resize");
+        volume.setSize(5368709120L); // 5 GB
 
-        storageStrategy.deleteFlexVolSnapshotForCloudStackVolume("fv-uuid-1", "snap-uuid-1", "snap-name-1");
+        Job job = new Job();
+        job.setUuid("resize-job-uuid");
+        JobResponse jobResponse = new JobResponse();
+        jobResponse.setJob(job);
 
-        when(volumeFeignClient.updateVolume(anyString(), eq("vol-uuid-resize"), any()))
+        when(volumeFeignClient.updateVolumeRebalancing(anyString(), eq("vol-uuid-resize"), any()))
                 .thenReturn(jobResponse);
 
         Job completedJob = new Job();
@@ -1634,7 +1646,7 @@ public class StorageStrategyTest {
         // Verify
         assertSame(volume, result);
         assertEquals(5368709120L, result.getSize());
-        verify(volumeFeignClient, times(1)).updateVolume(anyString(), eq("vol-uuid-resize"), any());
+        verify(volumeFeignClient, times(1)).updateVolumeRebalancing(anyString(), eq("vol-uuid-resize"), any());
         verify(volumeFeignClient, never()).getVolumeByUUID(anyString(), anyString(), any());
         verify(jobFeignClient, atLeastOnce()).getJobByUUID(anyString(), eq("resize-job-uuid"));
     }
@@ -1652,7 +1664,7 @@ public class StorageStrategyTest {
         JobResponse jobResponse = new JobResponse();
         jobResponse.setJob(job);
 
-        when(volumeFeignClient.updateVolume(anyString(), eq("vol-uuid-resize"), any()))
+        when(volumeFeignClient.updateVolumeRebalancing(anyString(), eq("vol-uuid-resize"), any()))
                 .thenReturn(jobResponse);
 
         Job failedJob = new Job();
@@ -1678,7 +1690,7 @@ public class StorageStrategyTest {
 
         FeignException feignException = mock(FeignException.class);
         when(feignException.status()).thenReturn(500);
-        when(volumeFeignClient.updateVolume(anyString(), eq("vol-uuid-fail"), any()))
+        when(volumeFeignClient.updateVolumeRebalancing(anyString(), eq("vol-uuid-fail"), any()))
                 .thenThrow(feignException);
 
         // Execute & Verify
@@ -1697,7 +1709,7 @@ public class StorageStrategyTest {
 
         FeignException feignEx = mock(FeignException.class);
         when(feignEx.status()).thenReturn(404);
-        when(volumeFeignClient.updateVolume(anyString(), eq("vol-uuid-notfound"), any()))
+        when(volumeFeignClient.updateVolumeRebalancing(anyString(), eq("vol-uuid-notfound"), any()))
                 .thenThrow(feignEx);
 
         // Execute & Verify — 404 means volume not found on ONTAP, should throw
