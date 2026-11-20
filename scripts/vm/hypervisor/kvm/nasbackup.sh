@@ -47,6 +47,16 @@ PARENT_PATHS=""       # For incremental: comma-separated list of parent backup f
 SCRATCH_DEVS=""       # Pull mode: comma-separated list of copy-before-write scratch block devices, one
                       # per VM volume in the same order as DISK_PATHS, created by the agent on the
                       # VM's primary storage and at least as large as the disk plus qcow2 metadata.
+SNAPSHOT_DEVS=""      # Method content: comma-separated list of read-only block devices, one per VM volume in the
+                      # same order as DISK_PATHS, each a snapshot the primary storage took of the volume for
+                      # this backup. The backup is read from them instead of from a pull-mode backup.
+EXTENTS_FILES=""      # With SNAPSHOT_DEVS, for incremental: comma-separated list of files, one per VM volume in
+                      # the same order, each listing the extents of the volume that changed since the parent
+                      # backup as "<offset> <length>" lines in bytes. "-" for a volume without such a list.
+UNWRITTEN_FILES=""    # With SNAPSHOT_DEVS: comma-separated list of files, one per VM volume in the same order,
+                      # each listing the extents of the volume that were never written, in the same format.
+                      # They are not read: they hold no data. "-" for a volume without such a list.
+FROZEN=""             # Operation thaw: 1 if the freeze operation before it succeeded, else 0
 PULL_WORK_PARENT="/var/tmp"   # Parent dir for the pull-mode work dir (NBD socket + backup XML)
 logFile="/var/log/cloudstack/agent/agent.log"
 
@@ -236,6 +246,37 @@ on_pull_backup_exit() {
   exit $rc
 }
 
+# Resolves each disk's parent backup for the content method. PARENT_PATHS is comma separated,
+# one entry per volume in the same order as the disk list. Anything missing degrades this run
+# to a full backup rather than failing it, mirroring the push-mode fallback.
+# Works on the caller's local variables effective_mode and parent_paths_arr.
+resolve_content_parents() {
+  local disk_count="$1"
+  [[ "$effective_mode" == "incremental" ]] || return 0
+  if [[ -z "$PARENT_PATHS" ]]; then
+    log -e "content incremental: no parent paths supplied -- falling back to full"
+    echo "INCREMENTAL_FALLBACK=true"
+    effective_mode="full"
+    return 0
+  fi
+  IFS=',' read -ra parent_paths_arr <<< "$PARENT_PATHS"
+  if [[ ${#parent_paths_arr[@]} -lt $disk_count ]]; then
+    log -e "content incremental: parent path list shorter than disk list -- falling back to full"
+    echo "INCREMENTAL_FALLBACK=true"
+    effective_mode="full"
+    return 0
+  fi
+  local pp
+  for pp in "${parent_paths_arr[@]}"; do
+    if [[ ! -f "$mount_point/$pp" ]]; then
+      log -e "content incremental: parent $mount_point/$pp missing on NAS -- falling back to full"
+      echo "INCREMENTAL_FALLBACK=true"
+      effective_mode="full"
+      return 0
+    fi
+  done
+}
+
 backup_running_vm_pull() {
   local effective_mode="$1"
 
@@ -282,34 +323,8 @@ backup_running_vm_pull() {
     fi
   done
 
-  # Resolve each disk's parent backup up front. PARENT_PATHS is comma separated, one entry
-  # per volume in the same order as the disk list. Anything missing degrades this run to a
-  # full backup rather than failing it, mirroring the push-mode fallback.
   local -a parent_paths_arr=()
-  if [[ "$effective_mode" == "incremental" ]]; then
-    if [[ -z "$PARENT_PATHS" ]]; then
-      log -e "content incremental: no parent paths supplied -- falling back to full"
-      echo "INCREMENTAL_FALLBACK=true"
-      effective_mode="full"
-    else
-      IFS=',' read -ra parent_paths_arr <<< "$PARENT_PATHS"
-      if [[ ${#parent_paths_arr[@]} -lt ${#disks[@]} ]]; then
-        log -e "content incremental: parent path list shorter than disk list -- falling back to full"
-        echo "INCREMENTAL_FALLBACK=true"
-        effective_mode="full"
-      else
-        local pp
-        for pp in "${parent_paths_arr[@]}"; do
-          if [[ ! -f "$mount_point/$pp" ]]; then
-            log -e "content incremental: parent $mount_point/$pp missing on NAS -- falling back to full"
-            echo "INCREMENTAL_FALLBACK=true"
-            effective_mode="full"
-            break
-          fi
-        done
-      fi
-    fi
-  fi
+  resolve_content_parents "${#disks[@]}"
 
   # Pull-mode backup XML: one NBD export and one scratch device per disk.
   {
@@ -418,6 +433,249 @@ backup_running_vm_pull() {
 
   umount $mount_point
   rmdir $mount_point
+}
+
+# ---------------------------------------------------------------------------
+# Content-based backup path reading from storage snapshots.
+#
+# The agent had the primary storage take a snapshot of every volume and passes a read-only
+# block device per snapshot (--snapshot-devs). The snapshots are the point in time of the
+# backup, so there is no backup job, no scratch space and nothing in the way of the guest's
+# writes, and a stopped VM is backed up the same way as a running one. The agent freezes and
+# thaws the guest around taking the snapshots (operations freeze and thaw).
+#
+#   full         qemu-img convert -> sparse standalone qcow2, like the pull-mode path. If the
+#                storage knows which extents were never written (--unwritten-files), they are
+#                not read, see zero_unwritten_extents().
+#   incremental  a qcow2 overlay backed by the snapshot device, then made a delta to the
+#                parent backup. If the storage tracked which extents changed since the parent
+#                backup (--extents-files), only those are read, see copy_changed_extents().
+#                Without that list for a disk, or if it covers most of the disk, a safe rebase
+#                onto the parent compares the snapshot with it, like the pull-mode path, except
+#                for the extents that were never written, see zero_unwritten_extents().
+#
+# The snapshot devices are as large as the volumes are to the guest.
+# ---------------------------------------------------------------------------
+
+# Stores the extents listed in a file in the overlay of an incremental backup. Read through the
+# overlay with copy-on-read, qemu-io writes every cluster it reads from the backing snapshot
+# device into the overlay, and stores clusters of zeros as such. The clusters allocated in
+# the overlay are then the changed ones, with the content they have in the snapshot.
+copy_changed_extents() {
+  local image="$1" extents="$2"
+  local max=$((8 * 1024 * 1024)) off len n out rc=0
+  out=$(
+    while read -r off len; do
+      while (( len > 0 )); do
+        n=$(( len > max ? max : len ))
+        echo "read -q $off $n"
+        off=$(( off + n ))
+        len=$(( len - n ))
+      done
+    done < "$extents" | qemu-io -C -f qcow2 "$image" 2>&1
+  ) || rc=$?
+  # qemu-io reports a failed read on stdout, between its prompts.
+  if [[ $rc -ne 0 || "$out" == *failed* ]]; then
+    log -e "qemu-io failed to copy the extents of $extents into $image: ${out//qemu-io> /}"
+    return 1
+  fi
+}
+
+# True if the extents listed in a file cover more than half of a disk. Copying them saves little
+# reading then, but stores again what was merely rewritten with the same data, like everything
+# after a backup was restored into the volume. Comparing with the parent backup only stores
+# what differs.
+changed_extents_cover_most() {
+  local extents="$1" dev="$2" off len changed=0 size
+  size=$(blockdev --getsize64 "$dev")
+  while read -r off len; do
+    changed=$(( changed + len ))
+  done < "$extents"
+  (( changed * 2 > size ))
+}
+
+# Marks the never written extents of a disk as zeros in a qcow2 overlay of its snapshot device,
+# without reading them: they read as zeros, or hold what a thick volume had on its storage
+# before it was created. qemu-img then skips them: convert does not read what the overlay has
+# as zeros, and a safe rebase only compares what the overlay does not have allocated. Only whole
+# clusters of the overlay are marked, the rest is read.
+zero_unwritten_extents() {
+  local image="$1" unwritten="$2" cluster="$3"
+  local max=$((1024 * 1024 * 1024)) off len end n out rc=0
+  out=$(
+    while read -r off len; do
+      end=$(( (off + len) / cluster * cluster ))
+      off=$(( (off + cluster - 1) / cluster * cluster ))
+      while (( off < end )); do
+        n=$(( end - off > max ? max : end - off ))
+        echo "write -q -z $off $n"
+        off=$(( off + n ))
+      done
+    done < "$unwritten" | qemu-io -f qcow2 "$image" 2>&1
+  ) || rc=$?
+  # qemu-io reports a failed write on stdout, between its prompts.
+  if [[ $rc -ne 0 || "$out" == *failed* ]]; then
+    log -e "qemu-io failed to mark the extents of $unwritten as zeros in $image: ${out//qemu-io> /}"
+    return 1
+  fi
+}
+
+# EXIT trap of the snapshot path, armed while the backup is written: any exit in between -- an
+# explicit failure, an unexpected error under "set -e", or SIGINT/SIGTERM/SIGHUP -- removes
+# the partial backup. The agent deletes the snapshots.
+on_snapshot_backup_exit() {
+  local rc=$?
+  trap - EXIT INT TERM HUP
+  [[ $rc -ne 0 ]] || rc=1
+  cleanup
+  exit $rc
+}
+
+backup_from_snapshot() {
+  local running="$1"
+  local effective_mode="${MODE:-full}"
+  if [[ "$METHOD" != "content" || ( "$effective_mode" != "full" && "$effective_mode" != "incremental" ) ]]; then
+    echo "A backup from storage snapshots needs method content and mode full or incremental"
+    exit 1
+  fi
+
+  local -a disks=() snapshot_devs=() extents_files=() unwritten_files=()
+  IFS=',' read -ra disks <<< "$DISK_PATHS"
+  IFS=',' read -ra snapshot_devs <<< "$SNAPSHOT_DEVS"
+  IFS=',' read -ra extents_files <<< "$EXTENTS_FILES"
+  IFS=',' read -ra unwritten_files <<< "$UNWRITTEN_FILES"
+  if [[ ${#disks[@]} -eq 0 || ${#snapshot_devs[@]} -ne ${#disks[@]} ]]; then
+    echo "Backup of vm $VM from storage snapshots needs one snapshot device per disk:" \
+      "got ${#snapshot_devs[@]} for ${#disks[@]} disks"
+    exit 1
+  fi
+  local snapshot_dev
+  for snapshot_dev in "${snapshot_devs[@]}"; do
+    if [[ ! -b "$snapshot_dev" ]]; then
+      echo "Snapshot device $snapshot_dev for the backup of vm $VM is not a block device"
+      exit 1
+    fi
+  done
+
+  mount_operation
+  trap on_snapshot_backup_exit EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  mkdir -p "$dest" || { echo "Failed to create backup directory $dest"; exit 1; }
+
+  local -a parent_paths_arr=()
+  resolve_content_parents "${#disks[@]}"
+
+  if [[ "$running" == "true" ]]; then
+    # Backup domain information
+    virsh -c qemu:///system dumpxml $VM > $dest/domain-config.xml 2>/dev/null
+    virsh -c qemu:///system dominfo $VM > $dest/dominfo.xml 2>/dev/null
+    virsh -c qemu:///system domiflist $VM > $dest/domiflist.xml 2>/dev/null
+    virsh -c qemu:///system domblklist $VM > $dest/domblklist.xml 2>/dev/null
+  fi
+
+  local name="root"
+  local disk_idx
+  local disk volUuid output extents unwritten view parent_abs parent_rel
+  # Cluster size of a backup image, and of the view of a snapshot device a full backup is converted from: large
+  # clusters keep the view small.
+  local backup_cluster=65536 view_cluster=2097152
+  for ((disk_idx = 0; disk_idx < ${#disks[@]}; disk_idx++)); do
+    disk="${disks[$disk_idx]}"
+    snapshot_dev="${snapshot_devs[$disk_idx]}"
+    if [[ "$disk" == /dev/drbd/by-res/* ]]; then
+      volUuid=$(get_linstor_uuid_from_path "$disk")
+    else
+      volUuid="${disk##*/}"
+    fi
+    output="$dest/$name.$volUuid.qcow2"
+    # An empty list saves no reading.
+    unwritten="${unwritten_files[$disk_idx]:--}"
+    [[ "$unwritten" == "-" || -s "$unwritten" ]] || unwritten="-"
+
+    if [[ "$effective_mode" == "incremental" ]]; then
+      parent_abs="$mount_point/${parent_paths_arr[$disk_idx]}"
+      parent_rel=$(realpath --relative-to="$dest" "$parent_abs")
+      extents="${extents_files[$disk_idx]:--}"
+      if ! qemu-img create -f qcow2 -o cluster_size=$backup_cluster -b "$snapshot_dev" -F raw "$output" \
+          >> "$logFile" 2> >(cat >&2); then
+        echo "qemu-img create failed for $snapshot_dev -> $output"
+        exit 1
+      fi
+      if [[ "$extents" != "-" ]] && changed_extents_cover_most "$extents" "$snapshot_dev"; then
+        log -e "content incremental: most of $disk changed -- comparing it with its parent backup"
+        extents="-"
+      fi
+      if [[ "$extents" != "-" ]]; then
+        if ! copy_changed_extents "$output" "$extents"; then
+          echo "Copying the changed extents failed for $snapshot_dev -> $output"
+          exit 1
+        fi
+      else
+        if [[ "$unwritten" != "-" ]] && ! zero_unwritten_extents "$output" "$unwritten" "$backup_cluster"; then
+          echo "Marking the never written extents failed for $snapshot_dev -> $output"
+          exit 1
+        fi
+        if ! qemu-img rebase -b "$parent_abs" -F qcow2 "$output" >> "$logFile" 2> >(cat >&2); then
+          echo "qemu-img incremental delta failed for $snapshot_dev -> $output"
+          exit 1
+        fi
+      fi
+      # Metadata-only rebase: the delta is complete, store the parent as a relative path so
+      # the chain survives being mounted at a different mount point.
+      if ! qemu-img rebase -u -b "$parent_rel" -F qcow2 "$output" >> "$logFile" 2> >(cat >&2); then
+        echo "qemu-img rebase failed for $output onto $parent_rel"
+        exit 1
+      fi
+    elif [[ "$unwritten" != "-" ]]; then
+      # Converted from a view of the snapshot device that has the never written extents as zeros. It only
+      # holds metadata and is removed with the backup directory if the backup fails.
+      view="$dest/$name.$volUuid.view.qcow2"
+      if ! qemu-img create -f qcow2 -o cluster_size=$view_cluster -b "$snapshot_dev" -F raw "$view" \
+          >> "$logFile" 2> >(cat >&2); then
+        echo "qemu-img create failed for $snapshot_dev -> $view"
+        exit 1
+      fi
+      if ! zero_unwritten_extents "$view" "$unwritten" "$view_cluster"; then
+        echo "Marking the never written extents failed for $snapshot_dev -> $view"
+        exit 1
+      fi
+      if ! qemu-img convert -f qcow2 -O qcow2 "$view" "$output" >> "$logFile" 2> >(cat >&2); then
+        echo "qemu-img convert failed for $snapshot_dev -> $output"
+        exit 1
+      fi
+      rm -f "$view"
+    else
+      # Zero detection while streaming gives a sparse qcow2 in a single pass.
+      if ! qemu-img convert -f raw -O qcow2 "$snapshot_dev" "$output" >> "$logFile" 2> >(cat >&2); then
+        echo "qemu-img convert failed for $snapshot_dev -> $output"
+        exit 1
+      fi
+    fi
+    name="datadisk"
+  done
+
+  # The backup is complete, from here on a failure must no longer discard it.
+  trap - EXIT INT TERM HUP
+  sync
+
+  # Statistics -- the size on the last stdout line is parsed by the Java wrapper.
+  du -sb $dest | cut -f1
+
+  umount $mount_point
+  rmdir $mount_point
+}
+
+# Operations freeze and thaw: the agent takes storage snapshots between them, see
+# backup_from_snapshot(). Like in the other paths a failed freeze does not fail the backup,
+# but is always followed by a thaw.
+freeze_guest() {
+  local freeze_err
+  if ! freeze_err=$(qemu_agent_command '{"execute":"guest-fsfreeze-freeze"}' 2>&1 > /dev/null); then
+    log -e "Failed to freeze the filesystem for vm $VM, continuing without quiescing: $freeze_err"
+    exit 1
+  fi
 }
 
 backup_running_vm() {
@@ -881,6 +1139,9 @@ function usage {
   echo "Usage: $0 -o <operation> -v|--vm <domain name> -t <storage type> -s <storage address> -m <mount options> -p <backup path> -d <disks path> -q|--quiesce <true|false>"
   echo "         [--quiesce-timeout <seconds>]"
   echo "         [-M|--mode <full|incremental>] [--method <qcow2|content>] [--bitmap-new <name>] [--bitmap-parent <name>] [--parent-paths <p1,p2,...>]"
+  echo "         [--scratch-devs <d1,d2,...>] [--snapshot-devs <d1,d2,...>] [--extents-files <f1,f2,...>]"
+  echo "       $0 -o freeze -v|--vm <domain name> [--quiesce-timeout <seconds>]"
+  echo "       $0 -o thaw -v|--vm <domain name> --frozen <0|1> [--quiesce-timeout <seconds>]"
   echo ""
   echo "Incremental backup options (running VMs only; requires QEMU >= 4.2 and libvirt >= 7.2):"
   echo "  -M|--mode full          Take a full backup AND create a checkpoint (--bitmap-new required) for future incrementals."
@@ -897,7 +1158,17 @@ function usage {
   echo "  --scratch-devs <d1,d2,...>    Copy-before-write scratch block devices for --method content on a running"
   echo "                                VM, one per disk in the same order as -d|--disks, each large enough for"
   echo "                                the whole disk plus qcow2 metadata. libvirt formats them."
+  echo "  --snapshot-devs <d1,d2,...>   Read-only block devices for --method content, one per disk in the same order"
+  echo "                                as -d|--disks: snapshots the primary storage took of the disks. The backup"
+  echo "                                is read from them instead of from a pull-mode backup, also of a stopped VM."
+  echo "  --extents-files <f1,f2,...>   With --snapshot-devs and --mode incremental: per disk a file listing the"
+  echo "                                extents that changed since the parent backup, as \"<offset> <length>\" lines"
+  echo "                                in bytes, or - for a disk to compare with its parent backup instead."
   echo "  Without -M, behaves as legacy full-only backup with no checkpoint creation."
+  echo ""
+  echo "Operations freeze and thaw freeze and thaw the guest filesystems around taking storage snapshots."
+  echo "freeze exits non-zero if the guest could not be frozen, thaw has to follow in any case, with"
+  echo "--frozen telling whether the freeze succeeded."
   echo ""
   exit 1
 }
@@ -979,6 +1250,26 @@ while [[ $# -gt 0 ]]; do
       shift
       shift
       ;;
+    --snapshot-devs)
+      SNAPSHOT_DEVS="$2"
+      shift
+      shift
+      ;;
+    --extents-files)
+      EXTENTS_FILES="$2"
+      shift
+      shift
+      ;;
+    --unwritten-files)
+      UNWRITTEN_FILES="$2"
+      shift
+      shift
+      ;;
+    --frozen)
+      FROZEN="$2"
+      shift
+      shift
+      ;;
     -h|--help)
       usage
       shift
@@ -995,11 +1286,21 @@ sanity_checks
 
 if [ "$OP" = "backup" ]; then
   STATE=$(virsh -c qemu:///system list | awk -v vm="$VM" '$2 == vm {print $3}')
-  if [ -n "$STATE" ] && [ "$STATE" = "running" ]; then
+  if [ -n "$SNAPSHOT_DEVS" ]; then
+    if [ "$STATE" = "running" ]; then
+      backup_from_snapshot true
+    else
+      backup_from_snapshot false
+    fi
+  elif [ -n "$STATE" ] && [ "$STATE" = "running" ]; then
     backup_running_vm
   else
     backup_stopped_vm
   fi
+elif [ "$OP" = "freeze" ]; then
+  freeze_guest
+elif [ "$OP" = "thaw" ]; then
+  thaw_guest "${FROZEN:-0}" || exit 1
 elif [ "$OP" = "delete" ]; then
   delete_backup
 elif [ "$OP" = "stats" ]; then

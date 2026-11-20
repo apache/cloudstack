@@ -24,6 +24,7 @@ import static com.cloud.utils.StringUtils.maskCephKey;
 import com.cloud.agent.api.Answer;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.hypervisor.kvm.resource.LibvirtVMDef.DiskDef;
+import com.cloud.hypervisor.kvm.storage.KVMBackupSnapshot;
 import com.cloud.hypervisor.kvm.storage.KVMPhysicalDisk;
 import com.cloud.hypervisor.kvm.storage.KVMStoragePool;
 import com.cloud.hypervisor.kvm.storage.KVMStoragePoolManager;
@@ -37,12 +38,14 @@ import org.apache.cloudstack.backup.BackupAnswer;
 import org.apache.cloudstack.backup.TakeBackupCommand;
 import org.apache.cloudstack.storage.to.PrimaryDataStoreTO;
 import org.apache.commons.collections.CollectionUtils;
+import org.apache.commons.collections.ListUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.libvirt.Connect;
 import org.libvirt.Domain;
 import org.libvirt.DomainInfo;
 import org.libvirt.LibvirtException;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -70,6 +73,8 @@ public class LibvirtTakeBackupCommandWrapper extends CommandWrapper<TakeBackupCo
     // it needs no bitmap names, an incremental only its per-disk parent paths.
     private static final String METHOD_QCOW2 = "qcow2";
     private static final String METHOD_CONTENT = "content";
+    // nasbackup.sh's --extents-files and --unwritten-files entry of a volume without such a list of extents.
+    private static final String NO_EXTENTS_FILE = "-";
     // Fixed part of the qcow2 metadata on a scratch device, with room to spare.
     private static final long SCRATCH_EXTRA_BYTES = 4L * 1024 * 1024;
 
@@ -103,6 +108,15 @@ public class LibvirtTakeBackupCommandWrapper extends CommandWrapper<TakeBackupCo
             }
         }
 
+        // The content method reads the backup from a snapshot of the volumes if their storage takes one,
+        // else from a pull-mode backup of a running VM or straight from the volumes of a stopped one.
+        if (METHOD_CONTENT.equals(command.getMethod()) && Boolean.TRUE.equals(command.getStorageSnapshot())) {
+            Answer answer = backupFromStorageSnapshot(libvirtComputingResource, command, diskPaths, timeout);
+            if (answer != null) {
+                return answer;
+            }
+        }
+
         // A stopped VM is copied straight from its volumes, but a LINSTOR volume only has a device on
         // the hosts that hold a resource of it, and once the VM is stopped its last host may hold none.
         List<Pair<PrimaryDataStoreTO, String>> connectedVolumes;
@@ -116,6 +130,8 @@ public class LibvirtTakeBackupCommandWrapper extends CommandWrapper<TakeBackupCo
 
         KVMStoragePool scratchPool = null;
         Pair<String, List<String>> scratch = null;
+        // The copy of a stopped VM's volumes is a full backup, whatever was asked for.
+        boolean fullInsteadOfIncremental = false;
         try {
             // A pull-mode backup of a running VM needs a copy-before-write scratch device per disk, provided by
             // the VM's primary storage. A stopped VM is copied straight from its disks and needs none.
@@ -130,6 +146,8 @@ public class LibvirtTakeBackupCommandWrapper extends CommandWrapper<TakeBackupCo
                         scratchPool = storagePoolMgr.getStoragePool(scratchPoolTO.getPoolType(), scratchPoolTO.getUuid());
                         scratch = scratchPool.createBackupScratch(vmName,
                                 diskSizes.stream().map(LibvirtTakeBackupCommandWrapper::scratchSize).collect(Collectors.toList()));
+                    } else {
+                        fullInsteadOfIncremental = MODE_INCREMENTAL.equals(command.getMode());
                     }
                 } catch (LibvirtException | CloudRuntimeException e) {
                     logger.warn("Failed to create the backup scratch space for VM {}", vmName, e);
@@ -138,7 +156,12 @@ public class LibvirtTakeBackupCommandWrapper extends CommandWrapper<TakeBackupCo
                 }
             }
 
-            return runBackup(libvirtComputingResource, command, diskPaths, scratch != null ? scratch.second() : null, timeout);
+            Answer answer = runBackup(libvirtComputingResource, command, diskPaths,
+                    scratch != null ? scratch.second() : null, null, null, null, timeout);
+            if (fullInsteadOfIncremental && answer.getResult()) {
+                ((BackupAnswer) answer).setIncrementalFallback(true);
+            }
+            return answer;
         } finally {
             if (scratch != null) {
                 try {
@@ -152,17 +175,189 @@ public class LibvirtTakeBackupCommandWrapper extends CommandWrapper<TakeBackupCo
         }
     }
 
+    /**
+     * Takes the backup from a snapshot the storage of the volumes takes of them, see {@link KVMBackupSnapshot}.
+     * The guest is only frozen while the snapshot is taken. An incremental stores the extents the storage
+     * lists as changed since the parent backup; a volume it has no such list for is compared with its parent
+     * backup instead. Extents the storage lists as never written are not read at all.
+     *
+     * @return null if there is no such snapshot to take the backup from, nothing is left behind then
+     */
+    private Answer backupFromStorageSnapshot(LibvirtComputingResource libvirtComputingResource, TakeBackupCommand command,
+            List<String> diskPaths, int timeout) {
+        final String vmName = command.getVmName();
+        final List<PrimaryDataStoreTO> volumePools = command.getVolumePools();
+        final List<String> volumePaths = command.getVolumePaths();
+        if (CollectionUtils.isEmpty(volumePaths) || CollectionUtils.isEmpty(volumePools)) {
+            return null;
+        }
+
+        KVMBackupSnapshot snapshot;
+        try {
+            KVMStoragePoolManager storagePoolMgr = libvirtComputingResource.getStoragePoolMgr();
+            List<Pair<KVMStoragePool, String>> volumes = new ArrayList<>();
+            for (int idx = 0; idx < volumePaths.size(); idx++) {
+                PrimaryDataStoreTO volumePool = volumePools.get(idx);
+                volumes.add(new Pair<>(storagePoolMgr.getStoragePool(volumePool.getPoolType(), volumePool.getUuid()),
+                        LibvirtRestoreBackupCommandWrapper.getVolumeUuidFromPath(volumePaths.get(idx), volumePool)));
+            }
+            snapshot = volumes.get(0).first().prepareBackupSnapshot(volumes);
+        } catch (CloudRuntimeException e) {
+            logger.warn("Unable to prepare a storage snapshot for the backup of VM {}: {}", vmName, e.getMessage());
+            return null;
+        }
+        if (snapshot == null) {
+            logger.debug("The storage of VM {} takes no snapshot for its backup", vmName);
+            return null;
+        }
+
+        List<String> extentsFiles = new ArrayList<>();
+        List<String> unwrittenFiles = new ArrayList<>();
+        try {
+            // Like nasbackup.sh on its own: a failed freeze does not fail the backup, but a thaw always follows it.
+            Boolean frozen = null;
+            CloudRuntimeException snapshotError = null;
+            if (Boolean.TRUE.equals(command.getQuiesce()) && isVmRunning(libvirtComputingResource, vmName)) {
+                frozen = runGuestAgentOperation(libvirtComputingResource, command, "freeze", timeout).first() == 0;
+            }
+            try {
+                snapshot.create();
+            } catch (CloudRuntimeException e) {
+                snapshotError = e;
+            }
+            if (frozen != null) {
+                Pair<Integer, String> thaw = runGuestAgentOperation(libvirtComputingResource, command, "thaw", timeout,
+                        "--frozen", frozen ? "1" : "0");
+                if (thaw.first() != 0) {
+                    return new BackupAnswer(command, false, StringUtils.trimToEmpty(thaw.second()));
+                }
+            }
+            if (snapshotError != null) {
+                throw snapshotError;
+            }
+
+            List<KVMBackupSnapshot.Volume> snapshotVolumes = snapshot.open();
+            if (MODE_INCREMENTAL.equals(command.getMode())) {
+                List<String> parentChangeIds = command.getParentChangeIds();
+                for (int idx = 0; idx < snapshotVolumes.size(); idx++) {
+                    String parentChangeId = parentChangeIds != null && idx < parentChangeIds.size() ? parentChangeIds.get(idx) : null;
+                    extentsFiles.add(writeChangedExtents(snapshot, idx, parentChangeId));
+                }
+            }
+            // also for an incremental: of a volume without changed extents, and if it turns into a full backup
+            for (int idx = 0; idx < snapshotVolumes.size(); idx++) {
+                String unwrittenFile = createExtentsFile();
+                unwrittenFiles.add(extentsFileIfWritten(unwrittenFile, snapshot.writeUnwrittenExtents(idx, unwrittenFile)));
+            }
+
+            Answer answer = runBackup(libvirtComputingResource, command, diskPaths, null,
+                    snapshotVolumes.stream().map(KVMBackupSnapshot.Volume::getDevicePath).collect(Collectors.toList()),
+                    extentsFiles, unwrittenFiles, timeout);
+            if (answer.getResult()) {
+                ((BackupAnswer) answer).setChangeIds(snapshotVolumes.stream()
+                        .map(volume -> StringUtils.defaultString(volume.getChangeId())).collect(Collectors.toList()));
+            }
+            return answer;
+        } catch (CloudRuntimeException e) {
+            logger.warn("Unable to take the backup of VM {} from a storage snapshot, taking it without: {}", vmName,
+                    e.getMessage());
+            return null;
+        } finally {
+            snapshot.delete();
+            for (Object extentsFile : ListUtils.union(extentsFiles, unwrittenFiles)) {
+                if (!NO_EXTENTS_FILE.equals(extentsFile)) {
+                    deleteExtentsFile((String) extentsFile);
+                }
+            }
+        }
+    }
+
+    /**
+     * @return the file with the extents of the volume that changed since the parent backup, {@value #NO_EXTENTS_FILE}
+     *         if the storage has no record of them
+     */
+    private String writeChangedExtents(KVMBackupSnapshot snapshot, int volumeIndex, String parentChangeId) {
+        if (StringUtils.isBlank(parentChangeId)) {
+            return NO_EXTENTS_FILE;
+        }
+        String extentsFile = createExtentsFile();
+        return extentsFileIfWritten(extentsFile, snapshot.writeChangedExtents(volumeIndex, parentChangeId, extentsFile));
+    }
+
+    private String extentsFileIfWritten(String extentsFile, boolean written) {
+        if (written) {
+            return extentsFile;
+        }
+        deleteExtentsFile(extentsFile);
+        return NO_EXTENTS_FILE;
+    }
+
+    private void deleteExtentsFile(String extentsFile) {
+        try {
+            Files.deleteIfExists(Paths.get(extentsFile));
+        } catch (IOException e) {
+            logger.warn("Failed to delete {}: {}", extentsFile, e.getMessage());
+        }
+    }
+
+    private String createExtentsFile() {
+        try {
+            return Files.createTempFile("csbackup-extents-", ".txt").toString();
+        } catch (IOException e) {
+            throw new CloudRuntimeException("Unable to create a file for the extents of a volume: " + e.getMessage(), e);
+        }
+    }
+
+    boolean isVmRunning(LibvirtComputingResource libvirtComputingResource, String vmName) {
+        try {
+            Connect conn = libvirtComputingResource.getLibvirtUtilitiesHelper().getConnectionByVmName(vmName);
+            Domain dm = libvirtComputingResource.getDomain(conn, vmName);
+            try {
+                return dm.getInfo().state == DomainInfo.DomainState.VIR_DOMAIN_RUNNING;
+            } finally {
+                dm.free();
+            }
+        } catch (LibvirtException e) {
+            logger.debug("VM {} is not defined on this host: {}", vmName, e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Runs nasbackup.sh's freeze or thaw operation on the guest filesystems of the VM.
+     */
+    private Pair<Integer, String> runGuestAgentOperation(LibvirtComputingResource libvirtComputingResource,
+            TakeBackupCommand command, String operation, int timeout, String... args) {
+        List<String> argv = new ArrayList<>(Arrays.asList(
+                libvirtComputingResource.getNasBackupPath(),
+                "-o", operation,
+                "-v", command.getVmName()
+        ));
+        Integer quiesceTimeout = command.getQuiesceTimeout();
+        if (quiesceTimeout != null && quiesceTimeout > 0) {
+            argv.add("--quiesce-timeout");
+            argv.add(String.valueOf(quiesceTimeout));
+        }
+        argv.addAll(Arrays.asList(args));
+        List<String[]> commands = new ArrayList<>();
+        commands.add(argv.toArray(new String[0]));
+        return Script.executePipedCommands(commands, timeout);
+    }
+
     private Answer runBackup(LibvirtComputingResource libvirtComputingResource, TakeBackupCommand command,
-            List<String> diskPaths, List<String> scratchDevices, int timeout) {
+            List<String> diskPaths, List<String> scratchDevices, List<String> snapshotDevices, List<String> extentsFiles,
+            List<String> unwrittenFiles, int timeout) {
         final String vmName = command.getVmName();
         Pair<Integer, String> result = runBackupScript(libvirtComputingResource, command, vmName, command.getBackupRepoType(),
                 command.getBackupRepoAddress(), command.getMountOptions(), command.getBackupPath(), diskPaths, command.getMode(),
-                command.getBitmapNew(), command.getBitmapParent(), command.getParentPaths(), scratchDevices, timeout);
+                command.getBitmapNew(), command.getBitmapParent(), command.getParentPaths(), scratchDevices, snapshotDevices,
+                extentsFiles, unwrittenFiles, timeout);
 
         if (result.first() != 0) {
             String error = maskCephKey(result.second());
             logger.debug("Failed to take VM backup: " + error);
-            if (Script.ERR_TIMEOUT.equals(result.second()) && METHOD_CONTENT.equals(command.getMethod())) {
+            if (Script.ERR_TIMEOUT.equals(result.second()) && METHOD_CONTENT.equals(command.getMethod())
+                    && snapshotDevices == null) {
                 abortPullBackupJob(vmName);
             }
             BackupAnswer answer = new BackupAnswer(command, false, StringUtils.trimToEmpty(error));
@@ -312,7 +507,8 @@ public class LibvirtTakeBackupCommandWrapper extends CommandWrapper<TakeBackupCo
     private Pair<Integer, String> runBackupScript(LibvirtComputingResource libvirtComputingResource,
             TakeBackupCommand command, String vmName, String backupRepoType, String backupRepoAddress,
             String mountOptions, String backupPath, List<String> diskPaths, String mode,
-            String bitmapNew, String bitmapParent, List<String> parentPaths, List<String> scratchDevices, int timeout) {
+            String bitmapNew, String bitmapParent, List<String> parentPaths, List<String> scratchDevices,
+            List<String> snapshotDevices, List<String> extentsFiles, List<String> unwrittenFiles, int timeout) {
         boolean quiesce = command.getQuiesce() != null && command.getQuiesce();
         List<String> argv = new ArrayList<>(Arrays.asList(
                 libvirtComputingResource.getNasBackupPath(),
@@ -353,6 +549,18 @@ public class LibvirtTakeBackupCommandWrapper extends CommandWrapper<TakeBackupCo
         if (CollectionUtils.isNotEmpty(scratchDevices)) {
             argv.add("--scratch-devs");
             argv.add(String.join(",", scratchDevices));
+        }
+        if (CollectionUtils.isNotEmpty(snapshotDevices)) {
+            argv.add("--snapshot-devs");
+            argv.add(String.join(",", snapshotDevices));
+        }
+        if (CollectionUtils.isNotEmpty(extentsFiles)) {
+            argv.add("--extents-files");
+            argv.add(String.join(",", extentsFiles));
+        }
+        if (CollectionUtils.isNotEmpty(unwrittenFiles)) {
+            argv.add("--unwritten-files");
+            argv.add(String.join(",", unwrittenFiles));
         }
 
         List<String[]> commands = new ArrayList<>();

@@ -125,6 +125,14 @@ public class LinstorUtil {
         return isVersionAtLeast(getRestApiVersion(api), 1, 29, 1);
     }
 
+    /**
+     * Check if a controller with the given REST API version (see {@link #getRestApiVersion}) has changed block
+     * tracking snapshots and sessions (REST API 1.30.0).
+     */
+    public static boolean supportsCbt(@Nullable String restApiVersion) {
+        return isVersionAtLeast(restApiVersion, 1, 30, 0);
+    }
+
     static boolean isVersionAtLeast(String version, int major, int minor, int patch) {
         if (version == null || version.isEmpty()) {
             return false;

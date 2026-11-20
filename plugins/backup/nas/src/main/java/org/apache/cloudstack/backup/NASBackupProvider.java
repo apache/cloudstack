@@ -71,6 +71,7 @@ import org.apache.logging.log4j.LogManager;
 import javax.inject.Inject;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
@@ -241,15 +242,19 @@ public class NASBackupProvider extends AdapterBase implements BackupProvider, Co
         // Content-based chains have no bitmap to look the parent up by, so the parent backup's
         // uuid is resolved when the decision is made. null for bitmap-based decisions.
         final String parentBackupUuid;
+        // Content-based incrementals: the change ids of the parent backup, one per entry of parentPaths, null if
+        // the parent backup has none. See NASBackupChainKeys.CHANGE_IDS.
+        final List<String> parentChangeIds;
 
         private ChainDecision(String mode, String bitmapNew, String bitmapParent, List<String> parentPaths,
                               String chainId, int chainPosition) {
             this(mode, NASBackupChainKeys.METHOD_QCOW2, bitmapNew, bitmapParent, parentPaths, chainId,
-                    chainPosition, null);
+                    chainPosition, null, null);
         }
 
         private ChainDecision(String mode, String method, String bitmapNew, String bitmapParent,
-                              List<String> parentPaths, String chainId, int chainPosition, String parentBackupUuid) {
+                              List<String> parentPaths, String chainId, int chainPosition, String parentBackupUuid,
+                              List<String> parentChangeIds) {
             this.mode = mode;
             this.method = method;
             this.bitmapNew = bitmapNew;
@@ -258,6 +263,7 @@ public class NASBackupProvider extends AdapterBase implements BackupProvider, Co
             this.chainId = chainId;
             this.chainPosition = chainPosition;
             this.parentBackupUuid = parentBackupUuid;
+            this.parentChangeIds = parentChangeIds;
         }
 
         static ChainDecision fullStart(String bitmapName) {
@@ -286,13 +292,13 @@ public class NASBackupProvider extends AdapterBase implements BackupProvider, Co
          */
         static ChainDecision contentFull() {
             return new ChainDecision(NASBackupChainKeys.TYPE_FULL, NASBackupChainKeys.METHOD_CONTENT, null, null,
-                    null, UUID.randomUUID().toString(), 0, null);
+                    null, UUID.randomUUID().toString(), 0, null, null);
         }
 
         static ChainDecision contentIncremental(List<String> parentPaths, String chainId,
-                                                int chainPosition, String parentBackupUuid) {
+                                                int chainPosition, String parentBackupUuid, List<String> parentChangeIds) {
             return new ChainDecision(NASBackupChainKeys.TYPE_INCREMENTAL, NASBackupChainKeys.METHOD_CONTENT, null,
-                    null, parentPaths, chainId, chainPosition, parentBackupUuid);
+                    null, parentPaths, chainId, chainPosition, parentBackupUuid, parentChangeIds);
         }
 
         boolean isIncremental() {
@@ -415,13 +421,15 @@ public class NASBackupProvider extends AdapterBase implements BackupProvider, Co
      * parent is therefore simply the most recent BackedUp backup of the same chain, and the agent
      * independently verifies the parent files still exist on the NAS, degrading to a full if they
      * do not (INCREMENTAL_FALLBACK).</p>
+     *
+     * <p>If the agent read the parent backup from a snapshot the primary storage took of the volumes,
+     * the parent has change ids, see {@link NASBackupChainKeys#CHANGE_IDS}. The agent then takes the
+     * delta from the extents the storage lists as changed since that snapshot, and only compares a
+     * disk with its parent backup if the storage has no such list for it. The chain stays as
+     * unconditional as before: the ids only ever save the comparison.</p>
      */
     protected ChainDecision decideContentChain(VirtualMachine vm) {
-        // Stopped VMs are backed up straight from the disk with qemu-img convert; that path has no
-        // point-in-time export to diff against a parent, so it is always a full.
-        if (VirtualMachine.State.Stopped.equals(vm.getState())) {
-            return ChainDecision.contentFull();
-        }
+        final boolean stopped = VirtualMachine.State.Stopped.equals(vm.getState());
 
         Integer fullEvery = NASBackupFullEvery.valueIn(vm.getDataCenterId());
         if (fullEvery == null || fullEvery <= 1) {
@@ -450,8 +458,28 @@ public class NASBackupProvider extends AdapterBase implements BackupProvider, Co
                     vm.getInstanceName(), parent.getUuid());
             return ChainDecision.contentFull();
         }
+
+        List<String> parentChangeIds = readChangeIds(parent, parentPaths.size());
+        // A stopped VM has no point-in-time export to diff against a parent, only a storage snapshot of its
+        // volumes gives one. The agent of a parent backup with change ids took one, so expect it again; if
+        // there is none this time, the agent takes a full backup and says so (INCREMENTAL_FALLBACK).
+        if (stopped && parentChangeIds == null) {
+            return ChainDecision.contentFull();
+        }
         return ChainDecision.contentIncremental(parentPaths, parentChainId, parentChainPosition + 1,
-                parent.getUuid());
+                parent.getUuid(), parentChangeIds);
+    }
+
+    /**
+     * The change ids of a backup, one per volume, or null if it has none for {@code volumeCount} volumes.
+     */
+    private List<String> readChangeIds(Backup backup, int volumeCount) {
+        String changeIds = readDetail(backup, NASBackupChainKeys.CHANGE_IDS);
+        if (changeIds == null) {
+            return null;
+        }
+        List<String> ids = Arrays.asList(changeIds.split(",", -1));
+        return ids.size() == volumeCount ? ids : null;
     }
 
     /**
@@ -622,6 +650,17 @@ public class NASBackupProvider extends AdapterBase implements BackupProvider, Co
     }
 
     /**
+     * Persist the change ids the agent answered with, if any, see {@link NASBackupChainKeys#CHANGE_IDS}.
+     */
+    private void persistChangeIds(Backup backup, List<String> changeIds) {
+        if (CollectionUtils.isEmpty(changeIds)) {
+            return;
+        }
+        String value = changeIds.stream().map(StringUtils::defaultString).collect(Collectors.joining(","));
+        backupDetailsDao.persist(new BackupDetailVO(backup.getId(), NASBackupChainKeys.CHANGE_IDS, value, false));
+    }
+
+    /**
      * Upsert the VM's {@code nas.active_checkpoint_id} detail to {@code bitmapName}. Called
      * after every successful backup so the next backup's parent-bitmap decision is anchored
      * on what actually exists on QEMU, not on "last backup taken".
@@ -709,6 +748,10 @@ public class NASBackupProvider extends AdapterBase implements BackupProvider, Co
         command.setBitmapNew(decision.bitmapNew);
         command.setBitmapParent(decision.bitmapParent);
         command.setParentPaths(decision.parentPaths);
+        // The change ids of the answer are kept for the next incremental, so the agent may read a content-based
+        // backup from a storage snapshot of the volumes.
+        command.setStorageSnapshot(decision.isContentBased());
+        command.setParentChangeIds(decision.parentChangeIds);
 
         // A stopped VM is copied straight from its volumes. A running VM backed up with the content method
         // takes the scratch space of its pull-mode backup from the volumes' primary storage.
@@ -755,6 +798,7 @@ public class NASBackupProvider extends AdapterBase implements BackupProvider, Co
                 // and do not touch the VM's active_checkpoint_id — keep the feature-off path legacy.
                 if (!decision.isLegacyFull()) {
                     persistChainMetadata(backupVO, effective, answer.getBitmapCreated());
+                    persistChangeIds(backupVO, answer.getChangeIds());
                     // Pin the VM's active_checkpoint_id to whichever bitmap the agent actually
                     // created — the only valid parent for the next incremental (see decideChain).
                     // If the agent reports no bitmap (bitmapCreated=null), clear any stale detail

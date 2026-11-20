@@ -306,6 +306,47 @@ public class NASBackupProviderTest {
         Assert.assertEquals("content", command.getMethod());
         Assert.assertEquals(List.of(dataStoreTO), command.getVolumePools());
         Assert.assertEquals(List.of("/dev/drbd/by-res/cs-vol-uuid/0"), command.getVolumePaths());
+        Assert.assertEquals(Boolean.TRUE, command.getStorageSnapshot());
+        Assert.assertNull(command.getParentChangeIds());
+    }
+
+    @Test
+    public void takeBackupHandsOnAndKeepsChangeIdsForContentMethod() throws AgentUnavailableException, OperationTimedoutException {
+        VMInstanceVO vm = mockRunningVmForBackup(1L, 2L, 3L, 4L, 5L, 6L);
+        Mockito.doReturn(NASBackupProvider.ChainDecision.contentIncremental(List.of("p/root.vol-uuid.qcow2"), "chain-1", 1,
+                "parent-uuid", List.of("cbt-a"))).when(nasBackupProvider).decideChain(vm);
+        VolumeVO volume = volumeDao.findByInstance(1L).get(0);
+        Mockito.when(volume.getPoolId()).thenReturn(11L);
+        Mockito.when(volume.getPath()).thenReturn("vol-uuid");
+        Mockito.when(volumeDao.findByInstance(1L)).thenReturn(new ArrayList<>(List.of(volume)));
+        StoragePoolVO pool = mock(StoragePoolVO.class);
+        Mockito.when(pool.getId()).thenReturn(11L);
+        Mockito.when(pool.getPoolType()).thenReturn(Storage.StoragePoolType.Linstor);
+        Mockito.when(storagePoolDao.findById(11L)).thenReturn(pool);
+        Mockito.when(dataStoreMgr.getDataStore(11L, DataStoreRole.Primary)).thenReturn(mock(DataStore.class));
+
+        BackupAnswer answer = mock(BackupAnswer.class);
+        Mockito.when(answer.getResult()).thenReturn(true);
+        Mockito.when(answer.getSize()).thenReturn(100L);
+        Mockito.when(answer.getChangeIds()).thenReturn(List.of("cbt-b"));
+        ArgumentCaptor<TakeBackupCommand> commandCaptor = ArgumentCaptor.forClass(TakeBackupCommand.class);
+        Mockito.when(agentManager.send(anyLong(), commandCaptor.capture())).thenReturn(answer);
+        Mockito.when(backupDao.persist(Mockito.any(BackupVO.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        Mockito.when(backupDao.update(Mockito.anyLong(), Mockito.any(BackupVO.class))).thenReturn(true);
+
+        Pair<Boolean, Backup> result = nasBackupProvider.takeBackup(vm, false);
+
+        Assert.assertTrue(result.first());
+        TakeBackupCommand command = commandCaptor.getValue();
+        Assert.assertEquals("incremental", command.getMode());
+        Assert.assertEquals(Boolean.TRUE, command.getStorageSnapshot());
+        Assert.assertEquals(List.of("cbt-a"), command.getParentChangeIds());
+        ArgumentCaptor<BackupDetailVO> details = ArgumentCaptor.forClass(BackupDetailVO.class);
+        Mockito.verify(backupDetailsDao, Mockito.atLeastOnce()).persist(details.capture());
+        BackupDetailVO changeIds = details.getAllValues().stream()
+                .filter(detail -> NASBackupChainKeys.CHANGE_IDS.equals(detail.getName())).findFirst().orElse(null);
+        Assert.assertNotNull(changeIds);
+        Assert.assertEquals("cbt-b", changeIds.getValue());
     }
 
     @Test
@@ -1296,6 +1337,105 @@ public class NASBackupProviderTest {
         Assert.assertEquals("parent-uuid", decision.parentBackupUuid);
         Assert.assertEquals(List.of("i-2-3-VM/2026.01.01.00.00.00/root.volpath1.qcow2"),
                 decision.parentPaths);
+        Assert.assertNull("the parent backup has no change ids", decision.parentChangeIds);
+    }
+
+    /**
+     * A LINSTOR VM in the given state whose latest backup is the full of a chain with room for incrementals,
+     * of {@code volumeCount} volumes and with the given change ids detail (null for none).
+     */
+    private VMInstanceVO mockLinstorVmWithContentParent(Long vmId, VMInstanceVO.State state, int volumeCount, String changeIds) {
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        Mockito.when(vm.getId()).thenReturn(vmId);
+        Mockito.when(vm.getDataCenterId()).thenReturn(1L);
+        Mockito.when(vm.getState()).thenReturn(state);
+        stubAllVolumesOnLinstor(vmId, volumeCount);
+        enableIncrementals();
+        ReflectionTestUtils.setField(nasBackupProvider, "NASBackupFullEvery",
+                new org.apache.cloudstack.framework.config.ConfigKey<>("Advanced", Integer.class,
+                        "nas.backup.full.every", "3", "test override", true,
+                        org.apache.cloudstack.framework.config.ConfigKey.Scope.Zone));
+
+        long parentId = 900L + vmId;
+        Backup parent = mock(Backup.class);
+        Mockito.when(parent.getId()).thenReturn(parentId);
+        Mockito.when(parent.getStatus()).thenReturn(Backup.Status.BackedUp);
+        Mockito.lenient().when(parent.getDate()).thenReturn(new Date());
+        Mockito.lenient().when(parent.getUuid()).thenReturn("parent-uuid");
+        Mockito.when(parent.getExternalId()).thenReturn("i-2-3-VM/2026.01.01.00.00.00");
+        List<Backup.VolumeInfo> parentVolumes = new ArrayList<>();
+        for (int i = 0; i < volumeCount; i++) {
+            Backup.VolumeInfo pv = mock(Backup.VolumeInfo.class);
+            Mockito.when(pv.getPath()).thenReturn("volpath" + i);
+            parentVolumes.add(pv);
+        }
+        Mockito.when(parent.getBackedUpVolumes()).thenReturn(parentVolumes);
+        Mockito.when(backupDao.listByVmId(null, vmId)).thenReturn(List.of(parent));
+
+        BackupDetailVO chainId = mock(BackupDetailVO.class);
+        Mockito.when(chainId.getValue()).thenReturn("chain-1");
+        BackupDetailVO chainPos = mock(BackupDetailVO.class);
+        Mockito.when(chainPos.getValue()).thenReturn("0");
+        Mockito.when(backupDetailsDao.findDetail(parentId, NASBackupChainKeys.CHAIN_ID)).thenReturn(chainId);
+        Mockito.when(backupDetailsDao.findDetail(parentId, NASBackupChainKeys.CHAIN_POSITION)).thenReturn(chainPos);
+        if (changeIds != null) {
+            BackupDetailVO ids = mock(BackupDetailVO.class);
+            Mockito.when(ids.getValue()).thenReturn(changeIds);
+            Mockito.when(backupDetailsDao.findDetail(parentId, NASBackupChainKeys.CHANGE_IDS)).thenReturn(ids);
+        }
+        return vm;
+    }
+
+    /**
+     * The parent backup was read from a storage snapshot: the incremental carries the change id of each
+     * volume, an empty one for a volume the storage does not track.
+     */
+    @Test
+    public void decideChainCarriesChangeIdsOfParentBackup() {
+        VMInstanceVO vm = mockLinstorVmWithContentParent(74L, VMInstanceVO.State.Running, 3, "cbt-a,,cbt-c");
+
+        NASBackupProvider.ChainDecision decision = nasBackupProvider.decideChain(vm);
+
+        Assert.assertTrue(decision.isIncremental());
+        Assert.assertTrue(decision.isContentBased());
+        Assert.assertEquals(List.of("cbt-a", "", "cbt-c"), decision.parentChangeIds);
+        Assert.assertEquals(3, decision.parentPaths.size());
+    }
+
+    /** Change ids that do not match the volumes one to one are of no use, the agent then compares. */
+    @Test
+    public void decideChainIgnoresChangeIdsNotMatchingTheVolumes() {
+        VMInstanceVO vm = mockLinstorVmWithContentParent(75L, VMInstanceVO.State.Running, 2, "cbt-a");
+
+        NASBackupProvider.ChainDecision decision = nasBackupProvider.decideChain(vm);
+
+        Assert.assertTrue(decision.isIncremental());
+        Assert.assertNull(decision.parentChangeIds);
+    }
+
+    /**
+     * A storage snapshot is a point in time of a stopped VM too, so a stopped VM whose parent backup was read
+     * from one continues the chain.
+     */
+    @Test
+    public void decideChainReturnsContentIncrementalForStoppedLinstorVmWithChangeIds() {
+        VMInstanceVO vm = mockLinstorVmWithContentParent(76L, VMInstanceVO.State.Stopped, 1, "cbt-a");
+
+        NASBackupProvider.ChainDecision decision = nasBackupProvider.decideChain(vm);
+
+        Assert.assertTrue(decision.isIncremental());
+        Assert.assertEquals(List.of("cbt-a"), decision.parentChangeIds);
+    }
+
+    /** Without change ids nothing says the agent takes storage snapshots: a stopped VM stays on a full. */
+    @Test
+    public void decideChainReturnsContentFullForStoppedLinstorVmWithParentWithoutChangeIds() {
+        VMInstanceVO vm = mockLinstorVmWithContentParent(77L, VMInstanceVO.State.Stopped, 1, null);
+
+        NASBackupProvider.ChainDecision decision = nasBackupProvider.decideChain(vm);
+
+        Assert.assertEquals(NASBackupChainKeys.TYPE_FULL, decision.mode);
+        Assert.assertEquals(NASBackupChainKeys.METHOD_CONTENT, decision.method);
     }
 
     /**

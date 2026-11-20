@@ -22,6 +22,7 @@ package org.apache.cloudstack.backup;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.Command;
 
+import java.util.List;
 import java.util.Map;
 
 public class BackupAnswer extends Answer {
@@ -35,6 +36,10 @@ public class BackupAnswer extends Answer {
     // Set when an incremental was requested but the agent had to fall back to a full
     // (e.g. VM was stopped). Provider should record this backup as type=full.
     private Boolean incrementalFallback;
+    // Set when the backup was read from a snapshot the storage took of the volumes: what identifies the snapshot
+    // of each volume to the storage, in the order of the volumes, empty for a volume whose changes are not
+    // tracked. The provider hands them to the next incremental backup, see TakeBackupCommand.parentChangeIds.
+    private List<String> changeIds;
 
     public BackupAnswer(final Command command, final boolean success, final String details) {
         super(command, success, details);
@@ -91,4 +96,11 @@ public class BackupAnswer extends Answer {
         this.incrementalFallback = incrementalFallback;
     }
 
+    public List<String> getChangeIds() {
+        return changeIds;
+    }
+
+    public void setChangeIds(List<String> changeIds) {
+        this.changeIds = changeIds;
+    }
 }

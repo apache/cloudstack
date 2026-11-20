@@ -396,6 +396,11 @@ public class LinstorStoragePool implements KVMStoragePool {
     }
 
     @Override
+    public KVMBackupSnapshot prepareBackupSnapshot(List<Pair<KVMStoragePool, String>> volumes) {
+        return ((LinstorStorageAdaptor) _storageAdaptor).prepareBackupSnapshot(this, volumes);
+    }
+
+    @Override
     public Boolean hasVmActivity(HAStoragePool pool, HostTO host, Duration activityScriptTimeout, String volumeUUIDListString, String vmActivityCheckPath, long duration) {
         LOGGER.trace(String.format("Linstor.vmActivityCheck: %s, %s", pool.getPoolIp(), host.getPrivateNetwork().getIp()));
         return hasHeartBeat(pool, host);
