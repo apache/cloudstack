@@ -199,4 +199,16 @@ public class LinstorUtilTest {
                 .collect(Collectors.toList());
         Assert.assertEquals(names, Arrays.asList("nodeA::thinpool", "nodeB::thinpool", "nodeC::thinpool"));
     }
+
+    @Test
+    public void supportsCbtFromRestApi1_30() {
+        Assert.assertTrue(LinstorUtil.supportsCbt("1.30.0"));
+        Assert.assertTrue(LinstorUtil.supportsCbt("1.31"));
+        Assert.assertTrue(LinstorUtil.supportsCbt("2.0.0"));
+        Assert.assertFalse(LinstorUtil.supportsCbt("1.29.1"));
+        Assert.assertFalse(LinstorUtil.supportsCbt("1.9.0"));
+        Assert.assertFalse(LinstorUtil.supportsCbt("unknown"));
+        Assert.assertFalse(LinstorUtil.supportsCbt(""));
+        Assert.assertFalse(LinstorUtil.supportsCbt(null));
+    }
 }
