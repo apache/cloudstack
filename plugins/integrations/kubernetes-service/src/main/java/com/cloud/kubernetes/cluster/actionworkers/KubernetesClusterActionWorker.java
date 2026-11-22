@@ -697,6 +697,34 @@ public class KubernetesClusterActionWorker {
         return new Pair<>(null, CLUSTER_NODES_DEFAULT_START_SSH_PORT);
     }
 
+    /**
+     * Detaches every ISO but the binaries ISO from a node; the caller registers the VM's call context. A node can still
+     * hold an ISO from an operation that did not finish, and an Instance can not have the same ISO attached twice, nor
+     * more ISOs than it has CD-ROMs.
+     *
+     * @return true if the binaries ISO is already attached to the node
+     */
+    protected boolean detachIsosOtherThanBinaries(UserVm vm, long binariesIsoId) {
+        Long attachedIsoId = vm.getIsoId();
+        List<VmIsoMapVO> extraIsos = vmIsoMapDao.listByVmId(vm.getId());
+        boolean binariesIsoAttached = Long.valueOf(binariesIsoId).equals(attachedIsoId)
+                || extraIsos.stream().anyMatch(extraIso -> extraIso.getIsoId() == binariesIsoId);
+        if (attachedIsoId != null && !Long.valueOf(binariesIsoId).equals(attachedIsoId)) {
+            logger.info("Detaching ISO {} from VM: {} in cluster: {} to attach the binaries ISO", attachedIsoId, vm, kubernetesCluster);
+            templateService.detachIso(vm.getId(), attachedIsoId, true);
+        }
+        for (VmIsoMapVO extraIso : extraIsos) {
+            if (extraIso.getIsoId() != binariesIsoId) {
+                logger.info("Detaching ISO {} from VM: {} in cluster: {} to attach the binaries ISO", extraIso.getIsoId(), vm, kubernetesCluster);
+                templateService.detachIso(vm.getId(), extraIso.getIsoId(), true);
+            }
+        }
+        if (binariesIsoAttached) {
+            logger.info("Binaries ISO is already attached to VM: {} in cluster: {}", vm, kubernetesCluster);
+        }
+        return binariesIsoAttached;
+    }
+
     protected void attachIsoKubernetesVMs(List<UserVm> clusterVMs, final KubernetesSupportedVersion kubernetesSupportedVersion) throws CloudRuntimeException {
         KubernetesSupportedVersion version = kubernetesSupportedVersion;
         if (kubernetesSupportedVersion == null) {
@@ -725,24 +753,7 @@ public class KubernetesClusterActionWorker {
             CallContext vmContext  = CallContext.register(CallContext.current(), ApiCommandResourceType.VirtualMachine);
             vmContext.putContextParameter(VirtualMachine.class, vm.getUuid());
             try {
-                // A node can still hold an ISO from an operation that did not finish. An Instance can not have the
-                // same ISO attached twice, nor more ISOs than it has CD-ROMs.
-                Long attachedIsoId = vm.getIsoId();
-                List<VmIsoMapVO> extraIsos = vmIsoMapDao.listByVmId(vm.getId());
-                boolean binariesIsoAttached = Long.valueOf(iso.getId()).equals(attachedIsoId)
-                        || extraIsos.stream().anyMatch(extraIso -> extraIso.getIsoId() == iso.getId());
-                if (attachedIsoId != null && !Long.valueOf(iso.getId()).equals(attachedIsoId)) {
-                    logger.info("Detaching ISO {} from VM: {} in cluster: {} to attach the binaries ISO", attachedIsoId, vm, kubernetesCluster);
-                    templateService.detachIso(vm.getId(), attachedIsoId, true);
-                }
-                for (VmIsoMapVO extraIso : extraIsos) {
-                    if (extraIso.getIsoId() != iso.getId()) {
-                        logger.info("Detaching ISO {} from VM: {} in cluster: {} to attach the binaries ISO", extraIso.getIsoId(), vm, kubernetesCluster);
-                        templateService.detachIso(vm.getId(), extraIso.getIsoId(), true);
-                    }
-                }
-                if (binariesIsoAttached) {
-                    logger.info("Binaries ISO is already attached to VM: {} in cluster: {}", vm, kubernetesCluster);
+                if (detachIsosOtherThanBinaries(vm, iso.getId())) {
                     continue;
                 }
                 templateService.attachIso(iso.getId(), vm.getId(), true);
