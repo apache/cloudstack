@@ -88,6 +88,11 @@ public interface AgentManager {
     Answer send(Long hostId, Command cmd) throws AgentUnavailableException, OperationTimedoutException;
 
     /**
+     * @return the seconds {@link #send(Long, Command)} waits for the answer to the command
+     */
+    int getTimeout(Command cmd);
+
+    /**
      * Synchronous sending a list of commands to the agent.
      *
      * @param hostId

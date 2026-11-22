@@ -28,6 +28,7 @@ import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.hypervisor.kvm.resource.LibvirtDomainXMLParser;
 import com.cloud.storage.Storage.StoragePoolType;
 import com.cloud.hypervisor.kvm.resource.LibvirtVMDef;
+import com.cloud.agent.api.Answer;
 import com.cloud.storage.MigrationOptions;
 import com.cloud.storage.ScopeType;
 import com.cloud.storage.Storage;
@@ -71,6 +72,7 @@ import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -875,6 +877,326 @@ public class KVMStorageProcessorTest {
 
             Assert.assertEquals(path, destName.getValue());
             Assert.assertTrue(fileBased + ": a UUID with the extension of the qcow2 format: " + path, path.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.qcow2"));
+        }
+    }
+
+    private KVMStoragePool mockRbdPool(String sourceDir) {
+        KVMStoragePool pool = Mockito.mock(KVMStoragePool.class);
+        Mockito.lenient().when(pool.getType()).thenReturn(StoragePoolType.RBD);
+        Mockito.lenient().when(pool.getSourceHost()).thenReturn("10.0.0.1");
+        Mockito.lenient().when(pool.getSourcePort()).thenReturn(6789);
+        Mockito.lenient().when(pool.getAuthUserName()).thenReturn("cloudstack");
+        Mockito.lenient().when(pool.getAuthSecret()).thenReturn("secret");
+        Mockito.lenient().when(pool.getSourceDir()).thenReturn(sourceDir);
+        Mockito.lenient().when(resource.hostHasRbdCli()).thenReturn(true);
+        return pool;
+    }
+
+    /** An unencrypted volume as the management server sends it: an empty passphrase, not null. */
+    private VolumeObjectTO plainVolume() {
+        return volumeWithPassphrase(new byte[0]);
+    }
+
+    private VolumeObjectTO volumeWithPassphrase(byte[] passphrase) {
+        VolumeObjectTO volume = new VolumeObjectTO();
+        volume.setPassphrase(passphrase);
+        return volume;
+    }
+
+    private CopyCommand mockCopyCommand(boolean volumeMigration) {
+        CopyCommand cmd = Mockito.mock(CopyCommand.class);
+        Map<String, String> options = new HashMap<>();
+        if (volumeMigration) {
+            options.put(CopyCommand.VOLUME_MIGRATION, "true");
+        }
+        Mockito.lenient().when(cmd.getOptions()).thenReturn(options);
+        return cmd;
+    }
+
+    @Test
+    public void canMigrateRbdImageBetweenPoolsOfTheSameCluster() {
+        VolumeObjectTO plain = plainVolume();
+        Assert.assertTrue(storageProcessor.canMigrateRbdImage(mockCopyCommand(true), plain, plain,
+                mockRbdPool("vm-images"), mockRbdPool("vm-images-ec")));
+    }
+
+    @Test
+    public void canMigrateRbdImageNotWhenTheCopyIsNotAMove() {
+        VolumeObjectTO plain = plainVolume();
+        Assert.assertFalse(storageProcessor.canMigrateRbdImage(mockCopyCommand(false), plain, plain,
+                mockRbdPool("vm-images"), mockRbdPool("vm-images-ec")));
+    }
+
+    @Test
+    public void canMigrateRbdImageNotIntoTheSameCephPool() {
+        VolumeObjectTO plain = plainVolume();
+        Assert.assertFalse(storageProcessor.canMigrateRbdImage(mockCopyCommand(true), plain, plain,
+                mockRbdPool("vm-images"), mockRbdPool("vm-images")));
+    }
+
+    @Test
+    public void canMigrateRbdImageNotToAnotherCluster() {
+        VolumeObjectTO plain = plainVolume();
+        KVMStoragePool destPool = mockRbdPool("vm-images-ec");
+        Mockito.when(destPool.getSourceHost()).thenReturn("10.0.0.2");
+        Assert.assertFalse(storageProcessor.canMigrateRbdImage(mockCopyCommand(true), plain, plain,
+                mockRbdPool("vm-images"), destPool));
+    }
+
+    @Test
+    public void canMigrateRbdImageWithTheMonitorsInAnotherOrder() {
+        VolumeObjectTO plain = plainVolume();
+        KVMStoragePool srcPool = mockRbdPool("vm-images");
+        Mockito.when(srcPool.getSourceHost()).thenReturn("10.0.0.1,10.0.0.2");
+        KVMStoragePool destPool = mockRbdPool("vm-images-ec");
+        Mockito.when(destPool.getSourceHost()).thenReturn("10.0.0.2:6789,10.0.0.1");
+        Assert.assertTrue(storageProcessor.canMigrateRbdImage(mockCopyCommand(true), plain, plain, srcPool, destPool));
+    }
+
+    @Test
+    public void canMigrateRbdImageNotWithoutTheRbdCommand() {
+        VolumeObjectTO plain = plainVolume();
+        KVMStoragePool srcPool = mockRbdPool("vm-images");
+        KVMStoragePool destPool = mockRbdPool("vm-images-ec");
+        Mockito.when(resource.hostHasRbdCli()).thenReturn(false);
+        Assert.assertFalse(storageProcessor.canMigrateRbdImage(mockCopyCommand(true), plain, plain, srcPool, destPool));
+    }
+
+    @Test
+    public void canMigrateRbdImageNotForAnEncryptedVolume() {
+        VolumeObjectTO plain = plainVolume();
+        VolumeObjectTO encrypted = volumeWithPassphrase("passphrase".getBytes());
+        Assert.assertFalse(storageProcessor.canMigrateRbdImage(mockCopyCommand(true), encrypted, plain,
+                mockRbdPool("vm-images"), mockRbdPool("vm-images-ec")));
+        Assert.assertFalse(storageProcessor.canMigrateRbdImage(mockCopyCommand(true), plain, encrypted,
+                mockRbdPool("vm-images"), mockRbdPool("vm-images-ec")));
+    }
+
+    @Test
+    public void canMigrateRbdImageWhenThePassphraseIsNull() {
+        VolumeObjectTO noPassphrase = volumeWithPassphrase(null);
+        Assert.assertTrue(storageProcessor.canMigrateRbdImage(mockCopyCommand(true), noPassphrase, noPassphrase,
+                mockRbdPool("vm-images"), mockRbdPool("vm-images-ec")));
+    }
+
+    private VolumeObjectTO rbdVolumeOnPool(String poolUuid) {
+        PrimaryDataStoreTO store = Mockito.mock(PrimaryDataStoreTO.class);
+        Mockito.lenient().when(store.getPoolType()).thenReturn(StoragePoolType.RBD);
+        Mockito.lenient().when(store.getUuid()).thenReturn(poolUuid);
+        VolumeObjectTO volume = plainVolume();
+        volume.setDataStore(store);
+        volume.setPath(RBD_IMAGE_NAME);
+        volume.setFormat(Storage.ImageFormat.RAW);
+        return volume;
+    }
+
+    @Test
+    public void copyVolumeFromPrimaryToPrimaryFailsWhenPrimaryOnlySnapshotsCannotBeKept() {
+        VolumeObjectTO srcVol = rbdVolumeOnPool("src-pool");
+        VolumeObjectTO destVol = rbdVolumeOnPool("dest-pool");
+        CopyCommand cmd = Mockito.mock(CopyCommand.class);
+        Mockito.when(cmd.getSrcTO()).thenReturn(srcVol);
+        Mockito.when(cmd.getDestTO()).thenReturn(destVol);
+        Map<String, String> options = new HashMap<>();
+        options.put(CopyCommand.VOLUME_MIGRATION, "true");
+        options.put(CopyCommand.KEEP_PRIMARY_SNAPSHOTS, "true");
+        Mockito.when(cmd.getOptions()).thenReturn(options);
+        KVMStoragePool srcPool = mockRbdPool("vm-images");
+        KVMStoragePool destPool = mockRbdPool("vm-images-ec");
+        // another Ceph cluster, so the image cannot be moved with rbd migration
+        Mockito.when(destPool.getSourceHost()).thenReturn("10.0.0.2");
+        Mockito.when(destPool.getDefaultFormat()).thenReturn(PhysicalDiskFormat.RAW);
+        Mockito.when(storagePoolManager.getPhysicalDisk(StoragePoolType.RBD, "src-pool", RBD_IMAGE_NAME))
+                .thenReturn(new KVMPhysicalDisk("vm-images/" + RBD_IMAGE_NAME, RBD_IMAGE_NAME, srcPool));
+        Mockito.when(storagePoolManager.getStoragePool(StoragePoolType.RBD, "dest-pool")).thenReturn(destPool);
+
+        Answer answer = storageProcessor.copyVolumeFromPrimaryToPrimary(cmd);
+
+        Assert.assertFalse(answer.getResult());
+        Assert.assertTrue(answer.getDetails().contains("snapshots that exist only on its primary storage"));
+        Mockito.verify(storagePoolManager, Mockito.never()).copyPhysicalDisk(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyInt());
+    }
+
+    @Test
+    public void migrateRbdImageKeepsTheNameAndUsesTheDataPool() {
+        KVMStoragePool srcPool = mockRbdPool("vm-images");
+        KVMStoragePool destPool = mockRbdPool("vm-images-ec");
+        Mockito.when(destPool.getDetails()).thenReturn(Map.of(KVMPhysicalDisk.RBD_DEFAULT_DATA_POOL, "vm-images-ec-data"));
+        KVMPhysicalDisk disk = new KVMPhysicalDisk("vm-images/" + RBD_IMAGE_NAME, RBD_IMAGE_NAME, srcPool);
+        disk.setSize(1000L);
+        disk.setVirtualSize(2000L);
+        Mockito.doReturn(null).when(storageProcessorSpy).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.any(String[].class));
+
+        KVMPhysicalDisk newDisk = storageProcessorSpy.migrateRbdImage(disk, destPool, 1000, Long.MAX_VALUE);
+
+        Mockito.verify(storageProcessorSpy).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.eq("prepare"), Mockito.eq("--flatten"),
+                Mockito.eq("--data-pool"), Mockito.eq("vm-images-ec-data"),
+                Mockito.eq("vm-images/" + RBD_IMAGE_NAME), Mockito.eq("vm-images-ec/" + RBD_IMAGE_NAME));
+        Mockito.verify(storageProcessorSpy).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.eq("execute"), Mockito.eq("vm-images-ec/" + RBD_IMAGE_NAME), Mockito.eq("--no-progress"));
+        Mockito.verify(storageProcessorSpy).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.eq("commit"), Mockito.eq("vm-images-ec/" + RBD_IMAGE_NAME), Mockito.eq("--no-progress"));
+        Mockito.verify(storageProcessorSpy, Mockito.never()).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.eq("abort"), Mockito.eq("vm-images-ec/" + RBD_IMAGE_NAME), Mockito.eq("--no-progress"));
+        Assert.assertEquals(RBD_IMAGE_NAME, newDisk.getName());
+        Assert.assertEquals("vm-images-ec/" + RBD_IMAGE_NAME, newDisk.getPath());
+        Assert.assertEquals(destPool, newDisk.getPool());
+        Assert.assertEquals(1000L, newDisk.getSize());
+        Assert.assertEquals(2000L, newDisk.getVirtualSize());
+    }
+
+    @Test
+    public void migrateRbdImageAbortsWhenAStepFails() {
+        KVMStoragePool srcPool = mockRbdPool("vm-images");
+        KVMStoragePool destPool = mockRbdPool("vm-images-ec");
+        KVMPhysicalDisk disk = new KVMPhysicalDisk("vm-images/" + RBD_IMAGE_NAME, RBD_IMAGE_NAME, srcPool);
+        Mockito.doReturn(null).when(storageProcessorSpy).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.any(String[].class));
+        Mockito.doReturn("failed").when(storageProcessorSpy).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.eq("execute"), Mockito.eq("vm-images-ec/" + RBD_IMAGE_NAME), Mockito.eq("--no-progress"));
+
+        Assert.assertThrows(CloudRuntimeException.class, () -> storageProcessorSpy.migrateRbdImage(disk, destPool, 1000, Long.MAX_VALUE));
+
+        Mockito.verify(storageProcessorSpy).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.eq("prepare"), Mockito.eq("--flatten"),
+                Mockito.eq("--data-pool"), Mockito.eq("vm-images-ec"),
+                Mockito.eq("vm-images/" + RBD_IMAGE_NAME), Mockito.eq("vm-images-ec/" + RBD_IMAGE_NAME));
+        Mockito.verify(storageProcessorSpy, Mockito.never()).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.eq("commit"), Mockito.eq("vm-images-ec/" + RBD_IMAGE_NAME), Mockito.eq("--no-progress"));
+        Mockito.verify(storageProcessorSpy).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.eq("abort"), Mockito.eq("vm-images-ec/" + RBD_IMAGE_NAME), Mockito.eq("--no-progress"));
+    }
+
+    @Test
+    public void migrateRbdImageStopsAndAbortsWhenPrepareFails() {
+        KVMStoragePool srcPool = mockRbdPool("vm-images");
+        KVMStoragePool destPool = mockRbdPool("vm-images-ec");
+        KVMPhysicalDisk disk = new KVMPhysicalDisk("vm-images/" + RBD_IMAGE_NAME, RBD_IMAGE_NAME, srcPool);
+        Mockito.doReturn("failed").when(storageProcessorSpy).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.any(String[].class));
+
+        Assert.assertThrows(CloudRuntimeException.class, () -> storageProcessorSpy.migrateRbdImage(disk, destPool, 1000, Long.MAX_VALUE));
+
+        Mockito.verify(storageProcessorSpy, Mockito.never()).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.eq("execute"), Mockito.anyString(), Mockito.anyString());
+        Mockito.verify(storageProcessorSpy).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.eq("abort"), Mockito.eq("vm-images-ec/" + RBD_IMAGE_NAME), Mockito.eq("--no-progress"));
+    }
+
+    @Test
+    public void migrateRbdImageAbortsInsteadOfCommittingAfterTheDeadline() {
+        KVMStoragePool srcPool = mockRbdPool("vm-images");
+        KVMStoragePool destPool = mockRbdPool("vm-images-ec");
+        KVMPhysicalDisk disk = new KVMPhysicalDisk("vm-images/" + RBD_IMAGE_NAME, RBD_IMAGE_NAME, srcPool);
+        long deadline = System.currentTimeMillis() + 60000;
+        Mockito.doReturn(null).when(storageProcessorSpy).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.any(String[].class));
+        // an execute that ends after the deadline
+        Mockito.doAnswer(invocation -> {
+            Mockito.doReturn(deadline + 1).when(storageProcessorSpy).currentTimeMillis();
+            return null;
+        }).when(storageProcessorSpy).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.eq("execute"), Mockito.anyString(), Mockito.anyString());
+
+        Assert.assertThrows(CloudRuntimeException.class, () -> storageProcessorSpy.migrateRbdImage(disk, destPool, 1000, deadline));
+
+        Mockito.verify(storageProcessorSpy, Mockito.never()).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.eq("commit"), Mockito.anyString(), Mockito.anyString());
+        Mockito.verify(storageProcessorSpy).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.eq("abort"), Mockito.eq("vm-images-ec/" + RBD_IMAGE_NAME), Mockito.eq("--no-progress"));
+    }
+
+    @Test
+    public void abortRbdMigrationRetriesWhileTheImageHasWatchers() {
+        KVMStoragePool pool = mockRbdPool("vm-images");
+        Mockito.doNothing().when(storageProcessorSpy).waitBeforeRetry(Mockito.anyLong());
+        Mockito.doReturn("librbd::Migration: abort: image has watchers - cannot abort migration", "librbd::Migration: abort: image has watchers - cannot abort migration", null)
+                .when(storageProcessorSpy).runRbdMigration(pool, 1000, "abort", "vm-images-ec/" + RBD_IMAGE_NAME, "--no-progress");
+
+        Assert.assertNull(storageProcessorSpy.abortRbdMigration(pool, 1000, "vm-images-ec/" + RBD_IMAGE_NAME));
+
+        Mockito.verify(storageProcessorSpy, Mockito.times(3)).runRbdMigration(pool, 1000, "abort", "vm-images-ec/" + RBD_IMAGE_NAME, "--no-progress");
+    }
+
+    @Test
+    public void abortRbdMigrationGivesUpAfterTwoMinutes() {
+        KVMStoragePool pool = mockRbdPool("vm-images");
+        String busy = "rbd: aborting migration failed: (16) Device or resource busy";
+        long now = System.currentTimeMillis();
+        Mockito.doReturn(now, now + 60000, now + 120001).when(storageProcessorSpy).currentTimeMillis();
+        Mockito.doNothing().when(storageProcessorSpy).waitBeforeRetry(Mockito.anyLong());
+        Mockito.doReturn(busy).when(storageProcessorSpy).runRbdMigration(pool, 1000, "abort", "vm-images-ec/" + RBD_IMAGE_NAME, "--no-progress");
+
+        Assert.assertEquals(busy, storageProcessorSpy.abortRbdMigration(pool, 1000, "vm-images-ec/" + RBD_IMAGE_NAME));
+
+        Mockito.verify(storageProcessorSpy, Mockito.times(2)).runRbdMigration(pool, 1000, "abort", "vm-images-ec/" + RBD_IMAGE_NAME, "--no-progress");
+    }
+
+    @Test
+    public void abortRbdMigrationDoesNotRetryOtherErrors() {
+        KVMStoragePool pool = mockRbdPool("vm-images");
+        Mockito.doReturn("rbd: aborting migration failed: (2) No such file or directory")
+                .when(storageProcessorSpy).runRbdMigration(pool, 1000, "abort", "vm-images-ec/" + RBD_IMAGE_NAME, "--no-progress");
+
+        Assert.assertNotNull(storageProcessorSpy.abortRbdMigration(pool, 1000, "vm-images-ec/" + RBD_IMAGE_NAME));
+
+        Mockito.verify(storageProcessorSpy).runRbdMigration(pool, 1000, "abort", "vm-images-ec/" + RBD_IMAGE_NAME, "--no-progress");
+        Mockito.verify(storageProcessorSpy, Mockito.never()).waitBeforeRetry(Mockito.anyLong());
+    }
+
+    @Test
+    public void migrateRbdImageDoesNotStartAfterTheDeadline() {
+        KVMStoragePool srcPool = mockRbdPool("vm-images");
+        KVMStoragePool destPool = mockRbdPool("vm-images-ec");
+        KVMPhysicalDisk disk = new KVMPhysicalDisk("vm-images/" + RBD_IMAGE_NAME, RBD_IMAGE_NAME, srcPool);
+        Mockito.doReturn(null).when(storageProcessorSpy).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.any(String[].class));
+
+        Assert.assertThrows(CloudRuntimeException.class, () -> storageProcessorSpy.migrateRbdImage(disk, destPool, 1000, System.currentTimeMillis() - 1));
+
+        Mockito.verify(storageProcessorSpy, Mockito.never()).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.eq("prepare"),
+                Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.anyString());
+    }
+
+    @Test
+    public void migrateRbdImageAbortsAPrepareThatTimedOut() {
+        KVMStoragePool srcPool = mockRbdPool("vm-images");
+        KVMStoragePool destPool = mockRbdPool("vm-images-ec");
+        KVMPhysicalDisk disk = new KVMPhysicalDisk("vm-images/" + RBD_IMAGE_NAME, RBD_IMAGE_NAME, srcPool);
+        Mockito.doReturn(null).when(storageProcessorSpy).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.any(String[].class));
+        Mockito.doReturn(Script.ERR_TIMEOUT).when(storageProcessorSpy).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.eq("prepare"),
+                Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.anyString());
+
+        Assert.assertThrows(CloudRuntimeException.class, () -> storageProcessorSpy.migrateRbdImage(disk, destPool, 1000, Long.MAX_VALUE));
+
+        Mockito.verify(storageProcessorSpy, Mockito.never()).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.eq("execute"), Mockito.anyString(), Mockito.anyString());
+        Mockito.verify(storageProcessorSpy).runRbdMigration(Mockito.eq(srcPool), Mockito.anyInt(), Mockito.eq("abort"), Mockito.eq("vm-images-ec/" + RBD_IMAGE_NAME), Mockito.eq("--no-progress"));
+    }
+
+    @Test
+    public void getConsumeSourceBeforeTakesTheTimeOfTheManagementServer() {
+        CopyCommand cmd = new CopyCommand(null, null, 3600, false);
+        long deadline = System.currentTimeMillis() + 1000;
+        cmd.getOptions().put(CopyCommand.CONSUME_SOURCE_BEFORE, String.valueOf(deadline));
+        Assert.assertEquals(deadline, storageProcessor.getConsumeSourceBefore(cmd));
+    }
+
+    @Test
+    public void getConsumeSourceBeforeIsAtTheLatestNineTenthsOfTheWait() {
+        CopyCommand cmd = new CopyCommand(null, null, 1, false);
+        cmd.getOptions().put(CopyCommand.CONSUME_SOURCE_BEFORE, String.valueOf(System.currentTimeMillis() + 3600 * 1000));
+        Assert.assertTrue(storageProcessor.getConsumeSourceBefore(cmd) <= System.currentTimeMillis() + 900);
+    }
+
+    @Test
+    public void getConsumeSourceBeforeFallsBackToNineTenthsOfTheWait() {
+        CopyCommand cmd = new CopyCommand(null, null, 1, false);
+        long before = System.currentTimeMillis();
+        long deadline = storageProcessor.getConsumeSourceBefore(cmd);
+        Assert.assertTrue(deadline >= before + 900 && deadline <= System.currentTimeMillis() + 900);
+    }
+
+    @Test
+    public void getConsumeSourceBeforeHasNoDeadlineWithoutAWait() {
+        Assert.assertEquals(Long.MAX_VALUE, storageProcessor.getConsumeSourceBefore(new CopyCommand(null, null, 0, false)));
+    }
+
+    @Test
+    public void runRbdMigrationPassesTheKeyInTheEnvironment() {
+        KVMStoragePool pool = mockRbdPool("vm-images");
+        try (MockedConstruction<Script> scripts = Mockito.mockConstruction(Script.class,
+                (script, context) -> Mockito.when(script.execute(Mockito.any(), Mockito.anyMap())).thenReturn(null))) {
+            Assert.assertNull(storageProcessor.runRbdMigration(pool, 1000, "abort", "vm-images-ec/" + RBD_IMAGE_NAME, "--no-progress"));
+
+            Script script = scripts.constructed().get(0);
+            ArgumentCaptor<Map<String, String>> environment = ArgumentCaptor.forClass(Map.class);
+            Mockito.verify(script).execute(Mockito.any(), environment.capture());
+            Assert.assertEquals("--key secret", environment.getValue().get("CEPH_ARGS"));
+            Mockito.verify(script).add("--mon-host", "10.0.0.1:6789", "--id", "cloudstack");
         }
     }
 }
