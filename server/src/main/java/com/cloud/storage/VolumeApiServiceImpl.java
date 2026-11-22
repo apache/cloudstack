@@ -208,6 +208,7 @@ import com.cloud.utils.EnumUtils;
 import com.cloud.utils.NumbersUtil;
 import com.cloud.utils.Pair;
 import com.cloud.utils.Predicate;
+import com.cloud.utils.RbdUtils;
 import com.cloud.utils.ReflectionUse;
 import com.cloud.utils.UriUtils;
 import com.cloud.utils.component.ManagerBase;
@@ -3898,7 +3899,9 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         }
 
         try {
-            snapshotHelper.checkKvmVolumeSnapshotsOnlyInPrimaryStorage(vol, _volsDao.getHypervisorType(vol.getId()));
+            if (liveMigrateVolume || !isOfflineRbdMoveWithinCephCluster(vol, hypervisorType, srcStoragePoolVO, destinationStoragePoolVO)) {
+                snapshotHelper.checkKvmVolumeSnapshotsOnlyInPrimaryStorage(vol, hypervisorType);
+            }
         } catch (CloudRuntimeException ex) {
             throw new CloudRuntimeException(String.format("Unable to migrate %s to the destination storage pool [%s] due to [%s]", vol,
                     ReflectionToStringBuilderUtils.reflectOnlySelectedFields(destPool, "uuid", "name"), ex.getMessage()), ex);
@@ -4062,6 +4065,22 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     private boolean isSourceOrDestNotOnStorPool(StoragePoolVO storagePoolVO, StoragePoolVO destinationStoragePoolVo) {
         return storagePoolVO.getPoolType() != Storage.StoragePoolType.StorPool
                 || destinationStoragePoolVo.getPoolType() != Storage.StoragePoolType.StorPool;
+    }
+
+    /**
+     * A stopped, unencrypted KVM volume moved between two unmanaged RBD pools of the same Ceph cluster
+     * is moved by the agent with rbd migration, which keeps its snapshots on primary storage. Snapshots
+     * that exist only on primary storage then do not block the move; if the agent cannot move it that
+     * way, the copy fails instead of dropping them.
+     */
+    protected boolean isOfflineRbdMoveWithinCephCluster(VolumeVO volume, HypervisorType hypervisorType, StoragePoolVO srcPool, StoragePoolVO destPool) {
+        return HypervisorType.KVM == hypervisorType && volume.getPassphraseId() == null && volume.getKmsKeyId() == null
+                && srcPool != null && destPool != null
+                && srcPool.getPoolType() == Storage.StoragePoolType.RBD && destPool.getPoolType() == Storage.StoragePoolType.RBD
+                && !srcPool.isManaged() && !destPool.isManaged()
+                && RbdUtils.areSameRbdMonitors(srcPool.getHostAddress(), srcPool.getPort(), destPool.getHostAddress(), destPool.getPort())
+                && srcPool.getUserInfo() != null && Objects.equals(srcPool.getUserInfo(), destPool.getUserInfo())
+                && !Objects.equals(srcPool.getPath(), destPool.getPath());
     }
 
     private boolean isSourceAndDestOnStorPool(StoragePoolVO storagePoolVO, StoragePoolVO destinationStoragePoolVo) {

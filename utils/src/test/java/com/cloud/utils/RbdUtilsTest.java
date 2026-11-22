@@ -18,6 +18,8 @@
 package com.cloud.utils;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
@@ -140,5 +142,19 @@ public class RbdUtilsTest {
     public void testComposeOptionForMonHostsLeavesAMonitorWhichHasAPortAlready() {
         // Inherited from getRbdMonitors: the pool's port is not appended a second time.
         assertEquals("mon1\\:6789", RbdUtils.composeOptionForMonHosts("mon1:6789", 3300));
+    }
+
+    @Test
+    public void testAreSameRbdMonitorsInAnyOrderWithThePortOfThePool() {
+        assertTrue(RbdUtils.areSameRbdMonitors("10.0.0.1,10.0.0.2", 6789, "10.0.0.2:6789, 10.0.0.1", 6789));
+        assertTrue(RbdUtils.areSameRbdMonitors("10.0.0.1:6789", 0, "10.0.0.1", 6789));
+        assertTrue(RbdUtils.areSameRbdMonitors("fd00::1", 3300, "[fd00::1]:3300", 0));
+    }
+
+    @Test
+    public void testAreSameRbdMonitorsFalseForOtherMonitorsOrPorts() {
+        assertFalse(RbdUtils.areSameRbdMonitors("10.0.0.1,10.0.0.2", 6789, "10.0.0.1", 6789));
+        assertFalse(RbdUtils.areSameRbdMonitors("10.0.0.1", 6789, "10.0.0.1", 3300));
+        assertFalse(RbdUtils.areSameRbdMonitors("10.0.0.1", 6789, null, 6789));
     }
 }
