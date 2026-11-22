@@ -3209,7 +3209,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             KubernetesWorkerNodeInstallAttemptWait,
             KubernetesWorkerNodeInstallReattempts,
             KubernetesEtcdNodeStartPort,
-            KubernetesClusterDefaultAntiAffinityEnabled
+            KubernetesClusterDefaultAntiAffinityEnabled,
+            KubernetesClusterImagesFromRegistry
         };
     }
 }
