@@ -23,6 +23,7 @@ import static org.mockito.Mockito.when;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.Arrays;
 
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.never;
@@ -34,15 +35,20 @@ import com.cloud.storage.StorageManager;
 import com.cloud.storage.StoragePool;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataObject;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
+import org.apache.cloudstack.engine.subsystem.api.storage.EndPointSelector;
 import org.apache.cloudstack.engine.subsystem.api.storage.ClusterScope;
 import org.apache.cloudstack.engine.subsystem.api.storage.EndPoint;
 import org.apache.cloudstack.engine.subsystem.api.storage.HostScope;
+import org.apache.cloudstack.engine.subsystem.api.storage.Scope;
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.StorageCacheManager;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.ZoneScope;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
+import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreVO;
+import org.apache.cloudstack.storage.command.CopyCommand;
 import org.apache.cloudstack.storage.image.store.TemplateObject;
 import org.apache.cloudstack.storage.to.PrimaryDataStoreTO;
 import org.apache.cloudstack.storage.volume.VolumeObject;
@@ -50,13 +56,18 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.Answer;
+import org.apache.cloudstack.storage.command.CopyCmdAnswer;
 import com.cloud.agent.api.to.DataTO;
+import com.cloud.storage.DataStoreRole;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
 
 
@@ -79,6 +90,12 @@ public class AncientDataMotionStrategyTest {
     StorageCacheManager cacheMgr;
     @Mock
     ConfigurationDao configDao;
+    @Mock
+    SnapshotDataStoreDao snapshotDataStoreDao;
+    @Mock
+    EndPointSelector selector;
+    @Mock
+    AgentManager agentManager;
 
     private static final long POOL_ID = 1l;
     private static final Boolean FULL_CLONE_FLAG = true;
@@ -503,5 +520,165 @@ public class AncientDataMotionStrategyTest {
         Mockito.verify(clvmPoolManager, never()).setClvmLockHostId(any(Long.class), any(Long.class));
         Mockito.verify(clvmPoolManager, never()).getClvmLockHostId(any(Long.class), any(String.class),
                 any(String.class), any(StoragePool.class), Mockito.anyBoolean());
+    }
+
+    private SnapshotDataStoreVO snapshotRef(long snapshotId, DataStoreRole role) {
+        SnapshotDataStoreVO ref = Mockito.mock(SnapshotDataStoreVO.class);
+        Mockito.lenient().when(ref.getSnapshotId()).thenReturn(snapshotId);
+        Mockito.lenient().when(ref.getRole()).thenReturn(role);
+        return ref;
+    }
+
+    /** A stopped KVM volume on a zone wide RBD pool, with the given snapshot store refs. */
+    private VolumeObject rbdVolume(long id, SnapshotDataStoreVO... refs) {
+        VolumeObject volume = Mockito.spy(new VolumeObject());
+        DataStore store = Mockito.mock(DataStore.class);
+        Mockito.lenient().when(store.getScope()).thenReturn(new ZoneScope(1L));
+        Mockito.lenient().doReturn(id).when(volume).getId();
+        Mockito.lenient().doReturn("volume-" + id).when(volume).toString();
+        Mockito.lenient().doReturn(store).when(volume).getDataStore();
+        Mockito.lenient().doReturn(false).when(volume).isDirectDownload();
+        Mockito.lenient().doReturn(HypervisorType.KVM).when(volume).getHypervisorType();
+        Mockito.lenient().doReturn(Storage.StoragePoolType.RBD).when(volume).getStoragePoolType();
+        Mockito.lenient().doReturn(null).when(volume).getPassphraseId();
+        Mockito.lenient().doReturn(null).when(volume).getKmsKeyId();
+        DataTO to = Mockito.mock(DataTO.class);
+        Mockito.lenient().when(to.getPath()).thenReturn("image-" + id);
+        Mockito.lenient().doReturn("image-" + id).when(volume).getPath();
+        Mockito.lenient().doReturn(to).when(volume).getTO();
+        Mockito.lenient().when(snapshotDataStoreDao.listReadyByVolumeId(id)).thenReturn(Arrays.asList(refs));
+        return volume;
+    }
+
+    private VolumeObject volumeWithPrimaryOnlySnapshot(long id) {
+        return rbdVolume(id, snapshotRef(1L, DataStoreRole.Primary), snapshotRef(1L, DataStoreRole.Image), snapshotRef(2L, DataStoreRole.Primary));
+    }
+
+    private EndPoint endPointAnswering(VolumeObject srcVolume, VolumeObject destVolume, String newPath) {
+        EndPoint ep = Mockito.mock(EndPoint.class);
+        when(selector.select(srcVolume, destVolume, false)).thenReturn(ep);
+        DataTO newData = Mockito.mock(DataTO.class);
+        Mockito.lenient().when(newData.getPath()).thenReturn(newPath);
+        when(ep.sendMessage(any())).thenReturn(new CopyCmdAnswer(newData));
+        return ep;
+    }
+
+    @Test
+    public void mustKeepPrimarySnapshotsWhenASnapshotHasNoSecondaryCopy() {
+        Assert.assertTrue(strategy.mustKeepPrimarySnapshots(volumeWithPrimaryOnlySnapshot(10L), rbdVolume(11L)));
+    }
+
+    @Test
+    public void mustKeepPrimarySnapshotsNotWhenEverySnapshotIsOnSecondary() {
+        VolumeObject volume = rbdVolume(10L, snapshotRef(1L, DataStoreRole.Primary), snapshotRef(1L, DataStoreRole.Image), snapshotRef(2L, DataStoreRole.Image));
+        Assert.assertFalse(strategy.mustKeepPrimarySnapshots(volume, rbdVolume(11L)));
+    }
+
+    @Test
+    public void mustKeepPrimarySnapshotsNotWithoutSnapshots() {
+        Assert.assertFalse(strategy.mustKeepPrimarySnapshots(rbdVolume(10L), rbdVolume(11L)));
+    }
+
+    @Test
+    public void mustKeepPrimarySnapshotsOnlyBetweenRbdPools() {
+        VolumeObject destVolume = rbdVolume(11L);
+        Mockito.doReturn(Storage.StoragePoolType.NetworkFilesystem).when(destVolume).getStoragePoolType();
+        Assert.assertFalse(strategy.mustKeepPrimarySnapshots(volumeWithPrimaryOnlySnapshot(10L), destVolume));
+    }
+
+    @Test
+    public void mustKeepPrimarySnapshotsOnlyOnKvm() {
+        VolumeObject srcVolume = volumeWithPrimaryOnlySnapshot(10L);
+        Mockito.doReturn(HypervisorType.XenServer).when(srcVolume).getHypervisorType();
+        Assert.assertFalse(strategy.mustKeepPrimarySnapshots(srcVolume, rbdVolume(11L)));
+    }
+
+    @Test
+    public void copyVolumeBetweenPoolsAsksTheAgentToKeepPrimaryOnlySnapshots() {
+        VolumeObject srcVolume = volumeWithPrimaryOnlySnapshot(10L);
+        VolumeObject destVolume = rbdVolume(11L);
+        EndPoint ep = endPointAnswering(srcVolume, destVolume, "image-10");
+
+        Answer answer = strategy.copyVolumeBetweenPools(srcVolume, destVolume);
+
+        Assert.assertTrue(answer.getResult());
+        ArgumentCaptor<CopyCommand> cmd = ArgumentCaptor.forClass(CopyCommand.class);
+        verify(ep).sendMessage(cmd.capture());
+        Assert.assertEquals("true", cmd.getValue().getOptions().get(CopyCommand.VOLUME_MIGRATION));
+        Assert.assertEquals("true", cmd.getValue().getOptions().get(CopyCommand.KEEP_PRIMARY_SNAPSHOTS));
+    }
+
+    @Test
+    public void copyVolumeBetweenPoolsGivesTheAgentTheWaitOfThisServer() {
+        VolumeObject srcVolume = rbdVolume(10L);
+        VolumeObject destVolume = rbdVolume(11L);
+        EndPoint ep = endPointAnswering(srcVolume, destVolume, "image-10");
+        when(agentManager.getTimeout(any())).thenReturn(3600);
+        long before = System.currentTimeMillis();
+
+        strategy.copyVolumeBetweenPools(srcVolume, destVolume);
+
+        ArgumentCaptor<CopyCommand> cmd = ArgumentCaptor.forClass(CopyCommand.class);
+        verify(ep).sendMessage(cmd.capture());
+        Assert.assertEquals(3600, cmd.getValue().getWait());
+        long consumeSourceBefore = Long.parseLong(cmd.getValue().getOptions().get(CopyCommand.CONSUME_SOURCE_BEFORE));
+        Assert.assertTrue(consumeSourceBefore >= before + 2880 * 1000L && consumeSourceBefore <= System.currentTimeMillis() + 2880 * 1000L);
+    }
+
+    @Test
+    public void copyVolumeBetweenPoolsCopiesDirectlyDespiteACacheStoreWhenSnapshotsMustBeKept() {
+        VolumeObject srcVolume = volumeWithPrimaryOnlySnapshot(10L);
+        VolumeObject destVolume = rbdVolume(11L);
+        when(cacheMgr.getCacheStorage(any())).thenReturn(Mockito.mock(DataStore.class));
+        EndPoint ep = endPointAnswering(srcVolume, destVolume, "image-10");
+
+        Assert.assertTrue(strategy.copyVolumeBetweenPools(srcVolume, destVolume).getResult());
+
+        verify(ep).sendMessage(any());
+        verify(cacheMgr, never()).createCacheObject(any(DataObject.class), any(Scope.class));
+    }
+
+    @Test
+    public void copyVolumeBetweenPoolsFailsWhenTheAgentDidNotKeepTheImage() {
+        VolumeObject srcVolume = volumeWithPrimaryOnlySnapshot(10L);
+        VolumeObject destVolume = rbdVolume(11L);
+        endPointAnswering(srcVolume, destVolume, "new-image.raw");
+
+        Answer answer = strategy.copyVolumeBetweenPools(srcVolume, destVolume);
+
+        Assert.assertFalse(answer.getResult());
+        Assert.assertTrue(answer.getDetails().contains("new-image.raw"));
+    }
+
+    @Test
+    public void copyVolumeBetweenPoolsAcceptsANewImageWithoutSnapshotsToKeep() {
+        VolumeObject srcVolume = rbdVolume(10L);
+        VolumeObject destVolume = rbdVolume(11L);
+        EndPoint ep = endPointAnswering(srcVolume, destVolume, "new-image.raw");
+
+        Assert.assertTrue(strategy.copyVolumeBetweenPools(srcVolume, destVolume).getResult());
+
+        ArgumentCaptor<CopyCommand> cmd = ArgumentCaptor.forClass(CopyCommand.class);
+        verify(ep).sendMessage(cmd.capture());
+        Assert.assertNull(cmd.getValue().getOptions().get(CopyCommand.KEEP_PRIMARY_SNAPSHOTS));
+    }
+
+    @Test
+    public void copyVolumeBetweenPoolsRefusesAStagedCopyOfAVolumeWithPrimaryOnlySnapshots() {
+        VolumeObject srcVolume = volumeWithPrimaryOnlySnapshot(10L);
+        VolumeObject destVolume = rbdVolume(11L);
+        // pools of two different clusters cannot be copied between directly
+        DataStore srcStore = Mockito.mock(DataStore.class);
+        when(srcStore.getScope()).thenReturn(new ClusterScope(1L, 1L, 1L));
+        Mockito.doReturn(srcStore).when(srcVolume).getDataStore();
+        DataStore destStore = Mockito.mock(DataStore.class);
+        when(destStore.getScope()).thenReturn(new ClusterScope(2L, 1L, 1L));
+        Mockito.doReturn(destStore).when(destVolume).getDataStore();
+
+        Answer answer = strategy.copyVolumeBetweenPools(srcVolume, destVolume);
+
+        Assert.assertFalse(answer.getResult());
+        Assert.assertTrue(answer.getDetails().contains("exist only on its primary storage"));
+        verify(selector, never()).select(any(DataObject.class), any(DataObject.class), Mockito.anyBoolean());
     }
 }

@@ -42,6 +42,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -109,6 +110,7 @@ import org.apache.commons.lang3.builder.ToStringBuilder;
 import org.apache.commons.lang3.builder.ToStringStyle;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.joda.time.Duration;
 import org.libvirt.Connect;
 import org.libvirt.Domain;
 import org.libvirt.DomainInfo;
@@ -158,8 +160,10 @@ import com.cloud.storage.template.QCOW2Processor;
 import com.cloud.storage.template.TemplateConstants;
 import com.cloud.storage.template.TemplateLocation;
 import com.cloud.utils.Pair;
+import com.cloud.utils.RbdUtils;
 import com.cloud.utils.UriUtils;
 import com.cloud.utils.exception.CloudRuntimeException;
+import com.cloud.utils.script.OutputInterpreter;
 import com.cloud.utils.script.Script;
 import com.cloud.utils.storage.S3.S3Utils;
 import com.cloud.vm.VmDetailConstants;
@@ -172,6 +176,8 @@ public class KVMStorageProcessor implements StorageProcessor {
     protected Logger logger = LogManager.getLogger(getClass());
     private final KVMStoragePoolManager storagePoolMgr;
     private final LibvirtComputingResource resource;
+    private static final long RBD_MIGRATION_ABORT_RETRY_MILLIS = 120000;
+    private static final long RBD_MIGRATION_ABORT_RETRY_INTERVAL_MILLIS = 5000;
     private StorageLayer storageLayer;
     private String _createTmplPath;
     private String _manageSnapshotPath;
@@ -3492,15 +3498,21 @@ public class KVMStorageProcessor implements StorageProcessor {
             KVMPhysicalDisk newVolume;
             String destVolumeName;
             destPool = storagePoolMgr.getStoragePool(destPrimaryStore.getPoolType(), destPrimaryStore.getUuid());
+            final boolean rbdMigration = !srcPrimaryStore.isManaged() && !destPrimaryStore.isManaged()
+                    && canMigrateRbdImage(cmd, srcVol, destVol, volume.getPool(), destPool);
             if (destPrimaryStore.isManaged()) {
                 if (!storagePoolMgr.connectPhysicalDisk(destPrimaryStore.getPoolType(), destPrimaryStore.getUuid(), destVolumePath, destPrimaryStore.getDetails())) {
                     logger.warn("Failed to connect dest volume {}, in storage pool {}", destVol, destPrimaryStore);
                 }
                 destVolumeName = derivePath(destPrimaryStore, destData, destPrimaryStore.getDetails());
             } else {
-                PhysicalDiskFormat destPoolDefaultFormat = destPool.getDefaultFormat();
-                destFormat = getFormat(destPoolDefaultFormat);
-                destVolumeName = generateVolumeName(destPrimaryStore.getPoolType(), destFormat);
+                if (rbdMigration) {
+                    destVolumeName = volume.getName();
+                } else {
+                    PhysicalDiskFormat destPoolDefaultFormat = destPool.getDefaultFormat();
+                    destFormat = getFormat(destPoolDefaultFormat);
+                    destVolumeName = generateVolumeName(destPrimaryStore.getPoolType(), destFormat);
+                }
 
                 // Update path in the command for reconciliation
                 if (StringUtils.isBlank(destVolumePath)) {
@@ -3512,7 +3524,13 @@ public class KVMStorageProcessor implements StorageProcessor {
                 Volume.Type volumeType = srcVol.getVolumeType();
 
                 resource.createOrUpdateLogFileForCommand(cmd, Command.State.PROCESSING_IN_BACKEND);
-                if (srcVol.getPassphrase() != null && (Volume.Type.ROOT.equals(volumeType) || Volume.Type.DATADISK.equals(volumeType))) {
+                if (!rbdMigration && cmd.getOptions() != null && Boolean.parseBoolean(cmd.getOptions().get(CopyCommand.KEEP_PRIMARY_SNAPSHOTS))) {
+                    throw new CloudRuntimeException(String.format("Volume %s has snapshots that exist only on its primary storage and can only be moved "
+                            + "with rbd migration, by a host with the rbd command, to another pool of the same Ceph cluster", srcVol.getUuid()));
+                }
+                if (rbdMigration) {
+                    newVolume = migrateRbdImage(volume, destPool, cmd.getWaitInMillSeconds(), getConsumeSourceBefore(cmd));
+                } else if (srcVol.getPassphrase() != null && (Volume.Type.ROOT.equals(volumeType) || Volume.Type.DATADISK.equals(volumeType))) {
                     volume.setQemuEncryptFormat(QemuObject.EncryptFormat.LUKS);
                     newVolume = storagePoolMgr.copyPhysicalDisk(volume, destVolumeName, destPool, cmd.getWaitInMillSeconds(), srcVol.getPassphrase(), destVol.getPassphrase(), srcVol.getProvisioningType());
                 } else {
@@ -3553,6 +3571,142 @@ public class KVMStorageProcessor implements StorageProcessor {
             srcVol.clearPassphrase();
             destVol.clearPassphrase();
         }
+    }
+
+    /**
+     * A volume moved between two pools of the same Ceph cluster can be moved by Ceph itself with
+     * "rbd migration", which keeps the image name and its snapshots. The source image is gone
+     * afterwards, so this is only done when the management server says the copy is a move.
+     */
+    protected boolean canMigrateRbdImage(CopyCommand cmd, VolumeObjectTO srcVol, VolumeObjectTO destVol, KVMStoragePool srcPool, KVMStoragePool destPool) {
+        return cmd.getOptions() != null && Boolean.parseBoolean(cmd.getOptions().get(CopyCommand.VOLUME_MIGRATION))
+                && !srcVol.requiresEncryption() && !destVol.requiresEncryption()
+                && srcPool.getType() == StoragePoolType.RBD && destPool.getType() == StoragePoolType.RBD
+                && srcPool.getAuthUserName() != null
+                && RbdUtils.areSameRbdMonitors(srcPool.getSourceHost(), srcPool.getSourcePort(), destPool.getSourceHost(), destPool.getSourcePort())
+                && Objects.equals(srcPool.getAuthUserName(), destPool.getAuthUserName())
+                && Objects.equals(srcPool.getAuthSecret(), destPool.getAuthSecret())
+                && !Objects.equals(srcPool.getSourceDir(), destPool.getSourceDir())
+                && resource.hostHasRbdCli();
+    }
+
+    /**
+     * The time after which the copy must not start to consume its source: the one the management server set, and
+     * at the latest nine tenths of the wait from now, in case the clock of this host is behind.
+     */
+    protected long getConsumeSourceBefore(CopyCommand cmd) {
+        if (cmd.getWaitInMillSeconds() <= 0) {
+            return Long.MAX_VALUE;
+        }
+        long ownDeadline = currentTimeMillis() + cmd.getWaitInMillSeconds() * 9L / 10;
+        String consumeSourceBefore = cmd.getOptions() == null ? null : cmd.getOptions().get(CopyCommand.CONSUME_SOURCE_BEFORE);
+        if (!StringUtils.isNumeric(consumeSourceBefore)) {
+            return ownDeadline;
+        }
+        return Math.min(Long.parseLong(consumeSourceBefore), ownDeadline);
+    }
+
+    protected long currentTimeMillis() {
+        return System.currentTimeMillis();
+    }
+
+    /**
+     * Runs "rbd migration abort", again while the image has watchers: a client killed during "rbd migration
+     * execute" keeps its watch until the OSDs time it out (osd_client_watch_timeout, 30 s by default).
+     */
+    protected String abortRbdMigration(KVMStoragePool pool, int timeout, String target) {
+        long giveUpAt = currentTimeMillis() + RBD_MIGRATION_ABORT_RETRY_MILLIS;
+        String error = runRbdMigration(pool, timeout, "abort", target, "--no-progress");
+        while (StringUtils.containsAny(error, "image has watchers", "(16) Device or resource busy") && currentTimeMillis() < giveUpAt) {
+            logger.info("RBD image {} still has watchers, retrying the abort of its migration", target);
+            waitBeforeRetry(RBD_MIGRATION_ABORT_RETRY_INTERVAL_MILLIS);
+            error = runRbdMigration(pool, timeout, "abort", target, "--no-progress");
+        }
+        return error;
+    }
+
+    protected void waitBeforeRetry(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Moves an RBD image to another pool of the same Ceph cluster with "rbd migration prepare,
+     * execute, commit", keeping its name and snapshots. The image is flattened so that it does not
+     * depend on a template in the source pool, and its data goes to the data pool of the
+     * destination when it has one. Any failure is rolled back with "rbd migration abort".
+     */
+    protected KVMPhysicalDisk migrateRbdImage(KVMPhysicalDisk disk, KVMStoragePool destPool, int timeout, long deadline) {
+        KVMStoragePool srcPool = disk.getPool();
+        String source = srcPool.getSourceDir() + "/" + disk.getName();
+        String target = destPool.getSourceDir() + "/" + disk.getName();
+        Map<String, String> destDetails = destPool.getDetails();
+        String dataPool = destDetails == null ? null : destDetails.get(KVMPhysicalDisk.RBD_DEFAULT_DATA_POOL);
+
+        // without --data-pool the target keeps the data pool of the source image
+        String targetDataPool = StringUtils.isNotBlank(dataPool) ? dataPool : destPool.getSourceDir();
+
+        logger.info("Migrating RBD image {} to {} with its snapshots", source, target);
+        String error = runRbdMigrationBefore(deadline, srcPool, "prepare", "--flatten", "--data-pool", targetDataPool, source, target);
+        // a prepare killed by the timeout may already have taken effect
+        boolean mayBePrepared = error == null || Script.ERR_TIMEOUT.equals(error);
+        if (error == null) {
+            error = runRbdMigrationBefore(deadline, srcPool, "execute", target, "--no-progress");
+        }
+        if (error == null && currentTimeMillis() >= deadline) {
+            error = "timed out";
+        }
+        if (error == null) {
+            // not held to the deadline once started: after commit has begun removing the source, abort cannot bring it back
+            error = runRbdMigration(srcPool, timeout, "commit", target, "--no-progress");
+        }
+        if (error != null) {
+            String abortError = abortRbdMigration(srcPool, timeout, target);
+            if (abortError != null && mayBePrepared) {
+                logger.error("Failed to abort the migration of RBD image {} to {}, it has to be cleaned up by hand: {}", source, target, abortError);
+            } else if (abortError != null) {
+                logger.debug("Nothing to abort after the rejected prepare of RBD image {} to {}: {}", source, target, abortError);
+            }
+            throw new CloudRuntimeException(String.format("Failed to migrate RBD image %s to %s: %s", source, target, error));
+        }
+
+        KVMPhysicalDisk newDisk = new KVMPhysicalDisk(target, disk.getName(), destPool);
+        newDisk.setFormat(PhysicalDiskFormat.RAW);
+        newDisk.setSize(disk.getSize());
+        newDisk.setVirtualSize(disk.getVirtualSize());
+        return newDisk;
+    }
+
+    /**
+     * The management server gives up on the copy after its timeout and keeps the volume on the source
+     * pool, so the migration must not reach commit after that.
+     */
+    private String runRbdMigrationBefore(long deadline, KVMStoragePool pool, String... args) {
+        if (deadline == Long.MAX_VALUE) {
+            return runRbdMigration(pool, 0, args);
+        }
+        long remaining = deadline - currentTimeMillis();
+        if (remaining <= 0) {
+            return "timed out";
+        }
+        return runRbdMigration(pool, (int) remaining, args);
+    }
+
+    /**
+     * Runs "rbd migration" with the given arguments. The cephx key goes in CEPH_ARGS rather than on
+     * the command line, where any user of the host could read it. Returns null on success.
+     */
+    protected String runRbdMigration(KVMStoragePool pool, int timeout, String... args) {
+        Script script = new Script("rbd", Duration.millis(timeout), logger);
+        script.add("migration");
+        script.add(args);
+        script.add("--mon-host", RbdUtils.getRbdMonitors(pool.getSourceHost(), pool.getSourcePort()), "--id", pool.getAuthUserName());
+        Map<String, String> environment = new HashMap<>();
+        environment.put("CEPH_ARGS", "--key " + pool.getAuthSecret());
+        return script.execute(new OutputInterpreter.OutputLogger(logger), environment);
     }
 
     private Storage.ImageFormat getFormat(PhysicalDiskFormat format) {

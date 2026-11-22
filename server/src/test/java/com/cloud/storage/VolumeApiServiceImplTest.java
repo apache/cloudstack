@@ -3290,4 +3290,77 @@ public class VolumeApiServiceImplTest {
         volumeApiServiceImpl.removeSnapshotIfCancelledBeforeItRan(22L);
         Mockito.verify(snapshotManagerMock, Mockito.never()).removeAllocatedSnapshot(22L);
     }
+
+    /** Unencrypted: the mock would answer 0, not null, for the passphrase and KMS key ids. */
+    private final VolumeVO plainVolume = new VolumeVO(Volume.Type.DATADISK, "vol", 1L, 1L, 1L, 1L, Storage.ProvisioningType.THIN, 1L, null, null, null);
+
+    private StoragePoolVO rbdPool(String path) {
+        StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
+        Mockito.lenient().when(pool.getPoolType()).thenReturn(Storage.StoragePoolType.RBD);
+        Mockito.lenient().when(pool.isManaged()).thenReturn(false);
+        Mockito.lenient().when(pool.getHostAddress()).thenReturn("10.0.0.1");
+        Mockito.lenient().when(pool.getPort()).thenReturn(6789);
+        Mockito.lenient().when(pool.getUserInfo()).thenReturn("cloudstack:secret");
+        Mockito.lenient().when(pool.getPath()).thenReturn(path);
+        return pool;
+    }
+
+    @Test
+    public void isOfflineRbdMoveWithinCephClusterBetweenPoolsOfTheSameCluster() {
+        Assert.assertTrue(volumeApiServiceImpl.isOfflineRbdMoveWithinCephCluster(plainVolume, HypervisorType.KVM, rbdPool("vm-images"), rbdPool("vm-images-ec")));
+    }
+
+    @Test
+    public void isOfflineRbdMoveWithinCephClusterNotForAnotherHypervisor() {
+        Assert.assertFalse(volumeApiServiceImpl.isOfflineRbdMoveWithinCephCluster(plainVolume, HypervisorType.VMware, rbdPool("vm-images"), rbdPool("vm-images-ec")));
+    }
+
+    @Test
+    public void isOfflineRbdMoveWithinCephClusterNotIntoTheSameCephPool() {
+        Assert.assertFalse(volumeApiServiceImpl.isOfflineRbdMoveWithinCephCluster(plainVolume, HypervisorType.KVM, rbdPool("vm-images"), rbdPool("vm-images")));
+    }
+
+    @Test
+    public void isOfflineRbdMoveWithinCephClusterNotToAnotherCluster() {
+        StoragePoolVO destPool = rbdPool("vm-images-ec");
+        Mockito.when(destPool.getHostAddress()).thenReturn("10.0.0.2");
+        Assert.assertFalse(volumeApiServiceImpl.isOfflineRbdMoveWithinCephCluster(plainVolume, HypervisorType.KVM, rbdPool("vm-images"), destPool));
+    }
+
+    @Test
+    public void isOfflineRbdMoveWithinCephClusterNotWithAnotherCephUser() {
+        StoragePoolVO destPool = rbdPool("vm-images-ec");
+        Mockito.when(destPool.getUserInfo()).thenReturn("other:secret");
+        Assert.assertFalse(volumeApiServiceImpl.isOfflineRbdMoveWithinCephCluster(plainVolume, HypervisorType.KVM, rbdPool("vm-images"), destPool));
+    }
+
+    @Test
+    public void isOfflineRbdMoveWithinCephClusterNotForAManagedPool() {
+        StoragePoolVO destPool = rbdPool("vm-images-ec");
+        Mockito.when(destPool.isManaged()).thenReturn(true);
+        Assert.assertFalse(volumeApiServiceImpl.isOfflineRbdMoveWithinCephCluster(plainVolume, HypervisorType.KVM, rbdPool("vm-images"), destPool));
+    }
+
+    @Test
+    public void isOfflineRbdMoveWithinCephClusterNotFromAnotherPoolType() {
+        StoragePoolVO srcPool = rbdPool("vm-images");
+        Mockito.when(srcPool.getPoolType()).thenReturn(Storage.StoragePoolType.NetworkFilesystem);
+        Assert.assertFalse(volumeApiServiceImpl.isOfflineRbdMoveWithinCephCluster(plainVolume, HypervisorType.KVM, srcPool, rbdPool("vm-images-ec")));
+    }
+
+    @Test
+    public void isOfflineRbdMoveWithinCephClusterWithTheMonitorsInAnotherOrder() {
+        StoragePoolVO srcPool = rbdPool("vm-images");
+        Mockito.when(srcPool.getHostAddress()).thenReturn("10.0.0.1,10.0.0.2");
+        StoragePoolVO destPool = rbdPool("vm-images-ec");
+        Mockito.when(destPool.getHostAddress()).thenReturn("10.0.0.2:6789,10.0.0.1");
+        Assert.assertTrue(volumeApiServiceImpl.isOfflineRbdMoveWithinCephCluster(plainVolume, HypervisorType.KVM, srcPool, destPool));
+    }
+
+    @Test
+    public void isOfflineRbdMoveWithinCephClusterNotForAnEncryptedVolume() {
+        VolumeVO encrypted = Mockito.mock(VolumeVO.class);
+        Mockito.when(encrypted.getPassphraseId()).thenReturn(1L);
+        Assert.assertFalse(volumeApiServiceImpl.isOfflineRbdMoveWithinCephCluster(encrypted, HypervisorType.KVM, rbdPool("vm-images"), rbdPool("vm-images-ec")));
+    }
 }
