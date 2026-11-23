@@ -16,6 +16,8 @@
 // under the License.
 package com.cloud.kubernetes.cluster.actionworkers;
 
+import static com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClusterNodeType.WORKER;
+
 import com.cloud.event.ActionEventUtils;
 import com.cloud.event.EventVO;
 import com.cloud.exception.InsufficientCapacityException;
@@ -48,7 +50,6 @@ import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.BaseCmd;
 import org.apache.cloudstack.api.command.user.vm.RebootVMCmd;
 import org.apache.cloudstack.context.CallContext;
-import org.apache.commons.codec.binary.Base64;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.logging.log4j.Level;
 
@@ -94,11 +95,12 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
             }
             // take the cluster before attaching the ISO, so that an add which is refused leaves nothing behind
             transitToOperationState(KubernetesCluster.Event.AddNodeRequested);
-            removeLeftoverNodeSshRules(network, publicIp, nodeIds);
             createJoinToken(KubernetesClusterService.KubernetesClusterAddNodeTimeout.value());
+            // rendered once the join token exists, as it is part of the user data
+            String base64UserData = getNodeUserData(getNodeJoinIp(), mountCksIsoOnVr);
+            removeLeftoverNodeSshRules(network, publicIp, nodeIds);
             attachCksIsoForNodesAdditionToCluster(nodeIds, kubernetesCluster.getId(), mountCksIsoOnVr);
-            String joinIp = getNodeJoinIp();
-            Ternary<Integer, Long, Long> nodesAddedAndMemory = importNodeToCluster(nodeIds, network, publicIp, joinIp, mountCksIsoOnVr);
+            Ternary<Integer, Long, Long> nodesAddedAndMemory = importNodeToCluster(nodeIds, network, publicIp, base64UserData);
             int nodesAdded = nodesAddedAndMemory.first();
             updateKubernetesCluster(kubernetesCluster.getId(), nodesAddedAndMemory, manualUpgrade);
             if (nodeIds.size() != nodesAdded) {
@@ -207,24 +209,27 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
         }
     }
 
-    private Ternary<Integer, Long, Long> importNodeToCluster(List<Long> nodeIds, Network network, IpAddress publicIp,
-                                                             String controlNodeGuestIp, boolean mountCksIsoOnVr) {
+    private String getNodeUserData(String controlNodeGuestIp, boolean mountCksIsoOnVr) {
+        String k8sNodeConfig = null;
+        try {
+            k8sNodeConfig = getKubernetesNodeConfig(controlNodeGuestIp, Hypervisor.HypervisorType.VMware.equals(clusterTemplate.getHypervisorType()), mountCksIsoOnVr);
+        } catch (IOException e) {
+            logAndThrow(Level.ERROR, "Failed to read Kubernetes node configuration file", e);
+        }
+        if (Objects.isNull(k8sNodeConfig)) {
+            logAndThrow(Level.ERROR, "Error generating worker node configuration");
+        }
+        String base64UserData = encodeNodeUserData(k8sNodeConfig);
+        validateNodeUserDataLength(base64UserData, WORKER);
+        return base64UserData;
+    }
+
+    private Ternary<Integer, Long, Long> importNodeToCluster(List<Long> nodeIds, Network network, IpAddress publicIp, String base64UserData) {
         int nodeIndex = 0;
         Long additionalMemory = 0L;
         Long additionalCores = 0L;
         for (Long nodeId : nodeIds) {
             UserVmVO vm = userVmDao.findById(nodeId);
-            String k8sControlNodeConfig = null;
-            try {
-                k8sControlNodeConfig = getKubernetesNodeConfig(controlNodeGuestIp, Hypervisor.HypervisorType.VMware.equals(clusterTemplate.getHypervisorType()), mountCksIsoOnVr);
-            } catch (IOException e) {
-                logAndThrow(Level.ERROR, "Failed to read Kubernetes control node configuration file", e);
-            }
-            if (Objects.isNull(k8sControlNodeConfig)) {
-                logAndThrow(Level.ERROR, "Error generating worker node configuration");
-            }
-            String base64UserData = Base64.encodeBase64String(k8sControlNodeConfig.getBytes(com.cloud.utils.StringUtils.getPreferredCharset()));
-
             Pair<Boolean, Integer> result = validateAndSetupNode(network, publicIp, owner, nodeId,  nodeIndex, base64UserData);
             if (Boolean.TRUE.equals(result.first())) {
                 ServiceOfferingVO offeringVO = serviceOfferingDao.findById(vm.getId(), vm.getServiceOfferingId());
