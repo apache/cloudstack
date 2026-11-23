@@ -59,6 +59,7 @@ import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -99,6 +100,10 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
             // rendered once the join token exists, as it is part of the user data
             String base64UserData = getNodeUserData(getNodeJoinIp(), mountCksIsoOnVr);
             removeLeftoverNodeSshRules(network, publicIp, nodeIds);
+            if (Objects.isNull(getFreeNodeSshPort(network, publicIp))) {
+                throw new CloudRuntimeException(String.format("No free port left on public IP %s for SSH to new nodes of Kubernetes cluster %s",
+                        publicIp.getAddress().addr(), kubernetesCluster.getName()));
+            }
             attachCksIsoForNodesAdditionToCluster(nodeIds, kubernetesCluster.getId(), mountCksIsoOnVr);
             Ternary<Integer, Long, Long> nodesAddedAndMemory = importNodeToCluster(nodeIds, network, publicIp, base64UserData);
             int nodesAdded = nodesAddedAndMemory.first();
@@ -253,7 +258,12 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
 
     protected Pair<Boolean, Integer> validateAndSetupNode(Network network, IpAddress publicIp, Account account,
                                    Long nodeId, int nodeIndex, String base64UserData) {
-        int sshStartPort = getNodeSshStartPort() + nodeIndex;
+        Integer sshStartPort = getFreeNodeSshPort(network, publicIp);
+        if (Objects.isNull(sshStartPort)) {
+            logger.warn(String.format("No free port left on public IP %s for SSH to node %s of Kubernetes cluster %s",
+                    publicIp.getAddress().addr(), nodeId, kubernetesCluster.getName()));
+            return new Pair<>(false, nodeIndex);
+        }
         Set<Long> preExistingRuleIds = listNodeSshRuleIds(network, publicIp, nodeId, sshStartPort);
         try {
             if (Objects.isNull(network.getVpcId())) {
@@ -291,6 +301,50 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
             throw new CloudRuntimeException(e);
         }
         return new Pair<>(true, ++nodeIndex);
+    }
+
+    /**
+     * Returns the lowest port after the positional ports of the control and default worker nodes (those stay
+     * reserved even without a rule, as other operations reach those nodes by position) that the node's SSH rules can
+     * take on the public IP, or null if there is none. A gap left by a removed node is reused.
+     */
+    protected Integer getFreeNodeSshPort(Network network, IpAddress publicIp) {
+        boolean vpc = Objects.nonNull(network.getVpcId());
+        long positionalNodes = kubernetesClusterVmMapDao.listByClusterId(kubernetesCluster.getId()).stream()
+                .filter(map -> !map.isExternalNode() && !map.isEtcdNode()).count();
+        List<FirewallRuleVO> rules = firewallRulesDao.listByIp(publicIp.getId()).stream()
+                .filter(rule -> Objects.nonNull(rule.getSourcePortStart()) && Objects.nonNull(rule.getSourcePortEnd())
+                        && rule.getSourcePortEnd() >= CLUSTER_NODES_DEFAULT_START_SSH_PORT)
+                .sorted(Comparator.comparingInt(FirewallRuleVO::getSourcePortStart))
+                .collect(Collectors.toList());
+        int port = CLUSTER_NODES_DEFAULT_START_SSH_PORT + (int) positionalNodes;
+        for (FirewallRuleVO rule : rules) {
+            if (rule.getSourcePortStart() > port) {
+                break;
+            }
+            if (rule.getSourcePortEnd() < port) {
+                continue;
+            }
+            if (rule.getPurpose() == FirewallRule.Purpose.Firewall && (vpc || !isOpenTcpFirewallRule(rule))) {
+                continue;
+            }
+            port = Math.max(port, rule.getSourcePortEnd() + 1);
+        }
+        return port > NetUtils.PORT_RANGE_MAX ? null : port;
+    }
+
+    /**
+     * A firewall rule clashes with the node's tcp 0.0.0.0/0 firewall rule when it is tcp, lists 0.0.0.0/0 among its
+     * source CIDRs and has no destination CIDRs, matching FirewallManagerImpl#detectRulesConflict.
+     */
+    private boolean isOpenTcpFirewallRule(FirewallRuleVO rule) {
+        if (!NetUtils.TCP_PROTO.equalsIgnoreCase(rule.getProtocol())) {
+            return false;
+        }
+        firewallRulesDao.loadSourceCidrs(rule);
+        firewallRulesDao.loadDestinationCidrs(rule);
+        return Objects.nonNull(rule.getSourceCidrList()) && rule.getSourceCidrList().contains(NetUtils.ALL_IP4_CIDRS)
+                && CollectionUtils.isEmpty(rule.getDestinationCidrList());
     }
 
     private void updateKubernetesCluster(long clusterId, Ternary<Integer, Long, Long> additionalNodesDetails, boolean manualUpgrade) {
