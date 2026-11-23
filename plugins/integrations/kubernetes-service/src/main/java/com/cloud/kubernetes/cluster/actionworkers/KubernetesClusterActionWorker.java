@@ -1417,7 +1417,11 @@ public class KubernetesClusterActionWorker {
             if(!vmMap.isControlNode()) {
                 continue;
             }
-            String name = userVmDao.findById(vmMap.getVmId()).getDisplayName().toLowerCase();
+            String name = getKubernetesNodeName(userVmDao.findById(vmMap.getVmId()));
+            if (name == null) {
+                throw new CloudRuntimeException(String.format("Unable to find the Kubernetes node name of control node VM ID %d of Kubernetes cluster %s",
+                        vmMap.getVmId(), kubernetesCluster.getName()));
+            }
             String command = String.format("sudo /opt/bin/kubectl annotate node %s cluster-autoscaler.kubernetes.io/scale-down-disabled=true ; ", name);
             commands.append(command);
         }
