@@ -159,6 +159,9 @@ public class OntapStorageConstants {
     /** Retry settings for FlexVolume create/resize/delete job polling. */
     public static final int ONTAP_FLEXVOL_JOB_POLL_INTERVAL_MS = 2000;
     public static final int ONTAP_FLEXVOL_RESOLVE_MAX_RETRIES = 30;
+    /** GET-by-UUID retries after LUN clone response. */
+    public static final int ONTAP_LUN_CLONE_GET_MAX_RETRIES = 10;
+    public static final int ONTAP_LUN_CLONE_GET_POLL_INTERVAL_MS = 2000;
 
     /** vm_snapshot_details key for ONTAP FlexVolume-level VM snapshots. */
     public static final String ONTAP_FLEXVOL_SNAPSHOT = "ontapFlexVolSnapshot";
