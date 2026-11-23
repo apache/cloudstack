@@ -505,7 +505,7 @@ public class KubernetesClusterScaleWorkerTest {
         KubernetesClusterScaleWorker spyWorker = Mockito.spy(worker);
         Mockito.lenient().doReturn(null).when(spyWorker).getManagementServerSshPublicKeyFile();
         Mockito.lenient().doNothing().when(spyWorker).reportInterruptedScaleUp(Mockito.anyString());
-        Mockito.lenient().doNothing().when(spyWorker).scaleKubernetesClusterNetworkRules(Mockito.anyList());
+        Mockito.lenient().doNothing().when(spyWorker).provisionMissingNodeSshRules(Mockito.anyList());
         Mockito.lenient().doNothing().when(spyWorker).detachIsoKubernetesVMs(Mockito.anyList());
         return spyWorker;
     }
@@ -532,7 +532,7 @@ public class KubernetesClusterScaleWorkerTest {
         Mockito.verify(spyWorker, Mockito.times(1)).destroyAndExpungeVm(Mockito.any());
         Mockito.verify(kubernetesClusterVmMapDao).expunge(3L);
         Mockito.verify(kubernetesClusterVmMapDao, Mockito.times(1)).expunge(Mockito.anyLong());
-        Mockito.verify(spyWorker).scaleKubernetesClusterNetworkRules(Mockito.anyList());
+        Mockito.verify(spyWorker).provisionMissingNodeSshRules(Mockito.anyList());
         Mockito.verify(spyWorker).reportInterruptedScaleUp(Mockito.contains("Removed worker VMs c-node-B"));
     }
 
@@ -549,7 +549,7 @@ public class KubernetesClusterScaleWorkerTest {
         Mockito.verify(spyWorker).updateKubernetesClusterEntry(Mockito.eq(4L), Mockito.eq(4096L), Mockito.eq(2L), Mockito.any(),
                 Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyBoolean(), Mockito.anyBoolean());
         Mockito.verify(spyWorker).detachIsoKubernetesVMs(List.of(userVmDao.findById(30L)));
-        Mockito.verify(spyWorker).scaleKubernetesClusterNetworkRules(Mockito.anyList());
+        Mockito.verify(spyWorker).provisionMissingNodeSshRules(Mockito.anyList());
         Mockito.verify(spyWorker).reportInterruptedScaleUp(Mockito.contains("Counted worker VMs c-node-B"));
     }
 
@@ -660,7 +660,7 @@ public class KubernetesClusterScaleWorkerTest {
 
         Mockito.verify(spyWorker, Mockito.never()).destroyAndExpungeVm(Mockito.any());
         Mockito.verify(kubernetesClusterVmMapDao).expunge(3L);
-        Mockito.verify(spyWorker).scaleKubernetesClusterNetworkRules(Mockito.anyList());
+        Mockito.verify(spyWorker).provisionMissingNodeSshRules(Mockito.anyList());
     }
 
     @Test
