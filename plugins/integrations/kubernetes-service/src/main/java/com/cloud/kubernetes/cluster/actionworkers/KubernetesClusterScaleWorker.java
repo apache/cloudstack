@@ -302,9 +302,9 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         return rules.stream().anyMatch(rule -> rule.getSourcePortStart() <= port && port <= rule.getSourcePortEnd());
     }
 
-    private KubernetesClusterVO updateKubernetesClusterEntryForNodeType(final Long newWorkerSize, final KubernetesClusterNodeType nodeType,
-                                                                        final ServiceOffering newServiceOffering,
-                                                                        final boolean updateNodeOffering, boolean updateClusterOffering) throws CloudRuntimeException {
+    protected KubernetesClusterVO updateKubernetesClusterEntryForNodeType(final Long newWorkerSize, final KubernetesClusterNodeType nodeType,
+                                                                          final ServiceOffering newServiceOffering,
+                                                                          final boolean updateNodeOffering, boolean updateClusterOffering) throws CloudRuntimeException {
         final ServiceOffering serviceOffering = newServiceOffering == null ?
                 getCurrentServiceOfferingForNodeType(nodeType) : newServiceOffering;
         final Long serviceOfferingId = newServiceOffering == null ? null : serviceOffering.getId();
@@ -336,6 +336,14 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         return offering;
     }
 
+    /**
+     * Computes the cluster's total cores and memory after a scale.
+     * <p>
+     * For a node type other than {@code DEFAULT}, only the CKS-created nodes of that type are recounted. Nodes added
+     * with addNodesToKubernetesCluster keep their own offering and are never scaled, so their share of the totals
+     * stays as it was counted when they were added. The previous offering is read from the cluster, not its VMs: an
+     * offering scale has already upgraded the VMs when this runs.
+     */
     protected Pair<Long, Long> calculateNewClusterCountAndCapacity(Long newWorkerSize, KubernetesClusterNodeType nodeType, ServiceOffering serviceOffering) {
         long cores;
         long memory;
@@ -345,15 +353,13 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
             cores = serviceOffering.getCpu() * totalClusterSize;
             memory = serviceOffering.getRamSize() * totalClusterSize;
         } else {
-            long nodeCount = KubernetesClusterManagerImpl.getNodeCountForType(nodeType, kubernetesCluster);
-            Long existingOfferingId = getExistingOfferingIdForNodeType(nodeType, kubernetesCluster);
-            if (existingOfferingId == null) {
-                existingOfferingId = serviceOffering.getId();
-            }
-            ServiceOfferingVO previousOffering = serviceOfferingDao.findById(existingOfferingId);
+            long addedNodeCount = WORKER == nodeType ? getAddedNodeCount() : 0;
+            long nodeCount = Math.max(0, KubernetesClusterManagerImpl.getNodeCountForType(nodeType, kubernetesCluster) - addedNodeCount);
+            ServiceOffering previousOffering = nodeCount > 0 ?
+                    getServiceOfferingForNodeTypeOnCluster(nodeType, kubernetesCluster) : serviceOffering;
             Pair<Long, Long> previousNodesCapacity = calculateNodesCapacity(previousOffering, nodeCount);
             if (WORKER == nodeType) {
-                nodeCount = newWorkerSize == null ? kubernetesCluster.getNodeCount() : newWorkerSize;
+                nodeCount = Math.max(0, (newWorkerSize == null ? kubernetesCluster.getNodeCount() : newWorkerSize) - addedNodeCount);
             }
             Pair<Long, Long> newNodesCapacity = calculateNodesCapacity(serviceOffering, nodeCount);
             Pair<Long, Long> newClusterCapacity = calculateClusterNewCapacity(kubernetesCluster, previousNodesCapacity, newNodesCapacity);
@@ -361,6 +367,16 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
             memory = newClusterCapacity.second();
         }
         return new Pair<>(cores, memory);
+    }
+
+    private long getAddedNodeCount() {
+        return kubernetesClusterVmMapDao.listByClusterIdAndVmType(kubernetesCluster.getId(), WORKER).stream()
+                .filter(KubernetesClusterVmMapVO::isExternalNode).count();
+    }
+
+    private List<KubernetesClusterVmMapVO> listCksNodesOfType(KubernetesClusterNodeType nodeType, KubernetesCluster cluster) {
+        return kubernetesClusterVmMapDao.listByClusterIdAndVmType(cluster.getId(), nodeType).stream()
+                .filter(vm -> !vm.isExternalNode()).collect(Collectors.toList());
     }
 
     protected Pair<Long, Long> calculateClusterNewCapacity(KubernetesCluster kubernetesCluster,
@@ -527,7 +543,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
             return;
         }
         final long size = KubernetesClusterManagerImpl.getNodeCountForType(nodeType, kubernetesCluster);
-        List<KubernetesClusterVmMapVO> vmList = kubernetesClusterVmMapDao.listByClusterIdAndVmType(kubernetesCluster.getId(), nodeType);
+        List<KubernetesClusterVmMapVO> vmList = listCksNodesOfType(nodeType, kubernetesCluster);
         final long tobeScaledVMCount =  Math.min(vmList.size(), size);
         for (long i = 0; i < tobeScaledVMCount; i++) {
             KubernetesClusterVmMapVO vmMapVO = vmList.get((int) i);
@@ -1579,8 +1595,11 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
     }
 
     protected Long getExistingOfferingIdForNodeType(KubernetesClusterNodeType nodeType, KubernetesCluster kubernetesCluster) {
-        List<KubernetesClusterVmMapVO> clusterVms = kubernetesClusterVmMapDao.listByClusterIdAndVmType(kubernetesCluster.getId(), nodeType);
+        List<KubernetesClusterVmMapVO> clusterVms = listCksNodesOfType(nodeType, kubernetesCluster);
         if (CollectionUtils.isEmpty(clusterVms)) {
+            if (WORKER == nodeType && kubernetesCluster.getWorkerNodeServiceOfferingId() != null) {
+                return kubernetesCluster.getWorkerNodeServiceOfferingId();
+            }
             return kubernetesCluster.getServiceOfferingId();
         }
         KubernetesClusterVmMapVO clusterVm = clusterVms.get(0);
