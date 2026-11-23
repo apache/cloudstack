@@ -66,6 +66,7 @@ import com.cloud.uservm.UserVm;
 import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.ssh.SshHelper;
+import com.cloud.vm.UserVmVO;
 
 @RunWith(MockitoJUnitRunner.class)
 public class KubernetesClusterActionWorkerTest {
@@ -582,6 +583,28 @@ public class KubernetesClusterActionWorkerTest {
         CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class, () ->
                 actionWorker.logTransitStateAndThrow(Level.ERROR, "Scaling failed due to bad offering", null, null, new InvalidParameterValueException("bad offering")));
         Assert.assertEquals("Scaling failed due to bad offering", e.getMessage());
+    }
+
+    @Test
+    public void testGetKubernetesNodeNameLowercasesHostName() {
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.when(vm.getHostName()).thenReturn("External-Node-1");
+        Assert.assertEquals("external-node-1", actionWorker.getKubernetesNodeName(vm));
+        Mockito.verify(vm, Mockito.never()).getDisplayName();
+    }
+
+    @Test
+    public void testGetKubernetesNodeNameBlankHostName() {
+        for (String hostName : new String[] {null, "", " "}) {
+            UserVmVO vm = Mockito.mock(UserVmVO.class);
+            Mockito.when(vm.getHostName()).thenReturn(hostName);
+            Assert.assertNull("hostName=" + hostName, actionWorker.getKubernetesNodeName(vm));
+        }
+    }
+
+    @Test
+    public void testGetKubernetesNodeNameNullVm() {
+        Assert.assertNull(actionWorker.getKubernetesNodeName(null));
     }
 
     private static final String SCRIPT = "#!/bin/bash -e\n\nif [[ -f /home/cloud/success ]]; then\n  exit 0\nfi\n" +
