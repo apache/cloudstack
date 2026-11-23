@@ -51,6 +51,7 @@ import org.apache.cloudstack.api.BaseCmd;
 import org.apache.cloudstack.api.command.user.vm.RebootVMCmd;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.commons.collections.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Level;
 
 import javax.inject.Inject;
@@ -71,8 +72,11 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
     @Inject
     private FirewallRulesDao firewallRulesDao;
     private long addNodeTimeoutTime;
+    protected static final long MIN_READY_WAIT_MS = 60000;
 
     List<Long> finalNodeIds = new ArrayList<>();
+
+    private static final int EVENT_DESCRIPTION_MAX_LENGTH = 1024;
 
     public KubernetesClusterAddWorker(KubernetesCluster kubernetesCluster, KubernetesClusterManagerImpl clusterManager) {
         super(kubernetesCluster, clusterManager);
@@ -108,20 +112,13 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
             Ternary<Integer, Long, Long> nodesAddedAndMemory = importNodeToCluster(nodeIds, network, publicIp, base64UserData);
             int nodesAdded = nodesAddedAndMemory.first();
             updateKubernetesCluster(kubernetesCluster.getId(), nodesAddedAndMemory, manualUpgrade);
-            if (nodeIds.size() != nodesAdded) {
-                String msg = String.format("Not every node was added to the CKS cluster %s, nodes added: %s out of %s", kubernetesCluster.getUuid(), nodesAdded, nodeIds.size());
-                logger.info(msg);
-                detachCksIsoFromNodesAddedToCluster(nodeIds, kubernetesCluster.getId(), mountCksIsoOnVr);
-                stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
-                deleteUnusedJoinToken();
-                ActionEventUtils.onCompletedActionEvent(CallContext.current().getCallingUserId(), CallContext.current().getCallingAccountId(),
-                        EventVO.LEVEL_ERROR, KubernetesClusterEventTypes.EVENT_KUBERNETES_CLUSTER_NODES_ADD,
-                        msg, kubernetesCluster.getId(), ApiCommandResourceType.KubernetesCluster.toString(), 0);
-                return false;
+            List<Long> failedNodeIds = nodeIds.stream().filter(nodeId -> !finalNodeIds.contains(nodeId)).collect(Collectors.toList());
+            if (!failedNodeIds.isEmpty()) {
+                throw failNodesAddition(nodeIds, failedNodeIds, mountCksIsoOnVr);
             }
-            Pair<String, Integer> publicIpSshPort = getKubernetesClusterServerIpSshPort(null);
-            KubernetesClusterUtil.validateKubernetesClusterReadyNodesCount(kubernetesCluster, publicIpSshPort.first(), publicIpSshPort.second(),
-                    getControlNodeLoginUser(), sshKeyFile, addNodeTimeoutTime, 15000);
+            if (!waitForReadyNodes()) {
+                throw failNodesNotReady(mountCksIsoOnVr);
+            }
             deleteJoinToken();
             detachCksIsoFromNodesAddedToCluster(nodeIds, kubernetesCluster.getId(), mountCksIsoOnVr);
             stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationSucceeded);
@@ -151,7 +148,100 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
         }
     }
 
-    private void detachCksIsoFromNodesAddedToCluster(List<Long> nodeIds, long kubernetesClusterId, boolean mountCksIsoOnVr) {
+    protected String describeNodes(List<Long> nodeIds) {
+        if (nodeIds.isEmpty()) {
+            return "none";
+        }
+        return nodeIds.stream().map(nodeId -> {
+            UserVmVO vm = userVmDao.findByIdIncludingRemoved(nodeId);
+            if (Objects.isNull(vm)) {
+                return String.valueOf(nodeId);
+            }
+            String name = StringUtils.firstNonBlank(vm.getDisplayName(), vm.getHostName(), vm.getName());
+            return String.format("%s (%s)", name, vm.getUuid());
+        }).collect(Collectors.joining(", "));
+    }
+
+    protected String getNodesNotAddedMessage(int requestedNodes, List<Long> failedNodeIds) {
+        return String.format("Failed to add %d of %d nodes to Kubernetes cluster %s (%s). Not added: %s. Added: %s",
+                failedNodeIds.size(), requestedNodes, kubernetesCluster.getName(), kubernetesCluster.getUuid(),
+                describeNodes(failedNodeIds), describeNodes(finalNodeIds));
+    }
+
+    /**
+     * Waits, until the add-node timeout, for each added node to be Ready by name. A count of the cluster's Ready
+     * nodes would never be reached while another node is down, as in a cluster in Alert. Each node gets at least
+     * {@link #MIN_READY_WAIT_MS}, so a node whose import took up the timeout is still checked.
+     */
+    protected boolean waitForReadyNodes() {
+        Pair<String, Integer> publicIpSshPort = getKubernetesClusterServerIpSshPort(null);
+        for (Long nodeId : finalNodeIds) {
+            UserVm vm = userVmDao.findById(nodeId);
+            String nodeName = vm == null ? null : vm.getHostName();
+            if (nodeName == null || nodeName.isEmpty() || !KubernetesClusterUtil.isKubernetesClusterNodeReady(kubernetesCluster,
+                    publicIpSshPort.first(), publicIpSshPort.second(), getControlNodeLoginUser(), sshKeyFile,
+                    nodeName.toLowerCase(), Math.max(addNodeTimeoutTime, System.currentTimeMillis() + MIN_READY_WAIT_MS), 15000)) {
+                logger.warn(String.format("Node %s of Kubernetes cluster %s is not Ready", nodeName, kubernetesCluster.getName()));
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Nodes that were added keep the CKS ISO until they are Ready: they were rebooted to join and need its binaries,
+     * so it is detached from them only after the same wait as a fully successful add.
+     */
+    protected CloudRuntimeException failNodesAddition(List<Long> nodeIds, List<Long> failedNodeIds, boolean mountCksIsoOnVr) {
+        String msg = getNodesNotAddedMessage(nodeIds.size(), failedNodeIds);
+        if (!mountCksIsoOnVr) {
+            detachCksIsoAfterFailure(failedNodeIds, false);
+        }
+        if (!finalNodeIds.isEmpty()) {
+            try {
+                if (!waitForReadyNodes()) {
+                    msg += ". Not every node of the cluster was Ready before the add-node timeout, so the added nodes may not have joined";
+                }
+            } catch (Exception e) {
+                logger.error(String.format("Failed to check ready nodes of Kubernetes cluster %s", kubernetesCluster.getName()), e);
+                msg += String.format(". Could not check whether the added nodes joined: %s", Objects.toString(e.getMessage(), e.getClass().getSimpleName()));
+            }
+            deleteJoinToken();
+        }
+        if (mountCksIsoOnVr || !finalNodeIds.isEmpty()) {
+            detachCksIsoAfterFailure(finalNodeIds, mountCksIsoOnVr);
+        }
+        recordNodesAdditionFailure(msg);
+        return new CloudRuntimeException(msg);
+    }
+
+    /**
+     * Every node was added and rebooted to join, but an added node was not Ready before the add-node timeout. The nodes stay in the cluster, where removeNodesFromKubernetesCluster can take them out.
+     */
+    protected CloudRuntimeException failNodesNotReady(boolean mountCksIsoOnVr) {
+        String msg = String.format("Added %s to Kubernetes cluster %s (%s), but they were not all Ready before the add-node timeout, " +
+                "so they may not have joined", describeNodes(finalNodeIds), kubernetesCluster.getName(), kubernetesCluster.getUuid());
+        detachCksIsoAfterFailure(finalNodeIds, mountCksIsoOnVr);
+        recordNodesAdditionFailure(msg);
+        return new CloudRuntimeException(msg);
+    }
+
+    private void detachCksIsoAfterFailure(List<Long> nodeIds, boolean mountCksIsoOnVr) {
+        try {
+            detachCksIsoFromNodesAddedToCluster(nodeIds, kubernetesCluster.getId(), mountCksIsoOnVr);
+        } catch (Exception e) {
+            logger.error(String.format("Failed to detach the CKS ISO after failing to add nodes to Kubernetes cluster %s", kubernetesCluster.getName()), e);
+        }
+    }
+
+    protected void recordNodesAdditionFailure(String msg) {
+        logger.error(msg);
+        ActionEventUtils.onCompletedActionEvent(CallContext.current().getCallingUserId(), CallContext.current().getCallingAccountId(),
+                EventVO.LEVEL_ERROR, KubernetesClusterEventTypes.EVENT_KUBERNETES_CLUSTER_NODES_ADD,
+                org.apache.commons.lang3.StringUtils.abbreviate(msg, EVENT_DESCRIPTION_MAX_LENGTH), kubernetesCluster.getId(), ApiCommandResourceType.KubernetesCluster.toString(), 0);
+    }
+
+    protected void detachCksIsoFromNodesAddedToCluster(List<Long> nodeIds, long kubernetesClusterId, boolean mountCksIsoOnVr) {
         if (mountCksIsoOnVr) {
             detachIsoOnVirtualRouter(kubernetesClusterId);
         } else {
