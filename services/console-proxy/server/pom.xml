@@ -66,7 +66,7 @@
         </dependency>
         <dependency>
             <groupId>org.eclipse.jetty.websocket</groupId>
-            <artifactId>websocket-server</artifactId>
+            <artifactId>jetty-websocket-jetty-server</artifactId>
             <version>${cs.jetty.version}</version>
         </dependency>
         <dependency>

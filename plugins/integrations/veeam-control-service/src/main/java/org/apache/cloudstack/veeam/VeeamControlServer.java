@@ -21,7 +21,6 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.EnumSet;
-import java.util.Enumeration;
 import java.util.List;
 
 import javax.servlet.DispatcherType;
@@ -39,16 +38,16 @@ import org.apache.logging.log4j.Logger;
 import org.eclipse.jetty.server.Handler;
 import org.eclipse.jetty.server.HttpConfiguration;
 import org.eclipse.jetty.server.HttpConnectionFactory;
+import org.eclipse.jetty.server.Request;
 import org.eclipse.jetty.server.RequestLog;
+import org.eclipse.jetty.server.Response;
 import org.eclipse.jetty.server.SecureRequestCustomizer;
 import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
 import org.eclipse.jetty.server.SslConnectionFactory;
-import org.eclipse.jetty.server.handler.HandlerList;
-import org.eclipse.jetty.server.handler.RequestLogHandler;
-import org.eclipse.jetty.servlet.FilterHolder;
-import org.eclipse.jetty.servlet.ServletContextHandler;
-import org.eclipse.jetty.servlet.ServletHolder;
+import org.eclipse.jetty.ee8.servlet.FilterHolder;
+import org.eclipse.jetty.ee8.servlet.ServletContextHandler;
+import org.eclipse.jetty.ee8.servlet.ServletHolder;
 import org.eclipse.jetty.util.ssl.SslContextFactory;
 import org.jetbrains.annotations.NotNull;
 
@@ -146,6 +145,7 @@ public class VeeamControlServer {
 
         // Create a RequestLog that logs every request handled by the server (all contexts/paths)
         server.setHandler(buildContextHandler(ctx));
+        server.setRequestLog(buildRequestLog());
 
         server.start();
 
@@ -175,19 +175,14 @@ public class VeeamControlServer {
             }
         }), "/*");
 
-        final RequestLog requestLog = (request, response) -> {
-            LOGGER.debug("Handled request - {}",
-                    () -> getRequestResponseMetadata(request, response));
-        };
-
-        final RequestLogHandler requestLogHandler = new RequestLogHandler();
-        requestLogHandler.setRequestLog(requestLog);
-
         // Attach both the configured context and the root handler; keep ctx first so contextPath has priority
-        final HandlerList handlers = new HandlerList();
-        handlers.setHandlers(new Handler[] { ctx, root });
-        requestLogHandler.setHandler(handlers);
-        return requestLogHandler;
+        return new Handler.Sequence(ctx.getCoreContextHandler(), root.getCoreContextHandler());
+    }
+
+    private static RequestLog buildRequestLog() {
+        // Logs every request handled by the server (all contexts/paths)
+        return (request, response) -> LOGGER.debug("Handled request - {}",
+                () -> getRequestResponseMetadata(request, response));
     }
 
     public void stop() throws Exception {
@@ -197,22 +192,15 @@ public class VeeamControlServer {
         }
     }
 
-    private static String getRequestResponseMetadata(HttpServletRequest request, HttpServletResponse response) {
+    private static String getRequestResponseMetadata(Request request, Response response) {
         final StringBuilder sb = new StringBuilder();
-        sb.append("remote address: ").append(request.getRemoteAddr()).append(", ");
+        sb.append("remote address: ").append(Request.getRemoteAddr(request)).append(", ");
         sb.append("method: ").append(request.getMethod()).append(", ");
-        sb.append("uri: ").append(request.getRequestURI())
-                .append(request.getQueryString() != null ? "?" + request.getQueryString() : "").append(", ");
+        sb.append("uri: ").append(request.getHttpURI().getPathQuery()).append(", ");
         if (VeeamControlService.DeveloperLogs.value()) {
             sb.append("headers: [");
-            final Enumeration<String> headerNames = request.getHeaderNames();
-            while (headerNames.hasMoreElements()) {
-                final String name = headerNames.nextElement();
-                final Enumeration<String> values = request.getHeaders(name);
-                while (values.hasMoreElements()) {
-                    sb.append(name).append("=").append(values.nextElement()).append("; ");
-                }
-            }
+            request.getHeaders().forEach(field ->
+                    sb.append(field.getName()).append("=").append(field.getValue()).append("; "));
             sb.append("], ");
         }
         sb.append("status: ").append(response.getStatus());

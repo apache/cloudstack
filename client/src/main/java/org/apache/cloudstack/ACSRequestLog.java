@@ -20,11 +20,15 @@ package org.apache.cloudstack;
 
 import com.cloud.api.ApiServlet;
 import com.cloud.utils.StringUtils;
-import org.eclipse.jetty.server.NCSARequestLog;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.eclipse.jetty.server.Request;
+import org.eclipse.jetty.server.RequestLog;
+import org.eclipse.jetty.server.RequestLogWriter;
 import org.eclipse.jetty.server.Response;
 import org.eclipse.jetty.util.DateCache;
-import org.eclipse.jetty.util.component.LifeCycle;
+import org.eclipse.jetty.util.NanoTime;
+import org.eclipse.jetty.util.component.ContainerLifeCycle;
 
 import java.net.InetAddress;
 import java.util.Locale;
@@ -32,54 +36,71 @@ import java.util.TimeZone;
 
 import static org.apache.commons.configuration.DataConfiguration.DEFAULT_DATE_FORMAT;
 
-public class ACSRequestLog extends NCSARequestLog {
+public class ACSRequestLog extends ContainerLifeCycle implements RequestLog {
+    private static final Logger LOGGER = LogManager.getLogger(ACSRequestLog.class);
     private static final ThreadLocal<StringBuilder> buffers =
             ThreadLocal.withInitial(() -> new StringBuilder(256));
 
     private final DateCache dateCache;
+    private final RequestLogWriter writer = new RequestLogWriter();
 
     public ACSRequestLog() {
         super();
+        addBean(writer);
 
         TimeZone timeZone = TimeZone.getTimeZone("GMT");
         Locale locale = Locale.getDefault();
         dateCache = new DateCache(DEFAULT_DATE_FORMAT, locale, timeZone);
     }
 
+    public void setFilename(String filename) {
+        writer.setFilename(filename);
+    }
+
+    public void setAppend(boolean append) {
+        writer.setAppend(append);
+    }
+
+    public void setLogTimeZone(String timeZone) {
+        writer.setTimeZone(timeZone);
+    }
+
     @Override
     public void log(Request request, Response response) {
-        String requestURI = StringUtils.cleanString(request.getOriginalURI());
         try {
+            String requestURI = StringUtils.cleanString(request.getHttpURI().getPathQuery());
             StringBuilder sb = buffers.get();
             sb.setLength(0);
 
-            InetAddress remoteAddress = ApiServlet.getClientAddress(request);
+            InetAddress remoteAddress = ApiServlet.getClientAddress(Request.getRemoteAddr(request),
+                    name -> request.getHeaders().get(name));
+            long timeStamp = System.currentTimeMillis() - NanoTime.millisSince(request.getBeginNanoTime());
             sb.append(remoteAddress.getHostAddress())
                     .append(" - - [")
-                    .append(dateCache.format(request.getTimeStamp()))
+                    .append(dateCache.format(timeStamp))
                     .append("] \"")
                     .append(request.getMethod())
                     .append(" ")
                     .append(requestURI)
                     .append(" ")
-                    .append(request.getProtocol())
+                    .append(request.getConnectionMetaData().getProtocol())
                     .append("\" ")
                     .append(response.getStatus())
                     .append(" ")
-                    .append(response.getHttpChannel().getBytesWritten()) // apply filter here?
+                    .append(Response.getContentBytesWritten(response))
                     .append(" \"-\" \"")
-                    .append(request.getHeader("User-Agent"))
+                    .append(request.getHeaders().get("User-Agent"))
                     .append("\"");
 
-            write(sb.toString());
+            writer.write(sb.toString());
         } catch (Exception e) {
-            LOG.warn("Unable to log request", e);
+            LOGGER.warn("Unable to log request", e);
         }
     }
 
     @Override
-    protected void stop(LifeCycle lifeCycle) throws Exception {
+    protected void doStop() throws Exception {
         buffers.remove();
-        super.stop(lifeCycle);
+        super.doStop();
     }
 }

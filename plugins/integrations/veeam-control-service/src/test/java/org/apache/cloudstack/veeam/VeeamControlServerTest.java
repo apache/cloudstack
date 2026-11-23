@@ -27,26 +27,27 @@ import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.InetSocketAddress;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.atomic.AtomicReference;
 
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
-
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.ConfigKey.Scope;
 import org.apache.cloudstack.framework.config.impl.ConfigDepotImpl;
 import org.apache.cloudstack.utils.server.ServerPropertiesUtil;
+import org.eclipse.jetty.http.HttpFields;
+import org.eclipse.jetty.http.HttpURI;
+import org.eclipse.jetty.server.ConnectionMetaData;
+import org.eclipse.jetty.server.Request;
+import org.eclipse.jetty.server.Response;
 import org.eclipse.jetty.server.Server;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mockito;
-import org.springframework.mock.web.MockHttpServletRequest;
-import org.springframework.mock.web.MockHttpServletResponse;
 
 public class VeeamControlServerTest {
 
@@ -154,15 +155,18 @@ public class VeeamControlServerTest {
     public void testGetRequestResponseMetadataIncludesHeadersWhenDeveloperLogsEnabled() throws Exception {
         globalValues.put(KEY_DEVELOPER_LOGS, "true");
         resetConfigKeyCache(VeeamControlService.DeveloperLogs);
-        final MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api");
-        request.setRemoteAddr("127.0.0.1");
-        request.setQueryString("x=1");
-        request.addHeader("X-Test", "abc");
-        final MockHttpServletResponse response = new MockHttpServletResponse();
-        response.setStatus(202);
+        final Request request = mock(Request.class);
+        final ConnectionMetaData connectionMetaData = mock(ConnectionMetaData.class);
+        when(request.getConnectionMetaData()).thenReturn(connectionMetaData);
+        when(connectionMetaData.getRemoteSocketAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 40000));
+        when(request.getMethod()).thenReturn("GET");
+        when(request.getHttpURI()).thenReturn(HttpURI.from("/api?x=1"));
+        when(request.getHeaders()).thenReturn(HttpFields.build().add("X-Test", "abc"));
+        final Response response = mock(Response.class);
+        when(response.getStatus()).thenReturn(202);
 
         final Method metadataMethod = VeeamControlServer.class.getDeclaredMethod("getRequestResponseMetadata",
-                HttpServletRequest.class, HttpServletResponse.class);
+                Request.class, Response.class);
         metadataMethod.setAccessible(true);
         final String metadata = (String) metadataMethod.invoke(null, request, response);
 
