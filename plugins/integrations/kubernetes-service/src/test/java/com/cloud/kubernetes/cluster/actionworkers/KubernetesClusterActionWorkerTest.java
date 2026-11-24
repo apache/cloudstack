@@ -74,6 +74,8 @@ import com.cloud.utils.net.Ip;
 import com.cloud.utils.ssh.SshHelper;
 import com.cloud.vm.Nic;
 import com.cloud.vm.UserVmVO;
+import com.cloud.vm.dao.UserVmDao;
+import com.cloud.vm.UserVmVO;
 
 @RunWith(MockitoJUnitRunner.class)
 public class KubernetesClusterActionWorkerTest {
@@ -106,6 +108,9 @@ public class KubernetesClusterActionWorkerTest {
     FirewallRuleDetailsDao firewallRuleDetailsDao;
     KubernetesCluster kubernetesCluster;
 
+    @Mock
+    UserVmDao userVmDao;
+
     KubernetesClusterActionWorker actionWorker = null;
 
     final static Long DEFAULT_ID = 1L;
@@ -123,6 +128,7 @@ public class KubernetesClusterActionWorkerTest {
         actionWorker.configurationDao = configurationDao;
         actionWorker.portForwardingRulesDao = portForwardingRulesDao;
         actionWorker.firewallRuleDetailsDao = firewallRuleDetailsDao;
+        actionWorker.userVmDao = userVmDao;
     }
 
     private KubernetesClusterActionWorker joinIpWorker(String printedIp) {
@@ -857,5 +863,112 @@ public class KubernetesClusterActionWorkerTest {
     @Test
     public void testGetKubernetesNodeNameNullVm() {
         Assert.assertNull(actionWorker.getKubernetesNodeName(null));
+    }
+
+    private KubernetesClusterVmMapVO mockClusterVm(long vmId, boolean control, boolean etcd, boolean external, String ip) {
+        KubernetesClusterVmMapVO vmMap = new KubernetesClusterVmMapVO(DEFAULT_ID, vmId, control);
+        vmMap.setEtcdNode(etcd);
+        vmMap.setExternalNode(external);
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.lenient().when(vm.getPrivateIpAddress()).thenReturn(ip);
+        Mockito.lenient().when(userVmDao.findById(vmId)).thenReturn(vm);
+        return vmMap;
+    }
+
+    @Test
+    public void testGetControlVmPrivateIpIgnoresExternalNodeWithLowerVmId() {
+        List<KubernetesClusterVmMapVO> vmMaps = List.of(
+                mockClusterVm(7L, true, false, false, "10.0.0.7"),
+                mockClusterVm(8L, false, false, false, "10.0.0.8"),
+                mockClusterVm(4L, false, false, true, "10.0.0.4"));
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(vmMaps);
+        Assert.assertEquals("10.0.0.7", actionWorker.getControlVmPrivateIp());
+    }
+
+    @Test
+    public void testGetControlVmPrivateIpPicksLowestControlVmIdOverEtcdNodes() {
+        Mockito.lenient().when(actionWorker.kubernetesCluster.getEtcdNodeCount()).thenReturn(2L);
+        List<KubernetesClusterVmMapVO> vmMaps = List.of(
+                mockClusterVm(2L, false, true, false, "10.0.0.2"),
+                mockClusterVm(3L, false, true, false, "10.0.0.3"),
+                mockClusterVm(6L, true, false, false, "10.0.0.6"),
+                mockClusterVm(4L, true, false, false, "10.0.0.4"),
+                mockClusterVm(5L, false, false, false, "10.0.0.5"),
+                mockClusterVm(1L, false, false, true, "10.0.0.1"));
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(vmMaps);
+        Assert.assertEquals("10.0.0.4", actionWorker.getControlVmPrivateIp());
+    }
+
+    @Test
+    public void testGetControlVmPrivateIpSkipsRemovedControlVm() {
+        List<KubernetesClusterVmMapVO> vmMaps = List.of(
+                mockClusterVm(3L, true, false, false, "10.0.0.3"),
+                mockClusterVm(5L, true, false, false, "10.0.0.5"));
+        Mockito.when(userVmDao.findById(3L)).thenReturn(null);
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(vmMaps);
+        Assert.assertEquals("10.0.0.5", actionWorker.getControlVmPrivateIp());
+    }
+
+    @Test
+    public void testGetControlVmPrivateIpLegacyClusterWithoutControlFlag() {
+        List<KubernetesClusterVmMapVO> vmMaps = List.of(
+                mockClusterVm(9L, false, false, false, "10.0.0.9"),
+                mockClusterVm(7L, false, false, false, "10.0.0.7"),
+                mockClusterVm(4L, false, false, true, "10.0.0.4"));
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(vmMaps);
+        Assert.assertEquals("10.0.0.7", actionWorker.getControlVmPrivateIp());
+    }
+
+    @Test
+    public void testGetControlVmPrivateIpUnflaggedFallbackSkipsEtcdNodes() {
+        List<KubernetesClusterVmMapVO> vmMaps = List.of(
+                mockClusterVm(1L, false, true, false, "10.0.0.1"),
+                mockClusterVm(6L, false, false, false, "10.0.0.6"),
+                mockClusterVm(3L, false, false, false, "10.0.0.3"));
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(vmMaps);
+        Assert.assertEquals("10.0.0.3", actionWorker.getControlVmPrivateIp());
+    }
+
+    @Test
+    public void testGetControlVmPrivateIpUnflaggedFallbackDoesNotPickNextVm() {
+        List<KubernetesClusterVmMapVO> vmMaps = List.of(
+                mockClusterVm(3L, false, false, false, "10.0.0.3"),
+                mockClusterVm(6L, false, false, false, "10.0.0.6"));
+        Mockito.when(userVmDao.findById(3L)).thenReturn(null);
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(vmMaps);
+        Assert.assertNull(actionWorker.getControlVmPrivateIp());
+    }
+
+    @Test
+    public void testGetControlVmPrivateIpFlaggedControlGoneDoesNotFallBack() {
+        List<KubernetesClusterVmMapVO> vmMaps = List.of(
+                mockClusterVm(5L, true, false, false, "10.0.0.5"),
+                mockClusterVm(3L, false, false, false, "10.0.0.3"));
+        Mockito.when(userVmDao.findById(5L)).thenReturn(null);
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(vmMaps);
+        Assert.assertNull(actionWorker.getControlVmPrivateIp());
+    }
+
+    @Test
+    public void testGetKubernetesClusterServerIpSshPortForSharedNetworkUsesControlVm() {
+        List<KubernetesClusterVmMapVO> vmMaps = List.of(
+                mockClusterVm(7L, true, false, false, "10.0.0.7"),
+                mockClusterVm(4L, false, false, true, "10.0.0.4"));
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(vmMaps);
+        Assert.assertEquals("10.0.0.7", actionWorker.getKubernetesClusterServerIpSshPortForSharedNetwork(null).first());
+    }
+
+    @Test
+    public void testGetControlVmPrivateIpNoClusterVms() {
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(List.of());
+        Assert.assertNull(actionWorker.getControlVmPrivateIp());
+    }
+
+    @Test
+    public void testGetControlVmPrivateIpOnlyExternalNodes() {
+        List<KubernetesClusterVmMapVO> vmMaps = List.of(
+                mockClusterVm(1L, false, false, true, "10.0.0.1"));
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(vmMaps);
+        Assert.assertNull(actionWorker.getControlVmPrivateIp());
     }
 }

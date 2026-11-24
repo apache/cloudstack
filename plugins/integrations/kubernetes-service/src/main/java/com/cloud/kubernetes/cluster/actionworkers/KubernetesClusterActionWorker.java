@@ -629,19 +629,41 @@ public class KubernetesClusterActionWorker {
         if (controlVm != null) {
             return controlVm;
         }
-        Long etcdNodeCount = kubernetesCluster.getEtcdNodeCount();
         List<KubernetesClusterVmMapVO> clusterVMs = kubernetesClusterVmMapDao.listByClusterId(kubernetesCluster.getId());
         if (CollectionUtils.isEmpty(clusterVMs)) {
             logger.warn(String.format("Unable to retrieve VMs for Kubernetes cluster : %s", kubernetesCluster.getName()));
             return null;
         }
-        List<Long> vmIds = new ArrayList<>();
-        for (KubernetesClusterVmMapVO vmMap : clusterVMs) {
-            vmIds.add(vmMap.getVmId());
+        for (Long vmId : getControlVmIds(clusterVMs)) {
+            UserVm vm = userVmDao.findById(vmId);
+            if (vm != null) {
+                return vm;
+            }
         }
-        Collections.sort(vmIds);
-        int controlNodeIndex = Objects.nonNull(etcdNodeCount) ? etcdNodeCount.intValue() : 0;
-        return userVmDao.findById(vmIds.get(controlNodeIndex));
+        logger.warn(String.format("Unable to find a control node VM for Kubernetes cluster : %s", kubernetesCluster.getName()));
+        return null;
+    }
+
+    /**
+     * Returns the ids of the cluster's control VMs, lowest first: the VMs flagged as control nodes.
+     * <p>
+     * When no VM is flagged, returns the lowest id among the VMs CKS created that are not etcd nodes. This covers
+     * clusters created before the control node flag existed, and ExternalManaged clusters whose VMs were added
+     * without it. Nodes added with addNodesToKubernetesCluster are never picked.
+     */
+    protected List<Long> getControlVmIds(List<KubernetesClusterVmMapVO> clusterVMs) {
+        List<KubernetesClusterVmMapVO> nodeVMs = clusterVMs.stream()
+                .filter(vmMap -> !vmMap.isEtcdNode() && !vmMap.isExternalNode())
+                .sorted(Comparator.comparingLong(KubernetesClusterVmMapVO::getVmId))
+                .collect(Collectors.toList());
+        List<Long> controlVmIds = nodeVMs.stream()
+                .filter(KubernetesClusterVmMapVO::isControlNode)
+                .map(KubernetesClusterVmMapVO::getVmId)
+                .collect(Collectors.toList());
+        if (controlVmIds.isEmpty() && !nodeVMs.isEmpty()) {
+            return List.of(nodeVMs.get(0).getVmId());
+        }
+        return controlVmIds;
     }
 
     protected String getControlVmPrivateIp() {
