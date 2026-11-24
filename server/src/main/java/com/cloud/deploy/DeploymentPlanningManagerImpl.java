@@ -328,14 +328,33 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
         avoids.addClusterList(clusterIds);
     }
 
+    /**
+     * The cluster of the VM's last host, or null if it has none. An offering may override its cluster's overcommit
+     * ratio, in which case the VM occupies a different share of the host than its size suggests, so the planner asks
+     * in the units the charge in that cluster will use.
+     */
+    private Long getRequestClusterId(VirtualMachineProfile vmProfile) {
+        Long lastVmHostId = vmProfile.getVirtualMachine().getLastHostId();
+        return lastVmHostId == null ? null
+                : Optional.ofNullable(_hostDao.findById(lastVmHostId)).map(HostVO::getClusterId).orElse(null);
+    }
+
+    /**
+     * The request scaled into the units capacity is counted in for the cluster, or as it is without a cluster.
+     */
+    private long scaleRequestForOffering(ServiceOffering offering, Long clusterId, long requested, boolean forCpu) {
+        return clusterId == null ? requested : _capacityMgr.scaleRequestForOffering(offering.getId(), clusterId, requested, forCpu);
+    }
+
     @Override
     public DeployDestination planDeployment(VirtualMachineProfile vmProfile, DeploymentPlan plan, ExcludeList avoids, DeploymentPlanner planner)
             throws InsufficientServerCapacityException, AffinityConflictException {
         logger.debug(logDeploymentWithoutException(vmProfile.getVirtualMachine(), plan, avoids, planner));
 
         ServiceOffering offering = vmProfile.getServiceOffering();
-        int cpuRequested = offering.getCpu() * offering.getSpeed();
-        long ramRequested = offering.getRamSize() * 1024L * 1024L;
+        Long requestClusterId = getRequestClusterId(vmProfile);
+        final int cpuRequested = (int) scaleRequestForOffering(offering, requestClusterId, (long) offering.getCpu() * offering.getSpeed(), true);
+        final long ramRequested = scaleRequestForOffering(offering, requestClusterId, offering.getRamSize() * 1024L * 1024L, false);
         VirtualMachine vm = vmProfile.getVirtualMachine();
         DataCenter dc = _dcDao.findById(vm.getDataCenterId());
         boolean volumesRequireEncryption = anyVolumeRequiresEncryption(_volsDao.findByInstance(vm.getId()));
