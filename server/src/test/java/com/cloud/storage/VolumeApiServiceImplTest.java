@@ -2316,11 +2316,14 @@ public class VolumeApiServiceImplTest {
         }
     }
 
+    /**
+     * Grows the 425 GiB volumeVoMock to 1000 GiB.
+     */
     @Test
     public void resizeVolumeSizeOnlyOnRunningRouterIsRefused() throws ResourceAllocationException {
         ResizeVolumeCmd cmd = new ResizeVolumeCmd();
         ReflectionTestUtils.setField(cmd, "id", volumeMockId);
-        ReflectionTestUtils.setField(cmd, "size", 1000L); // GiB, a grow of the 425 GiB volumeVoMock
+        ReflectionTestUtils.setField(cmd, "size", 1000L);
 
         Mockito.when(volumeDaoMock.findById(volumeMockId)).thenReturn(volumeVoMock);
         Mockito.when(volumeDaoMock.getHypervisorType(volumeMockId)).thenReturn(HypervisorType.KVM);
