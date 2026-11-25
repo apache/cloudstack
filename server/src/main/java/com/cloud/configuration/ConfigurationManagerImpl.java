@@ -162,6 +162,7 @@ import com.cloud.alert.AlertManager;
 import com.cloud.api.ApiDBUtils;
 import com.cloud.api.query.dao.NetworkOfferingJoinDao;
 import com.cloud.api.query.vo.NetworkOfferingJoinVO;
+import com.cloud.bgp.BGPService;
 import com.cloud.capacity.CapacityManager;
 import com.cloud.capacity.dao.CapacityDao;
 import com.cloud.cluster.ManagementServerHostVO;
@@ -1545,6 +1546,9 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                 if (val < -1) {
                     return String.format("Please enter -1 (unlimited) or a positive value for the configuration parameter: [%s].", name);
                 }
+            }
+            if (BGPService.MinHoldtime.key().equalsIgnoreCase(name) && (val < 0 || val > 65535)) {
+                return String.format("[%s] value should be between 0 and 65535. 0 turns off the minimum.", name);
             }
             if (UnmanagedVMsManager.ThreadsOnMSToImportVMwareVMFiles.key().equalsIgnoreCase(name) ||
                     UnmanagedVMsManager.ThreadsOnKVMHostToImportVMwareVMFiles.key().equalsIgnoreCase(name)) {
