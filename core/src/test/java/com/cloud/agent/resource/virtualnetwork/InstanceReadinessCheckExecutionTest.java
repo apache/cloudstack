@@ -17,13 +17,20 @@
 package com.cloud.agent.resource.virtualnetwork;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.lang.reflect.Field;
 import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantLock;
 
 import javax.naming.ConfigurationException;
 
@@ -118,5 +125,50 @@ public class InstanceReadinessCheckExecutionTest {
 
         org.junit.Assert.assertTrue(answer instanceof InstanceReadinessCheckAnswer);
         assertEquals("0", ((InstanceReadinessCheckAnswer) answer).getExecutionDetails().get(InstanceReadinessCheckAnswer.EXITCODE));
+    }
+
+    /**
+     * A query command (this one) must not queue up behind another in-flight command's per-router
+     * lock — it is read-only and should be dispatched on a lock-free path instead. Simulates a slow
+     * config push on the same router by holding that router's lock on another thread first.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    public void doesNotBlockOnAnotherCommandsRouterLock() throws Exception {
+        String routerName = "r-under-test";
+        Field lockMapField = VirtualRoutingResource.class.getDeclaredField("_vrLockMap");
+        lockMapField.setAccessible(true);
+        Map<String, Lock> lockMap = (Map<String, Lock>) lockMapField.get(resource);
+        Lock routerLock = new ReentrantLock();
+        lockMap.put(routerName, routerLock);
+
+        CountDownLatch lockHeld = new CountDownLatch(1);
+        CountDownLatch releaseLock = new CountDownLatch(1);
+        Thread holder = new Thread(() -> {
+            routerLock.lock();
+            lockHeld.countDown();
+            try {
+                releaseLock.await();
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            } finally {
+                routerLock.unlock();
+            }
+        });
+        holder.start();
+        try {
+            assertTrue(lockHeld.await(5, TimeUnit.SECONDS));
+
+            InstanceReadinessCheckCommand cmd = new InstanceReadinessCheckCommand("10.1.1.5", false);
+            cmd.setAccessDetail(NetworkElementCommand.ROUTER_NAME, routerName);
+
+            Answer answer = resource.executeRequest(cmd);
+
+            assertTrue("a query command must be dispatched without waiting on another command's router lock",
+                    answer instanceof InstanceReadinessCheckAnswer);
+        } finally {
+            releaseLock.countDown();
+            holder.join(5000);
+        }
     }
 }
