@@ -116,6 +116,10 @@ import org.apache.cloudstack.utils.hypervisor.HypervisorUtils;
 import org.apache.cloudstack.utils.linux.CPUStat;
 import org.apache.cloudstack.utils.linux.KVMHostInfo;
 import org.apache.cloudstack.utils.linux.MemStat;
+import org.apache.cloudstack.utils.numa.GuestNumaPlan;
+import org.apache.cloudstack.utils.numa.GuestNumaPlanner;
+import org.apache.cloudstack.utils.numa.NumaPlacementException;
+import org.apache.cloudstack.utils.numa.NumaSettings;
 import org.apache.cloudstack.utils.qemu.QemuImg;
 import org.apache.cloudstack.utils.qemu.QemuImg.PhysicalDiskFormat;
 import org.apache.cloudstack.utils.qemu.QemuImgException;
@@ -231,6 +235,7 @@ import com.cloud.hypervisor.kvm.resource.LibvirtVMDef.WatchDogDef;
 import com.cloud.hypervisor.kvm.resource.LibvirtVMDef.WatchDogDef.WatchDogAction;
 import com.cloud.hypervisor.kvm.resource.LibvirtVMDef.WatchDogDef.WatchDogModel;
 import com.cloud.hypervisor.kvm.resource.LibvirtVMDef.MetadataDef;
+import com.cloud.hypervisor.kvm.resource.LibvirtVMDef.NumaTuneDef;
 import com.cloud.hypervisor.kvm.resource.rolling.maintenance.RollingMaintenanceAgentExecutor;
 import com.cloud.hypervisor.kvm.resource.rolling.maintenance.RollingMaintenanceExecutor;
 import com.cloud.hypervisor.kvm.resource.rolling.maintenance.RollingMaintenanceServiceExecutor;
@@ -624,6 +629,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     protected int stopTimeout;
     protected CPUStat cpuStat = new CPUStat();
     protected MemStat memStat = new MemStat(dom0MinMem, dom0OvercommitMem);
+    protected KVMHostNumaTopologyReader hostNumaTopologyReader = new KVMHostNumaTopologyReader();
     private final LibvirtUtilitiesHelper libvirtUtilitiesHelper = new LibvirtUtilitiesHelper();
     private LibvirtDomainListener libvirtDomainListener;
 
@@ -3209,15 +3215,31 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         }
 
         vm.addComp(guest);
-        vm.addComp(createGuestResourceDef(vmTO));
 
         int vcpus = vmTO.getCpus();
+        GuestNumaPlan numaPlan = createGuestNumaPlan(vmTO, extraConfig);
+        GuestResourceDef guestResource = createGuestResourceDef(vmTO);
+        if (numaPlan != null) {
+            giveNumaAwareVmItsResourcesUpFront(vmTO, guestResource);
+        }
+        vm.addComp(guestResource);
+
         if (!extraConfig.containsKey(DpdkHelper.DPDK_NUMA)) {
-            vm.addComp(createCpuModeDef(vmTO, vcpus));
+            CpuModeDef cpuMode = createCpuModeDef(vmTO, vcpus);
+            addNumaCells(cpuMode, guestResource, numaPlan, vmTO.getDetails());
+            vm.addComp(cpuMode);
         }
 
         if (hypervisorLibvirtVersion >= MIN_LIBVIRT_VERSION_FOR_GUEST_CPU_TUNE) {
-            vm.addComp(createCpuTuneDef(vmTO));
+            CpuTuneDef cpuTune = createCpuTuneDef(vmTO);
+            pinVcpusToHostNodes(cpuTune, numaPlan);
+            vm.addComp(cpuTune);
+        } else if (numaPlan != null && numaPlan.getSettings().getPin() == NumaSettings.Pin.NODE) {
+            throw new NumaPlacementException(String.format("The libvirt version of this host is too old to pin the vCPUs of the NUMA-aware VM [%s].", vmTO.getName()));
+        }
+
+        if (numaPlan != null) {
+            vm.addComp(createNumaTuneDef(numaPlan));
         }
 
         FeaturesDef features = createFeaturesDef(customParams, isUefiEnabled, isSecureBoot);
@@ -3234,6 +3256,101 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         }
 
         addExtraConfigsToVM(vmTO, vm, extraConfig);
+    }
+
+    /**
+     * Lays a NUMA-aware user VM out over the NUMA nodes of this host.
+     *
+     * @return the plan, or null when the VM is not NUMA-aware
+     * @throws NumaPlacementException when the VM is NUMA-aware and does not fit this host
+     */
+    protected GuestNumaPlan createGuestNumaPlan(VirtualMachineTO vmTO, Map<String, String> extraConfig) {
+        if (!VirtualMachine.Type.User.equals(vmTO.getType())) {
+            return null;
+        }
+        NumaSettings settings;
+        try {
+            settings = NumaSettings.fromDetails(vmTO.getDetails());
+        } catch (IllegalArgumentException e) {
+            throw new NumaPlacementException(e.getMessage());
+        }
+        if (!settings.isEnabled()) {
+            return null;
+        }
+        if (MapUtils.isNotEmpty(extraConfig) && extraConfig.containsKey(DpdkHelper.DPDK_NUMA)) {
+            LOGGER.info("VM [{}] has a DPDK NUMA extra configuration, so its NUMA settings {} are not applied.", vmTO.getName(), settings);
+            return null;
+        }
+        long memoryKib = getNumaAwareVmMemoryKib(vmTO);
+        GuestNumaPlan plan = GuestNumaPlanner.plan(settings, vmTO.getCpus(), memoryKib, hostNumaTopologyReader.read());
+        LOGGER.debug("VM [{}] with {} gets {} guest NUMA node(s).", vmTO.getName(), settings, plan.getCells().size());
+        return plan;
+    }
+
+    /**
+     * @return the memory the offering gives the VM, which is what a NUMA-aware VM gets at start
+     */
+    protected long getNumaAwareVmMemoryKib(VirtualMachineTO vmTO) {
+        long memory = vmTO.getRequestedRam() > 0 ? vmTO.getRequestedRam() : vmTO.getMaxRam();
+        return ByteScaleUtils.bytesToKibibytes(memory);
+    }
+
+    /**
+     * A NUMA-aware VM gets all of its memory and vCPUs at start. Its guest NUMA cells are sized from them,
+     * so neither is hot-added later.
+     */
+    protected void giveNumaAwareVmItsResourcesUpFront(VirtualMachineTO vmTO, GuestResourceDef guestResource) {
+        long memoryKib = getNumaAwareVmMemoryKib(vmTO);
+        guestResource.setCurrentMem(memoryKib);
+        guestResource.setMaxMemory(memoryKib);
+        guestResource.setMaxVcpuNum(vmTO.getCpus());
+    }
+
+    /**
+     * Writes the guest NUMA cells into the VM's CPU definition, so that the domain XML has a single
+     * <code>&lt;cpu&gt;</code> element. A NUMA-aware VM gets one cell and one socket per guest node.
+     * Any other VM whose memory can be hot-added gets the single cell libvirt needs for that.
+     */
+    protected void addNumaCells(CpuModeDef cpuMode, GuestResourceDef guestResource, GuestNumaPlan numaPlan, Map<String, String> details) {
+        guestResource.setWriteNumaCell(false);
+        if (numaPlan == null) {
+            if (guestResource.isMemoryHotPluggable()) {
+                cpuMode.addNumaCell(0, "0-" + (guestResource.getMaxVcpu() - 1), guestResource.getCurrentMem());
+            }
+            return;
+        }
+
+        int vcpusPerCell = numaPlan.getVcpusPerCell();
+        int threadsPerCore = details == null ? 1 : NumbersUtil.parseInt(details.get(VmDetailConstants.CPU_THREAD_PER_CORE), 1);
+        if (threadsPerCore < 1 || vcpusPerCell % threadsPerCore != 0) {
+            threadsPerCore = 1;
+        }
+        cpuMode.setTopology(vcpusPerCell / threadsPerCore, threadsPerCore, numaPlan.getCells().size());
+        for (GuestNumaPlan.Cell cell : numaPlan.getCells()) {
+            cpuMode.addNumaCell(cell.getId(), cell.getVcpus(), cell.getMemoryKib());
+        }
+    }
+
+    /**
+     * Pins the vCPUs of each guest NUMA cell to the CPUs of the host node behind it.
+     */
+    protected void pinVcpusToHostNodes(CpuTuneDef cpuTune, GuestNumaPlan numaPlan) {
+        if (numaPlan == null || numaPlan.getSettings().getPin() != NumaSettings.Pin.NODE) {
+            return;
+        }
+        for (GuestNumaPlan.Cell cell : numaPlan.getCells()) {
+            for (int vcpu = cell.getFirstVcpu(); vcpu <= cell.getLastVcpu(); vcpu++) {
+                cpuTune.addVcpuPin(vcpu, cell.getHostCpus());
+            }
+        }
+    }
+
+    protected NumaTuneDef createNumaTuneDef(GuestNumaPlan numaPlan) {
+        NumaTuneDef numaTune = new NumaTuneDef(numaPlan.getSettings().getPolicy().toString());
+        for (GuestNumaPlan.Cell cell : numaPlan.getCells()) {
+            numaTune.addMemNode(cell.getId(), cell.getHostNode().getId());
+        }
+        return numaTune;
     }
 
     protected MetadataDef createMetadataDef(VirtualMachineTO vmTO) {
@@ -4494,6 +4611,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         if (info.getCpuMaxSpeed() > 0) {
             cmd.getHostDetails().put(HOST_CPU_MAX_SPEED_MHZ, String.valueOf(info.getCpuMaxSpeed()));
         }
+        cmd.getHostDetails().putAll(hostNumaTopologyReader.read().toDetails());
         fillNetworkInformation(cmd);
         privateIp = cmd.getPrivateIpAddress();
         cmd.getHostDetails().putAll(getVersionStrings());

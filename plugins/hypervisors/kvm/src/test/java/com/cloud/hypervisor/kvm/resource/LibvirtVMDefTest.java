@@ -277,6 +277,77 @@ public class LibvirtVMDefTest extends TestCase {
     }
 
     @Test
+    public void testCpuModeDefWritesNumaCellsAfterTheTopology() {
+        LibvirtVMDef.CpuModeDef cpuModeDef = new LibvirtVMDef.CpuModeDef();
+        cpuModeDef.setMode("host-passthrough");
+        cpuModeDef.setTopology(8, 1, 2);
+        cpuModeDef.addNumaCell(0, "0-7", 33554432L);
+        cpuModeDef.addNumaCell(1, "8-15", 33554432L);
+
+        String expected = "<cpu mode='host-passthrough'><topology sockets='2' cores='8' threads='1' />"
+                + "<numa><cell id='0' cpus='0-7' memory='33554432' unit='KiB'/><cell id='1' cpus='8-15' memory='33554432' unit='KiB'/></numa></cpu>";
+
+        assertEquals(expected, cpuModeDef.toString());
+        assertEquals(2, cpuModeDef.getNumaCellCount());
+    }
+
+    @Test
+    public void testCpuModeDefWithoutNumaCellsWritesNoNumaElement() {
+        LibvirtVMDef.CpuModeDef cpuModeDef = new LibvirtVMDef.CpuModeDef();
+        cpuModeDef.setMode("host-model");
+
+        assertFalse(cpuModeDef.toString().contains("<numa>"));
+    }
+
+    @Test
+    public void testCpuTuneDefWritesVcpuPinsInVcpuOrder() {
+        LibvirtVMDef.CpuTuneDef cpuTuneDef = new LibvirtVMDef.CpuTuneDef();
+        cpuTuneDef.setShares(2000);
+        cpuTuneDef.addVcpuPin(1, "10-19,30-39");
+        cpuTuneDef.addVcpuPin(0, "0-9,20-29");
+
+        String expected = "<cputune>\n<vcpupin vcpu='0' cpuset='0-9,20-29'/>\n<vcpupin vcpu='1' cpuset='10-19,30-39'/>\n<shares>2000</shares>\n</cputune>\n";
+
+        assertEquals(expected, cpuTuneDef.toString());
+    }
+
+    @Test
+    public void testNumaTuneDefBindsEachCellToItsHostNode() {
+        LibvirtVMDef.NumaTuneDef numaTuneDef = new LibvirtVMDef.NumaTuneDef("strict");
+        numaTuneDef.addMemNode(1, 3);
+        numaTuneDef.addMemNode(0, 2);
+
+        String expected = "<numatune>\n<memory mode='strict' nodeset='2,3'/>\n<memnode cellid='0' mode='strict' nodeset='2'/>\n"
+                + "<memnode cellid='1' mode='strict' nodeset='3'/>\n</numatune>\n";
+
+        assertEquals(expected, numaTuneDef.toString());
+        assertEquals("", new LibvirtVMDef.NumaTuneDef("strict").toString());
+    }
+
+    @Test
+    public void testGuestResourceDefWritesItsNumaCellOnlyWhenAsked() {
+        LibvirtVMDef.GuestResourceDef guestResourceDef = new LibvirtVMDef.GuestResourceDef();
+        guestResourceDef.setCurrentMem(1048576L);
+        guestResourceDef.setMaxMemory(2097152L);
+        guestResourceDef.setVcpuNum(2);
+        guestResourceDef.setMaxVcpuNum(4);
+
+        assertTrue(guestResourceDef.isMemoryHotPluggable());
+        String withCell = guestResourceDef.toString();
+        assertTrue(withCell.contains("<maxMemory slots='16' unit='KiB'>2097152</maxMemory>"));
+        assertTrue(withCell.contains("<cpu> <numa> <cell id='0' cpus='0-3' memory='1048576' unit='KiB'/> </numa> </cpu>"));
+
+        guestResourceDef.setWriteNumaCell(false);
+        String withoutCell = guestResourceDef.toString();
+        assertTrue(withoutCell.contains("<maxMemory slots='16' unit='KiB'>2097152</maxMemory>"));
+        assertFalse(withoutCell.contains("<cpu>"));
+
+        guestResourceDef.setMaxMemory(1048576L);
+        assertFalse(guestResourceDef.isMemoryHotPluggable());
+        assertFalse(guestResourceDef.toString().contains("<maxMemory"));
+    }
+
+    @Test
     public void testCpuModeDefIgnoresInvalidModelName() {
         LibvirtVMDef.CpuModeDef cpuModeDef = new LibvirtVMDef.CpuModeDef();
         cpuModeDef.setMode("custom");
