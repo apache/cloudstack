@@ -98,6 +98,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -1522,5 +1523,32 @@ public class ConfigurationManagerImplTest {
         Assert.assertSame(cfg, result);
         Assert.assertEquals("condensed", result.getValue());
         Mockito.verify(cfg, Mockito.never()).setValue(Mockito.anyString());
+    }
+
+    @Test
+    public void validateRouterNicMultiqueueNumberConfigValueTestAcceptsValidValues() {
+        for (String value : List.of("-1", "1", "8", "256")) {
+            configurationManagerImplSpy.validateRouterNicMultiqueueNumberConfigValue(value);
+        }
+    }
+
+    @Test
+    public void validateRouterNicMultiqueueNumberConfigValueTestIgnoresNonIntegerValues() {
+        for (String value : Arrays.asList(null, "", "abc")) {
+            configurationManagerImplSpy.validateRouterNicMultiqueueNumberConfigValue(value);
+        }
+    }
+
+    @Test
+    public void validateRouterNicMultiqueueNumberConfigValueTestRejectsInvalidValues() {
+        for (String value : List.of("0", "-2", "257")) {
+            Assert.assertThrows(InvalidParameterValueException.class,
+                    () -> configurationManagerImplSpy.validateRouterNicMultiqueueNumberConfigValue(value));
+        }
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validateSpecificConfigurationValuesTestValidatesRouterNicMultiqueueNumber() {
+        configurationManagerImplSpy.validateSpecificConfigurationValues(NetworkOrchestrationService.RouterNicMultiqueueNumber.key(), "0", Integer.class);
     }
 }
