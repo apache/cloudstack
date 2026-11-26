@@ -28,9 +28,7 @@ import com.cloud.resource.CommandWrapper;
 import com.cloud.resource.ResourceWrapper;
 import org.apache.cloudstack.storage.to.SnapshotObjectTO;
 import org.apache.cloudstack.storage.to.VolumeObjectTO;
-import org.apache.cloudstack.utils.qemu.QemuImg;
 import org.apache.cloudstack.utils.qemu.QemuImgException;
-import org.apache.cloudstack.utils.qemu.QemuImgFile;
 import org.apache.commons.lang3.StringUtils;
 import org.libvirt.LibvirtException;
 
@@ -66,16 +64,10 @@ public class LibvirtRevertDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
                 KVMStoragePool kvmStoragePool = libvirtUtilitiesHelper.getPrimaryPoolFromDataTo(snapshotObjectTo, storagePoolMgr);
 
                 String deltaPath = libvirtUtilitiesHelper.generateUUIDName();
-                String deltaFullPath = kvmStoragePool.getLocalPathFor(deltaPath);
-                QemuImgFile newDelta = new QemuImgFile(deltaFullPath, QemuImg.PhysicalDiskFormat.QCOW2);
-
                 String snapshotFullPath = kvmStoragePool.getLocalPathFor(snapshotObjectTo.getPath());
-                QemuImgFile currentDelta = new QemuImgFile(snapshotFullPath, QemuImg.PhysicalDiskFormat.QCOW2);
-
-                QemuImg qemuImg = new QemuImg(0);
 
                 logger.debug("Creating new delta for volume [{}] as part of the disk-only VM snapshot revert process for VM [{}].", snapshotObjectTo.getVolume().getUuid(), vmName);
-                qemuImg.create(newDelta, currentDelta);
+                storagePoolMgr.createVmSnapshotDelta(kvmStoragePool, deltaPath, snapshotFullPath);
                 snapshotToNewDeltaPath.put(snapshotObjectTo, deltaPath);
             }
             restoreNvramIfNeeded(cmd, resource, rootVolumeSnapshot, storagePoolMgr);
@@ -90,7 +82,7 @@ public class LibvirtRevertDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
 
                 KVMStoragePool kvmStoragePool = libvirtUtilitiesHelper.getPrimaryPoolFromDataTo(snapshotObjectTo, storagePoolMgr);
                 try {
-                    Files.deleteIfExists(Path.of(kvmStoragePool.getLocalPathFor(newPath)));
+                    storagePoolMgr.deleteVmSnapshotDelta(kvmStoragePool, newPath);
                 } catch (IOException ex) {
                     logger.warn("Tried to delete leftover snapshot at [{}] failed.", newPath, ex);
                 }
@@ -105,7 +97,7 @@ public class LibvirtRevertDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
             KVMStoragePool kvmStoragePool = libvirtUtilitiesHelper.getPrimaryPoolFromDataTo(snapshotObjectTo, storagePoolMgr);
 
             try {
-                Files.deleteIfExists(Path.of(kvmStoragePool.getLocalPathFor(volumeObjectTo.getPath())));
+                storagePoolMgr.deleteVmSnapshotDelta(kvmStoragePool, volumeObjectTo.getPath());
             } catch (IOException ex) {
                 logger.warn("Got an error while trying to delete old volume delta [{}], there might be trash on storage [{}].", volumeObjectTo.getPath(),
                         kvmStoragePool.getUuid());
@@ -161,7 +153,11 @@ public class LibvirtRevertDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
             throw new IOException(String.format("Unable to find the UEFI NVRAM snapshot [%s] for VM [%s].", cmd.getNvramSnapshotPath(), cmd.getVmName()));
         }
 
-        replaceNvramAtomically(snapshotNvramPath, Path.of(activeNvramPath));
+        try {
+            replaceNvramAtomically(snapshotNvramPath, Path.of(activeNvramPath));
+        } finally {
+            storagePoolMgr.releaseVmSnapshotSidecarPath(resource.getLibvirtUtilitiesHelper().getPrimaryPoolFromDataTo(rootVolumeSnapshot, storagePoolMgr), snapshotNvramPath);
+        }
     }
 
     protected void replaceNvramAtomically(Path snapshotNvramPath, Path activeNvramPath) throws IOException {
@@ -198,6 +194,6 @@ public class LibvirtRevertDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
         }
 
         KVMStoragePool storagePool = resource.getLibvirtUtilitiesHelper().getPrimaryPoolFromDataTo(rootVolumeSnapshot, storagePoolMgr);
-        return Path.of(storagePool.getLocalPathFor(nvramSnapshotPath));
+        return storagePoolMgr.getVmSnapshotSidecarPath(storagePool, nvramSnapshotPath);
     }
 }

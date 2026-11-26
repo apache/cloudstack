@@ -236,6 +236,7 @@ import com.cloud.hypervisor.kvm.resource.rolling.maintenance.RollingMaintenanceE
 import com.cloud.hypervisor.kvm.resource.rolling.maintenance.RollingMaintenanceServiceExecutor;
 import com.cloud.hypervisor.kvm.resource.wrapper.LibvirtRequestWrapper;
 import com.cloud.hypervisor.kvm.resource.wrapper.LibvirtUtilitiesHelper;
+import com.cloud.hypervisor.kvm.storage.clvm.ClvmBackingChain;
 import com.cloud.hypervisor.kvm.storage.IscsiStorageCleanupMonitor;
 import com.cloud.hypervisor.kvm.storage.KVMPhysicalDisk;
 import com.cloud.hypervisor.kvm.storage.KVMStoragePool;
@@ -446,6 +447,10 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
     private static final String TAG_DISK_SNAPSHOT = "<disk name='%s' snapshot='external'>\n" +
             "<source file='%s'/>\n" +
+            "</disk>\n";
+
+    private static final String TAG_DISK_SNAPSHOT_BLOCK = "<disk name='%s' snapshot='external' type='block'>\n" +
+            "<source dev='%s'/>\n" +
             "</disk>\n";
 
     protected int qcow2DeltaMergeTimeout;
@@ -7029,7 +7034,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
      * */
     protected void mergeSnapshotIntoBaseFileWithEventsAndConfigurableTimeout(Domain vm, String diskLabel, String baseFilePath, String topFilePath, boolean active, String snapshotName, VolumeObjectTO volume,
             Connect conn) throws LibvirtException {
-        boolean isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit = LibvirtUtilitiesHelper.isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit(conn);
+        boolean isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit = LibvirtUtilitiesHelper.isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit(conn)
+                && !isBlockDeltaPool(volume);
         String vmName = vm.getName();
 
         int commitFlags = 0;
@@ -7066,7 +7072,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
         logger.info("Completed block commit of snapshot [{}] of VM [{}].", snapshotName, vmName);
 
-        manuallyDeleteUnusedSnapshotFile(isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit, topFilePath != null ? topFilePath : getSnapshotTemporaryPath(baseFilePath, snapshotName));
+        deleteMergedDelta(volume, isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit, topFilePath != null ? topFilePath : getSnapshotTemporaryPath(baseFilePath, snapshotName));
     }
 
     /**
@@ -7078,14 +7084,15 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
      * @throws LibvirtException
      */
     protected void mergeSnapshotIntoBaseFileWithoutEvents(Domain vm, String diskLabel, String baseFilePath, String topFilePath, boolean active, String snapshotName, VolumeObjectTO volume, Connect conn) throws LibvirtException {
-        boolean isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit = LibvirtUtilitiesHelper.isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit(conn);
+        boolean isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit = LibvirtUtilitiesHelper.isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit(conn)
+                && !isBlockDeltaPool(volume);
         String vmName = vm.getName();
         String mergeCommand = buildMergeCommand(vmName, diskLabel, baseFilePath, topFilePath, active, isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit);
         String mergeResult = Script.runSimpleBashScript(mergeCommand);
 
         if (mergeResult == null) {
             logger.debug("Successfully merged snapshot [{}] into VM [{}] {} base file.", snapshotName, vmName, volume);
-            manuallyDeleteUnusedSnapshotFile(isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit, getSnapshotTemporaryPath(baseFilePath, snapshotName));
+            deleteMergedDelta(volume, isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit, getSnapshotTemporaryPath(baseFilePath, snapshotName));
             return;
         }
 
@@ -7157,6 +7164,44 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             endBytes = result.end;
         }
         logger.warn("Block commit {} has timed out after waiting at least {} seconds. The progress of the operation was [{}] of [{}].", partialLog, qcow2DeltaMergeTimeout, lastCommittedBytes, endBytes);
+    }
+
+    protected void ensureDeltaParentIsExclusive(KVMStoragePool pool, String parentPath) {
+        if (pool == null || !getStoragePoolMgr().usesBlockVmSnapshotDeltas(pool)) {
+            return;
+        }
+        try {
+            activateExclusively(parentPath);
+        } catch (CloudRuntimeException e) {
+            throw new CloudRuntimeException(String.format("Cannot merge into snapshot layer [%s] because it could not be activated exclusively on this host, probably as it is still "
+                    + "active on another host. Deactivate it there (lvchange -an %s) and retry. Cause: %s", parentPath, parentPath, e.getMessage()), e);
+        }
+    }
+
+    protected void activateExclusively(String lvPath) {
+        activateClvmVolumeExclusive(lvPath);
+    }
+
+    protected boolean isBlockDeltaPool(VolumeObjectTO volume) {
+        if (volume == null || !(volume.getDataStore() instanceof PrimaryDataStoreTO)) {
+            return false;
+        }
+        PrimaryDataStoreTO dataStore = (PrimaryDataStoreTO) volume.getDataStore();
+        KVMStoragePool pool = getStoragePoolMgr().getStoragePool(dataStore.getPoolType(), dataStore.getUuid());
+        return pool != null && getStoragePoolMgr().usesBlockVmSnapshotDeltas(pool);
+    }
+
+    protected void deleteMergedDelta(VolumeObjectTO volume, boolean libvirtDeletesFile, String deltaPath) {
+        if (!isBlockDeltaPool(volume)) {
+            manuallyDeleteUnusedSnapshotFile(libvirtDeletesFile, deltaPath);
+            return;
+        }
+        PrimaryDataStoreTO dataStore = (PrimaryDataStoreTO) volume.getDataStore();
+        try {
+            getStoragePoolMgr().deleteVmSnapshotDelta(getStoragePoolMgr().getStoragePool(dataStore.getPoolType(), dataStore.getUuid()), Paths.get(deltaPath).getFileName().toString());
+        } catch (IOException ex) {
+            throw new CloudRuntimeException(String.format("Unable to delete merged delta [%s] due to [%s].", deltaPath, ex.getMessage()));
+        }
     }
 
     /**
@@ -7352,13 +7397,21 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         for (DiskDef disk : disks) {
             if (isClvmVolume(disk, vmSpec)) {
                 String volumePath = disk.getDiskPath();
-                try {
-                    modifyClvmVolumeState(volumePath, state.getLvchangeFlag(), state.getDescription(), state.getLogMessage());
-                } catch (Exception e) {
-                    LOGGER.error("[CLVM Migration] Exception while setting volume [{}] to {} state: {}",
-                            volumePath, state.getDescription(), e.getMessage(), e);
+                List<String> layerPaths = ClvmBackingChain.getSnapshotLayerLvPaths(volumePath);
+                modifyClvmVolumeStateQuietly(volumePath, state);
+                for (String layerPath : layerPaths) {
+                    modifyClvmVolumeStateQuietly(layerPath, state);
                 }
             }
+        }
+    }
+
+    private static void modifyClvmVolumeStateQuietly(String volumePath, ClvmVolumeState state) {
+        try {
+            modifyClvmVolumeState(volumePath, state.getLvchangeFlag(), state.getDescription(), state.getLogMessage());
+        } catch (Exception e) {
+            LOGGER.error("[CLVM Migration] Exception while setting volume [{}] to {} state: {}",
+                    volumePath, state.getDescription(), e.getMessage(), e);
         }
     }
 
@@ -7658,6 +7711,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         QemuImgFile parent = new QemuImgFile(storagePool.getLocalPathFor(parentTo.getPath()), QemuImg.PhysicalDiskFormat.QCOW2);
         QemuImgFile child = new QemuImgFile(childLocalPath, QemuImg.PhysicalDiskFormat.QCOW2);
 
+        ensureDeltaParentIsExclusive(storagePool, storagePool.getLocalPathFor(parentTo.getPath()));
         logger.debug("Committing child delta [{}] into parent delta [{}].", parentTo, deltaMergeTreeTO.getChild());
         qemuImg.commit(child, parent, true);
 
@@ -7672,7 +7726,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
         logger.debug("Deleting child at [{}] as it is useless.", childLocalPath);
 
-        Files.deleteIfExists(Path.of(childLocalPath));
+        storagePoolManager.deleteVmSnapshotDelta(storagePool, deltaMergeTreeTO.getChild().getPath());
     }
 
     public void mergeDeltaForRunningVm(DeltaMergeTreeTO mergeTreeTO, String vmName, VolumeObjectTO volumeObjectTO) throws LibvirtException, QemuImgException {
@@ -7694,6 +7748,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
         logger.debug("Found label [{}] for [{}]. Will merge delta at [{}] into delta at [{}].", label, volumeObjectTO, parentSnapshotLocalPath, childDeltaPath);
 
+        ensureDeltaParentIsExclusive(storagePool, parentSnapshotLocalPath);
         mergeDeltaIntoBaseFile(domain, label, parentSnapshotLocalPath, childDeltaPath, active, childTO.getPath(), volumeObjectTO, conn);
 
         QemuImgFile parent = new QemuImgFile(parentSnapshotLocalPath, QemuImg.PhysicalDiskFormat.QCOW2);
@@ -7730,7 +7785,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         for (Pair<VolumeObjectTO, String> volumeObjectTOAndPath : volumeTosAndNewPaths) {
             LibvirtVMDef.DiskDef diskdef = getDiskWithPathOfVolumeObjectTO(disks, volumeObjectTOAndPath.first());
             String newPath = volumeObjectTOAndPath.second();
-            stringBuilder.append(String.format(TAG_DISK_SNAPSHOT, diskdef.getDiskLabel(), getSnapshotTemporaryPath(diskdef.getDiskPath(), newPath)));
+            String tag = LibvirtVMDef.DiskDef.DiskType.BLOCK.equals(diskdef.getDiskType()) ? TAG_DISK_SNAPSHOT_BLOCK : TAG_DISK_SNAPSHOT;
+            stringBuilder.append(String.format(tag, diskdef.getDiskLabel(), getSnapshotTemporaryPath(diskdef.getDiskPath(), newPath)));
 
             long snapSize = getFileSize(diskdef.getDiskPath());
 
@@ -7742,7 +7798,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     }
 
     public long getFileSize(String path) {
-        return new File(path).length();
+        return ClvmBackingChain.getFileSize(path);
     }
 
     public boolean pullVolumeBackingFile(VolumeObjectTO volumeObjectTO, String vmName) throws LibvirtException {

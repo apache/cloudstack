@@ -17,11 +17,15 @@
 
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
+import java.util.Collections;
+import java.util.List;
+
 import com.cloud.agent.api.Answer;
 import org.apache.cloudstack.storage.clvm.command.ClvmLockTransferCommand;
 import org.apache.cloudstack.storage.clvm.command.ClvmLockTransferAnswer;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.resource.CommandWrapper;
+import com.cloud.hypervisor.kvm.storage.clvm.ClvmBackingChain;
 import com.cloud.resource.ResourceWrapper;
 import com.cloud.utils.script.Script;
 import com.cloud.utils.script.OutputInterpreter;
@@ -64,6 +68,9 @@ public class LibvirtClvmLockTransferCommandWrapper
                     return new ClvmLockTransferAnswer(cmd, false, "Unknown operation: " + operation);
             }
 
+            List<String> snapshotLayerPaths = operation == ClvmLockTransferCommand.Operation.DEACTIVATE
+                    ? ClvmBackingChain.getSnapshotLayerLvPaths(lvPath) : Collections.emptyList();
+
             Script script = new Script("/usr/sbin/lvchange", 60000, logger);
             script.add(lvchangeOpt);
             script.add(lvPath);
@@ -79,6 +86,7 @@ public class LibvirtClvmLockTransferCommandWrapper
 
             logger.info("Successfully executed CLVM lock transfer: {} {} for volume {}",
                     lvchangeOpt, lvPath, volumeUuid);
+            releaseSnapshotLayers(snapshotLayerPaths, volumeUuid);
 
             return new ClvmLockTransferAnswer(cmd, true,
                 String.format("Successfully %s CLVM volume %s", operationDesc, volumeUuid));
@@ -87,6 +95,17 @@ public class LibvirtClvmLockTransferCommandWrapper
             logger.error("Exception during CLVM lock transfer for volume {}: {}",
                     volumeUuid, e.getMessage(), e);
             return new ClvmLockTransferAnswer(cmd, false, "Exception: " + e.getMessage());
+        }
+    }
+
+    private void releaseSnapshotLayers(List<String> snapshotLayerPaths, String volumeUuid) {
+        for (String layerPath : snapshotLayerPaths) {
+            Script deactivateLayer = new Script("/usr/sbin/lvchange", 60000, logger);
+            deactivateLayer.add("-an", layerPath);
+            String layerResult = deactivateLayer.execute();
+            if (layerResult != null) {
+                logger.warn("Could not deactivate snapshot layer {} of volume {}: {}", layerPath, volumeUuid, layerResult);
+            }
         }
     }
 

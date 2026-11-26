@@ -30,6 +30,8 @@ import static org.mockito.Mockito.when;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -221,6 +223,21 @@ public class ClvmStorageAdaptorTest {
 
         assert result == null : "Should return null when VG doesn't exist";
         Mockito.verify(mockConn, never()).storagePoolDefineXML(anyString(), anyInt());
+    }
+
+    @Test
+    public void testSaveVmSnapshotSidecarSizesTheLvFromTheFile() throws Exception {
+        Path source = Files.write(Files.createTempFile("nvram", ".fd"), new byte[540672]);
+        Mockito.when(mockPool.getLocalPath()).thenReturn("testvg");
+        mockScriptConstruction = Mockito.mockConstruction(Script.class,
+            (mock, context) -> {
+                when(mock.execute()).thenReturn(null);
+            });
+
+        clvmStorageAdaptor.saveVmSnapshotSidecar(mockPool, "sidecars/7.fd", source);
+
+        Script lvcreate = mockScriptConstruction.constructed().get(0);
+        Mockito.verify(lvcreate).add("-n", "vmsnapshot-7", "-L", "540672B", "--addtag", "sidecarsize_540672", "--yes", "testvg");
     }
 
     @Test

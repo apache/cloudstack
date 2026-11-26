@@ -31,8 +31,6 @@ import org.apache.cloudstack.storage.to.SnapshotObjectTO;
 import org.apache.commons.lang3.StringUtils;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 
 import com.cloud.storage.Volume;
@@ -52,7 +50,7 @@ public class LibvirtDeleteDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
             try {
                 String path = kvmStoragePool.getLocalPathFor(snapshot.getPath());
                 logger.debug("Deleting snapshot [{}] file [{}] as part of VM snapshot deletion.", snapshot.getId(), path);
-                Files.deleteIfExists(Path.of(path));
+                storagePoolMgr.deleteVmSnapshotDelta(kvmStoragePool, snapshot.getPath());
             } catch (IOException e) {
                 return new Answer(command, e);
             }
@@ -88,7 +86,7 @@ public class LibvirtDeleteDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
                 storagePool = resource.getLibvirtUtilitiesHelper().getPrimaryPoolFromDataTo(rootVolumeSnapshot, storagePoolMgr);
             }
 
-            Files.deleteIfExists(Path.of(storagePool.getLocalPathFor(command.getNvramSnapshotPath())));
+            storagePoolMgr.deleteVmSnapshotSidecar(storagePool, command.getNvramSnapshotPath());
         } catch (Exception e) {
             logger.warn("Failed to delete the UEFI NVRAM snapshot [{}]. It will be left behind on storage.", command.getNvramSnapshotPath(), e);
         }
