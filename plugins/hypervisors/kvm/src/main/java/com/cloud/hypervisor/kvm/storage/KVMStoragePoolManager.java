@@ -625,6 +625,18 @@ public class KVMStoragePoolManager {
         }
     }
 
+    public String createVmSnapshotMemoryFile(KVMStoragePool pool, String relativePath, long size) throws IOException {
+        return getStorageAdaptor(pool.getType()).createVmSnapshotMemoryFile(pool, relativePath, size);
+    }
+
+    public String activateVmSnapshotMemoryFile(KVMStoragePool pool, String relativePath) throws IOException {
+        return getStorageAdaptor(pool.getType()).activateVmSnapshotMemoryFile(pool, relativePath);
+    }
+
+    public void releaseVmSnapshotMemoryFile(KVMStoragePool pool, String relativePath) throws IOException {
+        getStorageAdaptor(pool.getType()).releaseVmSnapshotMemoryFile(pool, relativePath);
+    }
+
     public void deleteVmSnapshotSidecar(KVMStoragePool pool, String relativePath) throws IOException {
         StorageAdaptor adaptor = getStorageAdaptor(pool.getType());
         if (adaptor.usesBlockVmSnapshotDeltas(pool)) {

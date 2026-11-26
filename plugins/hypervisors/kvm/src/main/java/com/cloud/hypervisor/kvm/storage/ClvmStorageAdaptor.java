@@ -958,9 +958,40 @@ public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
     }
 
     private String getSidecarLvName(String relativePath) {
-        String fileName = Path.of(relativePath).getFileName().toString();
+        Path path = Path.of(relativePath);
+        String fileName = path.getFileName().toString();
         int extension = fileName.lastIndexOf('.');
-        return SIDECAR_LV_PREFIX + (extension > 0 ? fileName.substring(0, extension) : fileName);
+        String id = extension > 0 ? fileName.substring(0, extension) : fileName;
+        String kind = path.getParent() == null ? "" : path.getParent().getFileName().toString().replaceFirst("^\\.", "").replaceFirst("^cloudstack-vm-snapshot-", "")
+                .replaceAll("[^A-Za-z0-9_+.-]", "-") + "-";
+        return SIDECAR_LV_PREFIX + kind + id;
+    }
+
+    @Override
+    public String createVmSnapshotMemoryFile(KVMStoragePool pool, String relativePath, long size) throws IOException {
+        String vgName = getVgName(pool.getLocalPath());
+        String lvName = getSidecarLvName(relativePath);
+        Script lvcreate = new Script("lvcreate", Duration.millis(60000), logger);
+        lvcreate.add("-n", lvName, "-L", size + "B", "--yes", vgName);
+        runSidecarCommand(lvcreate, "create memory LV " + lvName);
+        return "/dev/" + vgName + "/" + lvName;
+    }
+
+    @Override
+    public String activateVmSnapshotMemoryFile(KVMStoragePool pool, String relativePath) throws IOException {
+        String lvPath = "/dev/" + getVgName(pool.getLocalPath()) + "/" + getSidecarLvName(relativePath);
+        Script activate = new Script("lvchange", Duration.millis(60000), logger);
+        activate.add("-asy", lvPath);
+        runSidecarCommand(activate, "activate memory LV " + lvPath);
+        return lvPath;
+    }
+
+    @Override
+    public void releaseVmSnapshotMemoryFile(KVMStoragePool pool, String relativePath) throws IOException {
+        String lvPath = "/dev/" + getVgName(pool.getLocalPath()) + "/" + getSidecarLvName(relativePath);
+        Script deactivate = new Script("lvchange", Duration.millis(60000), logger);
+        deactivate.add("-an", lvPath);
+        runSidecarCommand(deactivate, "deactivate memory LV " + lvPath);
     }
 
     private long getSidecarSize(String lvPath) throws IOException {

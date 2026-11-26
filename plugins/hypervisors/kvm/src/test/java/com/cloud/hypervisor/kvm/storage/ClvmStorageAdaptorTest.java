@@ -234,10 +234,24 @@ public class ClvmStorageAdaptorTest {
                 when(mock.execute()).thenReturn(null);
             });
 
-        clvmStorageAdaptor.saveVmSnapshotSidecar(mockPool, "sidecars/7.fd", source);
+        clvmStorageAdaptor.saveVmSnapshotSidecar(mockPool, ".cloudstack-vm-snapshot-nvram/7.fd", source);
 
         Script lvcreate = mockScriptConstruction.constructed().get(0);
-        Mockito.verify(lvcreate).add("-n", "vmsnapshot-7", "-L", "540672B", "--addtag", "sidecarsize_540672", "--yes", "testvg");
+        Mockito.verify(lvcreate).add("-n", "vmsnapshot-nvram-7", "-L", "540672B", "--addtag", "sidecarsize_540672", "--yes", "testvg");
+    }
+
+    @Test
+    public void testCreateVmSnapshotMemoryFileUsesItsOwnLvNameAndReturnsTheDevicePath() throws Exception {
+        Mockito.when(mockPool.getLocalPath()).thenReturn("testvg");
+        mockScriptConstruction = Mockito.mockConstruction(Script.class,
+            (mock, context) -> {
+                when(mock.execute()).thenReturn(null);
+            });
+
+        String devicePath = clvmStorageAdaptor.createVmSnapshotMemoryFile(mockPool, ".cloudstack-vm-snapshot-memory/7.img", 402653184L);
+
+        assertEquals("/dev/testvg/vmsnapshot-memory-7", devicePath);
+        Mockito.verify(mockScriptConstruction.constructed().get(0)).add("-n", "vmsnapshot-memory-7", "-L", "402653184B", "--yes", "testvg");
     }
 
     @Test

@@ -450,8 +450,10 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
             vmSnapshotType = VMSnapshot.Type.Disk;
         }
 
-        if (rootVolumePool.getPoolType() == Storage.StoragePoolType.CLVM_NG && vmSnapshotType == VMSnapshot.Type.DiskAndMemory) {
-            throw new InvalidParameterValueException("Instance snapshots with memory are not yet supported on CLVM_NG storage pools.");
+        if (rootVolumePool.getPoolType() == Storage.StoragePoolType.CLVM_NG && vmSnapshotType == VMSnapshot.Type.DiskAndMemory
+                && !VMSnapshotClvmNgMemoryEnabled.valueIn(userVmVo.getDataCenterId())) {
+            throw new InvalidParameterValueException(String.format("Instance snapshots with memory on CLVM_NG storage are experimental and disabled; enable the zone setting [%s] to use them.",
+                    VMSnapshotClvmNgMemoryEnabled.key()));
         }
 
         try {
@@ -1476,6 +1478,6 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
 
     @Override
     public ConfigKey<?>[] getConfigKeys() {
-        return new ConfigKey<?>[] {VMSnapshotExpireInterval, VMSnapshotMax};
+        return new ConfigKey<?>[] {VMSnapshotExpireInterval, VMSnapshotMax, VMSnapshotClvmNgMemoryEnabled};
     }
 }

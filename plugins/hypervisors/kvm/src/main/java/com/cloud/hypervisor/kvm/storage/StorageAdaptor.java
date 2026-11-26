@@ -174,4 +174,16 @@ public interface StorageAdaptor {
     default void deleteVmSnapshotSidecar(KVMStoragePool pool, String relativePath) throws IOException {
         throw new UnsupportedOperationException("VM snapshot sidecars are not supported by " + getClass().getSimpleName());
     }
+
+    default String createVmSnapshotMemoryFile(KVMStoragePool pool, String relativePath, long size) throws IOException {
+        throw new UnsupportedOperationException("VM snapshot memory files are not supported by " + getClass().getSimpleName());
+    }
+
+    default String activateVmSnapshotMemoryFile(KVMStoragePool pool, String relativePath) throws IOException {
+        throw new UnsupportedOperationException("VM snapshot memory files are not supported by " + getClass().getSimpleName());
+    }
+
+    default void releaseVmSnapshotMemoryFile(KVMStoragePool pool, String relativePath) throws IOException {
+        throw new UnsupportedOperationException("VM snapshot memory files are not supported by " + getClass().getSimpleName());
+    }
 }

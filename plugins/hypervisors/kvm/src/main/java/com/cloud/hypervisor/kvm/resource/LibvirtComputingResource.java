@@ -21,6 +21,7 @@ import static com.cloud.host.Host.HOST_CDROM_MAX_COUNT;
 import static com.cloud.host.Host.HOST_CPU_MAX_SPEED_MHZ;
 import static com.cloud.host.Host.HOST_INSTANCE_CONVERSION;
 import static com.cloud.host.Host.HOST_KVM_DISK_ONLY_VM_SNAPSHOT_NVRAM;
+import static com.cloud.host.Host.HOST_KVM_VM_SNAPSHOT_MEMORY;
 import static com.cloud.host.Host.HOST_OVFTOOL_VERSION;
 import static com.cloud.host.Host.HOST_QEMU_RBD_SUPPORT;
 import static com.cloud.host.Host.HOST_QEMU_IMG_VERSION;
@@ -440,6 +441,14 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     private static final String SNAPSHOT_XML = "<domainsnapshot>\n" +
             "<name>%s</name>\n" +
             "<memory snapshot='no'/>\n" +
+            "<disks> \n" +
+            "%s" +
+            "</disks> \n" +
+            "</domainsnapshot>";
+
+    private static final String SNAPSHOT_XML_EXTERNAL_MEMORY = "<domainsnapshot>\n" +
+            "<name>%s</name>\n" +
+            "<memory snapshot='external' file='%s'/>\n" +
             "<disks> \n" +
             "%s" +
             "</disks> \n" +
@@ -4504,6 +4513,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         cmd.getHostDetails().putAll(getVersionStrings());
         cmd.getHostDetails().put(KeyStoreUtils.SECURED, String.valueOf(isHostSecured()).toLowerCase());
         cmd.getHostDetails().put(HOST_KVM_DISK_ONLY_VM_SNAPSHOT_NVRAM, Boolean.TRUE.toString());
+        cmd.getHostDetails().put(HOST_KVM_VM_SNAPSHOT_MEMORY, Boolean.TRUE.toString());
         cmd.setPool(pool);
         cmd.setCluster(clusterId);
         cmd.setGatewayIpAddress(localGateway);
@@ -7779,6 +7789,11 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     }
 
     public Pair<String, Map<String, Long>> createSnapshotXmlAndNewVolumePathMap(List<Pair<VolumeObjectTO, String>> volumeTosAndNewPaths, List<LibvirtVMDef.DiskDef> disks, String snapshotName) {
+        return createSnapshotXmlAndNewVolumePathMap(volumeTosAndNewPaths, disks, snapshotName, null);
+    }
+
+    public Pair<String, Map<String, Long>> createSnapshotXmlAndNewVolumePathMap(List<Pair<VolumeObjectTO, String>> volumeTosAndNewPaths, List<LibvirtVMDef.DiskDef> disks, String snapshotName,
+            String memoryFilePath) {
         StringBuilder stringBuilder = new StringBuilder();
         Map<String, Long> volumeObjectToNewPathMap = new HashMap<>();
 
@@ -7793,7 +7808,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             volumeObjectToNewPathMap.put(volumeObjectTOAndPath.first().getUuid(), snapSize);
         }
 
-        String snapshotXml = String.format(SNAPSHOT_XML, snapshotName, stringBuilder);
+        String snapshotXml = memoryFilePath == null ? String.format(SNAPSHOT_XML, snapshotName, stringBuilder)
+                : String.format(SNAPSHOT_XML_EXTERNAL_MEMORY, snapshotName, memoryFilePath, stringBuilder);
         return new Pair<>(snapshotXml, volumeObjectToNewPathMap);
     }
 

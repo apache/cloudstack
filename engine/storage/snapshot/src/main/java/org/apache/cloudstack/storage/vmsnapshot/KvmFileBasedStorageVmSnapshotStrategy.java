@@ -90,6 +90,7 @@ import com.cloud.vm.UserVmVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.cloud.vm.snapshot.VMSnapshot;
+import com.cloud.vm.snapshot.VMSnapshotManager;
 import com.cloud.vm.snapshot.VMSnapshotDetailsVO;
 import com.cloud.vm.snapshot.VMSnapshotVO;
 
@@ -97,6 +98,7 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
 
     private static final List<Storage.StoragePoolType> supportedStoragePoolTypes = List.of(Storage.StoragePoolType.Filesystem, Storage.StoragePoolType.NetworkFilesystem, Storage.StoragePoolType.SharedMountPoint, Storage.StoragePoolType.CLVM_NG);
     private static final String KVM_FILE_BASED_STORAGE_SNAPSHOT_NVRAM = "kvmFileBasedStorageSnapshotNvram";
+    private static final String KVM_FILE_BASED_STORAGE_SNAPSHOT_MEMORY = "kvmFileBasedStorageSnapshotMemory";
 
     @Inject
     protected SnapshotDataStoreDao snapshotDataStoreDao;
@@ -216,13 +218,15 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
     @Override
     public boolean revertVMSnapshot(VMSnapshot vmSnapshot) {
         UserVmVO userVm = userVmDao.findById(vmSnapshot.getVmId());
-        if (!VirtualMachine.State.Stopped.equals(userVm.getState())) {
-            throw new CloudRuntimeException("VM must be stopped to revert disk-only VM snapshot.");
+        boolean memorySnapshot = VMSnapshot.Type.DiskAndMemory.equals(vmSnapshot.getType());
+        if (!(memorySnapshot ? VirtualMachine.State.Running : VirtualMachine.State.Stopped).equals(userVm.getState())) {
+            throw new CloudRuntimeException(memorySnapshot ? "VM must be running to revert a VM snapshot with memory." : "VM must be stopped to revert disk-only VM snapshot.");
         }
 
         VMSnapshotVO vmSnapshotBeingReverted = (VMSnapshotVO) vmSnapshot;
         Long hostId = pickHostForUefiNvramAwareDiskOnlySnapshot(userVm, "revert");
         validateHostSupportsUefiNvramAwareDiskOnlySnapshots(hostId, userVm, "revert");
+        validateHostSupportsMemorySnapshot(hostId, vmSnapshot, "revert");
 
         transitStateWithoutThrow(vmSnapshotBeingReverted, VMSnapshot.Event.RevertRequested);
 
@@ -235,7 +239,7 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
 
         RevertDiskOnlyVmSnapshotCommand revertDiskOnlyVMSnapshotCommand =
                 new RevertDiskOnlyVmSnapshotCommand(volumeSnapshotTos, userVm.getName(), userVm.getUuid(), isUefiVm(userVm),
-                        getNvramSnapshotPath(vmSnapshotBeingReverted));
+                        getNvramSnapshotPath(vmSnapshotBeingReverted), getMemorySnapshotPath(vmSnapshotBeingReverted));
         Answer answer = agentMgr.easySend(hostId, revertDiskOnlyVMSnapshotCommand);
 
         if (answer == null || !answer.getResult()) {
@@ -369,8 +373,9 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
         VirtualMachine vm = userVmDao.findById(vmId);
 
         String cantHandleLog = String.format("KVM file based storage VM snapshot strategy cannot handle VM snapshot for [%s]", vm);
-        if (snapshotMemory) {
-            logger.debug("{} as a snapshot with memory was requested.", cantHandleLog);
+        if (snapshotMemory && !isExternalMemorySnapshotSupported(vm)) {
+            logger.debug("{} as a snapshot with memory was requested and it is only supported for running VMs with all volumes on CLVM_NG storage, when enabled for the zone.",
+                    cantHandleLog);
             return StrategyPriority.CANT_HANDLE;
         }
 
@@ -379,8 +384,8 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
             return StrategyPriority.CANT_HANDLE;
         }
 
-        if (CollectionUtils.isNotEmpty(vmSnapshotDao.findByVmAndByType(vmId, VMSnapshot.Type.DiskAndMemory))) {
-            logger.debug("{} as there is already a VM snapshot with disk and memory.", cantHandleLog);
+        if (hasInternalMemorySnapshot(vmId)) {
+            logger.debug("{} as there is already a VM snapshot with disk and memory which is not file based.", cantHandleLog);
             return StrategyPriority.CANT_HANDLE;
         }
 
@@ -413,6 +418,26 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
         return StrategyPriority.HIGHEST;
     }
 
+    /** Memory snapshots are external only for running VMs whose volumes are all on CLVM_NG, and when enabled for the zone. */
+    protected boolean isExternalMemorySnapshotSupported(VirtualMachine vm) {
+        if (!VirtualMachine.State.Running.equals(vm.getState()) || !VMSnapshotManager.VMSnapshotClvmNgMemoryEnabled.valueIn(vm.getDataCenterId())) {
+            return false;
+        }
+        List<VolumeVO> volumes = volumeDao.findByInstance(vm.getId());
+        return CollectionUtils.isNotEmpty(volumes)
+                && volumes.stream().allMatch(volume -> Storage.StoragePoolType.CLVM_NG.equals(storagePool.findById(volume.getPoolId()).getPoolType()));
+    }
+
+    /**
+     * Snapshots with memory taken by another strategy keep the memory inside the qcow2 files, and cannot be mixed with this one.
+     * Only snapshots that already exist count, as the snapshot being created has no details yet.
+     */
+    protected boolean hasInternalMemorySnapshot(long vmId) {
+        return vmSnapshotDao.findByVmAndByType(vmId, VMSnapshot.Type.DiskAndMemory).stream()
+                .filter(vmSnapshot -> VMSnapshot.State.Ready.equals(vmSnapshot.getState()) || VMSnapshot.State.Hidden.equals(vmSnapshot.getState()))
+                .anyMatch(vmSnapshot -> CollectionUtils.isEmpty(vmSnapshotDetailsDao.findDetails(vmSnapshot.getId(), KVM_FILE_BASED_STORAGE_SNAPSHOT)));
+    }
+
     private List<SnapshotVO> deleteSnapshot(VMSnapshotVO vmSnapshotVO, Long hostId) {
         validateHostSupportsNvramSidecarCleanup(vmSnapshotVO, hostId, "delete");
         List<SnapshotDataStoreVO> volumeSnapshots = vmSnapshotHelper.getVolumeSnapshotsAssociatedWithKvmDiskOnlyVmSnapshot((vmSnapshotVO.getId()));
@@ -420,7 +445,7 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
                 .map(snapshotDataStoreVO -> snapshotDataFactory.getSnapshot(snapshotDataStoreVO.getSnapshotId(), snapshotDataStoreVO.getDataStoreId(), DataStoreRole.Primary).getTO())
                 .collect(Collectors.toList());
 
-        DeleteDiskOnlyVmSnapshotCommand deleteSnapshotCommand = new DeleteDiskOnlyVmSnapshotCommand(volumeSnapshotTOList, getNvramSnapshotPath(vmSnapshotVO));
+        DeleteDiskOnlyVmSnapshotCommand deleteSnapshotCommand = new DeleteDiskOnlyVmSnapshotCommand(volumeSnapshotTOList, getNvramSnapshotPath(vmSnapshotVO), null, getMemorySnapshotPath(vmSnapshotVO));
         Answer answer = agentMgr.easySend(hostId, deleteSnapshotCommand);
         if (answer == null || !answer.getResult()) {
             logger.error("Failed to delete VM snapshot [{}] due to {}.", vmSnapshotVO.getUuid(), answer != null ? answer.getDetails() : "Communication failure");
@@ -438,14 +463,15 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
 
     protected void deleteNvramSnapshotIfNeeded(VMSnapshotVO vmSnapshotVO, Long hostId, PrimaryDataStoreTO primaryDataStore) {
         String nvramSnapshotPath = getNvramSnapshotPath(vmSnapshotVO);
-        if (StringUtils.isBlank(nvramSnapshotPath) || primaryDataStore == null) {
+        String memorySnapshotPath = getMemorySnapshotPath(vmSnapshotVO);
+        if ((StringUtils.isBlank(nvramSnapshotPath) && StringUtils.isBlank(memorySnapshotPath)) || primaryDataStore == null) {
             return;
         }
 
-        DeleteDiskOnlyVmSnapshotCommand deleteSnapshotCommand = new DeleteDiskOnlyVmSnapshotCommand(List.of(), nvramSnapshotPath, primaryDataStore);
+        DeleteDiskOnlyVmSnapshotCommand deleteSnapshotCommand = new DeleteDiskOnlyVmSnapshotCommand(List.of(), nvramSnapshotPath, primaryDataStore, memorySnapshotPath);
         Answer answer = agentMgr.easySend(hostId, deleteSnapshotCommand);
         if (answer == null || !answer.getResult()) {
-            logger.warn("Failed to delete the NVRAM sidecar of VM snapshot [{}] due to {}.", vmSnapshotVO.getUuid(),
+            logger.warn("Failed to delete the NVRAM and memory sidecars of VM snapshot [{}] due to {}.", vmSnapshotVO.getUuid(),
                     answer != null ? answer.getDetails() : "communication failure");
         }
     }
@@ -577,6 +603,7 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
 
         Long hostId = pickHostForUefiNvramAwareDiskOnlySnapshot(userVm, "create");
         validateHostSupportsUefiNvramAwareDiskOnlySnapshots(hostId, userVm, "create");
+        validateHostSupportsMemorySnapshot(hostId, vmSnapshot, "create");
         VMSnapshotVO vmSnapshotVO = (VMSnapshotVO) vmSnapshot;
         List<VolumeObjectTO> volumeTOs = vmSnapshotHelper.getVolumeTOList(userVm.getId());
 
@@ -599,7 +626,8 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
         VMSnapshotTO target = new VMSnapshotTO(vmSnapshot.getId(), vmSnapshot.getName(), vmSnapshot.getType(), null, vmSnapshot.getDescription(), false, parentSnapshotTo, quiesceVm);
 
         CreateDiskOnlyVmSnapshotCommand ccmd =
-                new CreateDiskOnlyVmSnapshotCommand(userVm.getInstanceName(), userVm.getUuid(), target, volumeTosAndNewPaths, null, userVm.getState(), isUefiVm(userVm));
+                new CreateDiskOnlyVmSnapshotCommand(userVm.getInstanceName(), userVm.getUuid(), target, volumeTosAndNewPaths, null, userVm.getState(), isUefiVm(userVm),
+                        VMSnapshot.Type.DiskAndMemory.equals(vmSnapshot.getType()));
 
         logger.info("Sending disk-only VM snapshot creation of VM Snapshot [{}] command for host [{}].", vmSnapshot.getUuid(), hostId);
         Answer answer = agentMgr.easySend(hostId, ccmd);
@@ -658,6 +686,10 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
             logger.warn("Disk-only snapshot [{}] for UEFI VM [{}] was created without an NVRAM sidecar and cannot be safely reverted. "
                     + "Upgrade the KVM agent and take a new snapshot.",
                     vmSnapshot.getUuid(), userVm.getUuid());
+        }
+
+        if (StringUtils.isNotBlank(answer.getMemorySnapshotPath())) {
+            vmSnapshotDetailsDao.addDetail(vmSnapshot.getId(), KVM_FILE_BASED_STORAGE_SNAPSHOT_MEMORY, answer.getMemorySnapshotPath(), false);
         }
 
         vmSnapshotVO.setCurrent(true);
@@ -829,6 +861,21 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
         }
     }
 
+    protected String getMemorySnapshotPath(VMSnapshotVO vmSnapshot) {
+        VMSnapshotDetailsVO memoryDetail = vmSnapshotDetailsDao.findDetail(vmSnapshot.getId(), KVM_FILE_BASED_STORAGE_SNAPSHOT_MEMORY);
+        return memoryDetail != null ? memoryDetail.getValue() : null;
+    }
+
+    protected void validateHostSupportsMemorySnapshot(Long hostId, VMSnapshot vmSnapshot, String operation) {
+        if (!VMSnapshot.Type.DiskAndMemory.equals(vmSnapshot.getType())) {
+            return;
+        }
+        if (!isHostCapabilityEnabled(hostId, Host.HOST_KVM_VM_SNAPSHOT_MEMORY)) {
+            throw new CloudRuntimeException(String.format("Cannot %s a VM snapshot with memory on host [%s] because the host does not advertise support for it. Upgrade the KVM agent and retry.",
+                    operation, hostId));
+        }
+    }
+
     protected String getNvramSnapshotPath(VMSnapshotVO vmSnapshot) {
         VMSnapshotDetailsVO nvramDetail = vmSnapshotDetailsDao.findDetail(vmSnapshot.getId(), KVM_FILE_BASED_STORAGE_SNAPSHOT_NVRAM);
         return nvramDetail != null ? nvramDetail.getValue() : null;
@@ -864,11 +911,18 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
 
     protected Long pickHostForNvramSidecarCleanup(VMSnapshotVO vmSnapshotVO, UserVm userVm, String operation) {
         Long selectedHostId = vmSnapshotHelper.pickRunningHost(vmSnapshotVO.getVmId());
-        if (StringUtils.isBlank(getNvramSnapshotPath(vmSnapshotVO))) {
+        List<String> requiredCapabilities = new ArrayList<>();
+        if (StringUtils.isNotBlank(getNvramSnapshotPath(vmSnapshotVO))) {
+            requiredCapabilities.add(Host.HOST_KVM_DISK_ONLY_VM_SNAPSHOT_NVRAM);
+        }
+        if (StringUtils.isNotBlank(getMemorySnapshotPath(vmSnapshotVO))) {
+            requiredCapabilities.add(Host.HOST_KVM_VM_SNAPSHOT_MEMORY);
+        }
+        if (requiredCapabilities.isEmpty()) {
             return selectedHostId;
         }
 
-        return pickHostWithRequiredCapabilities(userVm, selectedHostId, operation, true, List.of(Host.HOST_KVM_DISK_ONLY_VM_SNAPSHOT_NVRAM));
+        return pickHostWithRequiredCapabilities(userVm, selectedHostId, operation, true, requiredCapabilities);
     }
 
     protected Long pickHostWithRequiredCapabilities(UserVm userVm, Long selectedHostId, String operation, boolean canFallbackFromSelectedHost,

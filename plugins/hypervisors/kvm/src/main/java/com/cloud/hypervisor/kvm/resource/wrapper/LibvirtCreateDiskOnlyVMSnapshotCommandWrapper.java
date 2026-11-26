@@ -56,6 +56,8 @@ import com.cloud.storage.Volume;
 @ResourceWrapper(handles = CreateDiskOnlyVmSnapshotCommand.class)
 public class LibvirtCreateDiskOnlyVMSnapshotCommandWrapper extends CommandWrapper<CreateDiskOnlyVmSnapshotCommand, Answer, LibvirtComputingResource> {
     protected static final String NVRAM_SNAPSHOT_DIR = ".cloudstack-vm-snapshot-nvram";
+    protected static final String MEMORY_SNAPSHOT_DIR = ".cloudstack-vm-snapshot-memory";
+    private static final long MEMORY_SNAPSHOT_OVERHEAD_BYTES = 128L * 1024 * 1024;
 
     private static final String SNAPSHOT_XML = "<domainsnapshot>\n" +
             "<name>%s</name>\n" +
@@ -86,6 +88,7 @@ public class LibvirtCreateDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
 
         Domain dm = null;
         String nvramSnapshotPath = null;
+        String memorySnapshotPath = null;
         boolean suspendedByThisWrapper = false;
         boolean filesystemsFrozenByThisWrapper = false;
         CreateDiskOnlyVmSnapshotAnswer answer = null;
@@ -107,8 +110,13 @@ public class LibvirtCreateDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
 
             VMSnapshotTO target = cmd.getTarget();
             blockDeltaVolumesAndPools = createBlockDeltas(cmd, resource, disks);
+            String memoryDevicePath = null;
+            if (cmd.isSnapshotMemory()) {
+                memorySnapshotPath = getMemorySnapshotRelativePath(target.getId());
+                memoryDevicePath = resource.getStoragePoolMgr().createVmSnapshotMemoryFile(getRootVolumePool(cmd, resource), memorySnapshotPath, getMemorySnapshotSize(dm));
+            }
             Pair<String, Map<String, Long>> snapshotXmlAndVolumeToNewPathMap = resource.createSnapshotXmlAndNewVolumePathMap(cmd.getVolumeTosAndNewPaths(), disks,
-                    target.getSnapshotName());
+                    target.getSnapshotName(), memoryDevicePath);
             if (shouldFreezeVmFilesystemsForSnapshot(cmd)) {
                 // The guest-agent freeze flushes guest filesystems; suspend below prevents concurrent UEFI NVRAM writes.
                 freezeVmFilesystems(dm, vmName);
@@ -120,17 +128,22 @@ public class LibvirtCreateDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
             }
             nvramSnapshotPath = backupNvramIfNeeded(cmd, resource);
 
-            dm.snapshotCreateXML(snapshotXmlAndVolumeToNewPathMap.first(), getFlagsToUseForRunningVmSnapshotCreation(target, filesystemsFrozenByThisWrapper, !blockDeltaVolumesAndPools.isEmpty()));
+            dm.snapshotCreateXML(snapshotXmlAndVolumeToNewPathMap.first(),
+                    getFlagsToUseForRunningVmSnapshotCreation(target, filesystemsFrozenByThisWrapper, !blockDeltaVolumesAndPools.isEmpty(), cmd.isSnapshotMemory()));
+            if (cmd.isSnapshotMemory()) {
+                resource.getStoragePoolMgr().releaseVmSnapshotMemoryFile(getRootVolumePool(cmd, resource), memorySnapshotPath);
+            }
 
             postSnapshotCleanupIssue = recoverVmAfterSnapshot(dm, vmName, suspendedByThisWrapper, filesystemsFrozenByThisWrapper, postSnapshotCleanupIssue);
             filesystemsFrozenByThisWrapper = false;
             suspendedByThisWrapper = false;
 
-            answer = new CreateDiskOnlyVmSnapshotAnswer(cmd, true, null, snapshotXmlAndVolumeToNewPathMap.second(), nvramSnapshotPath);
+            answer = new CreateDiskOnlyVmSnapshotAnswer(cmd, true, null, snapshotXmlAndVolumeToNewPathMap.second(), nvramSnapshotPath, memorySnapshotPath);
         } catch (LibvirtException | IOException | QemuImgException e) {
             String errorMsg = String.format("Creation of disk-only VM snapshot for VM [%s] failed due to %s.", vmName, e.getMessage());
             logger.error(errorMsg, e);
             cleanupNvramSnapshotIfNeeded(cmd, resource, nvramSnapshotPath);
+            cleanupMemorySnapshotIfNeeded(cmd, resource, memorySnapshotPath);
             deleteBlockDeltas(cmd, resource, blockDeltaVolumesAndPools);
             if (StringUtils.contains(e.getMessage(), "QEMU guest agent is not connected")) {
                 errorMsg = "QEMU guest agent is not connected. If the VM has been recently started, it might connect soon. Otherwise the VM does not have the" +
@@ -152,7 +165,8 @@ public class LibvirtCreateDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
 
         if (answer != null && StringUtils.isNotBlank(postSnapshotCleanupIssue)) {
             answer = new CreateDiskOnlyVmSnapshotAnswer(cmd, answer.getResult(),
-                    appendSnapshotOperationIssue(answer.getDetails(), postSnapshotCleanupIssue), answer.getMapVolumeToSnapshotSize(), answer.getNvramSnapshotPath());
+                    appendSnapshotOperationIssue(answer.getDetails(), postSnapshotCleanupIssue), answer.getMapVolumeToSnapshotSize(), answer.getNvramSnapshotPath(),
+                    answer.getMemorySnapshotPath());
         }
         return answer;
     }
@@ -232,11 +246,11 @@ public class LibvirtCreateDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
         }
     }
 
-    protected int getFlagsToUseForRunningVmSnapshotCreation(VMSnapshotTO target, boolean filesystemsFrozenByThisWrapper, boolean reuseExternal) {
-        int flags = target.getQuiescevm() && !filesystemsFrozenByThisWrapper ? Domain.SnapshotCreateFlags.QUIESCE : 0;
+    protected int getFlagsToUseForRunningVmSnapshotCreation(VMSnapshotTO target, boolean filesystemsFrozenByThisWrapper, boolean reuseExternal, boolean snapshotMemory) {
+        int flags = target.getQuiescevm() && !filesystemsFrozenByThisWrapper && !snapshotMemory ? Domain.SnapshotCreateFlags.QUIESCE : 0;
         flags += reuseExternal ? Domain.SnapshotCreateFlags.REUSE_EXT : 0;
-        flags += Domain.SnapshotCreateFlags.DISK_ONLY +
-                Domain.SnapshotCreateFlags.ATOMIC +
+        flags += snapshotMemory ? 0 : Domain.SnapshotCreateFlags.DISK_ONLY;
+        flags += Domain.SnapshotCreateFlags.ATOMIC +
                 Domain.SnapshotCreateFlags.NO_METADATA;
         return flags;
     }
@@ -255,12 +269,8 @@ public class LibvirtCreateDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
             throw new IOException(String.format("Unable to find the active UEFI NVRAM file for VM [%s].", cmd.getVmName()));
         }
 
-        VolumeObjectTO rootVolume = getRootVolume(cmd.getVolumeTOs());
-        PrimaryDataStoreTO primaryDataStoreTO = (PrimaryDataStoreTO) rootVolume.getDataStore();
-        KVMStoragePool storagePool = resource.getStoragePoolMgr().getStoragePool(primaryDataStoreTO.getPoolType(), primaryDataStoreTO.getUuid());
-
         String nvramSnapshotPath = getNvramSnapshotRelativePath(cmd.getTarget().getId());
-        resource.getStoragePoolMgr().saveVmSnapshotSidecar(storagePool, nvramSnapshotPath, Path.of(activeNvramPath));
+        resource.getStoragePoolMgr().saveVmSnapshotSidecar(getRootVolumePool(cmd, resource), nvramSnapshotPath, Path.of(activeNvramPath));
         return nvramSnapshotPath;
     }
 
@@ -270,13 +280,35 @@ public class LibvirtCreateDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
         }
 
         try {
-            VolumeObjectTO rootVolume = getRootVolume(cmd.getVolumeTOs());
-            PrimaryDataStoreTO primaryDataStoreTO = (PrimaryDataStoreTO) rootVolume.getDataStore();
-            KVMStoragePool storagePool = resource.getStoragePoolMgr().getStoragePool(primaryDataStoreTO.getPoolType(), primaryDataStoreTO.getUuid());
-            resource.getStoragePoolMgr().deleteVmSnapshotSidecar(storagePool, nvramSnapshotPath);
+            resource.getStoragePoolMgr().deleteVmSnapshotSidecar(getRootVolumePool(cmd, resource), nvramSnapshotPath);
         } catch (Exception e) {
             logger.warn("Failed to clean up temporary NVRAM snapshot [{}] for VM [{}].", nvramSnapshotPath, cmd.getVmName(), e);
         }
+    }
+
+    protected void cleanupMemorySnapshotIfNeeded(CreateDiskOnlyVmSnapshotCommand cmd, LibvirtComputingResource resource, String memorySnapshotPath) {
+        if (StringUtils.isBlank(memorySnapshotPath)) {
+            return;
+        }
+
+        try {
+            resource.getStoragePoolMgr().deleteVmSnapshotSidecar(getRootVolumePool(cmd, resource), memorySnapshotPath);
+        } catch (Exception e) {
+            logger.warn("Failed to clean up temporary memory snapshot [{}] for VM [{}].", memorySnapshotPath, cmd.getVmName(), e);
+        }
+    }
+
+    protected KVMStoragePool getRootVolumePool(CreateDiskOnlyVmSnapshotCommand cmd, LibvirtComputingResource resource) {
+        PrimaryDataStoreTO primaryDataStoreTO = (PrimaryDataStoreTO) getRootVolume(cmd.getVolumeTOs()).getDataStore();
+        return resource.getStoragePoolMgr().getStoragePool(primaryDataStoreTO.getPoolType(), primaryDataStoreTO.getUuid());
+    }
+
+    protected long getMemorySnapshotSize(Domain dm) throws LibvirtException {
+        return dm.getInfo().maxMem * 1024 + MEMORY_SNAPSHOT_OVERHEAD_BYTES;
+    }
+
+    protected String getMemorySnapshotRelativePath(Long vmSnapshotId) {
+        return String.format("%s/%s.img", MEMORY_SNAPSHOT_DIR, vmSnapshotId);
     }
 
     protected String getNvramSnapshotRelativePath(Long vmSnapshotId) {
@@ -291,11 +323,11 @@ public class LibvirtCreateDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
     }
 
     protected boolean shouldSuspendVmForSnapshot(CreateDiskOnlyVmSnapshotCommand cmd) {
-        return cmd.isUefiEnabled();
+        return cmd.isUefiEnabled() && !cmd.isSnapshotMemory();
     }
 
     protected boolean shouldFreezeVmFilesystemsForSnapshot(CreateDiskOnlyVmSnapshotCommand cmd) {
-        return cmd.isUefiEnabled() && cmd.getTarget().getQuiescevm();
+        return cmd.isUefiEnabled() && cmd.getTarget().getQuiescevm() && !cmd.isSnapshotMemory();
     }
 
     protected boolean suspendVmIfNeeded(Domain domain) throws LibvirtException {

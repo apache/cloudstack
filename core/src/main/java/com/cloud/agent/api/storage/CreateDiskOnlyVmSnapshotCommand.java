@@ -33,6 +33,7 @@ public class CreateDiskOnlyVmSnapshotCommand extends VMSnapshotBaseCommand {
     protected VirtualMachine.State vmState;
     private final String vmUuid;
     private final boolean uefiEnabled;
+    private final boolean snapshotMemory;
 
     List<Pair<VolumeObjectTO, String>> volumeTosAndNewPaths;
 
@@ -42,12 +43,18 @@ public class CreateDiskOnlyVmSnapshotCommand extends VMSnapshotBaseCommand {
 
     public CreateDiskOnlyVmSnapshotCommand(String vmName, String vmUuid, VMSnapshotTO snapshot, List<Pair<VolumeObjectTO, String>> volumeTosAndNewPaths, String guestOSType,
             VirtualMachine.State vmState, boolean uefiEnabled) {
+        this(vmName, vmUuid, snapshot, volumeTosAndNewPaths, guestOSType, vmState, uefiEnabled, false);
+    }
+
+    public CreateDiskOnlyVmSnapshotCommand(String vmName, String vmUuid, VMSnapshotTO snapshot, List<Pair<VolumeObjectTO, String>> volumeTosAndNewPaths, String guestOSType,
+            VirtualMachine.State vmState, boolean uefiEnabled, boolean snapshotMemory) {
         super(vmName, snapshot, volumeTosAndNewPaths == null ? null : volumeTosAndNewPaths.stream()
                 .map(Pair::first).collect(Collectors.toList()), guestOSType);
         this.vmUuid = vmUuid;
         this.vmState = vmState;
         this.volumeTosAndNewPaths = volumeTosAndNewPaths;
         this.uefiEnabled = uefiEnabled;
+        this.snapshotMemory = snapshotMemory;
     }
 
     public VirtualMachine.State getVmState() {
@@ -64,5 +71,9 @@ public class CreateDiskOnlyVmSnapshotCommand extends VMSnapshotBaseCommand {
 
     public boolean isUefiEnabled() {
         return uefiEnabled;
+    }
+
+    public boolean isSnapshotMemory() {
+        return snapshotMemory;
     }
 }

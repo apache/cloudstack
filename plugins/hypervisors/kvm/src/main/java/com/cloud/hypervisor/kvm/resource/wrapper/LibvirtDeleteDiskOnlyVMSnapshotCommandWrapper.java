@@ -57,12 +57,23 @@ public class LibvirtDeleteDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
         }
 
         deleteNvramSnapshotIfNeeded(command, resource, storagePoolMgr, snapshotsToDelete);
+        deleteMemorySnapshotIfNeeded(command, resource, storagePoolMgr, snapshotsToDelete);
         return new Answer(command, true, null);
     }
 
     protected void deleteNvramSnapshotIfNeeded(DeleteDiskOnlyVmSnapshotCommand command, LibvirtComputingResource resource, KVMStoragePoolManager storagePoolMgr,
             List<DataTO> snapshotsToDelete) {
-        if (StringUtils.isBlank(command.getNvramSnapshotPath())) {
+        deleteSidecarIfNeeded(command.getNvramSnapshotPath(), "UEFI NVRAM snapshot", command, resource, storagePoolMgr, snapshotsToDelete);
+    }
+
+    protected void deleteMemorySnapshotIfNeeded(DeleteDiskOnlyVmSnapshotCommand command, LibvirtComputingResource resource, KVMStoragePoolManager storagePoolMgr,
+            List<DataTO> snapshotsToDelete) {
+        deleteSidecarIfNeeded(command.getMemorySnapshotPath(), "memory snapshot", command, resource, storagePoolMgr, snapshotsToDelete);
+    }
+
+    private void deleteSidecarIfNeeded(String sidecarPath, String description, DeleteDiskOnlyVmSnapshotCommand command, LibvirtComputingResource resource,
+            KVMStoragePoolManager storagePoolMgr, List<DataTO> snapshotsToDelete) {
+        if (StringUtils.isBlank(sidecarPath)) {
             return;
         }
 
@@ -79,16 +90,16 @@ public class LibvirtDeleteDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
                         .orElse(null);
 
                 if (rootVolumeSnapshot == null) {
-                    logger.warn("Unable to locate the root volume snapshot while deleting NVRAM snapshot [{}].", command.getNvramSnapshotPath());
+                    logger.warn("Unable to locate the root volume snapshot while deleting the {} [{}].", description, sidecarPath);
                     return;
                 }
 
                 storagePool = resource.getLibvirtUtilitiesHelper().getPrimaryPoolFromDataTo(rootVolumeSnapshot, storagePoolMgr);
             }
 
-            storagePoolMgr.deleteVmSnapshotSidecar(storagePool, command.getNvramSnapshotPath());
+            storagePoolMgr.deleteVmSnapshotSidecar(storagePool, sidecarPath);
         } catch (Exception e) {
-            logger.warn("Failed to delete the UEFI NVRAM snapshot [{}]. It will be left behind on storage.", command.getNvramSnapshotPath(), e);
+            logger.warn("Failed to delete the {} [{}]. It will be left behind on storage.", description, sidecarPath, e);
         }
     }
 }
