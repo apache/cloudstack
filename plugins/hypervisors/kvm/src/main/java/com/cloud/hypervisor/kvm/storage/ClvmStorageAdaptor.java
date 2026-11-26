@@ -27,7 +27,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
-import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.hypervisor.kvm.resource.LibvirtConnection;
 import com.cloud.hypervisor.kvm.resource.LibvirtStoragePoolDef;
 import com.cloud.hypervisor.kvm.storage.clvm.ClvmBackingChain;
@@ -53,6 +52,9 @@ import org.libvirt.StorageVol;
  * using direct LVM commands instead of libvirt for volume operations.
  */
 public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
+    private static final long LOCK_RETRY_TIMEOUT_MILLIS = 180000L;
+    private static final long LOCK_RETRY_INTERVAL_MILLIS = 10000L;
+    private static final String LOCKED_BY_OTHER_HOST = "locked by other host";
     private static final String SIDECAR_LV_PREFIX = "vmsnapshot-";
     private static final String SIDECAR_SIZE_TAG_PREFIX = "sidecarsize_";
 
@@ -700,7 +702,7 @@ public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
 
                     if (!isShared || !isActive) {
                         logger.info("Template LV {} is not in shared mode (attr: {}). Activating in shared mode.", templatePath, lvAttr);
-                        LibvirtComputingResource.setClvmVolumeToSharedMode(templatePath);
+                        activateSharedWithRetry(templatePath);
                     } else {
                         logger.debug("Template LV {} is already in shared mode (attr: {})", templatePath, lvAttr);
                     }
@@ -1031,7 +1033,41 @@ public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
         String attr = parser.getLines() == null ? "" : parser.getLines().trim();
         if (attr.indexOf('a') < 0) {
             logger.info("LV {} is inactive, activating it in shared mode so it can back a VM snapshot delta.", lvPath);
-            LibvirtComputingResource.setClvmVolumeToSharedMode(lvPath);
+            activateSharedWithRetry(lvPath);
+        }
+    }
+
+    /**
+     * Activates the LV in shared mode. While another host holds its lock, which also happens after a host failure until the lease of that host expires,
+     * the activation is retried for the same time the management server retries the lock of a volume.
+     */
+    protected void activateSharedWithRetry(String lvPath) {
+        long deadline = System.currentTimeMillis() + LOCK_RETRY_TIMEOUT_MILLIS;
+        while (true) {
+            Script activate = new Script("lvchange", Duration.millis(60000), logger);
+            activate.add("-asy", lvPath);
+            String result = activate.execute();
+            if (result == null) {
+                return;
+            }
+            if (!result.contains(LOCKED_BY_OTHER_HOST) || System.currentTimeMillis() >= deadline) {
+                logger.warn("Failed to activate LV {} in shared mode: {}", lvPath, result);
+                return;
+            }
+            logger.info("LV {} is locked by another host, retrying its activation in {} s.", lvPath, LOCK_RETRY_INTERVAL_MILLIS / 1000);
+            if (!sleepBeforeLockRetry()) {
+                return;
+            }
+        }
+    }
+
+    protected boolean sleepBeforeLockRetry() {
+        try {
+            Thread.sleep(LOCK_RETRY_INTERVAL_MILLIS);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 

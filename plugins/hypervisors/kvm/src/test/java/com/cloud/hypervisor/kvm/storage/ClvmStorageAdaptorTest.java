@@ -255,6 +255,33 @@ public class ClvmStorageAdaptorTest {
     }
 
     @Test
+    public void testActivateSharedWithRetryRetriesWhileAnotherHostHoldsTheLock() {
+        Mockito.doReturn(true).when(clvmStorageAdaptor).sleepBeforeLockRetry();
+        mockScriptConstruction = Mockito.mockConstruction(Script.class,
+            (mock, context) -> {
+                when(mock.execute()).thenReturn(context.getCount() <= 2 ? "  LV locked by other host: vg/lv" : null);
+            });
+
+        clvmStorageAdaptor.activateSharedWithRetry("/dev/vg/lv");
+
+        assertEquals("Two refused attempts and the one that succeeded", 3, mockScriptConstruction.constructed().size());
+        Mockito.verify(clvmStorageAdaptor, Mockito.times(2)).sleepBeforeLockRetry();
+        Mockito.doCallRealMethod().when(clvmStorageAdaptor).sleepBeforeLockRetry();
+    }
+
+    @Test
+    public void testActivateSharedWithRetryDoesNotRetryOtherFailures() {
+        mockScriptConstruction = Mockito.mockConstruction(Script.class,
+            (mock, context) -> {
+                when(mock.execute()).thenReturn("  Failed to find logical volume");
+            });
+
+        clvmStorageAdaptor.activateSharedWithRetry("/dev/vg/lv");
+
+        assertEquals(1, mockScriptConstruction.constructed().size());
+    }
+
+    @Test
     public void testCreateClvmVolume_Success() throws Exception {
         String volumeName = UUID.randomUUID().toString();
         long size = 10737418240L;
