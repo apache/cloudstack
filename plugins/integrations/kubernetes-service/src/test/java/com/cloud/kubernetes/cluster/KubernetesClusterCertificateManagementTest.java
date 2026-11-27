@@ -23,8 +23,11 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.RotateKubernetesClusterCertificatesCmd;
@@ -132,7 +135,9 @@ public class KubernetesClusterCertificateManagementTest {
         }
     }
 
-    // non-dynamic keys such as cloud.kubernetes.service.enabled cache their value, which would leak into other tests
+    /**
+     * Non-dynamic keys such as cloud.kubernetes.service.enabled cache their value, which would leak into other tests.
+     */
     private void clearCachedValue(ConfigKey<?> key) throws Exception {
         Field cached = ConfigKey.class.getDeclaredField("_value");
         cached.setAccessible(true);
@@ -198,10 +203,12 @@ public class KubernetesClusterCertificateManagementTest {
         Mockito.verify(worker, Mockito.times(2)).checkCertificateExpiry();
     }
 
+    /**
+     * The same certificates are checked as their expiry approaches.
+     */
     @Test
     public void eachThresholdAlertsOnceThenAutoRenewTriggers() throws Exception {
         setDefault(KubernetesClusterService.KubernetesClusterCertificateAutoRenewEnabled, "false");
-        // the same certificates, checked as their expiry approaches
         checkAt(0, 59, 3000);
         verifyAlerts(1);
         checkAt(1, 58, 3000);
@@ -221,6 +228,9 @@ public class KubernetesClusterCertificateManagementTest {
         Mockito.verify(worker).rotateCertificates();
     }
 
+    /**
+     * The rotation is handed to the rotation executor; the scanner doesn't wait for it.
+     */
     @Test
     public void automaticRenewalRunsOffTheScannerThread() {
         ExecutorService executor = Mockito.mock(ExecutorService.class);
@@ -228,7 +238,6 @@ public class KubernetesClusterCertificateManagementTest {
         try {
             checkAt(0, 25, 3000);
             verifyAlerts(1);
-            // handed to the rotation executor; the scanner doesn't wait for it
             Mockito.verify(executor).execute(ArgumentMatchers.any(Runnable.class));
             Mockito.verify(worker, Mockito.never()).rotateCertificates();
         } finally {
@@ -251,6 +260,9 @@ public class KubernetesClusterCertificateManagementTest {
         Assert.assertTrue(bodies.getValue(), bodies.getValue().contains("renewed automatically 180 days before"));
     }
 
+    /**
+     * The alert doesn't promise an automatic renewal that is on hold.
+     */
     @Test
     public void noAutomaticRenewalWhileAControlNodeIsUnreachable() {
         CertificateExpiryReport partial = report(25, 3000);
@@ -258,7 +270,6 @@ public class KubernetesClusterCertificateManagementTest {
         Mockito.doReturn(partial).when(worker).checkCertificateExpiry();
         manager.processKubernetesClusterCertificates(cluster, now);
         ArgumentCaptor<String> bodies = verifyAlertBodies(1);
-        // the alert doesn't promise an automatic renewal that is on hold
         Assert.assertTrue(bodies.getValue(), bodies.getValue().contains("on hold until control nodes [cks-control-2] can be checked"));
         Mockito.verify(worker, Mockito.never()).rotateCertificates();
     }
@@ -271,29 +282,30 @@ public class KubernetesClusterCertificateManagementTest {
         Mockito.verify(worker, Mockito.never()).rotateCertificates();
     }
 
+    /**
+     * The queued rotation is skipped when, while it waited for a thread, the cluster was renewed through the API, a
+     * rotation failed (for example through the API, so the backoff applies), the cluster is no longer Running, or it
+     * was upgraded (kubeadm renewed the certificates without a rotation marker).
+     */
     @Test
     public void queuedAutomaticRotationIsSkippedWhenNoLongerNeeded() {
         Mockito.when(kubernetesClusterDao.findById(CLUSTER_ID)).thenReturn(cluster);
         long queuedAt = now.getTime();
 
-        // renewed through the API while the automatic renewal waited for a thread
         details.put(KubernetesClusterCertificateWorker.ROTATION_SUCCEEDED_DETAIL, String.valueOf(queuedAt + 1000));
         manager.runQueuedAutomaticRotation(CLUSTER_ID, queuedAt, 4L);
         Mockito.verify(worker, Mockito.never()).rotateCertificates();
 
-        // failed meanwhile, e.g. through the API: the backoff applies
         details.put(KubernetesClusterCertificateWorker.ROTATION_SUCCEEDED_DETAIL, String.valueOf(queuedAt - DAY));
         details.put(KubernetesClusterCertificateWorker.ROTATION_FAILED_DETAIL, String.valueOf(queuedAt + 1000));
         manager.runQueuedAutomaticRotation(CLUSTER_ID, queuedAt, 4L);
         Mockito.verify(worker, Mockito.never()).rotateCertificates();
         details.remove(KubernetesClusterCertificateWorker.ROTATION_FAILED_DETAIL);
 
-        // no longer Running
         Mockito.when(cluster.getState()).thenReturn(KubernetesCluster.State.Alert);
         manager.runQueuedAutomaticRotation(CLUSTER_ID, queuedAt, 4L);
         Mockito.verify(worker, Mockito.never()).rotateCertificates();
 
-        // upgraded meanwhile: kubeadm renewed the certificates without a rotation marker
         Mockito.when(cluster.getState()).thenReturn(KubernetesCluster.State.Running);
         Mockito.when(cluster.getKubernetesVersionId()).thenReturn(5L);
         manager.runQueuedAutomaticRotation(CLUSTER_ID, queuedAt, 4L);
@@ -305,6 +317,9 @@ public class KubernetesClusterCertificateManagementTest {
         Mockito.verify(worker).rotateCertificates();
     }
 
+    /**
+     * A rejected rotation isn't left marked as queued; one still waiting for a thread is not queued again.
+     */
     @Test
     public void automaticRotationIsQueuedOnceAndRequeuedAfterARejection() {
         ExecutorService executor = Mockito.mock(ExecutorService.class);
@@ -313,9 +328,7 @@ public class KubernetesClusterCertificateManagementTest {
             Mockito.doThrow(new RejectedExecutionException("shutting down")).doNothing()
                     .when(executor).execute(ArgumentMatchers.any(Runnable.class));
             manager.scheduleAutomaticRotation(cluster);
-            // the rejected one isn't left marked as queued
             manager.scheduleAutomaticRotation(cluster);
-            // still waiting for a thread: not queued again
             manager.scheduleAutomaticRotation(cluster);
             Mockito.verify(executor, Mockito.times(2)).execute(ArgumentMatchers.any(Runnable.class));
         } finally {
@@ -323,13 +336,37 @@ public class KubernetesClusterCertificateManagementTest {
         }
     }
 
+    /**
+     * A scanner pass still running when the management server stops may queue a renewal until the executor is shut
+     * down, so the queue is cleared after that. The renewal queued last stands in for it here, queued as the executor
+     * shuts down.
+     */
+    @Test
+    public void stopShutsRotationExecutorDownBeforeDroppingQueuedRenewals() {
+        ThreadPoolExecutor executor = Mockito.mock(ThreadPoolExecutor.class);
+        BlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
+        Mockito.when(executor.getQueue()).thenReturn(queue);
+        Mockito.doAnswer(invocation -> queue.add(Mockito.mock(Runnable.class))).when(executor).shutdown();
+        manager._certificateRotationExecutor = executor;
+        try {
+            manager.stop();
+
+            Mockito.verify(executor).shutdown();
+            Assert.assertTrue(queue.isEmpty());
+        } finally {
+            manager._certificateRotationExecutor = null;
+        }
+    }
+
+    /**
+     * Once renewed, the certificates have a new expiry date a year out, and a year later the thresholds alert again.
+     */
     @Test
     public void renewedCertificatesStartTheThresholdsOver() {
         Mockito.when(worker.rotateCertificates()).thenReturn(true);
         checkAt(0, 25, 3000);
         verifyAlerts(1);
         Mockito.verify(worker).rotateCertificates();
-        // renewed: a new expiry date, a year out, then a year later the thresholds alert again
         checkAt(1, 364, 3000);
         verifyAlerts(1);
         checkAt(306, 59, 3000);
@@ -383,6 +420,19 @@ public class KubernetesClusterCertificateManagementTest {
     }
 
     @Test
+    public void expiredUserConfDoesNotHideTheControlPlaneAlert() {
+        CertificateExpiryReport report = new CertificateExpiryReport();
+        report.add("cks-control-1", Arrays.asList(
+                new CertificateExpiry(KubernetesClusterCertificateUtil.USER_KUBECONFIG_ENTRY_NAME, new Date(now.getTime() - 50 * DAY), false, true),
+                new CertificateExpiry("apiserver", new Date(now.getTime() + 10 * DAY), false, false)));
+        Mockito.doReturn(report).when(worker).checkCertificateExpiry();
+        manager.processKubernetesClusterCertificates(cluster, now);
+        ArgumentCaptor<String> subjects = verifyAlerts(2);
+        Assert.assertTrue(subjects.getAllValues().stream().anyMatch(subject -> subject.contains("control plane certificate")));
+        Assert.assertTrue(subjects.getAllValues().stream().anyMatch(subject -> subject.contains("kubeconfig certificate")));
+    }
+
+    @Test
     public void nothingHappensWhenTheCheckIsDisabledOrTheVersionTooOld() throws Exception {
         setDefault(KubernetesClusterService.KubernetesClusterCertificateCheckInterval, "0");
         manager.processKubernetesClusterCertificates(cluster, now);
@@ -393,6 +443,9 @@ public class KubernetesClusterCertificateManagementTest {
         Assert.assertTrue(details.isEmpty());
     }
 
+    /**
+     * There is no expiry alert, only the one that the check could not run.
+     */
     @Test
     public void unreachableClusterIsRetriedAtTheNextInterval() {
         CertificateExpiryReport empty = new CertificateExpiryReport();
@@ -401,7 +454,6 @@ public class KubernetesClusterCertificateManagementTest {
         manager.processKubernetesClusterCertificates(cluster, now);
         manager.processKubernetesClusterCertificates(cluster, new Date(now.getTime() + 60_000));
         Mockito.verify(worker, Mockito.times(1)).checkCertificateExpiry();
-        // no expiry alert, only the one that the check could not run
         Mockito.verify(worker, Mockito.never()).recordEvent(ArgumentMatchers.anyString(), ArgumentMatchers.anyString(), ArgumentMatchers.anyString());
         Mockito.verify(worker, Mockito.times(1)).sendAlert(ArgumentMatchers.contains("Unable to check"), ArgumentMatchers.anyString());
     }
@@ -422,6 +474,9 @@ public class KubernetesClusterCertificateManagementTest {
         Mockito.verify(worker, Mockito.never()).rotateCertificates();
     }
 
+    /**
+     * Once the cluster is reachable again, the next failure alerts straight away.
+     */
     @Test
     public void clusterWhoseNodesCannotBeCheckedAlertsOnceADay() {
         CertificateExpiryReport nothing = new CertificateExpiryReport();
@@ -433,7 +488,6 @@ public class KubernetesClusterCertificateManagementTest {
         manager.processKubernetesClusterCertificates(cluster, new Date(now.getTime() + TimeUnit.HOURS.toMillis(24)));
         Mockito.verify(worker, Mockito.times(2)).sendAlert(ArgumentMatchers.contains("Unable to check"), ArgumentMatchers.anyString());
 
-        // reachable again: the next failure alerts straight away
         Mockito.doReturn(report(200, 3000)).when(worker).checkCertificateExpiry();
         manager.processKubernetesClusterCertificates(cluster, new Date(now.getTime() + TimeUnit.HOURS.toMillis(30)));
         Assert.assertNull(details.get(KubernetesClusterCertificateWorker.CERTIFICATE_CHECK_FAILED_ALERT_DETAIL));
@@ -460,9 +514,12 @@ public class KubernetesClusterCertificateManagementTest {
         Assert.assertNull(details.get(KubernetesClusterCertificateWorker.ROTATION_OWNER_DETAIL));
     }
 
+    /**
+     * The cluster is listed as RotatingCertificates, but the rotation finished and cleared its details before it was
+     * looked at.
+     */
     @Test
     public void rotationThatJustFinishedGetsNoStartTime() {
-        // listed as RotatingCertificates, but finished and cleared its details before it was looked at
         Mockito.when(kubernetesClusterDao.findManagedKubernetesClustersInState(KubernetesCluster.State.RotatingCertificates))
                 .thenReturn(Collections.singletonList(cluster));
         Mockito.when(kubernetesClusterDao.findById(CLUSTER_ID)).thenReturn(cluster);
@@ -470,6 +527,10 @@ public class KubernetesClusterCertificateManagementTest {
         Assert.assertNull(details.get(KubernetesClusterCertificateWorker.ROTATION_SEEN_DETAIL));
     }
 
+    /**
+     * The rotation's own start detail is never written here, as it would race with the rotation writing it. A rotation
+     * still without a start well past the timeout died before recording it.
+     */
     @Test
     public void rotationWithoutStartTimeIsTimedFromWhenFirstSeen() {
         Mockito.when(kubernetesClusterDao.findManagedKubernetesClustersInState(KubernetesCluster.State.RotatingCertificates))
@@ -479,23 +540,23 @@ public class KubernetesClusterCertificateManagementTest {
         Mockito.when(kubernetesClusterDao.findById(CLUSTER_ID)).thenReturn(rotating);
         manager.recoverInterruptedCertificateRotations(now);
         Mockito.verify(manager, Mockito.never()).stateTransitTo(CLUSTER_ID, KubernetesCluster.Event.OperationFailed);
-        // the rotation's own start detail is never written here, it would race with the rotation writing it
         Assert.assertNull(details.get(KubernetesClusterCertificateWorker.ROTATION_STARTED_DETAIL));
         Assert.assertEquals(String.valueOf(now.getTime()), details.get(KubernetesClusterCertificateWorker.ROTATION_SEEN_DETAIL));
 
-        // still without a start well past the timeout: it died before recording it
         manager.recoverInterruptedCertificateRotations(new Date(now.getTime() + TimeUnit.HOURS.toMillis(3)));
         Mockito.verify(manager).stateTransitTo(CLUSTER_ID, KubernetesCluster.Event.OperationFailed);
         Assert.assertNull(details.get(KubernetesClusterCertificateWorker.ROTATION_SEEN_DETAIL));
     }
 
+    /**
+     * The rotation is owned by another management server, which may still be running it.
+     */
     @Test
     public void interruptedRotationIsMovedToAlertOnceStale() {
         Mockito.when(kubernetesClusterDao.findManagedKubernetesClustersInState(KubernetesCluster.State.RotatingCertificates))
                 .thenReturn(Collections.singletonList(cluster));
         Mockito.when(cluster.getState()).thenReturn(KubernetesCluster.State.RotatingCertificates);
         Mockito.when(kubernetesClusterDao.findById(CLUSTER_ID)).thenReturn(cluster);
-        // owned by another management server, which may still be running it
         details.put(KubernetesClusterCertificateWorker.ROTATION_OWNER_DETAIL, String.valueOf(ManagementServerNode.getManagementServerId() + 1));
         details.put(KubernetesClusterCertificateWorker.ROTATION_STARTED_DETAIL, String.valueOf(now.getTime() - TimeUnit.MINUTES.toMillis(30)));
         manager.recoverInterruptedCertificateRotations(now);
@@ -517,6 +578,9 @@ public class KubernetesClusterCertificateManagementTest {
         return cmd;
     }
 
+    /**
+     * A failed rotation leaves the cluster in Alert, and it can be retried from there.
+     */
     @Test
     public void rotationApiValidation() {
         CallContext.register(Mockito.mock(User.class), Mockito.mock(Account.class));
@@ -527,7 +591,6 @@ public class KubernetesClusterCertificateManagementTest {
             Mockito.when(cluster.getState()).thenReturn(KubernetesCluster.State.Upgrading);
             Assert.assertThrows(InvalidParameterValueException.class, () -> manager.validateKubernetesClusterCertificateRotationParameters(cmd));
 
-            // a failed rotation leaves the cluster in Alert, and it can be retried from there
             Mockito.when(cluster.getState()).thenReturn(KubernetesCluster.State.Alert);
             Assert.assertEquals(cluster, manager.validateKubernetesClusterCertificateRotationParameters(cmd));
 

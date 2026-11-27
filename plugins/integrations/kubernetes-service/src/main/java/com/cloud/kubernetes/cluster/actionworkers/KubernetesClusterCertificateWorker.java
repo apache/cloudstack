@@ -73,6 +73,8 @@ public class KubernetesClusterCertificateWorker extends KubernetesClusterActionW
     public static final String CERTIFICATE_CHECK_FAILED_ALERT_DETAIL = "certificateExpiryCheckFailedAlert";
     /** Alert state of the first leaf certificate to expire, see {@link KubernetesClusterCertificateUtil#buildAlertState}. */
     public static final String CERTIFICATE_ALERT_DETAIL = "certificateExpiryAlert";
+    /** Alert state of the client certificate of the operator-supplied user.conf. */
+    public static final String USER_KUBECONFIG_ALERT_DETAIL = "userKubeConfigExpiryAlert";
     /** Alert state of the first certificate authority to expire. */
     public static final String CA_CERTIFICATE_ALERT_DETAIL = "caCertificateExpiryAlert";
     /** Epoch millis at which the running rotation started; removed when it ends. */
@@ -161,7 +163,8 @@ public class KubernetesClusterCertificateWorker extends KubernetesClusterActionW
      * Runs {@code kubeadm certs check-expiration} on every control node and reads the client certificate of root's
      * kubeconfig, which CKS itself uses for kubectl. Nodes that can't be checked are listed in the report.
      * Also refreshes the stored kubeConfigData when its admin certificate expires before the one on the cluster,
-     * e.g. after the certificates were renewed by hand.
+     * e.g. after the certificates were renewed by hand. The kubeconfig is read from the first control node, so that
+     * is the one to compare with, and the refresh timeout is not spent on it when it is down.
      */
     public CertificateExpiryReport checkCertificateExpiry() {
         init();
@@ -173,71 +176,80 @@ public class KubernetesClusterCertificateWorker extends KubernetesClusterActionW
             report.addUncheckedNode("all control nodes");
             return report;
         }
-        Date firstNodeAdminExpiry = null;
+        Date firstNodeKubeConfigExpiry = null;
         boolean firstNodeUnreachable = false;
-        boolean userKubeConfig = false;
-        Date userKubeConfigExpiry = null;
         for (int i = 0; i < controlVms.size(); i++) {
             UserVm vm = controlVms.get(i);
-            Pair<String, Integer> endpoint = getControlNodeSshEndpoint(vm, i);
-            try {
-                // one SSH session per node: kubeadm's exit status, then the certificate lines of root's kubeconfig and of user.conf
-                String command = String.format("%s; rc=$?; echo '%s'; %s; echo '%s'; %s; exit $rc", KubernetesClusterCertificateUtil.CHECK_EXPIRATION_COMMAND,
-                        CHECK_OUTPUT_SEPARATOR, KubernetesClusterCertificateUtil.ROOT_KUBECONFIG_CERTIFICATE_COMMAND,
-                        USER_KUBECONFIG_SEPARATOR, KubernetesClusterCertificateUtil.USER_KUBECONFIG_CERTIFICATE_COMMAND);
-                Pair<Boolean, String> result = runOnNode(endpoint.first(), endpoint.second(), command, 60000);
-                String output = StringUtils.defaultString(result.second());
-                String kubeadmOutput = StringUtils.substringBefore(output, CHECK_OUTPUT_SEPARATOR);
-                List<CertificateExpiry> entries = KubernetesClusterCertificateUtil.parseCheckExpirationOutput(kubeadmOutput);
-                if (!result.first() || entries.isEmpty()) {
-                    logger.warn("Unable to check the certificate expiry on control node {} of Kubernetes cluster {}: {}", vm, kubernetesCluster, kubeadmOutput);
-                    report.addUncheckedNode(vm.getHostName());
-                    if (i == 0) {
-                        firstNodeUnreachable = true;
-                    }
-                    continue;
-                }
-                String kubeConfigOutput = StringUtils.substringAfter(output, CHECK_OUTPUT_SEPARATOR);
-                String userKubeConfigOutput = StringUtils.substringAfter(kubeConfigOutput, USER_KUBECONFIG_SEPARATOR);
-                if (i == 0 && userKubeConfigOutput.contains(KubernetesClusterCertificateUtil.USER_KUBECONFIG_PRESENT)) {
-                    userKubeConfig = true;
-                    userKubeConfigExpiry = KubernetesClusterCertificateUtil.getKubeConfigClientCertificateExpiry(userKubeConfigOutput);
-                    if (userKubeConfigExpiry != null) {
-                        // operator-supplied: monitored, but never renewed by kubeadm
-                        entries.add(new CertificateExpiry(KubernetesClusterCertificateUtil.USER_KUBECONFIG_ENTRY_NAME, userKubeConfigExpiry, false, true));
-                    }
-                }
-                Date rootKubeConfigExpiry = KubernetesClusterCertificateUtil.getKubeConfigClientCertificateExpiry(
-                        StringUtils.substringBefore(kubeConfigOutput, USER_KUBECONFIG_SEPARATOR));
-                if (rootKubeConfigExpiry != null) {
-                    // a copy of admin.conf: renewable only when admin.conf is (not in external CA mode)
-                    boolean adminConfExternallyManaged = entries.stream().anyMatch(entry -> "admin.conf".equals(entry.getName()) && entry.isExternallyManaged());
-                    entries.add(new CertificateExpiry(KubernetesClusterCertificateUtil.ROOT_KUBECONFIG_ENTRY_NAME, rootKubeConfigExpiry, false,
-                            adminConfExternallyManaged));
-                }
-                // the kubeconfig is read from the first control node, so that is the one to compare with
-                if (i == 0) {
-                    for (CertificateExpiry entry : entries) {
-                        if ("admin.conf".equals(entry.getName()) && !entry.isMissing()) {
-                            firstNodeAdminExpiry = entry.getExpires();
-                        }
-                    }
-                }
-                report.add(vm.getHostName(), entries);
-            } catch (Exception e) {
-                logger.warn("Unable to check the certificate expiry on control node {} of Kubernetes cluster {}", vm, kubernetesCluster, e);
+            Pair<List<CertificateExpiry>, Date> node = checkControlNodeCertificates(vm, i);
+            if (node == null) {
                 report.addUncheckedNode(vm.getHostName());
                 if (i == 0) {
                     firstNodeUnreachable = true;
                 }
+                continue;
             }
+            if (i == 0) {
+                firstNodeKubeConfigExpiry = node.second();
+            }
+            report.add(vm.getHostName(), node.first());
         }
-        // the kubeconfig is read from the first control node; don't spend the refresh timeout on it when it is down
-        // and from user.conf rather than admin.conf when the operator put one there
         if (!firstNodeUnreachable) {
-            refreshStaleKubeConfigData(userKubeConfig ? userKubeConfigExpiry : firstNodeAdminExpiry);
+            refreshStaleKubeConfigData(firstNodeKubeConfigExpiry);
         }
         return report;
+    }
+
+    /**
+     * Checks the certificates of one control node in one SSH session: kubeadm's exit status, then the certificate
+     * lines of root's kubeconfig and, on the first control node, of user.conf. An operator-supplied user.conf is
+     * monitored, but never renewed by kubeadm. Root's kubeconfig is a copy of admin.conf, so it is renewable only when
+     * admin.conf is (not in external CA mode).
+     *
+     * @return the node's certificates and the expiry of the kubeconfig CKS reads from it, from user.conf rather than
+     *         admin.conf when the operator put one there; null if the node could not be checked
+     */
+    private Pair<List<CertificateExpiry>, Date> checkControlNodeCertificates(UserVm vm, int controlNodeIndex) {
+        Pair<String, Integer> endpoint = getControlNodeSshEndpoint(vm, controlNodeIndex);
+        try {
+            String command = String.format("%s; rc=$?; echo '%s'; %s; echo '%s'; %s; exit $rc", KubernetesClusterCertificateUtil.CHECK_EXPIRATION_COMMAND,
+                    CHECK_OUTPUT_SEPARATOR, KubernetesClusterCertificateUtil.ROOT_KUBECONFIG_CERTIFICATE_COMMAND,
+                    USER_KUBECONFIG_SEPARATOR, KubernetesClusterCertificateUtil.USER_KUBECONFIG_CERTIFICATE_COMMAND);
+            Pair<Boolean, String> result = runOnNode(endpoint.first(), endpoint.second(), command, 60000);
+            String output = StringUtils.defaultString(result.second());
+            String kubeadmOutput = StringUtils.substringBefore(output, CHECK_OUTPUT_SEPARATOR);
+            List<CertificateExpiry> entries = KubernetesClusterCertificateUtil.parseCheckExpirationOutput(kubeadmOutput);
+            if (!result.first() || entries.isEmpty()) {
+                logger.warn("Unable to check the certificate expiry on control node {} of Kubernetes cluster {}: {}", vm, kubernetesCluster, kubeadmOutput);
+                return null;
+            }
+            String kubeConfigOutput = StringUtils.substringAfter(output, CHECK_OUTPUT_SEPARATOR);
+            String userKubeConfigOutput = StringUtils.substringAfter(kubeConfigOutput, USER_KUBECONFIG_SEPARATOR);
+            boolean userKubeConfig = controlNodeIndex == 0 && userKubeConfigOutput.contains(KubernetesClusterCertificateUtil.USER_KUBECONFIG_PRESENT);
+            Date userKubeConfigExpiry = null;
+            if (userKubeConfig) {
+                userKubeConfigExpiry = KubernetesClusterCertificateUtil.getKubeConfigClientCertificateExpiry(userKubeConfigOutput);
+                if (userKubeConfigExpiry != null) {
+                    entries.add(new CertificateExpiry(KubernetesClusterCertificateUtil.USER_KUBECONFIG_ENTRY_NAME, userKubeConfigExpiry, false, true));
+                }
+            }
+            Date rootKubeConfigExpiry = KubernetesClusterCertificateUtil.getKubeConfigClientCertificateExpiry(
+                    StringUtils.substringBefore(kubeConfigOutput, USER_KUBECONFIG_SEPARATOR));
+            if (rootKubeConfigExpiry != null) {
+                boolean adminConfExternallyManaged = entries.stream().anyMatch(entry -> "admin.conf".equals(entry.getName()) && entry.isExternallyManaged());
+                entries.add(new CertificateExpiry(KubernetesClusterCertificateUtil.ROOT_KUBECONFIG_ENTRY_NAME, rootKubeConfigExpiry, false,
+                        adminConfExternallyManaged));
+            }
+            Date adminExpiry = null;
+            for (CertificateExpiry entry : entries) {
+                if ("admin.conf".equals(entry.getName()) && !entry.isMissing()) {
+                    adminExpiry = entry.getExpires();
+                }
+            }
+            return new Pair<>(entries, userKubeConfig ? userKubeConfigExpiry : adminExpiry);
+        } catch (Exception e) {
+            logger.warn("Unable to check the certificate expiry on control node {} of Kubernetes cluster {}", vm, kubernetesCluster, e);
+            return null;
+        }
     }
 
     protected Date getStoredKubeConfigExpiry() {
@@ -272,6 +284,8 @@ public class KubernetesClusterCertificateWorker extends KubernetesClusterActionW
      * Renews the control plane certificates, one control node at a time, then refreshes the stored kubeconfig.
      * The cluster must be Running, or Alert to retry a failed rotation; it is RotatingCertificates meanwhile, which keeps every other cluster operation out.
      * On failure the cluster moves to Alert, an alert is raised and a CloudRuntimeException is thrown.
+     * The rotation is marked active before the transition, so the scanner never takes it for an interrupted rotation.
+     * The transition only succeeds from Running or Alert, so it also keeps out any other operation already in progress.
      */
     public boolean rotateCertificates() throws CloudRuntimeException {
         init();
@@ -280,14 +294,12 @@ public class KubernetesClusterCertificateWorker extends KubernetesClusterActionW
             throw new CloudRuntimeException(String.format("Certificate rotation of Kubernetes cluster %s needs Kubernetes %s or later",
                     kubernetesCluster.getName(), KubernetesClusterCertificateUtil.MIN_KUBERNETES_VERSION_CERTIFICATES_SUPPORT));
         }
-        // Marked active before the transition, so the scanner never takes it for an interrupted rotation
         if (!ACTIVE_ROTATIONS.add(kubernetesCluster.getId())) {
             throw new CloudRuntimeException(String.format("The certificates of Kubernetes cluster %s are already being rotated", kubernetesCluster.getName()));
         }
         try {
             KubernetesCluster before = kubernetesClusterDao.findById(kubernetesCluster.getId());
             startedFromAlert = before != null && KubernetesCluster.State.Alert.equals(before.getState());
-            // The transition only succeeds from Running or Alert, so it also keeps out any other operation already in progress
             if (!stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.CertificateRotationRequested)) {
                 KubernetesCluster current = kubernetesClusterDao.findById(kubernetesCluster.getId());
                 throw new CloudRuntimeException(String.format("Unable to rotate the certificates of Kubernetes cluster %s, it is in state %s and must be Running or Alert",
@@ -299,6 +311,11 @@ public class KubernetesClusterCertificateWorker extends KubernetesClusterActionW
         }
     }
 
+    /**
+     * With expired certificates, stacked etcd on a renewed node can't get quorum until the others are renewed too, so
+     * in that case the certificates are renewed on every control node before waiting for the cluster. That is only
+     * done then, as it restarts every control node at once.
+     */
     private boolean doRotateCertificates() {
         rotationStartedAt = String.valueOf(System.currentTimeMillis());
         kubernetesClusterDetailsDao.addDetail(kubernetesCluster.getId(), ROTATION_STARTED_DETAIL, rotationStartedAt, false);
@@ -312,45 +329,16 @@ public class KubernetesClusterCertificateWorker extends KubernetesClusterActionW
                 failRotation(String.format("Unable to find the control nodes of Kubernetes cluster %s", kubernetesCluster.getName()), null);
             }
             rotationScriptFile = retrieveScriptFile(ROTATION_SCRIPT_FILENAME);
-            // With expired certificates, stacked etcd on a renewed node can't get quorum until the others are renewed
-            // too, so renew them all before waiting for the cluster. Only then: it restarts every control node at once.
             rescueMode = areCertificatesExpired(controlVms);
             if (rescueMode) {
                 logger.warn("Certificates of Kubernetes cluster {} have expired, renewing the certificates on every control node before waiting for it",
                         kubernetesCluster);
             }
-            for (int i = 0; i < controlVms.size(); i++) {
-                UserVm vm = controlVms.get(i);
-                if (System.currentTimeMillis() > rotationTimeoutTime) {
-                    failRotation(String.format("Certificate rotation of Kubernetes cluster %s timed out before control node %s",
-                            kubernetesCluster.getName(), vm.getHostName()), null);
-                }
-                if (!renewCertificatesOnControlNode(vm, i)) {
-                    failRotation(String.format("Failed to renew the certificates on control node %s of Kubernetes cluster %s, " +
-                                    "the remaining control nodes were left untouched", vm.getHostName(), kubernetesCluster.getName()), null);
-                }
-                if (!rescueMode && !waitForControlNodeReady(vm)) {
-                    failRotation(String.format("Control node %s of Kubernetes cluster %s did not become ready after its certificates were renewed, " +
-                                    "the remaining control nodes were left untouched", vm.getHostName(), kubernetesCluster.getName()), null);
-                }
-                logger.info("Renewed the certificates on control node {} of Kubernetes cluster {}", vm, kubernetesCluster);
-            }
+            renewCertificatesOnControlNodes(controlVms);
             if (rescueMode) {
-                for (UserVm vm : controlVms) {
-                    if (!waitForControlNodeReady(vm)) {
-                        failRotation(String.format("Renewed the certificates on every control node of Kubernetes cluster %s, but control node %s did not become ready",
-                                kubernetesCluster.getName(), vm.getHostName()), null);
-                    }
-                }
+                waitForRenewedControlNodesReady(controlVms);
             }
-            // a budget of its own: the certificates are renewed by now, even if that used up the rotation timeout
-            if (!refreshKubeConfigData(System.currentTimeMillis() + KUBE_CONFIG_REFRESH_TIMEOUT_MS)) {
-                logger.warn("Renewed the certificates of Kubernetes cluster {} but failed to refresh its stored kubeconfig", kubernetesCluster);
-                sendAlert(String.format("Unable to refresh the kubeconfig of Kubernetes cluster %s after certificate rotation", kubernetesCluster.getName()),
-                        String.format("The control plane certificates of Kubernetes cluster %s were renewed, but its stored kubeconfig could not be refreshed. " +
-                                "The previous kubeconfig remains valid until its old certificate expires; the next certificate check retries the refresh.",
-                                kubernetesCluster.getName()));
-            }
+            refreshKubeConfigDataAfterRotation();
         } catch (RotationFailedException e) {
             throw e;
         } catch (Exception e) {
@@ -360,26 +348,75 @@ public class KubernetesClusterCertificateWorker extends KubernetesClusterActionW
                 rotationScriptFile.delete();
             }
         }
-        if (isStillOwnRotation()) {
-            // transition first, so the certificate scanner never sees RotatingCertificates without its details.
-            // A cluster rotated from Alert goes back there: whatever else put it in Alert hasn't been checked, and
-            // the status scanner moves it to Running once its nodes are ready
-            stateTransitTo(kubernetesCluster.getId(), startedFromAlert ? KubernetesCluster.Event.OperationFailed : KubernetesCluster.Event.OperationSucceeded);
-            clearRotationDetails();
-            kubernetesClusterDetailsDao.removeDetail(kubernetesCluster.getId(), ROTATION_FAILED_DETAIL);
-            kubernetesClusterDetailsDao.addDetail(kubernetesCluster.getId(), ROTATION_SUCCEEDED_DETAIL, String.valueOf(System.currentTimeMillis()), false);
-            if (automatic) {
-                recordEvent(KubernetesClusterEventTypes.EVENT_KUBERNETES_CLUSTER_CERTIFICATES_ROTATE, EventVO.LEVEL_INFO,
-                        String.format("Automatically renewed the control plane certificates of Kubernetes cluster %s. Kubeconfigs downloaded " +
-                                "before keep working only until their old certificate expires; download it again", kubernetesCluster.getName()));
-            }
-        } else {
-            // e.g. taken for an interrupted rotation meanwhile, maybe retried since: leave the state and details alone
-            logger.warn("Renewed the certificates of Kubernetes cluster {}, but the cluster was taken out of this rotation meanwhile; leaving its state",
-                    kubernetesCluster);
-        }
+        completeRotation();
         logger.info("Rotated the control plane certificates of Kubernetes cluster {}", kubernetesCluster);
         return true;
+    }
+
+    private void renewCertificatesOnControlNodes(List<UserVm> controlVms) {
+        for (int i = 0; i < controlVms.size(); i++) {
+            UserVm vm = controlVms.get(i);
+            if (System.currentTimeMillis() > rotationTimeoutTime) {
+                failRotation(String.format("Certificate rotation of Kubernetes cluster %s timed out before control node %s",
+                        kubernetesCluster.getName(), vm.getHostName()), null);
+            }
+            if (!renewCertificatesOnControlNode(vm, i)) {
+                failRotation(String.format("Failed to renew the certificates on control node %s of Kubernetes cluster %s, " +
+                                "the remaining control nodes were left untouched", vm.getHostName(), kubernetesCluster.getName()), null);
+            }
+            if (!rescueMode && !waitForControlNodeReady(vm)) {
+                failRotation(String.format("Control node %s of Kubernetes cluster %s did not become ready after its certificates were renewed, " +
+                                "the remaining control nodes were left untouched", vm.getHostName(), kubernetesCluster.getName()), null);
+            }
+            logger.info("Renewed the certificates on control node {} of Kubernetes cluster {}", vm, kubernetesCluster);
+        }
+    }
+
+    private void waitForRenewedControlNodesReady(List<UserVm> controlVms) {
+        for (UserVm vm : controlVms) {
+            if (!waitForControlNodeReady(vm)) {
+                failRotation(String.format("Renewed the certificates on every control node of Kubernetes cluster %s, but control node %s did not become ready",
+                        kubernetesCluster.getName(), vm.getHostName()), null);
+            }
+        }
+    }
+
+    /**
+     * Refreshes the stored kubeconfig with a timeout of its own: the certificates are renewed by now, even if that used
+     * up the rotation timeout. A failure only raises an alert.
+     */
+    private void refreshKubeConfigDataAfterRotation() {
+        if (!refreshKubeConfigData(System.currentTimeMillis() + KUBE_CONFIG_REFRESH_TIMEOUT_MS)) {
+            logger.warn("Renewed the certificates of Kubernetes cluster {} but failed to refresh its stored kubeconfig", kubernetesCluster);
+            sendAlert(String.format("Unable to refresh the kubeconfig of Kubernetes cluster %s after certificate rotation", kubernetesCluster.getName()),
+                    String.format("The control plane certificates of Kubernetes cluster %s were renewed, but its stored kubeconfig could not be refreshed. " +
+                            "The previous kubeconfig remains valid until its old certificate expires; the next certificate check retries the refresh.",
+                            kubernetesCluster.getName()));
+        }
+    }
+
+    /**
+     * Ends the rotation if the cluster is still in it. The transition comes first, so the certificate scanner never
+     * sees RotatingCertificates without its details. A cluster rotated from Alert goes back there: whatever else put it
+     * in Alert hasn't been checked, and the status scanner moves it to Running once its nodes are ready. A cluster that
+     * was taken out of this rotation meanwhile, for example as an interrupted rotation that may have been retried
+     * since, keeps its state and details.
+     */
+    private void completeRotation() {
+        if (!isStillOwnRotation()) {
+            logger.warn("Renewed the certificates of Kubernetes cluster {}, but the cluster was taken out of this rotation meanwhile; leaving its state",
+                    kubernetesCluster);
+            return;
+        }
+        stateTransitTo(kubernetesCluster.getId(), startedFromAlert ? KubernetesCluster.Event.OperationFailed : KubernetesCluster.Event.OperationSucceeded);
+        clearRotationDetails();
+        kubernetesClusterDetailsDao.removeDetail(kubernetesCluster.getId(), ROTATION_FAILED_DETAIL);
+        kubernetesClusterDetailsDao.addDetail(kubernetesCluster.getId(), ROTATION_SUCCEEDED_DETAIL, String.valueOf(System.currentTimeMillis()), false);
+        if (automatic) {
+            recordEvent(KubernetesClusterEventTypes.EVENT_KUBERNETES_CLUSTER_CERTIFICATES_ROTATE, EventVO.LEVEL_INFO,
+                    String.format("Automatically renewed the control plane certificates of Kubernetes cluster %s. Kubeconfigs downloaded " +
+                            "before keep working only until their old certificate expires; download it again", kubernetesCluster.getName()));
+        }
     }
 
     protected boolean renewCertificatesOnControlNode(UserVm vm, int controlNodeIndex) {
@@ -405,7 +442,8 @@ public class KubernetesClusterCertificateWorker extends KubernetesClusterActionW
     /**
      * Whether a renewable leaf certificate on any control node has expired, per kubeadm. Every node counts: after an
      * interrupted rescue the first nodes are renewed while the others still hold etcd hostage. Nodes that can't be
-     * checked are left out.
+     * checked are left out. Only what the control plane itself runs on counts: an expired admin.conf or
+     * super-admin.conf breaks no node.
      */
     protected boolean areCertificatesExpired(List<UserVm> controlVms) {
         CertificateExpiryReport report = new CertificateExpiryReport();
@@ -419,7 +457,6 @@ public class KubernetesClusterCertificateWorker extends KubernetesClusterActionW
                 logger.warn("Unable to check whether the certificates on control node {} of Kubernetes cluster {} have expired", vm, kubernetesCluster, e);
             }
         }
-        // Only what the control plane itself runs on: an expired admin.conf or super-admin.conf breaks no node
         Date now = new Date();
         return report.getEntries().stream().anyMatch(entry -> !entry.isAuthority() && !entry.isMissing() && !entry.isExternallyManaged()
                 && !CLIENT_ONLY_KUBECONFIGS.contains(StringUtils.substringBefore(entry.getName(), " on ")) && entry.getExpires().before(now));
@@ -447,6 +484,10 @@ public class KubernetesClusterCertificateWorker extends KubernetesClusterActionW
                 sshKeyFile, hostName, rotationTimeoutTime, NODE_READY_POLL_INTERVAL_MS);
     }
 
+    /**
+     * Fails the rotation, if the cluster is still in it, and throws. Only an automatic rotation records an event, as
+     * the API records the failure of its own async job event.
+     */
     private void failRotation(String message, Exception e) {
         logMessage(Level.ERROR, message, e);
         if (isStillOwnRotation()) {
@@ -454,7 +495,6 @@ public class KubernetesClusterCertificateWorker extends KubernetesClusterActionW
             clearRotationDetails();
             kubernetesClusterDetailsDao.addDetail(kubernetesCluster.getId(), ROTATION_FAILED_DETAIL, String.valueOf(System.currentTimeMillis()), false);
             sendAlert(String.format("Certificate rotation failed for Kubernetes cluster %s", kubernetesCluster.getName()), message);
-            // the API records the failure of its own async job event
             if (automatic) {
                 recordEvent(KubernetesClusterEventTypes.EVENT_KUBERNETES_CLUSTER_CERTIFICATES_ROTATE, EventVO.LEVEL_ERROR, message);
             }

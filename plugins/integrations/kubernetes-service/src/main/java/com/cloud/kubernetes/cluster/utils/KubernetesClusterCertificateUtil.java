@@ -78,7 +78,7 @@ public class KubernetesClusterCertificateUtil {
 
     private static final String MISSING_MARKER = "!MISSING!";
 
-    // kubeadm formats the dates with Go's "Jan 02, 2006 15:04 MST", always in UTC
+    /** A line of kubeadm's table. kubeadm formats the dates with Go's "Jan 02, 2006 15:04 MST", always in UTC. */
     private static final Pattern CHECK_EXPIRATION_LINE = Pattern.compile(
             "^(\\S+)\\s+([A-Z][a-z]{2} \\d{1,2}, \\d{4} \\d{2}:\\d{2} [A-Z]+)\\s+.*$");
     private static final DateTimeFormatter CHECK_EXPIRATION_DATE_FORMAT =
@@ -119,6 +119,10 @@ public class KubernetesClusterCertificateUtil {
         /** kubeadm cannot renew a certificate it reports as externally managed */
         public boolean isExternallyManaged() {
             return externallyManaged;
+        }
+
+        public boolean isUserKubeConfig() {
+            return name.startsWith(USER_KUBECONFIG_ENTRY_NAME);
         }
 
         @Override
@@ -168,15 +172,25 @@ public class KubernetesClusterCertificateUtil {
             return getFirstExpiry(false, false);
         }
 
+        /** @return the client certificate of the operator-supplied user.conf, or null */
+        public CertificateExpiry getUserKubeConfigExpiry() {
+            return entries.stream().filter(CertificateExpiry::isUserKubeConfig).findFirst().orElse(null);
+        }
+
         /** @return the certificate authority that expires first, or null */
         public CertificateExpiry getFirstAuthorityExpiry() {
             return getFirstExpiry(true, true);
         }
 
+        /**
+         * The certificate of the given kind that expires first, leaving out user.conf: it has an alert of its own, and
+         * an expired one would hide the control plane certificates.
+         */
         private CertificateExpiry getFirstExpiry(boolean authority, boolean includeExternallyManaged) {
             CertificateExpiry first = null;
             for (CertificateExpiry entry : entries) {
-                if (entry.isAuthority() != authority || entry.isMissing() || (!includeExternallyManaged && entry.isExternallyManaged())) {
+                if (entry.isAuthority() != authority || entry.isMissing() || entry.isUserKubeConfig()
+                        || (!includeExternallyManaged && entry.isExternallyManaged())) {
                     continue;
                 }
                 if (first == null || entry.getExpires().before(first.getExpires())) {
@@ -212,27 +226,35 @@ public class KubernetesClusterCertificateUtil {
                 authoritySection = false;
                 continue;
             }
-            if (line.startsWith(MISSING_MARKER)) {
-                String name = StringUtils.trimToNull(line.substring(MISSING_MARKER.length()));
-                if (name != null) {
-                    entries.add(new CertificateExpiry(name.split("\\s+")[0], null, authoritySection, false));
-                }
-                continue;
-            }
-            Matcher matcher = CHECK_EXPIRATION_LINE.matcher(line);
-            if (!matcher.matches()) {
-                continue;
-            }
-            try {
-                Date expires = Date.from(ZonedDateTime.parse(matcher.group(2), CHECK_EXPIRATION_DATE_FORMAT).toInstant());
-                String[] columns = line.split("\\s+");
-                boolean externallyManaged = "yes".equalsIgnoreCase(columns[columns.length - 1]);
-                entries.add(new CertificateExpiry(matcher.group(1), expires, authoritySection, externallyManaged));
-            } catch (DateTimeParseException e) {
-                LOGGER.debug("Unable to parse the expiry date in kubeadm output line: {}", line, e);
+            CertificateExpiry entry = parseCheckExpirationLine(line, authoritySection);
+            if (entry != null) {
+                entries.add(entry);
             }
         }
         return entries;
+    }
+
+    /**
+     * @return the certificate of a table line of {@code kubeadm certs check-expiration}, or null for any other line
+     */
+    private static CertificateExpiry parseCheckExpirationLine(String line, boolean authoritySection) {
+        if (line.startsWith(MISSING_MARKER)) {
+            String name = StringUtils.trimToNull(line.substring(MISSING_MARKER.length()));
+            return name == null ? null : new CertificateExpiry(name.split("\\s+")[0], null, authoritySection, false);
+        }
+        Matcher matcher = CHECK_EXPIRATION_LINE.matcher(line);
+        if (!matcher.matches()) {
+            return null;
+        }
+        try {
+            Date expires = Date.from(ZonedDateTime.parse(matcher.group(2), CHECK_EXPIRATION_DATE_FORMAT).toInstant());
+            String[] columns = line.split("\\s+");
+            boolean externallyManaged = "yes".equalsIgnoreCase(columns[columns.length - 1]);
+            return new CertificateExpiry(matcher.group(1), expires, authoritySection, externallyManaged);
+        } catch (DateTimeParseException e) {
+            LOGGER.debug("Unable to parse the expiry date in kubeadm output line: {}", line, e);
+            return null;
+        }
     }
 
     /**

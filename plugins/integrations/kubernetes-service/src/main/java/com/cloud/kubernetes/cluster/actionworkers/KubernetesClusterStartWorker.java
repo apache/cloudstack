@@ -961,6 +961,10 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         return true;
     }
 
+    /**
+     * Marks a cluster in Alert whose nodes are all up as Running, unless another operation, such as a certificate
+     * rotation, took the cluster meanwhile.
+     */
     public boolean reconcileAlertCluster() {
         init();
         final long startTimeoutTime = System.currentTimeMillis() + 3 * 60 * 1000;
@@ -1000,7 +1004,6 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         if (!isKubernetesClusterDashboardServiceRunning(false, startTimeoutTime)) {
             return false;
         }
-        // mark the cluster to be running, unless another operation (e.g. a certificate rotation) took it meanwhile
         if (!stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.RecoveryRequested)) {
             return false;
         }

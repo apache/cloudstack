@@ -2218,6 +2218,10 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         return getServiceUserKeys(owner);
     }
 
+    /**
+     * A cluster renewing its certificates is refused, as the rotation has the control plane manifests moved aside
+     * while it restarts the static pods.
+     */
     @Override
     @ActionEvent(eventType = KubernetesClusterEventTypes.EVENT_KUBERNETES_CLUSTER_STOP,
             eventDescription = "stopping Kubernetes cluster", async = true)
@@ -2249,7 +2253,6 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             }
             return true;
         }
-        // the rotation has the control plane manifests moved aside while it restarts the static pods
         if (KubernetesCluster.State.RotatingCertificates.equals(kubernetesCluster.getState())) {
             throw new InvalidParameterValueException(String.format("Kubernetes cluster %s is renewing its certificates, stop it once that is done",
                     kubernetesCluster.getName()));
@@ -2495,6 +2498,10 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         return createCertificateWorker(kubernetesCluster).rotateCertificates();
     }
 
+    /**
+     * A cluster in Alert is accepted too, so that a failed rotation can be retried and a cluster whose certificates
+     * already expired can be rescued.
+     */
     protected KubernetesClusterVO validateKubernetesClusterCertificateRotationParameters(RotateKubernetesClusterCertificatesCmd cmd) {
         final Long kubernetesClusterId = cmd.getId();
         KubernetesClusterVO kubernetesCluster = kubernetesClusterId == null ? null : kubernetesClusterDao.findById(kubernetesClusterId);
@@ -2505,7 +2512,6 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         if (!isCommandSupported(kubernetesCluster, cmd.getActualCommandName())) {
             throw new InvalidParameterValueException(String.format("Certificate rotation is not supported for an externally managed Kubernetes cluster (%s)", kubernetesCluster.getName()));
         }
-        // Alert lets a failed rotation be retried and a cluster whose certificates already expired be rescued
         if (!Arrays.asList(KubernetesCluster.State.Running, KubernetesCluster.State.Alert).contains(kubernetesCluster.getState())) {
             throw new InvalidParameterValueException(String.format("Kubernetes cluster %s is not in Running or Alert state", kubernetesCluster.getName()));
         }
@@ -3097,10 +3103,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                             startWorker = ComponentContext.inject(startWorker);
                             startWorker.reconcileAlertCluster();
                         } else if (isClusterVMsInDesiredState(kubernetesCluster, VirtualMachine.State.Stopped)) {
-                            // unless another operation (e.g. a certificate rotation) took the cluster meanwhile
-                            if (stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.StopRequested)) {
-                                stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationSucceeded);
-                            }
+                            markStoppedAlertClusterStopped(kubernetesCluster);
                         }
                     } catch (Exception e) {
                         logger.warn("Failed to run Kubernetes cluster Alert state scanner on Kubernetes cluster: {} status scanner", kubernetesCluster, e);
@@ -3168,17 +3171,20 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             }
         }
 
+        /**
+         * Checks the certificates of the clusters in Running and in Alert, as a cluster can sit in Alert for long (for
+         * example with a stopped worker) and its certificates still expire. A pass can take minutes, so a cluster
+         * stopped or otherwise taken since it was listed is skipped.
+         */
         public void reallyRun() {
             if (!KubernetesServiceEnabled.value()) {
                 return;
             }
             try {
                 recoverInterruptedCertificateRotations(new Date());
-                // Alert too: a cluster can sit in Alert for long (e.g. a stopped worker) and its certificates still expire
                 List<KubernetesClusterVO> clusters = new ArrayList<>(kubernetesClusterDao.findManagedKubernetesClustersInState(KubernetesCluster.State.Running));
                 clusters.addAll(kubernetesClusterDao.findManagedKubernetesClustersInState(KubernetesCluster.State.Alert));
                 for (KubernetesClusterVO listed : clusters) {
-                    // a pass can take minutes; skip a cluster stopped or otherwise taken since it was listed
                     KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(listed.getId());
                     if (kubernetesCluster == null || !Arrays.asList(KubernetesCluster.State.Running, KubernetesCluster.State.Alert).contains(kubernetesCluster.getState())) {
                         continue;
@@ -3192,6 +3198,16 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             } catch (Exception e) {
                 logger.warn("Caught exception while running the Kubernetes cluster certificate scanner", e);
             }
+        }
+    }
+
+    /**
+     * Moves a cluster in Alert whose VMs are all stopped to Stopped, unless another operation, such as a certificate
+     * rotation, took the cluster meanwhile.
+     */
+    private void markStoppedAlertClusterStopped(KubernetesCluster kubernetesCluster) {
+        if (stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.StopRequested)) {
+            stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationSucceeded);
         }
     }
 
@@ -3219,20 +3235,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             if (KubernetesClusterCertificateWorker.isRotationActive(kubernetesCluster.getId())) {
                 continue;
             }
-            Long started = getLongDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.ROTATION_STARTED_DETAIL);
+            Long started = getRotationStart(kubernetesCluster, now);
             if (started == null) {
-                // a rotation writes its start just after entering the state; never write that detail here, it would
-                // race with it. Note when it was first seen instead, to time a rotation that died in between.
-                started = getLongDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.ROTATION_SEEN_DETAIL);
-            }
-            if (started == null) {
-                // the rotation may have only just entered the state, or just finished; time it from now if still running
-                KubernetesClusterVO current = kubernetesClusterDao.findById(kubernetesCluster.getId());
-                if (current == null || !KubernetesCluster.State.RotatingCertificates.equals(current.getState())
-                        || KubernetesClusterCertificateWorker.isRotationActive(kubernetesCluster.getId())) {
-                    continue;
-                }
-                kubernetesClusterDetailsDao.addDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.ROTATION_SEEN_DETAIL, String.valueOf(now.getTime()), false);
                 continue;
             }
             Long owner = getLongDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.ROTATION_OWNER_DETAIL);
@@ -3240,53 +3244,66 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             if (!ownedHere && now.getTime() - started < staleAfterMs) {
                 continue;
             }
-            KubernetesClusterVO current = kubernetesClusterDao.findById(kubernetesCluster.getId());
-            if (current == null || !KubernetesCluster.State.RotatingCertificates.equals(current.getState())
-                    || KubernetesClusterCertificateWorker.isRotationActive(kubernetesCluster.getId())) {
-                continue;
-            }
-            if (stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed)) {
-                logger.warn("Certificate rotation of Kubernetes cluster {} did not finish, moved it to Alert", kubernetesCluster);
-                kubernetesClusterDetailsDao.removeDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.ROTATION_STARTED_DETAIL);
-                kubernetesClusterDetailsDao.removeDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.ROTATION_OWNER_DETAIL);
-                kubernetesClusterDetailsDao.removeDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.ROTATION_SEEN_DETAIL);
-                kubernetesClusterDetailsDao.addDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.ROTATION_FAILED_DETAIL, String.valueOf(now.getTime()), false);
-                createCertificateWorker(kubernetesCluster).sendAlert(
-                        String.format("Certificate rotation of Kubernetes cluster %s did not finish", kubernetesCluster.getName()),
-                        String.format("The certificate rotation of Kubernetes cluster %s was interrupted, possibly by a management server restart. " +
-                                "Check the cluster and run rotateKubernetesClusterCertificates again", kubernetesCluster.getName()));
+            if (isRotationStillInterrupted(kubernetesCluster)) {
+                failInterruptedCertificateRotation(kubernetesCluster, now);
             }
         }
     }
 
+    /**
+     * When the rotation of the cluster started, or null if that is not known yet. A rotation writes its start just
+     * after entering the state; that detail is never written here, as it would race with it. When the rotation was
+     * first seen is noted instead, to time a rotation that died in between. The rotation may have only just entered
+     * the state, or just finished, so it is timed from now only if it is still interrupted.
+     */
+    private Long getRotationStart(KubernetesClusterVO kubernetesCluster, Date now) {
+        Long started = getLongDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.ROTATION_STARTED_DETAIL);
+        if (started == null) {
+            started = getLongDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.ROTATION_SEEN_DETAIL);
+        }
+        if (started == null && isRotationStillInterrupted(kubernetesCluster)) {
+            kubernetesClusterDetailsDao.addDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.ROTATION_SEEN_DETAIL, String.valueOf(now.getTime()), false);
+        }
+        return started;
+    }
+
+    /**
+     * Whether the cluster is still RotatingCertificates without a rotation running on this management server.
+     */
+    private boolean isRotationStillInterrupted(KubernetesCluster kubernetesCluster) {
+        KubernetesClusterVO current = kubernetesClusterDao.findById(kubernetesCluster.getId());
+        return current != null && KubernetesCluster.State.RotatingCertificates.equals(current.getState())
+                && !KubernetesClusterCertificateWorker.isRotationActive(kubernetesCluster.getId());
+    }
+
+    private void failInterruptedCertificateRotation(KubernetesClusterVO kubernetesCluster, Date now) {
+        if (!stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed)) {
+            return;
+        }
+        logger.warn("Certificate rotation of Kubernetes cluster {} did not finish, moved it to Alert", kubernetesCluster);
+        kubernetesClusterDetailsDao.removeDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.ROTATION_STARTED_DETAIL);
+        kubernetesClusterDetailsDao.removeDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.ROTATION_OWNER_DETAIL);
+        kubernetesClusterDetailsDao.removeDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.ROTATION_SEEN_DETAIL);
+        kubernetesClusterDetailsDao.addDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.ROTATION_FAILED_DETAIL, String.valueOf(now.getTime()), false);
+        createCertificateWorker(kubernetesCluster).sendAlert(
+                String.format("Certificate rotation of Kubernetes cluster %s did not finish", kubernetesCluster.getName()),
+                String.format("The certificate rotation of Kubernetes cluster %s was interrupted, possibly by a management server restart. " +
+                        "Check the cluster and run rotateKubernetesClusterCertificates again", kubernetesCluster.getName()));
+    }
+
+    /**
+     * Checks the expiry of the cluster's certificates once per check interval, alerts on the ones that expire soon and
+     * renews them automatically when that is due. The check is recorded before it runs, so an unreachable cluster is
+     * retried at the next interval, not on every pass.
+     */
     protected void processKubernetesClusterCertificates(KubernetesCluster kubernetesCluster, Date now) {
-        Integer checkIntervalHours = KubernetesClusterCertificateCheckInterval.value();
-        if (checkIntervalHours == null || checkIntervalHours <= 0) {
+        if (!isCertificateCheckDue(kubernetesCluster, now)) {
             return;
         }
-        Long lastCheck = getLongDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.CERTIFICATE_CHECK_DETAIL);
-        if (lastCheck != null && now.getTime() - lastCheck < TimeUnit.HOURS.toMillis(checkIntervalHours)) {
-            return;
-        }
-        KubernetesSupportedVersion version = kubernetesSupportedVersionDao.findById(kubernetesCluster.getKubernetesVersionId());
-        if (!KubernetesClusterCertificateWorker.isCertificateManagementSupported(version)) {
-            logger.debug("Skipping the certificate expiry check of Kubernetes cluster {}, its Kubernetes version is older than {}",
-                    kubernetesCluster, KubernetesClusterCertificateUtil.MIN_KUBERNETES_VERSION_CERTIFICATES_SUPPORT);
-            return;
-        }
-        // Recorded before checking, so an unreachable cluster is retried at the next interval, not on every pass
         kubernetesClusterDetailsDao.addDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.CERTIFICATE_CHECK_DETAIL, String.valueOf(now.getTime()), false);
 
         KubernetesClusterCertificateWorker worker = createCertificateWorker(kubernetesCluster);
-        CertificateExpiryReport report;
-        try {
-            report = worker.checkCertificateExpiry();
-        } catch (Exception e) {
-            // e.g. no address to reach the cluster on: as unwatched as when every node fails
-            logger.warn("Unable to check the certificate expiry of Kubernetes cluster {}", kubernetesCluster, e);
-            report = new CertificateExpiryReport();
-            report.addUncheckedNode("all control nodes");
-        }
+        CertificateExpiryReport report = checkCertificateExpiry(kubernetesCluster, worker);
         boolean allNodesChecked = report.getUncheckedNodes().isEmpty();
         if (!allNodesChecked) {
             logger.warn("Unable to check the certificate expiry on control nodes {} of Kubernetes cluster {}", report.getUncheckedNodes(), kubernetesCluster);
@@ -3296,45 +3313,93 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             return;
         }
         kubernetesClusterDetailsDao.removeDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.CERTIFICATE_CHECK_FAILED_ALERT_DETAIL);
-        CertificateExpiry firstLeaf = report.getFirstLeafExpiry();
-        CertificateExpiry firstAuthority = report.getFirstAuthorityExpiry();
         logger.info("Kubernetes cluster {}: first control plane certificate to expire is {}, first certificate authority is {}",
-                kubernetesCluster, firstLeaf, firstAuthority);
+                kubernetesCluster, report.getFirstLeafExpiry(), report.getFirstAuthorityExpiry());
 
         int autoRenewDays = Math.min(Objects.requireNonNullElse(KubernetesClusterCertificateAutoRenewDays.valueIn(kubernetesCluster.getAccountId()), 0),
                 KubernetesClusterCertificateUtil.MAX_AUTO_RENEW_DAYS);
         boolean autoRenew = autoRenewDays > 0 && Boolean.TRUE.equals(KubernetesClusterCertificateAutoRenewEnabled.valueIn(kubernetesCluster.getAccountId()));
-        List<Integer> thresholds = KubernetesClusterCertificateUtil.parseAlertThresholds(KubernetesClusterCertificateExpiryAlertDays.value());
-        boolean operatorKubeConfig = firstLeaf != null && firstLeaf.getName().startsWith(KubernetesClusterCertificateUtil.USER_KUBECONFIG_ENTRY_NAME);
-        String leafAdvice;
-        if (operatorKubeConfig) {
-            leafAdvice = "It comes from the operator-supplied /etc/kubernetes/user.conf and must be renewed there.";
-        } else if (firstLeaf != null && firstLeaf.isExternallyManaged()) {
-            leafAdvice = "It is externally managed, so it has to be renewed outside CloudStack.";
+        alertOnCertificateExpiries(kubernetesCluster, worker, report, now,
+                getLeafCertificateAdvice(report, autoRenew, allNodesChecked, autoRenewDays));
+        if (autoRenew) {
+            renewCertificatesIfDue(kubernetesCluster, report, allNodesChecked, autoRenewDays, now);
+        }
+    }
+
+    private boolean isCertificateCheckDue(KubernetesCluster kubernetesCluster, Date now) {
+        Integer checkIntervalHours = KubernetesClusterCertificateCheckInterval.value();
+        if (checkIntervalHours == null || checkIntervalHours <= 0) {
+            return false;
+        }
+        Long lastCheck = getLongDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.CERTIFICATE_CHECK_DETAIL);
+        if (lastCheck != null && now.getTime() - lastCheck < TimeUnit.HOURS.toMillis(checkIntervalHours)) {
+            return false;
+        }
+        KubernetesSupportedVersion version = kubernetesSupportedVersionDao.findById(kubernetesCluster.getKubernetesVersionId());
+        if (!KubernetesClusterCertificateWorker.isCertificateManagementSupported(version)) {
+            logger.debug("Skipping the certificate expiry check of Kubernetes cluster {}, its Kubernetes version is older than {}",
+                    kubernetesCluster, KubernetesClusterCertificateUtil.MIN_KUBERNETES_VERSION_CERTIFICATES_SUPPORT);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Checks the certificate expiry on the control nodes. A failure of the whole check, for example with no address
+     * to reach the cluster on, leaves the cluster as unwatched as when every node fails.
+     */
+    private CertificateExpiryReport checkCertificateExpiry(KubernetesCluster kubernetesCluster, KubernetesClusterCertificateWorker worker) {
+        try {
+            return worker.checkCertificateExpiry();
+        } catch (Exception e) {
+            logger.warn("Unable to check the certificate expiry of Kubernetes cluster {}", kubernetesCluster, e);
+            CertificateExpiryReport report = new CertificateExpiryReport();
+            report.addUncheckedNode("all control nodes");
+            return report;
+        }
+    }
+
+    private String getLeafCertificateAdvice(CertificateExpiryReport report, boolean autoRenew, boolean allNodesChecked, int autoRenewDays) {
+        CertificateExpiry firstLeaf = report.getFirstLeafExpiry();
+        if (firstLeaf != null && firstLeaf.isExternallyManaged()) {
+            return "It is externally managed, so it has to be renewed outside CloudStack.";
         } else if (autoRenew && !allNodesChecked) {
-            leafAdvice = String.format("Automatic renewal is on hold until control nodes %s can be checked; fix their access or run rotateKubernetesClusterCertificates.",
+            return String.format("Automatic renewal is on hold until control nodes %s can be checked; fix their access or run rotateKubernetesClusterCertificates.",
                     report.getUncheckedNodes());
         } else if (autoRenew) {
-            leafAdvice = String.format("They are renewed automatically %d days before they expire while the cluster is Running, or run rotateKubernetesClusterCertificates.",
+            return String.format("They are renewed automatically %d days before they expire while the cluster is Running, or run rotateKubernetesClusterCertificates.",
                     autoRenewDays);
-        } else {
-            leafAdvice = "Run rotateKubernetesClusterCertificates to renew them.";
         }
-        alertOnCertificateExpiry(kubernetesCluster, worker, firstLeaf, thresholds, KubernetesClusterCertificateWorker.CERTIFICATE_ALERT_DETAIL, now,
-                operatorKubeConfig ? "kubeconfig certificate" : "control plane certificate", leafAdvice);
-        alertOnCertificateExpiry(kubernetesCluster, worker, firstAuthority, thresholds, KubernetesClusterCertificateWorker.CA_CERTIFICATE_ALERT_DETAIL, now,
-                "certificate authority", "CloudStack does not rotate certificate authorities; it has to be done by hand.");
+        return "Run rotateKubernetesClusterCertificates to renew them.";
+    }
 
-        // Externally managed certificates can't be renewed by kubeadm and would make every check renew again
+    private void alertOnCertificateExpiries(KubernetesCluster kubernetesCluster, KubernetesClusterCertificateWorker worker,
+            CertificateExpiryReport report, Date now, String leafAdvice) {
+        List<Integer> thresholds = KubernetesClusterCertificateUtil.parseAlertThresholds(KubernetesClusterCertificateExpiryAlertDays.value());
+        alertOnCertificateExpiry(kubernetesCluster, worker, report.getFirstLeafExpiry(), thresholds, KubernetesClusterCertificateWorker.CERTIFICATE_ALERT_DETAIL, now,
+                "control plane certificate", leafAdvice);
+        alertOnCertificateExpiry(kubernetesCluster, worker, report.getUserKubeConfigExpiry(), thresholds, KubernetesClusterCertificateWorker.USER_KUBECONFIG_ALERT_DETAIL,
+                now, "kubeconfig certificate", "It comes from the operator-supplied /etc/kubernetes/user.conf and must be renewed there.");
+        alertOnCertificateExpiry(kubernetesCluster, worker, report.getFirstAuthorityExpiry(), thresholds, KubernetesClusterCertificateWorker.CA_CERTIFICATE_ALERT_DETAIL, now,
+                "certificate authority", "CloudStack does not rotate certificate authorities; it has to be done by hand.");
+    }
+
+    /**
+     * Schedules an automatic rotation once the first renewable leaf certificate is within the renewal period.
+     * Externally managed certificates are not counted: kubeadm can't renew them, so they would make every check renew
+     * again. A cluster in Alert may have nodes down, so renewing it is left to the operator. Nor is a cluster renewed
+     * while a control node can't be reached, as the rotation would renew the reachable nodes and then fail on the
+     * others, leaving the cluster in Alert.
+     */
+    private void renewCertificatesIfDue(KubernetesCluster kubernetesCluster, CertificateExpiryReport report, boolean allNodesChecked,
+            int autoRenewDays, Date now) {
         CertificateExpiry firstRenewable = report.getFirstRenewableLeafExpiry();
-        // a cluster in Alert may have nodes down; renewing it is left to the operator
-        if (firstRenewable == null || !autoRenew || !KubernetesCluster.State.Running.equals(kubernetesCluster.getState()) ||
+        if (firstRenewable == null || !KubernetesCluster.State.Running.equals(kubernetesCluster.getState()) ||
                 !KubernetesClusterCertificateUtil.isAutoRenewDue(KubernetesClusterCertificateUtil.daysUntil(firstRenewable.getExpires(), now), autoRenewDays)) {
             return;
         }
         Long lastFailure = getLongDetail(kubernetesCluster.getId(), KubernetesClusterCertificateWorker.ROTATION_FAILED_DETAIL);
         if (!allNodesChecked) {
-            // the rotation would renew the reachable nodes and then fail on the others, leaving the cluster in Alert
             logger.warn("Not renewing the certificates of Kubernetes cluster {} automatically while control nodes {} can't be reached",
                     kubernetesCluster, report.getUncheckedNodes());
             return;
@@ -3350,14 +3415,14 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
 
     /**
      * Runs the rotation on its own thread, so a renewal that takes minutes holds up neither the expiry checks of the
-     * other clusters nor the scanner lock. The state transition keeps a second rotation of the same cluster out.
+     * other clusters nor the scanner lock. The state transition keeps a second rotation of the same cluster out, and a
+     * renewal still waiting for a thread is not queued again by a later scan.
      */
     protected void scheduleAutomaticRotation(KubernetesCluster kubernetesCluster) {
         if (_certificateRotationExecutor == null) {
             runAutomaticRotation(kubernetesCluster);
             return;
         }
-        // a renewal still waiting for a thread must not be queued again by a later scan
         if (!queuedCertificateRotations.add(kubernetesCluster.getId())) {
             return;
         }
@@ -3477,6 +3542,10 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         return true;
     }
 
+    /**
+     * The certificate scanner is separate from the status scanner, as the SSH checks of many clusters take a while
+     * and must not hold up its 30s passes.
+     */
     @Override
     public boolean start() {
         createNetworkOfferingForKubernetes(DEFAULT_NETWORK_OFFERING_FOR_KUBERNETES_SERVICE_NAME,
@@ -3495,25 +3564,27 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
 
         _gcExecutor.scheduleWithFixedDelay(new KubernetesClusterGarbageCollector(), 300, 300, TimeUnit.SECONDS);
         _stateScanner.scheduleWithFixedDelay(new KubernetesClusterStatusScanner(), 300, 30, TimeUnit.SECONDS);
-        // Separate from the status scanner: SSH checks of many clusters take a while and must not hold up its 30s passes
         _certificateScanner.scheduleWithFixedDelay(new KubernetesClusterCertificateScanner(), 600, CERTIFICATE_SCANNER_INTERVAL_SECONDS, TimeUnit.SECONDS);
 
         return true;
     }
 
+    /**
+     * Running rotations are left to finish; one cut short is recovered by the scanner after a restart. Renewals still
+     * waiting for a thread must not start now; they are scheduled again after the restart. The rotation executor is
+     * shut down before its queue is cleared, as a scanner pass still running may queue a renewal until then.
+     */
     @Override
     public boolean stop() {
-        // running rotations are left to finish; one cut short is recovered by the scanner after a restart
         if (_certificateScanner != null) {
             _certificateScanner.shutdown();
         }
         if (_certificateRotationExecutor != null) {
-            // renewals still waiting for a thread must not start now; they are scheduled again after the restart
+            _certificateRotationExecutor.shutdown();
             if (_certificateRotationExecutor instanceof ThreadPoolExecutor) {
                 ((ThreadPoolExecutor) _certificateRotationExecutor).getQueue().clear();
             }
             queuedCertificateRotations.clear();
-            _certificateRotationExecutor.shutdown();
         }
         return super.stop();
     }

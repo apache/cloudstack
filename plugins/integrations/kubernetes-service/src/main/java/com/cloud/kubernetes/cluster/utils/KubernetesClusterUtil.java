@@ -199,6 +199,10 @@ public class KubernetesClusterUtil {
         return running;
     }
 
+    /**
+     * The wait between two reads of the kubeconfig. A refused connection fails at once, so without it the loop would
+     * spin until the timeout.
+     */
     private static final long KUBE_CONFIG_RETRY_INTERVAL_MS = 5000;
 
     public static String getKubernetesClusterConfig(final KubernetesCluster kubernetesCluster, final String ipAddress, final int port,
@@ -221,7 +225,6 @@ public class KubernetesClusterUtil {
             } catch (Exception e) {
                 LOGGER.warn(String.format("Failed to retrieve kube-config file for Kubernetes cluster %s", kubernetesCluster), e);
             }
-            // a refused connection fails at once; don't spin on it until the timeout
             try {
                 Thread.sleep(Math.max(0, Math.min(KUBE_CONFIG_RETRY_INTERVAL_MS, timeoutTime - System.currentTimeMillis())));
             } catch (InterruptedException e) {

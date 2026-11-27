@@ -117,6 +117,9 @@ public class KubernetesClusterUpgradeWorkerTest {
         return spy;
     }
 
+    /**
+     * The kubeconfig must point at the cluster's public endpoint.
+     */
     @Test
     public void testUpgradeRefreshesTheStoredKubeConfigBeforeCompleting() {
         KubernetesClusterUpgradeWorker spy = prepareUpgrade(true);
@@ -128,7 +131,6 @@ public class KubernetesClusterUpgradeWorkerTest {
         inOrder.verify(spy).upgradeKubernetesClusterNodes();
         inOrder.verify(spy).refreshKubeConfigData(ArgumentMatchers.anyLong());
         inOrder.verify(spy).stateTransitTo(5L, KubernetesCluster.Event.OperationSucceeded);
-        // the kubeconfig must point at the cluster's public endpoint
         Assert.assertEquals("10.1.1.10", spy.apiPublicIpAddress);
     }
 

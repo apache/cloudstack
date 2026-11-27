@@ -62,7 +62,7 @@ public class KubernetesClusterCertificateWorkerTest {
 
     private static final long CLUSTER_ID = 7L;
 
-    // see KubernetesClusterCertificateUtilTest
+    /** See KubernetesClusterCertificateUtilTest. */
     private static final String CHECK_EXPIRATION_OUTPUT =
             "CERTIFICATE                EXPIRES                  RESIDUAL TIME   CERTIFICATE AUTHORITY   EXTERNALLY MANAGED\n" +
             "admin.conf                 Nov 09, 2027 19:52 UTC   364d            ca                      no\n" +
@@ -71,8 +71,10 @@ public class KubernetesClusterCertificateWorkerTest {
             "CERTIFICATE AUTHORITY   EXPIRES                  RESIDUAL TIME   EXTERNALLY MANAGED\n" +
             "ca                      Nov 06, 2036 19:52 UTC   9y              no\n";
     private static final String CLIENT_CERTIFICATE_DATA = "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJnRENDQVNhZ0F3SUJBZ0lKQUtpUVNqdnZrSkN1TUFvR0NDcUdTTTQ5QkFNRE1EUXhGekFWQmdOVkJBb1QNCkRuTjVjM1JsYlRwdFlYTjBaWEp6TVJrd0Z3WURWUVFERXhCcmRXSmxjbTVsZEdWekxXRmtiV2x1TUI0WERUSTINCk1ERXdNVEF3TURBd01Gb1hEVEkzTURFd01qQXdNREF3TUZvd05ERVhNQlVHQTFVRUNoTU9jM2x6ZEdWdE9tMWgNCmMzUmxjbk14R1RBWEJnTlZCQU1URUd0MVltVnlibVYwWlhNdFlXUnRhVzR3V1RBVEJnY3Foa2pPUFFJQkJnZ3ENCmhrak9QUU1CQndOQ0FBUktSTGpVaDlYUGh4R0JvdUFNaFd5MmdmUWJZaG9HbEFwMVFkRDZKQ2tYTTM2YnBCSmINCjB0NGJRblJJU2pmUkpnWDVETHpBOFZhNC96Q3ZhVDdETW1jTG95RXdIekFkQmdOVkhRNEVGZ1FVVndXTXdmU0oNClRHQjBQLzJweDF4Nzh6eEVSQzR3Q2dZSUtvWkl6ajBFQXdNRFNBQXdSUUlnY1F6SGtsNk9WQm52T0tHNUNkNnMNClNxZmtMYU1oMFk1M0ovcHlBOFAwMm9FQ0lRRHB4ZkxEUFl5QzhLRVZvaW5YSUN2clo1SWVJNG5IRFUwYUtGZ2sNCml4ZGIwZz09Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K";
-    // what the combined check command prints: kubeadm's tables, root's kubeconfig certificate line, and nothing for
-    // user.conf when there is none
+    /**
+     * What the combined check command prints: kubeadm's tables, root's kubeconfig certificate line, and nothing for
+     * user.conf when there is none.
+     */
     private static final String CHECK_OUTPUT = CHECK_EXPIRATION_OUTPUT + "----- cks root kubeconfig -----\n" +
             "    client-certificate-data: " + CLIENT_CERTIFICATE_DATA + "\n" +
             "----- cks user kubeconfig -----\n";
@@ -134,6 +136,9 @@ public class KubernetesClusterCertificateWorkerTest {
         scriptFile.delete();
     }
 
+    /**
+     * The API records its own event; only an automatic renewal records one here.
+     */
     @Test
     public void rotationRenewsOneControlNodeAtATimeThenRefreshesTheKubeConfig() {
         Assert.assertTrue(worker.rotateCertificates());
@@ -155,7 +160,6 @@ public class KubernetesClusterCertificateWorkerTest {
         Assert.assertFalse(KubernetesClusterCertificateWorker.isRotationActive(CLUSTER_ID));
         Mockito.verify(worker, Mockito.never()).stateTransitTo(CLUSTER_ID, KubernetesCluster.Event.OperationFailed);
         Mockito.verify(worker, Mockito.never()).sendAlert(ArgumentMatchers.anyString(), ArgumentMatchers.anyString());
-        // the API records its own event; only an automatic renewal records one here
         Mockito.verify(worker, Mockito.never()).recordEvent(ArgumentMatchers.anyString(), ArgumentMatchers.anyString(), ArgumentMatchers.anyString());
         Assert.assertFalse("the local copy of the script is cleaned up", scriptFile.exists());
     }
@@ -167,12 +171,14 @@ public class KubernetesClusterCertificateWorkerTest {
         Mockito.verify(worker).recordEvent(ArgumentMatchers.eq("KUBERNETES.CLUSTER.CERTIFICATES.ROTATE"), ArgumentMatchers.eq("INFO"), ArgumentMatchers.anyString());
     }
 
+    /**
+     * The API's own async job event records the failure; only an automatic renewal records one here.
+     */
     private void assertRotationFailed() {
         try {
             worker.rotateCertificates();
             Assert.fail("rotation should have failed");
-        } catch (CloudRuntimeException e) {
-            // expected
+        } catch (CloudRuntimeException expected) {
         }
         Mockito.verify(worker).stateTransitTo(CLUSTER_ID, KubernetesCluster.Event.OperationFailed);
         Mockito.verify(worker, Mockito.never()).stateTransitTo(CLUSTER_ID, KubernetesCluster.Event.OperationSucceeded);
@@ -181,7 +187,6 @@ public class KubernetesClusterCertificateWorkerTest {
         Mockito.verify(kubernetesClusterDetailsDao).removeDetail(CLUSTER_ID, KubernetesClusterCertificateWorker.ROTATION_STARTED_DETAIL);
         Mockito.verify(kubernetesClusterDetailsDao).removeDetail(CLUSTER_ID, KubernetesClusterCertificateWorker.ROTATION_OWNER_DETAIL);
         Assert.assertFalse(KubernetesClusterCertificateWorker.isRotationActive(CLUSTER_ID));
-        // the API's own async job event records the failure; only an automatic renewal records one here
         Mockito.verify(worker, Mockito.never()).recordEvent(ArgumentMatchers.anyString(), ArgumentMatchers.anyString(), ArgumentMatchers.anyString());
     }
 
@@ -193,9 +198,11 @@ public class KubernetesClusterCertificateWorkerTest {
         Mockito.verify(worker).recordEvent(ArgumentMatchers.eq("KUBERNETES.CLUSTER.CERTIFICATES.ROTATE"), ArgumentMatchers.eq("ERROR"), ArgumentMatchers.anyString());
     }
 
+    /**
+     * The certificates have expired: with stacked etcd no node gets quorum until all are renewed.
+     */
     @Test
     public void rotationOfAnUnreachableClusterRenewsEveryNodeBeforeWaiting() {
-        // expired certificates: with stacked etcd no node gets quorum until all are renewed
         Mockito.doReturn(true).when(worker).areCertificatesExpired(ArgumentMatchers.anyList());
 
         Assert.assertTrue(worker.rotateCertificates());
@@ -211,10 +218,12 @@ public class KubernetesClusterCertificateWorkerTest {
         inOrder.verify(worker).stateTransitTo(CLUSTER_ID, KubernetesCluster.Event.OperationSucceeded);
     }
 
+    /**
+     * A second rotation starts while the first renews node 0.
+     */
     @Test
     public void secondRotationOfTheSameClusterIsRefusedWithoutDisturbingTheFirst() {
         Mockito.doAnswer(invocation -> {
-            // a second rotation starts while the first renews node 0
             Assert.assertThrows(CloudRuntimeException.class, () -> worker.rotateCertificates());
             Assert.assertTrue(KubernetesClusterCertificateWorker.isRotationActive(CLUSTER_ID));
             return true;
@@ -225,6 +234,9 @@ public class KubernetesClusterCertificateWorkerTest {
         Assert.assertFalse(KubernetesClusterCertificateWorker.isRotationActive(CLUSTER_ID));
     }
 
+    /**
+     * Whatever else put the cluster in Alert hasn't been checked; the status scanner reconciles it to Running.
+     */
     @Test
     public void rotationFromAlertReturnsToAlertForTheStatusScanner() {
         KubernetesClusterVO alertCluster = Mockito.mock(KubernetesClusterVO.class);
@@ -233,7 +245,6 @@ public class KubernetesClusterCertificateWorkerTest {
 
         Assert.assertTrue(worker.rotateCertificates());
 
-        // whatever else put it in Alert hasn't been checked; the status scanner reconciles it to Running
         Mockito.verify(worker).stateTransitTo(CLUSTER_ID, KubernetesCluster.Event.OperationFailed);
         Mockito.verify(worker, Mockito.never()).stateTransitTo(CLUSTER_ID, KubernetesCluster.Event.OperationSucceeded);
         Mockito.verify(worker, Mockito.never()).sendAlert(ArgumentMatchers.anyString(), ArgumentMatchers.anyString());
@@ -241,9 +252,12 @@ public class KubernetesClusterCertificateWorkerTest {
                 ArgumentMatchers.eq(KubernetesClusterCertificateWorker.ROTATION_FAILED_DETAIL), ArgumentMatchers.anyString(), ArgumentMatchers.anyBoolean());
     }
 
+    /**
+     * The cluster was taken meanwhile, for example moved to Alert as an interrupted rotation by another management
+     * server, and maybe retried since.
+     */
     @Test
     public void rotationLeavesAClusterTakenMeanwhileInItsState() {
-        // e.g. moved to Alert as an interrupted rotation by another management server, and maybe retried since
         worker.setAutomatic(true);
         Mockito.doReturn(false).when(worker).isStillOwnRotation();
         Assert.assertTrue(worker.rotateCertificates());
@@ -333,6 +347,9 @@ public class KubernetesClusterCertificateWorkerTest {
         Mockito.verify(worker, Mockito.never()).renewCertificatesOnControlNode(ArgumentMatchers.any(UserVm.class), ArgumentMatchers.anyInt());
     }
 
+    /**
+     * A refused request leaves the running rotation's bookkeeping alone.
+     */
     @Test
     public void rotationIsRefusedUnlessTheClusterCanTransitionFromRunning() {
         Mockito.doReturn(false).when(worker).stateTransitTo(CLUSTER_ID, KubernetesCluster.Event.CertificateRotationRequested);
@@ -342,7 +359,6 @@ public class KubernetesClusterCertificateWorkerTest {
         Mockito.verify(worker, Mockito.never()).renewCertificatesOnControlNode(ArgumentMatchers.any(UserVm.class), ArgumentMatchers.anyInt());
         Mockito.verify(worker, Mockito.never()).stateTransitTo(CLUSTER_ID, KubernetesCluster.Event.OperationFailed);
         Mockito.verify(worker, Mockito.never()).sendAlert(ArgumentMatchers.anyString(), ArgumentMatchers.anyString());
-        // a refused request leaves the running rotation's bookkeeping alone
         Mockito.verify(kubernetesClusterDetailsDao, Mockito.never()).addDetail(ArgumentMatchers.anyLong(), ArgumentMatchers.anyString(),
                 ArgumentMatchers.anyString(), ArgumentMatchers.anyBoolean());
         Mockito.verify(kubernetesClusterDetailsDao, Mockito.never()).removeDetail(ArgumentMatchers.anyLong(), ArgumentMatchers.anyString());
@@ -394,9 +410,13 @@ public class KubernetesClusterCertificateWorkerTest {
         Mockito.when(kubernetesClusterDetailsDao.findDetail(CLUSTER_ID, KubernetesClusterActionWorker.KUBE_CONFIG_DATA_DETAIL)).thenReturn(detail);
     }
 
+    /**
+     * The stored kubeconfig's certificate expires in Jan 2027, the cluster's admin.conf in Nov 2027. Each of the two
+     * nodes reports 3 certificates from kubeadm and root's kubeconfig; root's kubeconfig expires first, and renewing
+     * syncs it with admin.conf.
+     */
     @Test
     public void checkReadsEveryControlNodeAndRefreshesAStaleStoredKubeConfig() throws Exception {
-        // the stored kubeconfig's certificate expires in Jan 2027, the cluster's admin.conf in Nov 2027
         storeKubeConfig(CLIENT_CERTIFICATE_DATA);
         Mockito.doReturn(new Pair<>("10.1.1.1", 2222)).when(worker).getControlNodeSshEndpoint(control1, 0);
         Mockito.doReturn(new Pair<>("10.1.1.1", 2223)).when(worker).getControlNodeSshEndpoint(control2, 1);
@@ -409,9 +429,7 @@ public class KubernetesClusterCertificateWorkerTest {
         CertificateExpiryReport report = worker.checkCertificateExpiry();
 
         Assert.assertEquals(List.of("cks-control-3"), report.getUncheckedNodes());
-        // 3 certificates from kubeadm and root's kubeconfig, on two nodes
         Assert.assertEquals(8, report.getEntries().size());
-        // root's kubeconfig expires first: renewing syncs it with admin.conf
         Assert.assertEquals("/root/.kube/config on cks-control-1", report.getFirstLeafExpiry().getName());
         Assert.assertEquals("ca on cks-control-1", report.getFirstAuthorityExpiry().getName());
         Mockito.verify(worker).refreshKubeConfigData(ArgumentMatchers.anyLong());
@@ -427,9 +445,12 @@ public class KubernetesClusterCertificateWorkerTest {
         Assert.assertEquals(List.of("all control nodes"), report.getUncheckedNodes());
     }
 
+    /**
+     * getKubernetesClusterConfig hands out user.conf; its certificate is the one stored, so nothing is stale. A
+     * user.conf without a client certificate (for example a token) can't be compared, so it is left alone too.
+     */
     @Test
     public void checkComparesTheStoredKubeConfigWithUserConfWhenThereIsOne() throws Exception {
-        // getKubernetesClusterConfig hands out user.conf; its certificate is the one stored, so nothing is stale
         storeKubeConfig(CLIENT_CERTIFICATE_DATA);
         String withUserConf = CHECK_OUTPUT + "user.conf present\n    client-certificate-data: " + CLIENT_CERTIFICATE_DATA + "\n";
         Mockito.doReturn(new Pair<>("10.1.1.1", 2222)).when(worker).getControlNodeSshEndpoint(control1, 0);
@@ -446,13 +467,16 @@ public class KubernetesClusterCertificateWorkerTest {
         Assert.assertFalse(report.getFirstRenewableLeafExpiry().getName().startsWith(KubernetesClusterCertificateUtil.USER_KUBECONFIG_ENTRY_NAME));
         Mockito.verify(worker, Mockito.never()).refreshKubeConfigData(ArgumentMatchers.anyLong());
 
-        // a user.conf without a client certificate (e.g. a token) can't be compared, so it is left alone too
         Mockito.doReturn(new Pair<>(true, CHECK_OUTPUT + "user.conf present\n")).when(worker).runOnNode(ArgumentMatchers.anyString(), ArgumentMatchers.anyInt(),
                 ArgumentMatchers.anyString(), ArgumentMatchers.anyInt());
         worker.checkCertificateExpiry();
         Mockito.verify(worker, Mockito.never()).refreshKubeConfigData(ArgumentMatchers.anyLong());
     }
 
+    /**
+     * An expired admin client certificate breaks no control plane component, so it is no reason to restart every node
+     * at once. The first node may already be renewed by an interrupted rescue while the second is still expired.
+     */
     @Test
     public void expiryForRescueLooksAtEveryControlNode() throws Exception {
         String expired = CHECK_EXPIRATION_OUTPUT.replace("apiserver                  Nov 09, 2027 19:52 UTC   364d     ",
@@ -471,7 +495,6 @@ public class KubernetesClusterCertificateWorkerTest {
 
         Assert.assertFalse(worker.areCertificatesExpired(nodes));
 
-        // an expired admin client certificate breaks no control plane component: no reason to restart every node at once
         String adminExpired = CHECK_EXPIRATION_OUTPUT.replace("admin.conf                 Nov 09, 2027 19:52 UTC   364d     ",
                 "admin.conf                 Jan 01, 2020 00:00 UTC   <invalid>");
         Assert.assertNotEquals(CHECK_EXPIRATION_OUTPUT, adminExpired);
@@ -479,7 +502,6 @@ public class KubernetesClusterCertificateWorkerTest {
                 ArgumentMatchers.anyString(), ArgumentMatchers.anyInt());
         Assert.assertFalse(worker.areCertificatesExpired(nodes));
 
-        // the first node already renewed by an interrupted rescue, the second still expired
         Mockito.doReturn(new Pair<>(false, expired)).when(worker).runOnNode(ArgumentMatchers.eq("10.1.1.1"), ArgumentMatchers.eq(2223),
                 ArgumentMatchers.anyString(), ArgumentMatchers.anyInt());
         Assert.assertTrue(worker.areCertificatesExpired(nodes));
@@ -539,6 +561,11 @@ public class KubernetesClusterCertificateWorkerTest {
         return rule;
     }
 
+    /**
+     * On a directly reachable network the endpoint is the VM's own address. Behind the cluster public IP it is the VM's
+     * SSH port forwarding rule on that IP, not a user's on another one. With no rule (an external load balancer) it is
+     * by position.
+     */
     @Test
     public void controlNodeSshEndpoint() {
         PortForwardingRulesDao portForwardingRulesDao = Mockito.mock(PortForwardingRulesDao.class);
@@ -555,12 +582,10 @@ public class KubernetesClusterCertificateWorkerTest {
         Mockito.when(control2.getId()).thenReturn(102L);
         Mockito.when(control2.getPrivateIpAddress()).thenReturn("10.1.1.12");
 
-        // directly reachable network: the VM's own address
         worker.publicIpAddress = "10.1.1.11";
         worker.sshPort = 22;
         Assert.assertEquals(new Pair<>("10.1.1.12", 22), worker.getControlNodeSshEndpoint(control2, 1));
 
-        // behind the cluster public IP: the VM's SSH port forwarding rule on that IP, not a user's on another one
         worker.publicIpAddress = "192.0.2.10";
         worker.sshPort = 2222;
         PortForwardingRuleVO revoked = sshRule(1L, 2223, 22);
@@ -569,7 +594,6 @@ public class KubernetesClusterCertificateWorkerTest {
         Mockito.when(portForwardingRulesDao.listByVm(102L)).thenReturn(rules);
         Assert.assertEquals(new Pair<>("192.0.2.10", 2224), worker.getControlNodeSshEndpoint(control2, 1));
 
-        // no rule (external load balancer): by position
         Mockito.when(portForwardingRulesDao.listByVm(101L)).thenReturn(Collections.emptyList());
         Assert.assertEquals(new Pair<>("192.0.2.10", 2222), worker.getControlNodeSshEndpoint(control1, 0));
         Assert.assertEquals(new Pair<>("192.0.2.10", 2223), worker.getControlNodeSshEndpoint(control1, 1));

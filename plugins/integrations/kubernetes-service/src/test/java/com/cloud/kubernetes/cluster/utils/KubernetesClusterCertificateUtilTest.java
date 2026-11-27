@@ -31,7 +31,7 @@ import com.cloud.kubernetes.cluster.utils.KubernetesClusterCertificateUtil.Certi
 
 public class KubernetesClusterCertificateUtilTest {
 
-    // Output of kubeadm v1.31 on a stacked etcd control node
+    /** Output of kubeadm v1.31 on a stacked etcd control node. */
     static final String CHECK_EXPIRATION_OUTPUT =
             "[check-expiration] Reading configuration from the cluster...\n" +
             "[check-expiration] FYI: You can look at this config file with 'kubectl -n kube-system get cm kubeadm-config -o yaml'\n" +
@@ -54,7 +54,7 @@ public class KubernetesClusterCertificateUtilTest {
             "etcd-ca                 Nov 06, 2036 19:52 UTC   9y              no      \n" +
             "front-proxy-ca          Mar 03, 2035 10:00 UTC   8y              no      \n";
 
-    // Certificate of a kubeconfig user, valid until Jan 2 00:00:00 2027 GMT
+    /** Certificate of a kubeconfig user, valid until Jan 2 00:00:00 2027 GMT. */
     static final String CLIENT_CERTIFICATE_DATA = "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJnRENDQVNhZ0F3SUJBZ0lKQUtpUVNqdnZrSkN1TUFvR0NDcUdTTTQ5QkFNRE1EUXhGekFWQmdOVkJBb1QNCkRuTjVjM1JsYlRwdFlYTjBaWEp6TVJrd0Z3WURWUVFERXhCcmRXSmxjbTVsZEdWekxXRmtiV2x1TUI0WERUSTINCk1ERXdNVEF3TURBd01Gb1hEVEkzTURFd01qQXdNREF3TUZvd05ERVhNQlVHQTFVRUNoTU9jM2x6ZEdWdE9tMWgNCmMzUmxjbk14R1RBWEJnTlZCQU1URUd0MVltVnlibVYwWlhNdFlXUnRhVzR3V1RBVEJnY3Foa2pPUFFJQkJnZ3ENCmhrak9QUU1CQndOQ0FBUktSTGpVaDlYUGh4R0JvdUFNaFd5MmdmUWJZaG9HbEFwMVFkRDZKQ2tYTTM2YnBCSmINCjB0NGJRblJJU2pmUkpnWDVETHpBOFZhNC96Q3ZhVDdETW1jTG95RXdIekFkQmdOVkhRNEVGZ1FVVndXTXdmU0oNClRHQjBQLzJweDF4Nzh6eEVSQzR3Q2dZSUtvWkl6ajBFQXdNRFNBQXdSUUlnY1F6SGtsNk9WQm52T0tHNUNkNnMNClNxZmtMYU1oMFk1M0ovcHlBOFAwMm9FQ0lRRHB4ZkxEUFl5QzhLRVZvaW5YSUN2clo1SWVJNG5IRFUwYUtGZ2sNCml4ZGIwZz09Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K";
     static final Date CLIENT_CERTIFICATE_EXPIRY = utc(2027, 1, 2, 0, 0);
 
@@ -160,10 +160,12 @@ public class KubernetesClusterCertificateUtilTest {
         Assert.assertNull(report.getFirstAuthorityExpiry());
     }
 
+    /**
+     * The input is what ROOT_KUBECONFIG_CERTIFICATE_COMMAND prints.
+     */
     @Test
     public void kubeConfigClientCertificateExpiry() {
         Assert.assertEquals(CLIENT_CERTIFICATE_EXPIRY, KubernetesClusterCertificateUtil.getKubeConfigClientCertificateExpiry(kubeConfig(CLIENT_CERTIFICATE_DATA)));
-        // what ROOT_KUBECONFIG_CERTIFICATE_COMMAND prints
         Assert.assertEquals(CLIENT_CERTIFICATE_EXPIRY, KubernetesClusterCertificateUtil.getKubeConfigClientCertificateExpiry(
                 "    client-certificate-data: " + CLIENT_CERTIFICATE_DATA + "\n"));
     }
@@ -184,32 +186,35 @@ public class KubernetesClusterCertificateUtilTest {
         Assert.assertTrue(KubernetesClusterCertificateUtil.parseAlertThresholds(null).isEmpty());
     }
 
+    /**
+     * Once 60 has been alerted, nothing is due until 30 is reached. A certificate first seen inside both windows alerts
+     * once, for the smaller threshold. Expiry itself alerts once more, after the thresholds.
+     */
     @Test
     public void thresholdToAlert() {
         List<Integer> thresholds = Arrays.asList(60, 30);
         Assert.assertNull(KubernetesClusterCertificateUtil.getThresholdToAlert(61, thresholds, null));
         Assert.assertEquals(Integer.valueOf(60), KubernetesClusterCertificateUtil.getThresholdToAlert(60, thresholds, null));
-        // already alerted for 60: nothing until 30 is reached
         Assert.assertNull(KubernetesClusterCertificateUtil.getThresholdToAlert(45, thresholds, 60));
         Assert.assertEquals(Integer.valueOf(30), KubernetesClusterCertificateUtil.getThresholdToAlert(30, thresholds, 60));
         Assert.assertNull(KubernetesClusterCertificateUtil.getThresholdToAlert(10, thresholds, 30));
-        // first seen inside both windows: one alert, for the smaller threshold
         Assert.assertEquals(Integer.valueOf(30), KubernetesClusterCertificateUtil.getThresholdToAlert(12, thresholds, null));
-        // expiry itself alerts once more, after the thresholds
         Assert.assertEquals(Integer.valueOf(0), KubernetesClusterCertificateUtil.getThresholdToAlert(-3, thresholds, null));
         Assert.assertEquals(Integer.valueOf(0), KubernetesClusterCertificateUtil.getThresholdToAlert(-3, thresholds, 30));
         Assert.assertNull(KubernetesClusterCertificateUtil.getThresholdToAlert(-10, thresholds, 0));
         Assert.assertNull(KubernetesClusterCertificateUtil.getThresholdToAlert(5, Collections.emptyList(), null));
     }
 
+    /**
+     * A renewal moves the expiry, so the thresholds start over. Another control node's copy, renewed minutes apart, is
+     * the same expiry.
+     */
     @Test
     public void alertStateIsTiedToTheExpiryDate() {
         Date expiry = utc(2027, 1, 2, 0, 0);
         String state = KubernetesClusterCertificateUtil.buildAlertState(expiry, 30);
         Assert.assertEquals(Integer.valueOf(30), KubernetesClusterCertificateUtil.getLastAlertedThreshold(state, expiry));
-        // renewed: the expiry moved, so the thresholds start over
         Assert.assertNull(KubernetesClusterCertificateUtil.getLastAlertedThreshold(state, utc(2028, 1, 2, 0, 0)));
-        // another control node's copy, renewed minutes apart, is the same expiry
         Assert.assertEquals(Integer.valueOf(30), KubernetesClusterCertificateUtil.getLastAlertedThreshold(state, utc(2027, 1, 2, 0, 7)));
         Assert.assertEquals(Integer.valueOf(30), KubernetesClusterCertificateUtil.getLastAlertedThreshold(state, utc(2026, 12, 30, 0, 0)));
         Assert.assertNull(KubernetesClusterCertificateUtil.getLastAlertedThreshold(null, expiry));
@@ -217,6 +222,9 @@ public class KubernetesClusterCertificateUtilTest {
         Assert.assertNull(KubernetesClusterCertificateUtil.getLastAlertedThreshold("1:x", expiry));
     }
 
+    /**
+     * The renewal period is capped, so a freshly renewed certificate (about 365 days) is never due again right away.
+     */
     @Test
     public void daysUntilAndAutoRenew() {
         Date now = utc(2026, 11, 9, 12, 0);
@@ -229,7 +237,6 @@ public class KubernetesClusterCertificateUtilTest {
         Assert.assertTrue(KubernetesClusterCertificateUtil.isAutoRenewDue(-2, 30));
         Assert.assertFalse(KubernetesClusterCertificateUtil.isAutoRenewDue(31, 30));
         Assert.assertFalse(KubernetesClusterCertificateUtil.isAutoRenewDue(5, 0));
-        // capped, so a freshly renewed certificate (about 365 days) is never due again right away
         Assert.assertFalse(KubernetesClusterCertificateUtil.isAutoRenewDue(364, 400));
         Assert.assertTrue(KubernetesClusterCertificateUtil.isAutoRenewDue(180, 400));
     }

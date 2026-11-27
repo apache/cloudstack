@@ -791,6 +791,9 @@ public class KubernetesClusterActionWorker {
     }
 
     /**
+     * A cluster created before the control node flag was recorded has its control nodes found by position, after any
+     * etcd nodes.
+     *
      * @return the control node VMs of the cluster, ordered by VM ID, which is the order they were created and
      * received their SSH port forwarding rules in
      */
@@ -801,7 +804,6 @@ public class KubernetesClusterActionWorker {
         if (CollectionUtils.isNotEmpty(vmMaps)) {
             controlVmIds = vmMaps.stream().map(KubernetesClusterVmMapVO::getVmId).sorted().collect(Collectors.toList());
         } else {
-            // clusters created before the control node flag was recorded: by position, after any etcd nodes
             List<KubernetesClusterVmMapVO> allVmMaps = kubernetesClusterVmMapDao.listByClusterId(kubernetesCluster.getId());
             if (CollectionUtils.isEmpty(allVmMaps)) {
                 return controlVms;
@@ -827,7 +829,8 @@ public class KubernetesClusterActionWorker {
      * set. On directly reachable (shared or routed) networks it is the VM's own address. Otherwise it is the cluster's
      * public IP with the port of the SSH port forwarding rule of the VM, falling back to the port assigned by position
      * (control nodes are the first nodes behind {@link #CLUSTER_NODES_DEFAULT_START_SSH_PORT}) when there is no rule,
-     * e.g. behind an external load balancer.
+     * e.g. behind an external load balancer. Only the cluster's own rule counts, not one a user added on another
+     * public IP.
      */
     protected Pair<String, Integer> getControlNodeSshEndpoint(UserVm vm, int controlNodeIndex) {
         if (sshPort == DEFAULT_SSH_PORT) {
@@ -839,7 +842,6 @@ public class KubernetesClusterActionWorker {
                 if (rule.getDestinationPortStart() != DEFAULT_SSH_PORT || rule.getState() == FirewallRule.State.Revoke) {
                     continue;
                 }
-                // only the cluster's own rule, not one a user added on another public IP
                 IPAddressVO ruleIp = ipAddressDao.findById(rule.getSourceIpAddressId());
                 if (ruleIp != null && publicIpAddress.equals(ruleIp.getAddress().addr())) {
                     return new Pair<>(publicIpAddress, rule.getSourcePortStart());
