@@ -16,6 +16,8 @@
 // under the License.
 package com.cloud.network.guru;
 
+import org.apache.cloudstack.api.command.user.network.UpdateNetworkCmd;
+
 import com.cloud.deploy.DeployDestination;
 import com.cloud.deploy.DeploymentPlan;
 import com.cloud.exception.ConcurrentOperationException;
@@ -218,5 +220,17 @@ public interface NetworkGuru extends Adapter {
 
     default boolean update(Network network, String prevNetworkName) {
         return true;
+    }
+
+    /**
+     * Called by updateNetwork after its own checks of the offering and before anything is
+     * stored, so that a guru can refuse an update its networks cannot take.
+     *
+     * @param network the network as it is now
+     * @param newOffering the offering the network is moving to, or null when it keeps its offering
+     * @param cmd the update asked for (guestvmcidr, changecidr, sourcenatip, ...)
+     * @throws com.cloud.exception.InvalidParameterValueException to refuse the update
+     */
+    default void validateNetworkUpdate(Network network, NetworkOffering newOffering, UpdateNetworkCmd cmd) {
     }
 }
