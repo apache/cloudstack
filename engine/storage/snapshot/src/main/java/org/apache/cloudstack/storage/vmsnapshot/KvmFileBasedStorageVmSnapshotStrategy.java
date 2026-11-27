@@ -226,7 +226,6 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
         VMSnapshotVO vmSnapshotBeingReverted = (VMSnapshotVO) vmSnapshot;
         Long hostId = pickHostForUefiNvramAwareDiskOnlySnapshot(userVm, "revert");
         validateHostSupportsUefiNvramAwareDiskOnlySnapshots(hostId, userVm, "revert");
-        validateHostSupportsMemorySnapshot(hostId, vmSnapshot, "revert");
 
         transitStateWithoutThrow(vmSnapshotBeingReverted, VMSnapshot.Event.RevertRequested);
 
@@ -603,7 +602,6 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
 
         Long hostId = pickHostForUefiNvramAwareDiskOnlySnapshot(userVm, "create");
         validateHostSupportsUefiNvramAwareDiskOnlySnapshots(hostId, userVm, "create");
-        validateHostSupportsMemorySnapshot(hostId, vmSnapshot, "create");
         VMSnapshotVO vmSnapshotVO = (VMSnapshotVO) vmSnapshot;
         List<VolumeObjectTO> volumeTOs = vmSnapshotHelper.getVolumeTOList(userVm.getId());
 
@@ -866,16 +864,6 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
         return memoryDetail != null ? memoryDetail.getValue() : null;
     }
 
-    protected void validateHostSupportsMemorySnapshot(Long hostId, VMSnapshot vmSnapshot, String operation) {
-        if (!VMSnapshot.Type.DiskAndMemory.equals(vmSnapshot.getType())) {
-            return;
-        }
-        if (!isHostCapabilityEnabled(hostId, Host.HOST_KVM_VM_SNAPSHOT_MEMORY)) {
-            throw new CloudRuntimeException(String.format("Cannot %s a VM snapshot with memory on host [%s] because the host does not advertise support for it. Upgrade the KVM agent and retry.",
-                    operation, hostId));
-        }
-    }
-
     protected String getNvramSnapshotPath(VMSnapshotVO vmSnapshot) {
         VMSnapshotDetailsVO nvramDetail = vmSnapshotDetailsDao.findDetail(vmSnapshot.getId(), KVM_FILE_BASED_STORAGE_SNAPSHOT_NVRAM);
         return nvramDetail != null ? nvramDetail.getValue() : null;
@@ -914,9 +902,6 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
         List<String> requiredCapabilities = new ArrayList<>();
         if (StringUtils.isNotBlank(getNvramSnapshotPath(vmSnapshotVO))) {
             requiredCapabilities.add(Host.HOST_KVM_DISK_ONLY_VM_SNAPSHOT_NVRAM);
-        }
-        if (StringUtils.isNotBlank(getMemorySnapshotPath(vmSnapshotVO))) {
-            requiredCapabilities.add(Host.HOST_KVM_VM_SNAPSHOT_MEMORY);
         }
         if (requiredCapabilities.isEmpty()) {
             return selectedHostId;
