@@ -4070,21 +4070,6 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
         _accountMgr.checkAccess(callerAccount, AccessType.OperateEntry, true, network);
         _accountMgr.checkAccess(_accountMgr.getActiveAccountById(network.getAccountId()), offering, _dcDao.findById(network.getDataCenterId()));
 
-        restartNetwork |= checkAndUpdateRouterSourceNatIp(cmd, network);
-
-        if (cmd instanceof UpdateNetworkCmdByAdmin) {
-            final Boolean hideIpAddressUsage = ((UpdateNetworkCmdByAdmin) cmd).getHideIpAddressUsage();
-            if (hideIpAddressUsage != null) {
-                final NetworkDetailVO detail = _networkDetailsDao.findDetail(network.getId(), Network.hideIpAddressUsage);
-                if (detail != null) {
-                    detail.setValue(hideIpAddressUsage.toString());
-                    _networkDetailsDao.update(detail.getId(), detail);
-                } else {
-                    _networkDetailsDao.persist(new NetworkDetailVO(network.getId(), Network.hideIpAddressUsage, hideIpAddressUsage.toString(), false));
-                }
-            }
-        }
-
         if (name != null) {
             network.setName(name);
         }
@@ -4099,17 +4084,6 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
 
         if (keepMacAddressOnPublicNic != null) {
             network.setKeepMacAddressOnPublicNic(getAndValidateSupportForKeepMacAddressOnPublicNicParameter(keepMacAddressOnPublicNic, offering));
-        }
-
-        // display flag is not null and has changed
-        if (displayNetwork != null && displayNetwork != network.getDisplayNetwork()) {
-            // Update resource count if it needs to be updated
-            NetworkOffering networkOffering = _networkOfferingDao.findById(network.getNetworkOfferingId());
-            if (_networkMgr.isResourceCountUpdateNeeded(networkOffering)) {
-                _resourceLimitMgr.changeResourceCount(network.getAccountId(), Resource.ResourceType.network, displayNetwork);
-            }
-
-            network.setDisplayNetwork(displayNetwork);
         }
 
         // network offering and domain suffix can be updated for Isolated networks only in 3.0
@@ -4175,6 +4149,35 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
                 //Setting the new network's isReduntant to the new network offering's RedundantRouter.
                 network.setRedundant(_networkOfferingDao.findById(networkOfferingId).isRedundantRouter());
             }
+        }
+
+        // the guru sees the update before anything below is stored
+        validateUpdateWithGuru(network, networkOfferingChanged ? networkOffering : null, cmd);
+
+        restartNetwork |= checkAndUpdateRouterSourceNatIp(cmd, network);
+
+        if (cmd instanceof UpdateNetworkCmdByAdmin) {
+            final Boolean hideIpAddressUsage = ((UpdateNetworkCmdByAdmin) cmd).getHideIpAddressUsage();
+            if (hideIpAddressUsage != null) {
+                final NetworkDetailVO detail = _networkDetailsDao.findDetail(network.getId(), Network.hideIpAddressUsage);
+                if (detail != null) {
+                    detail.setValue(hideIpAddressUsage.toString());
+                    _networkDetailsDao.update(detail.getId(), detail);
+                } else {
+                    _networkDetailsDao.persist(new NetworkDetailVO(network.getId(), Network.hideIpAddressUsage, hideIpAddressUsage.toString(), false));
+                }
+            }
+        }
+
+        // display flag is not null and has changed
+        if (displayNetwork != null && displayNetwork != network.getDisplayNetwork()) {
+            // Update resource count if it needs to be updated
+            NetworkOffering currentOffering = _networkOfferingDao.findById(network.getNetworkOfferingId());
+            if (_networkMgr.isResourceCountUpdateNeeded(currentOffering)) {
+                _resourceLimitMgr.changeResourceCount(network.getAccountId(), Resource.ResourceType.network, displayNetwork);
+            }
+
+            network.setDisplayNetwork(displayNetwork);
         }
 
         restartNetwork |= checkAndUpdateNetworkDns(network, networkOfferingChanged ? networkOffering : oldNtwkOff, ip4Dns1, ip4Dns2,
@@ -5061,6 +5064,14 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
         }
 
         return canIpsUseOffering(publicIps, newNetworkOfferingId);
+    }
+
+    /** Lets the network's guru refuse an update before anything of it is stored. */
+    protected void validateUpdateWithGuru(Network network, NetworkOffering newOffering, UpdateNetworkCmd cmd) {
+        NetworkGuru guru = AdapterBase.getAdapterByName(_networkGurus, network.getGuruName());
+        if (guru != null) {
+            guru.validateNetworkUpdate(network, newOffering, cmd);
+        }
     }
 
     protected boolean canUpgrade(Network network, long oldNetworkOfferingId, long newNetworkOfferingId) {
