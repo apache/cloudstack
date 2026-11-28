@@ -59,7 +59,7 @@ fixed only when it is being changed anyway.
 | Reuse the helper that exists before writing another | Two copies drift apart |
 | Deduplicate before submitting, without losing readability | Copy-pasted blocks are the most common review comment |
 | A method does one thing | Extract a block that needs a comment to explain it, and name the method for what it does |
-| Refactor only what the change needs | Unrelated cleanup is its own PR, or the diff becomes unreviewable |
+| Refactor only what the change needs, unless the refactor makes the code smaller, stays backward compatible and keeps the change easy to see | Unrelated cleanup is its own PR, or the diff becomes unreviewable |
 
 ## Java
 
@@ -77,7 +77,7 @@ fixed only when it is being changed anyway.
 | A VO generates its UUID in its constructor | Every row gets one without the caller remembering |
 | Table names are singular | `vm_instance`, not `vm_instances` |
 | A schema change goes in the upgrade script for the next release of the target branch | `engine/schema/src/main/resources/META-INF/db/schema-<from>to<to>.sql` |
-| Upgrade SQL is safe to run twice | Use the procedures in `META-INF/db/procedures/`, such as `IDEMPOTENT_ADD_COLUMN`, so a repeated upgrade does not fail |
+| Upgrade SQL should be safe to run twice | Use the procedures in `META-INF/db/procedures/`, such as `IDEMPOTENT_ADD_COLUMN`, so a repeated upgrade does not fail |
 | Change a view in its file under `META-INF/db/views/` | Every upgrade re-creates the views from these files |
 | A released upgrade script is never edited | Installed databases have already run it |
 
@@ -87,7 +87,7 @@ fixed only when it is being changed anyway.
 - A subclass does not redeclare a parameter it inherits.
 - Parameter and response names are lower case, as the rest of the API.
 - Input is validated before anything changes, so a refused call leaves no partial state.
-- Check that the caller may use the resource (its account and domain). A role that allows the API call is not enough.
+- Always check that the caller may use the resource (its account and domain). A role that allows the API call is not enough.
 
 ## Global settings
 
@@ -95,6 +95,7 @@ fixed only when it is being changed anyway.
 | --- | --- |
 | Add a setting as a `ConfigKey`, never a new `Config` enum entry | `Config` is legacy |
 | Declare the `ConfigKey` on the service interface, not the `*Impl` | Other modules read it without depending on the implementation |
+| Touch as few interfaces as possible to add it | Each interface changed is more to review and more for plugins to follow |
 | Return it from the class's `getConfigKeys()` | An unregistered key never reaches the database or the API |
 | Pick the narrowest scope that works (account, domain, cluster, zone, global) and say whether it is dynamic | Operators can then set it per zone or account; a setting that is not dynamic needs a restart to change |
 | Validate the value where it is read, or with a validator on update | A bad value otherwise surfaces as a failure far from its cause |
@@ -122,4 +123,5 @@ fixed only when it is being changed anyway.
 - Every new branch has a test whose input reaches that branch.
 - A test is named for the behavior it checks: `testScaleRejectsSizeBelowAddedNodes`, not `testFix2`.
 - Verify outcomes (returned values, state, the calls that matter), not every interaction.
+- Expect an exception by its type, not its full message. Match the message only when the type cannot tell which check failed (most bad input throws `InvalidParameterValueException`), and then match only a stable part of it.
 - A test does not depend on another test's order or leftovers.
