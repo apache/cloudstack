@@ -21,6 +21,7 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -57,6 +58,7 @@ import com.cloud.network.rules.dao.PortForwardingRulesDao;
 import com.cloud.user.SSHKeyPairVO;
 import com.cloud.user.dao.UserDataDao;
 import com.cloud.utils.component.ComponentContext;
+import com.cloud.utils.crypt.DBEncryptionUtil;
 import com.cloud.utils.db.TransactionCallbackWithException;
 import com.cloud.utils.net.Ip;
 import com.cloud.vm.Nic;
@@ -268,6 +270,7 @@ public class KubernetesClusterActionWorker {
     protected final String deployProviderScriptFilename = "deploy-provider";
     protected final String deployCsiDriverScriptFilename = "deploy-csi-driver";
     protected final String deletePvScriptFilename = "delete-pv-reclaimpolicy-delete";
+    protected final String cephCsiConfigFilename = "ceph-csi-rbd.yml";
     protected final String autoscaleScriptFilename = "autoscale-kube-cluster";
     protected final String validateNodeScript = "validate-cks-node";
     protected final String removeNodeFromClusterScript = "remove-node-from-cluster";
@@ -967,6 +970,63 @@ public class KubernetesClusterActionWorker {
             String msg = String.format("Failed to deploy kubernetes provider: %s : %s", kubernetesCluster.getName(), e.getMessage());
             logAndThrow(Level.ERROR, msg);
             return false;
+        }
+    }
+
+    protected boolean isCephCsiEnabled() {
+        return kubernetesClusterDetailsDao.findDetail(kubernetesCluster.getId(), ApiConstants.CEPH_CSI_MONITORS) != null;
+    }
+
+    protected String getCephCsiConfig() throws IOException {
+        Map<String, String> details = kubernetesClusterDetailsDao.listDetailsKeyPairs(kubernetesCluster.getId(), List.of(
+                ApiConstants.CEPH_CSI_MONITORS, ApiConstants.CEPH_CSI_POOL, ApiConstants.CEPH_CSI_USER, ApiConstants.CEPH_CSI_SECRET_KEY));
+        String monitors = Arrays.stream(details.get(ApiConstants.CEPH_CSI_MONITORS).split(","))
+                .map(monitor -> String.format("\"%s\"", monitor.trim()))
+                .collect(Collectors.joining(", "));
+        return readK8sConfigFile("/conf/" + cephCsiConfigFilename)
+                .replace("{{ ceph.monitors }}", monitors)
+                .replace("{{ ceph.pool }}", details.get(ApiConstants.CEPH_CSI_POOL))
+                .replace("{{ ceph.user }}", details.get(ApiConstants.CEPH_CSI_USER))
+                .replace("{{ ceph.key }}", DBEncryptionUtil.decrypt(details.get(ApiConstants.CEPH_CSI_SECRET_KEY)));
+    }
+
+    /**
+     * Applies the ceph-csi manifests that setup-kube-system copied from the ISO, together with the cluster's
+     * Ceph configuration. The configuration holds the Ceph key, so it is copied as a file readable only by the
+     * login user rather than passed on a command line, and applied server-side so that kubectl does not copy it
+     * into a last-applied annotation. Once the cluster holds the key, it is removed from the database.
+     */
+    protected void deployCephCsi() {
+        File pkFile = getManagementServerSshPublicKeyFile();
+        Pair<String, Integer> publicIpSshPort = getKubernetesClusterServerIpSshPort(null);
+        publicIpAddress = publicIpSshPort.first();
+        sshPort = publicIpSshPort.second();
+        try {
+            SshHelper.scpTo(publicIpAddress, sshPort, getControlNodeLoginUser(), pkFile, null, "~/",
+                    getCephCsiConfig().getBytes(StandardCharsets.UTF_8), cephCsiConfigFilename, "0600");
+            // The file is opened as stdin and unlinked before kubectl runs, so the key does not stay on disk if the session dies
+            String command = String.format("{ rm -f ~/%1$s; sudo /opt/bin/kubectl apply --server-side -f - -f /opt/ceph-csi/; } < ~/%1$s",
+                    cephCsiConfigFilename);
+            Pair<Boolean, String> result = SshHelper.sshExecute(publicIpAddress, sshPort, getControlNodeLoginUser(),
+                    pkFile, null, command, 10000, 10000, 60000);
+            if (!result.first()) {
+                throw new CloudRuntimeException(result.second());
+            }
+        } catch (Exception e) {
+            removeCephCsiConfigFile(pkFile);
+            logTransitStateAndThrow(Level.ERROR, String.format("Failed to deploy ceph-csi in Kubernetes cluster %s: %s",
+                    kubernetesCluster.getName(), e.getMessage()),
+                    kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed, e);
+        }
+        kubernetesClusterDetailsDao.removeDetail(kubernetesCluster.getId(), ApiConstants.CEPH_CSI_SECRET_KEY);
+    }
+
+    private void removeCephCsiConfigFile(File pkFile) {
+        try {
+            SshHelper.sshExecute(publicIpAddress, sshPort, getControlNodeLoginUser(), pkFile, null,
+                    String.format("rm -f ~/%s", cephCsiConfigFilename), 10000, 10000, 10000);
+        } catch (Exception e) {
+            logger.warn("Unable to remove {} from the control node of Kubernetes cluster {}", cephCsiConfigFilename, kubernetesCluster, e);
         }
     }
 
