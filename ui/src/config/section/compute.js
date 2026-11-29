@@ -596,7 +596,7 @@ export default {
         const filters = ['cloud.managed', 'external.managed']
         return filters
       },
-      details: ['name', 'description', 'zonename', 'kubernetesversionname', 'autoscalingenabled', 'csienabled', 'minsize', 'maxsize', 'size', 'controlnodes', 'controlaffinitygroupnames', 'etcdnodes', 'etcdaffinitygroupnames', 'workeraffinitygroupnames', 'cpunumber', 'memory', 'keypair', 'cniconfigname', 'associatednetworkname', 'account', 'domain', 'zonename', 'clustertype', 'created'],
+      details: ['name', 'description', 'zonename', 'kubernetesversionname', 'autoscalingenabled', 'csienabled', 'minsize', 'maxsize', 'size', 'controlnodes', 'controlaffinitygroupnames', 'etcdnodes', 'etcdaffinitygroupnames', 'workeraffinitygroupnames', 'cpunumber', 'memory', 'keypair', 'cniconfigname', 'associatednetworkname', 'account', 'domain', 'zonename', 'clustertype', 'created', 'lasterror'],
       tabs: [
         {
           name: 'k8s',
@@ -810,7 +810,7 @@ export default {
           message: 'message.kubernetes.cluster.stop',
           docHelp: 'plugins/cloudstack-kubernetes-service.html#stopping-kubernetes-cluster',
           dataView: true,
-          show: (record) => { return !['Stopped', 'Destroyed', 'Destroying'].includes(record.state) && record.clustertype === 'CloudManaged' },
+          show: (record) => { return !['Stopped', 'Destroyed', 'Destroying', 'Updating'].includes(record.state) && record.clustertype === 'CloudManaged' },
           groupAction: true,
           popup: true,
           groupMap: (selection) => { return selection.map(x => { return { id: x } }) }
@@ -825,6 +825,30 @@ export default {
           show: (record) => { return ['Created', 'Running', 'Stopped'].includes(record.state) && record.clustertype === 'CloudManaged' },
           popup: true,
           component: shallowRef(defineAsyncComponent(() => import('@/views/compute/ScaleKubernetesCluster.vue')))
+        },
+        {
+          api: 'updateKubernetesCluster',
+          icon: 'setting-outlined',
+          label: 'label.kubernetes.cluster.update',
+          dataView: true,
+          show: (record) => { return ['Created', 'Running', 'Stopped', 'Alert'].includes(record.state) && record.clustertype === 'CloudManaged' },
+          popup: true,
+          component: shallowRef(defineAsyncComponent(() => import('@/views/compute/UpdateKubernetesCluster.vue')))
+        },
+        {
+          api: 'updateKubernetesCluster',
+          icon: 'stop-outlined',
+          label: 'label.kubernetes.cluster.cancel.rollout',
+          message: 'message.kubernetes.cluster.cancel.rollout',
+          dataView: true,
+          show: (record) => { return record.state === 'Updating' && record.clustertype === 'CloudManaged' },
+          popup: true,
+          args: ['cancelrollout'],
+          mapping: {
+            cancelrollout: {
+              value: (record) => { return true }
+            }
+          }
         },
         {
           api: 'updateKubernetesClusterAffinityGroups',
@@ -873,7 +897,7 @@ export default {
           message: 'message.kubernetes.cluster.delete',
           docHelp: 'plugins/cloudstack-kubernetes-service.html#deleting-kubernetes-cluster',
           dataView: true,
-          show: (record) => { return !['Destroyed', 'Destroying'].includes(record.state) },
+          show: (record) => { return !['Destroyed', 'Destroying', 'Updating'].includes(record.state) },
           groupAction: true,
           popup: true,
           args: (record, store, group) => {

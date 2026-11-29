@@ -192,6 +192,19 @@ describe('Components > Widgets > Status.vue', () => {
         expect(received).toContain(expected)
       })
 
+      it('getBadgeStatus() is called and return is processing status with state equal `Updating`', () => {
+        const wrapper = factory({
+          props: {
+            text: 'Updating',
+            displayText: true
+          }
+        })
+        const received = wrapper.html()
+        const expected = '<span class="ant-badge-status-dot ant-badge-status-processing"></span>'
+
+        expect(received).toContain(expected)
+      })
+
       it('getBadgeStatus() is called and return is error status with state equal `Alert`', () => {
         const wrapper = factory({
           props: {

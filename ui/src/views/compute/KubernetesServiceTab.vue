@@ -23,7 +23,16 @@
       :animated="false"
       @change="handleChangeTab">
       <a-tab-pane :tab="$t('label.details')" key="details">
+        <a-alert v-if="nodesOutOfDate > 0 && canRollout" type="warning" show-icon style="margin-bottom: 12px">
+          <template #message>
+            {{ $t('message.kubernetes.cluster.nodes.out.of.date', { count: nodesOutOfDate }) }}
+            <a-popconfirm v-if="rollableOutOfDate > 0" :title="$t('message.kubernetes.cluster.rollout')" @confirm="rollout">
+              <a-button size="small" type="primary" style="margin-left: 8px" :loading="rolloutLoading">{{ $t('label.kubernetes.cluster.rollout') }}</a-button>
+            </a-popconfirm>
+          </template>
+        </a-alert>
         <DetailsTab :resource="resource" :loading="loading" />
+        <KubernetesNodeTypeSettings v-if="resource.clustertype === 'CloudManaged' && 'workernodesoutofdate' in resource" :resource="resource" />
       </a-tab-pane>
       <a-tab-pane v-if="resource.clustertype === 'CloudManaged'" :tab="$t('label.access')" key="access">
         <a-card :title="$t('label.kubeconfig.cluster')" :loading="versionLoading">
@@ -214,6 +223,7 @@ import LoadBalancing from '@/views/network/LoadBalancing'
 import Status from '@/components/widgets/Status'
 import AnnotationsTab from '@/components/view/AnnotationsTab'
 import EventsTab from '@/components/view/EventsTab'
+import KubernetesNodeTypeSettings from '@/views/compute/KubernetesNodeTypeSettings'
 
 export default {
   name: 'KubernetesServiceTab',
@@ -224,7 +234,8 @@ export default {
     LoadBalancing,
     Status,
     AnnotationsTab,
-    EventsTab
+    EventsTab,
+    KubernetesNodeTypeSettings
   },
   mixins: [mixinDevice],
   inject: ['parentFetchData'],
@@ -257,7 +268,23 @@ export default {
       cksSshStartingPort: 2222,
       etcdSshPort: 50000,
       cksSshPortSharedNetwork: 22,
-      annotations: []
+      annotations: [],
+      rolloutLoading: false
+    }
+  },
+  computed: {
+    nodesOutOfDate () {
+      return ['control', 'worker', 'etcd'].reduce((sum, nodeType) => sum + (this.resource[nodeType + 'nodesoutofdate'] || 0), 0)
+    },
+    rollableOutOfDate () {
+      // control and etcd nodes are only restarted when the others keep the cluster running
+      const r = this.resource
+      const control = (r.etcdnodes > 0 ? r.controlnodes >= 2 : r.controlnodes >= 3) ? (r.controlnodesoutofdate || 0) : 0
+      const etcd = r.etcdnodes >= 3 ? (r.etcdnodesoutofdate || 0) : 0
+      return control + (r.workernodesoutofdate || 0) + etcd
+    },
+    canRollout () {
+      return ['Running', 'Alert'].includes(this.resource.state) && 'updateKubernetesCluster' in this.$store.getters.apis
     }
   },
   created () {
@@ -323,7 +350,16 @@ export default {
     },
     '$route.fullPath': function () {
       this.setCurrentTab()
+    },
+    'resource.state' () {
+      this.rolloutLoading = false
+    },
+    'resource.id' () {
+      this.rolloutLoading = false
     }
+  },
+  beforeUnmount () {
+    clearTimeout(this.rolloutTimer)
   },
   mounted () {
     if (this.$store.getters.apis.scaleKubernetesCluster?.params?.filter(x => x.name === 'nodeids').length > 0 && this.resource.clustertype === 'CloudManaged') {
@@ -363,6 +399,29 @@ export default {
     },
     isObjectEmpty (obj) {
       return !(obj !== null && obj !== undefined && Object.keys(obj).length > 0 && obj.constructor === Object)
+    },
+    rolloutDone () {
+      this.rolloutLoading = false
+      this.parentFetchData()
+    },
+    rollout () {
+      this.rolloutLoading = true
+      postAPI('updateKubernetesCluster', { id: this.resource.id, rollout: true }).then(json => {
+        this.$pollJob({
+          jobId: json.updatekubernetesclusterresponse.jobid,
+          title: this.$t('label.kubernetes.cluster.rollout'),
+          description: this.resource.name,
+          loadingMessage: `${this.$t('label.kubernetes.cluster.rollout')} ${this.resource.name} ${this.$t('label.in.progress')}`,
+          catchMessage: this.$t('error.fetching.async.job.result'),
+          successMethod: () => this.rolloutDone(),
+          errorMethod: () => this.rolloutDone()
+        })
+        // loading until the cluster shows Updating (watch on resource.state) or the job ends
+        this.rolloutTimer = setTimeout(() => this.parentFetchData(), 2000)
+      }).catch(error => {
+        this.$notifyError(error)
+        this.rolloutLoading = false
+      })
     },
     handleFetchData () {
       this.fetchKubernetesClusterConfig()

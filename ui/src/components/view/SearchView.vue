@@ -1447,6 +1447,10 @@ export default {
             name: 'label.upgrading'
           },
           {
+            id: 'Updating',
+            name: 'label.updating'
+          },
+          {
             id: 'Alert',
             name: 'label.alert'
           },

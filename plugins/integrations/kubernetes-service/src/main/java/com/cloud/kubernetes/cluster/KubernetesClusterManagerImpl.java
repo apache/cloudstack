@@ -902,9 +902,9 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         setNodeTypeServiceOfferingResponse(response, WORKER, kubernetesCluster.getWorkerNodeServiceOfferingId());
         setNodeTypeServiceOfferingResponse(response, CONTROL, kubernetesCluster.getControlNodeServiceOfferingId());
         setNodeTypeServiceOfferingResponse(response, ETCD, kubernetesCluster.getEtcdNodeServiceOfferingId());
-        response.setControlNodeRootDiskSize(kubernetesCluster.getControlNodeRootDiskSize());
-        response.setWorkerNodeRootDiskSize(kubernetesCluster.getWorkerNodeRootDiskSize());
-        response.setEtcdNodeRootDiskSize(kubernetesCluster.getEtcdNodeRootDiskSize());
+        response.setControlNodeRootDiskSize(getNodeRootDiskSizeOrNull(kubernetesCluster, CONTROL));
+        response.setWorkerNodeRootDiskSize(getNodeRootDiskSizeOrNull(kubernetesCluster, WORKER));
+        response.setEtcdNodeRootDiskSize(getNodeRootDiskSizeOrNull(kubernetesCluster, ETCD));
         response.setControlNodeTemplateId(getTemplateUuid(kubernetesCluster.getControlNodeTemplateId()));
         response.setWorkerNodeTemplateId(getTemplateUuid(kubernetesCluster.getWorkerNodeTemplateId()));
         response.setEtcdNodeTemplateId(getTemplateUuid(kubernetesCluster.getEtcdNodeTemplateId()));
@@ -2599,6 +2599,12 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             return true;
         }
         return worker.rollout();
+    }
+
+    /** The root disk size new nodes of the type get, which may be the one set for the whole cluster at create */
+    protected Long getNodeRootDiskSizeOrNull(KubernetesCluster cluster, KubernetesClusterNodeType nodeType) {
+        long size = KubernetesClusterUtil.getNodeRootDiskSize(cluster, nodeType);
+        return size > 0 ? size : null;
     }
 
     protected KubernetesClusterRollingUpdateWorker createRollingUpdateWorker(KubernetesCluster cluster, int maxUnavailable) {

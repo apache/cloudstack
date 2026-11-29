@@ -267,6 +267,18 @@ public class KubernetesClusterManagerImplUpdateTest {
     }
 
     @Test
+    public void nodeRootDiskSizeFallsBackToTheClusterSizeExceptForEtcd() {
+        KubernetesClusterVO sized = new KubernetesClusterVO();
+        sized.setNodeRootDiskSize(50L);
+        sized.setControlNodeRootDiskSize(40L);
+        Assert.assertEquals(Long.valueOf(40L), manager.getNodeRootDiskSizeOrNull(sized, CONTROL));
+        Assert.assertEquals(Long.valueOf(50L), manager.getNodeRootDiskSizeOrNull(sized, WORKER));
+        Assert.assertNull(manager.getNodeRootDiskSizeOrNull(sized, ETCD));
+        sized.setNodeRootDiskSize(0L);
+        Assert.assertNull(manager.getNodeRootDiskSizeOrNull(sized, WORKER));
+    }
+
+    @Test
     public void updateRefusesWhileAnotherOperationRuns() {
         for (KubernetesCluster.State state : List.of(KubernetesCluster.State.Updating, KubernetesCluster.State.Scaling, KubernetesCluster.State.Destroying)) {
             cluster.setState(state);
