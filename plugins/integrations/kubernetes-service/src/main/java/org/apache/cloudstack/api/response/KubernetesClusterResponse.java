@@ -221,11 +221,11 @@ public class KubernetesClusterResponse extends BaseResponseWithAnnotations imple
     private Date created;
 
     @SerializedName(ApiConstants.CONTROL_ROOT_DISK_SIZE)
-    @Param(description = "The root disk size in GB of the control nodes, if set for the node type", since = "24.0.0")
+    @Param(description = "The root disk size in GB new control nodes get, if set for the node type or the cluster", since = "24.0.0")
     private Long controlNodeRootDiskSize;
 
     @SerializedName(ApiConstants.WORKER_ROOT_DISK_SIZE)
-    @Param(description = "The root disk size in GB of the worker nodes, if set for the node type", since = "24.0.0")
+    @Param(description = "The root disk size in GB new worker nodes get, if set for the node type or the cluster", since = "24.0.0")
     private Long workerNodeRootDiskSize;
 
     @SerializedName(ApiConstants.ETCD_ROOT_DISK_SIZE)
