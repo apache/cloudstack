@@ -1058,8 +1058,8 @@ public class KubernetesClusterActionWorker {
     }
 
     protected String updateKubeConfigWithRegistryDetails(String k8sConfig) {
-        /* genarate /etc/containerd/config.toml file on the nodes only if Kubernetes cluster is created to
-         * use docker private registry */
+        /* add the docker private registry to the containerd config on the nodes, if the Kubernetes cluster
+         * is created to use one */
         String registryUsername = null;
         String registryPassword = null;
         String registryUrl = null;
@@ -1082,19 +1082,16 @@ public class KubernetesClusterActionWorker {
             String runCmd = "- bash -x /opt/bin/setup-containerd";
 
             String registryEp = registryUrl.split("://")[1];
-            k8sConfig = k8sConfig.replace("- containerd config default > /etc/containerd/config.toml", runCmd);
+            final String systemdCgroupCmd = "- sed -i 's/SystemdCgroup = false/SystemdCgroup = true/g' /etc/containerd/config.toml";
+            k8sConfig = k8sConfig.replace(systemdCgroupCmd, systemdCgroupCmd + "\n  " + runCmd);
             final String registryUrlKey = "{{registry.url}}";
             final String registryUrlEpKey = "{{registry.url.endpoint}}";
             final String registryAuthKey = "{{registry.token}}";
-            final String registryUname = "{{registry.username}}";
-            final String registryPsswd = "{{registry.password}}";
 
             final String usernamePasswordKey = registryUsername + ":" + registryPassword;
             String base64Auth = Base64.encodeBase64String(usernamePasswordKey.getBytes(com.cloud.utils.StringUtils.getPreferredCharset()));
             k8sConfig = k8sConfig.replace(registryUrlKey,   registryUrl);
             k8sConfig = k8sConfig.replace(registryUrlEpKey, registryEp);
-            k8sConfig = k8sConfig.replace(registryUname, registryUsername);
-            k8sConfig = k8sConfig.replace(registryPsswd, registryPassword);
             k8sConfig = k8sConfig.replace(registryAuthKey, base64Auth);
         }
         return k8sConfig;
