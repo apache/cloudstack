@@ -181,6 +181,7 @@ export default {
         case 'starting':
         case 'stopping':
         case 'upgrading':
+        case 'updating':
         case 'inprogress':
         case 'validating':
         case 'compressing':

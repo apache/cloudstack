@@ -907,9 +907,9 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         setNodeTypeServiceOfferingResponse(response, WORKER, kubernetesCluster.getWorkerNodeServiceOfferingId());
         setNodeTypeServiceOfferingResponse(response, CONTROL, kubernetesCluster.getControlNodeServiceOfferingId());
         setNodeTypeServiceOfferingResponse(response, ETCD, kubernetesCluster.getEtcdNodeServiceOfferingId());
-        response.setControlNodeRootDiskSize(kubernetesCluster.getControlNodeRootDiskSize());
-        response.setWorkerNodeRootDiskSize(kubernetesCluster.getWorkerNodeRootDiskSize());
-        response.setEtcdNodeRootDiskSize(kubernetesCluster.getEtcdNodeRootDiskSize());
+        response.setControlNodeRootDiskSize(getNodeRootDiskSizeOrNull(kubernetesCluster, CONTROL));
+        response.setWorkerNodeRootDiskSize(getNodeRootDiskSizeOrNull(kubernetesCluster, WORKER));
+        response.setEtcdNodeRootDiskSize(getNodeRootDiskSizeOrNull(kubernetesCluster, ETCD));
         response.setControlNodeTemplateId(getTemplateUuid(kubernetesCluster.getControlNodeTemplateId()));
         response.setWorkerNodeTemplateId(getTemplateUuid(kubernetesCluster.getWorkerNodeTemplateId()));
         response.setEtcdNodeTemplateId(getTemplateUuid(kubernetesCluster.getEtcdNodeTemplateId()));
@@ -2648,21 +2648,15 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     protected static final long MAX_NODE_ROOT_DISK_SIZE = Long.MAX_VALUE >> 30;
     protected static final String EXPLICIT_DEDICATION_AFFINITY_TYPE = "ExplicitDedication";
 
+    /**
+     * Stores the node settings of the cluster, and with rollout restarts its nodes with them. A rollout first takes
+     * the cluster to Updating, so that no other operation works from the settings it stores.
+     */
     @Override
     @ActionEvent(eventType = KubernetesClusterEventTypes.EVENT_KUBERNETES_CLUSTER_UPDATE,
             eventDescription = "updating Kubernetes cluster", async = true)
     public boolean updateKubernetesCluster(UpdateKubernetesClusterCmd cmd) throws CloudRuntimeException {
-        if (!KubernetesServiceEnabled.value()) {
-            logAndThrow(Level.ERROR, "Kubernetes Service plugin is disabled");
-        }
-        final KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(cmd.getId());
-        if (kubernetesCluster == null || kubernetesCluster.getRemoved() != null) {
-            throw new InvalidParameterValueException("Invalid Kubernetes cluster ID");
-        }
-        accountManager.checkAccess(CallContext.current().getCallingAccount(), SecurityChecker.AccessType.OperateEntry, false, kubernetesCluster);
-        if (!isCommandSupported(kubernetesCluster, cmd.getActualCommandName())) {
-            throw new InvalidParameterValueException(String.format("Update of Kubernetes cluster is not supported for an externally managed cluster (%s)", kubernetesCluster.getName()));
-        }
+        final KubernetesClusterVO kubernetesCluster = findKubernetesClusterToUpdate(cmd);
         if (cmd.isCancelRollout()) {
             return cancelRollout(cmd, kubernetesCluster);
         }
@@ -2671,34 +2665,13 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             throw new InvalidParameterValueException(String.format("The nodes of Kubernetes cluster %s can only be restarted while it is Running or Alert, it is %s. " +
                     "Use rollout=false to only store the new settings", kubernetesCluster.getName(), kubernetesCluster.getState()));
         }
-        // a rollout first takes the cluster to Updating, so that no other operation works from the settings it stores
         final KubernetesClusterRollingUpdateWorker worker = cmd.isRollout()
                 ? createRollingUpdateWorker(kubernetesCluster, cmd.getMaxUnavailable() == null ? 1 : cmd.getMaxUnavailable()) : null;
         if (worker != null) {
             worker.begin();
         }
         try {
-            Transaction.execute(new TransactionCallbackNoReturn() {
-                @Override
-                public void doInTransactionWithoutResult(TransactionStatus status) {
-                    KubernetesClusterVO cluster = kubernetesClusterDao.lockRow(kubernetesCluster.getId(), true);
-                    // other operations create nodes from the settings
-                    if (worker == null && (OPERATION_STATES.contains(cluster.getState()) || KubernetesCluster.State.Destroying.equals(cluster.getState())
-                            || KubernetesCluster.State.Destroyed.equals(cluster.getState()))) {
-                        throw new InvalidParameterValueException(String.format("The node settings of Kubernetes cluster %s can not be changed while it is %s",
-                                cluster.getName(), cluster.getState()));
-                    }
-                    Set<KubernetesClusterNodeType> unrollable = worker == null ? Set.of() : getUnrollableNodeTypes(cluster);
-                    Set<Long> outOfDateBefore = unrollable.isEmpty() ? Set.of() : getOutOfDateNodeIds(cluster, unrollable);
-                    convertToNodeTypeSettings(cluster);
-                    // the templates are checked against the node types as another update may have left them
-                    checkNodeTemplates(cluster, cmd.getTemplateNodeTypeMap(), kubernetesClusterVmMapDao.listByClusterId(cluster.getId()));
-                    storeNodeTypeSettings(cluster, cmd);
-                    if (!unrollable.isEmpty()) {
-                        checkUnrollableNodeTypes(cluster, unrollable, outOfDateBefore);
-                    }
-                }
-            });
+            storeNodeTypeSettingsOfUpdate(cmd, kubernetesCluster, worker);
         } catch (RuntimeException e) {
             if (worker != null) {
                 try {
@@ -2714,6 +2687,55 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             return true;
         }
         return worker.rollout();
+    }
+
+    private KubernetesClusterVO findKubernetesClusterToUpdate(UpdateKubernetesClusterCmd cmd) {
+        if (!KubernetesServiceEnabled.value()) {
+            logAndThrow(Level.ERROR, "Kubernetes Service plugin is disabled");
+        }
+        final KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(cmd.getId());
+        if (kubernetesCluster == null || kubernetesCluster.getRemoved() != null) {
+            throw new InvalidParameterValueException("Invalid Kubernetes cluster ID");
+        }
+        accountManager.checkAccess(CallContext.current().getCallingAccount(), SecurityChecker.AccessType.OperateEntry, false, kubernetesCluster);
+        if (!isCommandSupported(kubernetesCluster, cmd.getActualCommandName())) {
+            throw new InvalidParameterValueException(String.format("Update of Kubernetes cluster is not supported for an externally managed cluster (%s)", kubernetesCluster.getName()));
+        }
+        return kubernetesCluster;
+    }
+
+    /**
+     * Stores the node type settings of the update with the cluster's row locked. Without a rollout, a cluster in an
+     * operation is refused, as other operations create nodes from the settings. The templates are checked again
+     * against the node types, as another update may have left them.
+     */
+    private void storeNodeTypeSettingsOfUpdate(UpdateKubernetesClusterCmd cmd, KubernetesClusterVO kubernetesCluster,
+            KubernetesClusterRollingUpdateWorker worker) {
+        Transaction.execute(new TransactionCallbackNoReturn() {
+            @Override
+            public void doInTransactionWithoutResult(TransactionStatus status) {
+                KubernetesClusterVO cluster = kubernetesClusterDao.lockRow(kubernetesCluster.getId(), true);
+                if (worker == null && (OPERATION_STATES.contains(cluster.getState()) || KubernetesCluster.State.Destroying.equals(cluster.getState())
+                        || KubernetesCluster.State.Destroyed.equals(cluster.getState()))) {
+                    throw new InvalidParameterValueException(String.format("The node settings of Kubernetes cluster %s can not be changed while it is %s",
+                            cluster.getName(), cluster.getState()));
+                }
+                Set<KubernetesClusterNodeType> unrollable = worker == null ? Set.of() : getUnrollableNodeTypes(cluster);
+                Set<Long> outOfDateBefore = unrollable.isEmpty() ? Set.of() : getOutOfDateNodeIds(cluster, unrollable);
+                convertToNodeTypeSettings(cluster);
+                checkNodeTemplates(cluster, cmd.getTemplateNodeTypeMap(), kubernetesClusterVmMapDao.listByClusterId(cluster.getId()));
+                storeNodeTypeSettings(cluster, cmd);
+                if (!unrollable.isEmpty()) {
+                    checkUnrollableNodeTypes(cluster, unrollable, outOfDateBefore);
+                }
+            }
+        });
+    }
+
+    /** The root disk size new nodes of the type get, which may be the one set for the whole cluster at create */
+    protected Long getNodeRootDiskSizeOrNull(KubernetesCluster cluster, KubernetesClusterNodeType nodeType) {
+        long size = KubernetesClusterUtil.getNodeRootDiskSize(cluster, nodeType);
+        return size > 0 ? size : null;
     }
 
     protected KubernetesClusterRollingUpdateWorker createRollingUpdateWorker(KubernetesCluster cluster, int maxUnavailable) {
@@ -2748,30 +2770,47 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
         final List<KubernetesClusterVmMapVO> vmMaps = kubernetesClusterVmMapDao.listByClusterId(kubernetesCluster.getId());
         if (cmd.getMaxUnavailable() != null) {
-            if (!cmd.isRollout()) {
-                throw new InvalidParameterValueException(String.format("%s can only be passed with %s=true", ApiConstants.MAX_UNAVAILABLE, ApiConstants.ROLLOUT));
-            }
-            long workers = KubernetesClusterUtil.countManagedNodes(vmMaps, WORKER);
-            if (cmd.getMaxUnavailable() < 1 || cmd.getMaxUnavailable() > 1 && cmd.getMaxUnavailable() >= workers) {
-                throw new InvalidParameterValueException(String.format("%s must be 1, or more and less than the %d worker nodes of Kubernetes cluster %s, " +
-                        "for some to keep running the workloads", ApiConstants.MAX_UNAVAILABLE, workers, kubernetesCluster.getName()));
-            }
+            validateMaxUnavailable(cmd, kubernetesCluster, vmMaps);
         }
         final boolean hasEtcdNodes = kubernetesCluster.getEtcdNodeCount() != null && kubernetesCluster.getEtcdNodeCount() > 0;
         if (MapUtils.isNotEmpty(offerings)) {
-            final KubernetesSupportedVersion clusterVersion = kubernetesSupportedVersionDao.findById(kubernetesCluster.getKubernetesVersionId());
-            if (clusterVersion == null) {
-                throw new CloudRuntimeException(String.format("Invalid Kubernetes version associated with Kubernetes cluster : %s", kubernetesCluster.getName()));
-            }
-            for (Map.Entry<String, Long> entry : offerings.entrySet()) {
-                checkUpdatableNodeType(entry.getKey(), hasEtcdNodes, ApiConstants.NODE_TYPE_OFFERING_MAP);
-                ServiceOffering offering = serviceOfferingDao.findById(entry.getValue());
-                if (offering == null) {
-                    throw new InvalidParameterValueException("Unable to find the service offering with ID " + entry.getValue());
-                }
-                checkServiceOfferingForNodesScale(offering, kubernetesCluster, clusterVersion);
-            }
+            validateNodeTypeOfferings(offerings, kubernetesCluster, hasEtcdNodes);
         }
+        validateNodeTypeRootDiskSizes(cmd, rootDiskSizes, vmMaps, hasEtcdNodes);
+        if (MapUtils.isNotEmpty(affinityGroups)) {
+            validateNodeTypeAffinityGroups(affinityGroups, kubernetesCluster, hasEtcdNodes);
+        }
+        checkNodeTemplates(kubernetesCluster, templates, vmMaps);
+    }
+
+    private void validateMaxUnavailable(UpdateKubernetesClusterCmd cmd, KubernetesClusterVO kubernetesCluster, List<KubernetesClusterVmMapVO> vmMaps) {
+        if (!cmd.isRollout()) {
+            throw new InvalidParameterValueException(String.format("%s can only be passed with %s=true", ApiConstants.MAX_UNAVAILABLE, ApiConstants.ROLLOUT));
+        }
+        long workers = KubernetesClusterUtil.countManagedNodes(vmMaps, WORKER);
+        if (cmd.getMaxUnavailable() < 1 || cmd.getMaxUnavailable() > 1 && cmd.getMaxUnavailable() >= workers) {
+            throw new InvalidParameterValueException(String.format("%s must be 1, or more and less than the %d worker nodes of Kubernetes cluster %s, " +
+                    "for some to keep running the workloads", ApiConstants.MAX_UNAVAILABLE, workers, kubernetesCluster.getName()));
+        }
+    }
+
+    private void validateNodeTypeOfferings(Map<String, Long> offerings, KubernetesClusterVO kubernetesCluster, boolean hasEtcdNodes) {
+        final KubernetesSupportedVersion clusterVersion = kubernetesSupportedVersionDao.findById(kubernetesCluster.getKubernetesVersionId());
+        if (clusterVersion == null) {
+            throw new CloudRuntimeException(String.format("Invalid Kubernetes version associated with Kubernetes cluster : %s", kubernetesCluster.getName()));
+        }
+        for (Map.Entry<String, Long> entry : offerings.entrySet()) {
+            checkUpdatableNodeType(entry.getKey(), hasEtcdNodes, ApiConstants.NODE_TYPE_OFFERING_MAP);
+            ServiceOffering offering = serviceOfferingDao.findById(entry.getValue());
+            if (offering == null) {
+                throw new InvalidParameterValueException("Unable to find the service offering with ID " + entry.getValue());
+            }
+            checkServiceOfferingForNodesScale(offering, kubernetesCluster, clusterVersion);
+        }
+    }
+
+    private void validateNodeTypeRootDiskSizes(UpdateKubernetesClusterCmd cmd, Map<String, Long> rootDiskSizes, List<KubernetesClusterVmMapVO> vmMaps,
+            boolean hasEtcdNodes) {
         for (Map.Entry<String, Long> entry : Objects.requireNonNullElse(rootDiskSizes, Map.<String, Long>of()).entrySet()) {
             KubernetesClusterNodeType nodeType = checkUpdatableNodeType(entry.getKey(), hasEtcdNodes, ApiConstants.NODE_TYPE_ROOT_DISK_SIZE_MAP);
             if (entry.getValue() == null || entry.getValue() < MIN_NODE_ROOT_DISK_SIZE || entry.getValue() > MAX_NODE_ROOT_DISK_SIZE) {
@@ -2782,17 +2821,17 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                 checkRootDiskSizeRollout(vmMaps, nodeType, entry.getValue());
             }
         }
-        if (MapUtils.isNotEmpty(affinityGroups)) {
-            validateNodeAffinityGroups(affinityGroups, kubernetesCluster.getAccountId());
-            for (Map.Entry<String, List<Long>> entry : affinityGroups.entrySet()) {
-                checkUpdatableNodeType(entry.getKey(), hasEtcdNodes, ApiConstants.NODE_TYPE_AFFINITY_GROUP_MAP);
-                if (!filterAffinityGroupIds(entry.getValue(), true).isEmpty()) {
-                    throw new InvalidParameterValueException(String.format("%s takes no explicit dedication group: CKS gives the nodes of a dedicated domain " +
-                            "or account theirs", ApiConstants.NODE_TYPE_AFFINITY_GROUP_MAP));
-                }
+    }
+
+    private void validateNodeTypeAffinityGroups(Map<String, List<Long>> affinityGroups, KubernetesClusterVO kubernetesCluster, boolean hasEtcdNodes) {
+        validateNodeAffinityGroups(affinityGroups, kubernetesCluster.getAccountId());
+        for (Map.Entry<String, List<Long>> entry : affinityGroups.entrySet()) {
+            checkUpdatableNodeType(entry.getKey(), hasEtcdNodes, ApiConstants.NODE_TYPE_AFFINITY_GROUP_MAP);
+            if (!filterAffinityGroupIds(entry.getValue(), true).isEmpty()) {
+                throw new InvalidParameterValueException(String.format("%s takes no explicit dedication group: CKS gives the nodes of a dedicated domain " +
+                        "or account theirs", ApiConstants.NODE_TYPE_AFFINITY_GROUP_MAP));
             }
         }
-        checkNodeTemplates(kubernetesCluster, templates, vmMaps);
     }
 
     protected void checkNodeTemplates(KubernetesClusterVO cluster, Map<String, Long> templates, List<KubernetesClusterVmMapVO> vmMaps) {
@@ -2824,16 +2863,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             throw new InvalidParameterValueException(String.format("Template %s is not ready in the zone of Kubernetes cluster %s", name, cluster.getName()));
         }
         VMTemplateVO clusterTemplate = cluster.getTemplateId() == null ? null : templateDao.findByIdIncludingRemoved(cluster.getTemplateId());
-        if (clusterTemplate != null && !Objects.equals(clusterTemplate.getHypervisorType(), template.getHypervisorType())) {
-            throw new InvalidParameterValueException(String.format("Template %s is for %s, and the nodes of Kubernetes cluster %s run on %s", name,
-                    template.getHypervisorType(), cluster.getName(), clusterTemplate.getHypervisorType()));
-        }
-        KubernetesSupportedVersion version = kubernetesSupportedVersionDao.findById(cluster.getKubernetesVersionId());
-        VMTemplateVO iso = version == null ? null : templateDao.findByIdIncludingRemoved(version.getIsoId());
-        if (iso != null && iso.getArch() != null && !Objects.equals(iso.getArch(), template.getArch())) {
-            throw new InvalidParameterValueException(String.format("Template %s is for the %s architecture, and the Kubernetes binaries of cluster %s are for %s", name,
-                    template.getArch(), cluster.getName(), iso.getArch()));
-        }
+        KubernetesSupportedVersion version = checkTemplateHypervisorAndArch(cluster, template, clusterTemplate);
         final boolean systemTemplate = KubernetesClusterRollingUpdateWorker.isSystemTemplate(template);
         final boolean inUse = Stream.of(cluster.getTemplateId(), cluster.getControlNodeTemplateId(), cluster.getWorkerNodeTemplateId(), cluster.getEtcdNodeTemplateId())
                 .anyMatch(id -> Objects.equals(id, template.getId()));
@@ -2849,9 +2879,34 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             accountManager.checkAccess(CallContext.current().getCallingAccount(), null, false, template);
             accountManager.checkAccess(accountDao.findById(cluster.getAccountId()), null, false, template);
         }
-        if (WORKER == nodeType) {
-            return;
+        if (WORKER != nodeType) {
+            checkNodesHaveTemplate(cluster, nodeType, template, vmMaps);
         }
+    }
+
+    /**
+     * Refuses a template for another hypervisor than the cluster, or another architecture than the binaries ISO of its
+     * Kubernetes version.
+     *
+     * @return the Kubernetes version of the cluster
+     */
+    private KubernetesSupportedVersion checkTemplateHypervisorAndArch(KubernetesClusterVO cluster, VMTemplateVO template, VMTemplateVO clusterTemplate) {
+        final String name = template.getName();
+        if (clusterTemplate != null && !Objects.equals(clusterTemplate.getHypervisorType(), template.getHypervisorType())) {
+            throw new InvalidParameterValueException(String.format("Template %s is for %s, and the nodes of Kubernetes cluster %s run on %s", name,
+                    template.getHypervisorType(), cluster.getName(), clusterTemplate.getHypervisorType()));
+        }
+        KubernetesSupportedVersion version = kubernetesSupportedVersionDao.findById(cluster.getKubernetesVersionId());
+        VMTemplateVO iso = version == null ? null : templateDao.findByIdIncludingRemoved(version.getIsoId());
+        if (iso != null && iso.getArch() != null && !Objects.equals(iso.getArch(), template.getArch())) {
+            throw new InvalidParameterValueException(String.format("Template %s is for the %s architecture, and the Kubernetes binaries of cluster %s are for %s", name,
+                    template.getArch(), cluster.getName(), iso.getArch()));
+        }
+        return version;
+    }
+
+    private void checkNodesHaveTemplate(KubernetesClusterVO cluster, KubernetesClusterNodeType nodeType, VMTemplateVO template,
+            List<KubernetesClusterVmMapVO> vmMaps) {
         for (KubernetesClusterVmMapVO vmMap : vmMaps) {
             VMInstanceVO vm = vmMap.isExternalNode() || KubernetesClusterUtil.getNodeType(vmMap) != nodeType ? null : vmInstanceDao.findById(vmMap.getVmId());
             if (vm != null && vm.getTemplateId() != template.getId()) {
@@ -3019,7 +3074,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     /**
      * Whether the owner can deploy new nodes from a system VM template the cluster does not use yet: the one ready in
      * the zone now, which CKS lets the owner use while a scale deploys nodes, as long as a control or etcd node type
-     * still has the cluster's own template once the given templates are stored, as CKS checks before it does
+     * still has the cluster's own template once the given templates are stored, as CKS checks before it does. It is
+     * not granted when no system VM template is ready in the zone.
      */
     protected boolean isSystemTemplateGrantedForNewNodes(KubernetesClusterVO cluster, VMTemplateVO template, VMTemplateVO clusterTemplate,
                                                          KubernetesSupportedVersion version, Map<String, Long> templates) {
@@ -3032,7 +3088,6 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             VMTemplateVO current = getKubernetesServiceTemplate(dataCenterDao.findById(cluster.getZoneId()), clusterTemplate.getHypervisorType(), null, DEFAULT, version);
             return current != null && current.getId() == template.getId();
         } catch (CloudRuntimeException e) {
-            // no system VM template is ready in the zone
             return false;
         }
     }
@@ -3787,6 +3842,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
      * The cluster is read before its jobs. An operation that ends between the two reads moves the cluster to another
      * state, so the compare-and-set of the state as read misses. For it to hit a live operation instead, one operation
      * would have to end and another start and reach the same state between the two reads and the update right after.
+     * A rollout may have changed the offering of some nodes, so the capacity of an Updating cluster is recomputed. Its
+     * nodes are left as they are: the next rollout takes up the ones it stopped or cordoned first.
      */
     protected void recoverOrphanedOperationState(long clusterId) throws NoTransitionException {
         KubernetesClusterVO cluster = kubernetesClusterDao.findById(clusterId);
@@ -3800,8 +3857,6 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         if (_stateMachine.transitTo(cluster, KubernetesCluster.Event.OperationFailed, null, kubernetesClusterDao)) {
             logger.warn("Kubernetes cluster {} was in state {} with no operation in progress, as its operation ended without moving it on, for example because the management server running it stopped; marked the operation as failed", cluster, state);
             if (KubernetesCluster.State.Updating.equals(state)) {
-                // a rollout may have changed the offering of some nodes. Its nodes are left as they are: the next
-                // rollout takes up the ones it stopped or cordoned first
                 updateKubernetesClusterCapacity(clusterId);
             }
         }

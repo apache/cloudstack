@@ -730,6 +730,10 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         }
     }
 
+    /**
+     * Starts the VMs of the cluster. An existing node keeps the cluster wide root disk size, as before: the size of its
+     * node type is only brought to it by a rollout of updateKubernetesCluster.
+     */
     private void startKubernetesClusterVMs(Long domainId, Long accountId) {
         List <UserVm> clusterVms = getKubernetesClusterVMs();
         for (final UserVm vm : clusterVms) {
@@ -739,8 +743,6 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
             try {
                 KubernetesClusterVmMapVO map = kubernetesClusterVmMapDao.findByVmId(vm.getId());
                 KubernetesServiceHelper.KubernetesClusterNodeType nodeType = KubernetesClusterUtil.getNodeType(map);
-                // an existing node keeps the cluster wide size, as before: the size of its node type is only
-                // brought to it by a rollout of updateKubernetesCluster
                 resizeNodeVolume(vm, null);
                 startKubernetesVM(vm, domainId, accountId, nodeType);
             } catch (ManagementServerException ex) {

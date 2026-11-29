@@ -340,17 +340,27 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
         return destinationMap;
     }
 
+    /**
+     * The root disk size in GB a node of the type is resized to. An etcd node without a size of its own gets the
+     * cluster wide size, as before.
+     */
+    private long getRootDiskSizeToResizeTo(KubernetesClusterNodeType nodeType) {
+        long size = KubernetesClusterUtil.getNodeRootDiskSize(kubernetesCluster, nodeType);
+        return size > 0 ? size : kubernetesCluster.getNodeRootDiskSize();
+    }
+
+    /**
+     * Resizes the root disk of a VMware deploy-as-is node to the size of its type. A disk larger than that is not
+     * shrunk, as the size of the node type may have been set lower than that of an existing node.
+     */
     protected void resizeNodeVolume(final UserVm vm, final KubernetesClusterNodeType nodeType) throws ManagementServerException {
         try {
             if (vm.getHypervisorType() == Hypervisor.HypervisorType.VMware && templateDao.findById(vm.getTemplateId()).isDeployAsIs()) {
                 List<VolumeVO> vmVols = volumeDao.findByInstance(vm.getId());
                 for (VolumeVO volumeVO : vmVols) {
                     if (volumeVO.getVolumeType() == Volume.Type.ROOT) {
-                        // etcd nodes without a size of their own are resized to the cluster wide size here, as before
-                        long size = KubernetesClusterUtil.getNodeRootDiskSize(kubernetesCluster, nodeType);
-                        size = size > 0 ? size : kubernetesCluster.getNodeRootDiskSize();
+                        long size = getRootDiskSizeToResizeTo(nodeType);
                         if (volumeVO.getSize() != null && volumeVO.getSize() > size * 1024L * 1024L * 1024L) {
-                            // the size of the node type may have been set lower than that of an existing node, which is not shrunk
                             logger.debug("Not resizing the root volume {} of VM {} down to {} GB", volumeVO, vm, size);
                             continue;
                         }

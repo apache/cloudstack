@@ -47,6 +47,7 @@ public interface KubernetesCluster extends ControlledEntity, com.cloud.utils.fsm
         AddNodeRequested,
         RemoveNodeRequested,
         UpgradeRequested,
+        /** Starts a rollout, which ends in Running if the cluster is healthy, and in Alert otherwise. */
         UpdateRequested,
         OperationSucceeded,
         OperationFailed,
@@ -110,7 +111,6 @@ public interface KubernetesCluster extends ControlledEntity, com.cloud.utils.fsm
             s_fsm.addTransition(State.Upgrading, Event.OperationSucceeded, State.Running);
             s_fsm.addTransition(State.Upgrading, Event.OperationFailed, State.Alert);
 
-            // a rollout ends in Running if the cluster is healthy, and in Alert otherwise
             s_fsm.addTransition(State.Running, Event.UpdateRequested, State.Updating);
             s_fsm.addTransition(State.Alert, Event.UpdateRequested, State.Updating);
             s_fsm.addTransition(State.Updating, Event.OperationSucceeded, State.Running);
