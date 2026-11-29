@@ -212,6 +212,10 @@ public class KubernetesClusterResponse extends BaseResponseWithAnnotations imple
     @Param(description = "Indicates if the CloudStack CSI driver has been setup in the cluster")
     private Boolean isCsiEnabled;
 
+    @SerializedName(ApiConstants.API_SERVER_SANS)
+    @Param(description = "The DNS names and IP addresses added to the API server certificate", since = "24.0.0")
+    private List<String> apiServerSans;
+
     @SerializedName(ApiConstants.CLUSTER_TYPE)
     @Param(description = "The type of the cluster")
     private KubernetesCluster.ClusterType clusterType;
@@ -558,6 +562,10 @@ public class KubernetesClusterResponse extends BaseResponseWithAnnotations imple
 
     public void setCsiEnabled(Boolean csiEnabled) {
         isCsiEnabled = csiEnabled;
+    }
+
+    public void setApiServerSans(List<String> apiServerSans) {
+        this.apiServerSans = apiServerSans;
     }
 
     public void setControlAffinityGroupIds(String controlAffinityGroupIds) {

@@ -167,7 +167,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         return haSupported;
     }
 
-    private Pair<String, String> getKubernetesControlNodeConfig(final String controlNodeIp, final String serverIp,
+    protected Pair<String, String> getKubernetesControlNodeConfig(final String controlNodeIp, final String serverIp,
             final List<Network.IpAddresses> etcdIps, final String hostName, final boolean haSupported,
             final boolean ejectIso, final boolean externalCni, final boolean setupCsi) throws IOException {
         String k8sControlNodeConfig = readK8sConfigFile("/conf/k8s-control-node.yml");
@@ -184,7 +184,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         final String etcdEndpointList = "{{ etcd.etcd_endpoint_list }}";
         final String k8sServerIp = "{{ k8s_control.server_ip }}";
         final String k8sApiPort = "{{ k8s.api_server_port }}";
-        final String certSans = "{{ k8s_control.server_ips }}";
+        final String certSansKey = "{{ k8s_control.server_ips }}";
         final String k8sCertificate = "{{ k8s_control.certificate_key }}";
         final String externalCniPlugin = "{{ k8s.external.cni.plugin }}";
         final String setupCsiDriver = "{{ k8s.setup.csi.driver }}";
@@ -229,14 +229,16 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
                     CLUSTER_API_PORT,
                     KubernetesClusterUtil.generateClusterHACertificateKey(kubernetesCluster));
         }
-        initArgs += String.format("--apiserver-cert-extra-sans=%s", serverIp);
+        final List<String> certSans = getApiServerCertSans(serverIp);
+        initArgs += String.format("--apiserver-cert-extra-sans=%s", String.join(",", certSans));
         initArgs += String.format(" --kubernetes-version=%s", getKubernetesClusterVersion().getSemanticVersion());
         k8sControlNodeConfig = k8sControlNodeConfig.replace(clusterInitArgsKey, initArgs);
         k8sControlNodeConfig = k8sControlNodeConfig.replace(ejectIsoKey, String.valueOf(ejectIso));
         k8sControlNodeConfig = k8sControlNodeConfig.replace(etcdEndpointList, endpointList);
         k8sControlNodeConfig = k8sControlNodeConfig.replace(k8sServerIp, serverIp);
         k8sControlNodeConfig = k8sControlNodeConfig.replace(k8sApiPort, String.valueOf(CLUSTER_API_PORT));
-        k8sControlNodeConfig = k8sControlNodeConfig.replace(certSans, String.format("- %s", serverIp));
+        k8sControlNodeConfig = k8sControlNodeConfig.replace(certSansKey, certSans.stream()
+                .map(san -> String.format("- \"%s\"", san)).collect(Collectors.joining("\n        ")));
         k8sControlNodeConfig = k8sControlNodeConfig.replace(k8sCertificate, KubernetesClusterUtil.generateClusterHACertificateKey(kubernetesCluster));
         k8sControlNodeConfig = k8sControlNodeConfig.replace(externalCniPlugin, String.valueOf(externalCni));
         k8sControlNodeConfig = k8sControlNodeConfig.replace(setupCsiDriver, String.valueOf(setupCsi));
@@ -244,6 +246,19 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         k8sControlNodeConfig = updateKubeConfigWithRegistryDetails(k8sControlNodeConfig);
 
         return new Pair<>(k8sControlNodeConfig, controlNodeIp);
+    }
+
+    /**
+     * @return the cluster's API endpoint followed by the extra SANs given at creation
+     */
+    protected List<String> getApiServerCertSans(String serverIp) {
+        List<String> sans = new ArrayList<>();
+        sans.add(serverIp);
+        KubernetesClusterDetailsVO extraSans = kubernetesClusterDetailsDao.findDetail(kubernetesCluster.getId(), ApiConstants.API_SERVER_SANS);
+        if (extraSans != null) {
+            sans.addAll(Arrays.asList(extraSans.getValue().split(",")));
+        }
+        return sans;
     }
 
     private Pair<UserVm,String> createKubernetesControlNode(final Network network, String serverIp, List<Network.IpAddresses> etcdIps, Long domainId, Long accountId, Long asNumber) throws ManagementServerException,

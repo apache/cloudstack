@@ -431,6 +431,7 @@
 "label.apikeypair.name": "Name of the API key pair",
 "label.apikeypair.startdate": "API key pair valid from",
 "label.apikeypair.enddate": "API key pair valid until",
+"label.apiserversans": "API server certificate names",
 "label.app.cookie": "AppCookie",
 "label.app.name": "CloudStack",
 "label.application.policy.set": "Application Policy Set",
