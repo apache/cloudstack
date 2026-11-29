@@ -2615,4 +2615,41 @@ public class VolumeApiServiceImplTest {
         Assert.assertEquals(new HashSet<>(Arrays.asList(3L)), volumeApiServiceImpl.getReservedDeviceIds(vm, false));
         Assert.assertEquals(new HashSet<>(Arrays.asList(3L, 4L)), volumeApiServiceImpl.getReservedDeviceIds(vm, true));
     }
+
+    private VMTemplateVO mockTemplateOfType(Storage.TemplateType templateType) {
+        VMTemplateVO template = Mockito.mock(VMTemplateVO.class);
+        Mockito.when(template.getTemplateType()).thenReturn(templateType);
+        return template;
+    }
+
+    private UserVmVO mockUserVmOfType(String userVmType) {
+        UserVmVO userVm = Mockito.mock(UserVmVO.class);
+        Mockito.when(userVm.getUserVmType()).thenReturn(userVmType);
+        return userVm;
+    }
+
+    @Test
+    public void testIsOperationSupportedAllowsCksNodeOnSystemTemplate() {
+        Assert.assertTrue(volumeApiServiceImpl.isOperationSupported(mockTemplateOfType(Storage.TemplateType.SYSTEM), mockUserVmOfType(UserVmManager.CKS_NODE)));
+    }
+
+    @Test
+    public void testIsOperationSupportedAllowsSharedFSVmOnSystemTemplate() {
+        Assert.assertTrue(volumeApiServiceImpl.isOperationSupported(mockTemplateOfType(Storage.TemplateType.SYSTEM), mockUserVmOfType(UserVmManager.SHAREDFSVM)));
+    }
+
+    @Test
+    public void testIsOperationSupportedRefusesOtherUserVmOnSystemTemplate() {
+        Assert.assertFalse(volumeApiServiceImpl.isOperationSupported(mockTemplateOfType(Storage.TemplateType.SYSTEM), mockUserVmOfType(null)));
+    }
+
+    @Test
+    public void testIsOperationSupportedRefusesSystemTemplateVolumeWithoutUserVm() {
+        Assert.assertFalse(volumeApiServiceImpl.isOperationSupported(mockTemplateOfType(Storage.TemplateType.SYSTEM), null));
+    }
+
+    @Test
+    public void testIsOperationSupportedAllowsUserTemplate() {
+        Assert.assertTrue(volumeApiServiceImpl.isOperationSupported(mockTemplateOfType(Storage.TemplateType.USER), null));
+    }
 }
