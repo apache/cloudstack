@@ -21,6 +21,7 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -33,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -265,6 +267,10 @@ public class KubernetesClusterActionWorker {
 
 
     protected final String deploySecretsScriptFilename = "deploy-cloudstack-secret";
+    protected final String cloudConfigFilename = "cloud-config";
+    public static final String SECRET_STORED = "cloudstack-secret stored";
+    public static final String SECRET_EXISTS = "cloudstack-secret exists";
+    public static final String COMPONENTS_RESTARTED = "CloudStack components restarted";
     protected final String deployProviderScriptFilename = "deploy-provider";
     protected final String deployCsiDriverScriptFilename = "deploy-csi-driver";
     protected final String deletePvScriptFilename = "delete-pv-reclaimpolicy-delete";
@@ -280,7 +286,7 @@ public class KubernetesClusterActionWorker {
     protected KubernetesClusterManagerImpl manager;
     protected String[] keys;
 
-    protected KubernetesClusterActionWorker(final KubernetesCluster kubernetesCluster, final KubernetesClusterManagerImpl clusterManager) {
+    public KubernetesClusterActionWorker(final KubernetesCluster kubernetesCluster, final KubernetesClusterManagerImpl clusterManager) {
         this.kubernetesCluster = kubernetesCluster;
         this.kubernetesClusterDao = clusterManager.kubernetesClusterDao;
         this.kubernetesClusterDetailsDao = clusterManager.kubernetesClusterDetailsDao;
@@ -782,27 +788,82 @@ public class KubernetesClusterActionWorker {
     }
 
     protected boolean createCloudStackSecret(String[] keys) {
+        if (keys == null) {
+            logger.debug("Kubernetes cluster {} has no API key pair of its own, its cloudstack-secret is left as it is", kubernetesCluster);
+            return true;
+        }
+        return storeCloudStackSecret(keys, false) != null;
+    }
+
+    /**
+     * Stores the keys in the cluster's cloudstack-secret. Without restart, an existing secret is left as it is. With
+     * restart, only the keys in an existing secret are replaced and the components that read it are restarted.
+     * @return the output of the secret script, or null if the secret is not in place
+     */
+    protected String storeCloudStackSecret(String[] keys, boolean restart) {
         File pkFile = getManagementServerSshPublicKeyFile();
         Pair<String, Integer> publicIpSshPort = getKubernetesClusterServerIpSshPort(null);
         publicIpAddress = publicIpSshPort.first();
         sshPort = publicIpSshPort.second();
+        // A name of its own, so that another operation on the cluster cannot replace the file before it is read
+        String configFile = String.format("%s-%s", cloudConfigFilename, UUID.randomUUID());
+        boolean configFileLeft = false;
 
         try {
-            String command = String.format("sudo %s/%s -u '%s' -k '%s' -s '%s'",
-                scriptPath, deploySecretsScriptFilename, ApiServiceConfiguration.getApiServletPathValue(), keys[0], keys[1]);
-            Account account = accountDao.findById(kubernetesCluster.getAccountId());
-            if (account != null && account.getType() == Account.Type.PROJECT) {
-                String projectId = projectService.findByProjectAccountId(account.getId()).getUuid();
-                command = String.format("%s -p '%s'", command, projectId);
-            }
+            SshHelper.scpTo(publicIpAddress, sshPort, getControlNodeLoginUser(), pkFile, null, "~/",
+                    getCloudConfig(keys).getBytes(StandardCharsets.UTF_8), configFile, "0600");
+            configFileLeft = true;
+            // The file is opened as stdin and unlinked before the script runs, so the keys do not stay on disk
+            String command = String.format("{ rm -f ~/%1$s; sudo %2$s/%3$s%4$s; } < ~/%1$s",
+                    configFile, scriptPath, deploySecretsScriptFilename, restart ? " --restart" : "");
+            // With restart, the script waits for the components it restarts, at most 24 minutes in all
             Pair<Boolean, String> result = SshHelper.sshExecute(publicIpAddress, sshPort, getControlNodeLoginUser(),
-                    pkFile, null, command, 10000, 10000, 60000);
-            return result.first();
+                    pkFile, null, command, 10000, 10000, restart ? 30 * 60 * 1000 : 60000);
+            configFileLeft = false;
+            String output = StringUtils.defaultString(result.second());
+            if (!result.first()) {
+                logger.warn("Storing cloudstack-secret in Kubernetes cluster {}: {}", kubernetesCluster, output);
+            }
+            // Checked in the output rather than the exit status, so that an older script that is still in place counts as failed
+            if (output.contains(SECRET_STORED) || (!restart && output.contains(SECRET_EXISTS))) {
+                return output;
+            }
         } catch (Exception e) {
             String msg = String.format("Failed to add cloudstack-secret to Kubernetes cluster: %s", kubernetesCluster.getName());
             logger.warn(msg, e);
         }
-        return false;
+        // The command removes the file as it starts, unless it failed to run
+        if (configFileLeft) {
+            try {
+                SshHelper.sshExecute(publicIpAddress, sshPort, getControlNodeLoginUser(), pkFile, null,
+                        String.format("rm -f ~/%s", configFile), 10000, 10000, 60000);
+            } catch (Exception e) {
+                logger.warn("Failed to remove {} from the control node of Kubernetes cluster {}", configFile, kubernetesCluster, e);
+            }
+        }
+        return null;
+    }
+
+    protected String getCloudConfig(String[] keys) {
+        StringBuilder config = new StringBuilder(String.format("[Global]\napi-url = %s\napi-key = %s\nsecret-key = %s\n",
+                ApiServiceConfiguration.getApiServletPathValue(), keys[0], keys[1]));
+        Account account = accountDao.findById(kubernetesCluster.getAccountId());
+        if (account != null && account.getType() == Account.Type.PROJECT) {
+            config.append(String.format("project-id = %s\n", projectService.findByProjectAccountId(account.getId()).getUuid()));
+        }
+        return config.toString();
+    }
+
+    /**
+     * Stores the keys in the cluster's cloudstack-secret and restarts the components that read it. The secret
+     * script is copied first, as the cluster may have been created with an older one.
+     * @return the output of the secret script, or null if the secret was not stored
+     */
+    public String updateCloudStackSecret(String[] keys) {
+        Pair<String, Integer> publicIpSshPort = getKubernetesClusterServerIpSshPort(null);
+        copyScriptFile(publicIpSshPort.first(), publicIpSshPort.second(), retrieveScriptFile(deploySecretsScriptFilename),
+                deploySecretsScriptFilename);
+        return storeCloudStackSecret(keys, true);
     }
 
     protected File retrieveScriptFile(String filename) {
