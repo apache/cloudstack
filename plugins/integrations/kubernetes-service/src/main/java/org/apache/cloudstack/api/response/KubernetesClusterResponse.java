@@ -212,6 +212,10 @@ public class KubernetesClusterResponse extends BaseResponseWithAnnotations imple
     @Param(description = "Indicates if the CloudStack CSI driver has been setup in the cluster")
     private Boolean isCsiEnabled;
 
+    @SerializedName(ApiConstants.CEPH_CSI_POOL)
+    @Param(description = "The Ceph RBD pool given for the Ceph CSI driver when the cluster was created", since = "24.0.0")
+    private String cephCsiPool;
+
     @SerializedName(ApiConstants.CLUSTER_TYPE)
     @Param(description = "The type of the cluster")
     private KubernetesCluster.ClusterType clusterType;
@@ -558,6 +562,10 @@ public class KubernetesClusterResponse extends BaseResponseWithAnnotations imple
 
     public void setCsiEnabled(Boolean csiEnabled) {
         isCsiEnabled = csiEnabled;
+    }
+
+    public void setCephCsiPool(String cephCsiPool) {
+        this.cephCsiPool = cephCsiPool;
     }
 
     public void setControlAffinityGroupIds(String controlAffinityGroupIds) {
