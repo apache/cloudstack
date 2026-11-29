@@ -368,6 +368,11 @@ public class KubernetesClusterDestroyWorker extends KubernetesClusterResourceMod
         }
         stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationSucceeded);
         annotationDao.removeByEntityType(AnnotationService.EntityType.KUBERNETES_CLUSTER.name(), kubernetesCluster.getUuid());
+        try {
+            manager.deleteKubernetesClusterKeyPairs(kubernetesCluster, null);
+        } catch (Exception e) {
+            logger.warn("Failed to delete the API key pairs of Kubernetes cluster {}", kubernetesCluster, e);
+        }
         kubernetesClusterDetailsDao.removeDetails(kubernetesCluster.getId());
         kubernetesClusterAffinityGroupMapDao.removeByClusterId(kubernetesCluster.getId());
         boolean deleted = kubernetesClusterDao.remove(kubernetesCluster.getId());
