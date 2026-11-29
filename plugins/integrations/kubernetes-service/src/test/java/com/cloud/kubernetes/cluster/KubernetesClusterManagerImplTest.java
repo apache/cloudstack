@@ -53,6 +53,7 @@ import com.cloud.vm.VirtualMachine;
 import com.cloud.host.HostVO;
 import com.cloud.host.dao.HostDao;
 import org.apache.cloudstack.affinity.AffinityGroupService;
+import org.apache.cloudstack.api.command.user.kubernetes.cluster.CreateKubernetesClusterCmd;
 import org.apache.cloudstack.affinity.AffinityGroupVO;
 import org.apache.cloudstack.affinity.AffinityProcessorBase;
 import org.apache.cloudstack.affinity.dao.AffinityGroupDao;
@@ -1149,5 +1150,12 @@ public class KubernetesClusterManagerImplTest {
         Assert.assertFalse(KubernetesClusterManagerImpl.checkIfVmsAssociatedWithBackupOffering(Arrays.asList(null, vm)));
         Mockito.when(vm.getBackupOfferingId()).thenReturn(1L);
         Assert.assertTrue(KubernetesClusterManagerImpl.checkIfVmsAssociatedWithBackupOffering(Arrays.asList(null, vm)));
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateUnmanagedClusterCreateRefusesApiServerSans() {
+        CreateKubernetesClusterCmd cmd = Mockito.mock(CreateKubernetesClusterCmd.class);
+        Mockito.when(cmd.getApiServerSans()).thenReturn(List.of("k8s.example.com"));
+        kubernetesClusterManager.validateUnmanagedKubernetesClusterCreateParameters(cmd);
     }
 }

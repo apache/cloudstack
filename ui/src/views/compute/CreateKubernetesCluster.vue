@@ -173,6 +173,14 @@
             v-model:value="form.externalloadbalanceripaddress"
             :placeholder="apiParams.externalloadbalanceripaddress.description"/>
         </a-form-item>
+        <a-form-item name="apiserversans" ref="apiserversans">
+          <template #label>
+            <tooltip-label :title="$t('label.apiserversans')" :tooltip="apiParams.apiserversans?.description || ''"/>
+          </template>
+          <a-input
+            v-model:value="form.apiserversans"
+            :placeholder="apiParams.apiserversans?.description || ''"/>
+        </a-form-item>
         <a-form-item name="size" ref="size">
           <template #label>
             <tooltip-label :title="$t('label.cks.cluster.size')" :tooltip="apiParams.size.description"/>
@@ -1035,6 +1043,9 @@ export default {
         }
         if (this.isValidValueForKey(values, 'externalloadbalanceripaddress') && values.externalloadbalanceripaddress !== '') {
           params.externalloadbalanceripaddress = values.externalloadbalanceripaddress
+        }
+        if (this.isValidValueForKey(values, 'apiserversans') && values.apiserversans.trim() !== '') {
+          params.apiserversans = values.apiserversans
         }
         if (this.isValidValueForKey(values, 'networkid') && this.arrayHasItems(this.networks) && this.networks[values.networkid].id != null) {
           params.networkid = this.networks[values.networkid].id
