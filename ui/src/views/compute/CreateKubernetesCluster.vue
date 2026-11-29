@@ -214,6 +214,48 @@
             </template>
             <a-switch v-model:checked="form.enablecsi" />
           </a-form-item>
+        <a-form-item v-if="form.advancedmode" name="cephcsi" ref="cephcsi">
+          <template #label>
+            <tooltip-label :title="$t('label.ceph.csi.rbd')" :tooltip="$t('message.ceph.csi.rbd')"/>
+          </template>
+          <a-switch v-model:checked="form.cephcsi" />
+        </a-form-item>
+        <div v-if="form.advancedmode && form.cephcsi">
+          <a-form-item name="cephcsimonitors" ref="cephcsimonitors">
+            <template #label>
+              <tooltip-label :title="$t('label.cephcsimonitors')" :tooltip="apiParams.cephcsimonitors.description"/>
+            </template>
+            <a-input
+              v-model:value="form.cephcsimonitors"
+              :placeholder="apiParams.cephcsimonitors.description"/>
+          </a-form-item>
+          <a-form-item name="cephcsipool" ref="cephcsipool">
+            <template #label>
+              <tooltip-label :title="$t('label.cephcsipool')" :tooltip="apiParams.cephcsipool.description"/>
+            </template>
+            <a-input
+              v-model:value="form.cephcsipool"
+              :placeholder="apiParams.cephcsipool.description"/>
+          </a-form-item>
+          <a-form-item name="cephcsiuser" ref="cephcsiuser">
+            <template #label>
+              <tooltip-label :title="$t('label.cephcsiuser')" :tooltip="apiParams.cephcsiuser.description"/>
+            </template>
+            <a-input
+              v-model:value="form.cephcsiuser"
+              :placeholder="apiParams.cephcsiuser.description"/>
+          </a-form-item>
+          <a-form-item name="cephcsisecretkey" ref="cephcsisecretkey">
+            <template #label>
+              <tooltip-label :title="$t('label.cephcsisecretkey')" :tooltip="apiParams.cephcsisecretkey.description"/>
+            </template>
+            <a-input-password
+              v-model:value="form.cephcsisecretkey"
+              autocomplete="new-password"
+              :visibilityToggle="false"
+              :placeholder="apiParams.cephcsisecretkey.description"/>
+          </a-form-item>
+        </div>
         <a-form-item v-if="form.advancedmode" name="controlofferingid" ref="controlofferingid">
           <template #label>
             <tooltip-label :title="$t('label.cks.cluster.control.nodes.offeringid')" :tooltip="$t('label.cks.cluster.control.nodes.offeringid')"/>
@@ -600,6 +642,10 @@ export default {
         dockerregistryusername: [{ required: true, message: this.$t('label.required') }],
         dockerregistrypassword: [{ required: true, message: this.$t('label.required') }],
         dockerregistryurl: [{ required: true, message: this.$t('label.required') }],
+        cephcsimonitors: [{ required: true, whitespace: true, message: this.$t('label.required') }],
+        cephcsipool: [{ required: true, whitespace: true, message: this.$t('label.required') }],
+        cephcsiuser: [{ required: true, whitespace: true, message: this.$t('label.required') }],
+        cephcsisecretkey: [{ required: true, whitespace: true, message: this.$t('label.required') }],
         controlnodes: [
           { required: true, message: this.$t('message.error.input.value') },
           {
@@ -1054,6 +1100,13 @@ export default {
 
         if (values.enablecsi) {
           params.enablecsi = values.enablecsi
+        }
+
+        if (values.advancedmode && values.cephcsi) {
+          params.cephcsimonitors = values.cephcsimonitors.trim()
+          params.cephcsipool = values.cephcsipool.trim()
+          params.cephcsiuser = values.cephcsiuser.trim()
+          params.cephcsisecretkey = values.cephcsisecretkey.trim()
         }
 
         var idx = 0
