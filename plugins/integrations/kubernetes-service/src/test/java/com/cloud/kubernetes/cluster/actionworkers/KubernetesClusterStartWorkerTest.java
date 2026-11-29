@@ -65,4 +65,11 @@ public class KubernetesClusterStartWorkerTest {
         Assert.assertTrue(config.contains("        certSANs: [\"" + CONTROL_NODE_IP + "\"]\n      controlPlaneEndpoint: " + CONTROL_NODE_IP + ":6443\n"));
         Assert.assertTrue(config.contains("        advertiseAddress: " + CONTROL_NODE_IP + "\n"));
     }
+
+    @Test
+    public void testGetKubeadmApiVersion() {
+        Assert.assertEquals("kubeadm.k8s.io/v1beta3", KubernetesClusterStartWorker.getKubeadmApiVersion("1.30.14"));
+        Assert.assertEquals("kubeadm.k8s.io/v1beta4", KubernetesClusterStartWorker.getKubeadmApiVersion("1.31.0"));
+        Assert.assertEquals("kubeadm.k8s.io/v1beta4", KubernetesClusterStartWorker.getKubeadmApiVersion("1.35.2"));
+    }
 }
