@@ -25,6 +25,8 @@ if [ $# -lt 6 ]; then
     echo "eg: ./create-kubernetes-binaries-iso.sh ./ 1.11.4 0.7.1 1.11.1 https://github.com/weaveworks/weave/releases/download/latest_release/weave-daemonset-k8s-1.11.yaml 0.40.1 setup-v1.11.4 amd64"
     echo "If CILIUM_VERSION is set, the Cilium manifest is generated with helm and WEAVENET_NETWORK_YAML_CONFIG is ignored."
     echo "eg: ./create-kubernetes-binaries-iso.sh ./ 1.35.0 1.9.0 1.35.0 - 0.40.1 setup-v1.35.0 amd64 3.6.7 1.19.0"
+    echo "Optional environment variable:"
+    echo "  CEPH_CSI_VERSION  include this ceph-csi release (RBD driver), e.g. 3.18.2, for clusters created with cephcsimonitors"
     exit 1
 fi
 
@@ -164,6 +166,19 @@ echo "Including CloudStack CSI Driver manifest"
 wget https://github.com/cloudstack/cloudstack-csi-driver/releases/download/v3.0.0/snapshot-crds.yaml -O ${working_dir}/snapshot-crds.yaml
 wget https://github.com/cloudstack/cloudstack-csi-driver/releases/download/v3.0.0/manifest.yaml -O ${csi_conf_file}
 
+CEPH_CSI_VERSION="${CEPH_CSI_VERSION:-}"
+if [ -n "${CEPH_CSI_VERSION}" ]; then
+  CEPH_CSI_VERSION="v${CEPH_CSI_VERSION#v}"
+  echo "Including ceph-csi ${CEPH_CSI_VERSION} RBD driver manifests"
+  ceph_csi_dir="${working_dir}/ceph-csi"
+  mkdir -p "${ceph_csi_dir}"
+  for manifest in csidriver.yaml csi-provisioner-rbac.yaml csi-nodeplugin-rbac.yaml csi-rbdplugin-provisioner.yaml csi-rbdplugin.yaml; do
+    curl -fsSL "https://raw.githubusercontent.com/ceph/ceph-csi/${CEPH_CSI_VERSION}/deploy/rbd/kubernetes/${manifest}" -o "${ceph_csi_dir}/${manifest}"
+  done
+  # The upstream manifests use the default namespace
+  sed -i "s/namespace: default/namespace: ceph-csi-rbd/" "${ceph_csi_dir}"/*.yaml
+fi
+
 echo "Fetching k8s docker images..."
 if ! ctr -v; then
     echo "Installing containerd..."
@@ -185,6 +200,11 @@ do
   images=$({ grep "image:" "$i" || true; } | cut -d ':' -f2- | tr -d " \"'")
   output=$(printf "%s\n%s" "${output}" "${images}")
 done
+
+if [ -n "${CEPH_CSI_VERSION}" ]; then
+  ceph_csi_images=$({ grep -h "image:" "${ceph_csi_dir}"/*.yaml || true; } | cut -d ':' -f2- | tr -d " \"'")
+  output=$(printf "%s\n%s" "${output}" "${ceph_csi_images}")
+fi
 
 # The same image can be referenced several times, pull each one only once
 output=$(printf "%s\n" "${output}" | sed '/^$/d' | sort -u)

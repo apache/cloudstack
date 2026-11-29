@@ -16,10 +16,13 @@
 // under the License.
 package com.cloud.kubernetes.cluster.actionworkers;
 
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.apache.cloudstack.affinity.AffinityGroupVO;
@@ -30,6 +33,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
@@ -46,6 +50,10 @@ import com.cloud.network.IpAddress;
 import com.cloud.network.Network;
 import com.cloud.network.dao.IPAddressDao;
 import com.cloud.network.dao.IPAddressVO;
+import com.cloud.utils.Pair;
+import com.cloud.utils.crypt.DBEncryptionUtil;
+import com.cloud.utils.exception.CloudRuntimeException;
+import com.cloud.utils.ssh.SshHelper;
 
 @RunWith(MockitoJUnitRunner.class)
 public class KubernetesClusterActionWorkerTest {
@@ -228,5 +236,87 @@ public class KubernetesClusterActionWorkerTest {
         Assert.assertEquals(2, result.size());
         Assert.assertTrue(result.contains(99L));
         Assert.assertTrue(result.contains(2L));
+    }
+
+    @Test
+    public void testGetCephCsiConfigFillsTheClusterValuesIntoTheTemplate() throws Exception {
+        KubernetesClusterActionWorker worker = Mockito.spy(actionWorker);
+        Mockito.doReturn(Files.readString(Paths.get("src/main/resources/conf/ceph-csi-rbd.yml"))).when(worker).readK8sConfigFile("/conf/ceph-csi-rbd.yml");
+        Mockito.when(kubernetesClusterDetailsDao.listDetailsKeyPairs(DEFAULT_ID, List.of(ApiConstants.CEPH_CSI_MONITORS,
+                ApiConstants.CEPH_CSI_POOL, ApiConstants.CEPH_CSI_USER, ApiConstants.CEPH_CSI_SECRET_KEY))).thenReturn(Map.of(
+                ApiConstants.CEPH_CSI_MONITORS, "10.0.0.1:6789, 10.0.0.2:6789",
+                ApiConstants.CEPH_CSI_POOL, "k8s-rbd",
+                ApiConstants.CEPH_CSI_USER, "k8s",
+                ApiConstants.CEPH_CSI_SECRET_KEY, "encrypted-key"));
+        try (MockedStatic<DBEncryptionUtil> encryption = Mockito.mockStatic(DBEncryptionUtil.class)) {
+            encryption.when(() -> DBEncryptionUtil.decrypt("encrypted-key")).thenReturn("plain-key");
+
+            String config = worker.getCephCsiConfig();
+
+            Assert.assertTrue(config.contains("\"monitors\": [\"10.0.0.1:6789\", \"10.0.0.2:6789\"]"));
+            Assert.assertTrue(config.contains("pool: \"k8s-rbd\""));
+            Assert.assertTrue(config.contains("userID: \"k8s\""));
+            Assert.assertTrue(config.contains("userKey: \"plain-key\""));
+            Assert.assertFalse(config.contains("{{"));
+        }
+    }
+
+    private KubernetesClusterActionWorker mockCephCsiDeploy() throws Exception {
+        KubernetesClusterActionWorker worker = Mockito.spy(actionWorker);
+        Mockito.doReturn(null).when(worker).getManagementServerSshPublicKeyFile();
+        Mockito.doReturn(new Pair<>("192.0.2.10", 2222)).when(worker).getKubernetesClusterServerIpSshPort(null);
+        Mockito.doReturn("cloud").when(worker).getControlNodeLoginUser();
+        Mockito.doReturn("ceph-csi config").when(worker).getCephCsiConfig();
+        return worker;
+    }
+
+    private void mockKubectlApply(MockedStatic<SshHelper> sshHelper, boolean success) {
+        sshHelper.when(() -> SshHelper.sshExecute(Mockito.anyString(), Mockito.anyInt(), Mockito.anyString(), Mockito.any(), Mockito.any(),
+                Mockito.anyString(), Mockito.anyInt(), Mockito.anyInt(), Mockito.anyInt())).thenReturn(new Pair<>(success, "kubectl output"));
+    }
+
+    @Test
+    public void testDeployCephCsiCopiesTheConfigAsAPrivateFileAndRemovesItBeforeApplying() throws Exception {
+        KubernetesClusterActionWorker worker = mockCephCsiDeploy();
+        try (MockedStatic<SshHelper> sshHelper = Mockito.mockStatic(SshHelper.class)) {
+            mockKubectlApply(sshHelper, true);
+
+            worker.deployCephCsi();
+
+            sshHelper.verify(() -> SshHelper.scpTo("192.0.2.10", 2222, "cloud", null, null, "~/",
+                    "ceph-csi config".getBytes(), "ceph-csi-rbd.yml", "0600"));
+            sshHelper.verify(() -> SshHelper.sshExecute("192.0.2.10", 2222, "cloud", null, null,
+                    "{ rm -f ~/ceph-csi-rbd.yml; sudo /opt/bin/kubectl apply --server-side -f - -f /opt/ceph-csi/; } < ~/ceph-csi-rbd.yml",
+                    10000, 10000, 60000));
+            Mockito.verify(kubernetesClusterDetailsDao).removeDetail(DEFAULT_ID, ApiConstants.CEPH_CSI_SECRET_KEY);
+        }
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void testDeployCephCsiFailsTheClusterWhenTheManifestsCannotBeApplied() throws Exception {
+        KubernetesClusterActionWorker worker = mockCephCsiDeploy();
+        Mockito.doReturn(true).when(worker).stateTransitTo(DEFAULT_ID, KubernetesCluster.Event.OperationFailed);
+        Mockito.doNothing().when(worker).deleteTemplateLaunchPermission();
+        try (MockedStatic<SshHelper> sshHelper = Mockito.mockStatic(SshHelper.class)) {
+            mockKubectlApply(sshHelper, false);
+
+            worker.deployCephCsi();
+        } finally {
+            Mockito.verify(kubernetesClusterDetailsDao, Mockito.never()).removeDetail(DEFAULT_ID, ApiConstants.CEPH_CSI_SECRET_KEY);
+        }
+    }
+
+    @Test
+    public void testDeployCephCsiRemovesTheConfigFileWhenTheApplyFails() throws Exception {
+        KubernetesClusterActionWorker worker = mockCephCsiDeploy();
+        Mockito.doReturn(true).when(worker).stateTransitTo(DEFAULT_ID, KubernetesCluster.Event.OperationFailed);
+        Mockito.doNothing().when(worker).deleteTemplateLaunchPermission();
+        try (MockedStatic<SshHelper> sshHelper = Mockito.mockStatic(SshHelper.class)) {
+            mockKubectlApply(sshHelper, false);
+
+            Assert.assertThrows(CloudRuntimeException.class, worker::deployCephCsi);
+
+            sshHelper.verify(() -> SshHelper.sshExecute("192.0.2.10", 2222, "cloud", null, null, "rm -f ~/ceph-csi-rbd.yml", 10000, 10000, 10000));
+        }
     }
 }
