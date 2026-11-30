@@ -976,4 +976,29 @@ public class ClusterDrsServiceImplTest {
 
         Mockito.verify(clusterDrsService, Mockito.times(2)).executeDrsPlan(Mockito.any(ClusterDrsPlanVO.class));
     }
+
+    @Test
+    public void testGetEventUuidNullPlan() {
+        assertNull(clusterDrsService.getEventUuid(null));
+    }
+
+    @Test
+    public void testGetEventUuidPurgedEvent() {
+        ClusterDrsPlanVO plan = Mockito.mock(ClusterDrsPlanVO.class);
+        Mockito.when(plan.getEventId()).thenReturn(42L);
+        Mockito.when(eventDao.findById(42L)).thenReturn(null);
+
+        assertNull(clusterDrsService.getEventUuid(plan));
+    }
+
+    @Test
+    public void testGetEventUuidExistingEvent() {
+        ClusterDrsPlanVO plan = Mockito.mock(ClusterDrsPlanVO.class);
+        Mockito.when(plan.getEventId()).thenReturn(42L);
+        EventVO event = Mockito.mock(EventVO.class);
+        Mockito.when(event.getUuid()).thenReturn("event-uuid");
+        Mockito.when(eventDao.findById(42L)).thenReturn(event);
+
+        assertEquals("event-uuid", clusterDrsService.getEventUuid(plan));
+    }
 }
