@@ -557,7 +557,7 @@ public class VpcManagerImplTest {
         VpcManagerImpl spyManager = Mockito.spy(manager);
         ArgumentCaptor<Integer> rateCaptor = ArgumentCaptor.forClass(Integer.class);
         doReturn(Mockito.mock(VpcOffering.class)).when(spyManager).createVpcOffering(any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), anyBoolean(), anyBoolean(), rateCaptor.capture());
+                any(), any(), any(), any(), anyBoolean(), anyBoolean(), rateCaptor.capture(), any(), any());
         spyManager.createVpcOffering(cmd);
         return rateCaptor.getValue();
     }
