@@ -24,6 +24,8 @@ import com.cloud.network.dao.IPAddressVO;
 import com.cloud.network.dao.NetworkServiceMapDao;
 import com.cloud.network.dao.NetworkServiceMapVO;
 import com.cloud.network.dao.NetworkVO;
+import com.cloud.network.dao.PhysicalNetworkDao;
+import com.cloud.network.dao.PhysicalNetworkServiceProviderDao;
 import com.cloud.network.element.NetworkElement;
 import com.cloud.network.element.VpcVirtualRouterElement;
 import com.cloud.offerings.NetworkOfferingVO;
@@ -231,5 +233,15 @@ public class NetworkModelImplTest {
         ipToServices.put(publicIpAddress2, services2);
         Map<Network.Provider, ArrayList<PublicIpAddress>> result = networkModel.getProviderToIpList(network, ipToServices);
         Assert.assertNotNull(result);
+    }
+
+    @Test
+    public void testIsProviderEnabledInPhysicalNetworkNullProvider() {
+        PhysicalNetworkServiceProviderDao pNSPDao = Mockito.mock(PhysicalNetworkServiceProviderDao.class);
+        networkModel._pNSPDao = pNSPDao;
+        networkModel._physicalNetworkDao = Mockito.mock(PhysicalNetworkDao.class);
+        Mockito.when(pNSPDao.findByServiceProvider(1L, null)).thenReturn(null);
+
+        Assert.assertFalse(networkModel.isProviderEnabledInPhysicalNetwork(1L, null));
     }
 }
