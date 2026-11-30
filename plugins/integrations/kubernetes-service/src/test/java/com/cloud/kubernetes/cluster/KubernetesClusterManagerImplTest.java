@@ -1607,4 +1607,24 @@ public class KubernetesClusterManagerImplTest {
         mockClusterVersion("1.29.2");
         Assert.assertFalse(kubernetesClusterManager.isRetryOfFailedUpgrade(cluster, mockUpgradeVersion(11L)));
     }
+
+    @Test
+    public void testValidateDockerRegistryParamsValidUrl() {
+        kubernetesClusterManager.validateDockerRegistryParams("user", "pass", "https://registry.example.com:5000/v2/");
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateDockerRegistryParamsUrlWithNewline() {
+        kubernetesClusterManager.validateDockerRegistryParams("user", "pass", "https://registry.example.com/x\n");
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateDockerRegistryParamsUrlWithoutScheme() {
+        kubernetesClusterManager.validateDockerRegistryParams("user", "pass", "registry.example.com");
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateDockerRegistryParamsUrlWithQuote() {
+        kubernetesClusterManager.validateDockerRegistryParams("user", "pass", "https://registry.example.com/a\"b");
+    }
 }
