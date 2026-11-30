@@ -2289,10 +2289,11 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         if (multiqueueNumber == null) {
             logger.debug("Multiqueue for NIC [{}] will not be defined because neither the network offering nor the [{}] configuration define it.",
                     nicProfile.getUuid(), RouterNicMultiqueueNumber.key());
-        } else {
-            logger.debug("Setting [{}] as the multiqueue for NIC [{}].", multiqueueNumber, nicProfile.getUuid());
-            nicProfile.setMultiqueueNumber(multiqueueNumber);
+            return;
         }
+
+        logger.debug("Setting [{}] as the multiqueue for NIC [{}].", multiqueueNumber, nicProfile.getUuid());
+        nicProfile.setMultiqueueNumber(multiqueueNumber);
     }
 
     @Override

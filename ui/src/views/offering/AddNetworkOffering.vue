@@ -611,6 +611,7 @@ import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
 import { isAdmin } from '@/role'
 import { mixinForm } from '@/utils/mixin'
+import { validateMultiqueueValue } from '@/utils/network'
 import CheckBoxSelectPair from '@/components/CheckBoxSelectPair'
 import ResourceIcon from '@/components/view/ResourceIcon'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
@@ -748,8 +749,8 @@ export default {
             return Promise.resolve()
           }
         }],
-        privatemultiqueuenumber: [{ type: 'number', validator: this.validateMultiqueueValue }],
-        publicmultiqueuenumber: [{ type: 'number', validator: this.validateMultiqueueValue }]
+        privatemultiqueuenumber: [{ type: 'number', validator: validateMultiqueueValue }],
+        publicmultiqueuenumber: [{ type: 'number', validator: validateMultiqueueValue }]
       })
     },
     fetchData () {
@@ -1316,16 +1317,6 @@ export default {
     },
     async validateNumber (rule, value) {
       if (value && (isNaN(value) || value <= 0)) {
-        return Promise.reject(this.$t('message.error.number'))
-      }
-      return Promise.resolve()
-    },
-    validateMultiqueueValue (rule, value) {
-      if (!value) {
-        return Promise.resolve()
-      }
-      const multiqueue = Number(value)
-      if (Number.isNaN(multiqueue) || (multiqueue <= 0 && multiqueue !== -1) || multiqueue > 256) {
         return Promise.reject(this.$t('message.error.number'))
       }
       return Promise.resolve()
