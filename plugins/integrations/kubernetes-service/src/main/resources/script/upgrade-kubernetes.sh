@@ -103,15 +103,30 @@ if [ -d "$BINARIES_DIR" ]; then
         ctr -n k8s.io image import "${BINARIES_DIR}/docker/$line"
     done <<< "$output"
   fi
+  # The add-ons are applied after the upgrade only when this ISO brings their manifests. The manifests of an
+  # earlier ISO stay, as deploy-provider and deploy-csi-driver read them.
+  rm -f /opt/provider/from-upgrade-iso /opt/csi/from-upgrade-iso
   if [ -e "${BINARIES_DIR}/provider.yaml" ]; then
     mkdir -p /opt/provider
     cp "${BINARIES_DIR}/provider.yaml" /opt/provider/provider.yaml
+    touch /opt/provider/from-upgrade-iso
   fi
 
   # Fetch the autoscaler if present
   if [ -e "${BINARIES_DIR}/autoscaler.yaml" ]; then
     mkdir -p /opt/autoscaler
     cp "${BINARIES_DIR}/autoscaler.yaml" /opt/autoscaler/autoscaler_tmpl.yaml
+  fi
+
+  if [ -e "${BINARIES_DIR}/snapshot-crds.yaml" ] && [ -e "${BINARIES_DIR}/manifest.yaml" ]; then
+    mkdir -p /opt/csi
+    cp "${BINARIES_DIR}/snapshot-crds.yaml" /opt/csi/snapshot-crds.yaml
+    cp "${BINARIES_DIR}/manifest.yaml" /opt/csi/manifest.yaml
+    touch /opt/csi/from-upgrade-iso
+  fi
+  if [ -e /opt/csi/manifest.yaml ]; then
+    # The CSI driver v3.0.0 manifest ends a line with its document separator, which merges two documents
+    sed -i '/^[[:space:]]*#/!s/^\(.*[^-[:space:]]\)---$/\1\n---/' /opt/csi/manifest.yaml
   fi
 
   PAUSE_IMAGE=`ctr -n k8s.io images ls -q | grep "pause" | sort | tail -n 1`
