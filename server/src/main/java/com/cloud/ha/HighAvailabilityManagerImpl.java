@@ -1208,10 +1208,16 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
             rescheduleWork(work, nextTime);
 
             // if restart failed in the middle due to exception, VM state may has been changed
-            // recapture into the HA worker so that it can really continue in it next turn
+            // recapture into the HA worker so that it can really continue in it next turn.
+            // The VM must be read again: the failed attempt has moved its state and update
+            // count, and a stale copy would make the next attempt see the VM as "changed"
+            // and close the work without restarting it.
             if (vm != null) {
-                work.setUpdateTime(vm.getUpdated());
-                work.setPreviousState(vm.getState());
+                final VMInstanceVO reloadedVm = _instanceDao.findById(vm.getId());
+                if (reloadedVm != null) {
+                    work.setUpdateTime(reloadedVm.getUpdated());
+                    work.setPreviousState(reloadedVm.getState());
+                }
             }
         } finally {
             if (!Step.Done.equals(work.getStep())) {
