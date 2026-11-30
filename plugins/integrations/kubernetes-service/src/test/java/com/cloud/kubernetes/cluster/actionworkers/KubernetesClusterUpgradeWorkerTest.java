@@ -19,6 +19,7 @@ package com.cloud.kubernetes.cluster.actionworkers;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.kubernetes.cluster.KubernetesCluster;
 import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
+import com.cloud.kubernetes.cluster.KubernetesClusterService;
 import com.cloud.kubernetes.cluster.KubernetesClusterVmMapVO;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDetailsDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterVmMapDao;
@@ -30,6 +31,8 @@ import com.cloud.network.dao.IPAddressVO;
 import com.cloud.network.rules.FirewallRule;
 import com.cloud.network.rules.PortForwardingRuleVO;
 import com.cloud.network.rules.dao.PortForwardingRulesDao;
+import com.cloud.network.dao.NetworkDao;
+import com.cloud.network.dao.NetworkVO;
 import com.cloud.uservm.UserVm;
 import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -67,6 +70,10 @@ public class KubernetesClusterUpgradeWorkerTest {
     private IPAddressDao ipAddressDao;
     @Mock
     private PortForwardingRulesDao portForwardingRulesDao;
+    @Mock
+    private NetworkDao networkDao;
+    @Mock
+    private NetworkVO network;
 
     private KubernetesClusterUpgradeWorker worker;
 
@@ -75,6 +82,118 @@ public class KubernetesClusterUpgradeWorkerTest {
         String[] keys = {};
         worker = new KubernetesClusterUpgradeWorker(kubernetesCluster, kubernetesSupportedVersion, clusterManager, keys);
         worker.kubernetesClusterVmMapDao = kubernetesClusterVmMapDao;
+        worker.networkDao = networkDao;
+        worker.addonApplyRetrySleepMs = 0;
+        worker.upgradeTimeoutTime = Long.MAX_VALUE;
+    }
+
+    private void mockAddons(boolean isolated, boolean csi) {
+        Mockito.when(kubernetesCluster.getNetworkId()).thenReturn(10L);
+        Mockito.when(networkDao.findById(10L)).thenReturn(network);
+        Mockito.when(clusterManager.isDirectAccess(network)).thenReturn(!isolated);
+        Mockito.when(kubernetesCluster.isCsiEnabled()).thenReturn(csi);
+    }
+
+    private MockedStatic<SshHelper> mockSsh(Pair<Boolean, String> result) {
+        MockedStatic<SshHelper> ssh = Mockito.mockStatic(SshHelper.class);
+        ssh.when(() -> SshHelper.sshExecute(Mockito.any(), Mockito.anyInt(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyString(),
+                Mockito.anyInt(), Mockito.anyInt(), Mockito.anyInt())).thenReturn(result);
+        return ssh;
+    }
+
+    private void verifyApplied(MockedStatic<SshHelper> ssh, String command, int times) {
+        ssh.verify(() -> SshHelper.sshExecute(Mockito.any(), Mockito.anyInt(), Mockito.any(), Mockito.any(), Mockito.any(),
+                ArgumentMatchers.eq(command), Mockito.anyInt(), Mockito.anyInt(), Mockito.anyInt()), Mockito.times(times));
+    }
+
+    @Test
+    public void applyAddonsAppliesTheProviderAndTheCsiDriver() {
+        mockAddons(true, true);
+        try (MockedStatic<SshHelper> ssh = mockSsh(new Pair<>(true, "deployment \"cloud-controller-manager\" successfully rolled out"))) {
+            Assert.assertNull(worker.applyAddons());
+            verifyApplied(ssh, KubernetesClusterUpgradeWorker.APPLY_PROVIDER_COMMAND, 1);
+            verifyApplied(ssh, KubernetesClusterUpgradeWorker.APPLY_CSI_DRIVER_COMMAND, 1);
+        }
+    }
+
+    @Test
+    public void applyProviderCommandSetsMinReadySecondsBeforeTheRollout() {
+        String command = KubernetesClusterUpgradeWorker.APPLY_PROVIDER_COMMAND;
+        int beforeApply = command.indexOf(KubernetesClusterUpgradeWorker.SET_PROVIDER_MIN_READY);
+        int apply = command.indexOf("apply -f /opt/provider/provider.yaml");
+        int afterApply = command.indexOf(KubernetesClusterUpgradeWorker.SET_PROVIDER_MIN_READY, apply);
+        Assert.assertTrue(command, beforeApply >= 0 && beforeApply < apply);
+        Assert.assertTrue(command, afterApply > apply && afterApply < command.indexOf("rollout status"));
+        Assert.assertTrue(KubernetesClusterUpgradeWorker.SET_PROVIDER_MIN_READY.contains("{\\\"spec\\\":{\\\"minReadySeconds\\\":30}}"));
+    }
+
+    @Test
+    public void applyCsiDriverCommandCreatesOnlyMissingCrdsAndOnlyWarnsOnTheNodeDaemonSet() {
+        String command = KubernetesClusterUpgradeWorker.APPLY_CSI_DRIVER_COMMAND;
+        Assert.assertTrue(command, command.contains("create -f /opt/csi/snapshot-crds.yaml"));
+        Assert.assertFalse(command, command.contains("apply -f /opt/csi/snapshot-crds.yaml"));
+        Assert.assertTrue(command, command.contains("rollout status deployment/cloudstack-csi-controller --timeout=300s || exit 1; "));
+        Assert.assertTrue(command, command.endsWith("rollout status daemonset/cloudstack-csi-node --timeout=300s || "
+                + "echo Warning: not every CSI node pod is ready; exit 0'"));
+    }
+
+    @Test
+    public void applyProviderCommandSkipsANodeWithoutTheManifest() {
+        String command = KubernetesClusterUpgradeWorker.APPLY_PROVIDER_COMMAND;
+        int guard = command.indexOf("[ -e /opt/provider/provider.yaml ] || { echo No provider manifest on this node, not applied; exit 0; }");
+        Assert.assertTrue(command, guard >= 0 && guard < command.indexOf(KubernetesClusterUpgradeWorker.SET_PROVIDER_MIN_READY));
+    }
+
+    @Test
+    public void applyAddonsSkipsTheProviderOnASharedNetworkAndTheCsiDriverWhenNotEnabled() {
+        mockAddons(false, false);
+        try (MockedStatic<SshHelper> ssh = mockSsh(new Pair<>(true, ""))) {
+            Assert.assertNull(worker.applyAddons());
+            ssh.verifyNoInteractions();
+        }
+    }
+
+    @Test
+    public void applyAddonsRetriesThenReportsTheFailure() {
+        mockAddons(true, false);
+        Mockito.when(kubernetesSupportedVersion.getSemanticVersion()).thenReturn("1.34.7");
+        try (MockedStatic<SshHelper> ssh = mockSsh(new Pair<>(false, "error: timed out waiting for the condition"))) {
+            String error = worker.applyAddons();
+            Assert.assertNotNull(error);
+            Assert.assertTrue(error, error.contains("provider") && error.contains("1.34.7") && error.contains("timed out waiting"));
+            verifyApplied(ssh, KubernetesClusterUpgradeWorker.APPLY_PROVIDER_COMMAND, KubernetesClusterService.KubernetesClusterUpgradeRetries.value() + 1);
+        }
+    }
+
+    @Test
+    public void applyAddonsReportsAFailureWhoseExceptionHasNoMessage() {
+        mockAddons(true, false);
+        try (MockedStatic<SshHelper> ssh = Mockito.mockStatic(SshHelper.class)) {
+            ssh.when(() -> SshHelper.sshExecute(Mockito.any(), Mockito.anyInt(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyString(),
+                    Mockito.anyInt(), Mockito.anyInt(), Mockito.anyInt())).thenThrow(new NullPointerException());
+            Assert.assertNotNull(worker.applyAddons());
+        }
+    }
+
+    @Test
+    public void applyAddonsStopsRetryingOnceTheUpgradeTimedOut() {
+        mockAddons(true, false);
+        worker.upgradeTimeoutTime = 0;
+        try (MockedStatic<SshHelper> ssh = mockSsh(new Pair<>(false, "error"))) {
+            Assert.assertNotNull(worker.applyAddons());
+            verifyApplied(ssh, KubernetesClusterUpgradeWorker.APPLY_PROVIDER_COMMAND, 1);
+        }
+    }
+
+    @Test
+    public void applyAddonsRetriesAfterAFailure() {
+        mockAddons(true, false);
+        try (MockedStatic<SshHelper> ssh = Mockito.mockStatic(SshHelper.class)) {
+            ssh.when(() -> SshHelper.sshExecute(Mockito.any(), Mockito.anyInt(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyString(),
+                    Mockito.anyInt(), Mockito.anyInt(), Mockito.anyInt())).thenThrow(new RuntimeException("connection refused")).thenReturn(new Pair<>(true, ""));
+            Assert.assertNull(worker.applyAddons());
+            verifyApplied(ssh, KubernetesClusterUpgradeWorker.APPLY_PROVIDER_COMMAND, 2);
+        }
     }
 
     @Test

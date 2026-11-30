@@ -38,6 +38,7 @@ import com.cloud.kubernetes.cluster.KubernetesClusterVO;
 import com.cloud.kubernetes.cluster.utils.KubernetesClusterUtil;
 import com.cloud.kubernetes.version.KubernetesSupportedVersion;
 import com.cloud.kubernetes.version.KubernetesVersionManagerImpl;
+import com.cloud.network.Network;
 import com.cloud.uservm.UserVm;
 import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -54,7 +55,39 @@ public class KubernetesClusterUpgradeWorker extends KubernetesClusterActionWorke
     private KubernetesSupportedVersion upgradeVersion;
     private final String upgradeScriptFilename = "upgrade-kubernetes.sh";
     private File upgradeScriptFile;
-    private long upgradeTimeoutTime;
+    protected long upgradeTimeoutTime;
+    protected long addonApplyRetrySleepMs = 10000;
+
+    protected static final String KUBECTL = "/opt/bin/kubectl ";
+    protected static final int ADDON_APPLY_TIMEOUT_MS = 12 * 60 * 1000;
+    /**
+     * A provider pod without a readiness probe is available as soon as it starts, so one that exits at startup (for
+     * example when its account is refused an API) passes rollout status and replaces the old pod. With minReadySeconds
+     * the new pod must stay up that long first: a crash-looping pod never becomes available, the old pod keeps running
+     * and rollout status times out. It is set before the apply, so that it covers the rollout the apply starts.
+     */
+    protected static final String SET_PROVIDER_MIN_READY = KUBECTL + "-n kube-system patch deployment cloud-controller-manager "
+            + "-p \"{\\\"spec\\\":{\\\"minReadySeconds\\\":30}}\"";
+    protected static final String APPLY_PROVIDER_COMMAND = "sudo sh -c '"
+            + "[ -e /opt/provider/provider.yaml ] || { echo No provider manifest on this node, not applied; exit 0; }; "
+            + SET_PROVIDER_MIN_READY + " >/dev/null 2>&1; "
+            + KUBECTL + "apply -f /opt/provider/provider.yaml && " + SET_PROVIDER_MIN_READY + " && "
+            + "{ " + KUBECTL + "-n kube-system rollout status deployment/cloud-controller-manager --timeout=300s || "
+            + "{ " + KUBECTL + "-n kube-system get pods -l k8s-app=cloud-controller-manager; exit 1; }; }'";
+    /**
+     * The snapshot CRDs are shared with anything else that takes snapshots, so the missing ones are created and the existing
+     * ones left as they are. Only the first control node gets the manifests at create, and an ISO built before the CSI driver
+     * was added has none. The node DaemonSet only warns: a node upgraded by hand, or one that is down, never imports the
+     * images of the new ISO, so its pod may never become ready.
+     */
+    protected static final String APPLY_CSI_DRIVER_COMMAND = "sudo sh -c '"
+            + "[ -e /opt/csi/manifest.yaml ] || { echo No CSI driver manifest on this node, not applied; exit 0; }; "
+            + KUBECTL + "create -f /opt/csi/snapshot-crds.yaml >/dev/null 2>&1; "
+            + KUBECTL + "wait --for condition=established --timeout=60s -f /opt/csi/snapshot-crds.yaml || exit 1; "
+            + KUBECTL + "apply -f /opt/csi/manifest.yaml && "
+            + KUBECTL + "-n kube-system rollout status deployment/cloudstack-csi-controller --timeout=300s || exit 1; "
+            + KUBECTL + "-n kube-system rollout status daemonset/cloudstack-csi-node --timeout=300s || "
+            + "echo Warning: not every CSI node pod is ready; exit 0'";
 
     public KubernetesClusterUpgradeWorker(final KubernetesCluster kubernetesCluster,
                                           final KubernetesSupportedVersion upgradeVersion,
@@ -247,6 +280,12 @@ public class KubernetesClusterUpgradeWorker extends KubernetesClusterActionWorke
         attachIsoKubernetesVMs(clusterVMs, upgradeVersion);
         upgradeKubernetesClusterNodes(nodeSshIpPorts);
         detachIsoKubernetesVMs(clusterVMs);
+        // Before the version is recorded, so that upgrading to it again applies them again
+        String error = applyAddons();
+        if (error != null) {
+            logTransitStateAndThrow(Level.ERROR, String.format("Failed to upgrade Kubernetes cluster : %s, %s", kubernetesCluster.getName(), error),
+                    kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
+        }
         KubernetesClusterVO kubernetesClusterVO = kubernetesClusterDao.findById(kubernetesCluster.getId());
         kubernetesClusterVO.setKubernetesVersionId(upgradeVersion.getId());
         boolean updated = kubernetesClusterDao.update(kubernetesCluster.getId(), kubernetesClusterVO);
@@ -267,6 +306,59 @@ public class KubernetesClusterUpgradeWorker extends KubernetesClusterActionWorke
             logAndThrow(Level.ERROR, String.format("Upgrade failed for Kubernetes cluster: %s, %s", kubernetesCluster, e.getMessage()), e);
             return null;
         }
+    }
+
+    /**
+     * The provider (but on a shared network) and the CSI driver, which CloudStack deployed when the cluster was created.
+     * The upgrade script copied the manifests of the new binaries ISO to the control node; they are applied once every
+     * node has imported the images of the ISO.
+     */
+    protected List<Pair<String, String>> getAddonApplyCommands() {
+        List<Pair<String, String>> commands = new ArrayList<>();
+        Network network = networkDao.findById(kubernetesCluster.getNetworkId());
+        if (network != null && !manager.isDirectAccess(network)) {
+            commands.add(new Pair<>("provider", APPLY_PROVIDER_COMMAND));
+        }
+        if (kubernetesCluster.isCsiEnabled()) {
+            commands.add(new Pair<>("CSI driver", APPLY_CSI_DRIVER_COMMAND));
+        }
+        return commands;
+    }
+
+    /** Applies the add-ons and waits for their pods; returns why it failed, or null */
+    protected String applyAddons() {
+        for (Pair<String, String> addon : getAddonApplyCommands()) {
+            boolean applied = false;
+            String output = null;
+            for (int retry = KubernetesClusterService.KubernetesClusterUpgradeRetries.value(); retry >= 0; retry--) {
+                try {
+                    Pair<Boolean, String> result = SshHelper.sshExecute(publicIpAddress, sshPort, getControlNodeLoginUser(), sshKeyFile, null,
+                            addon.second(), 10000, 10000, ADDON_APPLY_TIMEOUT_MS);
+                    applied = result.first();
+                    output = result.second();
+                } catch (Exception e) {
+                    output = String.valueOf(e);
+                }
+                if (applied) {
+                    logger.info("Applied the {} of Kubernetes version {} to Kubernetes cluster {}: {}", addon.first(), upgradeVersion.getSemanticVersion(), kubernetesCluster, output);
+                    break;
+                }
+                if (retry == 0 || System.currentTimeMillis() >= upgradeTimeoutTime) {
+                    break;
+                }
+                logger.warn("Unable to apply the {} to Kubernetes cluster {}, retries left: {}: {}", addon.first(), kubernetesCluster, retry, output);
+                try {
+                    Thread.sleep(addonApplyRetrySleepMs);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return String.format("interrupted while applying the %s", addon.first());
+                }
+            }
+            if (!applied) {
+                return String.format("unable to apply the %s of Kubernetes version %s: %s", addon.first(), upgradeVersion.getSemanticVersion(), output);
+            }
+        }
+        return null;
     }
 
     protected void filterOutManualUpgradeNodesFromClusterUpgrade() {
