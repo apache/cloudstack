@@ -276,14 +276,15 @@ write_files:
       echo "true" > /home/cloud/success
 
   - path: /opt/bin/setup-containerd
-    permissions: '0755'
+    permissions: '0700'
     owner: root:root
     content: |
       #!/bin/bash -e
 
       config=/etc/containerd/config.toml
-      url='{{registry.url}}'
-      host='{{registry.url.endpoint}}'
+      # The values come base64-encoded, so no character in them can break the cloud-config or this script
+      url=$(echo '{{registry.url}}' | base64 -d)
+      host=$(echo '{{registry.url.endpoint}}' | base64 -d)
       host="${host%%/*}"
       root="${url#*://"$host"}"
       root="${root%/}"
@@ -308,6 +309,7 @@ write_files:
       else
         auth_table="plugins.'io.containerd.cri.v1.images'.registry.configs.'${host}'.auth"
       fi
+      chmod 600 "$config"
       if ! grep -qF -e ".configs.\"${host}\".auth]" -e ".configs.'${host}'.auth]" "$config"; then
         printf '\n[%s]\n  auth = "%s"\n' "$auth_table" "{{registry.token}}" >> "$config"
       fi
