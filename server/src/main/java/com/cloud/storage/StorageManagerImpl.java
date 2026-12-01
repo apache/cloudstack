@@ -2566,9 +2566,10 @@ public class StorageManagerImpl extends ManagerBase implements StorageManager, C
             throw new InvalidParameterValueException(msg);
         }
 
-        if (!primaryStorage.getStatus().equals(StoragePoolStatus.Up) && !primaryStorage.getStatus().equals(StoragePoolStatus.ErrorInMaintenance)) {
+        if (!List.of(StoragePoolStatus.Up, StoragePoolStatus.Disabled, StoragePoolStatus.ErrorInMaintenance).contains(primaryStorage.getStatus())) {
             throw new InvalidParameterValueException(String.format("Primary storage %s is not ready for migration, as the status is:%s", primaryStorage, primaryStorage.getStatus().toString()));
         }
+        rememberDisabledStateBeforeMaintenance(primaryStorage);
 
         DataStoreProvider provider = _dataStoreProviderMgr.getDataStoreProvider(primaryStorage.getStorageProviderName());
         DataStoreLifeCycle lifeCycle = provider.getDataStoreLifeCycle();
@@ -2585,6 +2586,18 @@ public class StorageManagerImpl extends ManagerBase implements StorageManager, C
         return (PrimaryDataStoreInfo)_dataStoreMgr.getDataStore(primaryStorage.getId(), DataStoreRole.Primary);
     }
 
+    /**
+     * Records whether the pool was disabled when maintenance was requested, so that cancelling the maintenance
+     * returns it to the Disabled state. A pool in ErrorInMaintenance keeps what was recorded on the first attempt.
+     */
+    protected void rememberDisabledStateBeforeMaintenance(StoragePoolVO pool) {
+        if (StoragePoolStatus.Disabled.equals(pool.getStatus())) {
+            _storagePoolDetailsDao.addDetail(pool.getId(), DISABLED_BEFORE_MAINTENANCE, Boolean.TRUE.toString(), false);
+        } else if (StoragePoolStatus.Up.equals(pool.getStatus())) {
+            _storagePoolDetailsDao.removeDetail(pool.getId(), DISABLED_BEFORE_MAINTENANCE);
+        }
+    }
+
     private void handlePrepareDatastoreClusterMaintenance(DataStoreLifeCycle lifeCycle, Long primaryStorageId) {
         StoragePoolVO datastoreCluster = _storagePoolDao.findById(primaryStorageId);
         datastoreCluster.setStatus(StoragePoolStatus.PrepareForMaintenance);
@@ -2596,6 +2609,7 @@ public class StorageManagerImpl extends ManagerBase implements StorageManager, C
             @Override
             public void doInTransactionWithoutResult(TransactionStatus status) {
                 for (StoragePoolVO childDatastore : childDatastores) {
+                    rememberDisabledStateBeforeMaintenance(childDatastore);
                     // set the pool state to prepare for maintenance, so that VMs will not migrate to the storagepools in the same cluster
                     childDatastore.setStatus(StoragePoolStatus.PrepareForMaintenance);
                     _storagePoolDao.update(childDatastore.getId(), childDatastore);

@@ -42,6 +42,7 @@ import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreProviderManag
 import org.apache.cloudstack.engine.subsystem.api.storage.HostScope;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreParameters;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.StoragePoolDetailsDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 
 import com.cloud.agent.api.StoragePoolInfo;
@@ -69,6 +70,8 @@ public class PrimaryDataStoreHelper {
     protected Logger logger = LogManager.getLogger(getClass());
     @Inject
     private PrimaryDataStoreDao dataStoreDao;
+    @Inject
+    private StoragePoolDetailsDao storagePoolDetailsDao;
     @Inject
     DataStoreManager dataStoreMgr;
     @Inject
@@ -250,7 +253,13 @@ public class PrimaryDataStoreHelper {
 
     public boolean cancelMaintain(DataStore store) {
         StoragePoolVO pool = this.dataStoreDao.findById(store.getId());
-        pool.setStatus(StoragePoolStatus.Up);
+        if (storagePoolDetailsDao.findDetail(store.getId(), StorageManager.DISABLED_BEFORE_MAINTENANCE) != null) {
+            logger.debug("Storage pool {} was disabled before maintenance, returning it to the Disabled state", pool);
+            pool.setStatus(StoragePoolStatus.Disabled);
+            storagePoolDetailsDao.removeDetail(store.getId(), StorageManager.DISABLED_BEFORE_MAINTENANCE);
+        } else {
+            pool.setStatus(StoragePoolStatus.Up);
+        }
         dataStoreDao.update(store.getId(), pool);
         return true;
     }
