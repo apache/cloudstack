@@ -699,13 +699,9 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
     protected String replaceVlanTrunkInterfaces(String xmlDesc, MigrateCommand command, LibvirtComputingResource libvirtComputingResource)
             throws ParserConfigurationException, IOException, SAXException, TransformerException {
         NicTO[] nics = command.getVirtualMachine().getNics();
-        boolean sourceVlanFilteringEnabled = libvirtComputingResource.hostSupportsVlanFiltering();
-        // destination-shared-bridge is also a rewrite trigger: a legacy-source nic's bridge name (breth1-<vid>)
-        // doesn't exist on a shared-bridge destination, needs rewriting to cloudbr1 just as much as the reverse
-        boolean destVlanFilteringEnabled = Boolean.TRUE.equals(command.getDestVlanFilteringEnabled());
         boolean anyNicNeedsHandling = false;
         for (NicTO nic : nics) {
-            if (nic.getBroadcastType() == Networks.BroadcastDomainType.Vlan && (sourceVlanFilteringEnabled || destVlanFilteringEnabled || nic.isTrunkVlan())) {
+            if (nic.getBroadcastType() == Networks.BroadcastDomainType.Vlan && nicNeedsVlanTrunkHandling(nic, command, libvirtComputingResource)) {
                 failIfBroadcastUriMissing(nic);
                 anyNicNeedsHandling = true;
             }
@@ -736,7 +732,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                 String mac = findInterfaceMacAddress(interfaceElement);
                 NicTO nic = mac == null ? null : findNicByMac(nics, mac);
                 if (nic == null || nic.getBroadcastType() != Networks.BroadcastDomainType.Vlan
-                        || !(sourceVlanFilteringEnabled || destVlanFilteringEnabled || nic.isTrunkVlan())) {
+                        || !nicNeedsVlanTrunkHandling(nic, command, libvirtComputingResource)) {
                     continue;
                 }
                 replaceVlanTrunkInterface(doc, interfaceElement, nic, command);
@@ -744,6 +740,24 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
         }
 
         return LibvirtXMLParser.getXml(doc);
+    }
+
+    // A vlan-broadcast nic needs its bridge/trunk XML rewritten for migration whenever either side of the move
+    // could put it on a different kind of bridge: its own source bridge, or its destination bridge, may have
+    // vlan_filtering on while the other doesn't - each host's own bridges are independent, not a single
+    // host-wide flag, so this is resolved per nic rather than once for the whole migration.
+    private boolean nicNeedsVlanTrunkHandling(NicTO nic, MigrateCommand command, LibvirtComputingResource libvirtComputingResource) {
+        if (nic.isTrunkVlan()) {
+            return true;
+        }
+        boolean sourceVlanFilteringEnabled = libvirtComputingResource.isBridgeVlanFilteringEnabled(resolveNicBridge(nic, libvirtComputingResource));
+        boolean destVlanFilteringEnabled = Boolean.TRUE.equals(command.getNicVlanFilteringMapping().get(nic.getMac()));
+        return sourceVlanFilteringEnabled || destVlanFilteringEnabled;
+    }
+
+    private String resolveNicBridge(NicTO nic, LibvirtComputingResource libvirtComputingResource) {
+        String trafficLabel = nic.getName();
+        return StringUtils.isNotBlank(trafficLabel) ? trafficLabel : libvirtComputingResource.getGuestBridgeName();
     }
 
     // A VLAN nic (or associated network) without a broadcast URI would be migrated onto the destination with no VLAN membership.
@@ -784,7 +798,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
 
     private void replaceVlanTrunkInterface(Document doc, Element interfaceElement, NicTO nic, MigrateCommand command) {
         String destBridge = command.getNicBridgeMapping().get(nic.getMac());
-        Boolean destVlanFilteringEnabled = command.getDestVlanFilteringEnabled();
+        Boolean destVlanFilteringEnabled = command.getNicVlanFilteringMapping().get(nic.getMac());
         Boolean destVlanTrunkXmlSupported = command.getDestVlanTrunkXmlSupported();
         if (StringUtils.isBlank(destBridge) || destVlanFilteringEnabled == null || destVlanTrunkXmlSupported == null) {
             throw new CloudRuntimeException(String.format(

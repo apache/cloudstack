@@ -60,6 +60,7 @@ import org.apache.cloudstack.network.RoutedIpv4Manager;
 import org.apache.cloudstack.network.dao.NetworkPermissionDao;
 import org.apache.cloudstack.reservation.dao.ReservationDao;
 import org.apache.commons.collections.CollectionUtils;
+import org.apache.commons.collections.MapUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -289,6 +290,8 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
     EntityManager _entityMgr;
     @Inject
     DataCenterDao _dcDao;
+    @Inject
+    com.cloud.host.dao.HostDetailsDao _hostDetailsDao;
     @Inject
     VlanDao _vlanDao;
     @Inject
@@ -4735,7 +4738,30 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
                 throw new ConnectionException(false, "Reinitialize agent after network setup.");
             }
             logger.debug("Network setup is correct on Agent");
+            persistPerPhysicalNetworkHostCapabilities(hostId, answer);
             return;
+        }
+    }
+
+    // Each Guest physical network's own guest bridge may or may not have vlan_filtering/STP enabled, independent
+    // of any other physical network on this host, so each capability is stored per physical network rather than
+    // once for the whole host.
+    private void persistPerPhysicalNetworkHostCapabilities(long hostId, CheckNetworkAnswer answer) {
+        final Map<String, String> details = new HashMap<>();
+        addPerPhysicalNetworkDetails(details, Host.HOST_VLAN_FILTERING_ENABLED_PREFIX, answer.getVlanFilteringEnabledByPhysicalNetwork());
+        addPerPhysicalNetworkDetails(details, Host.HOST_GUEST_BRIDGE_STP_ENABLED_PREFIX, answer.getStpEnabledByPhysicalNetwork());
+        if (details.isEmpty()) {
+            return;
+        }
+        _hostDetailsDao.persist(hostId, details);
+    }
+
+    private void addPerPhysicalNetworkDetails(Map<String, String> details, String keyPrefix, Map<Long, Boolean> byPhysicalNetwork) {
+        if (MapUtils.isEmpty(byPhysicalNetwork)) {
+            return;
+        }
+        for (final Map.Entry<Long, Boolean> entry : byPhysicalNetwork.entrySet()) {
+            details.put(keyPrefix + entry.getKey(), String.valueOf(entry.getValue()));
         }
     }
 

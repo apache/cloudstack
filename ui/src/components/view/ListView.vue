@@ -178,10 +178,10 @@
                 <warning-outlined :style="{ color: $config.theme['@warning-color'] }" />
               </a-tooltip>
             </span>
-            <span v-else-if="$route.path.startsWith('/host') && record.vlanfilteringenabled && multiNetworkNicEnabledZones[record.zoneid]">
+            <span v-else-if="$route.path.startsWith('/host') && vlanFilteringBadge(record) && multiNetworkNicEnabledZones[record.zoneid]">
               &nbsp;
               <a-tooltip :title="$t('message.host.vlanfilteringenabled.tooltip')">
-                <a-tag color="blue">{{ $t('label.host.vlanfilteringenabled') }}</a-tag>
+                <a-tag :color="vlanFilteringBadge(record).color">{{ vlanFilteringBadge(record).text }}</a-tag>
               </a-tooltip>
             </span>
           </span>
@@ -1203,7 +1203,7 @@ export default {
         if (newData === oldData) return
         this.items.forEach(record => {
           this.resourceIdToValidLinksMap[record.id] = validateLinks(this.$router, false, record)
-          if (this.$route.path.startsWith('/host') && record.vlanfilteringenabled && record.zoneid) {
+          if (this.$route.path.startsWith('/host') && this.vlanFilteringBadge(record) && record.zoneid) {
             fetchMultiNetworkNicEnabledForZone(record.zoneid)
           }
         })
@@ -1544,6 +1544,18 @@ export default {
       }
       var duration = Date.parse(enddate) - Date.parse(startdate)
       return (duration > 0 ? duration / 1000.0 : 0) + ''
+    },
+    vlanFilteringBadge (record) {
+      const byPhysicalNetwork = record.vlanfilteringenabledbyphysicalnetwork || {}
+      const total = Object.keys(byPhysicalNetwork).length
+      const enabled = Object.values(byPhysicalNetwork).filter(v => v).length
+      if (enabled === 0) {
+        return null
+      }
+      return {
+        text: enabled + '/' + total + ' ' + this.$t('label.host.vlanfilteringenabled'),
+        color: enabled === total ? 'blue' : 'orange'
+      }
     },
     getUsageTypes () {
       if (this.$route.path.split('/')[1] === 'usage') {

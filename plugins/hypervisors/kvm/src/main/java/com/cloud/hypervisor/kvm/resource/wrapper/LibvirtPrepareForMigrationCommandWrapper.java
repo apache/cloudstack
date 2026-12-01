@@ -71,6 +71,7 @@ public final class LibvirtPrepareForMigrationCommandWrapper extends CommandWrapp
 
         Map<String, DpdkTO> dpdkInterfaceMapping = new HashMap<>();
         Map<String, String> nicBridgeMapping = new HashMap<>();
+        Map<String, Boolean> nicVlanFilteringMapping = new HashMap<>();
 
         boolean skipDisconnect = false;
 
@@ -93,6 +94,7 @@ public final class LibvirtPrepareForMigrationCommandWrapper extends CommandWrapp
                 }
                 if (nic.getBroadcastType() == Networks.BroadcastDomainType.Vlan && interfaceDef != null) {
                     nicBridgeMapping.put(nic.getMac(), interfaceDef.getBrName());
+                    nicVlanFilteringMapping.put(nic.getMac(), libvirtComputingResource.isBridgeVlanFilteringEnabled(interfaceDef.getBrName()));
                 }
             }
 
@@ -146,7 +148,7 @@ public final class LibvirtPrepareForMigrationCommandWrapper extends CommandWrapp
             }
 
             logger.info("Successfully prepared destination host for migration of VM {}", vm.getName());
-            return createPrepareForMigrationAnswer(command, dpdkInterfaceMapping, nicBridgeMapping, libvirtComputingResource, vm);
+            return createPrepareForMigrationAnswer(command, dpdkInterfaceMapping, nicBridgeMapping, nicVlanFilteringMapping, libvirtComputingResource, vm);
         } catch (final LibvirtException | CloudRuntimeException | InternalErrorException | URISyntaxException e) {
             if (MapUtils.isNotEmpty(dpdkInterfaceMapping)) {
                 for (DpdkTO to : dpdkInterfaceMapping.values()) {
@@ -163,6 +165,7 @@ public final class LibvirtPrepareForMigrationCommandWrapper extends CommandWrapp
 
     protected PrepareForMigrationAnswer createPrepareForMigrationAnswer(PrepareForMigrationCommand command, Map<String, DpdkTO> dpdkInterfaceMapping,
                                                                         Map<String, String> nicBridgeMapping,
+                                                                        Map<String, Boolean> nicVlanFilteringMapping,
                                                                         LibvirtComputingResource libvirtComputingResource, VirtualMachineTO vm) {
         PrepareForMigrationAnswer answer = new PrepareForMigrationAnswer(command);
 
@@ -173,6 +176,10 @@ public final class LibvirtPrepareForMigrationCommandWrapper extends CommandWrapp
 
         if (MapUtils.isNotEmpty(nicBridgeMapping)) {
             answer.setNicBridgeMapping(nicBridgeMapping);
+        }
+
+        if (MapUtils.isNotEmpty(nicVlanFilteringMapping)) {
+            answer.setNicVlanFilteringMapping(nicVlanFilteringMapping);
         }
 
         int newCpuShares = libvirtComputingResource.calculateCpuShares(vm);

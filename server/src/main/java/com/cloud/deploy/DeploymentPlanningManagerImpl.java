@@ -153,6 +153,7 @@ import com.cloud.vm.VirtualMachine.Event;
 import com.cloud.vm.VirtualMachine.State;
 import com.cloud.vm.VirtualMachineProfile;
 import com.cloud.network.dao.NetworkDao;
+import com.cloud.network.dao.NetworkVO;
 import com.cloud.vm.NicVO;
 import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.UserVmDao;
@@ -489,26 +490,41 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
     @Override
     public void avoidHostsNotReadyForMultiNetworkNics(VirtualMachineProfile vmProfile, DataCenter dc, ExcludeList avoids) {
         List<NicVO> nics = _nicDao.listByVmId(vmProfile.getId());
-        boolean needsFilteringHost = VlanTrunkMigrationHelper.hasTrunkNic(nics);
-        boolean needsLegacyHost = !needsFilteringHost && VlanTrunkMigrationHelper.hasNativeVlanGuestNic(nics, _networkDao);
-        if (!needsFilteringHost && !needsLegacyHost) {
-            return;
+        List<Long> candidateHostIds = null;
+        Set<Long> unsuitableHostIds = new HashSet<>();
+        // checked per nic against its own network's physical network, not once for the whole VM - a host can
+        // have VLAN filtering enabled on one Guest physical network's bridge and not another
+        for (NicVO nic : nics) {
+            boolean needsFilteringHost = nic.getMultiNetwork();
+            boolean needsLegacyHost = !needsFilteringHost && VlanTrunkMigrationHelper.hasNativeVlanGuestNic(Arrays.asList(nic), _networkDao);
+            if (!needsFilteringHost && !needsLegacyHost) {
+                continue;
+            }
+            NetworkVO network = _networkDao.findById(nic.getNetworkId());
+            Long physicalNetworkId = network == null ? null : network.getPhysicalNetworkId();
+            if (physicalNetworkId == null) {
+                continue;
+            }
+            Set<Long> filteringHostIds = _hostDetailsDao.findHostIdsWithVlanFilteringEnabled(physicalNetworkId);
+            // without VLAN-filtering hosts on this physical network a VLAN 1 nic on it is placeable anywhere
+            if (needsLegacyHost && filteringHostIds.isEmpty()) {
+                continue;
+            }
+            if (candidateHostIds == null) {
+                candidateHostIds = _hostDao.listEnabledIdsByDataCenterId(dc.getId());
+                if (CollectionUtils.isEmpty(candidateHostIds)) {
+                    return;
+                }
+            }
+            for (Long hostId : candidateHostIds) {
+                if (filteringHostIds.contains(hostId) ? needsLegacyHost : needsFilteringHost) {
+                    unsuitableHostIds.add(hostId);
+                }
+            }
         }
-        Set<Long> filteringHostIds = _hostDetailsDao.findHostIdsWithVlanFilteringEnabled();
-        // without VLAN-filtering hosts a VLAN 1 nic is placeable anywhere
-        if (needsLegacyHost && filteringHostIds.isEmpty()) {
-            return;
-        }
-        List<Long> candidateHostIds = _hostDao.listEnabledIdsByDataCenterId(dc.getId());
-        if (CollectionUtils.isEmpty(candidateHostIds)) {
-            return;
-        }
-        List<Long> unsuitableHostIds = candidateHostIds.stream()
-                .filter(hostId -> filteringHostIds.contains(hostId) ? needsLegacyHost : needsFilteringHost)
-                .collect(Collectors.toList());
         if (!unsuitableHostIds.isEmpty()) {
             logger.debug("Excluding {} host(s) unsuitable for the multi-VLAN trunk or VLAN 1 nics of VM [{}]", unsuitableHostIds.size(), vmProfile);
-            avoids.addHostList(unsuitableHostIds);
+            avoids.addHostList(new ArrayList<>(unsuitableHostIds));
         }
     }
 
