@@ -18,6 +18,7 @@
 """
 from marvin.cloudstackTestCase import cloudstackTestCase
 from marvin.lib.base import (Account,
+                             NIC,
                              Network,
                              NetworkOffering,
                              ServiceOffering,
@@ -201,6 +202,61 @@ class TestIsolatedNetworkDhcpRange(cloudstackTestCase):
         self.assertTrue(
             10 <= octet <= 20 and vm.nic[0].ipaddress.startswith("10.1.1."),
             "VM IP %s is not within the VPC tier custom DHCP range 10.1.1.10-20" % vm.nic[0].ipaddress)
+
+    @attr(tags=["advanced"], required_hardware="false")
+    def test_requested_ips_honour_custom_dhcp_range(self):
+        """Secondary IPs and a requested VM IP are only allocated within the custom DHCP range"""
+        gateway = "10.97.97.1"
+        network_services = dict(self.services["network"])
+        network_services["gateway"] = gateway
+        network_services["netmask"] = "255.255.255.0"
+        network_services["startip"] = "10.97.97.10"
+        network_services["endip"] = "10.97.97.20"
+
+        network = Network.create(
+            self.apiclient,
+            network_services,
+            accountid=self.account.name,
+            domainid=self.account.domainid,
+            networkofferingid=self.network_offering.id,
+            zoneid=self.zone.id,
+            gateway=gateway,
+            netmask="255.255.255.0")
+        self.cleanup.append(network)
+
+        vm = VirtualMachine.create(
+            self.apiclient,
+            self.services["virtual_machine"],
+            accountid=self.account.name,
+            domainid=self.account.domainid,
+            serviceofferingid=self.service_offering.id,
+            networkids=[network.id])
+        self.cleanup.insert(0, vm)
+        nic = vm.nic[0]
+
+        in_range_ip = next(ip for ip in ("10.97.97.15", "10.97.97.16") if ip != nic.ipaddress)
+        secondary = NIC.addIp(self.apiclient, id=nic.id, ipaddress=in_range_ip)
+        self.assertEqual(secondary.ipaddress, in_range_ip, "A requested secondary IP within the range should be assigned")
+
+        with self.assertRaises(Exception):
+            NIC.addIp(self.apiclient, id=nic.id, ipaddress="10.97.97.50")
+
+        auto = NIC.addIp(self.apiclient, id=nic.id)
+        octet = int(auto.ipaddress.split(".")[-1])
+        self.assertTrue(
+            10 <= octet <= 20 and auto.ipaddress.startswith("10.97.97."),
+            "Secondary IP %s is not within the custom DHCP range 10.97.97.10-20" % auto.ipaddress)
+
+        with self.assertRaises(Exception):
+            outside_vm = VirtualMachine.create(
+                self.apiclient,
+                self.services["virtual_machine"],
+                accountid=self.account.name,
+                domainid=self.account.domainid,
+                serviceofferingid=self.service_offering.id,
+                networkids=[network.id],
+                ipaddress="10.97.97.60")
+            self.cleanup.insert(0, outside_vm)
 
     def setUp(self):
         self.cleanup = []
