@@ -2682,14 +2682,7 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
             }
         }
 
-        // For an isolated network a start/end IP defines a custom DHCP range within the CIDR that guest IPs are
-        // allocated from; without it the whole CIDR is used, which is the default. Validate it up front so a bad
-        // range is rejected before the network is persisted, rather than throwing after commit and leaving an
-        // orphaned network.
-        boolean hasIsolatedDhcpRange = StringUtils.isNotBlank(startIP) && isCustomDhcpRangeApplicable(ntwkOff);
-        if (hasIsolatedDhcpRange) {
-            validateIsolatedNetworkDhcpRange(startIP, endIP, cidr, gateway);
-        }
+        boolean hasIsolatedDhcpRange = validateCustomDhcpRangeIfRequested(ntwkOff, startIP, endIP, cidr, gateway);
 
         Network network = commitNetwork(networkOfferingId, gateway, startIP, endIP, netmask, networkDomain, vlanId, bypassVlanOverlapCheck, name, displayText, caller, physicalNetworkId, zone.getId(),
                 domainId, isDomainSpecific, subdomainAccess, vpcId, startIPv6, endIPv6, ip6Gateway, ip6Cidr, displayNetwork, aclId, secondaryVlanId, privateVlanType, ntwkOff, pNtwk, aclType, owner, cidr, createVlan,
@@ -2731,6 +2724,22 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
 
     private boolean isNonVpcNetworkSupportingDynamicRouting(NetworkOffering networkOffering) {
         return !networkOffering.isForVpc() && NetworkOffering.RoutingMode.Dynamic == networkOffering.getRoutingMode();
+    }
+
+    /**
+     * For an isolated network a start/end IP defines a custom DHCP range within the CIDR that guest IPs are
+     * allocated from; without it the whole CIDR is used, which is the default. The range is validated before
+     * the network is persisted, so a bad range is rejected instead of failing after commit and leaving an
+     * orphaned network.
+     *
+     * @return true when a custom DHCP range was requested for a network that supports one
+     */
+    protected boolean validateCustomDhcpRangeIfRequested(NetworkOffering ntwkOff, String startIP, String endIP, String cidr, String gateway) {
+        if (StringUtils.isBlank(startIP) || !isCustomDhcpRangeApplicable(ntwkOff)) {
+            return false;
+        }
+        validateIsolatedNetworkDhcpRange(startIP, endIP, cidr, gateway);
+        return true;
     }
 
     protected void validateIsolatedNetworkDhcpRange(String startIP, String endIP, String cidr, String gateway) {

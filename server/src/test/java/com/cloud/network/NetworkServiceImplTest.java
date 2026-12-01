@@ -2770,4 +2770,34 @@ public class NetworkServiceImplTest {
 
         Assert.assertFalse(service.isCustomDhcpRangeApplicable(off));
     }
+
+    private NetworkOfferingVO isolatedOffering(boolean sourceNat) {
+        NetworkOfferingVO off = Mockito.mock(NetworkOfferingVO.class);
+        Mockito.when(off.getGuestType()).thenReturn(Network.GuestType.Isolated);
+        Mockito.when(off.getId()).thenReturn(7L);
+        Mockito.when(networkOfferingServiceMapDao.areServicesSupportedByNetworkOffering(7L, Network.Service.SourceNat)).thenReturn(sourceNat);
+        return off;
+    }
+
+    @Test
+    public void validateCustomDhcpRangeIfRequestedSkipsWhenNoStartIpIsGiven() {
+        NetworkOfferingVO off = Mockito.mock(NetworkOfferingVO.class);
+
+        Assert.assertFalse(service.validateCustomDhcpRangeIfRequested(off, "", "10.9.9.20", "10.1.1.0/24", "10.1.1.1"));
+    }
+
+    @Test
+    public void validateCustomDhcpRangeIfRequestedSkipsARoutedIsolatedNetwork() {
+        Assert.assertFalse(service.validateCustomDhcpRangeIfRequested(isolatedOffering(false), "10.9.9.10", "10.9.9.20", "10.1.1.0/24", "10.1.1.1"));
+    }
+
+    @Test
+    public void validateCustomDhcpRangeIfRequestedAcceptsAValidRange() {
+        Assert.assertTrue(service.validateCustomDhcpRangeIfRequested(isolatedOffering(true), "10.1.1.10", "10.1.1.20", "10.1.1.0/24", "10.1.1.1"));
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validateCustomDhcpRangeIfRequestedRejectsARangeOutsideTheCidr() {
+        service.validateCustomDhcpRangeIfRequested(isolatedOffering(true), "10.9.9.10", "10.9.9.20", "10.1.1.0/24", "10.1.1.1");
+    }
 }
