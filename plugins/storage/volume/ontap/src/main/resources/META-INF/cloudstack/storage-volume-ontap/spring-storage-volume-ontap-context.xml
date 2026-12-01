@@ -27,10 +27,19 @@
                       http://www.springframework.org/schema/context/spring-context.xsd"
                       >
 
+    <bean id="ontapDataMotionStrategy"
+        class="org.apache.cloudstack.storage.motion.OntapDataMotionStrategy" />
+
     <bean id="ontapPrimaryDataStoreProvider"
         class="org.apache.cloudstack.storage.provider.OntapPrimaryDatastoreProvider" />
 
     <bean id="ontapVMSnapshotStrategy"
         class="org.apache.cloudstack.storage.vmsnapshot.OntapVMSnapshotStrategy" />
+
+    <bean id="ontapAsupManager"
+        class="org.apache.cloudstack.storage.asup.OntapAsupManager" />
+
+    <bean id="ontapConfigurationManager"
+        class="org.apache.cloudstack.storage.utils.OntapConfigurationManager" />
 
 </beans>
