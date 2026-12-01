@@ -96,6 +96,7 @@ import com.cloud.dc.dao.HostPodDao;
 import com.cloud.deploy.DeploymentPlanner.ExcludeList;
 import com.cloud.deploy.DeploymentPlanner.PlannerResourceUsage;
 import com.cloud.deploy.dao.PlannerHostReservationDao;
+import com.cloud.domain.dao.DomainDao;
 import com.cloud.exception.AffinityConflictException;
 import com.cloud.exception.ConnectionException;
 import com.cloud.exception.InsufficientServerCapacityException;
@@ -177,6 +178,8 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
     protected AffinityGroupVMMapDao _affinityGroupVMMapDao;
     @Inject
     protected AffinityGroupDomainMapDao _affinityGroupDomainMapDao;
+    @Inject
+    protected DomainDao _domainDao;
     @Inject
     AffinityGroupService _affinityGroupService;
     @Inject
@@ -1094,22 +1097,21 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
         long vmAccountId = vm.getAccountId();
         long vmDomainId = vm.getDomainId();
 
-        // If the VM owner's domain has an ExplicitDedication domain-level affinity group,
-        // resources dedicated to that domain are accessible to the VM owner as well.
-        boolean hasDomainExplicitDedicationGroup =
-                _affinityGroupDao.findDomainLevelGroupByType(vmDomainId, EXPLICIT_DEDICATION_AFFINITY_GROUP_TYPE) != null;
+        // Domains whose domain-level dedications the VM owner may use: its own domain and the ancestors
+        // whose ExplicitDedication group grants subdomain access.
+        Set<Long> accessibleDedicationDomainIds = findDomainsWithAccessibleExplicitDedication(vmDomainId);
 
         // Sort by id ascending, no pagination — retrieve all dedicated resources for this domain/account
         Filter filter = new Filter(DedicatedResourceVO.class, "id", true);
 
         // Only query the resource types that have dedicated entries in this DC.
-        removeDedicatedIdsAccessibleToVm(allPodsInDc, vmDomainId, vmAccountId, hasDomainExplicitDedicationGroup,
+        removeDedicatedIdsAccessibleToVm(allPodsInDc, vmDomainId, vmAccountId, accessibleDedicationDomainIds,
                 (domainId, accountId) -> _dedicatedDao.searchDedicatedPods(null, domainId, accountId, null, filter),
                 DedicatedResourceVO::getPodId);
-        removeDedicatedIdsAccessibleToVm(allClustersInDc, vmDomainId, vmAccountId, hasDomainExplicitDedicationGroup,
+        removeDedicatedIdsAccessibleToVm(allClustersInDc, vmDomainId, vmAccountId, accessibleDedicationDomainIds,
                 (domainId, accountId) -> _dedicatedDao.searchDedicatedClusters(null, domainId, accountId, null, filter),
                 DedicatedResourceVO::getClusterId);
-        removeDedicatedIdsAccessibleToVm(allHostsInDc, vmDomainId, vmAccountId, hasDomainExplicitDedicationGroup,
+        removeDedicatedIdsAccessibleToVm(allHostsInDc, vmDomainId, vmAccountId, accessibleDedicationDomainIds,
                 (domainId, accountId) -> _dedicatedDao.searchDedicatedHosts(null, domainId, accountId, null, filter),
                 DedicatedResourceVO::getHostId);
 
@@ -1121,10 +1123,35 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
     }
 
     /**
-     * Removes from {@code dedicatedIdsInDc} the ids of the resources the VM owner may use: those dedicated to the
-     * owner's account and, if {@code includeDomainDedications} is set, those dedicated to the owner's domain.
+     * Returns the domains whose domain-level dedications are available to a VM owned in {@code vmDomainId}: the
+     * VM's own domain if it has an ExplicitDedication domain-level affinity group, and each ancestor domain whose
+     * ExplicitDedication group grants subdomain access (as in {@code AffinityGroupService.isAffinityGroupAvailableInDomain}).
      */
-    private void removeDedicatedIdsAccessibleToVm(List<Long> dedicatedIdsInDc, long vmDomainId, long vmAccountId, boolean includeDomainDedications,
+    protected Set<Long> findDomainsWithAccessibleExplicitDedication(long vmDomainId) {
+        Set<Long> accessibleDomainIds = new HashSet<>();
+        for (Long domainId : _domainDao.getDomainParentIds(vmDomainId)) {
+            AffinityGroupVO group = _affinityGroupDao.findDomainLevelGroupByType(domainId, EXPLICIT_DEDICATION_AFFINITY_GROUP_TYPE);
+            if (group == null) {
+                continue;
+            }
+            if (domainId == vmDomainId) {
+                accessibleDomainIds.add(domainId);
+                continue;
+            }
+            AffinityGroupDomainMapVO domainMap = _affinityGroupDomainMapDao.findByAffinityGroup(group.getId());
+            if (domainMap != null && Boolean.TRUE.equals(domainMap.isSubdomainAccess())) {
+                accessibleDomainIds.add(domainId);
+            }
+        }
+        return accessibleDomainIds;
+    }
+
+    /**
+     * Removes from {@code dedicatedIdsInDc} the ids of the resources the VM owner may use: those dedicated to the
+     * owner's account and those dedicated (without an account) to any of {@code accessibleDedicationDomainIds}.
+     * Resources dedicated to other accounts, in the VM's domain or an ancestor, stay in the list.
+     */
+    private void removeDedicatedIdsAccessibleToVm(List<Long> dedicatedIdsInDc, long vmDomainId, long vmAccountId, Set<Long> accessibleDedicationDomainIds,
             BiFunction<Long, Long, Pair<List<DedicatedResourceVO>, Integer>> searchDedicated, Function<DedicatedResourceVO, Long> idGetter) {
         if (dedicatedIdsInDc.isEmpty()) {
             return;
@@ -1133,8 +1160,8 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
         for (DedicatedResourceVO vo : searchDedicated.apply(vmDomainId, vmAccountId).first()) {
             allowedIds.add(idGetter.apply(vo));
         }
-        if (includeDomainDedications) {
-            for (DedicatedResourceVO vo : searchDedicated.apply(vmDomainId, null).first()) {
+        for (Long domainId : accessibleDedicationDomainIds) {
+            for (DedicatedResourceVO vo : searchDedicated.apply(domainId, null).first()) {
                 allowedIds.add(idGetter.apply(vo));
             }
         }
