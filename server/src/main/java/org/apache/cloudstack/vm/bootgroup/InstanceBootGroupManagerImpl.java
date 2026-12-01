@@ -41,6 +41,7 @@ import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.Configurable;
+import org.apache.cloudstack.framework.jobs.AsyncJobExecutionContext;
 import org.apache.cloudstack.managed.context.ManagedContextRunnable;
 import org.apache.cloudstack.vm.bootgroup.readiness.InstanceBootGroupReadinessRule;
 import org.apache.cloudstack.vm.bootgroup.readiness.InstanceBootGroupReadinessRuleService;
@@ -335,6 +336,8 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
                 tierOrder, group, progressByVmId.size(), effectiveTimeoutSeconds, effectivePollIntervalSeconds, concurrency, maxWaitMs);
 
         CallContext callerContext = CallContext.current();
+        // See runTierConcurrently's own callerJobContext for why this is carried into each task.
+        AsyncJobExecutionContext callerJobContext = AsyncJobExecutionContext.getCurrent();
         ExecutorService readinessExecutor = Executors.newFixedThreadPool(concurrency, new NamedThreadFactory("InstanceBootGroup-readiness-" + tierOrder));
         try {
             while (System.currentTimeMillis() < deadline) {
@@ -345,10 +348,16 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
                     }
                     futures.add(readinessExecutor.submit(() -> {
                         CallContext.register(callerContext, ApiCommandResourceType.VirtualMachine);
+                        if (callerJobContext != null) {
+                            AsyncJobExecutionContext.setCurrentExecutionContext(callerJobContext);
+                        }
                         try {
                             checkVmReadiness(group, progress, memberById, membersReadyStatus,
                                     effectiveMaxRetryAttempts, effectiveTimeoutSeconds, effectiveRebootOnRetry);
                         } finally {
+                            if (callerJobContext != null) {
+                                AsyncJobExecutionContext.unregister();
+                            }
                             CallContext.unregister();
                         }
                         return null;
@@ -629,6 +638,10 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
                 actionName, group, vmIds.size(), vmIds);
         long actionStartedAtMs = System.currentTimeMillis();
         CallContext callerContext = CallContext.current();
+        // Carried into each submitted task below so a VM lifecycle action dispatched from this pool
+        // is linked to the caller's async job, instead of each pooled thread silently fabricating its
+        // own throwaway "pseudo job" the framework only ever expunges on a management-server restart.
+        AsyncJobExecutionContext callerJobContext = AsyncJobExecutionContext.getCurrent();
         int threadCount = Math.max(1, Math.min(vmIds.size(), ActionDispatchConcurrency.value().intValue()));
         ExecutorService executor = Executors.newFixedThreadPool(
                 threadCount, new NamedThreadFactory("InstanceBootGroup-" + actionName));
@@ -642,11 +655,17 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
                     protected void runInContext() {
                         CallContext.register(callerContext, ApiCommandResourceType.VirtualMachine);
                         CallContext.current().setEventResourceId(vmId);
+                        if (callerJobContext != null) {
+                            AsyncJobExecutionContext.setCurrentExecutionContext(callerJobContext);
+                        }
                         try {
                             action.run(vmId);
                         } catch (Exception e) {
                             throw new CloudRuntimeException(String.format("Failed to %s VM %d", actionName, vmId), e);
                         } finally {
+                            if (callerJobContext != null) {
+                                AsyncJobExecutionContext.unregister();
+                            }
                             CallContext.unregister();
                         }
                     }
