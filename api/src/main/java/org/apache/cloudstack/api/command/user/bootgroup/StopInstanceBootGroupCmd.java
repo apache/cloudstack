@@ -96,6 +96,16 @@ public class StopInstanceBootGroupCmd extends BaseAsyncCmd implements UserCmd {
     }
 
     @Override
+    public String getSyncObjType() {
+        return BaseAsyncCmd.instanceBootGroupSyncObject;
+    }
+
+    @Override
+    public Long getSyncObjId() {
+        return getId();
+    }
+
+    @Override
     public void execute() {
         InstanceBootGroup result = instanceBootGroupService.stopInstanceBootGroup(this);
         if (result == null) {

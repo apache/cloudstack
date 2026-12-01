@@ -77,6 +77,17 @@ public class StartInstanceBootGroupCmdTest extends BaseBootGroupCmdTest {
         assertEquals(Long.valueOf(ENTITY_ID), cmd.getApiResourceId());
     }
 
+    /**
+     * Without a sync object, a start and a stop (or two starts) queued for the same boot group are
+     * never serialized against each other by the framework's job sync-queue.
+     */
+    @Test
+    public void testGetSyncObjIsKeyedOnTheBootGroupId() throws Exception {
+        StartInstanceBootGroupCmd cmd = createCmd();
+        assertNotNull(cmd.getSyncObjType());
+        assertEquals(Long.valueOf(ENTITY_ID), cmd.getSyncObjId());
+    }
+
     @Test
     public void testEventType() throws Exception {
         StartInstanceBootGroupCmd cmd = createCmd();

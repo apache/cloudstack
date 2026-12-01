@@ -89,6 +89,16 @@ public class StartInstanceBootGroupCmd extends BaseAsyncCmd implements UserCmd {
     }
 
     @Override
+    public String getSyncObjType() {
+        return BaseAsyncCmd.instanceBootGroupSyncObject;
+    }
+
+    @Override
+    public Long getSyncObjId() {
+        return getId();
+    }
+
+    @Override
     public void execute() {
         InstanceBootGroup result;
         try {
