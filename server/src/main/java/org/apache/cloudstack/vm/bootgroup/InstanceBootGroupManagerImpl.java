@@ -162,6 +162,10 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
         protected int retryAttempts;
         /** Anchor for the per-attempt timeout window; reset on every retry, rebooted or not. */
         private long enteredWaitAtMs;
+        /** Whether {@code enteredWaitAtMs} has been anchored for the attempt currently in progress —
+         *  false right after a (re)boot, so the first poll past the initial-delay gate anchors it
+         *  fresh instead of inheriting a stale value left over from before that gate was cleared. */
+        private boolean attemptWindowAnchored;
         /** Anchor for the initial-delay grace period; only reset on the initial start and on an
          *  actual reboot — a no-op retry (reboot-on-retry disabled) leaves this alone, since there's
          *  no fresh boot to wait out. */
@@ -262,7 +266,10 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
      */
     private void anchorInitialDelay(InstanceBootGroupVO group, VmProgress progress, UserVmVO vm, boolean alreadyRunning) {
         long now = System.currentTimeMillis();
+        // Provisional only — checkVmReadiness re-anchors this once the initial-delay gate actually
+        // clears for this attempt, so a long delay doesn't eat into the attempt's own timeout budget.
         progress.enteredWaitAtMs = now;
+        progress.attemptWindowAnchored = false;
         if (alreadyRunning && vm.getPowerStateUpdateTime() != null) {
             progress.lastBootedAtMs = vm.getPowerStateUpdateTime().getTime();
             logger.debug("{} was already running (power state last confirmed {}); readiness checks begin after any remaining portion of the {}s initial delay",
@@ -364,15 +371,23 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
             Map<Long, Boolean> membersReadyStatus, long effectiveMaxRetryAttempts, long effectiveTimeoutSeconds,
             boolean effectiveRebootOnRetry) {
         UserVmVO vm = userVmDao.findById(progress.vmId);
-        long elapsedMs = System.currentTimeMillis() - progress.enteredWaitAtMs;
-        long elapsedSinceBootMs = System.currentTimeMillis() - progress.lastBootedAtMs;
+        long now = System.currentTimeMillis();
+        long elapsedSinceBootMs = now - progress.lastBootedAtMs;
         long initialDelayMs = effectiveInitialDelaySeconds(group) * 1000L;
         if (elapsedSinceBootMs < initialDelayMs) {
             logger.debug("{} still within the initial delay window ({}ms elapsed of {}ms since last boot) — skipping readiness check this poll. Attempt: {}",
                     vm, elapsedSinceBootMs, initialDelayMs, progress.getAttemptsLog(effectiveMaxRetryAttempts));
             return;
         }
+        // The attempt's timeout window starts counting from the first real check past the initial
+        // delay, not from whenever it was provisionally anchored (e.g. VM-start time) — otherwise a
+        // long initial delay eats into, or even exceeds, the attempt's own budget.
+        if (!progress.attemptWindowAnchored) {
+            progress.enteredWaitAtMs = now;
+            progress.attemptWindowAnchored = true;
+        }
 
+        long elapsedMs = now - progress.enteredWaitAtMs;
         long remainingMs = Math.max(0, effectiveTimeoutSeconds * 1000L - elapsedMs);
         String attemptLabel = progress.getAttemptsLog(effectiveMaxRetryAttempts);
         logger.debug("Evaluating readiness of {} for {} ({}ms since this attempt started, {}ms remaining budget). Attempt: {}",
@@ -388,16 +403,34 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
             return;
         }
 
+        // Not ready yet, but this attempt's timeout window hasn't actually elapsed — keep polling
+        // within it instead of consuming a retry on every poll.
+        if (elapsedMs < effectiveTimeoutSeconds * 1000L) {
+            logger.debug("{} not yet ready ({}ms elapsed of {}ms attempt window) — polling again before counting this as a failed attempt. Attempt: {}",
+                    vm, elapsedMs, effectiveTimeoutSeconds * 1000L, attemptLabel);
+            return;
+        }
+
         if (progress.retryAttempts < effectiveMaxRetryAttempts - 1) {
-            long now = System.currentTimeMillis();
             if (effectiveRebootOnRetry) {
-                rebootVm(progress.vmId);
-                progress.lastBootedAtMs = now;
+                try {
+                    rebootVm(progress.vmId);
+                    progress.lastBootedAtMs = now;
+                    progress.attemptWindowAnchored = false;
+                } catch (CloudRuntimeException e) {
+                    // The reboot itself failing (e.g. the VM's domain is already gone) doesn't make
+                    // this VM unrecoverable — treat it the same as a failed attempt and let HA or a
+                    // later retry deal with it, instead of aborting the whole boot group over it.
+                    logger.warn("{} reboot failed during a boot group readiness retry attempt; treating as a failed attempt instead of a fatal abort: {}",
+                            vm, e.getMessage());
+                    progress.enteredWaitAtMs = now;
+                }
+            } else {
+                progress.enteredWaitAtMs = now;
             }
             logger.debug("{} readiness retry attempt {} of {} with a reboot={}",
                     vm, progress.getAttemptsLog(effectiveMaxRetryAttempts), group, effectiveRebootOnRetry);
             progress.retryAttempts++;
-            progress.enteredWaitAtMs = now;
         } else {
             progress.gaveUp = true;
             InstanceBootGroupMemberVO member = memberById.get(progress.bootGroupMemberId);
