@@ -97,9 +97,8 @@ public class PrometheusExporterImplVRHealthCheckTest {
     @SuppressWarnings("unchecked")
     public void onlyRunningVirtualRoutersAreQueriedInASingleCall() {
         DomainRouterVO running = router(10L, "r-10-VM", VirtualRouter.Role.VIRTUAL_ROUTER, State.Running);
-        DomainRouterVO stopped = router(11L, "r-11-VM", VirtualRouter.Role.VIRTUAL_ROUTER, State.Stopped);
         DomainRouterVO internalLb = router(12L, "r-12-VM", VirtualRouter.Role.INTERNAL_LB_VM, State.Running);
-        Mockito.when(domainRouterDao.listByDataCenter(ZONE_ID)).thenReturn(List.of(running, stopped, internalLb));
+        Mockito.when(domainRouterDao.listRunningByDataCenter(ZONE_ID)).thenReturn(List.of(running, internalLb));
         Mockito.when(routerHealthCheckResultDao.getHealthCheckResults(Mockito.anyList())).thenReturn(List.of());
 
         collectMetrics();
@@ -108,15 +107,17 @@ public class PrometheusExporterImplVRHealthCheckTest {
         Mockito.verify(routerHealthCheckResultDao, Mockito.times(1)).getHealthCheckResults(ids.capture());
         Mockito.verify(routerHealthCheckResultDao, Mockito.never()).getHealthCheckResults(Mockito.anyLong());
         assertEquals(List.of(10L), ids.getValue());
+        // listByDataCenter joins router_network_ref and would leave out VPC routers without tiers
+        Mockito.verify(domainRouterDao, Mockito.never()).listByDataCenter(Mockito.anyLong());
     }
 
     @Test
     @SuppressWarnings("unchecked")
     public void routerListedOncePerNetworkIsExportedOnce() {
-        // a VPC router with two tiers is returned twice by listByDataCenter
+        // defensive: a router returned twice (as listByDataCenter does for a VPC router with two tiers) is exported once
         DomainRouterVO vpcRouter = router(25L, "r-25-VM", VirtualRouter.Role.VIRTUAL_ROUTER, State.Running);
         DomainRouterVO vpcRouterSecondTier = router(25L, "r-25-VM", VirtualRouter.Role.VIRTUAL_ROUTER, State.Running);
-        Mockito.when(domainRouterDao.listByDataCenter(ZONE_ID)).thenReturn(List.of(vpcRouter, vpcRouterSecondTier));
+        Mockito.when(domainRouterDao.listRunningByDataCenter(ZONE_ID)).thenReturn(List.of(vpcRouter, vpcRouterSecondTier));
         List<RouterHealthCheckResultVO> checks = List.of(
                 check(25L, "dns_check.py", RouterHealthStatus.SUCCESS, null));
         Mockito.when(routerHealthCheckResultDao.getHealthCheckResults(Mockito.anyList())).thenReturn(checks);
@@ -133,8 +134,7 @@ public class PrometheusExporterImplVRHealthCheckTest {
 
     @Test
     public void noRunningRoutersSkipsHealthCheckQuery() {
-        DomainRouterVO stopped = router(11L, "r-11-VM", VirtualRouter.Role.VIRTUAL_ROUTER, State.Stopped);
-        Mockito.when(domainRouterDao.listByDataCenter(ZONE_ID)).thenReturn(List.of(stopped));
+        Mockito.when(domainRouterDao.listRunningByDataCenter(ZONE_ID)).thenReturn(List.of());
 
         assertTrue(collectMetrics().isEmpty());
         Mockito.verifyNoInteractions(routerHealthCheckResultDao);
@@ -144,7 +144,7 @@ public class PrometheusExporterImplVRHealthCheckTest {
     public void resultsAreExportedPerRouterAndCheck() {
         DomainRouterVO r1 = router(10L, "r-10-VM", VirtualRouter.Role.VIRTUAL_ROUTER, State.Running);
         DomainRouterVO r2 = router(20L, "r-20-VM", VirtualRouter.Role.VIRTUAL_ROUTER, State.Running);
-        Mockito.when(domainRouterDao.listByDataCenter(ZONE_ID)).thenReturn(List.of(r1, r2));
+        Mockito.when(domainRouterDao.listRunningByDataCenter(ZONE_ID)).thenReturn(List.of(r1, r2));
         List<RouterHealthCheckResultVO> checks = List.of(
                 check(10L, "dns_check.py", RouterHealthStatus.SUCCESS, new Date(1735689600000L)),
                 check(20L, "disk_space_check.py", RouterHealthStatus.FAILED, null));
@@ -157,5 +157,25 @@ public class PrometheusExporterImplVRHealthCheckTest {
                 "cloudstack_virtualrouter_healthcheck_lastcheck{checkname=\"dns_check.py\",checktype=\"basic\",zone=\"zone1\",virtualrouter=\"r-10-VM\"} 1735689600",
                 "cloudstack_virtualrouter_healthcheck_result{checkname=\"disk_space_check.py\",checktype=\"basic\",zone=\"zone1\",virtualrouter=\"r-20-VM\"} 0"),
                 metrics);
+    }
+
+    @Test
+    public void labelValuesAreEscaped() {
+        DomainRouterVO r1 = router(10L, "r-10-VM", VirtualRouter.Role.VIRTUAL_ROUTER, State.Running);
+        Mockito.when(domainRouterDao.listRunningByDataCenter(ZONE_ID)).thenReturn(List.of(r1));
+        List<RouterHealthCheckResultVO> checks = List.of(
+                check(10L, "my \"custom\"\\check\n.sh", RouterHealthStatus.SUCCESS, null));
+        Mockito.when(routerHealthCheckResultDao.getHealthCheckResults(Mockito.anyList())).thenReturn(checks);
+
+        List<String> metrics = collectMetrics();
+
+        assertEquals(List.of(
+                "cloudstack_virtualrouter_healthcheck_result{checkname=\"my \\\"custom\\\"\\\\check\\n.sh\",checktype=\"basic\",zone=\"zone1\",virtualrouter=\"r-10-VM\"} 1"),
+                metrics);
+    }
+
+    @Test
+    public void escapeLabelValueHandlesNull() {
+        assertEquals("", PrometheusExporterImpl.escapeLabelValue(null));
     }
 }

@@ -30,6 +30,7 @@ import javax.inject.Inject;
 import org.apache.cloudstack.ca.CAManager;
 import org.apache.cloudstack.engine.subsystem.api.storage.ZoneScope;
 import org.apache.cloudstack.storage.datastore.db.ImageStoreDao;
+import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 
 import com.cloud.alert.AlertManager;
@@ -513,14 +514,14 @@ public class PrometheusExporterImpl extends ManagerBase implements PrometheusExp
     }
 
     protected void addVirtualRouterHealthCheckMetrics(final List<Item> metricsList, final long dcId, final String zoneName, final String zoneUuid) {
-        List<DomainRouterVO> routers = domainRouterDao.listByDataCenter(dcId);
+        // only running virtual routers; results of stopped or destroyed routers are stale. This lookup doesn't join
+        // router_network_ref, so VPC routers without tiers are included and routers on several networks appear once.
+        List<DomainRouterVO> routers = domainRouterDao.listRunningByDataCenter(dcId);
         if (CollectionUtils.isEmpty(routers)) {
             return;
         }
-        // only running virtual routers; results of stopped or destroyed routers are stale
-        // a router on multiple networks (e.g. a VPC router with several tiers) is listed once per network
         Map<Long, DomainRouterVO> runningRouters = routers.stream()
-                .filter(router -> router.getRole() == VirtualRouter.Role.VIRTUAL_ROUTER && router.getState() == State.Running)
+                .filter(router -> router.getRole() == VirtualRouter.Role.VIRTUAL_ROUTER)
                 .collect(Collectors.toMap(DomainRouterVO::getId, router -> router, (first, duplicate) -> first));
         if (runningRouters.isEmpty()) {
             return;
@@ -1233,6 +1234,17 @@ public class PrometheusExporterImpl extends ManagerBase implements PrometheusExp
         }
     }
 
+    /**
+     * Escapes a label value for the Prometheus text exposition format: backslash, double quote and line feed must be
+     * written as {@code \\}, {@code \"} and {@code \n}, or the line is unparsable or ends up with a different label value.
+     */
+    static String escapeLabelValue(final String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n");
+    }
+
     class ItemVRHealthCheckResult extends Item {
         String zoneName;
         String routerName;
@@ -1255,7 +1267,8 @@ public class PrometheusExporterImpl extends ManagerBase implements PrometheusExp
         public String toMetricsString() {
             return String.format(
                     "%s{checkname=\"%s\",checktype=\"%s\",zone=\"%s\",virtualrouter=\"%s\"} %d",
-                    name, checkName, checkType, zoneName, routerName, result);
+                    name, escapeLabelValue(checkName), escapeLabelValue(checkType), escapeLabelValue(zoneName),
+                    escapeLabelValue(routerName), result);
         }
     }
 
@@ -1281,7 +1294,8 @@ public class PrometheusExporterImpl extends ManagerBase implements PrometheusExp
         public String toMetricsString() {
             return String.format(
                     "%s{checkname=\"%s\",checktype=\"%s\",zone=\"%s\",virtualrouter=\"%s\"} %d",
-                    name, checkName, checkType, zoneName, routerName, lastCheckEpochSeconds);
+                    name, escapeLabelValue(checkName), escapeLabelValue(checkType), escapeLabelValue(zoneName),
+                    escapeLabelValue(routerName), lastCheckEpochSeconds);
         }
     }
 }
