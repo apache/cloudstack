@@ -19,6 +19,7 @@ package org.apache.cloudstack.vm.bootgroup;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -578,23 +579,25 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
     }
 
     @Override
-    public void stopInstanceBootGroup(InstanceBootGroupVO group, boolean forced) {
+    public List<String> stopInstanceBootGroup(InstanceBootGroupVO group, boolean forced) {
         List<InstanceBootGroupMemberVO> members = instanceBootGroupMemberDao.listByBootGroupId(group.getId());
         Map<Integer, List<InstanceBootGroupMemberVO>> tiers = groupByOrderDescending(members);
         logger.info("Stopping {}: {} tier(s), {} member(s) total, forced={}", group, tiers.size(), members.size(), forced);
         long groupStoppedAtMs = System.currentTimeMillis();
+        List<String> failures = new ArrayList<>();
 
         for (Map.Entry<Integer, List<InstanceBootGroupMemberVO>> tier : tiers.entrySet()) {
             List<Long> vmIds = resolveVmIds(tier.getValue());
-            runTierConcurrently(vmIds, group, "stop", vmId -> {
+            failures.addAll(runTierConcurrently(vmIds, group, "stop", vmId -> {
                 UserVmVO vm = userVmDao.findById(vmId);
                 if (vm != null && vm.getState() != com.cloud.vm.VirtualMachine.State.Stopped) {
                     userVmService.stopVirtualMachine(vmId, forced);
                 }
-            }, false);
+            }, false));
         }
 
-        logger.info("{} stop completed ({}ms)", group, System.currentTimeMillis() - groupStoppedAtMs);
+        logger.info("{} stop completed ({}ms), {} failure(s)", group, System.currentTimeMillis() - groupStoppedAtMs, failures.size());
+        return failures;
     }
 
     @Override
@@ -613,11 +616,13 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
      *                      caller can halt the whole boot group; when false (stop, which continues
      *                      through every tier regardless per its own documented contract), every
      *                      VM's action is still attempted and failures are logged, not thrown.
+     * @return a failure message for every VM {@code action} failed on; empty if every VM succeeded.
+     *         Always empty when {@code haltOnFailure} is true, since the first failure throws instead.
      */
-    private void runTierConcurrently(List<Long> vmIds, InstanceBootGroupVO group,
+    private List<String> runTierConcurrently(List<Long> vmIds, InstanceBootGroupVO group,
                                      String actionName, VmAction action, boolean haltOnFailure) {
         if (vmIds.isEmpty()) {
-            return;
+            return Collections.emptyList();
         }
 
         logger.debug("Running '{}' action for a tier of {}: {} VM id(s) {}",
@@ -676,13 +681,12 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
                 logger.warn("'{}' action for a tier of {} completed with {} failure(s) out of {} VM(s)",
                         actionName, group, failures.size(), vmIds.size());
             }
+            logger.debug("'{}' action for a tier of {} completed for {} VM(s) in {}ms",
+                    actionName, group, vmIds.size(), System.currentTimeMillis() - actionStartedAtMs);
+            return failures;
         } finally {
             executor.shutdown();
         }
-
-        logger.debug(
-                "'{}' action for a tier of {} completed for {} VM(s) in {}ms",
-                actionName, group, vmIds.size(), System.currentTimeMillis() - actionStartedAtMs);
     }
 
     private Map<Integer, List<InstanceBootGroupMemberVO>> groupByOrder(List<InstanceBootGroupMemberVO> members) {

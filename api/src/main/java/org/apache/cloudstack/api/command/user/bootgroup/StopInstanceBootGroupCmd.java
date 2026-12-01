@@ -17,6 +17,8 @@
 
 package org.apache.cloudstack.api.command.user.bootgroup;
 
+import java.util.List;
+
 import javax.inject.Inject;
 
 import org.apache.cloudstack.acl.RoleType;
@@ -36,6 +38,7 @@ import org.apache.cloudstack.vm.bootgroup.InstanceBootGroupService;
 
 import com.cloud.event.EventTypes;
 import com.cloud.user.Account;
+import com.cloud.utils.Pair;
 
 @APICommand(name = "stopInstanceBootGroup",
         description = "Stops all Instances in an Instance Boot Group in reverse order (highest boot order first). Continues through all tiers even if some Instances fail to stop",
@@ -107,11 +110,11 @@ public class StopInstanceBootGroupCmd extends BaseAsyncCmd implements UserCmd {
 
     @Override
     public void execute() {
-        InstanceBootGroup result = instanceBootGroupService.stopInstanceBootGroup(this);
-        if (result == null) {
+        Pair<InstanceBootGroup, List<String>> result = instanceBootGroupService.stopInstanceBootGroup(this);
+        if (result == null || result.first() == null) {
             throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, "Failed to stop instance boot group");
         }
-        InstanceBootGroupResponse response = instanceBootGroupService.createInstanceBootGroupResponse(result.getId());
+        InstanceBootGroupResponse response = instanceBootGroupService.createInstanceBootGroupResponse(result.first().getId(), result.second());
         response.setResponseName(getCommandName());
         setResponseObject(response);
     }

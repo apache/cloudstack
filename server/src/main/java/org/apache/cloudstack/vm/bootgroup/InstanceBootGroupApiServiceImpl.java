@@ -52,6 +52,7 @@ import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.vm.bootgroup.readiness.InstanceBootGroupReadinessRule;
 import org.apache.cloudstack.vm.bootgroup.readiness.InstanceBootGroupReadinessRuleService;
 import org.apache.cloudstack.vm.bootgroup.readiness.ReadinessChecker;
+import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.EnumUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.jetbrains.annotations.NotNull;
@@ -575,10 +576,10 @@ public class InstanceBootGroupApiServiceImpl implements InstanceBootGroupService
 
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_INSTANCE_BOOT_GROUP_STOP, eventDescription = "stopping Instance Boot Group", async = true)
-    public InstanceBootGroup stopInstanceBootGroup(final StopInstanceBootGroupCmd cmd) {
+    public Pair<InstanceBootGroup, List<String>> stopInstanceBootGroup(final StopInstanceBootGroupCmd cmd) {
         InstanceBootGroupVO group = getGroupAndCheckAccess(cmd.getId());
-        instanceBootGroupManager.stopInstanceBootGroup(group, cmd.isForced());
-        return group;
+        List<String> failures = instanceBootGroupManager.stopInstanceBootGroup(group, cmd.isForced());
+        return new Pair<>(group, failures);
     }
 
     @Override
@@ -592,6 +593,15 @@ public class InstanceBootGroupApiServiceImpl implements InstanceBootGroupService
     @Override
     public InstanceBootGroupResponse createInstanceBootGroupResponse(long id) {
         return createInstanceBootGroupResponse(instanceBootGroupJoinDao.findById(id));
+    }
+
+    @Override
+    public InstanceBootGroupResponse createInstanceBootGroupResponse(long id, List<String> failedMembers) {
+        InstanceBootGroupResponse response = createInstanceBootGroupResponse(id);
+        if (CollectionUtils.isNotEmpty(failedMembers)) {
+            response.setFailedMembers(failedMembers);
+        }
+        return response;
     }
 
     @Override

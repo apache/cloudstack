@@ -19,7 +19,6 @@ package org.apache.cloudstack.vm.bootgroup;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -681,7 +680,9 @@ public class InstanceBootGroupManagerImplTest {
         when(userVmDao.findById(VM_ID_1)).thenReturn(vm);
         Mockito.doThrow(new CloudRuntimeException("host unreachable")).when(userVmService).stopVirtualMachine(VM_ID_1, false);
 
-        assertThrows(CloudRuntimeException.class, () -> manager.stopInstanceBootGroup(group, false));
+        List<String> failures = manager.stopInstanceBootGroup(group, false);
+
+        assertFalse("a stop failure must be surfaced to the caller instead of silently discarded", failures.isEmpty());
     }
 
     //
@@ -1048,7 +1049,7 @@ public class InstanceBootGroupManagerImplTest {
     public void testRebootInstanceBootGroupCallsStopThenStart() {
         InstanceBootGroupVO group = newGroup(GROUP_ID, "group1");
         InstanceBootGroupManagerImpl spyManager = Mockito.spy(manager);
-        Mockito.doNothing().when(spyManager).stopInstanceBootGroup(group, false);
+        Mockito.doReturn(Collections.emptyList()).when(spyManager).stopInstanceBootGroup(group, false);
         Mockito.doNothing().when(spyManager).startInstanceBootGroup(group);
 
         spyManager.rebootInstanceBootGroup(group, false);
@@ -1062,7 +1063,7 @@ public class InstanceBootGroupManagerImplTest {
     public void testRebootInstanceBootGroupPropagatesForcedFlagToStop() {
         InstanceBootGroupVO group = newGroup(GROUP_ID, "group1");
         InstanceBootGroupManagerImpl spyManager = Mockito.spy(manager);
-        Mockito.doNothing().when(spyManager).stopInstanceBootGroup(group, true);
+        Mockito.doReturn(Collections.emptyList()).when(spyManager).stopInstanceBootGroup(group, true);
         Mockito.doNothing().when(spyManager).startInstanceBootGroup(group);
 
         spyManager.rebootInstanceBootGroup(group, true);

@@ -1286,10 +1286,12 @@ public class InstanceBootGroupApiServiceImplTest {
         when(cmd.getId()).thenReturn(GROUP_ID);
         InstanceBootGroupVO group = newGroup(GROUP_ID, "group1", ACCOUNT_ID);
         when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(group);
+        when(instanceBootGroupManager.stopInstanceBootGroup(group, false)).thenReturn(Collections.emptyList());
 
-        InstanceBootGroup result = service.stopInstanceBootGroup(cmd);
+        com.cloud.utils.Pair<InstanceBootGroup, List<String>> result = service.stopInstanceBootGroup(cmd);
 
-        assertEquals(group, result);
+        assertEquals(group, result.first());
+        assertTrue(result.second().isEmpty());
         verify(instanceBootGroupManager).stopInstanceBootGroup(group, false);
     }
 
@@ -1300,6 +1302,7 @@ public class InstanceBootGroupApiServiceImplTest {
         when(cmd.isForced()).thenReturn(true);
         InstanceBootGroupVO group = newGroup(GROUP_ID, "group1", ACCOUNT_ID);
         when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(group);
+        when(instanceBootGroupManager.stopInstanceBootGroup(group, true)).thenReturn(Collections.emptyList());
 
         service.stopInstanceBootGroup(cmd);
 

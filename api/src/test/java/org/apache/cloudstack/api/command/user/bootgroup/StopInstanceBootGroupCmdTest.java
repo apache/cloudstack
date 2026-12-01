@@ -23,6 +23,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Field;
+import java.util.Collections;
 
 import org.apache.cloudstack.api.ACL;
 import org.apache.cloudstack.api.ApiCommandResourceType;
@@ -35,6 +36,7 @@ import org.junit.Test;
 
 import com.cloud.event.EventTypes;
 import com.cloud.user.Account;
+import com.cloud.utils.Pair;
 
 public class StopInstanceBootGroupCmdTest extends BaseBootGroupCmdTest {
 
@@ -109,8 +111,8 @@ public class StopInstanceBootGroupCmdTest extends BaseBootGroupCmdTest {
         when(group.getId()).thenReturn(ENTITY_ID);
         InstanceBootGroupResponse mockResponse = new InstanceBootGroupResponse();
 
-        when(instanceBootGroupService.stopInstanceBootGroup(cmd)).thenReturn(group);
-        when(instanceBootGroupService.createInstanceBootGroupResponse(ENTITY_ID)).thenReturn(mockResponse);
+        when(instanceBootGroupService.stopInstanceBootGroup(cmd)).thenReturn(new Pair<>(group, Collections.emptyList()));
+        when(instanceBootGroupService.createInstanceBootGroupResponse(ENTITY_ID, Collections.emptyList())).thenReturn(mockResponse);
 
         cmd.execute();
 
@@ -118,7 +120,7 @@ public class StopInstanceBootGroupCmdTest extends BaseBootGroupCmdTest {
         assertNotNull(response);
         assertEquals("stopinstancebootgroupresponse", response.getResponseName());
         verify(instanceBootGroupService).stopInstanceBootGroup(cmd);
-        verify(instanceBootGroupService).createInstanceBootGroupResponse(ENTITY_ID);
+        verify(instanceBootGroupService).createInstanceBootGroupResponse(ENTITY_ID, Collections.emptyList());
     }
 
     @Test(expected = ServerApiException.class)
