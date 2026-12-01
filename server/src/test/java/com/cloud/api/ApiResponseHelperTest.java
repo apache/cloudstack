@@ -49,7 +49,9 @@ import org.apache.cloudstack.api.response.AutoScaleVmProfileResponse;
 import org.apache.cloudstack.api.response.ConsoleSessionResponse;
 import org.apache.cloudstack.api.response.DirectDownloadCertificateResponse;
 import org.apache.cloudstack.api.response.GuestOSCategoryResponse;
+import org.apache.cloudstack.api.response.IPAddressResponse;
 import org.apache.cloudstack.api.response.IpQuarantineResponse;
+import org.apache.cloudstack.api.response.NicResponse;
 import org.apache.cloudstack.api.response.NicSecondaryIpResponse;
 import org.apache.cloudstack.api.response.ResourceIconResponse;
 import org.apache.cloudstack.api.response.TemplateResponse;
@@ -60,10 +62,12 @@ import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.usage.UsageService;
 import org.apache.cloudstack.vm.UnmanagedInstanceTO;
 
+import com.cloud.api.query.dao.UserVmJoinDao;
 import com.cloud.capacity.Capacity;
 import com.cloud.configuration.Resource;
 import com.cloud.domain.DomainVO;
 import com.cloud.host.HostVO;
+import com.cloud.network.IpAddress;
 import com.cloud.network.Networks;
 import com.cloud.network.PhysicalNetworkTrafficType;
 import com.cloud.network.PublicIpQuarantine;
@@ -93,10 +97,15 @@ import com.cloud.user.UserData;
 import com.cloud.user.UserDataVO;
 import com.cloud.user.UserVO;
 import com.cloud.user.dao.UserDataDao;
+import com.cloud.utils.db.EntityManager;
 import com.cloud.utils.net.Ip;
 import com.cloud.vm.ConsoleSessionVO;
+import com.cloud.vm.Nic;
 import com.cloud.vm.NicSecondaryIp;
+import com.cloud.vm.NicVO;
 import com.cloud.vm.VMInstanceVO;
+import com.cloud.vm.VirtualMachine;
+import com.cloud.vm.dao.NicExtraDhcpOptionDao;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -106,7 +115,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
-
 
 @RunWith(MockitoJUnitRunner.class)
 public class ApiResponseHelperTest {
@@ -150,6 +158,15 @@ public class ApiResponseHelperTest {
     @Mock
     private VMInstanceVO vmInstanceVOMock;
 
+    @Mock
+    EntityManager entityManager;
+
+    @Mock
+    NicExtraDhcpOptionDao nicExtraDhcpOptionDao;
+
+    @Mock
+    UserVmJoinDao userVmJoinDao;
+
     @Spy
     @InjectMocks
     ApiResponseHelper apiResponseHelper = new ApiResponseHelper();
@@ -167,6 +184,8 @@ public class ApiResponseHelperTest {
     static String userdataNew = "userdataNew";
 
     static long autoScaleUserId = 7L;
+
+    private static final long NETWORK_ID = 10L;
 
     @Before
     public void injectMocks() throws SecurityException, NoSuchFieldException,
@@ -798,6 +817,76 @@ public class ApiResponseHelperTest {
             Assert.assertEquals(expected.getHostName(), response.getHostName());
             Assert.assertEquals(expected.getVmId(), response.getVmId());
             Assert.assertEquals(expected.getVmName(), response.getVmName());
+        }
+    }
+
+    private NicResponse nicResponse(Integer rate) {
+        final NicVO nic = new NicVO("test", 1L, NETWORK_ID, VirtualMachine.Type.User);
+        nic.setNetworkRate(rate);
+        final NetworkVO network = Mockito.mock(NetworkVO.class);
+        Mockito.when(network.getUuid()).thenReturn("network-uuid");
+        final VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+        Mockito.when(vm.getUuid()).thenReturn("vm-uuid");
+        Mockito.when(entityManager.findById(NetworkVO.class, NETWORK_ID)).thenReturn(network);
+        Mockito.when(entityManager.findById(VMInstanceVO.class, 1L)).thenReturn(vm);
+        return apiResponseHelper.createNicResponse(nic);
+    }
+
+    @Test
+    public void nicResponseReportsStoredRate() {
+        Assert.assertEquals(Integer.valueOf(120), nicResponse(120).getNetworkRate());
+    }
+
+    @Test
+    public void nicResponseReportsMissingZeroAndNegativeRateAsUnlimited() {
+        Assert.assertEquals(Integer.valueOf(-1), nicResponse(null).getNetworkRate());
+        Assert.assertEquals(Integer.valueOf(-1), nicResponse(0).getNetworkRate());
+        Assert.assertEquals(Integer.valueOf(-1), nicResponse(-1).getNetworkRate());
+    }
+
+    @Test
+    public void showVmInfoForSharedNetworksTestRouterIp() {
+        IpAddress ipAddress = Mockito.mock(IpAddress.class);
+        when(ipAddress.getAddress()).thenReturn(new Ip("10.1.1.2"));
+        when(ipAddress.getNetworkId()).thenReturn(1L);
+        NicVO placeholderNic = new NicVO(null, null, 1L, VirtualMachine.Type.DomainRouter);
+        placeholderNic.setReservationStrategy(Nic.ReservationStrategy.PlaceHolder);
+        NicVO routerNic = new NicVO("DirectNetworkGuru", 2L, 1L, VirtualMachine.Type.DomainRouter);
+        IPAddressResponse ipResponse = Mockito.mock(IPAddressResponse.class);
+
+        try (MockedStatic<ApiDBUtils> ignored = Mockito.mockStatic(ApiDBUtils.class)) {
+            when(ApiDBUtils.findByIp4AddressAndNetworkId("10.1.1.2", 1L)).thenReturn(placeholderNic);
+            when(ApiDBUtils.findNonPlaceHolderByIp4AddressAndNetworkId("10.1.1.2", 1L)).thenReturn(routerNic);
+            when(ApiDBUtils.findVMInstanceById(2L)).thenReturn(vmInstanceVOMock);
+            when(vmInstanceVOMock.getUuid()).thenReturn("router-uuid");
+            when(vmInstanceVOMock.getHostName()).thenReturn("r-2-VM");
+            when(vmInstanceVOMock.getType()).thenReturn(VirtualMachine.Type.DomainRouter);
+
+            apiResponseHelper.showVmInfoForSharedNetworks(false, ipAddress, ipResponse);
+
+            verify(ipResponse).setIsSystem(true);
+            verify(ipResponse).setVirtualMachineId("router-uuid");
+            verify(ipResponse).setVirtualMachineName("r-2-VM");
+        }
+    }
+
+    @Test
+    public void showVmInfoForSharedNetworksTestRouterPlaceholderOnly() {
+        IpAddress ipAddress = Mockito.mock(IpAddress.class);
+        when(ipAddress.getAddress()).thenReturn(new Ip("10.1.1.2"));
+        when(ipAddress.getNetworkId()).thenReturn(1L);
+        NicVO placeholderNic = new NicVO(null, null, 1L, VirtualMachine.Type.DomainRouter);
+        placeholderNic.setReservationStrategy(Nic.ReservationStrategy.PlaceHolder);
+        IPAddressResponse ipResponse = Mockito.mock(IPAddressResponse.class);
+
+        try (MockedStatic<ApiDBUtils> ignored = Mockito.mockStatic(ApiDBUtils.class)) {
+            when(ApiDBUtils.findNonPlaceHolderByIp4AddressAndNetworkId("10.1.1.2", 1L)).thenReturn(null);
+            when(ApiDBUtils.findByIp4AddressAndNetworkId("10.1.1.2", 1L)).thenReturn(placeholderNic);
+
+            apiResponseHelper.showVmInfoForSharedNetworks(false, ipAddress, ipResponse);
+
+            verify(ipResponse).setIsSystem(true);
+            verify(ipResponse, Mockito.never()).setVirtualMachineId(Mockito.anyString());
         }
     }
 }
