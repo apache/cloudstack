@@ -19,6 +19,13 @@ module.exports = {
   preset: '@vue/cli-plugin-unit-jest',
   testURL: 'http://localhost/',
   setupFiles: ['<rootDir>/tests/setup.js'],
+  globals: {
+    'vue-jest': {
+      // vue-jest 5 hands Sass a legacy-API importer, which @vue/compiler-sfc >= 3.5.12 (Sass modern API)
+      // rejects. Unit tests don't need compiled CSS, so skip style compilation instead of failing on it.
+      experimentalCSSCompile: false
+    }
+  },
   moduleFileExtensions: [
     'js',
     'jsx',
