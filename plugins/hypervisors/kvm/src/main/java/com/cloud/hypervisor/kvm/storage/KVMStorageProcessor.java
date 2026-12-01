@@ -102,6 +102,7 @@ import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.builder.ToStringBuilder;
 import org.apache.commons.lang3.builder.ToStringStyle;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.libvirt.Connect;
@@ -2928,6 +2929,14 @@ public class KVMStorageProcessor implements StorageProcessor {
             String snapshotName = snapshotFullPath.substring(snapshotFullPath.lastIndexOf("/") + 1);
             snapshotFullName = snapshotName;
             if (primaryPool.getType() == StoragePoolType.RBD) {
+                // An RBD snapshot's path is <pool>/<image>/<snapshot>; check the image the snapshot was taken of.
+                int imageEnd = snapshotFullPath.lastIndexOf("/");
+                String snapshotImage = imageEnd >= 0 ? snapshotFullPath.substring(0, imageEnd) : volume.getPath();
+                if (isRbdImageGone(primaryPool, snapshotImage)) {
+                    logger.info("RBD image {} no longer exists, so its snapshot {} was removed with it.", snapshotImage, snapshotName);
+                    return new Answer(cmd, true, "Snapshot " + snapshotName + " was removed with RBD image " + snapshotImage + ".");
+                }
+
                 KVMPhysicalDisk disk = storagePoolMgr.getPhysicalDisk(primaryStore.getPoolType(), primaryStore.getUuid(), volume.getPath());
                 snapshotFullName = disk.getName() + "@" + snapshotName;
                 Rados r = radosConnect(primaryPool);
@@ -2976,6 +2985,22 @@ public class KVMStorageProcessor implements StorageProcessor {
             return new Answer(cmd, false, "Failed to remove snapshot " + snapshotFullName);
         } finally {
             volume.clearPassphrase();
+        }
+    }
+
+    /**
+     * Whether an RBD image no longer exists. Deleting a volume removes its RBD snapshots with the image, so a
+     * snapshot whose image is gone has nothing left to remove. The image is looked up once, because
+     * {@link KVMStoragePoolManager#getPhysicalDisk} retries a missing image for minutes, waiting for a volume
+     * created on another host to appear. Any error other than the image not being found returns false.
+     */
+    protected boolean isRbdImageGone(KVMStoragePool pool, String imageName) {
+        try {
+            pool.getPhysicalDisk(imageName);
+            return false;
+        } catch (RuntimeException e) {
+            return ExceptionUtils.getThrowableList(e).stream().anyMatch(t -> t instanceof RbdException
+                    && ((RbdException) t).getReturnValue() == ErrorCode.ENOENT.getErrorCode());
         }
     }
 
