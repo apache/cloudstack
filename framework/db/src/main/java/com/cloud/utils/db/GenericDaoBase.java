@@ -141,6 +141,19 @@ public abstract class GenericDaoBase<T, ID extends Serializable> extends Compone
     }
 
     /**
+     * Drops the sub-second part of an epoch-millis value. DATETIME/TIME columns have no fractional
+     * seconds, and the MySQL driver sends them to the server, which rounds rather than truncates
+     * (e.g. 10:59:59.999 is stored as 11:00:00), so values are cut to whole seconds before binding.
+     */
+    protected static long truncateToSeconds(long millis) {
+        return Math.floorDiv(millis, 1000L) * 1000L;
+    }
+
+    protected static Timestamp wholeSecondTimestamp(long millis) {
+        return new Timestamp(truncateToSeconds(millis));
+    }
+
+    /**
      * Returns the SQL type ({@link Types}) matching the temporal flag of the given attribute, so a
      * null date/time/timestamp column is bound with the correct type instead of always TIMESTAMP.
      */
@@ -1740,7 +1753,7 @@ public abstract class GenericDaoBase<T, ID extends Serializable> extends Compone
                     if (d == null) {
                         pstmt.setNull(1, Types.TIMESTAMP);
                     } else {
-                        pstmt.setTimestamp(1, new Timestamp(d.getTime()), gmtCalendar());
+                        pstmt.setTimestamp(1, wholeSecondTimestamp(d.getTime()), gmtCalendar());
                     }
                 } else {
                     pstmt.setObject(1, en.nextElement());
@@ -1851,9 +1864,9 @@ public abstract class GenericDaoBase<T, ID extends Serializable> extends Compone
             if (attr.is(Attribute.Flag.Date)) {
                 pstmt.setDate(j, new java.sql.Date(date.getTime()), gmtCalendar());
             } else if (attr.is(Attribute.Flag.TimeStamp)) {
-                pstmt.setTimestamp(j, new Timestamp(date.getTime()), gmtCalendar());
+                pstmt.setTimestamp(j, wholeSecondTimestamp(date.getTime()), gmtCalendar());
             } else if (attr.is(Attribute.Flag.Time)) {
-                pstmt.setTime(j, new java.sql.Time(date.getTime()), gmtCalendar());
+                pstmt.setTime(j, new java.sql.Time(truncateToSeconds(date.getTime())), gmtCalendar());
             }
         } else if (attr.field.getType() == Calendar.class) {
             final Calendar cal = (Calendar)value;
@@ -1864,9 +1877,9 @@ public abstract class GenericDaoBase<T, ID extends Serializable> extends Compone
             if (attr.is(Attribute.Flag.Date)) {
                 pstmt.setDate(j, new java.sql.Date(cal.getTimeInMillis()), gmtCalendar());
             } else if (attr.is(Attribute.Flag.TimeStamp)) {
-                pstmt.setTimestamp(j, new Timestamp(cal.getTimeInMillis()), gmtCalendar());
+                pstmt.setTimestamp(j, wholeSecondTimestamp(cal.getTimeInMillis()), gmtCalendar());
             } else if (attr.is(Attribute.Flag.Time)) {
-                pstmt.setTime(j, new Time(cal.getTimeInMillis()), gmtCalendar());
+                pstmt.setTime(j, new Time(truncateToSeconds(cal.getTimeInMillis())), gmtCalendar());
             }
         } else if (attr.field.getType().isEnum()) {
             final Enumerated enumerated = attr.field.getAnnotation(Enumerated.class);

@@ -338,6 +338,27 @@ public class GenericDaoBaseTest {
     }
 
     @Test
+    public void truncateToSecondsDropsMillisInsteadOfRounding() {
+        long endOfSecond = 1_795_000_859_999L;
+
+        Assert.assertEquals(1_795_000_859_000L, GenericDaoBase.truncateToSeconds(endOfSecond));
+        Assert.assertEquals(1_795_000_859_000L, GenericDaoBase.truncateToSeconds(1_795_000_859_000L));
+    }
+
+    @Test
+    public void truncateToSecondsFloorsNegativeEpochValues() {
+        Assert.assertEquals(-1000L, GenericDaoBase.truncateToSeconds(-1L));
+    }
+
+    @Test
+    public void wholeSecondTimestampHasNoFractionalPart() {
+        Timestamp ts = GenericDaoBase.wholeSecondTimestamp(1_795_000_859_999L);
+
+        Assert.assertEquals(1_795_000_859_000L, ts.getTime());
+        Assert.assertEquals(0, ts.getNanos());
+    }
+
+    @Test
     public void gmtCalendarUsesGmtTimeZone() {
         Calendar calendar = GenericDaoBase.gmtCalendar();
 
