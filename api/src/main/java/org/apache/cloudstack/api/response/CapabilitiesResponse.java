@@ -164,7 +164,7 @@ public class CapabilitiesResponse extends BaseResponse {
     private Map<String, Object> vpnCustomerGatewayParameters;
 
     @SerializedName(ApiConstants.DISABLE_DEFAULT_VIEW)
-    @Param(description = "Whether the Default view should be disabled for account.", since = "4.20.0.10-scclouds")
+    @Param(description = "Whether the Default view should be disabled for account.", since = "24.0.0")
     private Boolean disableDefaultView;
 
     public void setSecurityGroupsEnabled(boolean securityGroupsEnabled) {
