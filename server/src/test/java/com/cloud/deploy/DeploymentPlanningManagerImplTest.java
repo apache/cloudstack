@@ -517,7 +517,12 @@ public class DeploymentPlanningManagerImplTest {
 
         NicVO trunkNic = Mockito.mock(NicVO.class);
         Mockito.when(trunkNic.getMultiNetwork()).thenReturn(true);
+        Mockito.when(trunkNic.getNetworkId()).thenReturn(5L);
         Mockito.when(nicDao.listByVmId(instanceId)).thenReturn(Arrays.asList(trunkNic));
+        long physicalNetworkId = 20L;
+        NetworkVO network = Mockito.mock(NetworkVO.class);
+        Mockito.when(network.getPhysicalNetworkId()).thenReturn(physicalNetworkId);
+        Mockito.when(networkDao.findById(5L)).thenReturn(network);
 
         long readyHostId = 10L;
         long notReadyHostId = 11L;
@@ -525,7 +530,7 @@ public class DeploymentPlanningManagerImplTest {
         Mockito.when(hostDao.listEnabledIdsByDataCenterId(dataCenterId))
                 .thenReturn(Arrays.asList(readyHostId, notReadyHostId, noDetailHostId));
 
-        Mockito.when(hostDetailsDao.findHostIdsWithVlanFilteringEnabled())
+        Mockito.when(hostDetailsDao.findHostIdsWithVlanFilteringEnabled(physicalNetworkId))
                 .thenReturn(Collections.singleton(readyHostId));
 
         _dpm.avoidHostsNotReadyForMultiNetworkNics(vmProfile, dc, avoids);
@@ -551,12 +556,14 @@ public class DeploymentPlanningManagerImplTest {
         Mockito.when(nicDao.listByVmId(instanceId)).thenReturn(Arrays.asList(vlanOneNic));
         NetworkVO network = Mockito.mock(NetworkVO.class);
         Mockito.when(network.getTrafficType()).thenReturn(Networks.TrafficType.Guest);
+        long physicalNetworkId = 20L;
+        Mockito.when(network.getPhysicalNetworkId()).thenReturn(physicalNetworkId);
         Mockito.when(networkDao.findById(5L)).thenReturn(network);
 
         long filteringHostId = 10L;
         long legacyHostId = 11L;
         Mockito.when(hostDao.listEnabledIdsByDataCenterId(dataCenterId)).thenReturn(Arrays.asList(filteringHostId, legacyHostId));
-        Mockito.when(hostDetailsDao.findHostIdsWithVlanFilteringEnabled()).thenReturn(Collections.singleton(filteringHostId));
+        Mockito.when(hostDetailsDao.findHostIdsWithVlanFilteringEnabled(physicalNetworkId)).thenReturn(Collections.singleton(filteringHostId));
 
         _dpm.avoidHostsNotReadyForMultiNetworkNics(vmProfile, dc, avoids);
 
@@ -580,7 +587,7 @@ public class DeploymentPlanningManagerImplTest {
 
         assertAvoidIsEmpty(avoids, true, true, true, true);
         Mockito.verify(networkDao, Mockito.never()).findById(Mockito.anyLong());
-        Mockito.verify(hostDetailsDao, Mockito.never()).findHostIdsWithVlanFilteringEnabled();
+        Mockito.verify(hostDetailsDao, Mockito.never()).findHostIdsWithVlanFilteringEnabled(Mockito.anyLong());
         Mockito.verify(hostDao, Mockito.never()).listEnabledIdsByDataCenterId(Mockito.anyLong());
     }
 
