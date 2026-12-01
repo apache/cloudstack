@@ -60,7 +60,7 @@ public class RouterHealthCheckResultDaoImpl extends GenericDaoBase<RouterHealthC
 
     @Override
     public List<RouterHealthCheckResultVO> getHealthCheckResults(List<Long> routerIds) {
-        if (routerIds == null || routerIds.isEmpty()) {
+        if (CollectionUtils.isEmpty(routerIds)) {
             return Collections.emptyList();
         }
         SearchCriteria<RouterHealthCheckResultVO> sc = RoutersChecksSearchBuilder.create();

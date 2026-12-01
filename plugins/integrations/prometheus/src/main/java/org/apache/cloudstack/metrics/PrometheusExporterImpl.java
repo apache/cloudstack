@@ -514,7 +514,7 @@ public class PrometheusExporterImpl extends ManagerBase implements PrometheusExp
 
     protected void addVirtualRouterHealthCheckMetrics(final List<Item> metricsList, final long dcId, final String zoneName, final String zoneUuid) {
         List<DomainRouterVO> routers = domainRouterDao.listByDataCenter(dcId);
-        if (routers == null) {
+        if (CollectionUtils.isEmpty(routers)) {
             return;
         }
         // only running virtual routers; results of stopped or destroyed routers are stale
