@@ -57,8 +57,12 @@ public interface InstanceBootGroupReadinessRuleService {
      * @param permanentlyFailedVmIds members the caller has given up retrying — lets a MemberQuorum
      *        rule distinguish "not met yet" from "mathematically impossible"; pass an empty set
      *        outside that orchestration context.
+     * @param memberVmIdSnapshot the group's membership frozen at the moment the caller started
+     *        waiting on it (e.g. at boot-group tier start), so a member expunged mid-wait doesn't
+     *        change what "100% of the group" means for this evaluation; pass {@code null} to read
+     *        current live membership instead (e.g. for a one-off status read outside a wait loop).
      */
-    InstanceBootGroupReadinessRule.Status evaluateInstanceGroupReadiness(long bootGroupId, long instanceGroupId, Set<Long> permanentlyFailedVmIds);
+    InstanceBootGroupReadinessRule.Status evaluateInstanceGroupReadiness(long bootGroupId, long instanceGroupId, Set<Long> permanentlyFailedVmIds, Set<Long> memberVmIdSnapshot);
 
     /**
      * The Ping/PortCheck/GuestAgentLiveness rules {@code vmId} inherits from its owning

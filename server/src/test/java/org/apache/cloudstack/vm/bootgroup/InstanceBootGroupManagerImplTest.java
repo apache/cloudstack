@@ -656,12 +656,12 @@ public class InstanceBootGroupManagerImplTest {
                 .thenReturn(InstanceBootGroupReadinessRule.Status.Ready);
         // A quorum rule needing only 1 of 2 members should be consulted and satisfied even though
         // VM_ID_1 could never be started.
-        when(instanceBootGroupReadinessRuleService.evaluateInstanceGroupReadiness(eq(GROUP_ID), eq(INSTANCE_GROUP_ID), any()))
+        when(instanceBootGroupReadinessRuleService.evaluateInstanceGroupReadiness(eq(GROUP_ID), eq(INSTANCE_GROUP_ID), any(), any()))
                 .thenReturn(InstanceBootGroupReadinessRule.Status.Ready);
 
         manager.startInstanceBootGroup(group); // must not throw — the quorum rule should get a chance to decide
 
-        verify(instanceBootGroupReadinessRuleService).evaluateInstanceGroupReadiness(eq(GROUP_ID), eq(INSTANCE_GROUP_ID), any());
+        verify(instanceBootGroupReadinessRuleService).evaluateInstanceGroupReadiness(eq(GROUP_ID), eq(INSTANCE_GROUP_ID), any(), any());
     }
 
     /**
@@ -744,7 +744,7 @@ public class InstanceBootGroupManagerImplTest {
         InstanceBootGroupVO group = newGroup(GROUP_ID, "group1");
         InstanceBootGroupMemberVO groupMember = newMember(MEMBER_ID_1, GROUP_ID, InstanceBootGroupMember.MemberType.InstanceGroup, INSTANCE_GROUP_ID, 1);
         when(instanceGroupDao.findById(INSTANCE_GROUP_ID)).thenReturn(mock(InstanceGroupVO.class));
-        when(instanceBootGroupReadinessRuleService.evaluateInstanceGroupReadiness(GROUP_ID, INSTANCE_GROUP_ID, Collections.emptySet()))
+        when(instanceBootGroupReadinessRuleService.evaluateInstanceGroupReadiness(GROUP_ID, INSTANCE_GROUP_ID, Collections.emptySet(), Collections.emptySet()))
                 .thenReturn(InstanceBootGroupReadinessRule.Status.Ready);
 
         Map<Long, Object> progressByVmId = new HashMap<>(); // empty: no progress references this member
@@ -755,7 +755,7 @@ public class InstanceBootGroupManagerImplTest {
                 group, List.of(groupMember), progressByVmId, membersReadyStatus);
 
         assertTrue(membersReadyStatus.get(MEMBER_ID_1));
-        verify(instanceBootGroupReadinessRuleService).evaluateInstanceGroupReadiness(GROUP_ID, INSTANCE_GROUP_ID, Collections.emptySet());
+        verify(instanceBootGroupReadinessRuleService).evaluateInstanceGroupReadiness(GROUP_ID, INSTANCE_GROUP_ID, Collections.emptySet(), Collections.emptySet());
     }
 
     @Test
@@ -775,7 +775,7 @@ public class InstanceBootGroupManagerImplTest {
         Map<Long, Boolean> membersReadyStatus = new HashMap<>();
         membersReadyStatus.put(MEMBER_ID_1, false);
 
-        when(instanceBootGroupReadinessRuleService.evaluateInstanceGroupReadiness(GROUP_ID, INSTANCE_GROUP_ID, Set.of(VM_ID_1)))
+        when(instanceBootGroupReadinessRuleService.evaluateInstanceGroupReadiness(GROUP_ID, INSTANCE_GROUP_ID, Set.of(VM_ID_1), Set.of(VM_ID_1, VM_ID_2)))
                 .thenReturn(InstanceBootGroupReadinessRule.Status.Ready);
 
         invokePrivate("checkInstanceGroupMembersReady", CHECK_GROUP_MEMBERS_READY_PARAMS,
@@ -791,7 +791,7 @@ public class InstanceBootGroupManagerImplTest {
         InstanceGroupVO ig = mock(InstanceGroupVO.class);
         when(ig.getName()).thenReturn("grp");
         when(instanceGroupDao.findById(INSTANCE_GROUP_ID)).thenReturn(ig);
-        when(instanceBootGroupReadinessRuleService.evaluateInstanceGroupReadiness(eq(GROUP_ID), eq(INSTANCE_GROUP_ID), any()))
+        when(instanceBootGroupReadinessRuleService.evaluateInstanceGroupReadiness(eq(GROUP_ID), eq(INSTANCE_GROUP_ID), any(), any()))
                 .thenReturn(InstanceBootGroupReadinessRule.Status.Error);
 
         Map<Long, Object> progressByVmId = new HashMap<>();
@@ -826,7 +826,7 @@ public class InstanceBootGroupManagerImplTest {
 
         // The group's own rule reports a transient Error on this particular poll (e.g. one member's
         // port check hasn't come up yet).
-        when(instanceBootGroupReadinessRuleService.evaluateInstanceGroupReadiness(eq(GROUP_ID), eq(INSTANCE_GROUP_ID), any()))
+        when(instanceBootGroupReadinessRuleService.evaluateInstanceGroupReadiness(eq(GROUP_ID), eq(INSTANCE_GROUP_ID), any(), any()))
                 .thenReturn(InstanceBootGroupReadinessRule.Status.Error);
 
         invokePrivate("checkInstanceGroupMembersReady", CHECK_GROUP_MEMBERS_READY_PARAMS,
@@ -850,7 +850,7 @@ public class InstanceBootGroupManagerImplTest {
         Map<Long, Boolean> membersReadyStatus = new HashMap<>();
         membersReadyStatus.put(MEMBER_ID_1, false);
 
-        when(instanceBootGroupReadinessRuleService.evaluateInstanceGroupReadiness(eq(GROUP_ID), eq(INSTANCE_GROUP_ID), any()))
+        when(instanceBootGroupReadinessRuleService.evaluateInstanceGroupReadiness(eq(GROUP_ID), eq(INSTANCE_GROUP_ID), any(), any()))
                 .thenReturn(InstanceBootGroupReadinessRule.Status.NotReady);
 
         invokePrivate("checkInstanceGroupMembersReady", CHECK_GROUP_MEMBERS_READY_PARAMS,

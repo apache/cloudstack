@@ -1195,7 +1195,7 @@ public class InstanceBootGroupApiServiceImplTest {
 
         service.listInstanceBootGroupMembers(cmd);
 
-        verify(instanceBootGroupReadinessRuleService).evaluateInstanceGroupReadiness(GROUP_ID, INSTANCE_GROUP_ID, Collections.emptySet());
+        verify(instanceBootGroupReadinessRuleService).evaluateInstanceGroupReadiness(GROUP_ID, INSTANCE_GROUP_ID, Collections.emptySet(), null);
     }
 
     @Test
@@ -1219,7 +1219,7 @@ public class InstanceBootGroupApiServiceImplTest {
 
         service.listInstanceBootGroupMembers(cmd);
 
-        verify(instanceBootGroupReadinessRuleService, never()).evaluateInstanceGroupReadiness(anyLong(), anyLong(), any());
+        verify(instanceBootGroupReadinessRuleService, never()).evaluateInstanceGroupReadiness(anyLong(), anyLong(), any(), any());
     }
 
     @Test

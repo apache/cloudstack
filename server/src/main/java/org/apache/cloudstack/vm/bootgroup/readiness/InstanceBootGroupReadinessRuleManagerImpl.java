@@ -375,9 +375,9 @@ public class InstanceBootGroupReadinessRuleManagerImpl extends ManagerBase imple
      * overall verdict, since that's exactly what attaching a quorum rule is meant to relax.
      */
     @Override
-    public InstanceBootGroupReadinessRule.Status evaluateInstanceGroupReadiness(long bootGroupId, long instanceGroupId, Set<Long> permanentlyFailedVmIds) {
+    public InstanceBootGroupReadinessRule.Status evaluateInstanceGroupReadiness(long bootGroupId, long instanceGroupId, Set<Long> permanentlyFailedVmIds, Set<Long> memberVmIdSnapshot) {
         List<InstanceBootGroupReadinessRuleVO> groupRules = instanceBootGroupReadinessRuleDao.listEnabledByItem(bootGroupId, InstanceBootGroupMember.MemberType.InstanceGroup, instanceGroupId);
-        List<InstanceGroupVMMapVO> members = instanceGroupVMMapDao.listByGroupId(instanceGroupId);
+        List<InstanceGroupVMMapVO> members = resolveGroupMembers(instanceGroupId, memberVmIdSnapshot);
         boolean hasMemberQuorumRule = groupRules.stream().anyMatch(rule -> rule.getRuleType() == InstanceBootGroupReadinessRule.RuleType.MemberQuorum);
 
         logger.debug("Evaluating readiness of instance group id {} for boot group id {}: {} member VM(s), {} own rule(s), quorum-governed={}",
@@ -404,7 +404,7 @@ public class InstanceBootGroupReadinessRuleManagerImpl extends ManagerBase imple
             if (rule.getRuleType() == InstanceBootGroupReadinessRule.RuleType.MemberQuorum) {
                 logger.debug("Evaluating group-scoped rule {} for instance group id {} via member quorum", rule, instanceGroupId);
                 Map<String, String> details = instanceBootGroupReadinessRuleDetailsDao.getDetails(rule.getId());
-                result = evaluateInstanceQuorum(bootGroupId, instanceGroupId, details, permanentlyFailedVmIds);
+                result = evaluateInstanceQuorum(bootGroupId, members, details, permanentlyFailedVmIds);
             } else if (memberTargeted) {
                 logger.debug("Evaluating group-scoped rule {} for instance group id {} by aggregating its {} member(s)' own cached results", rule, instanceGroupId, members.size());
                 result = aggregateMemberTargetedGroupRule(rule, members);
@@ -459,12 +459,28 @@ public class InstanceBootGroupReadinessRuleManagerImpl extends ManagerBase imple
     }
 
     /**
+     * Resolves this evaluation's membership: the frozen snapshot when the caller supplied one (an
+     * active boot-group tier wait), or a fresh live query otherwise (e.g. a one-off status read).
+     * Synthesizes bare {@link InstanceGroupVMMapVO} rows from a snapshot since only the instance id
+     * is ever read off them downstream.
+     */
+    private List<InstanceGroupVMMapVO> resolveGroupMembers(long instanceGroupId, Set<Long> memberVmIdSnapshot) {
+        if (memberVmIdSnapshot == null) {
+            return instanceGroupVMMapDao.listByGroupId(instanceGroupId);
+        }
+        return memberVmIdSnapshot.stream()
+                .map(vmId -> new InstanceGroupVMMapVO(instanceGroupId, vmId))
+                .collect(Collectors.toList());
+    }
+
+    /**
      * Pure computation, no dispatch: counts members currently READY against the configured threshold.
+     * @param members this evaluation's resolved membership — already a snapshot or a live query,
+     *        decided once by the caller; never re-queried here.
      * @param permanentlyFailedVmIds excluded from "achievable" so a hopeless quorum reports Error
      *        instead of NotReady once it can never be met, even with every remaining member succeeding.
      */
-    private ReadinessChecker.Result evaluateInstanceQuorum(long bootGroupId, long instanceGroupId, Map<String, String> details, Set<Long> permanentlyFailedVmIds) {
-        List<InstanceGroupVMMapVO> members = instanceGroupVMMapDao.listByGroupId(instanceGroupId);
+    private ReadinessChecker.Result evaluateInstanceQuorum(long bootGroupId, List<InstanceGroupVMMapVO> members, Map<String, String> details, Set<Long> permanentlyFailedVmIds) {
         int total = members.size();
         if (total == 0) {
             return new ReadinessChecker.Result(InstanceBootGroupReadinessRule.Status.NotReady, "Instance group has no members");
@@ -500,10 +516,10 @@ public class InstanceBootGroupReadinessRuleManagerImpl extends ManagerBase imple
         String message = String.format("%d/%d members ready (%s threshold %s)", readyCount, total, thresholdType, thresholdValue);
         if (!met && !achievable) {
             String reason = String.format("%s; unreachable — %d/%d member(s) have permanently failed readiness", message, permanentlyFailedCount, total);
-            logger.debug("Instance group id {} quorum check: {}", instanceGroupId, reason);
+            logger.debug("Quorum check: {}", reason);
             return new ReadinessChecker.Result(InstanceBootGroupReadinessRule.Status.Error, reason);
         }
-        logger.debug("Instance group id {} quorum check: {}, met={}", instanceGroupId, message, met);
+        logger.debug("Quorum check: {}, met={}", message, met);
         return new ReadinessChecker.Result(met ? InstanceBootGroupReadinessRule.Status.Ready : InstanceBootGroupReadinessRule.Status.NotReady, message);
     }
 

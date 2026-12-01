@@ -472,16 +472,18 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
                     .filter(p -> p.gaveUp)
                     .map(p -> p.vmId)
                     .collect(Collectors.toSet());
+            // Frozen at this tier's start (progressByVmId is built once before the wait loop begins),
+            // so a member evaluation never drifts mid-wait if the live InstanceGroup's membership changes.
+            Set<Long> memberVmIdSnapshot = memberProgresses.stream().map(p -> p.vmId).collect(Collectors.toSet());
             InstanceBootGroupReadinessRule.Status groupStatus =
-                    instanceBootGroupReadinessRuleService.evaluateInstanceGroupReadiness(group.getId(), member.getMemberId(), permanentlyFailedVmIds);
+                    instanceBootGroupReadinessRuleService.evaluateInstanceGroupReadiness(group.getId(), member.getMemberId(), permanentlyFailedVmIds, memberVmIdSnapshot);
             if (groupStatus == InstanceBootGroupReadinessRule.Status.Ready) {
                 membersReadyStatus.put(member.getId(), true);
                 logger.info("{} part of {} reached readiness state Ready", instanceGroup, group);
                 continue;
             }
-            if (InstanceBootGroupReadinessRule.Status.Error.equals(groupStatus) ||
-                    (InstanceBootGroupReadinessRule.Status.NotReady.equals(groupStatus) &&
-                            memberProgresses.stream().allMatch(p -> p.ready || p.gaveUp))) {
+            if ((InstanceBootGroupReadinessRule.Status.Error.equals(groupStatus) || InstanceBootGroupReadinessRule.Status.NotReady.equals(groupStatus)) &&
+                    memberProgresses.stream().allMatch(p -> p.ready || p.gaveUp)) {
                 String reason = String.format("Instance group '%s' failed its own readiness rules", instanceGroup.getName());
                 logger.error("{} failed its own readiness rules; halting {}", instanceGroup, group);
                 halt(group, reason);
