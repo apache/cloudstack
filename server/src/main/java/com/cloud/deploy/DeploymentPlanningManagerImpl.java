@@ -31,6 +31,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.Timer;
 import java.util.TreeSet;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import javax.inject.Inject;
@@ -1101,48 +1103,42 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
         Filter filter = new Filter(DedicatedResourceVO.class, "id", true);
 
         // Only query the resource types that have dedicated entries in this DC.
-        if (!allPodsInDc.isEmpty()) {
-            Set<Long> allowedDedicatedPodIds = new HashSet<>();
-            for (DedicatedResourceVO vo : _dedicatedDao.searchDedicatedPods(null, vmDomainId, vmAccountId, null, filter).first()) {
-                allowedDedicatedPodIds.add(vo.getPodId());
-            }
-            if (hasDomainExplicitDedicationGroup) {
-                for (DedicatedResourceVO vo : _dedicatedDao.searchDedicatedPods(null, vmDomainId, null, null, filter).first()) {
-                    allowedDedicatedPodIds.add(vo.getPodId());
-                }
-            }
-            allPodsInDc.removeAll(allowedDedicatedPodIds);
-        }
-        if (!allClustersInDc.isEmpty()) {
-            Set<Long> allowedDedicatedClusterIds = new HashSet<>();
-            for (DedicatedResourceVO vo : _dedicatedDao.searchDedicatedClusters(null, vmDomainId, vmAccountId, null, filter).first()) {
-                allowedDedicatedClusterIds.add(vo.getClusterId());
-            }
-            if (hasDomainExplicitDedicationGroup) {
-                for (DedicatedResourceVO vo : _dedicatedDao.searchDedicatedClusters(null, vmDomainId, null, null, filter).first()) {
-                    allowedDedicatedClusterIds.add(vo.getClusterId());
-                }
-            }
-            allClustersInDc.removeAll(allowedDedicatedClusterIds);
-        }
-        if (!allHostsInDc.isEmpty()) {
-            Set<Long> allowedDedicatedHostIds = new HashSet<>();
-            for (DedicatedResourceVO vo : _dedicatedDao.searchDedicatedHosts(null, vmDomainId, vmAccountId, null, filter).first()) {
-                allowedDedicatedHostIds.add(vo.getHostId());
-            }
-            if (hasDomainExplicitDedicationGroup) {
-                for (DedicatedResourceVO vo : _dedicatedDao.searchDedicatedHosts(null, vmDomainId, null, null, filter).first()) {
-                    allowedDedicatedHostIds.add(vo.getHostId());
-                }
-            }
-            allHostsInDc.removeAll(allowedDedicatedHostIds);
-        }
+        removeDedicatedIdsAccessibleToVm(allPodsInDc, vmDomainId, vmAccountId, hasDomainExplicitDedicationGroup,
+                (domainId, accountId) -> _dedicatedDao.searchDedicatedPods(null, domainId, accountId, null, filter),
+                DedicatedResourceVO::getPodId);
+        removeDedicatedIdsAccessibleToVm(allClustersInDc, vmDomainId, vmAccountId, hasDomainExplicitDedicationGroup,
+                (domainId, accountId) -> _dedicatedDao.searchDedicatedClusters(null, domainId, accountId, null, filter),
+                DedicatedResourceVO::getClusterId);
+        removeDedicatedIdsAccessibleToVm(allHostsInDc, vmDomainId, vmAccountId, hasDomainExplicitDedicationGroup,
+                (domainId, accountId) -> _dedicatedDao.searchDedicatedHosts(null, domainId, accountId, null, filter),
+                DedicatedResourceVO::getHostId);
 
         logger.debug(() -> LogUtils.logGsonWithoutException("Adding pods [%s], clusters [%s] and hosts [%s] to the avoid list in the deploy process of user VM [%s], "
                         + "because this VM is not dedicated to these components.", allPodsInDc, allClustersInDc, allHostsInDc, vm));
         avoids.addPodList(allPodsInDc);
         avoids.addClusterList(allClustersInDc);
         avoids.addHostList(allHostsInDc);
+    }
+
+    /**
+     * Removes from {@code dedicatedIdsInDc} the ids of the resources the VM owner may use: those dedicated to the
+     * owner's account and, if {@code includeDomainDedications} is set, those dedicated to the owner's domain.
+     */
+    private void removeDedicatedIdsAccessibleToVm(List<Long> dedicatedIdsInDc, long vmDomainId, long vmAccountId, boolean includeDomainDedications,
+            BiFunction<Long, Long, Pair<List<DedicatedResourceVO>, Integer>> searchDedicated, Function<DedicatedResourceVO, Long> idGetter) {
+        if (dedicatedIdsInDc.isEmpty()) {
+            return;
+        }
+        Set<Long> allowedIds = new HashSet<>();
+        for (DedicatedResourceVO vo : searchDedicated.apply(vmDomainId, vmAccountId).first()) {
+            allowedIds.add(idGetter.apply(vo));
+        }
+        if (includeDomainDedications) {
+            for (DedicatedResourceVO vo : searchDedicated.apply(vmDomainId, null).first()) {
+                allowedIds.add(idGetter.apply(vo));
+            }
+        }
+        dedicatedIdsInDc.removeAll(allowedIds);
     }
 
     private void resetAvoidSet(ExcludeList avoidSet, ExcludeList removeSet) {
