@@ -193,7 +193,9 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
             List<InstanceBootGroupMemberVO> tierMembers = tierEntry.getValue();
 
             Map<Long, VmProgress> progressByVmId = new LinkedHashMap<>();
+            Map<Long, InstanceBootGroupMemberVO> memberById = new HashMap<>();
             for (InstanceBootGroupMemberVO member : tierMembers) {
+                memberById.put(member.getId(), member);
                 for (Long vmId : resolveVmIds(List.of(member))) {
                     progressByVmId.put(vmId, new VmProgress(vmId, member.getId()));
                 }
@@ -204,12 +206,18 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
 
             try {
                 runTierConcurrently(tierVmIds, group, "start", vmId -> {
+                    VmProgress progress = progressByVmId.get(vmId);
                     UserVmVO vm = userVmDao.findById(vmId);
                     boolean alreadyRunning = vm != null && VirtualMachine.State.Running.equals(vm.getState());
                     if (vm != null && !alreadyRunning) {
-                        startVirtualMachineWithTransientRetry(vm);
+                        try {
+                            startVirtualMachineWithTransientRetry(vm);
+                        } catch (Exception e) {
+                            recordStartFailure(group, memberById.get(progress.bootGroupMemberId), progress, vm, e);
+                            return;
+                        }
                     }
-                    anchorInitialDelay(group, progressByVmId.get(vmId), vm, alreadyRunning);
+                    anchorInitialDelay(group, progress, vm, alreadyRunning);
                 }, true);
             } catch (CloudRuntimeException e) {
                 halt(group, "Failed to start a VM in tier " + tierOrder + ": " + e.getMessage());
@@ -278,6 +286,24 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
             progress.lastBootedAtMs = now;
             logger.debug("{} start action completed; readiness checks begin after the {}s initial delay", vm, effectiveInitialDelaySeconds(group));
         }
+    }
+
+    /**
+     * A VM that could never be started (e.g. insufficient capacity) is handled exactly like a VM
+     * that exhausted its readiness retries: a direct VirtualMachine member still halts the whole
+     * group, but an InstanceGroup member's own quorum/retry logic in {@code waitForTierReady} gets
+     * the final say instead of this one VM's start failure aborting the tier immediately.
+     */
+    private void recordStartFailure(InstanceBootGroupVO group, InstanceBootGroupMemberVO member, VmProgress progress, UserVmVO vm, Exception cause) {
+        progress.gaveUp = true;
+        if (member != null && InstanceBootGroupMember.MemberType.InstanceGroup.equals(member.getMemberType())) {
+            logger.warn("{} failed to start; giving up on it and deferring to {}'s own readiness rule: {}", vm, member, cause.getMessage());
+            return;
+        }
+        String reason = String.format("Instance '%s' failed to start: %s", vm != null ? vm.getName() : progress.vmId, cause.getMessage());
+        logger.warn("{} failed to start; halting {}: {}", vm, group, cause.getMessage());
+        halt(group, reason);
+        throw new CloudRuntimeException(reason, cause);
     }
 
     /**
