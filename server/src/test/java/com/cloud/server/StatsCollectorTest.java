@@ -71,7 +71,12 @@ import com.cloud.agent.api.VmStatsEntry;
 import com.cloud.dc.Vlan.VlanType;
 import com.cloud.dc.VlanVO;
 import com.cloud.dc.dao.VlanDao;
+import com.cloud.gpu.dao.HostGpuGroupsDao;
+import com.cloud.resource.ResourceManager;
+import com.cloud.utils.db.SearchCriteria;
 import com.cloud.host.HostStatsVO;
+import com.cloud.host.HostVO;
+import com.cloud.host.dao.HostDao;
 import com.cloud.host.dao.HostStatsDaoImpl;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.network.dao.NetworkDao;
@@ -107,6 +112,15 @@ public class StatsCollectorTest {
 
     @Mock
     HostStatsDaoImpl hostStatsDaoMock;
+
+    @Mock
+    HostDao hostDaoMock;
+
+    @Mock
+    ResourceManager resourceManagerMock;
+
+    @Mock
+    HostGpuGroupsDao hostGpuGroupsDaoMock;
 
     @Captor
     ArgumentCaptor<HostStatsVO> hostStatsVOCaptor = ArgumentCaptor.forClass(HostStatsVO.class);
@@ -918,5 +932,54 @@ public class StatsCollectorTest {
         public Date getDate() {
             return date;
         }
+    }
+
+    private HostStatsEntry runHostCollectorForOneHost(String retentionMinutes) {
+        setHostStatsMaxRetentionTimeValue(retentionMinutes);
+        HostVO host = Mockito.mock(HostVO.class);
+        Mockito.when(host.getId()).thenReturn(5L);
+        SearchCriteria<HostVO> sc = Mockito.mock(SearchCriteria.class);
+        Mockito.when(hostDaoMock.createSearchCriteria()).thenReturn(sc);
+        Mockito.when(hostDaoMock.search(sc, null)).thenReturn(List.of(host));
+        HostStatsEntry entry = new HostStatsEntry(5L, 10.0, 20.0, 30.0, "host", 1000.0, 400.0, 0.0, 2.0);
+        Mockito.when(resourceManagerMock.getHostStatistics(host)).thenReturn(entry);
+        Mockito.when(hostGpuGroupsDaoMock.listHostIds()).thenReturn(Collections.emptyList());
+        Mockito.doNothing().when(statsCollector).persistHostStats(Mockito.any(), Mockito.any());
+
+        statsCollector.new HostCollector().run();
+        return entry;
+    }
+
+    @Test
+    public void hostCollectorTestPersistsTheStatsWhenRetentionIsEnabled() {
+        HostStatsEntry entry = runHostCollectorForOneHost("60");
+
+        Mockito.verify(statsCollector).persistHostStats(Mockito.eq(entry), Mockito.any(Date.class));
+    }
+
+    @Test
+    public void hostCollectorTestDoesNotPersistTheStatsWhenRetentionIsDisabled() {
+        runHostCollectorForOneHost("0");
+
+        Mockito.verify(statsCollector, Mockito.never()).persistHostStats(Mockito.any(), Mockito.any());
+    }
+
+    @Test
+    public void hostStatsCleanerTestCatchesCloudRuntimeExceptionAndKeepsRunning() {
+        Mockito.doThrow(new CloudRuntimeException("Communications link failure")).when(statsCollector).cleanUpHostStats();
+        StatsCollector.HostStatsCleaner hostStatsCleaner = statsCollector.new HostStatsCleaner();
+
+        hostStatsCleaner.run();
+
+        Mockito.verify(statsCollector).cleanUpHostStats();
+    }
+
+    @Test
+    public void hostStatsCleanerTestCleansUpTheHostStats() {
+        Mockito.doNothing().when(statsCollector).cleanUpHostStats();
+
+        statsCollector.new HostStatsCleaner().run();
+
+        Mockito.verify(statsCollector).cleanUpHostStats();
     }
 }
