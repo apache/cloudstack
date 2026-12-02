@@ -435,6 +435,33 @@ public class LibvirtComputingResourceTest {
     }
 
     @Test
+    public void testCreateVMFromSpecPinsTheGuestCpuModelWithTheRequestedFallback() {
+        VirtualMachineTO to = createDefaultVM(false);
+        Map<String, String> details = new HashMap<>();
+        details.put(VmDetailConstants.GUEST_CPU_MODE, "custom");
+        details.put(VmDetailConstants.GUEST_CPU_MODEL, "Haswell-noTSX");
+        details.put(VmDetailConstants.GUEST_CPU_MODEL_FALLBACK, "forbid");
+        to.setDetails(details);
+
+        LibvirtVMDef vm = libvirtComputingResourceSpy.createVMFromSpec(to);
+
+        assertTrue(vm.toString().contains("<cpu mode='custom' match='exact'><model fallback='forbid'>Haswell-noTSX</model>"));
+    }
+
+    @Test
+    public void testCreateVMFromSpecKeepsTheAllowFallbackWhenNoneIsRequested() {
+        VirtualMachineTO to = createDefaultVM(false);
+        Map<String, String> details = new HashMap<>();
+        details.put(VmDetailConstants.GUEST_CPU_MODE, "custom");
+        details.put(VmDetailConstants.GUEST_CPU_MODEL, "Haswell-noTSX");
+        to.setDetails(details);
+
+        LibvirtVMDef vm = libvirtComputingResourceSpy.createVMFromSpec(to);
+
+        assertTrue(vm.toString().contains("<cpu mode='custom' match='exact'><model fallback='allow'>Haswell-noTSX</model>"));
+    }
+
+    @Test
     public void testCreateGuestFromSpecWithoutCustomParam() {
         VirtualMachineTO to = createDefaultVM(false);
         LibvirtVMDef vm = new LibvirtVMDef();

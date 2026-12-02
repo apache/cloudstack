@@ -131,4 +131,20 @@ public class LibvirtCheckNetworkCommandWrapperTest {
         Assert.assertNull(answer.getMigrationIp());
         Mockito.verify(resource).resolveMigrationNetworkIp("cloudbr5");
     }
+
+    @Test
+    public void executeKeepsTheFirstResolvedMigrationIpAcrossPhysicalNetworks() {
+        LibvirtComputingResource resource = Mockito.mock(LibvirtComputingResource.class);
+        Mockito.when(resource.checkNetwork(Mockito.any(), Mockito.any())).thenReturn(true);
+        Mockito.when(resource.resolveMigrationNetworkIp("cloudbr5")).thenReturn("10.9.9.9");
+        PhysicalNetworkSetupInfo first = new PhysicalNetworkSetupInfo();
+        first.setMigrationNetworkName("cloudbr5");
+        PhysicalNetworkSetupInfo second = new PhysicalNetworkSetupInfo();
+        second.setMigrationNetworkName("cloudbr6");
+
+        CheckNetworkAnswer answer = (CheckNetworkAnswer) wrapper.execute(new CheckNetworkCommand(java.util.Arrays.asList(first, second)), resource);
+
+        Assert.assertEquals("10.9.9.9", answer.getMigrationIp());
+        Mockito.verify(resource, Mockito.never()).resolveMigrationNetworkIp("cloudbr6");
+    }
 }

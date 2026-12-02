@@ -214,4 +214,29 @@ public class MigrateKVMAsyncTest {
         Assert.assertEquals("no parallel-connections param on old libvirt", 4, result.length);
     }
 
+    @Test
+    public void buildMigrateFlagsSetsAutoConvergeAndParallelOnlyOnCapableLibvirt() {
+        MigrateKVMAsync migrateKVMAsync = new MigrateKVMAsync(libvirtComputingResource, domain, connect, "xml",
+                false, false, true, false, true, false, "", 0, "tst", "1.1.1.1", null, null);
+
+        long capable = migrateKVMAsync.buildMigrateFlags(9000000L);
+        long old = migrateKVMAsync.buildMigrateFlags(1000000L);
+
+        Assert.assertTrue((capable & 8192L) != 0L);
+        Assert.assertTrue((capable & 131072L) != 0L);
+        Assert.assertEquals(0L, old & 8192L);
+        Assert.assertEquals(0L, old & 131072L);
+    }
+
+    @Test
+    public void createTypedParameterListOmitsTuningParamsTheMigrationCannotUse() {
+        MigrateKVMAsync multifdWithoutChannelCount = new MigrateKVMAsync(libvirtComputingResource, domain, connect, "xml",
+                false, false, false, false, true, false, "xbzrle", 0, "tst", "1.1.1.1", null, null);
+        MigrateKVMAsync compressionOnOldLibvirt = new MigrateKVMAsync(libvirtComputingResource, domain, connect, "xml",
+                false, false, false, false, false, false, "xbzrle", 0, "tst", "1.1.1.1", null, null);
+        Mockito.doReturn(10).when(libvirtComputingResource).getMigrateSpeed();
+
+        Assert.assertEquals(4, multifdWithoutChannelCount.createTypedParameterList(6000000L).length);
+        Assert.assertEquals(4, compressionOnOldLibvirt.createTypedParameterList(1000000L).length);
+    }
 }

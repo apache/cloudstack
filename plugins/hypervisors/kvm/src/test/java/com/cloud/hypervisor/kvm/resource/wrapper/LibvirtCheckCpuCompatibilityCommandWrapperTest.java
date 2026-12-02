@@ -19,6 +19,7 @@
 
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -26,6 +27,7 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.AdditionalMatchers;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -179,6 +181,40 @@ public class LibvirtCheckCpuCompatibilityCommandWrapperTest {
             Assert.assertTrue("must capture stderr", cmd.getValue().contains("2>&1"));
             Assert.assertTrue("must force a zero exit so a non-zero (incompatible) result is not discarded",
                     cmd.getValue().contains("|| true"));
+        }
+    }
+
+    @Test
+    public void testExecuteFailsWithoutRunningVirshWhenTheTempFileCannotBeCreated() {
+        CheckCpuCompatibilityCommand command = new CheckCpuCompatibilityCommand("test-vm", "<cpu mode='custom'/>");
+
+        try (MockedStatic<Files> filesMock = mockStatic(Files.class);
+             MockedStatic<Script> scriptMock = mockStatic(Script.class)) {
+            filesMock.when(() -> Files.createTempFile(anyString(), anyString())).thenThrow(new IOException("read-only file system"));
+
+            Answer answer = wrapper.execute(command, libvirtComputingResource);
+
+            Assert.assertFalse(answer.getResult());
+            Assert.assertEquals("read-only file system", answer.getDetails());
+            scriptMock.verifyNoInteractions();
+        }
+    }
+
+    @Test
+    public void testExecuteComparesAnEmptyDefinitionForANullCpuXmlAndIgnoresCleanupErrors() {
+        CheckCpuCompatibilityCommand command = new CheckCpuCompatibilityCommand("test-vm", null);
+
+        try (MockedStatic<Files> filesMock = mockStatic(Files.class);
+             MockedStatic<Script> scriptMock = mockStatic(Script.class)) {
+            Path tempPath = Mockito.mock(Path.class);
+            filesMock.when(() -> Files.createTempFile(anyString(), anyString())).thenReturn(tempPath);
+            filesMock.when(() -> Files.deleteIfExists(tempPath)).thenThrow(new IOException("device busy"));
+            scriptMock.when(() -> Script.runSimpleBashScriptWithFullResult(anyString(), anyInt())).thenReturn("");
+
+            Answer answer = wrapper.execute(command, libvirtComputingResource);
+
+            Assert.assertTrue(answer.getResult());
+            filesMock.verify(() -> Files.write(Mockito.eq(tempPath), AdditionalMatchers.aryEq(new byte[0])));
         }
     }
 }

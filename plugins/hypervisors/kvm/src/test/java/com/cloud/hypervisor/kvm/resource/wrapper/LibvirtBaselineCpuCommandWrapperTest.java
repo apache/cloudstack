@@ -23,12 +23,16 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mockStatic;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 
 import org.junit.Assert;
 import org.junit.Test;
 import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.BaselineCpuCommand;
@@ -64,6 +68,36 @@ public class LibvirtBaselineCpuCommandWrapperTest {
                     .thenReturn("error: failed to compute baseline CPU");
             Answer answer = wrapper.execute(new BaselineCpuCommand(Arrays.asList("<cpu><model>Skylake-Server</model></cpu>")), resource);
             Assert.assertFalse(answer.getResult());
+        }
+    }
+
+    @Test
+    public void failsWithoutRunningVirshWhenTheTempFileCannotBeCreated() {
+        try (MockedStatic<Files> filesMock = mockStatic(Files.class);
+             MockedStatic<Script> scriptMock = mockStatic(Script.class)) {
+            filesMock.when(() -> Files.createTempFile(anyString(), anyString())).thenThrow(new IOException("no space left on device"));
+
+            Answer answer = wrapper.execute(new BaselineCpuCommand(Arrays.asList("<cpu><model>Skylake-Server</model></cpu>")), resource);
+
+            Assert.assertFalse(answer.getResult());
+            Assert.assertEquals("no space left on device", answer.getDetails());
+            scriptMock.verifyNoInteractions();
+        }
+    }
+
+    @Test
+    public void failsWhenVirshPrintsNothingAndStillCleansUpDespiteDeleteErrors() {
+        try (MockedStatic<Files> filesMock = mockStatic(Files.class);
+             MockedStatic<Script> scriptMock = mockStatic(Script.class)) {
+            Path tempPath = Mockito.mock(Path.class);
+            filesMock.when(() -> Files.createTempFile(anyString(), anyString())).thenReturn(tempPath);
+            filesMock.when(() -> Files.deleteIfExists(tempPath)).thenThrow(new IOException("device busy"));
+            scriptMock.when(() -> Script.runSimpleBashScriptWithFullResult(anyString(), anyInt())).thenReturn(null);
+
+            Answer answer = wrapper.execute(new BaselineCpuCommand(Arrays.asList("<cpu><model>Skylake-Server</model></cpu>")), resource);
+
+            Assert.assertFalse(answer.getResult());
+            filesMock.verify(() -> Files.deleteIfExists(tempPath));
         }
     }
 }

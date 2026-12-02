@@ -21,6 +21,13 @@ package com.cloud.hypervisor.kvm.resource.wrapper;
 
 import org.junit.Assert;
 import org.junit.Test;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
+
+import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.GetHostCpuModelCommand;
+import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
+import com.cloud.utils.script.Script;
 
 public class LibvirtGetHostCpuModelCommandWrapperTest {
 
@@ -39,5 +46,37 @@ public class LibvirtGetHostCpuModelCommandWrapperTest {
         Assert.assertNull(LibvirtGetHostCpuModelCommandWrapper.extractHostCpu("<capabilities><host></host></capabilities>"));
         Assert.assertNull(LibvirtGetHostCpuModelCommandWrapper.extractHostCpu(""));
         Assert.assertNull(LibvirtGetHostCpuModelCommandWrapper.extractHostCpu(null));
+    }
+
+    @Test
+    public void returnsNullWhenTheCpuElementIsUnterminatedOrOutOfOrder() {
+        Assert.assertNull(LibvirtGetHostCpuModelCommandWrapper.extractHostCpu("<capabilities><host><cpu><arch>x86_64</arch></host></capabilities>"));
+        Assert.assertNull(LibvirtGetHostCpuModelCommandWrapper.extractHostCpu("<capabilities></cpu><cpu></capabilities>"));
+    }
+
+    @Test
+    public void executeReturnsTheHostCpuElementFromVirshCapabilities() {
+        try (MockedStatic<Script> scriptMock = Mockito.mockStatic(Script.class)) {
+            scriptMock.when(() -> Script.runSimpleBashScriptWithFullResult(Mockito.anyString(), Mockito.anyInt()))
+                    .thenReturn("<capabilities><host><cpu><arch>x86_64</arch><model>Skylake-Server-IBRS</model></cpu></host></capabilities>");
+
+            Answer answer = new LibvirtGetHostCpuModelCommandWrapper().execute(new GetHostCpuModelCommand(), Mockito.mock(LibvirtComputingResource.class));
+
+            Assert.assertTrue(answer.getResult());
+            Assert.assertEquals("<cpu><arch>x86_64</arch><model>Skylake-Server-IBRS</model></cpu>", answer.getDetails());
+        }
+    }
+
+    @Test
+    public void executeFailsWithTheVirshOutputWhenNoHostCpuIsReported() {
+        try (MockedStatic<Script> scriptMock = Mockito.mockStatic(Script.class)) {
+            scriptMock.when(() -> Script.runSimpleBashScriptWithFullResult(Mockito.anyString(), Mockito.anyInt()))
+                    .thenReturn("error: failed to connect to the hypervisor");
+
+            Answer answer = new LibvirtGetHostCpuModelCommandWrapper().execute(new GetHostCpuModelCommand(), Mockito.mock(LibvirtComputingResource.class));
+
+            Assert.assertFalse(answer.getResult());
+            Assert.assertEquals("error: failed to connect to the hypervisor", answer.getDetails());
+        }
     }
 }

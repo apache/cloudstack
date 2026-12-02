@@ -297,6 +297,17 @@ public class LibvirtVMDefTest extends TestCase {
     }
 
     @Test
+    public void testCpuModeDefModelFallbackCanBeSetBackToAllow() {
+        LibvirtVMDef.CpuModeDef cpuModeDef = new LibvirtVMDef.CpuModeDef();
+        cpuModeDef.setMode("custom");
+        cpuModeDef.setModel("Haswell-noTSX");
+        cpuModeDef.setModelFallback("forbid");
+        cpuModeDef.setModelFallback("allow");
+
+        assertEquals("<cpu mode='custom' match='exact'><model fallback='allow'>Haswell-noTSX</model></cpu>", cpuModeDef.toString());
+    }
+
+    @Test
     public void testCpuModeDefIgnoresInvalidModelName() {
         LibvirtVMDef.CpuModeDef cpuModeDef = new LibvirtVMDef.CpuModeDef();
         cpuModeDef.setMode("custom");
