@@ -2919,7 +2919,7 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
     }
 
     private void throwExceptionForImageStoreRetrievalFailure(Long zoneId, String operation) {
-        logger.error("Could not find an available image store to %s in zone [{}].", operation, zoneId);
+        logger.error("Could not find an available image store to {} in zone [{}].", operation, zoneId);
         throw new CloudRuntimeException(String.format("Failed to %s. Please contact the cloud administrator.", operation));
     }
 }
