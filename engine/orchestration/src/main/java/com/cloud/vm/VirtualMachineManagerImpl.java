@@ -3638,7 +3638,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 logger.warn("Could not read the CPU model of host [{}] for baseline computation; skipping it: {}", host, e.getMessage());
             }
         }
-        if (hostCpuXmls.isEmpty() || computeHostId == null) {
+        if (computeHostId == null) {
             logger.warn("Could not compute a CPU baseline for cluster [{}]: no reachable KVM host returned a CPU definition.", clusterId);
             return null;
         }
