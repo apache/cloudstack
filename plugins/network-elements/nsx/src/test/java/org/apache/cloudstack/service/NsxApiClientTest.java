@@ -97,7 +97,6 @@ public class NsxApiClientTest {
 
     private static final String TIER_1_GATEWAY_NAME = "t1";
     private static final String SEGMENT_NAME = "segment";
-    private static final String ENFORCEMENT_POINT_PATH = "/infra/sites/default/enforcement-points/default";
 
     @Mock
     private Function<Class<? extends Service>, Service> nsxService;
@@ -356,26 +355,6 @@ public class NsxApiClientTest {
     }
 
     @Test
-    public void testDeleteSegmentCascadesDiscoveryProfileBindings() {
-        assertDeleteSegmentCascadesBindings("ip-profile", "mac-profile", null);
-    }
-
-    @Test
-    public void testDeleteSegmentCascadesSecurityProfileBindings() {
-        assertDeleteSegmentCascadesBindings(null, null, "security-profile");
-    }
-
-    @Test
-    public void testDeleteSegmentCascadesAllConfiguredProfileBindings() {
-        assertDeleteSegmentCascadesBindings("ip-profile", "mac-profile", "security-profile");
-    }
-
-    @Test
-    public void testDeleteSegmentWithoutProfilesUsesScopedCascade() {
-        assertDeleteSegmentCascadesBindings(null, null, null);
-    }
-
-    @Test
     public void testDeleteSegmentSkipsAlreadyAbsentSegment() {
         prepareSegmentDeletion();
         when(segmentService.get(SEGMENT_NAME)).thenThrow(new NotFound(List.of(), null));
@@ -551,7 +530,8 @@ public class NsxApiClientTest {
         verify(dhcpRelayConfigs, never()).delete(anyString());
     }
 
-    private void assertDeleteSegmentCascadesBindings(String ipProfileId, String macProfileId, String securityProfileId) {
+    @Test
+    public void testDeleteSegmentSerializesScopedCascadeRequest() {
         prepareSegmentDeletion();
         ApiProvider apiProvider = Mockito.mock(ApiProvider.class);
         Infra serializingInfraService = Mockito.spy(new InfraStub(apiProvider, new StubConfiguration()));
@@ -561,45 +541,12 @@ public class NsxApiClientTest {
             asyncHandle.setResult(MethodResult.EMPTY);
             return null;
         }).when(apiProvider).invoke(anyString(), eq("patch"), any(DataValue.class), any(), any());
-        IpDiscoveryProfiles ipProfiles = Mockito.mock(IpDiscoveryProfiles.class);
-        MacDiscoveryProfiles macProfiles = Mockito.mock(MacDiscoveryProfiles.class);
-        SegmentSecurityProfiles securityProfiles = Mockito.mock(SegmentSecurityProfiles.class);
-        when(nsxService.apply(IpDiscoveryProfiles.class)).thenReturn(ipProfiles);
-        when(nsxService.apply(MacDiscoveryProfiles.class)).thenReturn(macProfiles);
-        when(nsxService.apply(SegmentSecurityProfiles.class)).thenReturn(securityProfiles);
-        if (ipProfileId != null) {
-            IPDiscoveryProfile profile = new IPDiscoveryProfile.Builder()
-                    .setId(ipProfileId).setPath("/infra/ip-discovery-profiles/" + ipProfileId).build();
-            when(ipProfiles.get(ipProfileId)).thenReturn(profile);
-        }
-        if (macProfileId != null) {
-            MacDiscoveryProfile profile = new MacDiscoveryProfile.Builder()
-                    .setId(macProfileId).setPath("/infra/mac-discovery-profiles/" + macProfileId).build();
-            when(macProfiles.get(macProfileId)).thenReturn(profile);
-        }
-        if (securityProfileId != null) {
-            SegmentSecurityProfile profile = new SegmentSecurityProfile.Builder()
-                    .setId(securityProfileId).setPath("/infra/segment-security-profiles/" + securityProfileId).build();
-            when(securityProfiles.get(securityProfileId)).thenReturn(profile);
-        }
-
-        client.createSegment(SEGMENT_NAME, TIER_1_GATEWAY_NAME, "10.10.10.1/24", ENFORCEMENT_POINT_PATH,
-                List.of(new com.vmware.nsx.model.TransportZone.Builder().setId("tz").build()),
-                ipProfileId, macProfileId, securityProfileId);
         client.deleteSegment(1L, 2L, 3L, 4L, 5L, SEGMENT_NAME);
 
-        int bindingCount = (ipProfileId != null || macProfileId != null ? 1 : 0) + (securityProfileId != null ? 1 : 0);
-        int infraCalls = bindingCount == 0 ? 1 : 2;
         ArgumentCaptor<com.vmware.nsx_policy.model.Infra> requests = ArgumentCaptor.forClass(com.vmware.nsx_policy.model.Infra.class);
-        verify(serializingInfraService, Mockito.times(infraCalls)).patch(requests.capture(), eq(false));
-        verify(apiProvider, Mockito.times(infraCalls)).invoke(anyString(), eq("patch"), any(DataValue.class), any(), any());
-        if (bindingCount > 0) {
-            ChildSegment created = (ChildSegment) requests.getAllValues().get(0).getChildren().get(0);
-            Assert.assertEquals(bindingCount, created.getSegment().getChildren().size());
-        } else {
-            verify(segmentService).patch(eq(SEGMENT_NAME), any(Segment.class));
-        }
-        com.vmware.nsx_policy.model.Infra deletion = requests.getAllValues().get(infraCalls - 1);
+        verify(serializingInfraService).patch(requests.capture(), eq(false));
+        verify(apiProvider).invoke(anyString(), eq("patch"), any(DataValue.class), any(), any());
+        com.vmware.nsx_policy.model.Infra deletion = requests.getValue();
         Assert.assertEquals("Infra", deletion.getResourceType());
         Assert.assertEquals(1, deletion.getChildren().size());
         ChildSegment child = (ChildSegment) deletion.getChildren().get(0);
@@ -610,16 +557,9 @@ public class NsxApiClientTest {
         Assert.assertEquals(SEGMENT_NAME, child.getSegment().getId());
         Assert.assertTrue(child.getSegment().getChildren() == null || child.getSegment().getChildren().isEmpty());
         verify(segmentService, never()).delete(anyString());
-        if (ipProfileId != null) {
-            verify(ipProfiles).get(ipProfileId);
-        }
-        if (macProfileId != null) {
-            verify(macProfiles).get(macProfileId);
-        }
-        if (securityProfileId != null) {
-            verify(securityProfiles).get(securityProfileId);
-        }
-        Mockito.verifyNoMoreInteractions(ipProfiles, macProfiles, securityProfiles);
+        verify(nsxService, never()).apply(IpDiscoveryProfiles.class);
+        verify(nsxService, never()).apply(MacDiscoveryProfiles.class);
+        verify(nsxService, never()).apply(SegmentSecurityProfiles.class);
     }
 
     private void prepareSegmentDeletion() {

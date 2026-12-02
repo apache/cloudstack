@@ -739,11 +739,12 @@ public class ConfigurationManagerCloneIntegrationTest {
                 NetworkOffering.Detail.NsxMacDiscoveryProfileId, "source-mac-profile",
                 NetworkOffering.Detail.NsxSegmentSecurityProfileId, "source-security-profile");
 
-        Map<String, String> details = cloneNetworkOfferingAndCaptureDetails(sourceDetails, null, null);
-
-        Assert.assertEquals(Map.of("NsxIpDiscoveryProfileId", "source-ip-profile",
+        Map<String, String> expected = Map.of("NsxIpDiscoveryProfileId", "source-ip-profile",
                 "NsxMacDiscoveryProfileId", "source-mac-profile",
-                "NsxSegmentSecurityProfileId", "source-security-profile"), details);
+                "NsxSegmentSecurityProfileId", "source-security-profile");
+
+        Assert.assertEquals(expected, cloneNetworkOfferingAndCaptureDetails(sourceDetails, null, null));
+        Assert.assertEquals(expected, cloneNetworkOfferingAndCaptureDetails(sourceDetails, null, false));
     }
 
     @Test
@@ -756,6 +757,8 @@ public class ConfigurationManagerCloneIntegrationTest {
         Map<String, String> details = cloneNetworkOfferingAndCaptureDetails(sourceDetails, null, true);
 
         Assert.assertTrue(details.isEmpty());
+        Assert.assertTrue(cloneNetworkOfferingAndCaptureDetails(sourceDetails,
+                Map.of("nsxipdiscoveryprofileid", "replacement-ip-profile"), true).isEmpty());
     }
 
     @Test

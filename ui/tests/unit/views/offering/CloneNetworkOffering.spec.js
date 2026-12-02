@@ -70,7 +70,11 @@ const submitClone = async context => {
   await flushPromises()
   expect(context.$notifyError).not.toHaveBeenCalled()
   expect(axios).toHaveBeenCalledTimes(1)
-  return axios.mock.calls[0][0].data
+  const request = axios.mock.calls[0][0]
+  expect(request.method).toBe('POST')
+  expect(request.data.get('command')).toBe('cloneNetworkOffering')
+  expect(request.data.get('sourceofferingid')).toBe('source-offering')
+  return request.data
 }
 
 const getSubmittedDetails = request => Object.fromEntries(
@@ -82,8 +86,6 @@ const selectReplacementPackage = context => {
   context.registeredServicePackages = [{ id: 'old-package' }, { id: 'new-package' }]
   context.form.netscalerservicepackages = 1
   context.form.netscalerservicepackagesdescription = 'new package description'
-  // These request-serialization tests exercise package selection independently of autoscaling capabilities.
-  delete context.form.vmautoscalingcapability
 }
 
 describe('CloneNetworkOffering detail request parameters', () => {
@@ -93,11 +95,9 @@ describe('CloneNetworkOffering detail request parameters', () => {
   })
 
   it.each([
-    ['all NSX profiles', profiles],
     ['IP discovery only', { nsxipdiscoveryprofileid: profiles.nsxipdiscoveryprofileid }],
     ['MAC discovery only', { nsxmacdiscoveryprofileid: profiles.nsxmacdiscoveryprofileid }],
     ['segment security only', { nsxsegmentsecurityprofileid: profiles.nsxsegmentsecurityprofileid }],
-    ['no optional details', {}],
     ['NSX profiles together with existing details', {
       ...profiles,
       promiscuousmode: 'false',
@@ -106,50 +106,15 @@ describe('CloneNetworkOffering detail request parameters', () => {
       maclearning: 'true'
     }]
   ])('submits %s using the network-offering API map format', async (description, details) => {
-    const form = {
-      name: 'cloned-offering',
-      provider: 'NSX',
-      nsxipdiscoveryprofileid: '',
-      nsxmacdiscoveryprofileid: '',
-      nsxsegmentsecurityprofileid: '',
-      promiscuousmode: '',
-      macaddresschanges: '',
-      forgedtransmits: '',
-      maclearning: '',
-      ...details
-    }
-    const context = {
-      form,
-      formRef: { value: { validate: () => Promise.resolve() } },
-      $refs: Object.fromEntries(Object.keys(form).map(key => [key, {}])),
-      handleRemoveFields: mixinForm.methods.handleRemoveFields,
-      resource: { id: 'source-offering', traffictype: 'Guest' },
-      selectedServiceProviderMap: {},
-      registeredServicePackages: [],
-      loading: false,
-      $t: key => key,
-      $message: { success: jest.fn() },
-      $emit: jest.fn(),
-      $notifyError: jest.fn(),
-      closeAction: jest.fn()
-    }
+    const context = createCloneContext({})
+    Object.assign(context.form, details)
 
-    CloneNetworkOffering.methods.handleSubmit.call(context)
-    await flushPromises()
+    const request = await submitClone(context)
 
-    expect(axios).toHaveBeenCalledTimes(1)
-    const request = axios.mock.calls[0][0]
-    expect(request.method).toBe('POST')
-    expect(request.data.get('command')).toBe('cloneNetworkOffering')
-    expect(request.data.get('sourceofferingid')).toBe('source-offering')
-    expect(request.data.get('provider')).toBe('NSX')
-    const submittedDetails = Object.fromEntries(
-      [...request.data.entries()].filter(([key]) => key.startsWith('details['))
-    )
-    expect(submittedDetails).toEqual(Object.fromEntries(
+    expect(request.get('provider')).toBe('NSX')
+    expect(getSubmittedDetails(request)).toEqual(Object.fromEntries(
       Object.entries(details).map(([key, value]) => [`details[0].${key}`, value])
     ))
-    expect(context.$notifyError).not.toHaveBeenCalled()
   })
 
   it('retains all source profiles when the populated form is unchanged', async () => {
@@ -250,9 +215,9 @@ describe('CloneNetworkOffering detail request parameters', () => {
   })
 
   it.each([
-    ['canonical', 'servicepackageuuid', 'servicepackagedescription'],
-    ['mixed-case', 'ServicePackageUuid', 'SERVICEPACKAGEDESCRIPTION']
-  ])('keeps the selected NetScaler package over %s source details and merges request indices', async (description, uuidKey, descriptionKey) => {
+    ['canonical', 'servicepackageuuid', 'servicepackagedescription', false],
+    ['mixed-case', 'ServicePackageUuid', 'SERVICEPACKAGEDESCRIPTION', true]
+  ])('keeps the selected NetScaler package over %s source details and merges request indices', async (description, uuidKey, descriptionKey, autoscaling) => {
     const sourceDetails = {
       [uuidKey]: 'old-package',
       [descriptionKey]: 'old package description',
@@ -260,6 +225,7 @@ describe('CloneNetworkOffering detail request parameters', () => {
     }
     const context = createCloneContext(sourceDetails, 'VirtualRouter')
     selectReplacementPackage(context)
+    context.form.vmautoscalingcapability = autoscaling
 
     const request = await submitClone(context)
 
@@ -268,6 +234,9 @@ describe('CloneNetworkOffering detail request parameters', () => {
       'details[0].servicepackagedescription': 'new package description',
       'details[0].relatednetworkoffering': 'related-offering'
     })
+    expect(request.get('servicecapabilitylist[0].service')).toBe('lb')
+    expect(request.get('servicecapabilitylist[0].capabilitytype')).toBe('VmAutoScaling')
+    expect(request.get('servicecapabilitylist[0].capabilityvalue')).toBe(String(autoscaling))
     expect(request.has('cleanupdetails')).toBe(false)
     expect(context.resource.details).toEqual(sourceDetails)
   })

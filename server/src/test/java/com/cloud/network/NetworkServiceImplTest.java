@@ -62,6 +62,7 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentMatchers;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -116,6 +117,7 @@ import com.cloud.network.nsx.NsxService;
 import com.cloud.network.router.CommandSetupHelper;
 import com.cloud.network.router.NetworkHelper;
 import com.cloud.network.vo.PublicIpQuarantineVO;
+import com.cloud.network.vpc.Vpc;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.dao.NicNetworkMapDao;
 import com.cloud.vm.dao.NicNetworkMapVO;
@@ -132,6 +134,8 @@ import com.cloud.offerings.NetworkOfferingVO;
 import com.cloud.offerings.dao.NetworkOfferingDao;
 import com.cloud.offerings.dao.NetworkOfferingServiceMapDao;
 import com.cloud.org.Grouping;
+import com.cloud.server.ResourceTag.ResourceObjectType;
+import com.cloud.server.ResourceTag;
 import com.cloud.service.ServiceOfferingVO;
 import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.storage.VMTemplateVO;
@@ -763,21 +767,7 @@ public class NetworkServiceImplTest {
     }
 
     @Test
-    public void testMatchingNsxSegmentProfilesAllowOfferingUpgrade() {
-        long oldOfferingId = 1L;
-        long newOfferingId = 2L;
-        Map<NetworkOffering.Detail, String> profiles = Map.of(
-                NetworkOffering.Detail.NsxIpDiscoveryProfileId, "ip-profile",
-                NetworkOffering.Detail.NsxMacDiscoveryProfileId, "mac-profile",
-                NetworkOffering.Detail.NsxSegmentSecurityProfileId, "security-profile");
-        Mockito.when(networkModel.getNtwkOffDetails(oldOfferingId)).thenReturn(profiles);
-        Mockito.when(networkModel.getNtwkOffDetails(newOfferingId)).thenReturn(profiles);
-
-        Assert.assertTrue(service.haveMatchingNsxSegmentProfiles(oldOfferingId, newOfferingId));
-    }
-
-    @Test
-    public void testDifferentNsxSegmentProfilesRejectOfferingUpgrade() {
+    public void testNsxSegmentProfilesControlOfferingUpgrade() {
         long oldOfferingId = 1L;
         long newOfferingId = 2L;
         long networkId = 3L;
@@ -793,27 +783,27 @@ public class NetworkServiceImplTest {
         Mockito.when(newOffering.getTrafficType()).thenReturn(Networks.TrafficType.Guest);
         Mockito.when(ipAddressDao.listByAssociatedNetwork(networkId, null)).thenReturn(List.of());
         Mockito.when(networkModel.getNetworkOfferingServiceProvidersMap(newOfferingId)).thenReturn(new HashMap<>());
-        Mockito.when(networkModel.getNtwkOffDetails(oldOfferingId)).thenReturn(Map.of(
-                NetworkOffering.Detail.NsxMacDiscoveryProfileId, "old-mac-profile"));
-        Mockito.when(networkModel.getNtwkOffDetails(newOfferingId)).thenReturn(Map.of(
-                NetworkOffering.Detail.NsxMacDiscoveryProfileId, "old-mac-profile"));
+        Map<NetworkOffering.Detail, String> profiles = Map.of(
+                NetworkOffering.Detail.NsxIpDiscoveryProfileId, "ip-profile",
+                NetworkOffering.Detail.NsxMacDiscoveryProfileId, "mac-profile",
+                NetworkOffering.Detail.NsxSegmentSecurityProfileId, "security-profile");
+        Mockito.when(networkModel.getNtwkOffDetails(oldOfferingId)).thenReturn(profiles);
+        Mockito.when(networkModel.getNtwkOffDetails(newOfferingId)).thenReturn(profiles);
 
         Assert.assertTrue(service.canUpgrade(network, oldOfferingId, newOfferingId));
 
-        Mockito.when(networkModel.getNtwkOffDetails(newOfferingId)).thenReturn(Map.of(
-                NetworkOffering.Detail.NsxMacDiscoveryProfileId, "new-mac-profile"));
+        for (NetworkOffering.Detail profile : profiles.keySet()) {
+            Map<NetworkOffering.Detail, String> changedProfiles = new HashMap<>(profiles);
+            changedProfiles.put(profile, "replacement-profile");
+            Mockito.when(networkModel.getNtwkOffDetails(newOfferingId)).thenReturn(changedProfiles);
+            Assert.assertFalse(profile + " must prevent an incompatible upgrade",
+                    service.canUpgrade(network, oldOfferingId, newOfferingId));
+        }
 
-        Assert.assertFalse(service.canUpgrade(network, oldOfferingId, newOfferingId));
-    }
-
-    @Test
-    public void testAbsentNsxSegmentProfilesAllowOfferingUpgrade() {
-        long oldOfferingId = 1L;
-        long newOfferingId = 2L;
         Mockito.when(networkModel.getNtwkOffDetails(oldOfferingId)).thenReturn(null);
         Mockito.when(networkModel.getNtwkOffDetails(newOfferingId)).thenReturn(Map.of());
 
-        Assert.assertTrue(service.haveMatchingNsxSegmentProfiles(oldOfferingId, newOfferingId));
+        Assert.assertTrue(service.canUpgrade(network, oldOfferingId, newOfferingId));
     }
 
     @Test
@@ -1618,6 +1608,35 @@ public class NetworkServiceImplTest {
         Mockito.when(networkOfferingVO.getGuestType()).thenReturn(Network.GuestType.Isolated);
 
         Assert.assertFalse(service.getAndValidateSupportForKeepMacAddressOnPublicNicParameter(false, networkOfferingVO));
+    }
+
+    @Test
+    public void testMigrateVpcCopiesVpcDetailsFromOriginalToCopyBeforeDeletingTheOriginal() {
+        final long originalVpcId = 10L;
+        final long copyVpcId = 20L;
+        final long newVpcOfferingId = 7L;
+
+        // resume of a previous run: the id received is the one of the copy, the migration tag holds the id of the original
+        ResourceTag migrationTag = Mockito.mock(ResourceTag.class);
+        Mockito.when(migrationTag.getValue()).thenReturn(String.valueOf(originalVpcId));
+        Mockito.when(resourceTagDao.findByKey(copyVpcId, ResourceObjectType.Vpc, NetworkMigrationManager.MIGRATION)).thenReturn(migrationTag);
+
+        VpcVO originalVpc = Mockito.mock(VpcVO.class);
+        Mockito.when(originalVpc.getVpcOfferingId()).thenReturn(5L);
+        Mockito.when(originalVpc.getZoneId()).thenReturn(1L);
+        VpcVO copyVpc = Mockito.mock(VpcVO.class);
+        Mockito.when(copyVpc.getVpcOfferingId()).thenReturn(newVpcOfferingId);
+        Mockito.when(vpcDao.findById(originalVpcId)).thenReturn(originalVpc);
+        Mockito.when(vpcDao.findById(copyVpcId)).thenReturn(copyVpc);
+        Mockito.when(networkDao.listByVpc(Mockito.anyLong())).thenReturn(Collections.emptyList());
+
+        Vpc result = service.migrateVpcNetwork(copyVpcId, newVpcOfferingId, new HashMap<>(), Mockito.mock(Account.class), Mockito.mock(User.class), true);
+
+        Mockito.verify(networkMigrationManager, Mockito.never()).makeCopyOfVpc(Mockito.anyLong(), Mockito.anyLong());
+        InOrder inOrder = Mockito.inOrder(networkMigrationManager);
+        inOrder.verify(networkMigrationManager).copyVpcDetails(originalVpcId, copyVpcId);
+        inOrder.verify(networkMigrationManager).deleteCopyOfVpc(originalVpcId, copyVpcId);
+        Assert.assertSame(copyVpc, result);
     }
 
     private NicVO mockNic(long nicId, long instanceId, long networkId, boolean multiNetwork) {
