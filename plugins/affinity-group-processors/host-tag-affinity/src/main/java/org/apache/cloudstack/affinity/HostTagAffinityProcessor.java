@@ -75,19 +75,13 @@ public class HostTagAffinityProcessor extends AffinityProcessorBase implements A
         String hostTag = group.getName();
         List<HostVO> preferredHosts = hostDao.listByHostTag(Host.Type.Routing, null, null, vm.getDataCenterId(), hostTag);
         if (CollectionUtils.isEmpty(preferredHosts)) {
-            if (logger.isDebugEnabled()) {
-                logger.debug(String.format("No hosts carry tag [%s] in zone %s for VM %s; host-tag affinity is a no-op.",
-                        hostTag, vm.getDataCenterId(), vm));
-            }
+            logger.debug("No hosts carry tag [{}] in zone {} for VM {}; host-tag affinity is a no-op.", hostTag, vm.getDataCenterId(), vm);
             return;
         }
 
         for (HostVO host : preferredHosts) {
             Integer priority = adjustHostPriority(plan, host.getId());
-            if (logger.isDebugEnabled()) {
-                logger.debug(String.format("Raised host %s priority to %s (VM %s prefers hosts tagged [%s]).",
-                        host.getId(), priority, vm, hostTag));
-            }
+            logger.debug("Raised host {} priority to {} (VM {} prefers hosts tagged [{}]).", host.getId(), priority, vm, hostTag);
         }
     }
 

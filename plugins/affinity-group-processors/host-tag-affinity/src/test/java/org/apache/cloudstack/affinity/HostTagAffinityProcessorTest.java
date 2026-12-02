@@ -73,7 +73,7 @@ public class HostTagAffinityProcessorTest {
     private VirtualMachineProfile mockVmProfile() {
         VirtualMachine vm = Mockito.mock(VirtualMachine.class);
         when(vm.getId()).thenReturn(vmId);
-        when(vm.getDataCenterId()).thenReturn(zoneId);
+        Mockito.lenient().when(vm.getDataCenterId()).thenReturn(zoneId);
         VirtualMachineProfile vmProfile = Mockito.mock(VirtualMachineProfile.class);
         when(vmProfile.getVirtualMachine()).thenReturn(vm);
         return vmProfile;
@@ -137,5 +137,49 @@ public class HostTagAffinityProcessorTest {
     public void testGroupIsAdminControlled() {
         // Host tags are operator-set, so this group type is admin-controlled.
         Assert.assertTrue(processor.isAdminControlledGroup());
+    }
+
+    private void stubGroupMappings(AffinityGroupVMMapVO... mappings) {
+        when(affinityGroupVMMapDao.findByVmIdType(eq(vmId), nullable(String.class))).thenReturn(Arrays.asList(mappings));
+    }
+
+    @Test
+    public void testProcessSkipsAGroupThatNoLongerExists() {
+        VirtualMachineProfile vmProfile = mockVmProfile();
+        stubGroupMappings(new AffinityGroupVMMapVO(affinityGroupId, vmId));
+        when(affinityGroupDao.findById(affinityGroupId)).thenReturn(null);
+        DataCenterDeployment plan = new DataCenterDeployment(zoneId);
+
+        processor.process(vmProfile, plan, new ExcludeList());
+
+        Mockito.verifyNoInteractions(hostDao);
+        Assert.assertTrue(plan.getHostPriorities().isEmpty());
+    }
+
+    @Test
+    public void testProcessSkipsAGroupWithoutAName() {
+        VirtualMachineProfile vmProfile = mockVmProfile();
+        stubGroupMappings(new AffinityGroupVMMapVO(affinityGroupId, vmId));
+        AffinityGroupVO group = Mockito.mock(AffinityGroupVO.class);
+        when(group.getName()).thenReturn(" ");
+        when(affinityGroupDao.findById(affinityGroupId)).thenReturn(group);
+        DataCenterDeployment plan = new DataCenterDeployment(zoneId);
+
+        processor.process(vmProfile, plan, new ExcludeList());
+
+        Mockito.verifyNoInteractions(hostDao);
+        Assert.assertTrue(plan.getHostPriorities().isEmpty());
+    }
+
+    @Test
+    public void testProcessSkipsANullGroupMapping() {
+        VirtualMachineProfile vmProfile = mockVmProfile();
+        stubGroupMappings((AffinityGroupVMMapVO) null);
+        DataCenterDeployment plan = new DataCenterDeployment(zoneId);
+
+        processor.process(vmProfile, plan, new ExcludeList());
+
+        Mockito.verifyNoInteractions(affinityGroupDao, hostDao);
+        Assert.assertTrue(plan.getHostPriorities().isEmpty());
     }
 }
