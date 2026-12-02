@@ -63,6 +63,7 @@ import com.cloud.network.rules.StaticNatImpl;
 import com.cloud.network.vpc.dao.VpcDao;
 import com.cloud.network.vpc.VpcVO;
 import com.cloud.network.vpc.VpcManager;
+import com.cloud.dc.Vlan.VlanType;
 import com.cloud.dc.dao.VlanDao;
 import com.cloud.offerings.NetworkOfferingVO;
 import com.cloud.offerings.dao.NetworkOfferingDao;
@@ -639,5 +640,39 @@ public class IpAddressManagerTest {
                 Collections.singletonList(rule), FirewallRule.Purpose.Firewall, applier, true);
 
         assertFalse(result);
+    }
+
+    private Network networkNamed(String name) {
+        Network network = mock(Network.class);
+        when(network.getName()).thenReturn(name);
+        return network;
+    }
+
+    @Test
+    public void insufficientAddressCapacityMessageNamesTheNetworkWhoseIpRangesAreFull() {
+        String message = ipAddressManager.getInsufficientAddressCapacityMessage(VlanType.DirectAttached, networkNamed("shared-net"), null);
+
+        Assert.assertEquals("Insufficient address capacity: no free IP address left in the IP ranges of network shared-net", message);
+    }
+
+    @Test
+    public void insufficientAddressCapacityMessageNamesTheRequestedIpAndNetwork() {
+        String message = ipAddressManager.getInsufficientAddressCapacityMessage(VlanType.DirectAttached, networkNamed("shared-net"), "10.1.1.20");
+
+        Assert.assertEquals("Insufficient address capacity: the requested IP address 10.1.1.20 is not available in the IP ranges of network shared-net", message);
+    }
+
+    @Test
+    public void insufficientAddressCapacityMessageIsUnchangedForPublicIps() {
+        String message = ipAddressManager.getInsufficientAddressCapacityMessage(VlanType.VirtualNetwork, networkNamed("isolated-net"), null);
+
+        Assert.assertEquals("Insufficient address capacity", message);
+    }
+
+    @Test
+    public void insufficientAddressCapacityMessageIsUnchangedWithoutANetwork() {
+        String message = ipAddressManager.getInsufficientAddressCapacityMessage(VlanType.DirectAttached, null, null);
+
+        Assert.assertEquals("Insufficient address capacity", message);
     }
 }
