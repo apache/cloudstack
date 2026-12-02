@@ -708,4 +708,9 @@ public class FirstFitPlannerTest {
         when(memCapacity2.getCapacityType()).thenReturn(CapacityVO.CAPACITY_TYPE_MEMORY);
         return Arrays.asList(cpuCapacity1, memCapacity1, cpuCapacity2, memCapacity2);
     }
+
+    @Test
+    public void testGetConfigKeysRegistersTheHAFailoverReserveThreshold() {
+        assertTrue(Arrays.asList(planner.getConfigKeys()).contains(DeploymentClusterPlanner.ClusterHAFailoverReserveThreshold));
+    }
 }

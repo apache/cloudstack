@@ -38,6 +38,7 @@ import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.Configurable;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
+import org.apache.commons.collections.CollectionUtils;
 
 import com.cloud.capacity.Capacity;
 import com.cloud.capacity.CapacityManager;
@@ -402,7 +403,7 @@ public class FirstFitPlanner extends AdapterBase implements DeploymentClusterPla
         long haRequested = (capacity == Capacity.CAPACITY_TYPE_CPU) ? cpuRequested : ramRequested;
         List<Long> clustersCrossingHAReserve = capacityDao.listClustersCrossingThreshold(
                 capacity, plan.getDataCenterId(), ClusterHAFailoverReserveThreshold.key(), haRequested);
-        if (clustersCrossingHAReserve != null && !clustersCrossingHAReserve.isEmpty()) {
+        if (CollectionUtils.isNotEmpty(clustersCrossingHAReserve)) {
             avoid.addClusterList(clustersCrossingHAReserve);
             clusterListForVmAllocation.removeAll(clustersCrossingHAReserve);
             logger.warn(String.format(
