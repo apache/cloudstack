@@ -61,6 +61,7 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -111,6 +112,8 @@ import com.cloud.network.dao.NetworkDao;
 import com.cloud.network.dao.NetworkVO;
 import com.cloud.network.dao.NsxProviderDao;
 import com.cloud.network.dao.PhysicalNetworkDao;
+import com.cloud.network.dao.PhysicalNetworkTrafficTypeDao;
+import com.cloud.network.dao.PhysicalNetworkTrafficTypeVO;
 import com.cloud.network.dao.PhysicalNetworkVO;
 import com.cloud.network.dao.PublicIpQuarantineDao;
 import com.cloud.network.nsx.NsxService;
@@ -2579,5 +2582,99 @@ public class NetworkServiceImplTest {
 
         Mockito.verify(service._hostDetailsDao, times(1)).remove(201L);
         Mockito.verify(service._hostDetailsDao, times(1)).remove(anyLong());
+    }
+
+    @Test
+    public void addTrafficTypeToPhysicalNetworkRejectsASecondMigrationNetworkInTheZone() {
+        PhysicalNetworkTrafficTypeDao trafficTypeDao = mock(PhysicalNetworkTrafficTypeDao.class);
+        service._pNTrafficTypeDao = trafficTypeDao;
+        when(phyNet.getDataCenterId()).thenReturn(zoneId);
+        when(physicalNetworkDao.listByZoneAndTrafficType(zoneId, Networks.TrafficType.Migration))
+                .thenReturn(List.of(mock(PhysicalNetworkVO.class)));
+
+        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class,
+                () -> service.addTrafficTypeToPhysicalNetwork(5L, "Migration", null, null, "cloudbr5", null, null, null, null, null));
+
+        Assert.assertTrue(e.getMessage().contains("Migration"));
+        Mockito.verify(trafficTypeDao, Mockito.never()).persist(any());
+    }
+
+    @Test
+    public void addTrafficTypeToPhysicalNetworkStoresTheFirstMigrationNetworkOfTheZoneWithoutAXenLabel() {
+        PhysicalNetworkTrafficTypeDao trafficTypeDao = mock(PhysicalNetworkTrafficTypeDao.class);
+        service._pNTrafficTypeDao = trafficTypeDao;
+        when(phyNet.getDataCenterId()).thenReturn(zoneId);
+        PhysicalNetworkTrafficTypeVO stored = mock(PhysicalNetworkTrafficTypeVO.class);
+        when(trafficTypeDao.persist(any(PhysicalNetworkTrafficTypeVO.class))).thenReturn(stored);
+
+        Assert.assertSame(stored, service.addTrafficTypeToPhysicalNetwork(5L, "Migration", null, null, "cloudbr5", null, null, null, null, null));
+
+        ArgumentCaptor<PhysicalNetworkTrafficTypeVO> persisted = ArgumentCaptor.forClass(PhysicalNetworkTrafficTypeVO.class);
+        Mockito.verify(trafficTypeDao).persist(persisted.capture());
+        Assert.assertEquals(Networks.TrafficType.Migration, persisted.getValue().getTrafficType());
+        Assert.assertEquals("cloudbr5", persisted.getValue().getKvmNetworkLabel());
+        Assert.assertNull(persisted.getValue().getXenNetworkLabel());
+        Mockito.verify(physicalNetworkDao, times(2)).listByZoneAndTrafficType(zoneId, Networks.TrafficType.Migration);
+    }
+
+    @Test
+    public void addTrafficTypeToPhysicalNetworkDoesNotLimitGuestTrafficToOnePhysicalNetworkPerZone() {
+        PhysicalNetworkTrafficTypeDao trafficTypeDao = mock(PhysicalNetworkTrafficTypeDao.class);
+        service._pNTrafficTypeDao = trafficTypeDao;
+        when(phyNet.getTags()).thenReturn(List.of("guest-tag"));
+        PhysicalNetworkTrafficTypeVO stored = mock(PhysicalNetworkTrafficTypeVO.class);
+        when(trafficTypeDao.persist(any(PhysicalNetworkTrafficTypeVO.class))).thenReturn(stored);
+
+        Assert.assertSame(stored, service.addTrafficTypeToPhysicalNetwork(5L, "Guest", null, "xenbr1", "cloudbr1", null, null, null, null, null));
+
+        Mockito.verify(physicalNetworkDao, Mockito.never()).listByZoneAndTrafficType(anyLong(), any());
+    }
+
+    @Test
+    public void deletePhysicalNetworkTrafficTypeLeavesMigrationIpsAloneForOtherTrafficTypes() {
+        PhysicalNetworkTrafficTypeDao trafficTypeDao = mock(PhysicalNetworkTrafficTypeDao.class);
+        service._pNTrafficTypeDao = trafficTypeDao;
+        PhysicalNetworkTrafficTypeVO trafficType = mock(PhysicalNetworkTrafficTypeVO.class);
+        when(trafficType.getTrafficType()).thenReturn(Networks.TrafficType.Management);
+        when(trafficTypeDao.findById(7L)).thenReturn(trafficType);
+        when(trafficTypeDao.remove(7L)).thenReturn(true);
+
+        Assert.assertTrue(service.deletePhysicalNetworkTrafficType(7L));
+
+        Mockito.verify(hostDao, Mockito.never()).listByDataCenterIdAndHypervisorType(anyLong(), any());
+        Mockito.verify(hostDetailsDao, Mockito.never()).remove(anyLong());
+    }
+
+    @Test
+    public void deletePhysicalNetworkTrafficTypeClearsMigrationIpsWhenRemovingMigrationTraffic() {
+        PhysicalNetworkTrafficTypeDao trafficTypeDao = mock(PhysicalNetworkTrafficTypeDao.class);
+        service._pNTrafficTypeDao = trafficTypeDao;
+        PhysicalNetworkTrafficTypeVO trafficType = mock(PhysicalNetworkTrafficTypeVO.class);
+        when(trafficType.getTrafficType()).thenReturn(Networks.TrafficType.Migration);
+        when(trafficType.getPhysicalNetworkId()).thenReturn(11L);
+        when(trafficTypeDao.findById(7L)).thenReturn(trafficType);
+        when(trafficTypeDao.remove(7L)).thenReturn(true);
+        when(phyNet.getDataCenterId()).thenReturn(zoneId);
+        HostVO host = mock(HostVO.class);
+        when(host.getId()).thenReturn(101L);
+        when(hostDao.listByDataCenterIdAndHypervisorType(zoneId, Hypervisor.HypervisorType.KVM)).thenReturn(List.of(host));
+        DetailVO detail = mock(DetailVO.class);
+        when(detail.getId()).thenReturn(201L);
+        when(hostDetailsDao.findDetail(101L, Host.HOST_MIGRATION_IP)).thenReturn(detail);
+
+        Assert.assertTrue(service.deletePhysicalNetworkTrafficType(7L));
+
+        Mockito.verify(hostDetailsDao).remove(201L);
+        Mockito.verify(trafficTypeDao).remove(7L);
+    }
+
+    @Test
+    public void clearMigrationIpDetailsDoesNothingWhenThePhysicalNetworkIsGone() {
+        when(physicalNetworkDao.findById(11L)).thenReturn(null);
+
+        service.clearMigrationIpDetails(11L);
+
+        Mockito.verify(hostDao, Mockito.never()).listByDataCenterIdAndHypervisorType(anyLong(), any());
+        Mockito.verify(hostDetailsDao, Mockito.never()).remove(anyLong());
     }
 }
