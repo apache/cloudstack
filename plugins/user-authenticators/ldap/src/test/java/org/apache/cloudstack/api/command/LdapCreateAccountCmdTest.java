@@ -19,6 +19,8 @@ package org.apache.cloudstack.api.command;
 import com.cloud.user.Account;
 import com.cloud.user.AccountService;
 import org.apache.cloudstack.acl.RoleService;
+import org.apache.cloudstack.acl.RoleType;
+import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.ServerApiException;
 import org.apache.cloudstack.ldap.LdapManager;
 import org.apache.cloudstack.ldap.LdapUser;
@@ -29,6 +31,10 @@ import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import java.util.Arrays;
+import java.util.EnumSet;
+
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
@@ -68,5 +74,11 @@ public class LdapCreateAccountCmdTest implements LdapConfigurationChanger {
         when(ldapManager.getUser(nullable(String.class), isNull())).thenReturn(mrMurphy).thenReturn(mrMurphy);
         ldapCreateAccountCmd.execute();
         fail("An exception should have been thrown: " + ServerApiException.class);
+    }
+
+    @Test
+    public void isAuthorizedForAdminAndDomainAdminOnly() {
+        RoleType[] authorized = LdapCreateAccountCmd.class.getAnnotation(APICommand.class).authorized();
+        assertEquals(EnumSet.of(RoleType.Admin, RoleType.DomainAdmin), EnumSet.copyOf(Arrays.asList(authorized)));
     }
 }
