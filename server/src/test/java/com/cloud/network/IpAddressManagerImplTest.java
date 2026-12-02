@@ -30,6 +30,7 @@ import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import com.cloud.dc.Vlan.VlanType;
+import com.cloud.exception.InsufficientAddressCapacityException;
 import com.cloud.network.IpAddress.State;
 import com.cloud.network.addr.PublicIp;
 import com.cloud.network.dao.IPAddressDao;
@@ -128,6 +129,69 @@ public class IpAddressManagerImplTest {
         // the losing pick did not fail the call; it retried and allocated a different free ip
         Assert.assertSame(expected, result);
         Mockito.verify(ipAddressManager, Mockito.times(2)).assignAndAllocateIpAddressEntry(
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyBoolean(), Mockito.anyBoolean(),
+                Mockito.anyBoolean(), Mockito.any(), Mockito.any(), Mockito.anyList());
+    }
+
+    @Test
+    public void testAssignReturnsNullWhenTheUpdateFails() throws Exception {
+        IPAddressVO candidate = Mockito.mock(IPAddressVO.class);
+        Mockito.when(candidate.getId()).thenReturn(2L);
+        IPAddressVO lockedRow = Mockito.mock(IPAddressVO.class);
+        Mockito.when(lockedRow.getState()).thenReturn(State.Free);
+        Mockito.when(ipAddressDao.lockRow(2L, true)).thenReturn(lockedRow);
+        Mockito.when(ipAddressDao.update(2L, candidate)).thenReturn(false);
+
+        Assert.assertNull(invoke(candidate));
+    }
+
+    @Test
+    public void testAssignAndAllocateReturnsNullWhenEveryCandidateIsTaken() {
+        IPAddressVO candidate = Mockito.mock(IPAddressVO.class);
+        Mockito.when(candidate.getId()).thenReturn(2L);
+        Mockito.when(candidate.getState()).thenReturn(State.Free);
+        Mockito.when(ipAddressDao.lockRow(2L, true)).thenReturn(null);
+
+        IPAddressVO result = ipAddressManager.assignAndAllocateIpAddressEntry(Mockito.mock(Account.class), VlanType.DirectAttached,
+                null, false, true, true, null, null, Collections.singletonList(candidate));
+
+        Assert.assertNull(result);
+    }
+
+    private void stubListAvailablePublicIps(IPAddressVO candidate) throws Exception {
+        Mockito.doReturn(Collections.singletonList(candidate)).when(ipAddressManager).listAvailablePublicIps(
+                Mockito.anyLong(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
+                Mockito.anyBoolean(), Mockito.anyBoolean(), Mockito.anyBoolean(), Mockito.any(), Mockito.any(),
+                Mockito.anyBoolean(), Mockito.any(), Mockito.any(), Mockito.anyBoolean(), Mockito.anyBoolean());
+    }
+
+    @Test
+    public void testFetchNewPublicIpGivesUpAfterTheMaximumAttempts() throws Exception {
+        stubListAvailablePublicIps(Mockito.mock(IPAddressVO.class));
+        Mockito.doReturn(null).when(ipAddressManager).assignAndAllocateIpAddressEntry(
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyBoolean(), Mockito.anyBoolean(),
+                Mockito.anyBoolean(), Mockito.any(), Mockito.any(), Mockito.anyList());
+
+        Assert.assertThrows(InsufficientAddressCapacityException.class, () -> ipAddressManager.fetchNewPublicIp(1L, null, null,
+                Mockito.mock(Account.class), VlanType.DirectAttached, null, false, true, true, null, null, true, null, null, false));
+
+        Mockito.verify(ipAddressManager, Mockito.times(IpAddressManagerImpl.MAX_PUBLIC_IP_ALLOCATION_ATTEMPTS)).assignAndAllocateIpAddressEntry(
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyBoolean(), Mockito.anyBoolean(),
+                Mockito.anyBoolean(), Mockito.any(), Mockito.any(), Mockito.anyList());
+    }
+
+    @Test
+    public void testFetchNewPublicIpWithoutAssignReturnsTheFirstCandidate() throws Exception {
+        IPAddressVO candidate = Mockito.mock(IPAddressVO.class);
+        PublicIp expected = Mockito.mock(PublicIp.class);
+        stubListAvailablePublicIps(candidate);
+        Mockito.doReturn(expected).when(ipAddressManager).buildPublicIp(candidate);
+
+        PublicIp result = ipAddressManager.fetchNewPublicIp(1L, null, null, Mockito.mock(Account.class),
+                VlanType.DirectAttached, null, false, false, false, null, null, true, null, null, false);
+
+        Assert.assertSame(expected, result);
+        Mockito.verify(ipAddressManager, Mockito.never()).assignAndAllocateIpAddressEntry(
                 Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyBoolean(), Mockito.anyBoolean(),
                 Mockito.anyBoolean(), Mockito.any(), Mockito.any(), Mockito.anyList());
     }
