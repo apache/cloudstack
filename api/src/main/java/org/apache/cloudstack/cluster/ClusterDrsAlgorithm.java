@@ -166,10 +166,7 @@ public interface ClusterDrsAlgorithm extends Adapter {
         long vmHostId = vm.getHostId();
         List<Double> list = new ArrayList<>();
         for (Map.Entry<Long, Ternary<Long, Long, Long>> entry : metricMap.entrySet()) {
-            Double value = getMetricValuePostMigration(clusterId, entry.getValue(), vmMetric, entry.getKey(), destHostId, vmHostId);
-            if (value != null) {
-                list.add(value);
-            }
+            list.add(getMetricValuePostMigration(clusterId, entry.getValue(), vmMetric, entry.getKey(), destHostId, vmHostId));
         }
         return getImbalance(list);
     }

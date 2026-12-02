@@ -190,4 +190,35 @@ public class ClusterDrsAlgorithmTest extends TestCase {
             return null;
         }
     }
+
+    @Test
+    public void testCombineBothMetricsDefaultsToTheLargerImbalance() {
+        assertEquals(0.5, new TestAlgorithm().combineBothMetrics(0.2, 0.5), 0.0);
+    }
+
+    @Test
+    public void testGetImbalancePostMigrationAdjustsTheSourceAndDestinationHosts() throws Exception {
+        Field defaultValueField = ConfigKey.class.getDeclaredField("_defaultValue");
+        defaultValueField.setAccessible(true);
+        Object originalMetric = defaultValueField.get(ClusterDrsService.ClusterDrsMetric);
+        try {
+            defaultValueField.set(ClusterDrsService.ClusterDrsMetric, "cpu");
+            VirtualMachine vm = Mockito.mock(VirtualMachine.class);
+            Mockito.when(vm.getHostId()).thenReturn(1L);
+            Host destHost = Mockito.mock(Host.class);
+            Mockito.when(destHost.getId()).thenReturn(2L);
+            ServiceOffering serviceOffering = Mockito.mock(ServiceOffering.class);
+            Mockito.when(serviceOffering.getCpu()).thenReturn(1);
+            Mockito.when(serviceOffering.getSpeed()).thenReturn(1000);
+            Map<Long, Ternary<Long, Long, Long>> hostCpuMap = Map.of(
+                    1L, new Ternary<>(3000L, 0L, 10000L), 2L, new Ternary<>(1000L, 0L, 10000L));
+
+            Double imbalance = new TestAlgorithm().getImbalancePostMigration(vm, destHost, 1L, serviceOffering,
+                    new double[] {0.3, 0.1}, Map.of(1L, 0, 2L, 1), hostCpuMap, Map.of());
+
+            assertEquals(0.0, imbalance, 0.0);
+        } finally {
+            defaultValueField.set(ClusterDrsService.ClusterDrsMetric, originalMetric);
+        }
+    }
 }

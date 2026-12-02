@@ -269,4 +269,15 @@ public class CondensedTest {
         assertEquals(0, result.second(), 0.0);
         assertEquals(1, result.third(), 0.0);
     }
+
+    @Test
+    public void getMetricsComputesThePreImbalanceWhenNoneIsGiven() throws NoSuchFieldException, IllegalAccessException, ConfigurationException {
+        overrideDefaultConfigValue(ClusterDrsMetric, "_defaultValue", "memory");
+        Ternary<Double, double[], Map<Long, Integer>> metricsData = prepareMetricsData();
+
+        Ternary<Double, Double, Double> result = condensed.getMetrics(cluster, vm3, serviceOffering, destHost,
+                hostCpuFreeMap, hostMemoryFreeMap, false, null, metricsData.second(), metricsData.third());
+
+        assertEquals(-0.4, result.first(), 0.01);
+    }
 }

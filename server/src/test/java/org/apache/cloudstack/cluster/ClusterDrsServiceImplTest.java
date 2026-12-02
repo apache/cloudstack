@@ -42,6 +42,7 @@ import com.cloud.utils.db.GlobalLock;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.VMInstanceDetailVO;
 import com.cloud.vm.VMInstanceVO;
+import com.cloud.vm.VirtualMachineManager;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VmDetailConstants;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
@@ -53,12 +54,14 @@ import org.apache.cloudstack.api.response.ClusterDrsPlanResponse;
 import org.apache.cloudstack.cluster.dao.ClusterDrsPlanDao;
 import org.apache.cloudstack.cluster.dao.ClusterDrsPlanMigrationDao;
 import org.apache.cloudstack.framework.config.ConfigKey;
+import org.apache.cloudstack.framework.messagebus.MessageBus;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
@@ -74,6 +77,8 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Timer;
+import java.util.TimerTask;
 import java.util.concurrent.ExecutorService;
 
 import static org.junit.Assert.assertEquals;
@@ -127,6 +132,9 @@ public class ClusterDrsServiceImplTest {
 
     @Mock
     private VMInstanceDetailsDao vmInstanceDetailsDao;
+
+    @Mock
+    private MessageBus messageBus;
 
     @Spy
     @InjectMocks
@@ -1328,5 +1336,127 @@ public class ClusterDrsServiceImplTest {
         clusterDrsService.generateDrsPlanForAllClusters();
 
         Mockito.verify(clusterDrsService, Mockito.times(1)).generateDrsPlanForCluster(Mockito.eq(cluster), Mockito.anyInt());
+    }
+
+    @Test
+    public void testStartSubscribesToVmPowerStateEvents() {
+        try (MockedConstruction<Timer> timers = Mockito.mockConstruction(Timer.class)) {
+            clusterDrsService.start();
+
+            Mockito.verify(messageBus).subscribe(Mockito.eq(VirtualMachineManager.Topics.VM_POWER_STATE), Mockito.any());
+            Mockito.verify(timers.constructed().get(0)).schedule(Mockito.any(TimerTask.class), Mockito.eq(5000L), Mockito.eq(60 * 1000L));
+        } finally {
+            ExecutorService executor = (ExecutorService) ReflectionTestUtils.getField(clusterDrsService, "eventDrsExecutor");
+            if (executor != null) {
+                executor.shutdownNow();
+            }
+        }
+    }
+
+    @Test
+    public void testGenerateDrsPlanForClusterSkipsWhenDrsIsDisabledForTheCluster() {
+        ClusterVO cluster = Mockito.mock(ClusterVO.class);
+        Mockito.when(cluster.getId()).thenReturn(1L);
+        Mockito.when(cluster.getAllocationState()).thenReturn(Grouping.AllocationState.Enabled);
+
+        clusterDrsService.generateDrsPlanForCluster(cluster, 5);
+
+        Mockito.verify(drsPlanDao, Mockito.never()).listLatestPlanForClusterId(Mockito.anyLong());
+    }
+
+    @Test
+    public void testGenerateDrsPlanForClusterRunsAgainOnceTheDebounceWindowHasPassed() throws Exception {
+        String orig = getConfigDefault(clusterDrsService.ClusterDrsEnabled);
+        try {
+            setConfigDefault(clusterDrsService.ClusterDrsEnabled, "true");
+            ClusterVO cluster = Mockito.mock(ClusterVO.class);
+            Mockito.when(cluster.getId()).thenReturn(3L);
+            Mockito.when(cluster.getUuid()).thenReturn("cluster-uuid");
+            Mockito.when(cluster.getAllocationState()).thenReturn(Grouping.AllocationState.Enabled);
+            ClusterDrsPlanVO lastPlan = Mockito.mock(ClusterDrsPlanVO.class);
+            Mockito.when(lastPlan.getStatus()).thenReturn(ClusterDrsPlan.Status.COMPLETED);
+            Mockito.when(lastPlan.getCreated()).thenReturn(new Date(System.currentTimeMillis() - 60 * 60 * 1000L));
+            Mockito.when(drsPlanDao.listLatestPlanForClusterId(3L)).thenReturn(lastPlan);
+            GlobalLock lock = Mockito.mock(GlobalLock.class);
+            Mockito.when(lock.lock(30)).thenReturn(false);
+            Mockito.when(GlobalLock.getInternLock("drs.plan.cluster.3")).thenReturn(lock);
+
+            try (MockedStatic<ActionEventUtils> actionEvents = Mockito.mockStatic(ActionEventUtils.class)) {
+                actionEvents.when(() -> ActionEventUtils.onStartedActionEvent(Mockito.anyLong(), Mockito.anyLong(),
+                        Mockito.anyString(), Mockito.anyString(), Mockito.anyLong(), Mockito.anyString(),
+                        Mockito.anyBoolean(), Mockito.anyLong())).thenReturn(1L);
+
+                clusterDrsService.generateDrsPlanForCluster(cluster, 5);
+            }
+
+            Mockito.verify(lock).lock(30);
+            Mockito.verify(clusterDrsService, Mockito.never()).getDrsPlan(Mockito.any(), Mockito.anyInt());
+            Mockito.verify(lock).releaseRef();
+        } finally {
+            setConfigDefault(clusterDrsService.ClusterDrsEnabled, orig);
+        }
+    }
+
+    @Test
+    public void testTriggerEventDrivenDrsForVmHostWithoutCluster() {
+        VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+        Mockito.when(vm.getHostId()).thenReturn(10L);
+        Mockito.when(vmInstanceDao.findById(100L)).thenReturn(vm);
+        HostVO host = Mockito.mock(HostVO.class);
+        Mockito.when(host.getClusterId()).thenReturn(null);
+        Mockito.when(hostDao.findById(10L)).thenReturn(host);
+
+        clusterDrsService.triggerEventDrivenDrsForVm(100L);
+
+        Mockito.verify(clusterDrsService, Mockito.never()).submitEventDrivenDrs(Mockito.any(ClusterVO.class), Mockito.anyInt());
+    }
+
+    @Test
+    public void testShouldTriggerEventDrivenDrsAgainOnceTheCooldownHasPassed() throws Exception {
+        String origDrs = getConfigDefault(clusterDrsService.ClusterDrsEnabled);
+        String origEvt = getConfigDefault(clusterDrsService.ClusterDrsEventDrivenEnabled);
+        String origInt = getConfigDefault(clusterDrsService.ClusterDrsEventDrivenInterval);
+        try {
+            setConfigDefault(clusterDrsService.ClusterDrsEnabled, "true");
+            setConfigDefault(clusterDrsService.ClusterDrsEventDrivenEnabled, "true");
+            setConfigDefault(clusterDrsService.ClusterDrsEventDrivenInterval, "0");
+
+            assertTrue(clusterDrsService.shouldTriggerEventDrivenDrs(1L));
+            assertTrue(clusterDrsService.shouldTriggerEventDrivenDrs(1L));
+        } finally {
+            setConfigDefault(clusterDrsService.ClusterDrsEnabled, origDrs);
+            setConfigDefault(clusterDrsService.ClusterDrsEventDrivenEnabled, origEvt);
+            setConfigDefault(clusterDrsService.ClusterDrsEventDrivenInterval, origInt);
+        }
+    }
+
+    @Test
+    public void testGenerateDrsPlanForClusterRunsWhenTheLastPlanIsUnderReview() throws Exception {
+        String orig = getConfigDefault(clusterDrsService.ClusterDrsEnabled);
+        try {
+            setConfigDefault(clusterDrsService.ClusterDrsEnabled, "true");
+            ClusterVO cluster = Mockito.mock(ClusterVO.class);
+            Mockito.when(cluster.getId()).thenReturn(4L);
+            Mockito.when(cluster.getUuid()).thenReturn("cluster-uuid");
+            Mockito.when(cluster.getAllocationState()).thenReturn(Grouping.AllocationState.Enabled);
+            ClusterDrsPlanVO lastPlan = Mockito.mock(ClusterDrsPlanVO.class);
+            Mockito.when(lastPlan.getStatus()).thenReturn(ClusterDrsPlan.Status.UNDER_REVIEW);
+            Mockito.when(drsPlanDao.listLatestPlanForClusterId(4L)).thenReturn(lastPlan);
+            GlobalLock lock = Mockito.mock(GlobalLock.class);
+            Mockito.when(lock.lock(30)).thenReturn(false);
+            Mockito.when(GlobalLock.getInternLock("drs.plan.cluster.4")).thenReturn(lock);
+
+            try (MockedStatic<ActionEventUtils> actionEvents = Mockito.mockStatic(ActionEventUtils.class)) {
+                actionEvents.when(() -> ActionEventUtils.onStartedActionEvent(Mockito.anyLong(), Mockito.anyLong(),
+                        Mockito.anyString(), Mockito.anyString(), Mockito.anyLong(), Mockito.anyString(),
+                        Mockito.anyBoolean(), Mockito.anyLong())).thenReturn(1L);
+
+                clusterDrsService.generateDrsPlanForCluster(cluster, 5);
+            }
+
+            Mockito.verify(lock).lock(30);
+        } finally {
+            setConfigDefault(clusterDrsService.ClusterDrsEnabled, orig);
+        }
     }
 }
