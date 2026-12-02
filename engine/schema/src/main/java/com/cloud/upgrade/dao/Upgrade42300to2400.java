@@ -25,7 +25,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 
 import com.cloud.upgrade.NetworkRateBackfill;
-import com.cloud.utils.exception.CloudRuntimeException;
 
 public class Upgrade42300to2400 extends DbUpgradeAbstractImpl implements DbUpgrade, DbUpgradeSystemVmTemplate {
 
