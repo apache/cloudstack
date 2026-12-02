@@ -86,6 +86,7 @@ import org.mockito.InOrder;
 
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 import static org.junit.Assert.assertThrows;
@@ -1219,6 +1220,33 @@ public class NsxApiClientTest {
         verify(client).waitBeforeVpnRetry(15000L);
         verify(natRules).patch(eq(TIER_1_GATEWAY_NAME), anyString(),
                 eq("cs-conn-5-nosnat0"), any(PolicyNatRule.class));
+    }
+
+    @Test
+    public void testAddVpnConnectionRoutesStopsAfterDeletionRetryLimit() throws InterruptedException {
+        StaticRoutes staticRoutes = Mockito.mock(StaticRoutes.class);
+        NatRules natRules = Mockito.mock(NatRules.class);
+        when(nsxService.apply(StaticRoutes.class)).thenReturn(staticRoutes);
+        when(nsxService.apply(NatRules.class)).thenReturn(natRules);
+        CloudRuntimeException deletionPending = new CloudRuntimeException("An object is marked for deletion");
+        AtomicInteger attempts = new AtomicInteger();
+        Mockito.doAnswer(invocation -> {
+            // Fail promptly if retries become unbounded; the wait is stubbed out.
+            assertTrue("Exceeded the 24-attempt deletion retry limit", attempts.incrementAndGet() <= 24);
+            throw deletionPending;
+        }).when(staticRoutes).patch(anyString(), anyString(), any(com.vmware.nsx_policy.model.StaticRoutes.class));
+        client = Mockito.spy(client);
+        Mockito.doNothing().when(client).waitBeforeVpnRetry(15000L);
+
+        CloudRuntimeException exception = assertThrows(CloudRuntimeException.class,
+                () -> client.addVpnConnectionRoutes(TIER_1_GATEWAY_NAME, CONNECTION_ID,
+                        List.of("192.168.100.0/24"), "169.254.64.22", "10.1.0.0/16"));
+
+        Assert.assertSame(deletionPending, exception);
+        verify(staticRoutes, Mockito.times(24)).patch(eq(TIER_1_GATEWAY_NAME), eq("cs-conn-5-route0"),
+                any(com.vmware.nsx_policy.model.StaticRoutes.class));
+        verify(client, Mockito.times(23)).waitBeforeVpnRetry(15000L);
+        verify(natRules, never()).patch(anyString(), anyString(), anyString(), any(PolicyNatRule.class));
     }
 
     @Test
