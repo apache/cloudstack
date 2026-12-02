@@ -51,6 +51,21 @@ public class ClusterDrsPowerManagementTest {
     }
 
     @Test
+    public void neverReleasesAHostFromAClusterWithNoCapacity() {
+        Assert.assertFalse(drs.clusterCanReleaseHost(0d, 0d, 0d, 3, 0.30f, 0.75f));
+    }
+
+    @Test
+    public void neverReleasesAHostThatHoldsAllOfTheClusterCapacity() {
+        Assert.assertFalse(drs.clusterCanReleaseHost(10d, 100d, 100d, 2, 0.30f, 0.75f));
+    }
+
+    @Test
+    public void doesNotWakeWhenTheClusterHasNoCapacity() {
+        Assert.assertFalse(drs.clusterNeedsWakeup(10d, 0d, 0.75f, 1));
+    }
+
+    @Test
     public void wakesHostWhenOverUtilizedAndOneWasPoweredOff() {
         // 320/400 = 80% is above high 0.75 and one host is available to wake.
         Assert.assertTrue(drs.clusterNeedsWakeup(320d, 400d, 0.75f, 1));
@@ -97,6 +112,11 @@ public class ClusterDrsPowerManagementTest {
     @Test
     public void forecastOfEmptyHistoryIsZero() {
         Assert.assertEquals(0d, drs.forecastUtilization(Collections.emptyList()), 0.0001d);
+    }
+
+    @Test
+    public void forecastOfMissingHistoryIsZero() {
+        Assert.assertEquals(0d, drs.forecastUtilization(null), 0.0001d);
     }
 
     @Test
