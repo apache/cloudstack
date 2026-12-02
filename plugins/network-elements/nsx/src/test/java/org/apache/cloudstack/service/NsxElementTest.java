@@ -17,6 +17,7 @@
 package org.apache.cloudstack.service;
 
 import com.cloud.api.ApiDBUtils;
+import com.cloud.configuration.ConfigurationManager;
 import com.cloud.dc.DataCenterVO;
 import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.deploy.DeployDestination;
@@ -86,6 +87,7 @@ import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.dao.UserVmDao;
 import com.cloud.vm.dao.VMInstanceDao;
 import org.apache.cloudstack.acl.ControlledEntity;
+import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.extension.ExtensionHelper;
@@ -99,6 +101,7 @@ import org.apache.cloudstack.resourcedetail.Site2SiteVpnGatewayDetailVO;
 import org.apache.cloudstack.resourcedetail.dao.Site2SiteVpnGatewayDetailsDao;
 import org.apache.cloudstack.resourcedetail.dao.FirewallRuleDetailsDao;
 import org.apache.cloudstack.resourcedetail.dao.UserIpAddressDetailsDao;
+import org.apache.cloudstack.resourcedetail.dao.VpcDetailsDao;
 import org.apache.cloudstack.utils.NsxControllerUtils;
 import org.junit.Assert;
 import org.junit.Before;
@@ -325,7 +328,11 @@ public class NsxElementTest {
     private void verifyCleanupRestartPreservesNativeVpn(String ownershipValue) throws Exception {
         VpcManagerImpl manager = Mockito.spy(new VpcManagerImpl());
         VpcServiceMapDao serviceMapDao = mock(VpcServiceMapDao.class);
+        ConfigurationManager configMgr = mock(ConfigurationManager.class);
+        VpcDetailsDao vpcDetailsDao = mock(VpcDetailsDao.class);
         ReflectionTestUtils.setField(manager, "vpcDao", vpcDao);
+        ReflectionTestUtils.setField(manager, "_configMgr", configMgr);
+        ReflectionTestUtils.setField(manager, "vpcDetailsDao", vpcDetailsDao);
         ReflectionTestUtils.setField(manager, "_accountMgr", accountManager);
         ReflectionTestUtils.setField(manager, "_vpcSrvcDao", serviceMapDao);
         ReflectionTestUtils.setField(manager, "_ntwkModel", networkModel);
@@ -335,7 +342,9 @@ public class NsxElementTest {
         ReflectionTestUtils.setField(enabledVpc, "id", 9L);
         ReflectionTestUtils.setField(enabledVpc, "zoneId", 1L);
         ReflectionTestUtils.setField(enabledVpc, "accountId", 2L);
+        enabledVpc.setVpcOfferingId(7L);
         enabledVpc.setState(Vpc.State.Enabled);
+        when(configMgr.getVpcOfferingNetworkRate(7L, 1L)).thenReturn(100);
         User user = mock(User.class);
         when(user.getAccountId()).thenReturn(2L);
         when(accountManager.getActiveAccountById(2L)).thenReturn(account);
@@ -374,6 +383,7 @@ public class NsxElementTest {
         order.verify(ipAddressDao).listByAssociatedVpc(9L, null);
         order.verify(vpcDao).releaseFromLockTable(9L);
         order.verify(manager).startVpc(9L, false);
+        verify(vpcDetailsDao).addDetail(9L, ApiConstants.PUBLIC_NETWORK_RATE, "100", true);
         assertEquals(Vpc.State.Enabled, enabledVpc.getState());
         verify(nsxService, never()).deleteVpnConnection(any(), anyLong());
         verify(nsxService, never()).deleteVpcNetwork(anyLong(), anyLong(), anyLong(), anyLong(), any());
