@@ -582,16 +582,25 @@ public class FlashArrayAdapter implements ProviderAdapter {
         return host;
     }
 
-    // The array answers 400 for an unknown host name, which is a normal "not found" here
+    // The array answers 400 for an unknown host name, which is a normal "not found" here.
+    // Any other failure (array unreachable, login failed) is passed on as it is.
     FlashArrayHost findHost(String name) {
         try {
-            FlashArrayList<FlashArrayHost> list = GET("/hosts?names=" + name,
-                new TypeReference<FlashArrayList<FlashArrayHost>>() {
-                });
-            return (FlashArrayHost) getFlashArrayItem(list);
-        } catch (Exception e) {
+            return (FlashArrayHost) getFlashArrayItem(listHosts(name));
+        } catch (FlashArrayRequestRejectedException e) {
             logger.debug("Host [" + name + "] not found in FlashArray at [" + url + "]: " + e.getMessage());
             return null;
+        }
+    }
+
+    FlashArrayList<FlashArrayHost> listHosts(String name) {
+        return GET("/hosts?names=" + name, new TypeReference<FlashArrayList<FlashArrayHost>>() {
+        });
+    }
+
+    static class FlashArrayRequestRejectedException extends CloudRuntimeException {
+        FlashArrayRequestRejectedException(String message) {
+            super(message);
         }
     }
 
@@ -1128,6 +1137,10 @@ public class FlashArrayAdapter implements ProviderAdapter {
                 throw new CloudRuntimeException(
                         "Authentication or Authorization to FlashArray [" + url + "] with user [" + username
                                 + "] failed, unable to retrieve session token");
+            } else if (statusCode == 400) {
+                throw new FlashArrayRequestRejectedException(
+                        "Unexpected HTTP response code from FlashArray on GET [" + request.getURI() + "] - ["
+                                + statusCode + "] - " + response.getStatusLine().getReasonPhrase());
             } else {
                 throw new CloudRuntimeException(
                         "Unexpected HTTP response code from FlashArray on GET [" + request.getURI() + "] - ["

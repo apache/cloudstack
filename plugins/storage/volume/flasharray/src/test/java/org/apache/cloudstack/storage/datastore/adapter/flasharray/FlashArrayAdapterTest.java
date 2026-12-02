@@ -17,18 +17,24 @@
 package org.apache.cloudstack.storage.datastore.adapter.flasharray;
 
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
+import org.apache.logging.log4j.LogManager;
 import org.junit.Assert;
 import org.junit.Test;
 import org.mockito.Mockito;
 
+import com.cloud.utils.exception.CloudRuntimeException;
+
 public class FlashArrayAdapterTest {
 
     private FlashArrayAdapter adapter() {
-        return mock(FlashArrayAdapter.class, Mockito.CALLS_REAL_METHODS);
+        FlashArrayAdapter adapter = mock(FlashArrayAdapter.class, Mockito.CALLS_REAL_METHODS);
+        adapter.logger = LogManager.getLogger(FlashArrayAdapter.class);
+        return adapter;
     }
 
     @Test
@@ -66,5 +72,23 @@ public class FlashArrayAdapterTest {
         Assert.assertSame(host, adapter.getHost("b08-36"));
         verify(adapter, Mockito.times(1)).findHost("b08-36");
         verify(adapter, never()).findHost("b08-36.lab.local");
+    }
+
+    @Test
+    public void findHostReturnsNullWhenArrayRejectsTheName() {
+        FlashArrayAdapter adapter = adapter();
+        doThrow(new FlashArrayAdapter.FlashArrayRequestRejectedException("400"))
+            .when(adapter).listHosts("b08-36");
+
+        Assert.assertNull(adapter.findHost("b08-36"));
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void findHostPassesOnOtherFailures() {
+        FlashArrayAdapter adapter = adapter();
+        doThrow(new CloudRuntimeException("Error sending request to FlashArray"))
+            .when(adapter).listHosts("b08-36");
+
+        adapter.findHost("b08-36");
     }
 }
