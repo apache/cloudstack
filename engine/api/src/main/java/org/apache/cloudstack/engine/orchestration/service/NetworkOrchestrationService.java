@@ -33,6 +33,7 @@ import com.cloud.exception.ConcurrentOperationException;
 import com.cloud.exception.InsufficientAddressCapacityException;
 import com.cloud.exception.InsufficientCapacityException;
 import com.cloud.exception.InsufficientVirtualNetworkCapacityException;
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.ResourceAllocationException;
 import com.cloud.exception.ResourceUnavailableException;
 import com.cloud.network.Network;
@@ -143,6 +144,57 @@ public interface NetworkOrchestrationService {
 
     ConfigKey<Integer> VpcPublicNetworkThrottlingRate = new ConfigKey<>("Network", Integer.class, "vpc.public.network.throttling.rate", "-1",
             "Default data transfer rate in megabits per second allowed for a VPC's public/internet-facing network, used when the VPC offering does not specify a rate. -1 means unlimited.", true, ConfigKey.Scope.Zone);
+
+    int MAX_MULTIQUEUE_NUMBER = 256;
+
+    ConfigKey<Integer> RouterNicMultiqueueNumber = new ConfigKey<>(
+            "Network",
+            Integer.class,
+            "router.nic.multiqueue.number",
+            "1",
+            "Default number of queues for the NICs of virtual routers (KVM only), used when the corresponding " +
+            "multiqueue parameter of the network or VPC offering is not set. Accepted values are -1 (one queue per " +
+            "VR vCPU) or an integer from 1 to " + MAX_MULTIQUEUE_NUMBER + ". When unset, multiqueue is defined as 1.",
+            true,
+            Scope.Global);
+
+    /**
+     * Returns the multiqueue number to be used for a VR NIC: the value defined in the network/VPC offering, if any;
+     * otherwise, the value of {@link #RouterNicMultiqueueNumber}.
+     */
+    static Integer getRouterNicMultiqueueNumber(Integer offeringMultiqueueNumber) {
+        return offeringMultiqueueNumber != null ? offeringMultiqueueNumber : RouterNicMultiqueueNumber.value();
+    }
+
+    /**
+     * Validates a multiqueue number informed through an API parameter. Null values are ignored.
+     * @throws InvalidParameterValueException if the value is neither -1 nor an integer from 1 to {@link #MAX_MULTIQUEUE_NUMBER}.
+     */
+    static void validateMultiqueueNumberParameter(Integer value, String parameterName) {
+        validateMultiqueueNumber(value, "parameter", parameterName);
+    }
+
+    /**
+     * Validates a multiqueue number informed through a configuration. Null values are ignored.
+     * @throws InvalidParameterValueException if the value is neither -1 nor an integer from 1 to {@link #MAX_MULTIQUEUE_NUMBER}.
+     */
+    static void validateMultiqueueNumberConfiguration(Integer value, String configurationName) {
+        validateMultiqueueNumber(value, "configuration", configurationName);
+    }
+
+    private static void validateMultiqueueNumber(Integer value, String type, String name) {
+        if (value == null) {
+            return;
+        }
+
+        if (value <= 0 && value != -1) {
+            throw new InvalidParameterValueException(String.format("The only non-positive value accepted by the %s [%s] is [-1].", type, name));
+        }
+
+        if (value > MAX_MULTIQUEUE_NUMBER) {
+            throw new InvalidParameterValueException(String.format("[%s] %s cannot be greater than %d.", name, type, MAX_MULTIQUEUE_NUMBER));
+        }
+    }
 
     List<? extends Network> setupNetwork(Account owner, NetworkOffering offering, DeploymentPlan plan, String name, String displayText, boolean isDefault)
         throws ConcurrentOperationException;
