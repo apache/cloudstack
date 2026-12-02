@@ -68,7 +68,7 @@ public class UpdateResourceAlertRuleCmd extends BaseCmd {
     private String severity;
 
     @Parameter(name = ApiConstants.MESSAGE, type = CommandType.STRING,
-            description = "new alert message", length = 4096)
+            description = "new alert message. An empty string clears the custom message", length = 4096)
     private String message;
 
     @Parameter(name = ApiConstants.EMAIL, type = CommandType.BOOLEAN,

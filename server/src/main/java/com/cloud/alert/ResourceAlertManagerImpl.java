@@ -611,6 +611,12 @@ public class ResourceAlertManagerImpl extends ManagerBase implements ResourceAle
                 rule.getId(), resourceId, rule.getMetric(), value, rule.getSeverity(),
                 rule.getMessage(), new Date());
         alertDao.persist(alert);
+        // A delete between the check above and the save would leave this alert behind and still send it.
+        // Delete removes the rule before its history, so checking again after the save closes that gap.
+        if (!isStillActive(rule)) {
+            alertDao.remove(alert.getId());
+            return;
+        }
 
         Pair<String, String> resource = describeResource(rule.getResourceType(), resourceId);
         String subject = buildSubject(rule, resource);

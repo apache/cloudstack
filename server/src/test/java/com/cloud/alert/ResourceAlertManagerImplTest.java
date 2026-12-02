@@ -1261,6 +1261,22 @@ public class ResourceAlertManagerImplTest {
     }
 
     @Test
+    public void testAlertRemovedAndNotSentWhenRuleDeletedWhileSaving() {
+        ResourceAlertRuleVO rule = vmCpuRule(VM_ID);
+        when(ruleDao.listActive()).thenReturn(Collections.singletonList(rule));
+        VmStats stats = mock(VmStats.class);
+        when(stats.getCPUUtilization()).thenReturn(95.0);
+        when(statsCollector.getRecentVmStats(VM_ID)).thenReturn(stats);
+        doReturn(true).doReturn(false).when(manager).isStillActive(any());
+
+        manager.evaluateRules();
+
+        verify(alertDao).persist(any());
+        verify(alertDao).remove((Long) any());
+        verify(manager, never()).publishAlertEvent(anyLong(), anyString(), anyString());
+    }
+
+    @Test
     public void testIsStillActiveRereadsRule() {
         doCallRealMethod().when(manager).isStillActive(any());
         ResourceAlertRuleVO rule = vmCpuRule(VM_ID);

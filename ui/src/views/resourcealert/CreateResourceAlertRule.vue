@@ -236,9 +236,9 @@ export default {
       if (!this.presetResourceType || !this.resource?.id) return
       this.form.resourcetype = this.presetResourceType
       this.form.metric = undefined
-      this.fetchResources().then(() => {
-        this.form.resourceid = this.resource.id
-      })
+      // Set right away, so saving before the list loads can't make a rule for every resource
+      this.fetchResources()
+      this.form.resourceid = this.resource.id
     },
     fetchWebhooks () {
       if (!('listWebhooks' in this.$store.getters.apis)) return
