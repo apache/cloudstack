@@ -3461,6 +3461,22 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
         return (int)Math.ceil(sizeInBytes * 1.0d / (1024 * 1024 * 1024));
     }
 
+    protected String validatePostUploadChecksum(String checksum, String filename) {
+        if (StringUtils.isBlank(checksum)) {
+            return null;
+        }
+        try (InputStream input = new FileInputStream(filename)) {
+            DigestHelper.validateChecksumString(checksum);
+            if (!DigestHelper.check(checksum, input)) {
+                return "Uploaded file checksum does not match the provided checksum.";
+            }
+        } catch (IOException | NoSuchAlgorithmException | IllegalArgumentException e) {
+            logger.error("Unable to verify uploaded file checksum", e);
+            return "Unable to verify uploaded file checksum.";
+        }
+        return null;
+    }
+
     public String postUpload(String uuid, String filename, long processTimeout) {
         UploadEntity uploadEntity = uploadEntityStateMap.get(uuid);
         if (uploadEntity == null) {
@@ -3494,6 +3510,10 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
             logger.error(errorMessage);
             return errorMessage;
         }
+        String checksumError = validatePostUploadChecksum(uploadEntity.getChksum(), fileSavedTempLocation);
+        if (checksumError != null) {
+            return checksumError;
+        }
         imgSizeGigs++; // add one just in case
         long timeout = (long)imgSizeGigs * installTimeoutPerGig;
         Script scr = new Script(getScriptLocation(resourceType), timeout, logger);
@@ -3504,10 +3524,6 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
         }
         if (uploadEntity.isHvm()) {
             scr.add("-h");
-        }
-        String checkSum = uploadEntity.getChksum();
-        if (StringUtils.isNotBlank(checkSum)) {
-            scr.add("-c", checkSum);
         }
 
         // add options common to ISO and template
@@ -3532,9 +3548,6 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
         scr.add("-t", resourcePath);
         scr.add("-f", fileSavedTempLocation); // this is the temporary
         // template file downloaded
-        if (uploadEntity.getChksum() != null && uploadEntity.getChksum().length() > 1) {
-            scr.add("-c", uploadEntity.getChksum());
-        }
         scr.add("-u"); // cleanup
         String result;
         result = scr.execute();
