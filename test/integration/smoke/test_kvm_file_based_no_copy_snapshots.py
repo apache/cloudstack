@@ -178,6 +178,9 @@ class TestKvmFileBasedNoCopySnapshots(cloudstackTestCase):
         if vm.state != "Running":
             self.start_vm()
 
+    def tearDown(self):
+        super(TestKvmFileBasedNoCopySnapshots, self).tearDown()
+
     # ---------------------------------------------------------------- helpers
 
     @classmethod
