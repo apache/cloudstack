@@ -845,4 +845,22 @@ public class NetworkModelImplTest {
         assertTrue(ips.contains(NetUtils.ip2Long("10.1.1.250")));
         assertFalse(ips.contains(NetUtils.ip2Long("10.1.1.1")));
     }
+
+    @Test
+    public void getAvailableIpsUsesTheWholeCidrWhenOnlyTheDhcpStartIsSet() {
+        NetworkVO network = networkWithDhcpRange("10.1.1.0/24", "10.1.1.1", "10.1.1.10", null);
+
+        Set<Long> ips = networkModel.getAvailableIps(network, null);
+
+        assertTrue(ips.contains(NetUtils.ip2Long("10.1.1.250")));
+    }
+
+    @Test
+    public void getAvailableIpsUsesTheWholeCidrWhenTheDhcpEndIsBlank() {
+        NetworkVO network = networkWithDhcpRange("10.1.1.0/24", "10.1.1.1", "10.1.1.10", "");
+
+        Set<Long> ips = networkModel.getAvailableIps(network, null);
+
+        assertTrue(ips.contains(NetUtils.ip2Long("10.1.1.250")));
+    }
 }
