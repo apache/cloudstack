@@ -49,6 +49,7 @@ import org.apache.cloudstack.resourcedetail.dao.Site2SiteVpnGatewayDetailsDao;
 import org.apache.cloudstack.resourcedetail.dao.UserIpAddressDetailsDao;
 import org.apache.cloudstack.resource.NsxResource;
 import org.apache.cloudstack.utils.NsxControllerUtils;
+import org.apache.logging.log4j.Logger;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -58,6 +59,7 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 import java.util.Map;
@@ -73,6 +75,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -719,14 +722,19 @@ public class NsxServiceImplTest {
 
     private void runVpnStatusPollTaskWithLockAcquired(NsxServiceImpl service) {
         GlobalLock scanLock = mock(GlobalLock.class);
+        Logger taskLogger = mock(Logger.class);
         try (MockedStatic<GlobalLock> globalLocks = Mockito.mockStatic(GlobalLock.class)) {
             globalLocks.when(() -> GlobalLock.getInternLock(NsxServiceImpl.VPN_STATUS_POLL_LOCK_NAME)).thenReturn(scanLock);
             when(scanLock.lock(NsxServiceImpl.VPN_STATUS_POLL_LOCK_TIMEOUT)).thenReturn(true);
 
-            service.new VpnStatusPollTask().runInContext();
+            NsxServiceImpl.VpnStatusPollTask pollTask = service.new VpnStatusPollTask();
+            ReflectionTestUtils.setField(pollTask, "logger", taskLogger);
+            pollTask.runInContext();
 
             verify(scanLock).unlock();
             verify(scanLock).releaseRef();
+            // A swallowed scan exception must not satisfy a gateway-skip assertion.
+            verify(taskLogger, never()).warn(anyString(), any(), any());
         }
     }
 }
