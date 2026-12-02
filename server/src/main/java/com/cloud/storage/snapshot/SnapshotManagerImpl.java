@@ -286,6 +286,16 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
         return null;
     }
 
+    protected void validateClvmSnapshotPolicyBackupToSecondary(VolumeVO volume) {
+        if (volume.getPoolId() == null) {
+            return;
+        }
+        StoragePoolVO storagePool = _storagePoolDao.findById(volume.getPoolId());
+        if (storagePool != null) {
+            validateClvmSnapshotBackupToSecondary(storagePool.getPoolType(), isBackupSnapshotToSecondaryForZone(volume.getDataCenterId()));
+        }
+    }
+
     protected void validateClvmSnapshotBackupToSecondary(StoragePoolType poolType, boolean backupSnapToSecondary) {
         if (ClvmPoolManager.isClvmPoolType(poolType) && !backupSnapToSecondary) {
             throw new InvalidParameterValueException(String.format("Snapshots of volumes on %s storage require [%s] to be true.", poolType, SnapshotInfo.BackupSnapshotAfterTakingSnapshot.key()));
@@ -1278,6 +1288,8 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
                 throw new InvalidParameterValueException("Max number of snapshots shouldn't exceed the " + message + " level snapshot limit");
             }
         }
+
+        validateClvmSnapshotPolicyBackupToSecondary(volume);
 
         final List<Long> zoneIds = cmd.getZoneIds();
         VolumeInfo volumeInfo = volFactory.getVolume(volumeId);
