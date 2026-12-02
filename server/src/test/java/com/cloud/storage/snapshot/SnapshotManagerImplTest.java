@@ -20,6 +20,8 @@ import com.cloud.dc.DataCenter;
 import com.cloud.dc.DataCenterVO;
 import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.event.ActionEventUtils;
+import com.cloud.event.EventTypes;
+import com.cloud.event.UsageEventUtils;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.PermissionDeniedException;
@@ -825,16 +827,9 @@ public class SnapshotManagerImplTest {
         Mockito.verify(snapshotStoreDao, Mockito.never()).update(Mockito.anyLong(), Mockito.any(SnapshotDataStoreVO.class));
     }
 
-    @Test
-    @SuppressWarnings("unchecked")
-    public void copySnapshotOnPoolChargesPrimaryStorageToTheSnapshotOwnerAccount() throws Exception {
-        long ownerAccountId = 42L;
-        long snapshotSize = 1024L;
-        Long poolId = 5L;
-
+    private SnapshotInfo mockSnapshotCopiedToPool(long ownerAccountId, long snapshotSize, Long poolId, SnapshotStrategy strategy) throws Exception {
         SnapshotInfo snapshot = Mockito.mock(SnapshotInfo.class);
         SnapshotInfo snapshotOnStore = Mockito.mock(SnapshotInfo.class);
-        SnapshotStrategy strategy = Mockito.mock(SnapshotStrategy.class);
         DataStore store = Mockito.mock(DataStore.class);
         AsyncCallFuture<SnapshotResult> future = Mockito.mock(AsyncCallFuture.class);
         SnapshotResult result = Mockito.mock(SnapshotResult.class);
@@ -848,11 +843,20 @@ public class SnapshotManagerImplTest {
         Mockito.when(snapshotService.copySnapshot(snapshot, snapshotOnStore, strategy)).thenReturn(future);
         Mockito.when(future.get()).thenReturn(result);
         Mockito.when(result.isFailed()).thenReturn(false);
+        return snapshot;
+    }
+
+    @Test
+    public void copySnapshotOnPoolChargesPrimaryStorageToTheSnapshotOwnerAccount() throws Exception {
+        long ownerAccountId = 42L;
+        long snapshotSize = 1024L;
+        Long poolId = 5L;
+        SnapshotStrategy strategy = Mockito.mock(SnapshotStrategy.class);
+        SnapshotInfo snapshot = mockSnapshotCopiedToPool(ownerAccountId, snapshotSize, poolId, strategy);
 
         try (MockedStatic<CallContext> ctxMock = Mockito.mockStatic(CallContext.class)) {
             CallContext ctx = Mockito.mock(CallContext.class);
             ctxMock.when(CallContext::current).thenReturn(ctx);
-            // A SYSTEM calling account skips the usage-event branch; this test only covers which account is charged.
             Mockito.when(ctx.getCallingAccountId()).thenReturn(Account.ACCOUNT_ID_SYSTEM);
 
             snapshotManager.copySnapshotOnPool(snapshot, strategy, poolId);
@@ -860,5 +864,33 @@ public class SnapshotManagerImplTest {
 
         Mockito.verify(resourceLimitService).incrementResourceCount(
                 Mockito.eq(ownerAccountId), Mockito.eq(ResourceType.primary_storage), Mockito.eq(snapshotSize));
+    }
+
+    @Test
+    public void copySnapshotOnPoolPublishesTheUsageEventForTheSnapshotOwnerAccount() throws Exception {
+        long ownerAccountId = 42L;
+        long snapshotSize = 1024L;
+        Long poolId = 5L;
+        SnapshotStrategy strategy = Mockito.mock(SnapshotStrategy.class);
+        SnapshotInfo snapshot = mockSnapshotCopiedToPool(ownerAccountId, snapshotSize, poolId, strategy);
+        Mockito.when(snapshot.getSnapshotId()).thenReturn(7L);
+        SnapshotVO snapshotVO = Mockito.mock(SnapshotVO.class);
+        Mockito.when(snapshotVO.getId()).thenReturn(7L);
+        Mockito.when(snapshotVO.getSize()).thenReturn(snapshotSize);
+        Mockito.when(snapshotVO.getUuid()).thenReturn("snapshot-uuid");
+        Mockito.when(snapshotDao.findByIdIncludingRemoved(7L)).thenReturn(snapshotVO);
+
+        try (MockedStatic<CallContext> ctxMock = Mockito.mockStatic(CallContext.class);
+             MockedStatic<UsageEventUtils> usageEvents = Mockito.mockStatic(UsageEventUtils.class)) {
+            CallContext ctx = Mockito.mock(CallContext.class);
+            ctxMock.when(CallContext::current).thenReturn(ctx);
+            Mockito.when(ctx.getCallingAccountId()).thenReturn(2L);
+
+            snapshotManager.copySnapshotOnPool(snapshot, strategy, poolId);
+
+            usageEvents.verify(() -> UsageEventUtils.publishUsageEvent(Mockito.eq(EventTypes.EVENT_SNAPSHOT_COPY), Mockito.eq(ownerAccountId),
+                    Mockito.eq(2L), Mockito.eq(7L), Mockito.<String>isNull(), Mockito.<Long>isNull(), Mockito.<Long>isNull(),
+                    Mockito.eq(snapshotSize), Mockito.eq(snapshotSize), Mockito.anyString(), Mockito.eq("snapshot-uuid")));
+        }
     }
 }
