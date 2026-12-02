@@ -1269,7 +1269,7 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
             sumXX += (double) i * i;
         }
         double denominator = n * sumXX - sumX * sumX;
-        double slope = denominator == 0d ? 0d : (n * sumXY - sumX * sumY) / denominator;
+        double slope = (n * sumXY - sumX * sumY) / denominator;
         double forecast = history.get(n - 1) + slope;
         return Math.max(0d, Math.min(1d, forecast));
     }
