@@ -35,6 +35,8 @@ import com.cloud.network.rules.FirewallRule;
 import com.cloud.network.rules.FirewallRuleVO;
 import com.cloud.network.vpc.NetworkACL;
 import com.cloud.offering.ServiceOffering;
+import com.cloud.projects.Project;
+import com.cloud.projects.ProjectManager;
 import com.cloud.service.ServiceOfferingVO;
 import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.storage.VMTemplateVO;
@@ -43,11 +45,15 @@ import com.cloud.user.Account;
 import com.cloud.user.AccountManager;
 import com.cloud.user.User;
 import com.cloud.utils.Pair;
+import com.cloud.utils.Ternary;
+import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.NetUtils;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.dao.VMInstanceDao;
+import org.apache.cloudstack.acl.SecurityChecker;
 import org.apache.cloudstack.api.BaseCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.AddVirtualMachinesToKubernetesClusterCmd;
+import org.apache.cloudstack.api.command.user.kubernetes.cluster.ListKubernetesClustersCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.RemoveVirtualMachinesFromKubernetesClusterCmd;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.framework.config.ConfigKey;
@@ -102,6 +108,9 @@ public class KubernetesClusterManagerImplTest {
 
     @Mock
     private ServiceOfferingDao serviceOfferingDao;
+
+    @Mock
+    private ProjectManager projectManager;
 
     @Spy
     @InjectMocks
@@ -440,5 +449,78 @@ public class KubernetesClusterManagerImplTest {
         Mockito.when(cksIso.getArch()).thenReturn(CPU.CPUArch.amd64);
         String cksClusterPreferredArch = kubernetesClusterManager.getCksClusterPreferredArch(systemVMArch, cksIso);
         Assert.assertEquals(CPU.CPUArch.amd64.getType(), cksClusterPreferredArch);
+    }
+
+    private Account mockProjectClusterLookup(boolean canList) {
+        Account caller = Mockito.mock(Account.class);
+        KubernetesClusterVO cluster = Mockito.mock(KubernetesClusterVO.class);
+        Project project = Mockito.mock(Project.class);
+        Mockito.when(kubernetesClusterDao.findById(1L)).thenReturn(cluster);
+        Mockito.when(cluster.getAccountId()).thenReturn(5L);
+        Mockito.when(projectManager.findByProjectAccountId(5L)).thenReturn(project);
+        if (!canList) {
+            Mockito.doThrow(new PermissionDeniedException("denied")).when(accountManager)
+                    .checkAccess(caller, SecurityChecker.AccessType.ListEntry, false, cluster);
+        }
+        Mockito.lenient().when(project.getId()).thenReturn(9L);
+        return caller;
+    }
+
+    @Test
+    public void getProjectIdOfClusterIfAccessibleReturnsProjectOfListableCluster() {
+        Account caller = mockProjectClusterLookup(true);
+        Assert.assertEquals(Long.valueOf(9L), kubernetesClusterManager.getProjectIdOfClusterIfAccessible(caller, 1L));
+    }
+
+    @Test
+    public void getProjectIdOfClusterIfAccessibleReturnsNullWhenListingIsDenied() {
+        Account caller = mockProjectClusterLookup(false);
+        Assert.assertNull(kubernetesClusterManager.getProjectIdOfClusterIfAccessible(caller, 1L));
+    }
+
+    @Test
+    public void getProjectIdOfClusterIfAccessibleReturnsNullForAccountCluster() {
+        KubernetesClusterVO cluster = Mockito.mock(KubernetesClusterVO.class);
+        Mockito.when(kubernetesClusterDao.findById(1L)).thenReturn(cluster);
+        Mockito.when(cluster.getAccountId()).thenReturn(5L);
+        Assert.assertNull(kubernetesClusterManager.getProjectIdOfClusterIfAccessible(Mockito.mock(Account.class), 1L));
+    }
+
+    @Test
+    public void getProjectIdOfClusterIfAccessibleReturnsNullForUnknownCluster() {
+        Assert.assertNull(kubernetesClusterManager.getProjectIdOfClusterIfAccessible(Mockito.mock(Account.class), 1L));
+    }
+
+    private Long listKubernetesClustersSearchProjectId(Account.Type callerType, Long id, String accountName, Long domainId, Long projectId) {
+        Mockito.lenient().when(CallContext.current().getCallingAccount().getType()).thenReturn(callerType);
+        ListKubernetesClustersCmd cmd = Mockito.mock(ListKubernetesClustersCmd.class);
+        Mockito.when(cmd.getId()).thenReturn(id);
+        Mockito.when(cmd.getAccountName()).thenReturn(accountName);
+        Mockito.when(cmd.getDomainId()).thenReturn(domainId);
+        Mockito.when(cmd.getProjectId()).thenReturn(projectId);
+        Mockito.lenient().doReturn(9L).when(kubernetesClusterManager).getProjectIdOfClusterIfAccessible(Mockito.any(), Mockito.anyLong());
+        List<Long> searchProjectId = new ArrayList<>();
+        Mockito.doAnswer(invocation -> {
+            searchProjectId.add(invocation.getArgument(3));
+            throw new CloudRuntimeException("stop after the ACL parameters");
+        }).when(accountManager).buildACLSearchParameters(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
+                Mockito.anyList(), Mockito.<Ternary<Long, Boolean, Project.ListProjectResourcesCriteria>>any(), Mockito.anyBoolean(), Mockito.anyBoolean());
+        Assert.assertThrows(CloudRuntimeException.class, () -> kubernetesClusterManager.listKubernetesClusters(cmd));
+        return searchProjectId.get(0);
+    }
+
+    @Test
+    public void listKubernetesClustersByIdSearchesTheProjectOfTheClusterForAUser() {
+        Assert.assertEquals(Long.valueOf(9L), listKubernetesClustersSearchProjectId(Account.Type.NORMAL, 1L, null, null, null));
+    }
+
+    @Test
+    public void listKubernetesClustersKeepsOtherSearchesUnchanged() {
+        Assert.assertEquals(Long.valueOf(3L), listKubernetesClustersSearchProjectId(Account.Type.NORMAL, 1L, null, null, 3L));
+        Assert.assertNull(listKubernetesClustersSearchProjectId(Account.Type.NORMAL, 1L, "user", null, null));
+        Assert.assertNull(listKubernetesClustersSearchProjectId(Account.Type.NORMAL, 1L, null, 2L, null));
+        Assert.assertNull(listKubernetesClustersSearchProjectId(Account.Type.NORMAL, null, null, null, null));
+        Assert.assertNull(listKubernetesClustersSearchProjectId(Account.Type.DOMAIN_ADMIN, 1L, null, null, null));
+        Assert.assertNull(listKubernetesClustersSearchProjectId(Account.Type.ADMIN, 1L, null, null, null));
     }
 }

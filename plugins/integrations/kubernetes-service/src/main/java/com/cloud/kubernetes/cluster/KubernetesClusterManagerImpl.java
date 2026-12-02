@@ -2089,6 +2089,27 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         return false;
     }
 
+    /**
+     * The project of a project-owned cluster the caller may list, so that a lookup by id finds the cluster without
+     * projectid. The cluster autoscaler looks its cluster up by id only, with the key of a project member.
+     */
+    protected Long getProjectIdOfClusterIfAccessible(Account caller, long clusterId) {
+        KubernetesClusterVO cluster = kubernetesClusterDao.findById(clusterId);
+        if (cluster == null) {
+            return null;
+        }
+        Project project = projectManager.findByProjectAccountId(cluster.getAccountId());
+        if (project == null) {
+            return null;
+        }
+        try {
+            accountManager.checkAccess(caller, SecurityChecker.AccessType.ListEntry, false, cluster);
+        } catch (PermissionDeniedException e) {
+            return null;
+        }
+        return project.getId();
+    }
+
     @Override
     public ListResponse<KubernetesClusterResponse> listKubernetesClusters(ListKubernetesClustersCmd cmd) {
         if (!KubernetesServiceEnabled.value()) {
@@ -2104,7 +2125,12 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         List<KubernetesClusterResponse> responsesList = new ArrayList<KubernetesClusterResponse>();
         List<Long> permittedAccounts = new ArrayList<Long>();
         Ternary<Long, Boolean, Project.ListProjectResourcesCriteria> domainIdRecursiveListProject = new Ternary<Long, Boolean, Project.ListProjectResourcesCriteria>(cmd.getDomainId(), cmd.isRecursive(), null);
-        accountManager.buildACLSearchParameters(caller, clusterId, cmd.getAccountName(), cmd.getProjectId(), permittedAccounts, domainIdRecursiveListProject, cmd.listAll(), false);
+        Long projectId = cmd.getProjectId();
+        if (projectId == null && clusterId != null && cmd.getAccountName() == null && cmd.getDomainId() == null
+                && caller.getType() == Account.Type.NORMAL) {
+            projectId = getProjectIdOfClusterIfAccessible(caller, clusterId);
+        }
+        accountManager.buildACLSearchParameters(caller, clusterId, cmd.getAccountName(), projectId, permittedAccounts, domainIdRecursiveListProject, cmd.listAll(), false);
         Long domainId = domainIdRecursiveListProject.first();
         Boolean isRecursive = domainIdRecursiveListProject.second();
         Project.ListProjectResourcesCriteria listProjectResourcesCriteria = domainIdRecursiveListProject.third();
