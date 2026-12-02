@@ -815,4 +815,61 @@ public class OAuth2AuthManagerImplTest {
         Assert.assertTrue(result.isEmpty());
     }
 
+    @Test
+    public void testVerifySecretCodeAndFetchEmailPassesTheNonceToTheProvider() {
+        org.apache.cloudstack.auth.UserOAuth2Authenticator authenticator = Mockito.mock(org.apache.cloudstack.auth.UserOAuth2Authenticator.class);
+        Mockito.doReturn(authenticator).when(_authManager).getUserOAuth2AuthenticationProvider("corp-idp", 5L);
+        when(authenticator.verifySecretCodeAndFetchEmail("code", 5L, "corp-idp", "nonce-1")).thenReturn("user@example.com");
+
+        assertEquals("user@example.com", _authManager.verifySecretCodeAndFetchEmail("code", "corp-idp", 5L, "nonce-1"));
+    }
+
+    @Test
+    public void testVerifySecretCodeAndFetchEmailWithoutANonce() {
+        org.apache.cloudstack.auth.UserOAuth2Authenticator authenticator = Mockito.mock(org.apache.cloudstack.auth.UserOAuth2Authenticator.class);
+        Mockito.doReturn(authenticator).when(_authManager).getUserOAuth2AuthenticationProvider("corp-idp", 5L);
+        when(authenticator.verifySecretCodeAndFetchEmail("code", 5L, "corp-idp", null)).thenReturn("user@example.com");
+
+        assertEquals("user@example.com", _authManager.verifySecretCodeAndFetchEmail("code", "corp-idp", 5L));
+    }
+
+    private OauthProviderVO registerOidcProvider(org.apache.cloudstack.auth.UserOAuth2Authenticator authenticator, String authorizeUrl) {
+        OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.put("oidc", authenticator);
+        try {
+            when(_authManager.isOAuthPluginEnabled(Mockito.nullable(Long.class))).thenReturn(true);
+            RegisterOAuthProviderCmd cmd = Mockito.mock(RegisterOAuthProviderCmd.class);
+            when(cmd.getProvider()).thenReturn("corp-idp");
+            when(cmd.getType()).thenReturn("oidc");
+            when(cmd.getIssuerUrl()).thenReturn("https://idp.example.com");
+            when(cmd.getAuthorizeUrl()).thenReturn(authorizeUrl);
+            when(_oauthProviderDao.findByProviderAndDomain(Mockito.anyString(), Mockito.isNull())).thenReturn(null);
+            org.mockito.ArgumentCaptor<OauthProviderVO> captor = org.mockito.ArgumentCaptor.forClass(OauthProviderVO.class);
+            when(_oauthProviderDao.persist(captor.capture())).thenReturn(new OauthProviderVO());
+
+            _authManager.registerOauthProvider(cmd);
+            return captor.getValue();
+        } finally {
+            OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.remove("oidc");
+        }
+    }
+
+    @Test
+    public void testRegisterDiscoversTheAuthorizeEndpointFromTheIssuer() {
+        org.apache.cloudstack.auth.UserOAuth2Authenticator authenticator = Mockito.mock(org.apache.cloudstack.auth.UserOAuth2Authenticator.class);
+        when(authenticator.discoverAuthorizeEndpoint("https://idp.example.com")).thenReturn("https://idp.example.com/authorize");
+
+        OauthProviderVO saved = registerOidcProvider(authenticator, null);
+
+        assertEquals("https://idp.example.com/authorize", saved.getAuthorizeUrl());
+    }
+
+    @Test
+    public void testRegisterKeepsAGivenAuthorizeUrl() {
+        org.apache.cloudstack.auth.UserOAuth2Authenticator authenticator = Mockito.mock(org.apache.cloudstack.auth.UserOAuth2Authenticator.class);
+
+        OauthProviderVO saved = registerOidcProvider(authenticator, "https://idp.example.com/custom-authorize");
+
+        assertEquals("https://idp.example.com/custom-authorize", saved.getAuthorizeUrl());
+        verify(authenticator, Mockito.never()).discoverAuthorizeEndpoint(Mockito.anyString());
+    }
 }

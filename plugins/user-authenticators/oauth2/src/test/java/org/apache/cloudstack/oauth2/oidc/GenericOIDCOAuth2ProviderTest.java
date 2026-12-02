@@ -654,4 +654,25 @@ public class GenericOIDCOAuth2ProviderTest {
         return new JwsJwtCompactProducer(headers, claims)
                 .signWith(JwsUtils.getPrivateKeySignatureProvider(keys.getPrivate(), SignatureAlgorithm.RS256));
     }
+
+    @Test
+    public void testDiscoverAuthorizeEndpointReadsTheDiscoveryDocument() {
+        Mockito.doReturn(metadata()).when(provider).discover(ISSUER);
+
+        assertEquals(ISSUER + "/authorize", provider.discoverAuthorizeEndpoint(" " + ISSUER + " "));
+    }
+
+    @Test
+    public void testDiscoverAuthorizeEndpointWithoutAnIssuer() {
+        assertNull(provider.discoverAuthorizeEndpoint(" "));
+        Mockito.verify(provider, Mockito.never()).discover(Mockito.anyString());
+    }
+
+    @Test
+    public void testVerifySecretCodeAndFetchEmailPassesTheNonce() {
+        Mockito.when(oauthProviderDao.findByProviderAndDomainWithGlobalFallback(REGISTRATION, null)).thenReturn(registration);
+        Mockito.doReturn("user@example.com").when(provider).resolveEmail(registration, "code", "nonce-1");
+
+        assertEquals("user@example.com", provider.verifySecretCodeAndFetchEmail("code", null, REGISTRATION, "nonce-1"));
+    }
 }
