@@ -16,31 +16,49 @@
 # specific language governing permissions and limitations
 # under the License.
 
-(/opt/bin/kubectl get pods -A | grep cloudstack-csi-controller) && exit 0
+KUBECTL=/opt/bin/kubectl
+TARGET_DIR="/opt/csi"
+CRDS="$TARGET_DIR/snapshot-crds.yaml"
+MANIFEST="$TARGET_DIR/manifest.yaml"
 
-if [ -e /opt/csi/snapshot-crds.yaml ]; then
-    /opt/bin/kubectl apply -f /opt/csi/snapshot-crds.yaml
-    sleep 5
-    /opt/bin/kubectl apply -f /opt/csi/manifest.yaml
-    exit 0
-else
-    TARGET_DIR="/opt/csi"
+# Used only when the binaries ISO had no CSI manifests
+CSI_URL="https://github.com/cloudstack/cloudstack-csi-driver/releases/download/v3.0.0"
+CSI_FILES=(
+  "snapshot-crds.yaml 52cadf0a145f4d57e6076f82dc8d657dbce71d07d92cc9ba9a518beeef753f8f"
+  "manifest.yaml 9b6d41d278f19642b4c945795d362214fb590b9979bf1a616a286dbceef98339"
+)
+
+if [ ! -e "$CRDS" ] || [ ! -e "$MANIFEST" ]; then
+    echo "Downloading the CloudStack CSI driver manifests"
     mkdir -p "$TARGET_DIR"
-    CSI_URLS=(
-      "https://github.com/cloudstack/cloudstack-csi-driver/releases/download/v3.0.0/snapshot-crds.yaml"
-      "https://github.com/cloudstack/cloudstack-csi-driver/releases/download/v3.0.0/manifest.yaml"
-    )
-    for url in "${CSI_URLS[@]}"; do
-        filename=$(basename "$url")
-
-        curl -sSL ${url} -o ${TARGET_DIR}/${filename}
-        if [ $? -ne 0 ]; then
+    trap 'rm -f "$TARGET_DIR"/*.tmp.$$' EXIT
+    for file in "${CSI_FILES[@]}"; do
+        read -r filename sha256 <<< "$file"
+        if ! curl -fsSL --connect-timeout 10 --max-time 15 "$CSI_URL/$filename" -o "$TARGET_DIR/$filename.tmp.$$"; then
           echo "Unable to connect to the internet to download the relevant files to install and setup CloudStack CSI driver"
           exit 1
-        else
-          /opt/bin/kubectl apply -f /opt/csi/snapshot-crds.yaml
-          /opt/bin/kubectl apply -f /opt/csi/manifest.yaml
-          exit 0
+        fi
+        if ! echo "$sha256  $TARGET_DIR/$filename.tmp.$$" | sha256sum -c --status; then
+          echo "$CSI_URL/$filename does not have the expected checksum $sha256"
+          exit 1
         fi
     done
+    for file in "${CSI_FILES[@]}"; do
+        read -r filename _ <<< "$file"
+        mv -f "$TARGET_DIR/$filename.tmp.$$" "$TARGET_DIR/$filename"
+    done
 fi
+
+# The v3.0.0 manifest ends a line with its document separator, which merges two documents
+sed -i '/^[[:space:]]*#/!s/^\(.*[^-[:space:]]\)---$/\1\n---/' "$MANIFEST"
+
+# Check every object, not only the controller: a failed apply leaves the rest in place, and the retry must apply again
+echo "Checking the CloudStack CSI driver objects"
+if $KUBECTL get --request-timeout=20s -f "$CRDS" -f "$MANIFEST" >/dev/null 2>&1; then
+    echo "CloudStack CSI driver already deployed"
+    exit 0
+fi
+
+$KUBECTL apply --request-timeout=20s -f "$CRDS"
+$KUBECTL wait --for condition=established --timeout=20s -f "$CRDS"
+$KUBECTL apply --request-timeout=20s -f "$MANIFEST"
