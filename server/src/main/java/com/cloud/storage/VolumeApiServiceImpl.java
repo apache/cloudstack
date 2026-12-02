@@ -4074,9 +4074,9 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         return volService.takeSnapshot(volume);
     }
 
-    private boolean isOperationSupported(VMTemplateVO template, UserVmVO userVm) {
+    boolean isOperationSupported(VMTemplateVO template, UserVmVO userVm) {
         if (template != null && template.getTemplateType() == Storage.TemplateType.SYSTEM &&
-                (userVm == null || !UserVmManager.CKS_NODE.equals(userVm.getUserVmType()) || !UserVmManager.SHAREDFSVM.equals(userVm.getUserVmType()))) {
+                (userVm == null || (!UserVmManager.CKS_NODE.equals(userVm.getUserVmType()) && !UserVmManager.SHAREDFSVM.equals(userVm.getUserVmType())))) {
             return false;
         }
         return true;
