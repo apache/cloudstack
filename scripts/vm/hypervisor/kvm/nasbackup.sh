@@ -778,9 +778,9 @@ backup_running_vm_pull() {
   # End the pull job. Aborting the active job is how a pull backup finishes (there is no
   # backup-end command): libvirt tears down the NBD server and releases the scratch devices,
   # which the agent then deletes. The data already pulled is a complete backup, so from here
-  # on a failure must no longer discard it. Hand EXIT back to the StorPool safety net.
+  # on a failure must no longer discard it. Hand EXIT back to the script's own handler.
   trap - INT TERM HUP
-  trap sp_cleanup_backup_source_disks EXIT
+  trap on_script_exit EXIT
   if ! abort_backup_job; then
     log -e "warning: failed to end (domjobabort) backup job for $VM"
   fi
@@ -904,14 +904,15 @@ sp_create_backup_source_disk() {
 import sys, json
 try:
     data = json.load(sys.stdin)
-    gid = data.get("globalId")
+    # The created volume is reported as data.name, in its "~globalId" form.
+    gid = (data.get("name") or "").lstrip("~")
 except Exception:
     gid = None
 if not gid:
     sys.exit(1)
 print(gid)
 ' <<< "$resp" 2>>"$logFile") || {
-    log -ne "StorPool: VolumeCreate baseOn=$base_on returned no globalId, response: $resp -- the volume was created but its name could not be parsed; it must be found (tag cs=backup, baseOn=$base_on) and deleted manually to avoid an orphaned volume"
+    log -ne "StorPool: VolumeCreate baseOn=$base_on returned no volume name, response: $resp -- the volume was created but its name could not be parsed; it must be found (tag cs=backup, baseOn=$base_on) and deleted manually to avoid an orphaned volume"
     echo "StorPool did not return a volume name when cloning $base_on for backup" >&2
     return 1
   }
@@ -952,7 +953,14 @@ sp_cleanup_backup_source_disks() {
   done
   SP_CLEANUP_VOLUMES=()
 }
-trap sp_cleanup_backup_source_disks EXIT
+
+# The script's only EXIT handler: a second "trap ... EXIT" would replace it, so every cleanup
+# that must run on any exit goes here. The pull-mode path swaps in its own handler (which runs
+# these cleanups as well) while its job is active, then restores this one.
+on_script_exit() {
+  sp_cleanup_backup_source_disks
+  rbd_cleanup_keyfile
+}
 
 backup_running_vm() {
   mount_operation
@@ -1610,10 +1618,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# The cephx key file is written to /tmp for the lifetime of an rbd call. cleanup() removes it,
-# but only the failure paths call cleanup, so leave its removal to the shell as well: every exit
-# from here on drops the key, including the ones that end the script without reaching cleanup.
-trap rbd_cleanup_keyfile EXIT
+# The cephx key file is written to /tmp for the lifetime of an rbd call, and StorPool backup
+# source volumes live until their disk is copied. cleanup() only runs on the failure paths, so
+# leave their removal to the shell as well: every exit from here on drops the key and deletes
+# any StorPool clone still registered, including the exits that never reach cleanup.
+trap on_script_exit EXIT
 
 # Perform initial environment sanity checks (QEMU/libvirt version).
 sanity_checks

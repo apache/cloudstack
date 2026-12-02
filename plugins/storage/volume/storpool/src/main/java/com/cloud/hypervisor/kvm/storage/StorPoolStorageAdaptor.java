@@ -481,7 +481,7 @@ public class StorPoolStorageAdaptor implements StorageAdaptor {
             throw new CloudRuntimeException("Encrypted StorPool volumes are not supported");
         }
 
-        if (!PhysicalDiskFormat.RAW.equals(format)) {
+        if (format != null && !PhysicalDiskFormat.RAW.equals(format)) {
             throw new CloudRuntimeException(String.format("StorPool volumes can only be created as RAW, %s was requested", format));
         }
 
