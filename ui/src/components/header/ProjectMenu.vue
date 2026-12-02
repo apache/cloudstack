@@ -28,12 +28,13 @@
       defaultIcon="project-outlined"
       :pageSize="100"
       :selectFirstOption="shouldHideDefaultView"
-      @change-option="changeProject"/>
+      @change-option="changeProject"
+      @options-loaded="onProjectsLoaded($event)"
+    />
   </span>
 </template>
 
 <script>
-import { getAPI } from '@/api'
 import InfiniteScrollSelect from '@/components/widgets/InfiniteScrollSelect'
 import eventBus from '@/config/eventBus'
 
@@ -46,17 +47,17 @@ export default {
     return {
       selectedProjectId: null,
       availableProjects: [],
+      projectsLoaded: false,
       timestamp: new Date().getTime()
     }
   },
   created () {
-    this.listUserAvailableProjects()
-    this.selectedProjectId = this.$store.getters?.project?.id || this.defaultOption?.id
+    this.selectedProjectId = this.$store.getters?.project?.id ?? this.defaultOption?.id ?? null
     this.$store.dispatch('ToggleTheme', this.selectedProjectId ? 'dark' : 'light')
   },
   computed: {
     shouldHideDefaultView () {
-      return this.$store.getters.features.disabledefaultview && this.availableProjects.length > 0
+      return this.projectsLoaded && this.$store.getters.features.disabledefaultview && this.availableProjects.length > 0
     },
     isDisabled () {
       return !('listProjects' in this.$store.getters.apis)
@@ -64,7 +65,7 @@ export default {
     defaultOption () {
       const isDefaultViewDisabled = this.shouldHideDefaultView
 
-      if (isDefaultViewDisabled) {
+      if (!this.projectsLoaded || isDefaultViewDisabled) {
         return null
       }
 
@@ -87,7 +88,6 @@ export default {
     )
     eventBus.on('projects-updated', () => {
       this.timestamp = new Date().getTime()
-      this.listUserAvailableProjects()
     })
   },
   beforeUnmount () {
@@ -105,17 +105,13 @@ export default {
         this.$router.push({ name: 'dashboard' })
       }
     },
-    listUserAvailableProjects () {
-      getAPI('listProjects', { details: 'min', listall: true })
-        .then((response) => {
-          this.availableProjects = response.listprojectsresponse?.project || []
-          if (this.shouldHideDefaultView && !this.$store.getters.project?.id) {
-            this.selectedProjectId = null
-          }
-        })
-        .catch((error) => {
-          this.$notifyError(error)
-        })
+    onProjectsLoaded (options) {
+      this.availableProjects = options.filter(project => project.id !== 0)
+      this.projectsLoaded = true
+
+      if (this.selectedProjectId == null && this.defaultOption) {
+        this.selectedProjectId = this.defaultOption.id
+      }
     }
   }
 }

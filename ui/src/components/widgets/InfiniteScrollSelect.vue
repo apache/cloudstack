@@ -243,7 +243,7 @@ export default {
       }
     }
   },
-  emits: ['update:value', 'change-option-value', 'change-option'],
+  emits: ['update:value', 'change-option-value', 'change-option', 'options-loaded'],
   methods: {
     async fetchItems () {
       if (this.successiveFetches === 0 && this.loading) return
@@ -273,6 +273,7 @@ export default {
             this.options.push(opt)
           }
         })
+        this.$emit('options-loaded', this.options)
         this.page++
         this.checkAndFetchPreselectedOption()
       }).catch(error => {
