@@ -441,4 +441,24 @@ public class KubernetesClusterManagerImplTest {
         String cksClusterPreferredArch = kubernetesClusterManager.getCksClusterPreferredArch(systemVMArch, cksIso);
         Assert.assertEquals(CPU.CPUArch.amd64.getType(), cksClusterPreferredArch);
     }
+
+    @Test
+    public void testValidateDockerRegistryParamsValidUrl() {
+        kubernetesClusterManager.validateDockerRegistryParams("user", "pass", "https://registry.example.com:5000/v2/");
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateDockerRegistryParamsUrlWithNewline() {
+        kubernetesClusterManager.validateDockerRegistryParams("user", "pass", "https://registry.example.com/x\n");
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateDockerRegistryParamsUrlWithoutScheme() {
+        kubernetesClusterManager.validateDockerRegistryParams("user", "pass", "registry.example.com");
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateDockerRegistryParamsUrlWithQuote() {
+        kubernetesClusterManager.validateDockerRegistryParams("user", "pass", "https://registry.example.com/a\"b");
+    }
 }
