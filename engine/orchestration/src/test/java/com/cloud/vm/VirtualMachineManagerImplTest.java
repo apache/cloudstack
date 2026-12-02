@@ -136,6 +136,7 @@ import com.cloud.host.HostVO;
 import com.cloud.host.dao.HostDao;
 import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
+import com.cloud.hypervisor.HypervisorGuru;
 import com.cloud.hypervisor.HypervisorGuruManager;
 import com.cloud.network.NetworkService;
 import com.cloud.network.dao.NetworkDao;
@@ -2468,6 +2469,160 @@ public class VirtualMachineManagerImplTest {
                 .thenReturn(new com.cloud.agent.api.UnsupportedAnswer(null, "unsupported command"));
 
         Assert.assertNull(virtualMachineManagerImpl.computeClusterCpuBaseline(5L));
+    }
+
+    @Test
+    public void orchestrateStartAppliesTheClusterCpuBaselineBeforeBuildingTheStartCommand() throws Exception {
+        VMInstanceVO vmInstance = new VMInstanceVO();
+        ReflectionTestUtils.setField(vmInstance, "id", 1L);
+        ReflectionTestUtils.setField(vmInstance, "accountId", 1L);
+        ReflectionTestUtils.setField(vmInstance, "uuid", "vm-uuid");
+        ReflectionTestUtils.setField(vmInstance, "serviceOfferingId", 2L);
+        ReflectionTestUtils.setField(vmInstance, "instanceName", "myVm");
+        ReflectionTestUtils.setField(vmInstance, "hostId", 2L);
+        ReflectionTestUtils.setField(vmInstance, "type", VirtualMachine.Type.User);
+        ReflectionTestUtils.setField(vmInstance, "dataCenterId", 1L);
+        ReflectionTestUtils.setField(vmInstance, "hypervisorType", HypervisorType.KVM);
+
+        VirtualMachineGuru vmGuru = mock(VirtualMachineGuru.class);
+        User user = mock(User.class);
+        Account account = mock(Account.class);
+        Account owner = mock(Account.class);
+        ReservationContext ctx = mock(ReservationContext.class);
+        ItWorkVO work = mock(ItWorkVO.class);
+        ServiceOfferingVO serviceOffering = mock(ServiceOfferingVO.class);
+        VirtualMachineTemplate template = mock(VirtualMachineTemplate.class);
+        when(template.isDeployAsIs()).thenReturn(false);
+
+        DataCenterDeployment plan = mock(DataCenterDeployment.class);
+        when(plan.getDataCenterId()).thenReturn(1L);
+        when(plan.getPodId()).thenReturn(1L);
+        Map<VirtualMachineProfile.Param, Object> params = new HashMap<>();
+        DeploymentPlanner planner = mock(DeploymentPlanner.class);
+
+        when(vmInstanceDaoMock.findByUuid("vm-uuid")).thenReturn(vmInstance);
+        doReturn(vmGuru).when(virtualMachineManagerImpl).getVmGuru(vmInstance);
+        Ternary<VMInstanceVO, ReservationContext, ItWorkVO> start = new Ternary<>(vmInstance, ctx, work);
+        Mockito.doReturn(start).when(virtualMachineManagerImpl).changeToStartState(vmGuru, vmInstance, user, account, owner, serviceOffering, template);
+        when(ctx.getJournal()).thenReturn(Mockito.mock(Journal.class));
+        when(serviceOfferingDaoMock.findById(vmInstance.getId(), vmInstance.getServiceOfferingId())).thenReturn(serviceOffering);
+        when(_entityMgr.findById(Account.class, vmInstance.getAccountId())).thenReturn(owner);
+        when(_entityMgr.findByIdIncludingRemoved(VirtualMachineTemplate.class, vmInstance.getTemplateId())).thenReturn(template);
+
+        Host destHost = mock(Host.class);
+        when(destHost.getId()).thenReturn(1L);
+        Pod destPod = mock(Pod.class);
+        when(destPod.getId()).thenReturn(2L);
+        Cluster cluster = mock(Cluster.class);
+        when(cluster.getId()).thenReturn(1L);
+        DeployDestination dest = mock(DeployDestination.class);
+        when(dest.getHost()).thenReturn(destHost);
+        when(dest.getPod()).thenReturn(destPod);
+        when(dest.getCluster()).thenReturn(cluster);
+        when(_dpMgr.planDeployment(any(VirtualMachineProfileImpl.class), any(DataCenterDeployment.class), any(ExcludeList.class), any(DeploymentPlanner.class))).thenReturn(dest);
+        doNothing().when(virtualMachineManagerImpl).checkIfTemplateNeededForCreatingVmVolumes(vmInstance);
+        doReturn(false).when(virtualMachineManagerImpl).areAllVolumesAllocated(Mockito.anyLong());
+
+        ClusterDetailsVO cluster_detail_cpu = mock(ClusterDetailsVO.class);
+        ClusterDetailsVO cluster_detail_ram = mock(ClusterDetailsVO.class);
+        when(_clusterDetailsDao.findDetail(1L, VmDetailConstants.CPU_OVER_COMMIT_RATIO)).thenReturn(cluster_detail_cpu);
+        when(_clusterDetailsDao.findDetail(1L, VmDetailConstants.MEMORY_OVER_COMMIT_RATIO)).thenReturn(cluster_detail_ram);
+        when(vmInstanceDetailsDao.findDetail(anyLong(), Mockito.anyString())).thenReturn(null);
+        when(cluster_detail_cpu.getValue()).thenReturn("1.0");
+        when(cluster_detail_ram.getValue()).thenReturn("1.0");
+
+        when(_workDao.updateStep(any(), any())).thenReturn(true);
+        when(_stateMachine.transitTo(vmInstance, VirtualMachine.Event.OperationRetry, new Pair(vmInstance.getHostId(), 1L), vmInstanceDaoMock)).thenReturn(true);
+        when(_stateMachine.transitTo(vmInstance, VirtualMachine.Event.OperationFailed, new Pair(vmInstance.getHostId(), null), vmInstanceDaoMock)).thenReturn(true);
+
+        HypervisorGuru hvGuru = mock(HypervisorGuru.class);
+        VirtualMachineTO vmTO = mock(VirtualMachineTO.class);
+        when(_hvGuruMgr.getGuru(HypervisorType.KVM)).thenReturn(hvGuru);
+        when(hvGuru.implement(any(VirtualMachineProfile.class))).thenReturn(vmTO);
+        doNothing().when(virtualMachineManagerImpl).checkAndAttemptMigrateVmAcrossCluster(any(), any(), any());
+        doNothing().when(virtualMachineManagerImpl).updateVmMetadataManufacturerAndProduct(vmTO, vmInstance);
+        doNothing().when(virtualMachineManagerImpl).setVmNetworkDetails(vmInstance, vmTO);
+        doNothing().when(virtualMachineManagerImpl).applyClusterCpuBaseline(vmTO, vmInstance, dest);
+        when(networkOrchestrationServiceMock.getSystemVMAccessDetails(vmInstance)).thenThrow(new CloudRuntimeException("stop after the CPU baseline"));
+        doReturn(new Pair<>(true, null)).when(virtualMachineManagerImpl).cleanup(any(), any(), any(), any(), Mockito.anyBoolean());
+
+        CallContext callContext = mock(CallContext.class);
+        when(callContext.getCallingAccount()).thenReturn(account);
+        when(callContext.getCallingUser()).thenReturn(user);
+        try (MockedStatic<CallContext> ignored = Mockito.mockStatic(CallContext.class)) {
+            when(CallContext.current()).thenReturn(callContext);
+
+            CloudRuntimeException e = assertThrows(CloudRuntimeException.class,
+                    () -> virtualMachineManagerImpl.orchestrateStart("vm-uuid", params, plan, planner));
+            assertEquals("stop after the CPU baseline", e.getMessage());
+        }
+
+        verify(virtualMachineManagerImpl).applyClusterCpuBaseline(vmTO, vmInstance, dest);
+    }
+
+    private HostVO upKvmHost(long id) {
+        HostVO host = mock(HostVO.class);
+        when(host.getStatus()).thenReturn(com.cloud.host.Status.Up);
+        when(host.getHypervisorType()).thenReturn(HypervisorType.KVM);
+        when(host.getId()).thenReturn(id);
+        return host;
+    }
+
+    @Test
+    public void computeClusterCpuBaselineSkipsHostsThatAreNotUpOrNotKvm() throws Exception {
+        HostVO down = mock(HostVO.class);
+        when(down.getStatus()).thenReturn(com.cloud.host.Status.Down);
+        HostVO vmware = mock(HostVO.class);
+        when(vmware.getStatus()).thenReturn(com.cloud.host.Status.Up);
+        when(vmware.getHypervisorType()).thenReturn(HypervisorType.VMware);
+        doReturn(Arrays.asList(down, vmware)).when(hostDaoMock).findByClusterId(5L, Host.Type.Routing);
+
+        Assert.assertNull(virtualMachineManagerImpl.computeClusterCpuBaseline(5L));
+        verify(agentManagerMock, never()).send(anyLong(), any(Command.class));
+    }
+
+    @Test
+    public void computeClusterCpuBaselineRunsOnTheFirstAnsweringHostWithAllCollectedCpus() throws Exception {
+        HostVO unreachable = upKvmHost(10L);
+        HostVO first = upKvmHost(11L);
+        HostVO second = upKvmHost(12L);
+        HostVO silent = upKvmHost(13L);
+        HostVO blank = upKvmHost(14L);
+        doReturn(Arrays.asList(unreachable, first, second, silent, blank)).when(hostDaoMock).findByClusterId(5L, Host.Type.Routing);
+        when(agentManagerMock.send(eq(10L), any(com.cloud.agent.api.GetHostCpuModelCommand.class))).thenThrow(AgentUnavailableException.class);
+        when(agentManagerMock.send(eq(11L), any(com.cloud.agent.api.GetHostCpuModelCommand.class)))
+                .thenReturn(new com.cloud.agent.api.Answer(null, true, "<cpu><model>Skylake-Server</model></cpu>"));
+        when(agentManagerMock.send(eq(12L), any(com.cloud.agent.api.GetHostCpuModelCommand.class)))
+                .thenReturn(new com.cloud.agent.api.Answer(null, true, "<cpu><model>Cascadelake-Server</model></cpu>"));
+        when(agentManagerMock.send(eq(13L), any(com.cloud.agent.api.GetHostCpuModelCommand.class))).thenReturn(null);
+        when(agentManagerMock.send(eq(14L), any(com.cloud.agent.api.GetHostCpuModelCommand.class)))
+                .thenReturn(new com.cloud.agent.api.Answer(null, true, " "));
+        when(agentManagerMock.send(eq(11L), any(com.cloud.agent.api.BaselineCpuCommand.class)))
+                .thenReturn(new com.cloud.agent.api.Answer(null, true, "<cpu mode='custom'><model fallback='allow'>Skylake-Server</model></cpu>"));
+
+        Assert.assertEquals("Skylake-Server", virtualMachineManagerImpl.computeClusterCpuBaseline(5L));
+
+        ArgumentCaptor<Command> sent = ArgumentCaptor.forClass(Command.class);
+        verify(agentManagerMock, times(2)).send(eq(11L), sent.capture());
+        com.cloud.agent.api.BaselineCpuCommand baseline = (com.cloud.agent.api.BaselineCpuCommand) sent.getAllValues().get(1);
+        assertEquals(Arrays.asList("<cpu><model>Skylake-Server</model></cpu>", "<cpu><model>Cascadelake-Server</model></cpu>"), baseline.getHostCpuXmls());
+        verify(agentManagerMock, never()).send(eq(12L), any(com.cloud.agent.api.BaselineCpuCommand.class));
+    }
+
+    @Test
+    public void computeClusterCpuBaselineReturnsNullWhenTheBaselineFailsOrTimesOut() throws Exception {
+        HostVO host = upKvmHost(11L);
+        doReturn(Arrays.asList(host)).when(hostDaoMock).findByClusterId(5L, Host.Type.Routing);
+        when(agentManagerMock.send(eq(11L), any(com.cloud.agent.api.GetHostCpuModelCommand.class)))
+                .thenReturn(new com.cloud.agent.api.Answer(null, true, "<cpu><model>Skylake-Server</model></cpu>"));
+        when(agentManagerMock.send(eq(11L), any(com.cloud.agent.api.BaselineCpuCommand.class)))
+                .thenReturn(new com.cloud.agent.api.Answer(null, false, "error: failed to compute baseline CPU"), (com.cloud.agent.api.Answer) null)
+                .thenThrow(OperationTimedoutException.class);
+
+        Assert.assertNull(virtualMachineManagerImpl.computeClusterCpuBaseline(5L));
+        Assert.assertNull(virtualMachineManagerImpl.computeClusterCpuBaseline(5L));
+        Assert.assertNull(virtualMachineManagerImpl.computeClusterCpuBaseline(5L));
+        verify(agentManagerMock, times(3)).send(eq(11L), any(com.cloud.agent.api.BaselineCpuCommand.class));
     }
 
     @Test

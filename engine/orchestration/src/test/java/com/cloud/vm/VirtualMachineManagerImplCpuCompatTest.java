@@ -30,6 +30,8 @@ import org.mockito.junit.MockitoJUnitRunner;
 import com.cloud.agent.AgentManager;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.CheckCpuCompatibilityCommand;
+import com.cloud.exception.AgentUnavailableException;
+import com.cloud.exception.OperationTimedoutException;
 import com.cloud.host.HostVO;
 import com.cloud.host.Status;
 import com.cloud.host.dao.HostDao;
@@ -108,6 +110,41 @@ public class VirtualMachineManagerImplCpuCompatTest {
         Mockito.when(_hostDao.findByClusterId(2L, com.cloud.host.Host.Type.Routing)).thenReturn(Arrays.asList(host));
         Mockito.when(_agentMgr.send(Mockito.eq(10L), Mockito.any(CheckCpuCompatibilityCommand.class)))
                 .thenReturn(new com.cloud.agent.api.UnsupportedAnswer(null, "unsupported command"));
+
+        Assert.assertTrue(vmm.findHostsIncompatibleWithCpuModel(2L, "Haswell-noTSX").isEmpty());
+    }
+
+    @Test
+    public void skipsHostsThatAreNotUpOrNotKvm() {
+        HostVO down = Mockito.mock(HostVO.class);
+        Mockito.when(down.getStatus()).thenReturn(Status.Down);
+        HostVO vmware = Mockito.mock(HostVO.class);
+        Mockito.when(vmware.getStatus()).thenReturn(Status.Up);
+        Mockito.when(vmware.getHypervisorType()).thenReturn(HypervisorType.VMware);
+        Mockito.when(_hostDao.findByClusterId(2L, com.cloud.host.Host.Type.Routing)).thenReturn(Arrays.asList(down, vmware));
+
+        Assert.assertTrue(vmm.findHostsIncompatibleWithCpuModel(2L, "Haswell-noTSX").isEmpty());
+        Mockito.verifyNoInteractions(_agentMgr);
+    }
+
+    @Test
+    public void unreachableHostsAreSkipped() throws Exception {
+        HostVO unavailable = kvmHostUp(10L, "host-a");
+        HostVO timedOut = kvmHostUp(11L, "host-b");
+        Mockito.when(_hostDao.findByClusterId(2L, com.cloud.host.Host.Type.Routing)).thenReturn(Arrays.asList(unavailable, timedOut));
+        Mockito.when(_agentMgr.send(Mockito.eq(10L), Mockito.any(CheckCpuCompatibilityCommand.class)))
+                .thenThrow(AgentUnavailableException.class);
+        Mockito.when(_agentMgr.send(Mockito.eq(11L), Mockito.any(CheckCpuCompatibilityCommand.class)))
+                .thenThrow(OperationTimedoutException.class);
+
+        Assert.assertTrue(vmm.findHostsIncompatibleWithCpuModel(2L, "Haswell-noTSX").isEmpty());
+    }
+
+    @Test
+    public void hostWithoutAnAnswerIsSkipped() throws Exception {
+        HostVO host = kvmHostUp(10L, "host-a");
+        Mockito.when(_hostDao.findByClusterId(2L, com.cloud.host.Host.Type.Routing)).thenReturn(Arrays.asList(host));
+        Mockito.when(_agentMgr.send(Mockito.eq(10L), Mockito.any(CheckCpuCompatibilityCommand.class))).thenReturn(null);
 
         Assert.assertTrue(vmm.findHostsIncompatibleWithCpuModel(2L, "Haswell-noTSX").isEmpty());
     }

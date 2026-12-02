@@ -18,6 +18,8 @@ package com.cloud.vm;
 
 import static org.mockito.Mockito.when;
 
+import java.util.HashMap;
+
 import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -25,11 +27,22 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.springframework.test.util.ReflectionTestUtils;
 
+import com.cloud.agent.api.MigrateCommand;
+import com.cloud.agent.api.PrepareForMigrationAnswer;
+import com.cloud.agent.api.to.VirtualMachineTO;
+import com.cloud.api.query.dao.UserVmJoinDao;
+import com.cloud.deploy.DeployDestination;
 import com.cloud.host.DetailVO;
 import com.cloud.host.Host;
 import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
+import com.cloud.storage.GuestOSCategoryVO;
+import com.cloud.storage.GuestOSVO;
+import com.cloud.storage.dao.GuestOSCategoryDao;
+import com.cloud.storage.dao.GuestOSDao;
+import com.cloud.vm.dao.VMInstanceDao;
 
 @RunWith(MockitoJUnitRunner.class)
 public class VirtualMachineManagerImplMigrationIpTest {
@@ -124,5 +137,104 @@ public class VirtualMachineManagerImplMigrationIpTest {
         virtualMachineManagerImpl.preflightMigrationNetwork(vm, Mockito.mock(Host.class), "");
 
         Mockito.verify(hostDetailsDao, Mockito.never()).findDetail(Mockito.anyLong(), Mockito.anyString());
+    }
+
+    @Test
+    public void returnsNullForKvmVmWithoutSourceHost() {
+        VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+        when(vm.getHypervisorType()).thenReturn(HypervisorType.KVM);
+        when(vm.getHostId()).thenReturn(null);
+
+        Assert.assertNull(virtualMachineManagerImpl.resolveMigrationIp(vm, Mockito.mock(Host.class)));
+        Mockito.verify(hostDetailsDao, Mockito.never()).findDetail(Mockito.anyLong(), Mockito.anyString());
+    }
+
+    @Test
+    public void preflightSkipsKvmVmWithoutSourceHost() {
+        VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+        when(vm.getHypervisorType()).thenReturn(HypervisorType.KVM);
+        when(vm.getHostId()).thenReturn(null);
+
+        virtualMachineManagerImpl.preflightMigrationNetwork(vm, Mockito.mock(Host.class), null);
+
+        Mockito.verify(hostDetailsDao, Mockito.never()).findDetail(Mockito.anyLong(), Mockito.anyString());
+    }
+
+    @Test
+    public void preflightOnlyChecksSourceWhenSourceHasNoMigrationNetwork() {
+        when(hostDetailsDao.findDetail(SRC, Host.HOST_MIGRATION_IP)).thenReturn(null);
+
+        virtualMachineManagerImpl.preflightMigrationNetwork(kvmVm(), hostWithId(DST), null);
+
+        Mockito.verify(hostDetailsDao).findDetail(SRC, Host.HOST_MIGRATION_IP);
+        Mockito.verifyNoMoreInteractions(hostDetailsDao);
+    }
+
+    @Test
+    public void preflightOnlyChecksSourceWhenSourceMigrationIpBlank() {
+        stubMigrationIp(SRC, " ");
+
+        virtualMachineManagerImpl.preflightMigrationNetwork(kvmVm(), hostWithId(DST), null);
+
+        Mockito.verify(hostDetailsDao).findDetail(SRC, Host.HOST_MIGRATION_IP);
+        Mockito.verifyNoMoreInteractions(hostDetailsDao);
+    }
+
+    private VMInstanceVO kvmVmForMigration() {
+        VMInstanceVO vm = kvmVm();
+        when(vm.getId()).thenReturn(3L);
+        when(vm.getGuestOSId()).thenReturn(4L);
+        when(vm.getInstanceName()).thenReturn("i-2-3-VM");
+        when(vm.getDataCenterId()).thenReturn(1L);
+        return vm;
+    }
+
+    private DeployDestination destinationOn(long hostId) {
+        Host host = hostWithId(hostId);
+        when(host.getPrivateIpAddress()).thenReturn("10.1.1.5");
+        DeployDestination dest = Mockito.mock(DeployDestination.class);
+        when(dest.getHost()).thenReturn(host);
+        return dest;
+    }
+
+    private MigrateCommand buildMigrateCommand(VMInstanceVO vm, DeployDestination dest) {
+        GuestOSVO guestOs = Mockito.mock(GuestOSVO.class);
+        when(guestOs.getCategoryId()).thenReturn(6L);
+        GuestOSDao guestOsDao = Mockito.mock(GuestOSDao.class);
+        when(guestOsDao.findById(4L)).thenReturn(guestOs);
+        GuestOSCategoryVO category = Mockito.mock(GuestOSCategoryVO.class);
+        when(category.getName()).thenReturn("Ubuntu");
+        GuestOSCategoryDao guestOsCategoryDao = Mockito.mock(GuestOSCategoryDao.class);
+        when(guestOsCategoryDao.findById(6L)).thenReturn(category);
+        ReflectionTestUtils.setField(virtualMachineManagerImpl, "_guestOsDao", guestOsDao);
+        ReflectionTestUtils.setField(virtualMachineManagerImpl, "_guestOsCategoryDao", guestOsCategoryDao);
+        ReflectionTestUtils.setField(virtualMachineManagerImpl, "userVmJoinDao", Mockito.mock(UserVmJoinDao.class));
+        ReflectionTestUtils.setField(virtualMachineManagerImpl, "_vmDao", Mockito.mock(VMInstanceDao.class));
+
+        return virtualMachineManagerImpl.buildMigrateCommand(vm, Mockito.mock(VirtualMachineTO.class), dest,
+                Mockito.mock(PrepareForMigrationAnswer.class), new HashMap<>());
+    }
+
+    @Test
+    public void buildMigrateCommandTargetsTheDestinationMigrationIpWhenBothHostsHaveOne() {
+        stubMigrationIp(SRC, "10.0.7.7");
+        stubMigrationIp(DST, "192.0.2.17");
+
+        MigrateCommand command = buildMigrateCommand(kvmVmForMigration(), destinationOn(DST));
+
+        Assert.assertEquals("192.0.2.17", command.getMigrateIp());
+        Assert.assertEquals("10.1.1.5", command.getDestinationIp());
+        Assert.assertEquals("Disabled", command.getMigrationEncryptionPolicy());
+    }
+
+    @Test
+    public void buildMigrateCommandKeepsTheManagementIpWhenTheDestinationHasNoMigrationNetwork() {
+        stubMigrationIp(SRC, "10.0.7.7");
+
+        MigrateCommand command = buildMigrateCommand(kvmVmForMigration(), destinationOn(DST));
+
+        Assert.assertNull(command.getMigrateIp());
+        Assert.assertEquals("10.1.1.5", command.getDestinationIp());
+        Mockito.verify(hostDetailsDao, Mockito.times(2)).findDetail(SRC, Host.HOST_MIGRATION_IP);
     }
 }

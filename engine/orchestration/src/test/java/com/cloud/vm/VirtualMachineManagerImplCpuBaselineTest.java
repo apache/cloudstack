@@ -104,6 +104,58 @@ public class VirtualMachineManagerImplCpuBaselineTest {
     }
 
     @Test
+    public void doesNotOverrideAnExplicitVmCpuModeWithoutModel() {
+        Mockito.doReturn("Haswell-noTSX").when(vmm).getClusterCpuBaselineModel(5L);
+        VirtualMachineTO vmTO = Mockito.mock(VirtualMachineTO.class);
+        Map<String, String> explicit = new HashMap<>();
+        explicit.put(VmDetailConstants.GUEST_CPU_MODE, "host-passthrough");
+        Mockito.when(vmTO.getDetails()).thenReturn(explicit);
+
+        vmm.applyClusterCpuBaseline(vmTO, kvmVm(), destInCluster(5L));
+
+        Mockito.verify(vmTO, Mockito.never()).setDetails(Mockito.anyMap());
+    }
+
+    @Test
+    public void pinsBaselineModelAndKeepsTheOtherVmDetails() {
+        Mockito.doReturn("Haswell-noTSX").when(vmm).getClusterCpuBaselineModel(5L);
+        VirtualMachineTO vmTO = Mockito.mock(VirtualMachineTO.class);
+        Map<String, String> existing = new HashMap<>();
+        existing.put(VmDetailConstants.ROOT_DISK_CONTROLLER, "virtio");
+        Mockito.when(vmTO.getDetails()).thenReturn(existing);
+
+        vmm.applyClusterCpuBaseline(vmTO, kvmVm(), destInCluster(5L));
+
+        ArgumentCaptor<Map<String, String>> captor = ArgumentCaptor.forClass(Map.class);
+        Mockito.verify(vmTO).setDetails(captor.capture());
+        Assert.assertEquals("virtio", captor.getValue().get(VmDetailConstants.ROOT_DISK_CONTROLLER));
+        Assert.assertEquals("Haswell-noTSX", captor.getValue().get(VmDetailConstants.GUEST_CPU_MODEL));
+        Assert.assertNull(existing.get(VmDetailConstants.GUEST_CPU_MODEL));
+    }
+
+    @Test
+    public void ignoresKvmVmWithoutADestinationCluster() {
+        VirtualMachineTO vmTO = Mockito.mock(VirtualMachineTO.class);
+        DeployDestination destWithoutHost = Mockito.mock(DeployDestination.class);
+        Host hostWithoutCluster = Mockito.mock(Host.class);
+        Mockito.when(hostWithoutCluster.getClusterId()).thenReturn(null);
+        DeployDestination destWithoutCluster = Mockito.mock(DeployDestination.class);
+        Mockito.when(destWithoutCluster.getHost()).thenReturn(hostWithoutCluster);
+
+        vmm.applyClusterCpuBaseline(vmTO, kvmVm(), null);
+        vmm.applyClusterCpuBaseline(vmTO, kvmVm(), destWithoutHost);
+        vmm.applyClusterCpuBaseline(vmTO, kvmVm(), destWithoutCluster);
+
+        Mockito.verify(vmm, Mockito.never()).getClusterCpuBaselineModel(Mockito.anyLong());
+        Mockito.verify(vmTO, Mockito.never()).setDetails(Mockito.anyMap());
+    }
+
+    @Test
+    public void clusterCpuBaselineModelDefaultsToBlank() {
+        Assert.assertEquals("", vmm.getClusterCpuBaselineModel(5L));
+    }
+
+    @Test
     public void ignoresSystemVmWithoutReadingClusterBaseline() {
         VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
         Mockito.when(vm.getType()).thenReturn(VirtualMachine.Type.DomainRouter);
