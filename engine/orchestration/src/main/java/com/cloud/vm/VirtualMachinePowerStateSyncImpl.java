@@ -158,7 +158,7 @@ public class VirtualMachinePowerStateSyncImpl implements VirtualMachinePowerStat
                 () -> hostId,
                 translatedInfo::size,
                 () -> translatedInfo.entrySet().stream().map(entry -> entry.getKey() + ":" + entry.getValue())
-                        .collect(Collectors.joining(", ")) + "]");
+                        .collect(Collectors.joining(", ")));
         updateAndPublishVmPowerStates(hostId, translatedInfo, DateUtil.currentGMTTime());
 
         processMissingVmReport(hostId, translatedInfo.keySet(), force);
