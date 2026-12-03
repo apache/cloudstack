@@ -1648,7 +1648,6 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
         // check configuration parameter(allow.public.user.templates) value for
         // the template owner
         boolean isAdmin = _accountMgr.isAdmin(caller.getId());
-        // For project-owned templates/isos, the Project Admins of the owning project are treated as owners
         boolean isOwner = caller.getId() == ownerId;
         if (!isOwner && !isAdmin) {
             isOwner = isAdminOfOwningProject(caller, user, owner);
