@@ -1413,7 +1413,7 @@ public class NetworkModelImpl extends ManagerBase implements NetworkModel, Confi
         PhysicalNetworkServiceProviderVO ntwkSvcProvider = _pNSPDao.findByServiceProvider(physicalNetowrkId, providerName);
         if (ntwkSvcProvider == null) {
             logger.warn("Unable to find provider {} in physical network {}",
-                    providerName::toString, () -> _physicalNetworkDao.findById(physicalNetowrkId));
+                    () -> providerName, () -> _physicalNetworkDao.findById(physicalNetowrkId));
             return false;
         }
         return isProviderEnabled(ntwkSvcProvider);
