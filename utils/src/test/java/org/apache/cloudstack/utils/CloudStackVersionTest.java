@@ -40,7 +40,11 @@ public final class CloudStackVersionTest {
         "23.9.5, 23.9.5",
         "24.0.0, 24.0.0",
         "24.0.1, 24.0.1",
-        "25.1.1, 25.1.1"
+        "25.1.1, 25.1.1",
+        "24.0, 24.0.0",
+        "24.1, 24.1.0",
+        "24.0-SNAPSHOT, 24.0.0",
+        "25.3-12, 25.3.0"
     })
     public void testValidParse(final String inputValue, final String expectedVersion) {
         final CloudStackVersion version = CloudStackVersion.parse(inputValue);
@@ -74,6 +78,8 @@ public final class CloudStackVersionTest {
     @DataProvider({
         "1.2",
         "1",
+        "23.9",
+        "24",
         "1.2.3.4.5",
         "aaaa",
         "",
@@ -279,7 +285,22 @@ public final class CloudStackVersionTest {
         "Cloudstack Release 1.2-SNAPSHOT Mon Jan  1 10:10:10 UTC 2018, 0.0.0",
         "Cloud stack Release 1.2.3.4 Mon Jan  1 10:10:10 UTC 2018, 0.0.0",
         "Cloudstack Release 24.0.0 Mon Jan  1 10:10:10 UTC 2018, 24.0.0",
-        "Cloudstack Release 24.0.0.1 Mon Jan  1 10:10:10 UTC 2018, 0.0.0"
+        "Cloudstack Release 24.0.0.1 Mon Jan  1 10:10:10 UTC 2018, 0.0.0",
+        "Cloudstack Release 24.3 Mon Jan  1 10:10:10 UTC 2018, 24.3",
+        "Cloudstack Release 24.3.4 Mon Jan  1 10:10:10 UTC 2018, 24.3.4",
+        "Cloudstack Release 24.3-SNAPSHOT Mon Jan  1 10:10:10 UTC 2018, 24.3-SNAPSHOT",
+        "Cloudstack Release 24.3.4-SNAPSHOT Mon Jan  1 10:10:10 UTC 2018, 24.3.4-SNAPSHOT",
+        "Cloudstack Release 24.3.4-1519453362 Mon Jan  1 10:10:10 UTC 2018, 24.3.4-1519453362",
+        "Cloudstack Release 24 Mon Jan  1 10:10:10 UTC 2018, 0.0.0",
+        "Cloudstack Release 24-SNAPSHOT Mon Jan  1 10:10:10 UTC 2018, 0.0.0",
+        "Cloud stack Release 24.3.4 Mon Jan  1 10:10:10 UTC 2018, 0.0.0",
+        "Cloudstack Release 24.3.4-brnading-SNAPSHOT Mon Jan  1 10:10:10 UTC 2018, 24.3.4-brnading-SNAPSHOT",
+        "Cloudstack Release 24.3.4-brnading-1519453362 Mon Jan  1 10:10:10 UTC 2018, 24.3.4-brnading-1519453362",
+        "Cloudstack Release 24.0 Mon Jan  1 10:10:10 UTC 2018, 24.0",
+        "Cloudstack Release 24.1 Mon Jan  1 10:10:10 UTC 2018, 24.1",
+        "Cloudstack Release 24.0-SNAPSHOT Mon Jan  1 10:10:10 UTC 2018, 24.0-SNAPSHOT",
+        "Cloudstack Release 23.9 Mon Jan  1 10:10:10 UTC 2018, 0.0.0",
+        "Cloudstack Release a.b Mon Jan  1 10:10:10 UTC 2018, 0.0.0"
     })
     public void testTrimRouterVersion(final String value, final String expected) {
 
