@@ -207,7 +207,7 @@ public class SnapshotHelper {
             throw new InvalidParameterValueException(String.format("Creating an encrypted volume from snapshot %s is not supported on the snapshot's storage", snapshot.getUuid()));
         }
         VolumeVO snapshotVolume = volumeDao.findByIdIncludingRemoved(snapshot.getVolumeId());
-        if (snapshotVolume == null || snapshotVolume.getPassphraseId() != null || snapshotVolume.getKmsKeyId() != null) {
+        if (snapshotVolume == null || snapshotVolume.getPassphraseId() != null) {
             throw new InvalidParameterValueException(String.format("Creating a volume from snapshot %s of an encrypted or unknown volume is not supported on the snapshot's storage",
                     snapshot.getUuid()));
         }

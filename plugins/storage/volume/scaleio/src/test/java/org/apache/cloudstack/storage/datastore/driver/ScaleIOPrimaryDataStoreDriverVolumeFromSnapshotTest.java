@@ -181,9 +181,7 @@ public class ScaleIOPrimaryDataStoreDriverVolumeFromSnapshotTest {
         lenient().when(volumeDao.findByIdIncludingRemoved(BASE_VOLUME_ID)).thenReturn(baseVolume);
         // unencrypted unless a test says otherwise (Mockito would return 0L for these Long getters)
         lenient().when(baseVolume.getPassphraseId()).thenReturn(null);
-        lenient().when(baseVolume.getKmsKeyId()).thenReturn(null);
         lenient().when(newVolumeInfo.getPassphraseId()).thenReturn(null);
-        lenient().when(newVolumeInfo.getKmsKeyId()).thenReturn(null);
 
         lenient().when(dataStoreMgr.getDataStore(POOL_ID, DataStoreRole.Primary)).thenReturn(dataStore);
         lenient().when(volumeDataFactory.getVolume(NEW_VOLUME_ID, dataStore)).thenReturn(newVolumeInfo);
@@ -271,12 +269,6 @@ public class ScaleIOPrimaryDataStoreDriverVolumeFromSnapshotTest {
     @Test
     public void validateSnapshotToCreateVolumeFromRefusesWhenTheSnapshotVolumeIsGone() {
         when(volumeDao.findByIdIncludingRemoved(BASE_VOLUME_ID)).thenReturn(null);
-        Assert.assertThrows(CloudRuntimeException.class, () -> driver.validateSnapshotToCreateVolumeFrom(SNAPSHOT_ID, newVolumeInfo, storagePool));
-    }
-
-    @Test
-    public void validateSnapshotToCreateVolumeFromEncryptedSourceWithKmsKey() {
-        when(baseVolume.getKmsKeyId()).thenReturn(4L);
         Assert.assertThrows(CloudRuntimeException.class, () -> driver.validateSnapshotToCreateVolumeFrom(SNAPSHOT_ID, newVolumeInfo, storagePool));
     }
 

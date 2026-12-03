@@ -654,7 +654,7 @@ public class ScaleIOPrimaryDataStoreDriver implements PrimaryDataStoreDriver {
         if (snapshotBaseVolume == null) {
             throw new CloudRuntimeException(String.format("Unable to find the volume of the PowerFlex snapshot [id: %d] to check its encryption", snapshotId));
         }
-        if (snapshotBaseVolume.getPassphraseId() != null || snapshotBaseVolume.getKmsKeyId() != null) {
+        if (snapshotBaseVolume.getPassphraseId() != null) {
             throw new CloudRuntimeException(String.format("Creating a volume from a snapshot of an encrypted PowerFlex volume is not supported, snapshot id: %d", snapshotId));
         }
         return snapshotStore;

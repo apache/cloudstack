@@ -197,29 +197,23 @@ public class SnapshotHelperTest {
         snapshotHelperSpy.validateVolumeFromSnapshotOnStorageCreatingVolumes(mockSnapshotStoreRef(7L, StoragePoolType.PowerFlex, 1L), 1L, true);
     }
 
-    private Snapshot mockSnapshotOfVolume(Long passphraseId, Long kmsKeyId) {
+    private Snapshot mockSnapshotOfVolume(Long passphraseId) {
         Snapshot snapshot = mockSnapshotStoreRef(7L, StoragePoolType.PowerFlex, 1L);
         Mockito.when(snapshot.getVolumeId()).thenReturn(99L);
         VolumeVO volume = Mockito.mock(VolumeVO.class);
         Mockito.lenient().when(volume.getPassphraseId()).thenReturn(passphraseId);
-        Mockito.lenient().when(volume.getKmsKeyId()).thenReturn(kmsKeyId);
         Mockito.when(volumeDaoMock.findByIdIncludingRemoved(99L)).thenReturn(volume);
         return snapshot;
     }
 
     @Test
     public void validateVolumeFromSnapshotOnStorageCreatingVolumesAllowsAnUnencryptedVolumeInTheZone() {
-        snapshotHelperSpy.validateVolumeFromSnapshotOnStorageCreatingVolumes(mockSnapshotOfVolume(null, null), 1L, false);
+        snapshotHelperSpy.validateVolumeFromSnapshotOnStorageCreatingVolumes(mockSnapshotOfVolume(null), 1L, false);
     }
 
     @Test(expected = InvalidParameterValueException.class)
     public void validateVolumeFromSnapshotOnStorageCreatingVolumesRefusesASnapshotOfAnEncryptedVolume() {
-        snapshotHelperSpy.validateVolumeFromSnapshotOnStorageCreatingVolumes(mockSnapshotOfVolume(3L, null), 1L, false);
-    }
-
-    @Test(expected = InvalidParameterValueException.class)
-    public void validateVolumeFromSnapshotOnStorageCreatingVolumesRefusesASnapshotOfAKmsEncryptedVolume() {
-        snapshotHelperSpy.validateVolumeFromSnapshotOnStorageCreatingVolumes(mockSnapshotOfVolume(null, 4L), 1L, false);
+        snapshotHelperSpy.validateVolumeFromSnapshotOnStorageCreatingVolumes(mockSnapshotOfVolume(3L), 1L, false);
     }
 
     @Test(expected = InvalidParameterValueException.class)
