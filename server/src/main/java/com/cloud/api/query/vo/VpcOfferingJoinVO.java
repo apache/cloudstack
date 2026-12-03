@@ -115,6 +115,15 @@ public class VpcOfferingJoinVO implements VpcOffering {
     @Column(name = "conserve_mode")
     private boolean conserveMode;
 
+    @Column(name = "public_nw_rate")
+    private Integer publicNetworkRate;
+
+    @Column(name = "public_multiqueue_number")
+    private Integer publicMultiqueueNumber;
+
+    @Column(name = "private_gateway_multiqueue_number")
+    private Integer privateGatewayMultiqueueNumber;
+
     public VpcOfferingJoinVO() {
     }
 
@@ -186,6 +195,11 @@ public class VpcOfferingJoinVO implements VpcOffering {
         return conserveMode;
     }
 
+    @Override
+    public Integer getPublicNetworkRate() {
+        return publicNetworkRate;
+    }
+
     public void setSpecifyAsNumber(Boolean specifyAsNumber) {
         this.specifyAsNumber = specifyAsNumber;
     }
@@ -244,6 +258,16 @@ public class VpcOfferingJoinVO implements VpcOffering {
 
     public String getInternetProtocol() {
         return internetProtocol;
+    }
+
+    @Override
+    public Integer getPublicMultiqueueNumber() {
+        return publicMultiqueueNumber;
+    }
+
+    @Override
+    public Integer getPrivateGatewayMultiqueueNumber() {
+        return privateGatewayMultiqueueNumber;
     }
 
     @Override
