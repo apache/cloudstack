@@ -288,25 +288,22 @@ public class ManagementServerHostDaoImpl extends GenericDaoBase<ManagementServer
         }
     }
 
-    // Registration removes stale Down duplicates but leaves recent and maintenance records alone
-    // Keep an Up address usable even when another record for it cannot be removed safely
+    /**
+     * Returns addresses that agents should skip. An Up record keeps its address usable
+     * even when an older record for that address is still present
+     */
     @Override
     public List<String> listNonUpStateMsIPs() {
         Set<String> upIPs = new HashSet<>();
         Set<String> nonUpIPs = new LinkedHashSet<>();
-        // Read server records that have not been removed
         for (ManagementServerHostVO host : listAll()) {
             if (State.Up.equals(host.getState())) {
-                // Collect addresses marked Up
                 upIPs.add(host.getServiceIP());
             } else {
-                // Collect addresses in other states
                 nonUpIPs.add(host.getServiceIP());
             }
         }
-        // Keep every Up address out of the avoid list
         nonUpIPs.removeAll(upIPs);
-        // Give agents the remaining addresses to skip
         return new ArrayList<>(nonUpIPs);
     }
 

@@ -37,31 +37,30 @@ import java.util.function.LongConsumer;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.MacAddress;
 
-// Keeps the management server ID the same across restarts
+/**
+ * Keeps the management server ID the same across restarts
+ */
 final class ManagementServerId {
 
     private ManagementServerId() {
     }
 
-    // Find the ID file and load the ID
+    /**
+     * Loads the configured or saved ID, or recovers the previous ID on first startup after an upgrade
+     */
     static long get() {
         Path path = Paths.get(System.getProperty("management.server.id.file",
                 Paths.get(System.getProperty("user.home"), ".cloudstack", "management-server.id").toString()));
         try {
-            // Use the ID from management.server.id if it is set
-            // Otherwise, read the saved ID from the file at path
-            // If the file does not exist, look for the old ID in the database first
             return load(path, System.getProperty("management.server.id"), ManagementServerId::initialId,
                     id -> validate(id, database(), System.getProperty("management.server.id.previous.ip")),
                     System.getProperty("management.server.id.reset.from"),
                     () -> freshId(database(), new SecureRandom()::nextLong));
         } catch (IOException | IllegalArgumentException e) {
-            // Stop with a clear error instead of silently choosing a different identity
             throw new CloudRuntimeException("Unable to load the management server ID from " + path, e);
         }
     }
 
-    // Recover the old server ID before asking a network card for a new one
     private static long initialId() {
         ManagementServerIdProvider provider = database();
         OptionalLong existingId = provider.findExistingId();
@@ -73,7 +72,9 @@ final class ManagementServerId {
                 .orElseThrow(() -> new CloudRuntimeException("Management server ID database lookup is unavailable"));
     }
 
-    // A different recorded IP needs an explicit choice before startup can continue
+    /**
+     * Requires explicit confirmation before reusing an ID recorded at a different IP
+     */
     static void validate(long id, ManagementServerIdProvider provider, String previousIp) {
         Optional<String> recordedIp = provider.findServiceIp(id);
         if (recordedIp.isPresent() && !recordedIp.get().equals(provider.getServiceIp())
@@ -86,7 +87,6 @@ final class ManagementServerId {
         }
     }
 
-    // Give a confirmed clone a fresh ID that is not already in the database
     static long freshId(ManagementServerIdProvider provider, LongSupplier random) {
         for (int attempt = 0; attempt < 16; attempt++) {
             long id = random.getAsLong() & Long.MAX_VALUE;
@@ -120,7 +120,6 @@ final class ManagementServerId {
         try (FileChannel lockChannel = FileChannel.open(path.resolveSibling(path.getFileName() + ".lock"),
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                 FileLock lock = lockChannel.lock()) {
-            // Reuse the saved ID without checking network interfaces again
             if (Files.exists(path)) {
                 // An ID is a short number; reject an unexpectedly large file
                 if (Files.size(path) > 64) {
@@ -131,7 +130,6 @@ final class ManagementServerId {
                     validate.accept(savedId);
                     return savedId;
                 }
-                // Only an explicit reset may replace the copied ID
                 long replacement = parse(Long.toString(newId.getAsLong()));
                 if (replacement == savedId) {
                     throw new IllegalArgumentException("A cloned server must receive a different ID");
@@ -144,7 +142,6 @@ final class ManagementServerId {
                 throw new IllegalArgumentException("management.server.id.reset.from requires an existing copied ID file");
             }
 
-            // With no saved file, recover the old ID or create one for a new server
             long id = parse(Long.toString(initialId.getAsLong()));
             validate.accept(id);
             save(path, id);
@@ -164,7 +161,6 @@ final class ManagementServerId {
                 // Flush the complete ID to storage before publishing it
                 channel.force(true);
             }
-            // Make the completed file appear under its final name in one operation
             Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally {
             // Clean up after a failed save; a successful move already removed this name
@@ -172,7 +168,6 @@ final class ManagementServerId {
         }
     }
 
-    // Ignore surrounding whitespace and require a positive whole number that fits in a Java long
     private static long parse(String value) {
         long id = Long.parseLong(value.trim());
         if (id <= 0) {
