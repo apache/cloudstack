@@ -19,6 +19,8 @@
 package com.cloud.template;
 
 
+import com.cloud.domain.DomainVO;
+import com.cloud.domain.dao.DomainDao;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.ResourceAllocationException;
 import com.cloud.host.Status;
@@ -66,6 +68,7 @@ import org.apache.cloudstack.api.command.user.template.DeleteTemplateCmd;
 import org.apache.cloudstack.api.command.user.template.RegisterTemplateCmd;
 import org.apache.cloudstack.api.command.user.template.RegisterVnfTemplateCmd;
 import org.apache.cloudstack.api.command.user.template.UpdateTemplateCmd;
+import org.apache.cloudstack.api.command.user.template.UpdateTemplatePermissionsCmd;
 import org.apache.cloudstack.api.command.user.template.UpdateVnfTemplateCmd;
 import org.apache.cloudstack.api.command.user.userdata.LinkUserDataToTemplateCmd;
 import org.apache.cloudstack.context.CallContext;
@@ -176,6 +179,9 @@ public class TemplateManagerImplTest extends TestCase {
 
     @Mock
     AccountManager _accountMgr;
+
+    @Mock
+    DomainDao _domainDao;
 
     @Mock
     VnfTemplateManager vnfTemplateManager;
@@ -773,4 +779,43 @@ public class TemplateManagerImplTest extends TestCase {
         Mockito.verify(heuristicRuleHelperMock, Mockito.times(1)).getImageStoreIfThereIsHeuristicRule(1L, HeuristicType.TEMPLATE, vmTemplateVOMock);
     }
 
+    private UpdateTemplatePermissionsCmd mockOwnTemplateFeaturedUpdate(Boolean featured, boolean callerIsAdmin) {
+        long callerId = CallContext.current().getCallingAccount().getId();
+        UpdateTemplatePermissionsCmd cmd = mock(UpdateTemplatePermissionsCmd.class);
+        when(cmd.getId()).thenReturn(10L);
+        when(cmd.isFeatured()).thenReturn(featured);
+        when(cmd.getAccountNames()).thenReturn(null);
+        when(cmd.getProjectIds()).thenReturn(null);
+
+        VMTemplateVO template = mock(VMTemplateVO.class);
+        when(template.getAccountId()).thenReturn(callerId);
+        when(template.getFormat()).thenReturn(Storage.ImageFormat.QCOW2);
+        when(vmTemplateDao.findById(10L)).thenReturn(template);
+        when(vmTemplateDao.createForUpdate()).thenReturn(mock(VMTemplateVO.class));
+
+        Account owner = mock(Account.class);
+        when(owner.getType()).thenReturn(Account.Type.NORMAL);
+        when(owner.getDomainId()).thenReturn(1L);
+        when(_domainDao.findById(1L)).thenReturn(mock(DomainVO.class));
+        when(_accountMgr.getAccount(callerId)).thenReturn(owner);
+        when(_accountMgr.isAdmin(callerId)).thenReturn(callerIsAdmin);
+        return cmd;
+    }
+
+    @Test
+    public void updateTemplateOrIsoPermissionsTestOwnerCannotFeatureTemplate() {
+        InvalidParameterValueException e = Assert.assertThrows(InvalidParameterValueException.class,
+                () -> templateManager.updateTemplateOrIsoPermissions(mockOwnTemplateFeaturedUpdate(true, false)));
+        Assert.assertTrue(e.getMessage().contains("featured"));
+    }
+
+    @Test
+    public void updateTemplateOrIsoPermissionsTestOwnerCanUnfeatureTemplate() {
+        Assert.assertTrue(templateManager.updateTemplateOrIsoPermissions(mockOwnTemplateFeaturedUpdate(false, false)));
+    }
+
+    @Test
+    public void updateTemplateOrIsoPermissionsTestAdminCanFeatureTemplate() {
+        Assert.assertTrue(templateManager.updateTemplateOrIsoPermissions(mockOwnTemplateFeaturedUpdate(true, true)));
+    }
 }
