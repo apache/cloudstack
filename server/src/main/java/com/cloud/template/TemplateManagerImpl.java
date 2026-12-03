@@ -1652,6 +1652,10 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
         }
 
         if (isFeatured != null) {
+            // Only admins can feature a template/iso, the same as when registering or creating one
+            if (isFeatured && !isAdmin) {
+                throw new InvalidParameterValueException("Only admins are allowed to mark a " + mediaType + " as featured.");
+            }
             updatedTemplate.setFeatured(isFeatured.booleanValue());
         }
 
