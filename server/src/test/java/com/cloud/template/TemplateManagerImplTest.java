@@ -834,6 +834,35 @@ public class TemplateManagerImplTest extends TestCase {
     }
 
     @Test
+    public void testUpdateTemplatePermissionsOwnerDoesNotConsultProjectRole() {
+        UpdateTemplatePermissionsCmd cmd = mockProjectTemplatePermissionsUpdate();
+        long callerId = CallContext.current().getCallingAccount().getId();
+        VMTemplateVO template = vmTemplateDao.findById(10L);
+        when(template.getAccountId()).thenReturn(callerId);
+        Account owner = mock(Account.class);
+        when(owner.getType()).thenReturn(Account.Type.NORMAL);
+        when(_accountMgr.getAccount(callerId)).thenReturn(owner);
+        when(vmTemplateDao.createForUpdate()).thenReturn(mock(VMTemplateVO.class));
+
+        Assert.assertTrue(templateManager.updateTemplateOrIsoPermissions(cmd));
+        Mockito.verify(templateManager, Mockito.never()).isAdminOfOwningProject(any(Account.class), any(User.class), any(Account.class));
+    }
+
+    @Test
+    public void testUpdateTemplatePermissionsAdminDoesNotConsultProjectRole() {
+        UpdateTemplatePermissionsCmd cmd = mockProjectTemplatePermissionsUpdate();
+        when(_accountMgr.isAdmin(anyLong())).thenReturn(true);
+        when(vmTemplateDao.createForUpdate()).thenReturn(mock(VMTemplateVO.class));
+        Account projectOwnerAccount = _accountMgr.getAccount(5L);
+        when(projectOwnerAccount.getDomainId()).thenReturn(1L);
+        when(_domainDao.findById(1L)).thenReturn(mock(DomainVO.class));
+
+        Assert.assertTrue(templateManager.updateTemplateOrIsoPermissions(cmd));
+        Mockito.verify(templateManager, Mockito.never()).isAdminOfOwningProject(any(Account.class), any(User.class), any(Account.class));
+        Mockito.verifyNoInteractions(_projectAccountDao);
+    }
+
+    @Test
     public void isAdminOfOwningProjectTestOwnerIsNotAProject() {
         Account owner = mock(Account.class);
         when(owner.getType()).thenReturn(Account.Type.NORMAL);

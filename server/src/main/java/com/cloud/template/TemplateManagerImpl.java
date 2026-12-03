@@ -1648,7 +1648,11 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
         // check configuration parameter(allow.public.user.templates) value for
         // the template owner
         boolean isAdmin = _accountMgr.isAdmin(caller.getId());
-        boolean isProjectTemplateOwnerAdmin = isAdminOfOwningProject(caller, user, owner);
+        // For project-owned templates/isos, the Project Admins of the owning project are treated as owners
+        boolean isOwner = caller.getId() == ownerId;
+        if (!isOwner && !isAdmin) {
+            isOwner = isAdminOfOwningProject(caller, user, owner);
+        }
         boolean allowPublicUserTemplates = AllowPublicUserTemplates.valueIn(template.getAccountId());
         if (!isAdmin && !allowPublicUserTemplates && isPublic != null && isPublic) {
             throw new InvalidParameterValueException("Only private " + mediaType + "s can be created.");
@@ -1663,7 +1667,7 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
         }
 
         //Only admin, owner, or the project admin of a project-owned template should be able to change its permissions
-        if (caller.getId() != ownerId && !isAdmin && !isProjectTemplateOwnerAdmin) {
+        if (!isOwner && !isAdmin) {
             throw new InvalidParameterValueException("Unable to grant permission to Account " + caller.getAccountName() + " as it is neither admin nor owner or the Template");
         }
 
@@ -1679,7 +1683,7 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
 
         if (isExtractable != null) {
             // Only Root admins and owners are allowed to change it for templates
-            if (!template.getFormat().equals(ImageFormat.ISO) && caller.getId() != ownerId && !isAdmin && !isProjectTemplateOwnerAdmin) {
+            if (!template.getFormat().equals(ImageFormat.ISO) && !isOwner && !isAdmin) {
                 throw new InvalidParameterValueException("Only ROOT admins and Template owners are allowed to modify isExtractable attribute.");
             } else {
                 // For Isos normal user can change it, as their are no derivatives.
