@@ -45,6 +45,11 @@ import com.cloud.utils.exception.CloudRuntimeException;
 
 public class ManagementServerHostDaoImpl extends GenericDaoBase<ManagementServerHostVO, Long> implements ManagementServerHostDao {
 
+    static final String REMOVE_STALE_DUPLICATES = "UPDATE mshost SET removed = ?, runid = 0 "
+            + "WHERE service_ip = ? AND msid <> ? AND state = 'Down' AND removed IS NULL "
+            + "AND last_update < ? AND NOT EXISTS (SELECT 1 FROM mshost_peer p "
+            + "WHERE p.peer_mshost = mshost.id AND p.peer_state = 'Up' AND p.last_update >= ?)";
+
     private final SearchBuilder<ManagementServerHostVO> MsIdSearch;
     private final SearchBuilder<ManagementServerHostVO> ActiveSearch;
     private final SearchBuilder<ManagementServerHostVO> InactiveSearch;
@@ -263,9 +268,28 @@ public class ManagementServerHostDaoImpl extends GenericDaoBase<ManagementServer
         return listBy(sc);
     }
 
-    // The saved ID stops future ID changes but leaves old records behind
-    // This method handles duplicate records that already exist
-    // Old Down records must not make agents skip an address that also has an Up record
+    // Clean up duplicates left by the old bug when this server registers
+    @Override
+    @DB
+    public int removeStaleDuplicates(long currentMsid, String serviceIp, Date cutTime) {
+        TransactionLegacy transaction = TransactionLegacy.currentTxn();
+        try (PreparedStatement statement = transaction.prepareStatement(REMOVE_STALE_DUPLICATES)) {
+            String cutoff = DateUtil.getDateDisplayString(TimeZone.getTimeZone("GMT"), cutTime);
+            statement.setString(1, DateUtil.getDateDisplayString(TimeZone.getTimeZone("GMT"), DateUtil.currentGMTTime()));
+            statement.setString(2, serviceIp);
+            statement.setLong(3, currentMsid);
+            statement.setString(4, cutoff);
+            statement.setString(5, cutoff);
+            // The same update rechecks activity and invalidates the old heartbeat session
+            // Keep the rows themselves so existing references still point to a valid record
+            return statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new CloudRuntimeException("Unable to retire stale management server records for " + serviceIp, e);
+        }
+    }
+
+    // Registration removes stale Down duplicates but leaves recent and maintenance records alone
+    // Keep an Up address usable even when another record for it cannot be removed safely
     @Override
     public List<String> listNonUpStateMsIPs() {
         Set<String> upIPs = new HashSet<>();

@@ -48,8 +48,10 @@ example.ver.1 > example.ver.2:
   * Management server startup rejects IDs recorded at a different IP until an
     operator confirms an IP move or requests a fresh ID for a cloned server.
     See INSTALL.md for the startup settings and detection limits.
-  * Old non-Up management server records no longer cause agents to avoid an IP
-    that also has an Up record.
+  * Registration now marks stale Down duplicate records for the same management
+    server IP as removed and invalidates their old sessions. Recent, active, and
+    maintenance records are preserved. The avoid list still keeps an Up address
+    usable when duplicate records cannot safely be removed.
 
 4.22.0.0 > 4.22.0.1:
   * Disk-only instance snapshots for KVM UEFI VMs now include a sidecar copy of

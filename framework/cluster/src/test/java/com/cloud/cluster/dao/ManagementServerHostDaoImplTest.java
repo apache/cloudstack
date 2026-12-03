@@ -20,8 +20,21 @@ package com.cloud.cluster.dao;
 import static org.junit.Assert.assertEquals;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verify;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.junit.Assert.assertThrows;
 
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.util.Date;
 import java.util.Arrays;
+import org.mockito.MockedStatic;
+import com.cloud.utils.db.TransactionLegacy;
+import com.cloud.utils.exception.CloudRuntimeException;
 import java.util.Collections;
 import java.util.List;
 
@@ -60,6 +73,47 @@ public class ManagementServerHostDaoImplTest {
     @Test
     public void emptyServerListHasNoAvoidedAddresses() {
         assertAvoided(Collections.emptyList());
+    }
+
+    // Use the current ID, IP and heartbeat cutoff in the cleanup query
+    @Test
+    public void cleanupBindsServerIdentityAndHeartbeatCutoff() throws SQLException {
+        checkCleanup(4, false);
+    }
+
+    // Starting again with no old rows is harmless
+    @Test
+    public void cleanupWithNoMatchesReturnsZero() throws SQLException {
+        checkCleanup(0, false);
+    }
+
+    // A failed cleanup must reach the registration transaction instead of being hidden
+    @Test
+    public void cleanupReportsDatabaseFailure() throws SQLException {
+        checkCleanup(0, true);
+    }
+
+    private void checkCleanup(int removed, boolean fail) throws SQLException {
+        TransactionLegacy transaction = mock(TransactionLegacy.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        try (MockedStatic<TransactionLegacy> transactions = mockStatic(TransactionLegacy.class)) {
+            transactions.when(TransactionLegacy::currentTxn).thenReturn(transaction);
+            when(transaction.prepareStatement(ManagementServerHostDaoImpl.REMOVE_STALE_DUPLICATES)).thenReturn(statement);
+            if (fail) {
+                when(statement.executeUpdate()).thenThrow(new SQLException("Unavailable"));
+                assertThrows(CloudRuntimeException.class,
+                        () -> dao.removeStaleDuplicates(123L, "192.0.2.1", new Date(1000000)));
+            } else {
+                when(statement.executeUpdate()).thenReturn(removed);
+                assertEquals(removed, dao.removeStaleDuplicates(123L, "192.0.2.1", new Date(1000000)));
+            }
+            verify(statement).setString(eq(1), anyString());
+            verify(statement).setString(2, "192.0.2.1");
+            verify(statement).setLong(3, 123L);
+            verify(statement).setString(4, "1970-01-01 00:16:40");
+            verify(statement).setString(5, "1970-01-01 00:16:40");
+            verify(statement).close();
+        }
     }
 
     // Run the avoid-list code with pretend records and check the returned addresses

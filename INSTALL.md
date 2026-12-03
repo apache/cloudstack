@@ -244,6 +244,20 @@ These are startup settings, not an interactive prompt. Do not reset the ID of
 the original server during an ordinary restart or upgrade. Keep the copied ID
 file until you make the choice; deleting it can trigger recovery from `mshost`.
 
+### Old duplicate management server records
+
+Registration marks old duplicate records as removed when they have the same IP,
+a different `msid`, state `Down`, and a heartbeat older than
+`cluster.heartbeat.threshold`. A recent peer report saying a record is `Up`
+also prevents cleanup. Records without a heartbeat time are left alone.
+
+The old rows stay in the database so existing references remain valid. Cleanup
+also invalidates their old sessions so a delayed heartbeat cannot reactivate
+them. The current server, other IPs, Up records, and maintenance records are not
+removed. Registration and cleanup share one transaction; a cleanup failure stops
+startup. The avoid list still protects a working Up address from duplicate
+records that cannot safely be retired.
+
 ## Notes
 
 If you will be using Xen as your hypervisor, please download [vhd-util](https://download.cloudstack.org/tools/vhd-util)
