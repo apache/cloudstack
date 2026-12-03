@@ -25,6 +25,7 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.MockitoAnnotations.initMocks;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -38,6 +39,7 @@ import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.storage.image.store.ImageStoreImpl;
 import org.apache.cloudstack.storage.volume.VolumeObject;
+import org.apache.cloudstack.storage.volume.VolumeOnStorageTO;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -48,6 +50,10 @@ import org.mockito.Mockito;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.GetVolumesOnStorageAnswer;
+import com.cloud.agent.api.GetVolumesOnStorageCommand;
 import com.cloud.agent.api.MigrateCommand;
 import com.cloud.host.HostVO;
 import com.cloud.storage.DataStoreRole;
@@ -57,6 +63,7 @@ import com.cloud.storage.Storage;
 import com.cloud.storage.Storage.StoragePoolType;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeVO;
+import com.cloud.utils.exception.CloudRuntimeException;
 import java.util.AbstractMap;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -80,6 +87,8 @@ public class StorageSystemDataMotionStrategyTest {
     private ImageStore destinationStore;
     @Mock
     private PrimaryDataStoreDao primaryDataStoreDao;
+    @Mock
+    private AgentManager agentManager;
 
     @Mock
     StoragePoolVO sourceStoragePoolVoMock, destinationStoragePoolVoMock;
@@ -368,5 +377,64 @@ public class StorageSystemDataMotionStrategyTest {
         listTypes[2] = StoragePoolType.RBD;
 
         assertFalse(strategy.isStoragePoolTypeInList(StoragePoolType.SharedMountPoint, listTypes));
+    }
+
+    private GetVolumesOnStorageAnswer mockAnswerWithVolume(String backingFile) {
+        VolumeOnStorageTO volumeOnStorage = new VolumeOnStorageTO();
+        if (backingFile != null) {
+            volumeOnStorage.addDetail(VolumeOnStorageTO.Detail.BACKING_FILE, backingFile);
+        }
+        GetVolumesOnStorageAnswer answer = mock(GetVolumesOnStorageAnswer.class);
+        doReturn(true).when(answer).getResult();
+        doReturn(Collections.singletonList(volumeOnStorage)).when(answer).getVolumes();
+        return answer;
+    }
+
+    private boolean hasBackingFileOnSourceHost(StoragePoolType sourcePoolType, Answer answer) {
+        doReturn(sourcePoolType).when(sourceStoragePoolVoMock).getPoolType();
+        lenient().doReturn(answer).when(agentManager).easySend(Mockito.anyLong(), Mockito.any(GetVolumesOnStorageCommand.class));
+        return strategy.hasBackingFileOnSourceHost(mock(HostVO.class), mock(VolumeObject.class), sourceStoragePoolVoMock);
+    }
+
+    @Test
+    public void hasBackingFileOnSourceHostTestVolumeWithBackingFile() {
+        assertTrue(hasBackingFileOnSourceHost(StoragePoolType.NetworkFilesystem, mockAnswerWithVolume("/mnt/pool/template")));
+    }
+
+    @Test
+    public void hasBackingFileOnSourceHostTestVolumeWithoutBackingFile() {
+        assertFalse(hasBackingFileOnSourceHost(StoragePoolType.NetworkFilesystem, mockAnswerWithVolume(null)));
+    }
+
+    @Test
+    public void hasBackingFileOnSourceHostTestLocalAndSharedMountPointPoolsAreChecked() {
+        assertFalse(hasBackingFileOnSourceHost(StoragePoolType.Filesystem, mockAnswerWithVolume(null)));
+        assertFalse(hasBackingFileOnSourceHost(StoragePoolType.SharedMountPoint, mockAnswerWithVolume(null)));
+    }
+
+    @Test
+    public void hasBackingFileOnSourceHostTestPoolWithoutVolumeFilesIsNotChecked() {
+        assertTrue(hasBackingFileOnSourceHost(StoragePoolType.RBD, null));
+        Mockito.verify(agentManager, Mockito.never()).easySend(Mockito.anyLong(), Mockito.any());
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void hasBackingFileOnSourceHostTestNoAnswerFromHost() {
+        hasBackingFileOnSourceHost(StoragePoolType.NetworkFilesystem, null);
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void hasBackingFileOnSourceHostTestFailedAnswer() {
+        GetVolumesOnStorageAnswer answer = mock(GetVolumesOnStorageAnswer.class);
+        doReturn(false).when(answer).getResult();
+        hasBackingFileOnSourceHost(StoragePoolType.NetworkFilesystem, answer);
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void hasBackingFileOnSourceHostTestVolumeNotFoundOnHost() {
+        GetVolumesOnStorageAnswer answer = mock(GetVolumesOnStorageAnswer.class);
+        doReturn(true).when(answer).getResult();
+        doReturn(Collections.emptyList()).when(answer).getVolumes();
+        hasBackingFileOnSourceHost(StoragePoolType.NetworkFilesystem, answer);
     }
 }
