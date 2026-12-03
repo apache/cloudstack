@@ -80,10 +80,13 @@ final class ManagementServerId {
         if (recordedIp.isPresent() && !recordedIp.get().equals(provider.getServiceIp())
                 && !recordedIp.get().equals(previousIp)) {
             throw new CloudRuntimeException("Management server ID " + id + " is recorded at " + recordedIp.get()
-                    + " but this server uses " + provider.getServiceIp() + ". Startup stopped before registration. "
-                    + "For a new cloned server with a copied ID file, set -Dmanagement.server.id.reset.from=" + id
-                    + ". For the same server moved to a new IP, stop the old instance and set "
-                    + "-Dmanagement.server.id.previous.ip=" + recordedIp.get() + ". See INSTALL.md");
+                    + ", but this server is configured for " + provider.getServiceIp() + ". "
+                    + "CloudStack stopped to avoid using the same ID on two servers if this VM is a clone.\n\n"
+                    + "For a new cloned server with a copied ID file, set\n"
+                    + "-Dmanagement.server.id.reset.from=" + id + "\n\n"
+                    + "For the same server moved to a new IP, stop the old instance and set\n"
+                    + "-Dmanagement.server.id.previous.ip=" + recordedIp.get() + "\n"
+                    + "See INSTALL.md.");
         }
     }
 
