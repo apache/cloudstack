@@ -146,6 +146,8 @@ public interface Nic extends Identity, InternalIdentity {
 
     boolean getSecondaryIp();
 
+    boolean getMultiNetwork();
+
     //
     // IPv4
     //
@@ -167,6 +169,8 @@ public interface Nic extends Identity, InternalIdentity {
     String getIPv6Address();
 
     Integer getMtu();
+
+    Integer getNetworkRate();
 
     boolean isEnabled();
 }

@@ -19,19 +19,26 @@ package com.cloud.hypervisor.kvm.storage;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 import javax.annotation.Nonnull;
 
 import com.cloud.storage.Storage;
+import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.script.Script;
 import org.apache.cloudstack.storage.datastore.util.LinstorConfigurationManager;
+import org.apache.cloudstack.storage.datastore.util.LinstorImportHelper;
 import org.apache.cloudstack.storage.datastore.util.LinstorUtil;
+import org.apache.cloudstack.storage.volume.VolumeOnStorageTO;
 import org.apache.cloudstack.utils.qemu.QemuImg;
 import org.apache.cloudstack.utils.qemu.QemuImgException;
 import org.apache.cloudstack.utils.qemu.QemuImgFile;
@@ -46,18 +53,23 @@ import com.linbit.linstor.api.ApiException;
 import com.linbit.linstor.api.DevelopersApi;
 import com.linbit.linstor.api.model.ApiCallRc;
 import com.linbit.linstor.api.model.ApiCallRcList;
+import com.linbit.linstor.api.model.AutoPlaceRequest;
+import com.linbit.linstor.api.model.AutoSelectFilter;
+import com.linbit.linstor.api.model.LayerType;
 import com.linbit.linstor.api.model.Node;
 import com.linbit.linstor.api.model.Properties;
-import com.linbit.linstor.api.model.ProviderKind;
 import com.linbit.linstor.api.model.Resource;
 import com.linbit.linstor.api.model.ResourceConnectionModify;
+import com.linbit.linstor.api.model.ResourceCreate;
 import com.linbit.linstor.api.model.ResourceDefinition;
+import com.linbit.linstor.api.model.ResourceDefinitionCreate;
 import com.linbit.linstor.api.model.ResourceDefinitionModify;
 import com.linbit.linstor.api.model.ResourceGroupSpawn;
 import com.linbit.linstor.api.model.ResourceMakeAvailable;
 import com.linbit.linstor.api.model.ResourceWithVolumes;
-import com.linbit.linstor.api.model.StoragePool;
+import com.linbit.linstor.api.model.Volume;
 import com.linbit.linstor.api.model.VolumeDefinition;
+import com.linbit.linstor.api.model.VolumeDefinitionCreate;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -69,9 +81,14 @@ import java.nio.file.Paths;
 public class LinstorStorageAdaptor implements StorageAdaptor {
     protected Logger logger = LogManager.getLogger(getClass());
     private static final Map<String, KVMStoragePool> MapStorageUuidToStoragePool = new HashMap<>();
+    static final String BACKUP_SCRATCH_PREFIX = "cs-bkscratch-";
+    static final String BACKUP_SCRATCH_VM_PROP = "Aux/cs-backup-vm";
+    private static final long DEVICE_WAIT_MS = 10000;
+    // Controllers this agent has already removed its leftover backup scratch from, see deleteLeftoverBackupScratch().
+    private static final Set<String> BackupScratchSweptControllers = ConcurrentHashMap.newKeySet();
     private final String localNodeName;
 
-    private DevelopersApi getLinstorAPI(KVMStoragePool pool) {
+    DevelopersApi getLinstorAPI(KVMStoragePool pool) {
         // Use a fresh client per pool so a self-signed/insecure pool can't weaken the TLS settings
         // of another pool sharing this agent.
         ApiClient client = new ApiClient();
@@ -158,7 +175,15 @@ public class LinstorStorageAdaptor implements StorageAdaptor {
             List<VolumeDefinition> volumeDefs = api.volumeDefinitionList(rscName, null, null);
             final long size = volumeDefs.isEmpty() ? 0 : volumeDefs.get(0).getSizeKib() * 1024;
 
-            final String devicePath = LinstorUtil.getDevicePath(api, rscName);
+            String devicePath = LinstorUtil.findDevicePath(api, rscName).orElse(null);
+            if (devicePath == null) {
+                // Not active on any node, e.g. a shared storage pool resource that was deactivated
+                // everywhere. The VM start builds the domain XML from this disk before
+                // connectPhysicalDisk runs, so make it available here to get the device Linstor reports.
+                logger.info("Linstor: {} has no active device, making it available on {}", rscName, localNodeName);
+                makeResourceAvailable(api, rscName, false);
+                devicePath = LinstorUtil.getDevicePath(api, rscName);
+            }
             final KVMPhysicalDisk kvmDisk = new KVMPhysicalDisk(devicePath, name, pool);
             kvmDisk.setFormat(QemuImg.PhysicalDiskFormat.RAW);
             kvmDisk.setSize(size);
@@ -168,6 +193,12 @@ public class LinstorStorageAdaptor implements StorageAdaptor {
             logger.error(apiEx);
             throw new CloudRuntimeException(apiEx.getBestMessage(), apiEx);
         }
+    }
+
+    public List<VolumeOnStorageTO> getVolumesForImport(
+            LinstorStoragePool pool, String path) {
+        return LinstorImportHelper.getVolumesForImport(
+                getLinstorAPI(pool), pool.getResourceGroup(), path);
     }
 
     @Override
@@ -186,6 +217,11 @@ public class LinstorStorageAdaptor implements StorageAdaptor {
                 : Boolean.parseBoolean(LinstorConfigurationManager.InsecureSsl.defaultValue());
         LinstorStoragePool storagePool = new LinstorStoragePool(name, host, port, userInfo, type, this, insecureSsl);
 
+        // Pools are registered again whenever the agent reconnects, but only the first registration of a
+        // controller precedes every backup that could be using its scratch space.
+        if (BackupScratchSweptControllers.add(host)) {
+            deleteLeftoverBackupScratch(storagePool);
+        }
         MapStorageUuidToStoragePool.put(name, storagePool);
 
         return storagePool;
@@ -208,6 +244,206 @@ public class LinstorStorageAdaptor implements StorageAdaptor {
         ApiCallRcList answers = api.resourceMakeAvailableOnNode(rscName, localNodeName, rma);
         handleLinstorApiAnswers(answers,
             String.format("Linstor: Unable to make resource %s available on node: %s", rscName, localNodeName));
+        waitForLocalDevice(api, rscName);
+    }
+
+    /**
+     * Waits until the device of resource {@code rscName} exists on this node. Making a resource available
+     * returns before udev has created its /dev/drbd/by-res link, so opening the device right away can fail
+     * with "No such file or directory".
+     */
+    private void waitForLocalDevice(DevelopersApi api, String rscName) throws ApiException {
+        List<ResourceWithVolumes> resources = api.viewResources(Collections.singletonList(localNodeName),
+                Collections.singletonList(rscName), Collections.emptyList(), null, null, null);
+        if (resources.isEmpty() || resources.get(0).getVolumes().isEmpty()) {
+            throw new CloudRuntimeException(String.format("Linstor: resource %s has no volumes on %s",
+                    rscName, localNodeName));
+        }
+        waitForDevice(LinstorUtil.getDevicePathFromResource(resources.get(0)));
+    }
+
+    void waitForDevice(String device) {
+        long deadline = System.currentTimeMillis() + DEVICE_WAIT_MS;
+        while (!Files.exists(Paths.get(device))) {
+            if (System.currentTimeMillis() > deadline) {
+                throw new CloudRuntimeException(String.format("Linstor: device %s did not appear within %d ms",
+                        device, DEVICE_WAIT_MS));
+            }
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new CloudRuntimeException("Linstor: interrupted while waiting for device " + device, e);
+            }
+        }
+    }
+
+    /**
+     * Creates the scratch space of a pull-mode backup as one resource with a volume per size. The resource
+     * definition is created in the pool's resource group, so the group's properties and storage pool selection
+     * apply; spawning it from the group would limit the volumes to the group's volume groups.
+     *
+     * Copy-before-write runs inline with the guest's writes, so the scratch is placed on a storage pool of this
+     * node if there is one, as a plain STORAGE resource: it only lives for one backup and needs no replication.
+     * Otherwise, e.g. on a compute node without storage, it is a single DRBD replica on another node that this
+     * node attaches diskless.
+     *
+     * The agent deletes the scratch once the backup has ended. If it never gets there, e.g. because the agent
+     * crashed or the host went down, it deletes the leftover the next time it starts, see
+     * {@link #deleteLeftoverBackupScratch(KVMStoragePool)}; the {@value #BACKUP_SCRATCH_VM_PROP} property
+     * names the VM.
+     */
+    public Pair<String, List<String>> createBackupScratch(KVMStoragePool pool, String vmName, List<Long> sizes) {
+        final LinstorStoragePool lpool = (LinstorStoragePool) pool;
+        final DevelopersApi api = getLinstorAPI(pool);
+        // LINSTOR caps resource names at 48 characters.
+        final String rscName = BACKUP_SCRATCH_PREFIX + UUID.randomUUID().toString().replace("-", "");
+        logger.info("Linstor: creating backup scratch {} for VM {} with volume sizes {}", rscName, vmName, sizes);
+        try {
+            ResourceDefinition rd = new ResourceDefinition();
+            rd.setName(rscName);
+            rd.setResourceGroupName(lpool.getResourceGroup());
+            Properties props = new Properties();
+            props.put(BACKUP_SCRATCH_VM_PROP, vmName);
+            rd.setProps(props);
+            ResourceDefinitionCreate rdCreate = new ResourceDefinitionCreate();
+            rdCreate.setResourceDefinition(rd);
+            checkLinstorAnswersThrow(api.resourceDefinitionCreate(rdCreate));
+        } catch (ApiException apiEx) {
+            throw new CloudRuntimeException(apiEx.getBestMessage(), apiEx);
+        }
+
+        try {
+            for (int vlmNr = 0; vlmNr < sizes.size(); vlmNr++) {
+                VolumeDefinition vd = new VolumeDefinition();
+                vd.setVolumeNumber(vlmNr);
+                vd.setSizeKib((sizes.get(vlmNr) + 1023) / 1024);
+                VolumeDefinitionCreate vdCreate = new VolumeDefinitionCreate();
+                vdCreate.setVolumeDefinition(vd);
+                checkLinstorAnswersThrow(api.volumeDefinitionCreate(rscName, vdCreate));
+            }
+            placeBackupScratch(api, rscName);
+            return new Pair<>(rscName, getBackupScratchDevices(api, rscName));
+        } catch (ApiException | CloudRuntimeException ex) {
+            try {
+                deleteBackupScratch(pool, rscName);
+            } catch (CloudRuntimeException deleteEx) {
+                logger.warn("Linstor: unable to delete backup scratch {}, delete it manually: {}",
+                        rscName, deleteEx.getMessage());
+            }
+            if (ex instanceof ApiException) {
+                throw new CloudRuntimeException(((ApiException) ex).getBestMessage(), ex);
+            }
+            throw (CloudRuntimeException) ex;
+        }
+    }
+
+    private void placeBackupScratch(DevelopersApi api, String rscName) throws ApiException {
+        String localError;
+        try {
+            // A failed placement usually comes back as an HTTP error rather than as error answers.
+            ApiCallRcList answers = api.resourceAutoplace(rscName, backupScratchPlacement(
+                    Collections.singletonList(localNodeName), LayerType.STORAGE));
+            if (!answers.hasError()) {
+                logLinstorAnswers(answers);
+                return;
+            }
+            localError = LinstorUtil.getBestErrorMessage(answers);
+        } catch (ApiException apiEx) {
+            localError = apiEx.getBestMessage();
+        }
+        logger.info("Linstor: cannot place backup scratch {} on {} ({}), attaching a replica on another node diskless",
+                rscName, localNodeName, localError);
+        checkLinstorAnswersThrow(api.resourceAutoplace(rscName, backupScratchPlacement(
+                Collections.emptyList(), LayerType.DRBD, LayerType.STORAGE)));
+        makeResourceAvailable(api, rscName, false);
+    }
+
+    private static AutoPlaceRequest backupScratchPlacement(List<String> nodeNames, LayerType... layers) {
+        List<String> layerStack = Arrays.stream(layers).map(LayerType::toString).collect(Collectors.toList());
+        AutoSelectFilter filter = new AutoSelectFilter();
+        filter.setPlaceCount(1);
+        filter.setNodeNameList(nodeNames);
+        filter.setLayerStack(layerStack);
+        filter.setDisklessOnRemaining(false);
+        AutoPlaceRequest request = new AutoPlaceRequest();
+        request.setSelectFilter(filter);
+        request.setLayerList(Arrays.asList(layers));
+        request.setDisklessOnRemaining(false);
+        return request;
+    }
+
+    /**
+     * The device paths of the scratch volumes on this node, in volume number order, once udev has created them.
+     */
+    private List<String> getBackupScratchDevices(DevelopersApi api, String rscName) throws ApiException {
+        List<ResourceWithVolumes> resources = api.viewResources(Collections.singletonList(localNodeName),
+                Collections.singletonList(rscName), Collections.emptyList(), null, null, null);
+        if (resources.isEmpty()) {
+            throw new CloudRuntimeException(String.format("Linstor: backup scratch %s has no resource on %s",
+                    rscName, localNodeName));
+        }
+        ResourceWithVolumes rsc = resources.get(0);
+        boolean drbd = rsc.getLayerObject().getDrbd() != null;
+        List<String> devices = rsc.getVolumes().stream()
+                .sorted(Comparator.comparing(Volume::getVolumeNumber))
+                .map(vlm -> drbd ? String.format("/dev/drbd/by-res/%s/%d", rscName, vlm.getVolumeNumber())
+                        : vlm.getDevicePath())
+                .collect(Collectors.toList());
+        for (String device : devices) {
+            waitForDevice(device);
+        }
+        return devices;
+    }
+
+    /**
+     * Deletes the backup scratch resources an earlier run of this agent left on this node, e.g. because it
+     * crashed or was restarted during a backup. Called when the first pool of a controller is registered,
+     * before any backup can use it, so none of them can belong to a running backup. A scratch always has a
+     * resource on the node whose agent created it, diskless if its data lives on another node. Failures are
+     * logged only: a leftover must not keep the pool from being registered.
+     */
+    void deleteLeftoverBackupScratch(KVMStoragePool pool) {
+        final DevelopersApi api = getLinstorAPI(pool);
+        try {
+            Map<String, ResourceDefinition> scratchRds = LinstorUtil.getRDListStartingWith(api, BACKUP_SCRATCH_PREFIX)
+                    .stream().collect(Collectors.toMap(ResourceDefinition::getName, rd -> rd));
+            if (scratchRds.isEmpty()) {
+                return;
+            }
+            List<String> leftovers = api.viewResources(Collections.singletonList(localNodeName),
+                    new ArrayList<>(scratchRds.keySet()), Collections.emptyList(), null, null, null)
+                    .stream().map(Resource::getName).distinct().collect(Collectors.toList());
+            for (String rscName : leftovers) {
+                Properties props = scratchRds.get(rscName).getProps();
+                String vmName = props != null ? props.get(BACKUP_SCRATCH_VM_PROP) : null;
+                logger.warn("Linstor: deleting backup scratch {} of VM {} left behind on {}", rscName, vmName,
+                        localNodeName);
+                try {
+                    deleteBackupScratch(pool, rscName);
+                } catch (CloudRuntimeException e) {
+                    // Typically after a crash during a backup: the VM's pull-mode backup job outlived the agent
+                    // and still holds the scratch devices.
+                    logger.warn("Linstor: unable to delete leftover backup scratch {}: {}. If VM {} still has a backup "
+                            + "job, end it with 'virsh domjobabort {}', then delete the resource definition manually.",
+                            rscName, e.getMessage(), vmName, vmName);
+                }
+            }
+        } catch (ApiException apiEx) {
+            logger.warn("Linstor: unable to look for leftover backup scratch on {}: {}", localNodeName,
+                    apiEx.getBestMessage());
+        } catch (CloudRuntimeException e) {
+            logger.warn("Linstor: unable to look for leftover backup scratch on {}: {}", localNodeName, e.getMessage());
+        }
+    }
+
+    public void deleteBackupScratch(KVMStoragePool pool, String rscName) {
+        logger.info("Linstor: deleting backup scratch {}", rscName);
+        try {
+            checkLinstorAnswersThrow(getLinstorAPI(pool).resourceDefinitionDelete(rscName));
+        } catch (ApiException apiEx) {
+            throw new CloudRuntimeException(apiEx.getBestMessage(), apiEx);
+        }
     }
 
     /**
@@ -239,21 +475,22 @@ public class LinstorStorageAdaptor implements StorageAdaptor {
 
             String foundRscName = resourceDefinition != null ? resourceDefinition.getName() : rscName;
 
+            makeResourceAvailable(api, foundRscName, false);
+
             // query linstor for the device path
             List<ResourceWithVolumes> resources = api.viewResources(
-                Collections.emptyList(),
+                Collections.singletonList(localNodeName),
                 Collections.singletonList(foundRscName),
                 Collections.emptyList(),
                 null,
                 null,
                 null);
 
-            makeResourceAvailable(api, foundRscName, false);
-
             if (!resources.isEmpty() && !resources.get(0).getVolumes().isEmpty()) {
                 final String devPath = LinstorUtil.getDevicePathFromResource(resources.get(0));
                 logger.info("Linstor: Created drbd device: " + devPath);
-                final KVMPhysicalDisk kvmDisk = new KVMPhysicalDisk(devPath, name, pool);
+                final String diskName = foundRscName.substring(LinstorUtil.RSC_PREFIX.length());
+                final KVMPhysicalDisk kvmDisk = new KVMPhysicalDisk(devPath, diskName, pool);
                 kvmDisk.setFormat(QemuImg.PhysicalDiskFormat.RAW);
                 long allocatedKib = resources.get(0).getVolumes().get(0).getAllocatedSizeKib() != null ?
                         resources.get(0).getVolumes().get(0).getAllocatedSizeKib() : 0;
@@ -321,6 +558,37 @@ public class LinstorStorageAdaptor implements StorageAdaptor {
         }
     }
 
+    private boolean usesDrbd(DevelopersApi api, String rscName) throws ApiException {
+        List<ResourceWithVolumes> rscs = api.viewResources(
+                Collections.emptyList(),
+                Collections.singletonList(rscName),
+                null,
+                null,
+                null,
+                null);
+
+        for (ResourceWithVolumes rsc : rscs) {
+            if (rsc.getLayerObject().getDrbd() != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+
+    private String findCorrectTemplateName(DevelopersApi api, String rscName, KVMStoragePool pool ) {
+        String templateName = rscName;
+        LinstorStoragePool lpool = (LinstorStoragePool) pool;
+        try {
+            ResourceDefinition resourceDefinition = LinstorUtil.findResourceDefinition(
+                    api, rscName, lpool.getResourceGroup());
+            templateName = resourceDefinition != null ? resourceDefinition.getName() : rscName;
+        } catch (ApiException e) {
+            logger.error("Error finding resource definition for {}", rscName);
+        }
+        return templateName;
+    }
+
     @Override
     public boolean connectPhysicalDisk(
             String volumePath, KVMStoragePool pool, Map<String, String> details, boolean isVMMigration)
@@ -332,21 +600,52 @@ public class LinstorStorageAdaptor implements StorageAdaptor {
         }
 
         final DevelopersApi api = getLinstorAPI(pool);
+        final boolean liveMigrateApi;
         String rscName;
+        boolean usesDrbd = false;
         try
         {
-            rscName = getLinstorRscName(volumePath);
+            liveMigrateApi = LinstorUtil.supportsLiveMigrateApi(api);
+            rscName = findCorrectTemplateName(api, getLinstorRscName(volumePath), pool);
 
-            ResourceMakeAvailable rma = new ResourceMakeAvailable();
-            ApiCallRcList answers = api.resourceMakeAvailableOnNode(rscName, localNodeName, rma);
-            checkLinstorAnswersThrow(answers);
+            if (liveMigrateApi) {
+                // controller >= 1.29 prepares the live migration itself:
+                // dual-primary for DRBD, activation on both nodes for shared storage pools
+                ResourceMakeAvailable rma = new ResourceMakeAvailable();
+                if (isVMMigration) {
+                    // only set when needed: older controllers reject the unknown property
+                    rma.autoManageDualPrimary(true);
+                }
+                ApiCallRcList answers = api.resourceMakeAvailableOnNode(rscName, localNodeName, rma);
+                checkLinstorAnswersThrow(answers);
+            } else {
+                usesDrbd = usesDrbd(api, rscName);
 
+                if (isVMMigration && !usesDrbd) {
+                    // create the resource on the new node, noop if already exists
+                    ResourceCreate rc = new ResourceCreate();
+                    Resource rsc = new Resource();
+                    rsc.setNodeName(localNodeName);
+                    rc.setResource(rsc);
+                    ApiCallRcList answers = api.resourceCreateOnNode(rscName, localNodeName, rc);
+                    checkLinstorAnswersThrow(answers);
+                    // activate resource if there already was an inactive resource here
+                    answers = api.activateRsc(rscName, localNodeName);
+                    checkLinstorAnswersThrow(answers);
+                } else {
+                    // DRBD resources just work with a diskless and don't have the activate/deactivate concept
+                    ResourceMakeAvailable rma = new ResourceMakeAvailable();
+                    ApiCallRcList answers = api.resourceMakeAvailableOnNode(rscName, localNodeName, rma);
+                    checkLinstorAnswersThrow(answers);
+                }
+            }
+            waitForLocalDevice(api, rscName);
         } catch (ApiException apiEx) {
             logger.error(apiEx);
             throw new CloudRuntimeException(apiEx.getBestMessage(), apiEx);
         }
 
-        if (isVMMigration) {
+        if (!liveMigrateApi && isVMMigration && usesDrbd) {
             try {
                 allow2PrimariesIfInUse(api, rscName);
             } catch (ApiException apiEx) {
@@ -393,13 +692,48 @@ public class LinstorStorageAdaptor implements StorageAdaptor {
         removeTwoPrimariesRcProps(api, rscName, inUseNode, deleteProps);
     }
 
+    /**
+     * Revert a make-available after e.g. a live migration: removes dual-primary settings and
+     * deletes the resource on this node if that is possible without losing data
+     * (diskless or a redundant shared storage pool copy; tiebreaker and diskful resources are kept).
+     * No-op if the resource isn't deployed here, so it is safe to call on every disconnect.
+     */
+    private void unmakeAvailable(DevelopersApi api, String rscName) {
+        try {
+            ApiCallRcList answers = api.resourceUnmakeAvailableOnNode(rscName, localNodeName);
+            if (answers.hasError()) {
+                // e.g. FAIL_IN_USE: the resource is still in use on this node and is kept
+                logger.warn("Linstor: unmake-available {} on {}: {}",
+                        rscName, localNodeName, LinstorUtil.getBestErrorMessage(answers));
+            } else {
+                logLinstorAnswers(answers);
+            }
+        } catch (ApiException apiEx) {
+            logger.error(apiEx.getBestMessage());
+            // do not fail here, cleaning up after a disconnect isn't fatal
+        }
+    }
+
+    private void deleteUnusedSharedResources(DevelopersApi api, Resource nodeRsc) {
+        try {
+            List<Resource> rscs = api.resourceList(nodeRsc.getName(), null, null);
+            if (rscs != null && rscs.stream()
+                    .filter(rsc -> rsc.getFlags() == null || !rsc.getFlags().contains(ApiConsts.FLAG_RSC_INACTIVE))
+                    .count() > 1) {
+                api.resourceDelete(nodeRsc.getName(), localNodeName, true);
+            }
+        } catch (ApiException apiEx) {
+            logger.error(apiEx.getBestMessage());
+        }
+    }
+
     private boolean tryDisconnectLinstor(String volumePath, KVMStoragePool pool)
     {
         if (volumePath == null) {
             return false;
         }
 
-        logger.debug("Linstor: Using storage pool: " + pool.getUuid());
+        logger.debug("Linstor: Using storage pool: {}", pool.getUuid());
         final DevelopersApi api = getLinstorAPI(pool);
 
         Optional<ResourceWithVolumes> optRsc;
@@ -423,33 +757,52 @@ public class LinstorStorageAdaptor implements StorageAdaptor {
 
         if (optRsc.isPresent()) {
             Resource rsc = optRsc.get();
+
+            final boolean liveMigrateApi;
             try {
-                String inUseNode = LinstorUtil.isResourceInUse(api, rsc.getName());
-                if (inUseNode != null && !inUseNode.equalsIgnoreCase(localNodeName)) {
-                    removeTwoPrimariesProps(api, inUseNode, rsc.getName());
-                }
+                liveMigrateApi = LinstorUtil.supportsLiveMigrateApi(api);
             } catch (ApiException apiEx) {
-                logger.error(apiEx.getBestMessage());
-                // do not fail here as removing allow-two-primaries property or deleting diskless isn't fatal
+                // don't guess the API level: the connect may have used the other one
+                logger.error("Linstor: unable to query controller version, not disconnecting {}: {}",
+                        rsc.getName(), apiEx.getBestMessage());
+                return false;
             }
 
-            try {
-                // if diskless resource remove it, in the worst case it will be transformed to a tiebreaker
-                if (rsc.getFlags() != null &&
-                        rsc.getFlags().contains(ApiConsts.FLAG_DRBD_DISKLESS) &&
-                        !rsc.getFlags().contains(ApiConsts.FLAG_TIE_BREAKER)) {
-                    ApiCallRcList delAnswers = api.resourceDelete(rsc.getName(), localNodeName, true);
-                    logLinstorAnswers(delAnswers);
+            if (liveMigrateApi) {
+                unmakeAvailable(api, rsc.getName());
+            // if it is a non DRBD resource(shared) we need to check if we are the last active one
+            // on live migrate, we can have 2 active resources at the same time
+            } else if (rsc.getLayerObject().getDrbd() == null) {
+                deleteUnusedSharedResources(api, rsc);
+            } else {
+                try {
+                    String inUseNode = LinstorUtil.isResourceInUse(api, rsc.getName());
+                    if (inUseNode != null && !inUseNode.equalsIgnoreCase(localNodeName)) {
+                        removeTwoPrimariesProps(api, inUseNode, rsc.getName());
+                    }
+                } catch (ApiException apiEx) {
+                    logger.error(apiEx.getBestMessage());
+                    // do not fail here as removing allow-two-primaries property or deleting diskless isn't fatal
                 }
-            } catch (ApiException apiEx) {
-                logger.error(apiEx.getBestMessage());
-                // do not fail here as removing allow-two-primaries property or deleting diskless isn't fatal
+
+                try {
+                    // if diskless resource remove it, in the worst case it will be transformed to a tiebreaker
+                    if (rsc.getFlags() != null &&
+                            rsc.getFlags().contains(ApiConsts.FLAG_DRBD_DISKLESS) &&
+                            !rsc.getFlags().contains(ApiConsts.FLAG_TIE_BREAKER)) {
+                        ApiCallRcList delAnswers = api.resourceDelete(rsc.getName(), localNodeName, true);
+                        logLinstorAnswers(delAnswers);
+                    }
+                } catch (ApiException apiEx) {
+                    logger.error(apiEx.getBestMessage());
+                    // do not fail here as removing allow-two-primaries property or deleting diskless isn't fatal
+                }
             }
 
             return true;
         }
 
-        logger.warn("Linstor: Couldn't find resource for this path: " + volumePath);
+        logger.warn("Linstor: Couldn't find resource for this path: {}", volumePath);
         return false;
     }
 
@@ -593,7 +946,30 @@ public class LinstorStorageAdaptor implements StorageAdaptor {
     @Override
     public List<KVMPhysicalDisk> listPhysicalDisks(String storagePoolUuid, KVMStoragePool pool)
     {
-        throw new UnsupportedOperationException("Listing disks is not supported for this configuration.");
+        logger.debug("Linstor: listPhysicalDisks for pool {}", storagePoolUuid);
+        final DevelopersApi api = getLinstorAPI(pool);
+        final LinstorStoragePool linstorPool = (LinstorStoragePool) pool;
+        final String rscGroup = linstorPool.getResourceGroup();
+        List<KVMPhysicalDisk> disks = new ArrayList<>();
+        try {
+            List<ResourceDefinition> rscDfns = LinstorUtil.getRDListStartingWith(api, LinstorUtil.RSC_PREFIX);
+            for (ResourceDefinition rscDfn : rscDfns) {
+                if (rscGroup != null && !rscGroup.equalsIgnoreCase(rscDfn.getResourceGroupName())) {
+                    continue;
+                }
+                String name = rscDfn.getName().substring(LinstorUtil.RSC_PREFIX.length());
+                try {
+                    disks.add(getPhysicalDisk(name, pool));
+                } catch (Exception e) {
+                    logger.warn("Linstor: skipping resource {} while listing pool {}: {}",
+                            rscDfn.getName(), storagePoolUuid, e.getMessage());
+                }
+            }
+        } catch (ApiException apiEx) {
+            logger.error("Linstor: ApiEx - " + apiEx.getMessage());
+            throw new CloudRuntimeException(apiEx.getBestMessage(), apiEx);
+        }
+        return disks;
     }
 
     @Override
@@ -675,14 +1051,14 @@ public class LinstorStorageAdaptor implements StorageAdaptor {
             name, QemuImg.PhysicalDiskFormat.RAW, provisioningType, disk.getVirtualSize(), null);
 
         final DevelopersApi api = getLinstorAPI(destPools);
-        setRscDfnAuxProperties(api, disk, destPools, name);
+        setRscDfnAuxProperties(api, disk, destPools, dstDisk.getName());
 
         logger.debug("Linstor.copyPhysicalDisk: dstPath: {}", dstDisk.getPath());
         final QemuImgFile destFile = new QemuImgFile(dstDisk.getPath());
         destFile.setFormat(dstDisk.getFormat());
         destFile.setSize(disk.getVirtualSize());
 
-        boolean zeroedDevice = LinstorUtil.resourceSupportZeroBlocks(destPools, getLinstorRscName(name));
+        boolean zeroedDevice = LinstorUtil.resourceSupportZeroBlocks(destPools, getLinstorRscName(dstDisk.getName()));
         try {
             final QemuImg qemu = new QemuImg(timeout, zeroedDevice, true);
             qemu.convert(srcFile, destFile);
@@ -789,12 +1165,7 @@ public class LinstorStorageAdaptor implements StorageAdaptor {
         DevelopersApi linstorApi = getLinstorAPI(pool);
         final String rscGroupName = pool.getResourceGroup();
         try {
-            List<StoragePool> storagePools = LinstorUtil.getRscGroupStoragePools(linstorApi, rscGroupName);
-
-            final long free = storagePools.stream()
-                .filter(sp -> sp.getProviderKind() != ProviderKind.DISKLESS)
-                .mapToLong(sp -> sp.getFreeCapacity() != null ? sp.getFreeCapacity() : 0L).sum() * 1024;  // linstor uses KiB
-
+            final long free = LinstorUtil.getFreeCapacityBytes(linstorApi, rscGroupName);
             logger.debug("Linstor: getAvailable() -> " + free);
             return free;
         } catch (ApiException apiEx) {
@@ -807,13 +1178,7 @@ public class LinstorStorageAdaptor implements StorageAdaptor {
         DevelopersApi linstorApi = getLinstorAPI(pool);
         final String rscGroupName = pool.getResourceGroup();
         try {
-            List<StoragePool> storagePools = LinstorUtil.getRscGroupStoragePools(linstorApi, rscGroupName);
-
-            final long used = storagePools.stream()
-                .filter(sp -> sp.getProviderKind() != ProviderKind.DISKLESS)
-                .mapToLong(sp -> sp.getTotalCapacity() != null && sp.getFreeCapacity() != null ?
-                        sp.getTotalCapacity() - sp.getFreeCapacity() : 0L)
-                    .sum() * 1024; // linstor uses Kib
+            final long used = LinstorUtil.getUsedCapacityBytes(linstorApi, rscGroupName);
             logger.debug("Linstor: getUsed() -> " + used);
             return used;
         } catch (ApiException apiEx) {

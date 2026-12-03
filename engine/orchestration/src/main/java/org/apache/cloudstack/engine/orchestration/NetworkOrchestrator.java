@@ -41,6 +41,7 @@ import java.util.stream.Collectors;
 import javax.inject.Inject;
 import javax.naming.ConfigurationException;
 
+import com.cloud.network.vpc.VpcOfferingVO;
 import org.apache.cloudstack.acl.ControlledEntity.ACLType;
 import org.apache.cloudstack.annotation.AnnotationService;
 import org.apache.cloudstack.annotation.dao.AnnotationDao;
@@ -82,6 +83,7 @@ import com.cloud.agent.api.StartupRoutingCommand;
 import com.cloud.agent.api.routing.NetworkElementCommand;
 import com.cloud.agent.api.to.NicTO;
 import com.cloud.agent.api.to.deployasis.OVFNetworkTO;
+import com.cloud.agent.manager.Commands;
 import com.cloud.alert.AlertManager;
 import com.cloud.api.query.dao.DomainRouterJoinDao;
 import com.cloud.api.query.vo.DomainRouterJoinVO;
@@ -195,6 +197,8 @@ import com.cloud.network.element.VirtualRouterElement;
 import com.cloud.network.guru.NetworkGuru;
 import com.cloud.network.guru.NetworkGuruAdditionalFunctions;
 import com.cloud.network.lb.LoadBalancingRulesManager;
+import com.cloud.network.router.CommandSetupHelper;
+import com.cloud.network.router.NetworkHelper;
 import com.cloud.network.router.VirtualRouter;
 import com.cloud.network.rules.FirewallManager;
 import com.cloud.network.rules.FirewallRule;
@@ -269,6 +273,8 @@ import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.NicExtraDhcpOptionDao;
 import com.cloud.vm.dao.NicIpAliasDao;
 import com.cloud.vm.dao.NicIpAliasVO;
+import com.cloud.vm.dao.NicNetworkMapDao;
+import com.cloud.vm.dao.NicNetworkMapVO;
 import com.cloud.vm.dao.NicSecondaryIpDao;
 import com.cloud.vm.dao.NicSecondaryIpVO;
 import com.cloud.vm.dao.UserVmDao;
@@ -307,6 +313,8 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
     @Inject
     NicDao _nicDao;
     @Inject
+    NicNetworkMapDao _nicNetworkMapDao;
+    @Inject
     RulesManager _rulesMgr;
     @Inject
     LoadBalancingRulesManager _lbMgr;
@@ -332,6 +340,10 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
     protected IPAddressDao _publicIpAddressDao;
     @Inject
     protected IpAddressManager _ipAddrMgr;
+    @Inject
+    CommandSetupHelper commandSetupHelper;
+    @Inject
+    NetworkHelper networkHelper;
     @Inject
     MessageBus _messageBus;
     @Inject
@@ -581,19 +593,19 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         defaultIsolatedSourceNatEnabledNetworkOfferingProviders.put(Service.Vpn, defaultProviders);
 
         final Map<Network.Service, Set<Network.Provider>> defaultVPCOffProviders = new HashMap<>();
-        defaultProviders.clear();
-        defaultProviders.add(Network.Provider.VPCVirtualRouter);
-        defaultVPCOffProviders.put(Service.Dhcp, defaultProviders);
-        defaultVPCOffProviders.put(Service.Dns, defaultProviders);
-        defaultVPCOffProviders.put(Service.UserData, defaultProviders);
-        defaultVPCOffProviders.put(Service.NetworkACL, defaultProviders);
-        defaultVPCOffProviders.put(Service.Gateway, defaultProviders);
-        defaultVPCOffProviders.put(Service.Lb, defaultProviders);
-        defaultVPCOffProviders.put(Service.SourceNat, defaultProviders);
-        defaultVPCOffProviders.put(Service.StaticNat, defaultProviders);
-        defaultVPCOffProviders.put(Service.PortForwarding, defaultProviders);
-        defaultVPCOffProviders.put(Service.Vpn, defaultProviders);
-        defaultVPCOffProviders.put(Service.Firewall, defaultProviders);
+        final Set<Network.Provider> defaultVpcProviders = new HashSet<>();
+        defaultVpcProviders.add(Network.Provider.VPCVirtualRouter);
+        defaultVPCOffProviders.put(Service.Dhcp, defaultVpcProviders);
+        defaultVPCOffProviders.put(Service.Dns, defaultVpcProviders);
+        defaultVPCOffProviders.put(Service.UserData, defaultVpcProviders);
+        defaultVPCOffProviders.put(Service.NetworkACL, defaultVpcProviders);
+        defaultVPCOffProviders.put(Service.Gateway, defaultVpcProviders);
+        defaultVPCOffProviders.put(Service.Lb, defaultVpcProviders);
+        defaultVPCOffProviders.put(Service.SourceNat, defaultVpcProviders);
+        defaultVPCOffProviders.put(Service.StaticNat, defaultVpcProviders);
+        defaultVPCOffProviders.put(Service.PortForwarding, defaultVpcProviders);
+        defaultVPCOffProviders.put(Service.Vpn, defaultVpcProviders);
+        defaultVPCOffProviders.put(Service.Firewall, defaultVpcProviders);
 
         Transaction.execute(new TransactionCallbackNoReturn() {
             @Override
@@ -603,27 +615,27 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
                 if (_networkOfferingDao.findByUniqueName(NetworkOffering.QuickCloudNoServices) == null) {
                     offering = _configMgr.createNetworkOffering(NetworkOffering.QuickCloudNoServices, "Offering for QuickCloud with no services", TrafficType.Guest, null, true,
                             Availability.Optional, null, new HashMap<>(), true, Network.GuestType.Shared, false, null, true, null, true,
-                            false, null, false, null, true, false, false, false, false, null, null, null, true, null, null, false);
+                            false, null, false, null, true, false, false, false, false, null, null, null, true, null, null, false, null, null);
                 }
 
                 //#2 - SG enabled network offering
                 if (_networkOfferingDao.findByUniqueName(NetworkOffering.DefaultSharedNetworkOfferingWithSGService) == null) {
                     offering = _configMgr.createNetworkOffering(NetworkOffering.DefaultSharedNetworkOfferingWithSGService, "Offering for Shared Security group enabled networks",
                             TrafficType.Guest, null, true, Availability.Optional, null, defaultSharedNetworkOfferingProviders, true, Network.GuestType.Shared, false, null, true,
-                            null, true, false, null, false, null, true, false, false, false, false, null, null, null, true, null, null, false);
+                            null, true, false, null, false, null, true, false, false, false, false, null, null, null, true, null, null, false, null, null);
                 }
 
                 //#3 - shared network offering with no SG service
                 if (_networkOfferingDao.findByUniqueName(NetworkOffering.DefaultSharedNetworkOffering) == null) {
                     offering = _configMgr.createNetworkOffering(NetworkOffering.DefaultSharedNetworkOffering, "Offering for Shared networks", TrafficType.Guest, null, true,
                             Availability.Optional, null, defaultSharedNetworkOfferingProviders, true, Network.GuestType.Shared, false, null, true, null, true, false, null, false,
-                            null, true, false, false, false, false, null, null, null, true, null, null, false);
+                            null, true, false, false, false, false, null, null, null, true, null, null, false, null, null);
                 }
 
                 if (_networkOfferingDao.findByUniqueName(NetworkOffering.DEFAULT_TUNGSTEN_SHARED_NETWORK_OFFERING_WITH_SGSERVICE) == null) {
                     offering = _configMgr.createNetworkOffering(NetworkOffering.DEFAULT_TUNGSTEN_SHARED_NETWORK_OFFERING_WITH_SGSERVICE, "Offering for Tungsten Shared Security group enabled networks",
                             TrafficType.Guest, null, true, Availability.Optional, null, defaultTungstenSharedSGEnabledNetworkOfferingProviders, true, Network.GuestType.Shared, false, null, true,
-                            null, true, false, null, false, null, true, false, true, false, false, null, null, null, true, null, null, false);
+                            null, true, false, null, false, null, true, false, true, false, false, null, null, null, true, null, null, false, null, null);
                     offering.setState(NetworkOffering.State.Enabled);
                     _networkOfferingDao.update(offering.getId(), offering);
                 }
@@ -633,14 +645,30 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
                     offering = _configMgr.createNetworkOffering(NetworkOffering.DefaultIsolatedNetworkOfferingWithSourceNatService,
                             "Offering for Isolated networks with Source Nat service enabled", TrafficType.Guest, null, false, Availability.Required, null,
                             defaultIsolatedSourceNatEnabledNetworkOfferingProviders, true, Network.GuestType.Isolated, false, null, true, null, false, false, null, false, null,
-                            true, false, false, false, false, null, null, null, true, null, null, false);
+                            true, false, false, false, false, null, null, null, true, null, null, false, null, null);
+                }
+
+                //#4-2 - default isolated offering with Source nat service and egress traffic allowed by default
+                if (_networkOfferingDao.findByUniqueName(NetworkOffering.DefaultIsolatedNetworkOfferingWithSourceNatServiceEgressAllowed) == null) {
+                    offering = _configMgr.createNetworkOffering(NetworkOffering.DefaultIsolatedNetworkOfferingWithSourceNatServiceEgressAllowed,
+                            "Offering for Isolated networks with Source Nat service enabled and egress traffic allowed by default", TrafficType.Guest, null, false, Availability.Optional, null,
+                            defaultIsolatedSourceNatEnabledNetworkOfferingProviders, true, Network.GuestType.Isolated, false, null, true, null, false, false, null, true, null,
+                            true, false, false, false, false, null, null, null, true, null, null, false, null, null);
+                    // keep consistent with the offering created on fresh installation (ConfigurationServerImpl)
+                    offering.setMulticastRateMbps(null);
+                    offering.setDedicatedLB(true);
+                    offering.setEipAssociatePublicIp(true);
+                    offering.setSupportsVmAutoScaling(true);
+                    offering.setEgressDefaultPolicy(true);
+                    offering.setKeepAliveEnabled(false);
+                    _networkOfferingDao.update(offering.getId(), offering);
                 }
 
                 //#5 - default vpc offering with LB service
                 if (_networkOfferingDao.findByUniqueName(NetworkOffering.DefaultIsolatedNetworkOfferingForVpcNetworks) == null) {
                     offering = _configMgr.createNetworkOffering(NetworkOffering.DefaultIsolatedNetworkOfferingForVpcNetworks,
                             "Offering for Isolated VPC networks with Source Nat service enabled", TrafficType.Guest, null, false, Availability.Optional, null,
-                            defaultVPCOffProviders, true, Network.GuestType.Isolated, false, null, true, null, false, false, null, false, null, true, true, false, false, false, null, null, null, true, null, null, false);
+                            defaultVPCOffProviders, true, Network.GuestType.Isolated, false, null, true, null, false, false, null, false, null, true, true, false, false, false, null, null, null, true, null, null, false, null, null);
                 }
 
                 //#6 - default vpc offering with no LB service
@@ -649,14 +677,14 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
                     defaultVPCOffProviders.remove(Service.Lb);
                     offering = _configMgr.createNetworkOffering(NetworkOffering.DefaultIsolatedNetworkOfferingForVpcNetworksNoLB,
                             "Offering for Isolated VPC networks with Source Nat service enabled and LB service disabled", TrafficType.Guest, null, false, Availability.Optional,
-                            null, defaultVPCOffProviders, true, Network.GuestType.Isolated, false, null, false, null, false, false, null, false, null, true, true, false, false, false, null, null, null, true, null, null, false);
+                            null, defaultVPCOffProviders, true, Network.GuestType.Isolated, false, null, false, null, false, false, null, false, null, true, true, false, false, false, null, null, null, true, null, null, false, null, null);
                 }
 
                 //#7 - isolated offering with source nat disabled
                 if (_networkOfferingDao.findByUniqueName(NetworkOffering.DefaultIsolatedNetworkOffering) == null) {
                     offering = _configMgr.createNetworkOffering(NetworkOffering.DefaultIsolatedNetworkOffering, "Offering for Isolated networks with no Source Nat service",
                             TrafficType.Guest, null, true, Availability.Optional, null, defaultIsolatedNetworkOfferingProviders, true, Network.GuestType.Isolated, false, null,
-                            true, null, true, false, null, false, null, true, false, false, false, false, null, null, null, true, null, null, false);
+                            true, null, true, false, null, false, null, true, false, false, false, false, null, null, null, true, null, null, false, null, null);
                 }
 
                 //#8 - network offering with internal lb service
@@ -678,7 +706,7 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
                 if (_networkOfferingDao.findByUniqueName(NetworkOffering.DefaultIsolatedNetworkOfferingForVpcNetworksWithInternalLB) == null) {
                     offering = _configMgr.createNetworkOffering(NetworkOffering.DefaultIsolatedNetworkOfferingForVpcNetworksWithInternalLB,
                             "Offering for Isolated VPC networks with Internal Lb support", TrafficType.Guest, null, false, Availability.Optional, null, internalLbOffProviders,
-                            true, Network.GuestType.Isolated, false, null, false, null, false, false, null, false, null, true, true, false, false, false, null, null, null, true, null, null, false);
+                            true, Network.GuestType.Isolated, false, null, false, null, false, false, null, false, null, true, true, false, false, false, null, null, null, true, null, null, false, null, null);
                     offering.setInternalLb(true);
                     offering.setPublicLb(false);
                     _networkOfferingDao.update(offering.getId(), offering);
@@ -709,7 +737,7 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
                 if (_networkOfferingDao.findByUniqueName(NetworkOffering.DefaultSharedEIPandELBNetworkOffering) == null) {
                     offering = _configMgr.createNetworkOffering(NetworkOffering.DefaultSharedEIPandELBNetworkOffering,
                             "Offering for Shared networks with Elastic IP and Elastic LB capabilities", TrafficType.Guest, null, true, Availability.Optional, null,
-                            netscalerServiceProviders, true, Network.GuestType.Shared, false, null, true, serviceCapabilityMap, true, false, null, false, null, true, false, false, false, false, null, null, null, true, null, null, false);
+                            netscalerServiceProviders, true, Network.GuestType.Shared, false, null, true, serviceCapabilityMap, true, false, null, false, null, true, false, false, false, false, null, null, null, true, null, null, false, null, null);
                     offering.setDedicatedLB(false);
                     _networkOfferingDao.update(offering.getId(), offering);
                 }
@@ -775,6 +803,11 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         if (StringUtils.isNotBlank(routerIpv6)) {
             networkDetailsDao.addDetail(networkId, ApiConstants.ROUTER_IPV6, routerIpv6, true);
         }
+    }
+
+    private void saveNetworkRateInDetails(long networkId, NetworkOffering offering, long dataCenterId) {
+        Integer rate = _configMgr.getNetworkOfferingNetworkRate(offering.getId(), dataCenterId);
+        networkDetailsDao.addDetail(networkId, ApiConstants.NETWORKRATE, String.valueOf(rate), true);
     }
 
     @Override
@@ -852,6 +885,7 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
                         }
 
                         updateRouterIpInNetworkDetails(networkPersisted.getId(), network.getRouterIp(), network.getRouterIpv6());
+                        saveNetworkRateInDetails(networkPersisted.getId(), offering, plan.getDataCenterId());
 
                         if (predefined instanceof NetworkVO && guru instanceof NetworkGuruAdditionalFunctions) {
                             final NetworkGuruAdditionalFunctions functions = (NetworkGuruAdditionalFunctions) guru;
@@ -1227,14 +1261,15 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         NicVO vo = checkForRaceAndAllocateNic(requested, network, isDefaultNic, deviceId, vm);
 
         final Integer networkRate = _networkModel.getNetworkRate(network.getId(), vm.getId());
+        vo.setNetworkRate(networkRate);
         final NicProfile vmNic = new NicProfile(vo, network, vo.getBroadcastUri(), vo.getIsolationUri(), networkRate, _networkModel.isSecurityGroupSupportedInNetwork(network),
                 _networkModel.getNetworkTag(vm.getHypervisorType(), network));
         if (vm.getType() == Type.DomainRouter) {
             Pair<NetworkVO, VpcVO> networks = getGuestNetworkRouterAndVpcDetails(vm.getId());
             setMtuDetailsInVRNic(networks, network, vo);
-            _nicDao.update(vo.getId(), vo);
             setMtuInVRNicProfile(networks, network.getTrafficType(), vmNic);
         }
+        _nicDao.update(vo.getId(), vo);
         return new Pair<>(vmNic, Integer.valueOf(deviceId));
     }
 
@@ -2163,13 +2198,26 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         }
     }
 
+    private Map<Long, NetworkVO> batchLoadNetworksForNics(List<NicVO> nics) {
+        List<Long> networkIds = nics.stream().map(NicVO::getNetworkId).distinct().collect(Collectors.toList());
+        Map<Long, NetworkVO> result = new HashMap<>(networkIds.size());
+        for (NetworkVO network : _networksDao.listByIds(networkIds)) {
+            result.put(network.getId(), network);
+        }
+        return result;
+    }
+
     @Override
     public void setHypervisorHostname(VirtualMachineProfile vm, DeployDestination dest, boolean migrationSuccessful) throws ResourceUnavailableException {
         String hypervisorHostName = VirtualMachineManager.getHypervisorHostname(dest.getHost().getName());
         if (StringUtils.isNotEmpty(hypervisorHostName)) {
             final List<NicVO> nics = _nicDao.listByVmId(vm.getId());
+            final Map<Long, NetworkVO> networksById = batchLoadNetworksForNics(nics);
             for (final NicVO nic : nics) {
-                final NetworkVO network = _networksDao.findById(nic.getNetworkId());
+                final NetworkVO network = networksById.get(nic.getNetworkId());
+                if (network == null) {
+                    continue;
+                }
                 final Integer networkRate = _networkModel.getNetworkRate(network.getId(), vm.getId());
                 final NicProfile profile = new NicProfile(nic, network, nic.getBroadcastUri(), nic.getIsolationUri(), networkRate, _networkModel.isSecurityGroupSupportedInNetwork(network),
                         _networkModel.getNetworkTag(vm.getHypervisorType(), network));
@@ -2216,6 +2264,38 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         });
     }
 
+    private void setGuestNetworkVrNicMultiqueueNumber(Pair<NetworkVO, VpcVO> networks, NetworkVO implementedNetwork, NicProfile nicProfile) {
+        if (networks == null) {
+            logger.debug("Skipping the assignment of multiqueue for VR because it is not related with any network.");
+            return;
+        }
+
+        VpcVO vpcVO = networks.second();
+        boolean isVpcVr = vpcVO != null;
+        if (isVpcVr) {
+            logger.trace("The multiqueue number for NICs of VPCs VRs is not defined at this step, skipping it.");
+            return;
+        }
+
+        if (implementedNetwork.getTrafficType() == TrafficType.Control) {
+            logger.trace("The multiqueue number is not applied for NICs of control networks, skipping it.");
+            return;
+        }
+
+        Network guestNetwork = networks.first();
+        NetworkOffering networkOffering = _entityMgr.findByIdIncludingRemoved(NetworkOfferingVO.class, guestNetwork.getNetworkOfferingId());
+        Integer offeringMultiqueueNumber = implementedNetwork.getTrafficType() == TrafficType.Public ? networkOffering.getPublicMultiqueueNumber() : networkOffering.getPrivateMultiqueueNumber();
+        Integer multiqueueNumber = NetworkOrchestrationService.getRouterNicMultiqueueNumber(offeringMultiqueueNumber);
+        if (multiqueueNumber == null) {
+            logger.debug("Multiqueue for NIC [{}] will not be defined because neither the network offering nor the [{}] configuration define it.",
+                    nicProfile.getUuid(), RouterNicMultiqueueNumber.key());
+            return;
+        }
+
+        logger.debug("Setting [{}] as the multiqueue for NIC [{}].", multiqueueNumber, nicProfile.getUuid());
+        nicProfile.setMultiqueueNumber(multiqueueNumber);
+    }
+
     @Override
     public void prepare(final VirtualMachineProfile vmProfile, final DeployDestination dest, final ReservationContext context) throws InsufficientCapacityException, ConcurrentOperationException,
             ResourceUnavailableException {
@@ -2241,14 +2321,88 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
                 logger.warn("Failed to implement Network: {} as a part of preparing NIC {}", network, nic);
                 throw new CloudRuntimeException(String.format("Failed to implement Network ID=%s as a part preparing NIC %s", network, nic));
             }
+            implementAssociatedNetworks(nic, dest, context);
 
-            final NetworkVO network = implemented.second();
-            final NicProfile profile = prepareNic(vmProfile, dest, context, nic.getId(), network);
+            final NetworkVO implementedNetwork = implemented.second();
+            final NicProfile profile = prepareNic(vmProfile, dest, context, nic.getId(), implementedNetwork);
             if (vmProfile.getType() == Type.DomainRouter) {
                 Pair<NetworkVO, VpcVO> networks = getGuestNetworkRouterAndVpcDetails(vmProfile.getId());
-                setMtuInVRNicProfile(networks, network.getTrafficType(), profile);
+                setMtuInVRNicProfile(networks, implementedNetwork.getTrafficType(), profile);
+                setGuestNetworkVrNicMultiqueueNumber(networks, implementedNetwork, profile);
             }
             vmProfile.addNic(profile);
+        }
+    }
+
+    // backstop: guarantees every associated network is implemented by the time its nic is prepared, regardless of
+    // how it got associated (e.g. a former primary demoted by changeNicPrimaryNetwork). Cheap no-op once implemented.
+    private void implementAssociatedNetworks(final NicVO nic, final DeployDestination dest, final ReservationContext context)
+            throws InsufficientCapacityException, ConcurrentOperationException, ResourceUnavailableException {
+        final List<NicNetworkMapVO> associations = _nicNetworkMapDao.listByNicId(nic.getId());
+        for (final NicNetworkMapVO association : associations) {
+            final Pair<NetworkGuru, NetworkVO> implemented = implementNetwork(association.getNetworkId(), dest, context, false);
+            if (implemented == null || implemented.first() == null) {
+                NetworkVO network = _networksDao.findById(association.getNetworkId());
+                logger.warn("Failed to implement associated Network: {} as a part of preparing NIC {}", network, nic);
+                throw new CloudRuntimeException(String.format("Failed to implement associated Network ID=%s as a part of preparing NIC %s", network, nic));
+            }
+            ensureRouterForLazilyImplementedAssociation(implemented.second(), dest, context);
+            markNetworkImplemented(association.getNetworkId());
+        }
+        if (!associations.isEmpty()) {
+            validateNoDuplicateVlanAcrossTrunk(nic, associations);
+        }
+    }
+
+    @Override
+    public void ensureRouterForLazilyImplementedAssociation(final Network network, final DeployDestination dest, final ReservationContext context)
+            throws InsufficientCapacityException, ConcurrentOperationException, ResourceUnavailableException {
+        final boolean lazilyImplemented = network.getState() == Network.State.Setup;
+        if (!lazilyImplemented && network.getState() != Network.State.Implemented) {
+            return;
+        }
+        final NetworkOfferingVO offering = _networkOfferingDao.findById(network.getNetworkOfferingId());
+        final DataCenterVO zone = _dcDao.findById(network.getDataCenterId());
+        final boolean treatedAsAlreadyImplemented = !isSharedNetworkOfferingWithServices(network.getNetworkOfferingId()) && !offering.isPersistent()
+                || zone.getNetworkType() == NetworkType.Basic;
+        if (!treatedAsAlreadyImplemented) {
+            return;
+        }
+        if (lazilyImplemented) {
+            implementNetworkElementsAndResources(dest, context, network, offering);
+        } else {
+            // already implemented: only (re)start a stopped router, as preparing the nic of a regular network would
+            implementNetworkElements(dest, context, network, offering, getNetworkProviders(network.getId()));
+        }
+    }
+
+    @Override
+    public void markNetworkImplemented(long networkId) {
+        NetworkVO network = _networksDao.findById(networkId);
+        if (!isNetworkImplemented(network)) {
+            network.setState(Network.State.Implemented);
+            _networksDao.update(networkId, network);
+        }
+    }
+
+    // network creation already prevents two networks from sharing a VLAN; this is just a backstop
+    private void validateNoDuplicateVlanAcrossTrunk(final NicVO nic, final List<NicNetworkMapVO> associations) {
+        final Map<URI, Long> vlanToNetworkId = new HashMap<>();
+        recordVlanOrThrow(_networksDao.findById(nic.getNetworkId()), vlanToNetworkId);
+        for (final NicNetworkMapVO association : associations) {
+            recordVlanOrThrow(_networksDao.findById(association.getNetworkId()), vlanToNetworkId);
+        }
+    }
+
+    private void recordVlanOrThrow(final NetworkVO network, final Map<URI, Long> vlanToNetworkId) {
+        final URI broadcastUri = network.getBroadcastUri();
+        if (broadcastUri == null) {
+            return;
+        }
+        final Long conflicting = vlanToNetworkId.put(broadcastUri, network.getId());
+        if (conflicting != null) {
+            throw new CloudRuntimeException(String.format(
+                    "Networks %s and %s share the same VLAN (%s) and cannot be associated with the same nic", conflicting, network.getId(), broadcastUri));
         }
     }
 
@@ -2300,6 +2454,8 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
             nic.setState(Nic.State.Reserved);
         }
 
+        nic.setNetworkRate(networkRate);
+
         if (vmProfile.getType() == Type.DomainRouter) {
             Pair<NetworkVO, VpcVO> networks = getGuestNetworkRouterAndVpcDetails(vmProfile.getId());
             setMtuDetailsInVRNic(networks, network, nic);
@@ -2344,8 +2500,13 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         }
         final List<NicVO> nics = _nicDao.listByVmId(vm.getId());
         final ReservationContext context = new ReservationContextImpl(UUID.randomUUID().toString(), null, null);
+        final Map<Long, NetworkVO> networksById = batchLoadNetworksForNics(nics);
         for (final NicVO nic : nics) {
-            final NetworkVO network = _networksDao.findById(nic.getNetworkId());
+            final NetworkVO network = networksById.get(nic.getNetworkId());
+            if (network == null) {
+                logger.warn("Network {} not found for nic {} during migration prep, skipping", nic.getNetworkId(), nic);
+                continue;
+            }
             final Integer networkRate = _networkModel.getNetworkRate(network.getId(), vm.getId());
 
             final NetworkGuru guru = AdapterBase.getAdapterByName(networkGurus, network.getGuruName());
@@ -2380,6 +2541,11 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         }
     }
 
+    private boolean isReservedForExternalProvider(Long vlanId) {
+        VlanDetailsVO vlanDetail = vlanDetailsDao.findDetail(vlanId, ApiConstants.NETRIS_DETAIL_KEY);
+        return vlanDetail != null && BooleanUtils.toBoolean(vlanDetail.getValue());
+    }
+
     /*
     Prepare All Nics for migration including the nics dynamically created and not stored in DB
     This is a temporary workaround work KVM migration
@@ -2389,9 +2555,14 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
     public void prepareAllNicsForMigration(final VirtualMachineProfile vm, final DeployDestination dest) {
         final List<NicVO> nics = _nicDao.listByVmId(vm.getId());
         final ReservationContext context = new ReservationContextImpl(UUID.randomUUID().toString(), null, null);
+        final Map<Long, NetworkVO> networksById = batchLoadNetworksForNics(nics);
         Long guestNetworkId = null;
         for (final NicVO nic : nics) {
-            final NetworkVO network = _networksDao.findById(nic.getNetworkId());
+            final NetworkVO network = networksById.get(nic.getNetworkId());
+            if (network == null) {
+                logger.warn("Network {} not found for nic {} during migration prep, skipping", nic.getNetworkId(), nic);
+                continue;
+            }
             if (network.getTrafficType().equals(TrafficType.Guest) && network.getGuestType().equals(GuestType.Isolated)) {
                 guestNetworkId = network.getId();
             }
@@ -2428,6 +2599,10 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
             final List<IPAddressVO> publicIps = _ipAddressDao.listByAssociatedNetwork(guestNetworkId, null);
             for (final IPAddressVO userIp : publicIps) {
                 final PublicIp publicIp = PublicIp.createFromAddrAndVlan(userIp, _vlanDao.findById(userIp.getVlanId()));
+                if (isReservedForExternalProvider(publicIp.getVlanId())) {
+                    logger.debug("Skipping public IP {} for migration NIC profile: managed by external network provider", publicIp.getAddress());
+                    continue;
+                }
                 final URI broadcastUri = BroadcastDomainType.Vlan.toUri(publicIp.getVlanTag());
                 final long ntwkId = publicIp.getNetworkId();
                 final Nic nic = _nicDao.findByNetworkIdInstanceIdAndBroadcastUri(ntwkId, vm.getId(),
@@ -2638,6 +2813,8 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
     }
 
     protected void removeNic(final VirtualMachineProfile vm, final NicVO nic) {
+        // release/deallocate below clears the nic's own mac - capture it now for the association DHCP removal further down
+        final String nicMacAddress = nic.getMacAddress();
 
         if (nic.getReservationStrategy() == Nic.ReservationStrategy.Start && nic.getState() != Nic.State.Allocated) {
             // Nics with reservation strategy 'Start' should go through release phase in the Nic life cycle.
@@ -2740,6 +2917,56 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         if (!removeVmSecondaryIpsOfNic(nic.getId())) {
             logger.debug("Removing NIC {} secondary IP addresses failed", nic);
         }
+
+        // remove any multi-VLAN trunk associations this nic held as a primary - otherwise they're left
+        // permanently orphaned, referencing a nic that no longer exists
+        for (final NicNetworkMapVO association : _nicNetworkMapDao.listByNicId(nic.getId())) {
+            cleanupNicNetworkAssociation(vm, nic, nicMacAddress, association);
+        }
+    }
+
+    // without this, nic removal (expunge, or live nic remove) leaks the association's Shared IP and leaves a stale DHCP entry
+    private void cleanupNicNetworkAssociation(final VirtualMachineProfile vm, final NicVO nic, final String nicMacAddress, final NicNetworkMapVO association) {
+        final NetworkVO associatedNetwork = _networksDao.findById(association.getNetworkId());
+        if (associatedNetwork == null) {
+            _nicNetworkMapDao.remove(association.getId());
+            return;
+        }
+
+        if (associatedNetwork.getGuestType() == GuestType.Shared && association.getIp4Address() != null) {
+            final IPAddressVO ip = _ipAddressDao.findByIpAndSourceNetworkId(associatedNetwork.getId(), association.getIp4Address());
+            if (ip != null) {
+                Transaction.execute(new TransactionCallbackNoReturn() {
+                    @Override
+                    public void doInTransactionWithoutResult(final TransactionStatus status) {
+                        _ipAddrMgr.markIpAsUnavailable(ip.getId());
+                        _ipAddressDao.unassignIpAddress(ip.getId());
+                    }
+                });
+            }
+        }
+
+        final UserVmVO userVm = vm.getType() == Type.User ? _userVmDao.findById(vm.getId()) : null;
+        if (userVm != null) {
+            for (final DomainRouterVO router : routerDao.findByNetwork(associatedNetwork.getId())) {
+                if (router.getState() != VirtualMachine.State.Running) {
+                    continue;
+                }
+                try {
+                    final Commands cmds = new Commands(Command.OnError.Stop);
+                    commandSetupHelper.createDhcpEntryCommand(router, userVm, nicMacAddress, association.getIp4Address(),
+                            association.getIp6Address(), associatedNetwork.getGateway(), associatedNetwork.getIp6Gateway(), associatedNetwork.getId(),
+                            false, true, cmds);
+                    networkHelper.sendCommandsToRouter(router, cmds);
+                } catch (final ResourceUnavailableException ex) {
+                    logger.warn("Failed to remove DHCP entry for nic {}'s association with network {} due to", nic, associatedNetwork, ex);
+                }
+            }
+            UsageEventUtils.publishNicNetworkOfferingUsageEvent(EventTypes.EVENT_NETWORK_OFFERING_REMOVE, userVm.getAccountId(), userVm.getDataCenterId(),
+                    userVm.getId(), VirtualMachine.class.getName(), userVm.getUuid(), nic.getId(), associatedNetwork, 0L, userVm.isDisplay());
+        }
+
+        _nicNetworkMapDao.remove(association.getId());
     }
 
     public boolean isDhcpAccrossMultipleSubnetsSupported(final DhcpServiceProvider dhcpServiceProvider) {
@@ -2791,6 +3018,9 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
     public void removeNics(final VirtualMachineProfile vm) {
         final List<NicVO> nics = _nicDao.listByVmId(vm.getId());
         for (final NicVO nic : nics) {
+            for (final NicNetworkMapVO association : _nicNetworkMapDao.listByNicId(nic.getId())) {
+                cleanupNicNetworkAssociation(vm, nic, nic.getMacAddress(), association);
+            }
             _nicDao.remove(nic.getId());
         }
     }
@@ -3270,7 +3500,7 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
     /**
      * Checks for L2 network offering services. Only 2 cases allowed:
      * - No services
-     * - User Data service only, provided by ConfigDrive
+     * - UserData service only, provided by ConfigDrive
      *
      * @param ntwkOff network offering
      */
@@ -3462,11 +3692,14 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
     public boolean destroyNetwork(final long networkId, final ReservationContext context, final boolean forced) {
         final Account callerAccount = context.getAccount();
 
-        NetworkVO network = _networksDao.findById(networkId);
+        // held for the whole destroy, same lock implementNetwork()/shutdownNetwork() already use on this id.
+        // Nested acquisition (shutdownNetwork() call below) is reentrant.
+        NetworkVO network = _networksDao.acquireInLockTable(networkId, NetworkLockTimeout.value());
         if (network == null) {
-            logger.debug("Unable to find network with id: {}", networkId);
+            logger.debug("Unable to find network with id or lock it: {}", networkId);
             return false;
         }
+        try {
         // Make sure that there are no user vms in the network that are not Expunged/Error
         final List<UserVmVO> userVms = _userVmDao.listByNetworkIdAndStates(networkId);
 
@@ -3475,6 +3708,13 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
                 logger.warn("Can't delete the Network, not all User Instances are expunged. Instance {} is in {} state", vm, vm.getState());
                 return false;
             }
+        }
+
+        // A network with no primary nics can still be used as a secondary (trunk) network by a nic
+        // whose primary is different - nics.network_id alone would miss this.
+        if (!_nicNetworkMapDao.listByNetworkId(networkId).isEmpty()) {
+            logger.warn("Can't delete the Network {}, it is still associated with at least one NIC as a secondary network", network);
+            return false;
         }
 
         // Don't allow to delete network via api call when it has vms assigned to it
@@ -3610,6 +3850,9 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         }
 
         return success;
+        } finally {
+            _networksDao.releaseFromLockTable(networkId);
+        }
     }
 
     /**
@@ -3712,6 +3955,12 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
 
                     if (!networkDetailsDao.findDetails(Network.AssociatedNetworkId, String.valueOf(networkId), null).isEmpty()) {
                         logger.debug("Network {} is associated to a shared network, skipping", networkId);
+                        continue;
+                    }
+
+                    final NetworkVO network = _networksDao.findById(networkId);
+                    if (network != null && !_nicNetworkMapDao.listByNetworkId(networkId).isEmpty()) {
+                        logger.debug("Network {} is still associated with at least one NIC as a secondary network, skipping", networkId);
                         continue;
                     }
 
@@ -4101,6 +4350,9 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
                 result = _nicDao.listByVmId(vmId);
             } else {
                 result = _nicDao.listByVmIdAndNicIdAndNtwkId(vmId, nicId, networkId);
+                if (networkId != null) {
+                    result = addNicsWithNetworkAssociation(result, vmId, nicId, networkId);
+                }
             }
         } else {
             result = _nicDao.listByVmIdAndKeyword(vmId, keyword);
@@ -4126,6 +4378,18 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
             }
         }
 
+        return result;
+    }
+
+    // A nic whose primary network is something else but is also associated with networkId (multi-VLAN trunk nic)
+    // is invisible to the primary-only search above, so it needs a separate associations-based lookup here.
+    private List<NicVO> addNicsWithNetworkAssociation(final List<NicVO> primaryMatches, final long vmId, final Long nicId, final long networkId) {
+        final List<NicVO> result = new ArrayList<>(primaryMatches);
+        for (final NicVO candidate : _nicDao.listByVmIdAndNicIdAndNtwkId(vmId, nicId, null)) {
+            if (!result.contains(candidate) && _nicNetworkMapDao.findByNicIdAndNetworkId(candidate.getId(), networkId) != null) {
+                result.add(candidate);
+            }
+        }
         return result;
     }
 
@@ -4626,6 +4890,54 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         return nic;
     }
 
+    private Integer getVpcVrNicMultiqueueNumber(Network network, VirtualMachine vm) {
+        boolean isPrivateGateway = _networkModel.isPrivateGateway(network.getId());
+        if (network.getTrafficType() == TrafficType.Guest && !isPrivateGateway) {
+            NetworkOfferingVO networkOffering = _entityMgr.findByIdIncludingRemoved(NetworkOfferingVO.class, network.getNetworkOfferingId());
+            if (networkOffering == null) {
+                logger.info("Unable to retrieve the multiqueue value for network [{}], as it was not possible to find its corresponding network offering.", network.getUuid());
+                return null;
+            }
+
+            if (!networkOffering.isForVpc()) {
+                logger.info("Network offering [{}] is not a tier offering. Skipping the retrieval of the new NIC's multiqueue number.", networkOffering.getUuid());
+                return null;
+            }
+
+            logger.debug("Network [{}] is a VPC tier; therefore, the private multiqueue number [{}] defined in its corresponding offering will be used. " +
+                    "If it is not defined in the offering, the value of the [{}] setting will be used.", network.getUuid(), networkOffering.getPrivateMultiqueueNumber(), RouterNicMultiqueueNumber.key());
+            return NetworkOrchestrationService.getRouterNicMultiqueueNumber(networkOffering.getPrivateMultiqueueNumber());
+        }
+
+        DomainRouterVO router = routerDao.findById(vm.getId());
+        if (router.getVpcId() == null) {
+            logger.info("The VR [{}] does not belong to a VPC. Skipping the retrieval of the new NIC's multiqueue number.", vm.getInstanceName());
+            return null;
+        }
+
+        VpcVO vpc = _entityMgr.findById(VpcVO.class, router.getVpcId());
+        if (vpc == null) {
+            logger.info("Unable to find the VPC that the VR [{}] belongs to. Skipping the retrieval of the new NIC's multiqueue number.", vm.getInstanceName());
+            return null;
+        }
+
+        VpcOfferingVO vpcOffering = _entityMgr.findByIdIncludingRemoved(VpcOfferingVO.class, vpc.getVpcOfferingId());
+        if (vpcOffering == null) {
+            logger.info("Unable to retrieve the multiqueue value for the private gateway's VR NIC, as it was not possible to find its VPC offering.");
+            return null;
+        }
+
+        if (_networkModel.isPrivateGateway(network.getId())) {
+            logger.debug("Network [{}] corresponds to a private gateway; therefore, the private gateway multiqueue number [{}] defined in the network's VPC offering will be used. " +
+                    "If it is not defined in the offering, the value of the [{}] setting will be used.", network.getUuid(), vpcOffering.getPrivateGatewayMultiqueueNumber(), RouterNicMultiqueueNumber.key());
+            return NetworkOrchestrationService.getRouterNicMultiqueueNumber(vpcOffering.getPrivateGatewayMultiqueueNumber());
+        }
+
+        logger.debug("Network [{}] corresponds to a public network; therefore, the public multiqueue number [{}] defined in the network's VPC offering will be used. " +
+                "If it is not defined in the offering, the value of the [{}] setting will be used.", network.getUuid(), vpcOffering.getPublicMultiqueueNumber(), RouterNicMultiqueueNumber.key());
+        return NetworkOrchestrationService.getRouterNicMultiqueueNumber(vpcOffering.getPublicMultiqueueNumber());
+    }
+
     @Override
     public NicProfile createNicForVm(final Network network, final NicProfile requested, final ReservationContext context, final VirtualMachineProfile vmProfile, final boolean prepare)
             throws InsufficientVirtualNetworkCapacityException, InsufficientAddressCapacityException, ConcurrentOperationException, InsufficientCapacityException,
@@ -4666,6 +4978,14 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
             }
             nic = prepareNic(vmProfile, dest, context, nic.getId(), implemented.second());
             logger.debug("NIC is prepared successfully for Instance {} in Network {}", vm, network);
+        }
+
+        if (vm.getType() == Type.DomainRouter) {
+            Integer multiqueueNumber = getVpcVrNicMultiqueueNumber(network, vm);
+            if (multiqueueNumber != null) {
+                logger.info("Considering [{}] as the multiqueue number for the new NIC to be added to the VR [{}] corresponding to the network [{}].", multiqueueNumber, vm.getInstanceName(), network.getUuid());
+                nic.setMultiqueueNumber(multiqueueNumber);
+            }
         }
 
         return nic;
@@ -4962,6 +5282,8 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         }
 
         final Integer networkRate = _networkModel.getNetworkRate(network.getId(), vm.getId());
+        vo.setNetworkRate(networkRate);
+        _nicDao.update(vo.getId(), vo);
         final NicProfile vmNic = new NicProfile(vo, network, vo.getBroadcastUri(), vo.getIsolationUri(), networkRate, _networkModel.isSecurityGroupSupportedInNetwork(network),
                 _networkModel.getNetworkTag(vm.getHypervisorType(), network));
 
@@ -5032,10 +5354,9 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         final List<NicVO> nics = _nicDao.listByVmId(vm.getId());
         for (final NicVO nic : nics) {
             removeNic(vm, nic);
-            NetworkVO network = _networksDao.findById(nic.getNetworkId());
             if (virtualMachine.getState() != VirtualMachine.State.Stopped) {
-                UsageEventUtils.publishUsageEvent(EventTypes.EVENT_NETWORK_OFFERING_REMOVE, virtualMachine.getAccountId(), virtualMachine.getDataCenterId(), virtualMachine.getId(),
-                        Long.toString(nic.getId()), network.getNetworkOfferingId(), null, 0L, virtualMachine.getClass().getName(), virtualMachine.getUuid(), virtualMachine.isDisplay());
+                UsageEventUtils.publishNicNetworkOfferingUsageEvents(EventTypes.EVENT_NETWORK_OFFERING_REMOVE, virtualMachine.getAccountId(), virtualMachine.getDataCenterId(),
+                        virtualMachine.getId(), virtualMachine.getClass().getName(), virtualMachine.getUuid(), nic, 0L, virtualMachine.isDisplay());
             }
         }
     }
@@ -5066,9 +5387,9 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
     @Override
     public ConfigKey<?>[] getConfigKeys() {
         return new ConfigKey<?>[]{NetworkGcWait, NetworkGcInterval, NetworkLockTimeout, DeniedRoutes,
-                GuestDomainSuffix, NetworkThrottlingRate, VmNetworkThrottlingRate, MinVRVersion, DhcpLeaseTimeout,
+                GuestDomainSuffix, NetworkThrottlingRate, VmNetworkThrottlingRate, VpcPublicNetworkThrottlingRate, MinVRVersion, DhcpLeaseTimeout,
                 PromiscuousMode, MacAddressChanges, ForgedTransmits, MacLearning, RollingRestartEnabled,
                 TUNGSTEN_ENABLED, NSX_ENABLED, NETRIS_ENABLED, NETWORK_LB_HAPROXY_MAX_CONN,
-                NETWORK_LB_HAPROXY_IDLE_TIMEOUT};
+                NETWORK_LB_HAPROXY_IDLE_TIMEOUT, MultiNetworkNicEnabled, RouterNicMultiqueueNumber};
     }
 }

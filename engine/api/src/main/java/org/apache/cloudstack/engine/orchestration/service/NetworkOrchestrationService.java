@@ -33,6 +33,7 @@ import com.cloud.exception.ConcurrentOperationException;
 import com.cloud.exception.InsufficientAddressCapacityException;
 import com.cloud.exception.InsufficientCapacityException;
 import com.cloud.exception.InsufficientVirtualNetworkCapacityException;
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.ResourceAllocationException;
 import com.cloud.exception.ResourceUnavailableException;
 import com.cloud.network.Network;
@@ -98,6 +99,9 @@ public interface NetworkOrchestrationService {
     ConfigKey<Boolean> PromiscuousMode = new ConfigKey<>("Advanced", Boolean.class, "network.promiscuous.mode", "false",
             "Whether to allow or deny promiscuous mode on NICs for applicable network elements such as for vswitch/dvswitch portgroups.", true);
 
+    ConfigKey<Boolean> MultiNetworkNicEnabled = new ConfigKey<>("Advanced", Boolean.class, "multi.network.nic.enabled", "false",
+            "Allow a NIC to be associated with more than one network (multi-VLAN trunk NICs)", true, ConfigKey.Scope.Zone);
+
     ConfigKey<Boolean> MacAddressChanges = new ConfigKey<>("Advanced", Boolean.class, "network.mac.address.changes", "true",
             "Whether to allow or deny mac address changes on NICs for applicable network elements such as for vswitch/dvswitch porgroups.", true);
 
@@ -136,7 +140,61 @@ public interface NetworkOrchestrationService {
                     Scope.Global);
 
     ConfigKey<Integer> VmNetworkThrottlingRate = new ConfigKey<Integer>("Network", Integer.class, "vm.network.throttling.rate", "200",
-            "Default data transfer rate in megabits per second allowed in User vm's default network.", true, ConfigKey.Scope.Zone);
+            "Default data transfer rate in megabits per second allowed in User vm's networks, used when the compute offering does not specify a rate.", true, ConfigKey.Scope.Zone);
+
+    ConfigKey<Integer> VpcPublicNetworkThrottlingRate = new ConfigKey<>("Network", Integer.class, "vpc.public.network.throttling.rate", "-1",
+            "Default data transfer rate in megabits per second allowed for a VPC's public/internet-facing network, used when the VPC offering does not specify a rate. -1 means unlimited.", true, ConfigKey.Scope.Zone);
+
+    int MAX_MULTIQUEUE_NUMBER = 256;
+
+    ConfigKey<Integer> RouterNicMultiqueueNumber = new ConfigKey<>(
+            "Network",
+            Integer.class,
+            "router.nic.multiqueue.number",
+            "1",
+            "Default number of queues for the NICs of virtual routers (KVM only), used when the corresponding " +
+            "multiqueue parameter of the network or VPC offering is not set. Accepted values are -1 (one queue per " +
+            "VR vCPU) or an integer from 1 to " + MAX_MULTIQUEUE_NUMBER + ". When unset, multiqueue is defined as 1.",
+            true,
+            Scope.Global);
+
+    /**
+     * Returns the multiqueue number to be used for a VR NIC: the value defined in the network/VPC offering, if any;
+     * otherwise, the value of {@link #RouterNicMultiqueueNumber}.
+     */
+    static Integer getRouterNicMultiqueueNumber(Integer offeringMultiqueueNumber) {
+        return offeringMultiqueueNumber != null ? offeringMultiqueueNumber : RouterNicMultiqueueNumber.value();
+    }
+
+    /**
+     * Validates a multiqueue number informed through an API parameter. Null values are ignored.
+     * @throws InvalidParameterValueException if the value is neither -1 nor an integer from 1 to {@link #MAX_MULTIQUEUE_NUMBER}.
+     */
+    static void validateMultiqueueNumberParameter(Integer value, String parameterName) {
+        validateMultiqueueNumber(value, "parameter", parameterName);
+    }
+
+    /**
+     * Validates a multiqueue number informed through a configuration. Null values are ignored.
+     * @throws InvalidParameterValueException if the value is neither -1 nor an integer from 1 to {@link #MAX_MULTIQUEUE_NUMBER}.
+     */
+    static void validateMultiqueueNumberConfiguration(Integer value, String configurationName) {
+        validateMultiqueueNumber(value, "configuration", configurationName);
+    }
+
+    private static void validateMultiqueueNumber(Integer value, String type, String name) {
+        if (value == null) {
+            return;
+        }
+
+        if (value <= 0 && value != -1) {
+            throw new InvalidParameterValueException(String.format("The only non-positive value accepted by the %s [%s] is [-1].", type, name));
+        }
+
+        if (value > MAX_MULTIQUEUE_NUMBER) {
+            throw new InvalidParameterValueException(String.format("[%s] %s cannot be greater than %d.", name, type, MAX_MULTIQUEUE_NUMBER));
+        }
+    }
 
     List<? extends Network> setupNetwork(Account owner, NetworkOffering offering, DeploymentPlan plan, String name, String displayText, boolean isDefault)
         throws ConcurrentOperationException;
@@ -182,6 +240,10 @@ public interface NetworkOrchestrationService {
 
     Pair<? extends NetworkGuru, ? extends Network> implementNetwork(long networkId, DeployDestination dest, ReservationContext context)
         throws ConcurrentOperationException, ResourceUnavailableException, InsufficientCapacityException;
+
+    // forces a network's state to Implemented; call only once implementNetwork() has reported success for it,
+    // to re-assert against a background cleanup task that can otherwise race it back to an earlier state
+    void markNetworkImplemented(long networkId);
 
     /**
      * Returns all extra dhcp options which are set on the provided nic
@@ -304,6 +366,10 @@ public interface NetworkOrchestrationService {
     boolean shutdownNetworkElementsAndResources(ReservationContext context, boolean b, Network network);
 
     void implementNetworkElementsAndResources(DeployDestination dest, ReservationContext context, Network network, NetworkOffering findById)
+        throws ConcurrentOperationException, ResourceUnavailableException, InsufficientCapacityException;
+
+    // Deploys a lazily-implemented network's router on demand, for a trunk association that would otherwise never get one.
+    void ensureRouterForLazilyImplementedAssociation(Network network, DeployDestination dest, ReservationContext context)
         throws ConcurrentOperationException, ResourceUnavailableException, InsufficientCapacityException;
 
     Map<String, String> finalizeServicesAndProvidersForNetwork(NetworkOffering offering, Long physicalNetworkId);
