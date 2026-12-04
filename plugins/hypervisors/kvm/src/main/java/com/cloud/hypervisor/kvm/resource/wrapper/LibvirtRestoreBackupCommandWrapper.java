@@ -160,6 +160,7 @@ public class LibvirtRestoreBackupCommandWrapper extends CommandWrapper<RestoreBa
         BackupLayout layout = new BackupLayout(command);
 
         String newVolumeId = null;
+        String actualRestoredVolumePath = null;
         try {
             String mountDirectory = mountBackupDirectory(backupRepoAddress, backupRepoType, mountOptions, mountTimeout);
             if (Objects.isNull(vmExists)) {
@@ -168,8 +169,11 @@ public class LibvirtRestoreBackupCommandWrapper extends CommandWrapper<RestoreBa
                 String backupFile = backupFiles.get(0);
                 newVolumeId = getVolumeUuidFromPath(volumePath, volumePool);
                 Long size = command.getRestoreVolumeSizes().get(0);
-                restoreVolume(storagePoolMgr, volumePool, volumePath, diskType, backupFile, size,
+                String resolvedVolumePath = restoreVolume(storagePoolMgr, volumePool, volumePath, diskType, backupFile, size,
                         new Pair<>(vmName, command.getVmState()), mountDirectory, layout, timeout, mountTimeout);
+                if (Storage.StoragePoolType.StorPool.equals(volumePool.getPoolType())) {
+                    actualRestoredVolumePath = resolvedVolumePath;
+                }
             } else if (Boolean.TRUE.equals(vmExists)) {
                 restoreVolumesOfExistingVM(storagePoolMgr, restoreVolumePools, restoreVolumePaths, backedVolumeUUIDs, backupFiles, mountDirectory, layout, timeout, mountTimeout);
             } else {
@@ -180,7 +184,9 @@ public class LibvirtRestoreBackupCommandWrapper extends CommandWrapper<RestoreBa
             return new BackupAnswer(command, false, errorMessage);
         }
 
-        return new BackupAnswer(command, true, newVolumeId);
+        BackupAnswer answer = new BackupAnswer(command, true, newVolumeId);
+        answer.setRestoredVolumePath(actualRestoredVolumePath);
+        return answer;
     }
 
     /**
@@ -288,7 +294,12 @@ public class LibvirtRestoreBackupCommandWrapper extends CommandWrapper<RestoreBa
         }
     }
 
-    private void restoreVolume(KVMStoragePoolManager storagePoolMgr, PrimaryDataStoreTO volumePool, String volumePath, String diskType, String backupFile,
+    /**
+     * @return the volume path the backup was actually written to. Equal to {@code volumePath}
+     * except when the pool assigns the created volume's identity itself (StorPool), in which
+     * case it reflects the real device path.
+     */
+    private String restoreVolume(KVMStoragePoolManager storagePoolMgr, PrimaryDataStoreTO volumePool, String volumePath, String diskType, String backupFile,
                                Long size, Pair<String, VirtualMachine.State> vmNameAndState, String mountDirectory, BackupLayout layout, int timeout, Integer mountTimeout) {
         List<String> volumeBackupFiles;
         String volumeUuid;
@@ -296,18 +307,41 @@ public class LibvirtRestoreBackupCommandWrapper extends CommandWrapper<RestoreBa
             volumeBackupFiles = layout.filesFor(mountDirectory, backupFile, diskType);
             volumeUuid = getVolumeUuidFromPath(volumePath, volumePool);
             verifyBackupFiles(volumeBackupFiles, layout, volumeUuid);
-            if (!replaceVolumeWithBackup(storagePoolMgr, volumePool, volumePath, volumeBackupFiles, layout, timeout, true, size)) {
+            Pair<Boolean, String> restoreResult = replaceVolumeWithBackup(storagePoolMgr, volumePool, volumePath, volumeBackupFiles, layout, timeout, true, size);
+            volumePath = restoreResult.second();
+            if (!restoreResult.first()) {
+                cleanupCreatedVolume(storagePoolMgr, volumePool, volumePath);
                 throw new CloudRuntimeException(String.format("Unable to restore contents from the backup volume [%s].", volumeUuid));
-
             }
             if (VirtualMachine.State.Running.equals(vmNameAndState.second())) {
                 if (!attachVolumeToVm(storagePoolMgr, vmNameAndState.first(), volumePool, volumePath)) {
+                    cleanupCreatedVolume(storagePoolMgr, volumePool, volumePath);
                     throw new CloudRuntimeException(String.format("Failed to attach volume to VM: %s", vmNameAndState.first()));
                 }
             }
+            return volumePath;
         } finally {
             unmountBackupDirectory(mountDirectory, mountTimeout);
             deleteTemporaryDirectory(mountDirectory);
+        }
+    }
+
+    /**
+     * Best-effort release of a volume created for a restore that then failed. A failed restore
+     * returns no volume path to the management server, so for storages that assign the created
+     * volume's identity themselves (StorPool) nobody else could find and delete it.
+     */
+    private void cleanupCreatedVolume(KVMStoragePoolManager storagePoolMgr, PrimaryDataStoreTO volumePool, String volumePath) {
+        if (volumePath == null) {
+            return;
+        }
+        try {
+            if (!storagePoolMgr.cleanupCreatedPhysicalDisk(volumePool.getPoolType(), volumePool.getUuid(), volumePath)) {
+                logger.warn("Volume {} created for the failed restore was not cleaned up by the {} storage adaptor; it may need to be deleted manually",
+                        volumePath, volumePool.getPoolType());
+            }
+        } catch (Exception e) {
+            logger.warn("Failed to clean up volume {} created for the failed restore; it may need to be deleted manually", volumePath, e);
         }
     }
 
@@ -402,17 +436,22 @@ public class LibvirtRestoreBackupCommandWrapper extends CommandWrapper<RestoreBa
 
     private boolean replaceVolumeWithBackup(KVMStoragePoolManager storagePoolMgr, PrimaryDataStoreTO volumePool, String volumePath,
                                             List<String> backupFiles, BackupLayout layout, int timeout) {
-        return replaceVolumeWithBackup(storagePoolMgr, volumePool, volumePath, backupFiles, layout, timeout, false, null);
+        return replaceVolumeWithBackup(storagePoolMgr, volumePool, volumePath, backupFiles, layout, timeout, false, null).first();
     }
 
-    private boolean replaceVolumeWithBackup(KVMStoragePoolManager storagePoolMgr, PrimaryDataStoreTO volumePool, String volumePath,
+    /**
+     * @return (success, the volume path the backup was actually written to). The path only
+     * differs from the input {@code volumePath} for pools that assign the created volume's
+     * identity themselves instead of accepting the one the caller proposed (StorPool).
+     */
+    private Pair<Boolean, String> replaceVolumeWithBackup(KVMStoragePoolManager storagePoolMgr, PrimaryDataStoreTO volumePool, String volumePath,
                                             List<String> backupFiles, BackupLayout layout, int timeout, boolean createTargetVolume, Long size) {
         if (layout.isRbdDiff()) {
-            return restoreRbdImageFromDiffChain(storagePoolMgr, volumePool, volumePath, backupFiles, size, timeout);
+            return new Pair<>(restoreRbdImageFromDiffChain(storagePoolMgr, volumePool, volumePath, backupFiles, size, timeout), volumePath);
         }
 
         String backupPath = backupFiles.get(backupFiles.size() - 1);
-        if (List.of(Storage.StoragePoolType.RBD, Storage.StoragePoolType.Linstor).contains(volumePool.getPoolType())) {
+        if (List.of(Storage.StoragePoolType.RBD, Storage.StoragePoolType.Linstor, Storage.StoragePoolType.StorPool).contains(volumePool.getPoolType())) {
             return replaceBlockDeviceWithBackup(storagePoolMgr, volumePool, volumePath, backupPath, timeout, createTargetVolume, size);
         }
 
@@ -425,12 +464,12 @@ public class LibvirtRestoreBackupCommandWrapper extends CommandWrapper<RestoreBa
         if (hasBackingChain(backupPath)) {
             String[] qemuImgCmd = new String[] { Script.getExecutableAbsolutePath("qemu-img"), "convert", "-O", "qcow2", backupPath, volumePath };
             int flattenExit = Script.executeCommandForExitValue(qemuImgCmd);
-            return flattenExit == 0;
+            return new Pair<>(flattenExit == 0, volumePath);
         }
 
         String[] rsyncCmd = new String[] { Script.getExecutableAbsolutePath("rsync"), "-az", backupPath, volumePath };
         int exitValue = Script.executeCommandForExitValue(timeout, rsyncCmd);
-        return exitValue == 0;
+        return new Pair<>(exitValue == 0, volumePath);
     }
 
     private boolean hasBackingChain(String qcow2Path) {
@@ -438,9 +477,13 @@ public class LibvirtRestoreBackupCommandWrapper extends CommandWrapper<RestoreBa
                 String.format(QEMU_IMG_HAS_BACKING_COMMAND, qcow2Path)) == 0;
     }
 
-    private boolean replaceBlockDeviceWithBackup(KVMStoragePoolManager storagePoolMgr, PrimaryDataStoreTO volumePool, String volumePath, String backupPath, int timeout, boolean createTargetVolume, Long size) {
+    private Pair<Boolean, String> replaceBlockDeviceWithBackup(KVMStoragePoolManager storagePoolMgr, PrimaryDataStoreTO volumePool, String volumePath, String backupPath, int timeout, boolean createTargetVolume, Long size) {
         KVMStoragePool volumeStoragePool = storagePoolMgr.getStoragePool(volumePool.getPoolType(), volumePool.getUuid());
+        Storage.StoragePoolType poolType = volumePool.getPoolType();
         QemuImg qemu;
+        // Path of a volume created here whose identity the storage assigned itself, so a failure
+        // before the copy starts can release it (see cleanupCreatedVolume).
+        String createdVolumePath = null;
         try {
             String volumeUuid = getVolumeUuidFromPath(volumePath, volumePool);
             KVMPhysicalDisk disk = null;
@@ -450,20 +493,32 @@ public class LibvirtRestoreBackupCommandWrapper extends CommandWrapper<RestoreBa
             // old data, and a new LINSTOR volume reads as zeroes only on thin or ZFS backed pools.
             boolean targetReadsAsZero = false;
             if (createTargetVolume) {
-                if (Storage.StoragePoolType.Linstor.equals(volumePool.getPoolType())) {
+                if (Storage.StoragePoolType.Linstor.equals(poolType) || Storage.StoragePoolType.StorPool.equals(poolType)) {
                     if (size == null) {
-                        throw new CloudRuntimeException("Restore volume size is required for Linstor pool when creating target volume");
+                        throw new CloudRuntimeException(String.format("Restore volume size is required for %s pool when creating target volume", poolType));
                     }
                     disk = volumeStoragePool.createPhysicalDisk(volumeUuid, QemuImg.PhysicalDiskFormat.RAW, Storage.ProvisioningType.THIN, size, null);
+                    if (disk == null) {
+                        throw new CloudRuntimeException(String.format("Failed to provision a %s volume for restore [%s]", poolType, volumeUuid));
+                    }
+                    if (Storage.StoragePoolType.StorPool.equals(poolType)) {
+                        volumePath = disk.getPath();
+                        createdVolumePath = volumePath;
+                    }
                     targetReadsAsZero = volumeStoragePool.newVolumeReadsAsZero(volumeUuid);
                 } else {
                     targetExists = false;
                 }
             } else {
-                if (Storage.StoragePoolType.Linstor.equals(volumePool.getPoolType())) {
-                    storagePoolMgr.connectPhysicalDisk(volumePool.getPoolType(), volumePool.getUuid(), volumeUuid, null);
-                } else {
-                    disk = volumeStoragePool.getPhysicalDisk(volumePath);
+                switch (poolType) {
+                    case Linstor:
+                        storagePoolMgr.connectPhysicalDisk(poolType, volumePool.getUuid(), volumeUuid, null);
+                        break;
+                    case StorPool:
+                        storagePoolMgr.connectPhysicalDisk(poolType, volumePool.getUuid(), volumePath, null);
+                        break;
+                    default:
+                        disk = volumeStoragePool.getPhysicalDisk(volumePath);
                 }
             }
             qemu = new QemuImg(timeout, targetReadsAsZero, false);
@@ -472,7 +527,11 @@ public class LibvirtRestoreBackupCommandWrapper extends CommandWrapper<RestoreBa
                 logger.debug("Restoring volume: {}", disk.toString());
             }
         } catch (LibvirtException ex) {
-            throw new CloudRuntimeException(String.format("Failed to create qemu-img command to restore %s volume with backup", volumePool.getPoolType()), ex);
+            cleanupCreatedVolume(storagePoolMgr, volumePool, createdVolumePath);
+            throw new CloudRuntimeException(String.format("Failed to create qemu-img command to restore %s volume with backup", poolType), ex);
+        } catch (RuntimeException ex) {
+            cleanupCreatedVolume(storagePoolMgr, volumePool, createdVolumePath);
+            throw ex;
         }
 
         QemuImgFile srcBackupFile = null;
@@ -480,15 +539,16 @@ public class LibvirtRestoreBackupCommandWrapper extends CommandWrapper<RestoreBa
         try {
             srcBackupFile = new QemuImgFile(backupPath, QemuImg.PhysicalDiskFormat.QCOW2);
             String destVolume;
-            switch(volumePool.getPoolType()) {
+            switch(poolType) {
                 case Linstor:
+                case StorPool:
                     destVolume = volumePath;
                     break;
                 case RBD:
                     destVolume = KVMPhysicalDisk.RBDStringBuilder(volumeStoragePool, volumePath);
                     break;
                 default:
-                    throw new CloudRuntimeException(String.format("Unsupported storage pool type [%s] for block device restore with backup.", volumePool.getPoolType()));
+                    throw new CloudRuntimeException(String.format("Unsupported storage pool type [%s] for block device restore with backup.", poolType));
             }
             destVolumeFile = new QemuImgFile(destVolume, QemuImg.PhysicalDiskFormat.RAW);
             logger.debug("Starting convert backup  {} to volume  {}", backupPath, volumePath);
@@ -498,10 +558,10 @@ public class LibvirtRestoreBackupCommandWrapper extends CommandWrapper<RestoreBa
             String srcFilename = srcBackupFile != null ? srcBackupFile.getFileName() : null;
             String destFilename = destVolumeFile != null ? destVolumeFile.getFileName() : null;
             logger.error("Failed to convert backup {} to volume {}, the error was: {}", srcFilename, destFilename, e.getMessage());
-            return false;
+            return new Pair<>(false, volumePath);
         }
 
-        return true;
+        return new Pair<>(true, volumePath);
     }
 
     /**
@@ -728,7 +788,7 @@ public class LibvirtRestoreBackupCommandWrapper extends CommandWrapper<RestoreBa
         virshCmd.add(deviceToAttachDiskTo);
         virshCmd.add("--driver");
         virshCmd.add("qemu");
-        if (!Storage.StoragePoolType.Linstor.equals(volumePool.getPoolType())) {
+        if (!List.of(Storage.StoragePoolType.Linstor, Storage.StoragePoolType.StorPool).contains(volumePool.getPoolType())) {
             virshCmd.add("--subdriver");
             virshCmd.add("qcow2");
         }
