@@ -87,10 +87,14 @@ public class RabbitMQEventBus extends ManagerBase implements EventBus {
 
     private static Integer retryInterval;
 
-    // max number of events kept in memory while the AMQP server is unreachable, 0 disables buffering
+    /**
+     * max number of events kept in memory while the AMQP server is unreachable, 0 disables buffering
+     */
     private static Integer maxEventBufferSize = 1000;
 
-    // time in milliseconds after which a buffered event is dropped if it could not be sent
+    /**
+     * time in milliseconds after which a buffered event is dropped if it could not be sent
+     */
     private static Integer eventBufferExpiryTime = 300000;
 
     /**
@@ -280,10 +284,8 @@ public class RabbitMQEventBus extends ManagerBase implements EventBus {
     private void registerSubscriber(Connection connection, String queueName) throws Exception {
         Ternary<String, Channel, EventSubscriber> subscriberDetails = subscribers.get(queueName);
 
-        // create a channel dedicated for this subscription
         Channel channel = createChannel(connection);
 
-        // create a queue and bind it to the exchange with binding key formed from event topic
         createExchange(channel, amqpExchangeName);
         channel.queueDeclare(queueName, false, false, false, null);
         channel.queueBind(queueName, amqpExchangeName, subscriberDetails.first());
@@ -291,7 +293,6 @@ public class RabbitMQEventBus extends ManagerBase implements EventBus {
         // register a callback handler to receive the events that a subscriber subscribed to
         channel.basicConsume(queueName, autoAck, queueName, new SubscriberConsumer(channel));
 
-        // update the channel details for the subscription
         subscriberDetails.second(channel);
         subscribers.put(queueName, subscriberDetails);
     }
@@ -336,8 +337,8 @@ public class RabbitMQEventBus extends ManagerBase implements EventBus {
         String routingKey = createRoutingKey(event);
         String eventDescription = event.getDescription();
 
-        // keep the order: nothing is sent directly while older events are waiting or the connection is down
         if (bufferEvent(routingKey, eventDescription, false)) {
+            // keep the order: nothing is sent directly while older events are waiting or the connection is down, so return if buffering succeeds.
             return;
         }
 
@@ -431,7 +432,7 @@ public class RabbitMQEventBus extends ManagerBase implements EventBus {
                 }
             }
 
-            // the event stays in the buffer while being sent, so that newer events queue up behind it
+            // removed only now: while it was being sent, the event stayed in the buffer so that newer events queued up behind it
             removeFromBuffer(bufferedEvent);
         }
         if (sent > 0) {
@@ -632,7 +633,6 @@ public class RabbitMQEventBus extends ManagerBase implements EventBus {
     private static String getErrorMessage(Throwable exception) {
         StringBuilder message = new StringBuilder();
         for (Throwable cause = exception; cause != null; cause = cause.getCause()) {
-            // skip messages already included, e.g. by exceptions created with the cause as their message
             if (cause.getMessage() != null && message.indexOf(cause.getMessage()) < 0) {
                 message.append(message.length() > 0 ? ": " : "").append(cause.getMessage());
             }
@@ -691,7 +691,6 @@ public class RabbitMQEventBus extends ManagerBase implements EventBus {
 
     @Override
     public boolean start() {
-        // initiate connection to AMQP server
         executorService.scheduleWithFixedDelay(new ReconnectionTask(), retryInterval, retryInterval, TimeUnit.MILLISECONDS);
         return true;
     }
@@ -772,11 +771,9 @@ public class RabbitMQEventBus extends ManagerBase implements EventBus {
                 String resourceType = getResourceTypeFromRoutingKey(routingKey);
                 String resourceUUID = getResourceUUIDFromRoutingKey(routingKey);
 
-                // create event object from the message details obtained from AMQP server
                 Event event = new Event(eventSource, eventCategory, eventType, resourceType, resourceUUID);
                 event.setDescription(new String(body));
 
-                // deliver the event to call back object provided by subscriber
                 subscriber.onEvent(event);
             }
         }
