@@ -88,6 +88,10 @@ public class SecurityGroupVO implements SecurityGroup {
         return description;
     }
 
+    public void setDescription(String description) {
+        this.description = description;
+    }
+
     @Override
     public long getDomainId() {
         return domainId;
