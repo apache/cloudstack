@@ -22,6 +22,8 @@ import java.util.List;
 import org.apache.cloudstack.engine.subsystem.api.storage.ClusterScope;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.StoragePoolDetailVO;
+import org.apache.cloudstack.storage.datastore.db.StoragePoolDetailsDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.junit.Assert;
 import org.junit.Test;
@@ -38,7 +40,9 @@ import com.cloud.capacity.dao.CapacityDao;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.storage.ScopeType;
 import com.cloud.storage.Storage;
+import com.cloud.storage.StorageManager;
 import com.cloud.storage.StoragePoolHostVO;
+import com.cloud.storage.StoragePoolStatus;
 import com.cloud.storage.dao.StoragePoolHostDao;
 import com.cloud.utils.Pair;
 
@@ -53,6 +57,9 @@ public class PrimaryDataStoreHelperTest {
 
     @Mock
     private StoragePoolHostDao storagePoolHostDao;
+
+    @Mock
+    private StoragePoolDetailsDao storagePoolDetailsDao;
 
     @Spy
     @InjectMocks
@@ -110,5 +117,38 @@ public class PrimaryDataStoreHelperTest {
         Assert.assertEquals(pool.getClusterId(), CLUSTER_ID);
         Assert.assertEquals(capacity.getPodId(), POD_ID);
         Assert.assertEquals(capacity.getClusterId(), CLUSTER_ID);
+    }
+
+    @Test
+    public void cancelMaintainSetsPoolUpWhenItWasNotDisabledBeforeMaintenance() {
+        StoragePoolVO pool = new StoragePoolVO(POOL_ID, null, null, Storage.StoragePoolType.NetworkFilesystem, ZONE_ID, POD_ID, 0L, 0L, null, 0, null);
+        pool.setStatus(StoragePoolStatus.Maintenance);
+        DataStore store = Mockito.mock(DataStore.class);
+        Mockito.when(store.getId()).thenReturn(POOL_ID);
+        Mockito.when(dataStoreDao.findById(POOL_ID)).thenReturn(pool);
+        Mockito.when(storagePoolDetailsDao.findDetail(POOL_ID, StorageManager.DISABLED_BEFORE_MAINTENANCE)).thenReturn(null);
+
+        Assert.assertTrue(dataStoreHelper.cancelMaintain(store));
+
+        Assert.assertEquals(StoragePoolStatus.Up, pool.getStatus());
+        Mockito.verify(storagePoolDetailsDao, Mockito.never()).removeDetail(Mockito.anyLong(), Mockito.anyString());
+        Mockito.verify(dataStoreDao).update(POOL_ID, pool);
+    }
+
+    @Test
+    public void cancelMaintainReturnsPoolToDisabledWhenItWasDisabledBeforeMaintenance() {
+        StoragePoolVO pool = new StoragePoolVO(POOL_ID, null, null, Storage.StoragePoolType.NetworkFilesystem, ZONE_ID, POD_ID, 0L, 0L, null, 0, null);
+        pool.setStatus(StoragePoolStatus.Maintenance);
+        DataStore store = Mockito.mock(DataStore.class);
+        Mockito.when(store.getId()).thenReturn(POOL_ID);
+        Mockito.when(dataStoreDao.findById(POOL_ID)).thenReturn(pool);
+        Mockito.when(storagePoolDetailsDao.findDetail(POOL_ID, StorageManager.DISABLED_BEFORE_MAINTENANCE))
+                .thenReturn(new StoragePoolDetailVO(POOL_ID, StorageManager.DISABLED_BEFORE_MAINTENANCE, Boolean.TRUE.toString(), false));
+
+        Assert.assertTrue(dataStoreHelper.cancelMaintain(store));
+
+        Assert.assertEquals(StoragePoolStatus.Disabled, pool.getStatus());
+        Mockito.verify(storagePoolDetailsDao).removeDetail(POOL_ID, StorageManager.DISABLED_BEFORE_MAINTENANCE);
+        Mockito.verify(dataStoreDao).update(POOL_ID, pool);
     }
 }

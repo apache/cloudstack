@@ -1727,4 +1727,38 @@ public class StorageManagerImplTest {
 
         Assert.assertFalse(result);
     }
+
+    @Test
+    public void rememberDisabledStateBeforeMaintenanceRecordsDisabledPool() {
+        StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
+        Mockito.when(pool.getId()).thenReturn(1L);
+        Mockito.when(pool.getStatus()).thenReturn(StoragePoolStatus.Disabled);
+
+        storageManagerImpl.rememberDisabledStateBeforeMaintenance(pool);
+
+        Mockito.verify(storagePoolDetailsDao).addDetail(1L, StorageManager.DISABLED_BEFORE_MAINTENANCE, Boolean.TRUE.toString(), false);
+        Mockito.verify(storagePoolDetailsDao, Mockito.never()).removeDetail(Mockito.anyLong(), Mockito.anyString());
+    }
+
+    @Test
+    public void rememberDisabledStateBeforeMaintenanceClearsStaleRecordForUpPool() {
+        StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
+        Mockito.when(pool.getId()).thenReturn(1L);
+        Mockito.when(pool.getStatus()).thenReturn(StoragePoolStatus.Up);
+
+        storageManagerImpl.rememberDisabledStateBeforeMaintenance(pool);
+
+        Mockito.verify(storagePoolDetailsDao).removeDetail(1L, StorageManager.DISABLED_BEFORE_MAINTENANCE);
+        Mockito.verify(storagePoolDetailsDao, Mockito.never()).addDetail(Mockito.anyLong(), Mockito.anyString(), Mockito.anyString(), Mockito.anyBoolean());
+    }
+
+    @Test
+    public void rememberDisabledStateBeforeMaintenanceKeepsRecordOnRetryAfterError() {
+        StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
+        Mockito.when(pool.getStatus()).thenReturn(StoragePoolStatus.ErrorInMaintenance);
+
+        storageManagerImpl.rememberDisabledStateBeforeMaintenance(pool);
+
+        Mockito.verifyNoInteractions(storagePoolDetailsDao);
+    }
 }

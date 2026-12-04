@@ -179,6 +179,12 @@ public interface StorageManager extends StorageService {
     ConfigKey<String> PreferredStoragePool = new ConfigKey<>(String.class, "preferred.storage.pool", "Advanced", "",
             "The UUID of preferred storage pool for allocation.", true, ConfigKey.Scope.Account, null);
 
+    /**
+     * Storage pool detail set while a pool that was disabled is in maintenance, so that cancelling
+     * the maintenance returns the pool to the Disabled state instead of enabling it.
+     */
+    String DISABLED_BEFORE_MAINTENANCE = "disabledBeforeMaintenance";
+
     ConfigKey<Boolean> MountDisabledStoragePool = new ConfigKey<>(Boolean.class,
             "mount.disabled.storage.pool",
             "Storage",
