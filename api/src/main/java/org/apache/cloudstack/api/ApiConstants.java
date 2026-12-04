@@ -111,6 +111,10 @@ public class ApiConstants {
     public static final String READINESS_INITIAL_DELAY_SECONDS = "readinessinitialdelayseconds";
     public static final String IGNORE_INSTANCE_STATE = "ignoreinstancestate";
     public static final String CA_CERTIFICATES = "cacertificates";
+    public static final String CEPH_CSI_MONITORS = "cephcsimonitors";
+    public static final String CEPH_CSI_POOL = "cephcsipool";
+    public static final String CEPH_CSI_SECRET_KEY = "cephcsisecretkey";
+    public static final String CEPH_CSI_USER = "cephcsiuser";
     public static final String CERTIFICATE = "certificate";
     public static final String CERTIFICATE_CHAIN = "certchain";
     public static final String CERTIFICATE_FINGERPRINT = "fingerprint";

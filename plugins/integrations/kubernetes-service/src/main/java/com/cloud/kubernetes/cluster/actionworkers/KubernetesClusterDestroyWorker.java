@@ -94,6 +94,12 @@ public class KubernetesClusterDestroyWorker extends KubernetesClusterResourceMod
     private boolean destroyClusterVMs() {
         boolean vmDestroyed = true;
         if (!CollectionUtils.isEmpty(clusterVMs)) {
+            // Before any node goes: etcd nodes come first in the list, and the CSI driver needs the whole cluster
+            boolean controlNodeExists = clusterVMs.stream()
+                    .anyMatch(clusterVM -> clusterVM.isControlNode() && userVmDao.findById(clusterVM.getVmId()) != null);
+            if (controlNodeExists && (kubernetesCluster.isCsiEnabled() || isCephCsiEnabled())) {
+                deletePVsWithReclaimPolicyDelete();
+            }
             for (KubernetesClusterVmMapVO clusterVM : clusterVMs) {
                 long vmID = clusterVM.getVmId();
 
@@ -106,9 +112,6 @@ public class KubernetesClusterDestroyWorker extends KubernetesClusterResourceMod
                         ApiCommandResourceType.VirtualMachine);
                 vmContext.setEventResourceId(vmID);
                 try {
-                    if (clusterVM.isControlNode() && kubernetesCluster.isCsiEnabled()) {
-                        deletePVsWithReclaimPolicyDelete();
-                    }
                     UserVm vm = userVmService.destroyVm(vmID, true);
                     if (!userVmManager.expunge(userVM)) {
                         logger.warn("Unable to expunge VM {}, destroying Kubernetes cluster will probably fail", vm);

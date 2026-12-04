@@ -21,6 +21,8 @@ set -e
 if [ $# -lt 6 ]; then
     echo "Invalid input. Valid usage: ./create-kubernetes-binaries-iso.sh OUTPUT_PATH KUBERNETES_VERSION CNI_VERSION CRICTL_VERSION WEAVENET_NETWORK_YAML_CONFIG HEADLAMP_DASHBOARD_VERSION BUILD_NAME [ARCH] [ETCD_VERSION]"
     echo "eg: ./create-kubernetes-binaries-iso.sh ./ 1.11.4 0.7.1 1.11.1 https://github.com/weaveworks/weave/releases/download/latest_release/weave-daemonset-k8s-1.11.yaml 0.40.1 setup-v1.11.4 amd64"
+    echo "Optional environment variable:"
+    echo "  CEPH_CSI_VERSION  include this ceph-csi release (RBD driver), e.g. 3.18.2, for clusters created with cephcsimonitors"
     exit 1
 fi
 
@@ -118,6 +120,18 @@ echo "Including CloudStack CSI Driver manifest"
 wget https://github.com/cloudstack/cloudstack-csi-driver/releases/download/v3.0.0/snapshot-crds.yaml -O ${working_dir}/snapshot-crds.yaml
 wget https://github.com/cloudstack/cloudstack-csi-driver/releases/download/v3.0.0/manifest.yaml -O ${csi_conf_file}
 
+if [ -n "${CEPH_CSI_VERSION}" ]; then
+  CEPH_CSI_VERSION="v${CEPH_CSI_VERSION#v}"
+  echo "Including ceph-csi ${CEPH_CSI_VERSION} RBD driver manifests"
+  ceph_csi_dir="${working_dir}/ceph-csi"
+  mkdir -p "${ceph_csi_dir}"
+  for manifest in csidriver.yaml csi-provisioner-rbac.yaml csi-nodeplugin-rbac.yaml csi-rbdplugin-provisioner.yaml csi-rbdplugin.yaml; do
+    curl -fsSL "https://raw.githubusercontent.com/ceph/ceph-csi/${CEPH_CSI_VERSION}/deploy/rbd/kubernetes/${manifest}" -o "${ceph_csi_dir}/${manifest}"
+  done
+  # The upstream manifests use the default namespace
+  sed -i "s/namespace: default/namespace: ceph-csi-rbd/" "${ceph_csi_dir}"/*.yaml
+fi
+
 echo "Fetching k8s docker images..."
 ctr -v
 if [ $? -ne 0 ]; then
@@ -152,6 +166,11 @@ output=`printf "%s\n" ${output} ${provider_image}`
 # Extract images from manifest.yaml and add to output
 csi_images=`grep "image:" "${csi_conf_file}" | cut -d ':' -f2- | tr -d ' ' | tr -d "'"`
 output=`printf "%s\n%s" "${output}" "${csi_images}"`
+
+if [ -n "${CEPH_CSI_VERSION}" ]; then
+  ceph_csi_images=`grep -h "image:" "${ceph_csi_dir}"/*.yaml | cut -d ':' -f2- | tr -d ' ' | tr -d "'" | sort -u`
+  output=`printf "%s\n%s" "${output}" "${ceph_csi_images}"`
+fi
 
 while read -r line; do
     echo "Downloading image $line ---"
