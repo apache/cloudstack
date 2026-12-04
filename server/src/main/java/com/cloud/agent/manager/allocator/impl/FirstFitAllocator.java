@@ -36,6 +36,7 @@ import com.cloud.host.Host;
 import com.cloud.host.Host.Type;
 import com.cloud.host.HostVO;
 import com.cloud.host.dao.HostDetailsDao;
+import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.offering.ServiceOffering;
 import com.cloud.resource.ResourceManager;
 import com.cloud.service.dao.ServiceOfferingDetailsDao;
@@ -67,6 +68,10 @@ import javax.naming.ConfigurationException;
 
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
+import org.apache.cloudstack.utils.numa.GuestNumaPlanner;
+import org.apache.cloudstack.utils.numa.HostNumaTopology;
+import org.apache.cloudstack.utils.numa.NumaPlacementException;
+import org.apache.cloudstack.utils.numa.NumaSettings;
 import org.apache.cloudstack.utils.reflectiontostringbuilderutils.ReflectionToStringBuilderUtils;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.ObjectUtils;
@@ -229,6 +234,7 @@ public class FirstFitAllocator extends BaseAllocator {
     protected List<Host> checkHostsCompatibilities(ServiceOffering offering, VirtualMachineProfile vmProfile, ExcludeList avoid, List<? extends Host> hosts, int returnUpTo, boolean considerReservedCapacity) {
         List<Host> suitableHosts = new ArrayList<>();
         logger.debug("Checking compatibility for the following hosts {}.", suitableHosts);
+        NumaSettings numaSettings = getNumaSettings(offering);
 
         for (Host host : hosts) {
             if (suitableHosts.size() == returnUpTo) {
@@ -250,6 +256,10 @@ public class FirstFitAllocator extends BaseAllocator {
                 continue;
             }
 
+            if (offeringIsNumaAwareAndHostNumaNodesCannotTakeIt(numaSettings, offering, avoid, host)) {
+                continue;
+            }
+
             if (hostHasCpuCapabilityAndCapacity(considerReservedCapacity, offering, host)) {
                 suitableHosts.add(host);
                 continue;
@@ -268,6 +278,39 @@ public class FirstFitAllocator extends BaseAllocator {
       logger.debug("Adding host [{}] to avoid set, because this host does not have required GPU devices available.", () -> host);
       avoid.addHost(host.getId());
       return true;
+    }
+
+    /**
+     * @return the NUMA settings of the compute offering; settings with the policy none when it has none or they are not valid
+     */
+    protected NumaSettings getNumaSettings(ServiceOffering offering) {
+        try {
+            return NumaSettings.fromDetails(_serviceOfferingDetailsDao.listDetailsKeyPairs(offering.getId(), NumaSettings.KEYS));
+        } catch (IllegalArgumentException e) {
+            logger.warn("Ignoring the NUMA settings of compute offering [{}]: {}", offering, e.getMessage());
+            return NumaSettings.fromDetails(null);
+        }
+    }
+
+    /**
+     * A NUMA-aware instance only goes to a KVM host that has reported its NUMA layout and whose NUMA nodes can each
+     * take an even share of the instance's vCPUs and memory. This looks at the size of the host's nodes, not at what
+     * other instances already use on them.
+     */
+    protected boolean offeringIsNumaAwareAndHostNumaNodesCannotTakeIt(NumaSettings numaSettings, ServiceOffering offering, ExcludeList avoid, Host host) {
+        if (!numaSettings.isEnabled() || host.getHypervisorType() != HypervisorType.KVM || offering.getCpu() == null || offering.getRamSize() == null) {
+            return false;
+        }
+
+        try {
+            HostNumaTopology topology = HostNumaTopology.fromDetails(_hostDetailsDao.findDetails(host.getId()));
+            GuestNumaPlanner.plan(numaSettings, offering.getCpu(), offering.getRamSize() * 1024L, topology);
+            return false;
+        } catch (NumaPlacementException e) {
+            logger.debug("Adding host [{}] to the avoid set, because it cannot take a NUMA-aware instance of compute offering [{}]: {}", host, offering, e.getMessage());
+            avoid.addHost(host.getId());
+            return true;
+        }
     }
 
     /**

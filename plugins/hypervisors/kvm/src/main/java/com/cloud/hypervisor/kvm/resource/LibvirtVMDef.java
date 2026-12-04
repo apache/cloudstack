@@ -26,7 +26,10 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import com.cloud.cpu.CPU;
 import com.cloud.offering.DiskOffering;
@@ -458,10 +461,35 @@ public class LibvirtVMDef {
         private int vcpu = -1;
         private int maxVcpu = -1;
         private boolean memoryBalloning = false;
+        private boolean writeNumaCell = true;
         private int memoryBalloonStatsPeriod = AgentPropertiesFileHandler.getPropertyValue(AgentProperties.VM_MEMBALLOON_STATS_PERIOD);
 
         public void setMaxMemory(long mem) {
             this.maxMemory = mem;
+        }
+
+        public long getMaxMemory() {
+            return maxMemory;
+        }
+
+        public long getCurrentMem() {
+            return currentMemory;
+        }
+
+        /**
+         * @return true when memory can be hot-added, which libvirt only allows for a guest with a NUMA cell
+         */
+        public boolean isMemoryHotPluggable() {
+            return maxMemory > currentMemory;
+        }
+
+        /**
+         * Tells this definition whether to write the NUMA cell that memory hot-add needs.
+         * Set it to false when the {@link CpuModeDef} of the VM writes the guest's NUMA cells,
+         * so that the domain XML has a single <code>&lt;cpu&gt;</code> element.
+         */
+        public void setWriteNumaCell(boolean writeNumaCell) {
+            this.writeNumaCell = writeNumaCell;
         }
 
         public void setCurrentMem(long currMem) {
@@ -494,9 +522,11 @@ public class LibvirtVMDef {
             response.append(String.format("<memory>%s</memory>\n", this.currentMemory));
             response.append(String.format("<currentMemory>%s</currentMemory>\n", this.currentMemory));
 
-            if (this.maxMemory > this.currentMemory) {
+            if (isMemoryHotPluggable()) {
                 response.append(String.format("<maxMemory slots='16' unit='KiB'>%s</maxMemory>\n", this.maxMemory));
-                response.append(String.format("<cpu> <numa> <cell id='0' cpus='0-%s' memory='%s' unit='KiB'/> </numa> </cpu>\n", this.maxVcpu - 1, this.currentMemory));
+                if (writeNumaCell) {
+                    response.append(String.format("<cpu> <numa> <cell id='0' cpus='0-%s' memory='%s' unit='KiB'/> </numa> </cpu>\n", this.maxVcpu - 1, this.currentMemory));
+                }
             }
 
             MemBalloonDef memBalloonDef = new MemBalloonDef();
@@ -2018,6 +2048,7 @@ public class LibvirtVMDef {
         static final int MIN_QUOTA = 1000;
         static final int MAX_PERIOD = 1000000;
         public static final long MAX_CPU_QUOTA = 17592186044415L;
+        private final Map<Integer, String> vcpuPins = new TreeMap<>();
 
         public void setShares(int shares) {
             _shares = shares;
@@ -2043,10 +2074,26 @@ public class LibvirtVMDef {
             this.period = period;
         }
 
+        /**
+         * Pins a vCPU to a set of host CPUs.
+         *
+         * @param cpuset the host CPUs as a libvirt CPU list, such as "0-9,20-29"
+         */
+        public void addVcpuPin(int vcpu, String cpuset) {
+            vcpuPins.put(vcpu, cpuset);
+        }
+
+        public Map<Integer, String> getVcpuPins() {
+            return vcpuPins;
+        }
+
         @Override
         public String toString() {
             StringBuilder cpuTuneBuilder = new StringBuilder();
             cpuTuneBuilder.append("<cputune>\n");
+            for (Map.Entry<Integer, String> vcpuPin : vcpuPins.entrySet()) {
+                cpuTuneBuilder.append("<vcpupin vcpu='" + vcpuPin.getKey() + "' cpuset='" + vcpuPin.getValue() + "'/>\n");
+            }
             if (_shares > 0) {
                 cpuTuneBuilder.append("<shares>" + _shares + "</shares>\n");
             }
@@ -2074,6 +2121,7 @@ public class LibvirtVMDef {
         private int _coresPerSocket = -1;
         private int _threadsPerCore = -1;
         private int _sockets = -1;
+        private final List<String> numaCells = new ArrayList<>();
 
         public static boolean isValidModelName(String model) {
             return model != null && CPU_MODEL_NAME.matcher(model).matches();
@@ -2106,6 +2154,19 @@ public class LibvirtVMDef {
             _sockets = sockets;
         }
 
+        /**
+         * Adds a guest NUMA cell.
+         *
+         * @param vcpus the vCPUs of the cell as a libvirt CPU list, such as "0-7"
+         */
+        public void addNumaCell(int id, String vcpus, long memoryKib) {
+            numaCells.add(String.format("<cell id='%d' cpus='%s' memory='%d' unit='KiB'/>", id, vcpus, memoryKib));
+        }
+
+        public int getNumaCellCount() {
+            return numaCells.size();
+        }
+
         @Override
         public String toString() {
             StringBuilder modeBuilder = new StringBuilder();
@@ -2136,6 +2197,12 @@ public class LibvirtVMDef {
                 modeBuilder.append("<topology sockets='" + _sockets + "' cores='" + _coresPerSocket + "' threads='"  + _threadsPerCore + "' />");
             }
 
+            if (!numaCells.isEmpty()) {
+                modeBuilder.append("<numa>");
+                numaCells.forEach(modeBuilder::append);
+                modeBuilder.append("</numa>");
+            }
+
             // close cpu def
             modeBuilder.append("</cpu>");
             return modeBuilder.toString();
@@ -2146,6 +2213,41 @@ public class LibvirtVMDef {
         }
         public int getThreadsPerCore() { return _threadsPerCore; }
         public int getSockets() { return _sockets; }
+    }
+
+    /**
+     * Binds the memory of each guest NUMA cell to a host NUMA node.
+     */
+    public static class NumaTuneDef {
+        private final String mode;
+        private final Map<Integer, Integer> hostNodeOfCell = new TreeMap<>();
+
+        /**
+         * @param mode the libvirt memory mode: strict or preferred
+         */
+        public NumaTuneDef(String mode) {
+            this.mode = mode;
+        }
+
+        public void addMemNode(int cellId, int hostNode) {
+            hostNodeOfCell.put(cellId, hostNode);
+        }
+
+        @Override
+        public String toString() {
+            if (hostNodeOfCell.isEmpty()) {
+                return "";
+            }
+            String hostNodes = new TreeSet<>(hostNodeOfCell.values()).stream().map(String::valueOf).collect(Collectors.joining(","));
+            StringBuilder numaTuneBuilder = new StringBuilder();
+            numaTuneBuilder.append("<numatune>\n");
+            numaTuneBuilder.append("<memory mode='" + mode + "' nodeset='" + hostNodes + "'/>\n");
+            for (Map.Entry<Integer, Integer> memNode : hostNodeOfCell.entrySet()) {
+                numaTuneBuilder.append("<memnode cellid='" + memNode.getKey() + "' mode='" + mode + "' nodeset='" + memNode.getValue() + "'/>\n");
+            }
+            numaTuneBuilder.append("</numatune>\n");
+            return numaTuneBuilder.toString();
+        }
     }
 
     public static class SerialDef {
