@@ -108,6 +108,8 @@ import com.cloud.network.dao.LoadBalancerDao;
 import com.cloud.network.rules.dao.PortForwardingRulesDao;
 import com.cloud.network.dao.IPAddressVO;
 import com.cloud.network.dao.NetworkDao;
+import com.cloud.network.dao.NetworkDetailVO;
+import com.cloud.network.dao.NetworkDetailsDao;
 import com.cloud.network.dao.NetworkVO;
 import com.cloud.network.dao.NsxProviderDao;
 import com.cloud.network.dao.PhysicalNetworkDao;
@@ -208,6 +210,8 @@ public class NetworkServiceImplTest {
     UserDao userDao;
     @Mock
     NetworkDao networkDao;
+    @Mock
+    NetworkDetailsDao _networkDetailsDao;
     @Mock
     NicDao nicDao;
     @Mock
@@ -2595,5 +2599,281 @@ public class NetworkServiceImplTest {
         assertAsyncActionEvent("associateNetworkToNic", AssociateNetworkToNicCmd.class, EventTypes.EVENT_NIC_NETWORK_ASSOCIATE);
         assertAsyncActionEvent("disassociateNetworkFromNic", DisassociateNetworkFromNicCmd.class, EventTypes.EVENT_NIC_NETWORK_DISASSOCIATE);
         assertAsyncActionEvent("changeNicPrimaryNetwork", ChangeNicPrimaryNetworkCmd.class, EventTypes.EVENT_NIC_PRIMARY_NETWORK_CHANGE);
+    }
+
+    private NetworkVO isolatedNetworkForDhcpRange() {
+        NetworkVO network = Mockito.mock(NetworkVO.class);
+        Mockito.when(network.getCidr()).thenReturn("10.1.1.0/24");
+        Mockito.when(network.getGateway()).thenReturn("10.1.1.1");
+        Mockito.when(networkDao.findById(5L)).thenReturn(network);
+        return network;
+    }
+
+    @Test
+    public void storeIsolatedNetworkDhcpRangeStoresAValidRange() {
+        isolatedNetworkForDhcpRange();
+
+        service.storeIsolatedNetworkDhcpRange(5L, "10.1.1.10", "10.1.1.20");
+
+        Mockito.verify(_networkDetailsDao).persist(Mockito.argThat(d ->
+                Network.dhcpStartIp.equals(d.getName()) && "10.1.1.10".equals(d.getValue())));
+        Mockito.verify(_networkDetailsDao).persist(Mockito.argThat(d ->
+                Network.dhcpEndIp.equals(d.getName()) && "10.1.1.20".equals(d.getValue())));
+    }
+
+    @Test
+    public void storeIsolatedNetworkDhcpRangeDefaultsEndToStart() {
+        isolatedNetworkForDhcpRange();
+
+        service.storeIsolatedNetworkDhcpRange(5L, "10.1.1.10", null);
+
+        Mockito.verify(_networkDetailsDao).persist(Mockito.argThat(d ->
+                Network.dhcpStartIp.equals(d.getName()) && "10.1.1.10".equals(d.getValue())));
+        Mockito.verify(_networkDetailsDao).persist(Mockito.argThat(d ->
+                Network.dhcpEndIp.equals(d.getName()) && "10.1.1.10".equals(d.getValue())));
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void storeIsolatedNetworkDhcpRangeRejectsRangeOutsideCidr() {
+        isolatedNetworkForDhcpRange();
+        service.storeIsolatedNetworkDhcpRange(5L, "10.2.2.10", "10.2.2.20");
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void storeIsolatedNetworkDhcpRangeRejectsStartGreaterThanEnd() {
+        isolatedNetworkForDhcpRange();
+        service.storeIsolatedNetworkDhcpRange(5L, "10.1.1.20", "10.1.1.10");
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void storeIsolatedNetworkDhcpRangeRejectsRangeIncludingGateway() {
+        isolatedNetworkForDhcpRange();
+        service.storeIsolatedNetworkDhcpRange(5L, "10.1.1.1", "10.1.1.20");
+    }
+
+    @Test
+    public void validateIsolatedNetworkDhcpRangeAcceptsRangeWithinCidr() {
+        // validated up front (before the network is persisted) so a bad range never leaves an orphaned network
+        service.validateIsolatedNetworkDhcpRange("10.1.1.10", "10.1.1.20", "10.1.1.0/24", "10.1.1.1");
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validateIsolatedNetworkDhcpRangeRejectsRangeOutsideCidr() {
+        service.validateIsolatedNetworkDhcpRange("10.9.9.10", "10.9.9.20", "10.1.1.0/24", "10.1.1.1");
+    }
+
+    private NetworkVO sourceNatIsolatedNetworkForUpdate() {
+        NetworkVO network = Mockito.mock(NetworkVO.class);
+        Mockito.when(network.getId()).thenReturn(5L);
+        Mockito.when(network.getNetworkOfferingId()).thenReturn(7L);
+        Mockito.when(network.getCidr()).thenReturn("10.1.1.0/24");
+        Mockito.when(network.getGateway()).thenReturn("10.1.1.1");
+        NetworkOfferingVO off = Mockito.mock(NetworkOfferingVO.class);
+        Mockito.when(off.getGuestType()).thenReturn(Network.GuestType.Isolated);
+        Mockito.when(off.getId()).thenReturn(7L);
+        Mockito.when(networkOfferingDao.findById(7L)).thenReturn(off);
+        Mockito.when(networkOfferingServiceMapDao.areServicesSupportedByNetworkOffering(7L, Network.Service.SourceNat)).thenReturn(true);
+        return network;
+    }
+
+    @Test
+    public void updateIsolatedNetworkDhcpRangeStoresNewRange() {
+        NetworkVO network = sourceNatIsolatedNetworkForUpdate();
+
+        service.updateIsolatedNetworkDhcpRange(network, "10.1.1.30", "10.1.1.40");
+
+        Mockito.verify(_networkDetailsDao).removeDetail(5L, Network.dhcpStartIp);
+        Mockito.verify(_networkDetailsDao).removeDetail(5L, Network.dhcpEndIp);
+        Mockito.verify(_networkDetailsDao).addDetail(5L, Network.dhcpStartIp, "10.1.1.30", true);
+        Mockito.verify(_networkDetailsDao).addDetail(5L, Network.dhcpEndIp, "10.1.1.40", true);
+    }
+
+    @Test
+    public void updateIsolatedNetworkDhcpRangeDefaultsEndToStart() {
+        NetworkVO network = sourceNatIsolatedNetworkForUpdate();
+
+        service.updateIsolatedNetworkDhcpRange(network, "10.1.1.30", null);
+
+        Mockito.verify(_networkDetailsDao).addDetail(5L, Network.dhcpStartIp, "10.1.1.30", true);
+        Mockito.verify(_networkDetailsDao).addDetail(5L, Network.dhcpEndIp, "10.1.1.30", true);
+    }
+
+    @Test
+    public void updateIsolatedNetworkDhcpRangeClearsRangeOnBlankStart() {
+        NetworkVO network = Mockito.mock(NetworkVO.class);
+        Mockito.when(network.getId()).thenReturn(5L);
+        Mockito.when(network.getNetworkOfferingId()).thenReturn(7L);
+        NetworkOfferingVO off = Mockito.mock(NetworkOfferingVO.class);
+        Mockito.when(off.getGuestType()).thenReturn(Network.GuestType.Isolated);
+        Mockito.when(off.getId()).thenReturn(7L);
+        Mockito.when(networkOfferingDao.findById(7L)).thenReturn(off);
+        Mockito.when(networkOfferingServiceMapDao.areServicesSupportedByNetworkOffering(7L, Network.Service.SourceNat)).thenReturn(true);
+
+        service.updateIsolatedNetworkDhcpRange(network, "", null);
+
+        Mockito.verify(_networkDetailsDao).removeDetail(5L, Network.dhcpStartIp);
+        Mockito.verify(_networkDetailsDao).removeDetail(5L, Network.dhcpEndIp);
+        Mockito.verify(_networkDetailsDao, Mockito.never()).addDetail(Mockito.anyLong(), Mockito.anyString(), Mockito.anyString(), Mockito.anyBoolean());
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void updateIsolatedNetworkDhcpRangeRejectsNonSourceNatNetwork() {
+        NetworkVO network = Mockito.mock(NetworkVO.class);
+        Mockito.when(network.getNetworkOfferingId()).thenReturn(7L);
+        NetworkOfferingVO off = Mockito.mock(NetworkOfferingVO.class);
+        Mockito.when(off.getGuestType()).thenReturn(Network.GuestType.Isolated);
+        Mockito.when(off.getId()).thenReturn(7L);
+        Mockito.when(networkOfferingDao.findById(7L)).thenReturn(off);
+        Mockito.when(networkOfferingServiceMapDao.areServicesSupportedByNetworkOffering(7L, Network.Service.SourceNat)).thenReturn(false);
+
+        service.updateIsolatedNetworkDhcpRange(network, "10.1.1.30", "10.1.1.40");
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void updateIsolatedNetworkDhcpRangeRejectsRangeOutsideCidr() {
+        NetworkVO network = Mockito.mock(NetworkVO.class);
+        Mockito.when(network.getNetworkOfferingId()).thenReturn(7L);
+        Mockito.when(network.getCidr()).thenReturn("10.1.1.0/24");
+        Mockito.when(network.getGateway()).thenReturn("10.1.1.1");
+        NetworkOfferingVO off = Mockito.mock(NetworkOfferingVO.class);
+        Mockito.when(off.getGuestType()).thenReturn(Network.GuestType.Isolated);
+        Mockito.when(off.getId()).thenReturn(7L);
+        Mockito.when(networkOfferingDao.findById(7L)).thenReturn(off);
+        Mockito.when(networkOfferingServiceMapDao.areServicesSupportedByNetworkOffering(7L, Network.Service.SourceNat)).thenReturn(true);
+
+        service.updateIsolatedNetworkDhcpRange(network, "10.2.2.30", "10.2.2.40");
+    }
+
+    @Test
+    public void isCustomDhcpRangeApplicableTrueForSourceNatIsolated() {
+        NetworkOfferingVO off = Mockito.mock(NetworkOfferingVO.class);
+        Mockito.when(off.getGuestType()).thenReturn(Network.GuestType.Isolated);
+        Mockito.when(off.getId()).thenReturn(7L);
+        Mockito.when(networkOfferingServiceMapDao.areServicesSupportedByNetworkOffering(7L, Network.Service.SourceNat)).thenReturn(true);
+
+        Assert.assertTrue(service.isCustomDhcpRangeApplicable(off));
+    }
+
+    @Test
+    public void isCustomDhcpRangeApplicableFalseForRoutedIsolated() {
+        NetworkOfferingVO off = Mockito.mock(NetworkOfferingVO.class);
+        Mockito.when(off.getGuestType()).thenReturn(Network.GuestType.Isolated);
+        Mockito.when(off.getId()).thenReturn(7L);
+        Mockito.when(networkOfferingServiceMapDao.areServicesSupportedByNetworkOffering(7L, Network.Service.SourceNat)).thenReturn(false);
+
+        Assert.assertFalse(service.isCustomDhcpRangeApplicable(off));
+    }
+
+    @Test
+    public void isCustomDhcpRangeApplicableFalseForSharedNetwork() {
+        NetworkOfferingVO off = Mockito.mock(NetworkOfferingVO.class);
+        Mockito.when(off.getGuestType()).thenReturn(Network.GuestType.Shared);
+
+        Assert.assertFalse(service.isCustomDhcpRangeApplicable(off));
+    }
+
+    private NetworkOfferingVO isolatedOffering(boolean sourceNat) {
+        NetworkOfferingVO off = Mockito.mock(NetworkOfferingVO.class);
+        Mockito.when(off.getGuestType()).thenReturn(Network.GuestType.Isolated);
+        Mockito.when(off.getId()).thenReturn(7L);
+        Mockito.when(networkOfferingServiceMapDao.areServicesSupportedByNetworkOffering(7L, Network.Service.SourceNat)).thenReturn(sourceNat);
+        return off;
+    }
+
+    @Test
+    public void validateCustomDhcpRangeIfRequestedSkipsWhenNoStartIpIsGiven() {
+        NetworkOfferingVO off = Mockito.mock(NetworkOfferingVO.class);
+
+        Assert.assertFalse(service.validateCustomDhcpRangeIfRequested(off, "", "10.9.9.20", "10.1.1.0/24", "10.1.1.1"));
+    }
+
+    @Test
+    public void validateCustomDhcpRangeIfRequestedSkipsARoutedIsolatedNetwork() {
+        Assert.assertFalse(service.validateCustomDhcpRangeIfRequested(isolatedOffering(false), "10.9.9.10", "10.9.9.20", "10.1.1.0/24", "10.1.1.1"));
+    }
+
+    @Test
+    public void validateCustomDhcpRangeIfRequestedAcceptsAValidRange() {
+        Assert.assertTrue(service.validateCustomDhcpRangeIfRequested(isolatedOffering(true), "10.1.1.10", "10.1.1.20", "10.1.1.0/24", "10.1.1.1"));
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validateCustomDhcpRangeIfRequestedRejectsARangeOutsideTheCidr() {
+        service.validateCustomDhcpRangeIfRequested(isolatedOffering(true), "10.9.9.10", "10.9.9.20", "10.1.1.0/24", "10.1.1.1");
+    }
+
+    @Test
+    public void validateIsolatedNetworkDhcpRangeDefaultsEndToStart() {
+        service.validateIsolatedNetworkDhcpRange("10.1.1.10", null, "10.1.1.0/24", "10.1.1.1");
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validateIsolatedNetworkDhcpRangeRejectsAnEndIpOutsideTheCidr() {
+        service.validateIsolatedNetworkDhcpRange("10.1.1.10", "10.2.2.20", "10.1.1.0/24", "10.1.1.1");
+    }
+
+    @Test
+    public void validateIsolatedNetworkDhcpRangeWithoutAGateway() {
+        service.validateIsolatedNetworkDhcpRange("10.1.1.1", "10.1.1.20", "10.1.1.0/24", null);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void updateIsolatedNetworkDhcpRangeRejectsAnUnknownOffering() {
+        NetworkVO network = Mockito.mock(NetworkVO.class);
+        Mockito.when(network.getNetworkOfferingId()).thenReturn(7L);
+        Mockito.when(networkOfferingDao.findById(7L)).thenReturn(null);
+
+        service.updateIsolatedNetworkDhcpRange(network, "10.1.1.30", "10.1.1.40");
+    }
+
+    private Network networkWithStoredDhcpRange(String start, String end) {
+        Network network = Mockito.mock(Network.class);
+        Mockito.when(network.getId()).thenReturn(5L);
+        Mockito.when(_networkDetailsDao.findDetail(5L, Network.dhcpStartIp))
+                .thenReturn(start == null ? null : new NetworkDetailVO(5L, Network.dhcpStartIp, start, true));
+        Mockito.when(_networkDetailsDao.findDetail(5L, Network.dhcpEndIp))
+                .thenReturn(end == null ? null : new NetworkDetailVO(5L, Network.dhcpEndIp, end, true));
+        return network;
+    }
+
+    @Test
+    public void assertCustomDhcpRangeWithinGuestVmCidrIgnoresANetworkWithoutARange() {
+        service.assertCustomDhcpRangeWithinGuestVmCidr(networkWithStoredDhcpRange(null, null),
+                NetUtils.ip2Long("10.1.1.0"), NetUtils.ip2Long("10.1.1.127"), "10.1.1.0/25");
+    }
+
+    @Test
+    public void assertCustomDhcpRangeWithinGuestVmCidrIgnoresABlankRange() {
+        service.assertCustomDhcpRangeWithinGuestVmCidr(networkWithStoredDhcpRange("10.1.1.10", ""),
+                NetUtils.ip2Long("10.1.1.0"), NetUtils.ip2Long("10.1.1.127"), "10.1.1.0/25");
+    }
+
+    @Test
+    public void assertCustomDhcpRangeWithinGuestVmCidrAcceptsARangeInsideTheReservation() {
+        service.assertCustomDhcpRangeWithinGuestVmCidr(networkWithStoredDhcpRange("10.1.1.10", "10.1.1.20"),
+                NetUtils.ip2Long("10.1.1.0"), NetUtils.ip2Long("10.1.1.127"), "10.1.1.0/25");
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void assertCustomDhcpRangeWithinGuestVmCidrRejectsARangeOutsideTheReservation() {
+        service.assertCustomDhcpRangeWithinGuestVmCidr(networkWithStoredDhcpRange("10.1.1.10", "10.1.1.200"),
+                NetUtils.ip2Long("10.1.1.0"), NetUtils.ip2Long("10.1.1.127"), "10.1.1.0/25");
+    }
+
+    @Test
+    public void validateIsolatedNetworkDhcpRangeAcceptsAGatewayAboveTheRange() {
+        service.validateIsolatedNetworkDhcpRange("10.1.1.10", "10.1.1.20", "10.1.1.0/24", "10.1.1.254");
+    }
+
+    @Test
+    public void assertCustomDhcpRangeWithinGuestVmCidrIgnoresARangeWithoutAnEnd() {
+        service.assertCustomDhcpRangeWithinGuestVmCidr(networkWithStoredDhcpRange("10.1.1.10", null),
+                NetUtils.ip2Long("10.1.1.0"), NetUtils.ip2Long("10.1.1.127"), "10.1.1.0/25");
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void assertCustomDhcpRangeWithinGuestVmCidrRejectsARangeStartingBeforeTheReservation() {
+        service.assertCustomDhcpRangeWithinGuestVmCidr(networkWithStoredDhcpRange("10.1.1.10", "10.1.1.20"),
+                NetUtils.ip2Long("10.1.1.64"), NetUtils.ip2Long("10.1.1.127"), "10.1.1.64/26");
     }
 }
