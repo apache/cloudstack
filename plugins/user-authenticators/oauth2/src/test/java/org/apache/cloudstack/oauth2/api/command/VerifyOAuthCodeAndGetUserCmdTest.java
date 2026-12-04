@@ -74,7 +74,7 @@ public class VerifyOAuthCodeAndGetUserCmdTest {
         params.put("provider", providerArray);
 
         when(oauth2mgr.resolveDomainId(any())).thenReturn(null);
-        when(oauth2mgr.verifySecretCodeAndFetchEmail(eq("secretcode"), eq("provider"), any())).thenReturn("test@example.com");
+        when(oauth2mgr.verifySecretCodeAndFetchEmail(eq("secretcode"), eq("provider"), any(), any())).thenReturn("test@example.com");
 
         String response = cmd.authenticate("command", params, session, remoteAddress, responseType, auditTrailSb, req, resp);
 
@@ -93,7 +93,7 @@ public class VerifyOAuthCodeAndGetUserCmdTest {
         params.put("provider", providerArray);
 
         when(oauth2mgr.resolveDomainId(any())).thenReturn(null);
-        when(oauth2mgr.verifySecretCodeAndFetchEmail(eq("invalidcode"), eq("provider"), any())).thenReturn(null);
+        when(oauth2mgr.verifySecretCodeAndFetchEmail(eq("invalidcode"), eq("provider"), any(), any())).thenReturn(null);
 
         cmd.authenticate("command", params, session, remoteAddress, responseType, auditTrailSb, req, resp);
     }
@@ -112,5 +112,19 @@ public class VerifyOAuthCodeAndGetUserCmdTest {
             // ComponentContext is not available in unit test environment
         }
         Assert.assertEquals(oauth2mgr, cmd._oauth2mgr);
+    }
+
+    @Test
+    public void testAuthenticatePassesTheNonce() {
+        Map<String, Object[]> params = new HashMap<>();
+        params.put("secretcode", new String[] { "secretcode" });
+        params.put("provider", new String[] { "provider" });
+        params.put("nonce", new String[] { "nonce-1" });
+        when(oauth2mgr.resolveDomainId(any())).thenReturn(null);
+        when(oauth2mgr.verifySecretCodeAndFetchEmail(eq("secretcode"), eq("provider"), any(), eq("nonce-1"))).thenReturn("test@example.com");
+
+        String response = cmd.authenticate("command", params, session, remoteAddress, "json", auditTrailSb, req, resp);
+
+        Assert.assertTrue(response.contains("test@example.com"));
     }
 }
