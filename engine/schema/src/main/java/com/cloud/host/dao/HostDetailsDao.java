@@ -38,7 +38,8 @@ public interface HostDetailsDao extends GenericDao<DetailVO, Long> {
 
     void replaceExternalDetails(long hostId, Map<String, String> details);
 
-    // Ids of hosts with Host.HOST_VLAN_FILTERING_ENABLED=true, i.e. hosts able to run a multi-VLAN trunk nic.
-    Set<Long> findHostIdsWithVlanFilteringEnabled();
+    // Ids of hosts with vlan_filtering enabled on the given Guest physical network's bridge, i.e. hosts
+    // able to run a multi-VLAN trunk nic on that physical network.
+    Set<Long> findHostIdsWithVlanFilteringEnabled(long physicalNetworkId);
 
 }

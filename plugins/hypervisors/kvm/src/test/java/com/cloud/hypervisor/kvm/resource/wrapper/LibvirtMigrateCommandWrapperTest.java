@@ -998,7 +998,8 @@ public class LibvirtMigrateCommandWrapperTest {
         NicTO nic = buildVlanNicTO(false, 100, null);
         Mockito.doReturn(new NicTO[]{nic}).when(virtualMachineTOMock).getNics();
         Mockito.doReturn(virtualMachineTOMock).when(migrateCommandMock).getVirtualMachine();
-        Mockito.doReturn(false).when(libvirtComputingResourceMock).hostSupportsVlanFiltering();
+        Mockito.doReturn("cloudbr0").when(libvirtComputingResourceMock).getGuestBridgeName();
+        Mockito.doReturn(false).when(libvirtComputingResourceMock).isBridgeVlanFilteringEnabled("cloudbr0");
 
         String result = libvirtMigrateCmdWrapper.replaceVlanTrunkInterfaces(vlanNicDomainXml, migrateCommandMock, libvirtComputingResourceMock);
 
@@ -1013,8 +1014,9 @@ public class LibvirtMigrateCommandWrapperTest {
         NicTO nic = buildVlanNicTO(false, 100, null);
         Mockito.doReturn(new NicTO[]{nic}).when(virtualMachineTOMock).getNics();
         Mockito.doReturn(virtualMachineTOMock).when(migrateCommandMock).getVirtualMachine();
-        Mockito.doReturn(false).when(libvirtComputingResourceMock).hostSupportsVlanFiltering();
-        Mockito.doReturn(true).when(migrateCommandMock).getDestVlanFilteringEnabled();
+        Mockito.doReturn("cloudbr0").when(libvirtComputingResourceMock).getGuestBridgeName();
+        Mockito.doReturn(false).when(libvirtComputingResourceMock).isBridgeVlanFilteringEnabled("cloudbr0");
+        Mockito.doReturn(Map.of(vlanNicMac, true)).when(migrateCommandMock).getNicVlanFilteringMapping();
         Mockito.doReturn(false).when(migrateCommandMock).getDestVlanTrunkXmlSupported();
         Mockito.doReturn(Map.of(vlanNicMac, "destcloudbr0")).when(migrateCommandMock).getNicBridgeMapping();
 
@@ -1029,8 +1031,7 @@ public class LibvirtMigrateCommandWrapperTest {
         NicTO nic = buildVlanNicTO(true, 100, Collections.singletonList(200));
         Mockito.doReturn(new NicTO[]{nic}).when(virtualMachineTOMock).getNics();
         Mockito.doReturn(virtualMachineTOMock).when(migrateCommandMock).getVirtualMachine();
-        Mockito.doReturn(true).when(libvirtComputingResourceMock).hostSupportsVlanFiltering();
-        Mockito.doReturn(true).when(migrateCommandMock).getDestVlanFilteringEnabled();
+        Mockito.doReturn(Map.of(vlanNicMac, true)).when(migrateCommandMock).getNicVlanFilteringMapping();
         Mockito.doReturn(true).when(migrateCommandMock).getDestVlanTrunkXmlSupported();
         Mockito.doReturn(Map.of(vlanNicMac, "destcloudbr0")).when(migrateCommandMock).getNicBridgeMapping();
 
@@ -1050,8 +1051,7 @@ public class LibvirtMigrateCommandWrapperTest {
         nic.setBroadcastUri(java.net.URI.create("vlan://untagged"));
         Mockito.doReturn(new NicTO[]{nic}).when(virtualMachineTOMock).getNics();
         Mockito.doReturn(virtualMachineTOMock).when(migrateCommandMock).getVirtualMachine();
-        Mockito.doReturn(true).when(libvirtComputingResourceMock).hostSupportsVlanFiltering();
-        Mockito.doReturn(true).when(migrateCommandMock).getDestVlanFilteringEnabled();
+        Mockito.doReturn(Map.of(vlanNicMac, true)).when(migrateCommandMock).getNicVlanFilteringMapping();
         Mockito.doReturn(true).when(migrateCommandMock).getDestVlanTrunkXmlSupported();
         Mockito.doReturn(Map.of(vlanNicMac, "destcloudbr0")).when(migrateCommandMock).getNicBridgeMapping();
 
@@ -1068,7 +1068,8 @@ public class LibvirtMigrateCommandWrapperTest {
         nic.setBroadcastUri(null);
         Mockito.doReturn(new NicTO[]{nic}).when(virtualMachineTOMock).getNics();
         Mockito.doReturn(virtualMachineTOMock).when(migrateCommandMock).getVirtualMachine();
-        Mockito.doReturn(true).when(libvirtComputingResourceMock).hostSupportsVlanFiltering();
+        Mockito.doReturn("cloudbr0").when(libvirtComputingResourceMock).getGuestBridgeName();
+        Mockito.doReturn(true).when(libvirtComputingResourceMock).isBridgeVlanFilteringEnabled("cloudbr0");
 
         libvirtMigrateCmdWrapper.replaceVlanTrunkInterfaces(vlanNicDomainXml, migrateCommandMock, libvirtComputingResourceMock);
     }
@@ -1080,7 +1081,6 @@ public class LibvirtMigrateCommandWrapperTest {
         nic.getAssociatedNetworks().get(0).setBroadcastUri(null);
         Mockito.doReturn(new NicTO[]{nic}).when(virtualMachineTOMock).getNics();
         Mockito.doReturn(virtualMachineTOMock).when(migrateCommandMock).getVirtualMachine();
-        Mockito.doReturn(true).when(libvirtComputingResourceMock).hostSupportsVlanFiltering();
 
         libvirtMigrateCmdWrapper.replaceVlanTrunkInterfaces(vlanNicDomainXml, migrateCommandMock, libvirtComputingResourceMock);
     }
@@ -1091,8 +1091,7 @@ public class LibvirtMigrateCommandWrapperTest {
         NicTO nic = buildVlanNicTO(true, 100, Collections.singletonList(200));
         Mockito.doReturn(new NicTO[]{nic}).when(virtualMachineTOMock).getNics();
         Mockito.doReturn(virtualMachineTOMock).when(migrateCommandMock).getVirtualMachine();
-        Mockito.doReturn(true).when(libvirtComputingResourceMock).hostSupportsVlanFiltering();
-        Mockito.doReturn(true).when(migrateCommandMock).getDestVlanFilteringEnabled();
+        Mockito.doReturn(Map.of(vlanNicMac, true)).when(migrateCommandMock).getNicVlanFilteringMapping();
         Mockito.doReturn(false).when(migrateCommandMock).getDestVlanTrunkXmlSupported();
         Mockito.doReturn(Map.of(vlanNicMac, "destcloudbr0")).when(migrateCommandMock).getNicBridgeMapping();
 
@@ -1108,7 +1107,6 @@ public class LibvirtMigrateCommandWrapperTest {
         NicTO nic = buildVlanNicTO(true, 100, null);
         Mockito.doReturn(new NicTO[]{nic}).when(virtualMachineTOMock).getNics();
         Mockito.doReturn(virtualMachineTOMock).when(migrateCommandMock).getVirtualMachine();
-        Mockito.doReturn(true).when(libvirtComputingResourceMock).hostSupportsVlanFiltering();
         Mockito.doReturn(Map.of()).when(migrateCommandMock).getNicBridgeMapping();
 
         libvirtMigrateCmdWrapper.replaceVlanTrunkInterfaces(vlanNicDomainXml, migrateCommandMock, libvirtComputingResourceMock);

@@ -186,6 +186,8 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
     @Inject
     private NicDao nicDao;
     @Inject
+    private com.cloud.network.dao.NetworkDao networkDao;
+    @Inject
     protected PrimaryDataStoreDao _storagePoolDao;
     @Inject
     private SnapshotDao _snapshotDao;
@@ -2236,7 +2238,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
             handlePostMigration(success, srcVolumeInfoToDestVolumeInfo, vmTO, srcHost, destHost);
 
             if (success) {
-                VlanTrunkMigrationHelper.sendPostMigrationVlanTrunkMembershipIfNeeded(vmTO, destHost.getId(), nicDao, hostDetailsDao, agentManager::send, logger);
+                VlanTrunkMigrationHelper.sendPostMigrationVlanTrunkMembershipIfNeeded(vmTO, destHost.getId(), nicDao, networkDao, hostDetailsDao, agentManager::send, logger);
             }
 
             if (!success) {

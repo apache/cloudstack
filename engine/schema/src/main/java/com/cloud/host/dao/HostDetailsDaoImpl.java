@@ -143,8 +143,8 @@ public class HostDetailsDaoImpl extends GenericDaoBase<DetailVO, Long> implement
     }
 
     @Override
-    public Set<Long> findHostIdsWithVlanFilteringEnabled() {
-        return findByName(Host.HOST_VLAN_FILTERING_ENABLED).stream()
+    public Set<Long> findHostIdsWithVlanFilteringEnabled(long physicalNetworkId) {
+        return findByName(Host.HOST_VLAN_FILTERING_ENABLED_PREFIX + physicalNetworkId).stream()
                 .filter(detail -> Boolean.parseBoolean(detail.getValue()))
                 .map(DetailVO::getHostId)
                 .collect(Collectors.toSet());

@@ -6597,7 +6597,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     }
 
     boolean vmNeedsPostMigrationVlanTrunkMembership(VMInstanceVO vm, long dstHostId) {
-        return VlanTrunkMigrationHelper.vmNeedsPostMigrationVlanTrunkMembership(vm.getId(), dstHostId, _nicsDao, hostDetailsDao);
+        return VlanTrunkMigrationHelper.vmNeedsPostMigrationVlanTrunkMembership(vm.getId(), dstHostId, _nicsDao, _networkDao, hostDetailsDao);
     }
 
     private void executePreMigrationCommand(VMInstanceVO vm, VirtualMachineTO to, long srcHostId) {
