@@ -173,6 +173,7 @@ import com.cloud.kubernetes.cluster.actionworkers.KubernetesClusterScaleWorker;
 import com.cloud.kubernetes.cluster.actionworkers.KubernetesClusterStartWorker;
 import com.cloud.kubernetes.cluster.actionworkers.KubernetesClusterStopWorker;
 import com.cloud.kubernetes.cluster.actionworkers.KubernetesClusterUpgradeWorker;
+import com.cloud.kubernetes.cluster.actionworkers.KubernetesClusterUserKubeConfigWorker;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterAffinityGroupMapDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDetailsDao;
@@ -2269,9 +2270,45 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                     String.format("Config not found for Kubernetes cluster : %s", kubernetesCluster.getName());
             throw new CloudRuntimeException(exceptionMessage);
         }
+        if (KubernetesClusterUserKubeConfigEnabled.valueIn(kubernetesCluster.getDomainId())) {
+            boolean canChangeCluster = canChangeKubernetesCluster(CallContext.current().getCallingUser(), cmd);
+            if (!canChangeCluster || !accountManager.isRootAdmin(caller.getId())) {
+                configData = issueUserKubeConfig(kubernetesCluster, configData, caller, canChangeCluster);
+            }
+        }
         response.setConfigData(configData);
         response.setObjectName("clusterconfig");
         return response;
+    }
+
+    /**
+     * A caller whose role, project role and API key may scale the cluster already controls its nodes. Others, such as
+     * read-only roles that are allowed every get* API, only get read access in the cluster.
+     */
+    protected boolean canChangeKubernetesCluster(User caller, GetKubernetesClusterConfigCmd cmd) {
+        String apiKey = cmd.getFullUrlParams().entrySet().stream()
+                .filter(e -> ApiConstants.API_KEY.equalsIgnoreCase(e.getKey()))
+                .map(Map.Entry::getValue).findFirst().orElse(null);
+        try {
+            accountManager.checkApiAccess(caller, BaseCmd.getCommandNameByClass(ScaleKubernetesClusterCmd.class), apiKey);
+            return true;
+        } catch (PermissionDeniedException e) {
+            return false;
+        }
+    }
+
+    protected String issueUserKubeConfig(KubernetesCluster kubernetesCluster, String clusterKubeConfig, Account caller, boolean clusterAdmin) {
+        int validityHours = KubernetesClusterUserKubeConfigValidity.valueIn(kubernetesCluster.getDomainId());
+        if (validityHours < 1 || validityHours > MAX_USER_KUBECONFIG_VALIDITY_HOURS) {
+            throw new CloudRuntimeException(String.format("%s must be between 1 and %d hours", KubernetesClusterUserKubeConfigValidity.key(), MAX_USER_KUBECONFIG_VALIDITY_HOURS));
+        }
+        KubernetesSupportedVersion version = kubernetesSupportedVersionDao.findById(kubernetesCluster.getKubernetesVersionId());
+        if (KubernetesVersionManagerImpl.compareSemanticVersions(version.getSemanticVersion(), MIN_KUBERNETES_VERSION_USER_KUBECONFIG) < 0) {
+            throw new CloudRuntimeException(String.format("Kubernetes cluster %s runs Kubernetes %s; a kubeconfig of your own needs %s or later. Upgrade the cluster or ask an administrator for its kubeconfig.",
+                    kubernetesCluster.getName(), version.getSemanticVersion(), MIN_KUBERNETES_VERSION_USER_KUBECONFIG));
+        }
+        KubernetesClusterUserKubeConfigWorker worker = ComponentContext.inject(new KubernetesClusterUserKubeConfigWorker(kubernetesCluster, this));
+        return worker.issueKubeConfig(clusterKubeConfig, CallContext.current().getCallingUser(), caller, clusterAdmin, validityHours * 3600L);
     }
 
     @Override
@@ -3089,7 +3126,9 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             KubernetesControlNodeInstallReattempts,
             KubernetesWorkerNodeInstallAttemptWait,
             KubernetesWorkerNodeInstallReattempts,
-            KubernetesEtcdNodeStartPort
+            KubernetesEtcdNodeStartPort,
+            KubernetesClusterUserKubeConfigEnabled,
+            KubernetesClusterUserKubeConfigValidity
         };
     }
 }

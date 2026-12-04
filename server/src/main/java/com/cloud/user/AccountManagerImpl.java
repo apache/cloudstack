@@ -1593,6 +1593,23 @@ public class AccountManagerImpl extends ManagerBase implements AccountManager, M
     }
 
     @Override
+    public void checkApiAccess(User user, String command, String apiKey) {
+        ApiKeyPair keyPair = null;
+        List<ApiKeyPairPermission> keyPairPermissions = new ArrayList<>();
+        if (apiKey != null) {
+            Ternary<User, Account, ApiKeyPair> keyOwner = findUserByApiKey(apiKey);
+            if (keyOwner == null || keyOwner.first().getId() != user.getId()) {
+                throw new PermissionDeniedException(String.format("The API key is not one of %s", user));
+            }
+            keyPair = keyOwner.third();
+            keyPairPermissions = keyPairManager.findAllPermissionsByKeyPairId(keyPair.getId(), getAccount(user.getAccountId()).getRoleId());
+        }
+        for (final APIChecker apiChecker : getEnabledApiCheckers()) {
+            apiChecker.checkAccess(user, command, keyPair, keyPairPermissions.toArray(new ApiKeyPairPermission[0]));
+        }
+    }
+
+    @Override
     public void checkApiAccess(Account caller, String command) {
         List<APIChecker> apiCheckers = getEnabledApiCheckers();
         checkApiAccess(apiCheckers, caller, command, null);
