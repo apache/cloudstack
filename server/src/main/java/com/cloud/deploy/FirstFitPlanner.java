@@ -38,6 +38,7 @@ import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.Configurable;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
+import org.apache.commons.collections.CollectionUtils;
 
 import com.cloud.capacity.Capacity;
 import com.cloud.capacity.CapacityManager;
@@ -388,6 +389,27 @@ public class FirstFitPlanner extends AdapterBase implements DeploymentClusterPla
                 logger.warn(warnMessageForClusterReachedCapacityThreshold);
             }
 
+            excludeClustersCrossingHAReserve(capacity, cpu_requested, ram_requested, plan, avoid, clusterListForVmAllocation);
+
+        }
+    }
+
+    /**
+     * Excludes clusters that would cross the HA failover reserve threshold, reserving capacity for
+     * HA-triggered restarts. The threshold is Cluster-scoped, resolved per-cluster by the DAO.
+     */
+    private void excludeClustersCrossingHAReserve(short capacity, int cpuRequested, long ramRequested,
+            DeploymentPlan plan, ExcludeList avoid, List<Long> clusterListForVmAllocation) {
+        long haRequested = (capacity == Capacity.CAPACITY_TYPE_CPU) ? cpuRequested : ramRequested;
+        List<Long> clustersCrossingHAReserve = capacityDao.listClustersCrossingThreshold(
+                capacity, plan.getDataCenterId(), ClusterHAFailoverReserveThreshold.key(), haRequested);
+        if (CollectionUtils.isNotEmpty(clustersCrossingHAReserve)) {
+            avoid.addClusterList(clustersCrossingHAReserve);
+            clusterListForVmAllocation.removeAll(clustersCrossingHAReserve);
+            logger.warn(String.format(
+                    "HA admission control: excluding clusters %s from new deployments; their %s allocation would cross the HA failover reserve threshold [%s], reserving capacity for HA failover",
+                    clustersCrossingHAReserve, CapacityVO.getCapacityName(capacity),
+                    ClusterHAFailoverReserveThreshold.key()));
         }
     }
 
@@ -694,6 +716,6 @@ public class FirstFitPlanner extends AdapterBase implements DeploymentClusterPla
 
     @Override
     public ConfigKey<?>[] getConfigKeys() {
-        return new ConfigKey<?>[] {ClusterCPUCapacityDisableThreshold, ClusterMemoryCapacityDisableThreshold, ClusterThresholdEnabled, VmAllocationAlgorithm};
+        return new ConfigKey<?>[] {ClusterCPUCapacityDisableThreshold, ClusterMemoryCapacityDisableThreshold, ClusterThresholdEnabled, ClusterHAFailoverReserveThreshold, VmAllocationAlgorithm};
     }
 }
