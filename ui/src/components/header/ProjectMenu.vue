@@ -27,7 +27,10 @@
       :defaultOption="defaultOption"
       defaultIcon="project-outlined"
       :pageSize="100"
-      @change-option="changeProject" />
+      :selectFirstOption="shouldHideDefaultView"
+      @change-option="changeProject"
+      @options-loaded="onProjectsLoaded($event)"
+    />
   </span>
 </template>
 
@@ -43,19 +46,29 @@ export default {
   data () {
     return {
       selectedProjectId: null,
-      loading: false,
+      availableProjects: [],
+      projectsLoaded: false,
       timestamp: new Date().getTime()
     }
   },
   created () {
-    this.selectedProjectId = this.$store.getters?.project?.id || this.defaultOption.id
+    this.selectedProjectId = this.$store.getters?.project?.id ?? this.defaultOption?.id ?? null
     this.$store.dispatch('ToggleTheme', this.selectedProjectId ? 'dark' : 'light')
   },
   computed: {
+    shouldHideDefaultView () {
+      return this.projectsLoaded && this.$store.getters.features.disabledefaultview && this.availableProjects.length > 0
+    },
     isDisabled () {
       return !('listProjects' in this.$store.getters.apis)
     },
     defaultOption () {
+      const isDefaultViewDisabled = this.shouldHideDefaultView
+
+      if (!this.projectsLoaded || isDefaultViewDisabled) {
+        return null
+      }
+
       return { id: 0, name: this.$t('label.default.view') }
     },
     projectsApiParams () {
@@ -73,7 +86,7 @@ export default {
         this.selectedProjectId = newId
       }
     )
-    eventBus.on('projects-updated', (args) => {
+    eventBus.on('projects-updated', () => {
       this.timestamp = new Date().getTime()
     })
   },
@@ -90,6 +103,14 @@ export default {
       this.$message.success(`${this.$t('message.switch.to')} "${project.displaytext || project.name}"`)
       if (this.$route.name !== 'dashboard') {
         this.$router.push({ name: 'dashboard' })
+      }
+    },
+    onProjectsLoaded (options) {
+      this.availableProjects = options.filter(project => project.id !== 0)
+      this.projectsLoaded = true
+
+      if (this.selectedProjectId == null && this.defaultOption) {
+        this.selectedProjectId = this.defaultOption.id
       }
     }
   }
