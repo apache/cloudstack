@@ -307,13 +307,8 @@ export default {
     },
     showUpdateSGModal () {
       this.loadingSG = true
-      if (this.vm.securitygroup && this.vm.securitygroup?.length > 0) {
-        this.securitygroupids = []
-        for (const sg of this.vm.securitygroup) {
-          this.securitygroupids.push(sg.id)
-        }
-        this.dataPreFill = { securitygroupids: this.securitygroupids }
-      }
+      this.securitygroupids = (this.vm.securitygroup || []).map(group => group.id)
+      this.dataPreFill = { securitygroupids: this.securitygroupids }
       this.showUpdateSecurityGroupsModal = true
       this.loadingSG = false
     },
