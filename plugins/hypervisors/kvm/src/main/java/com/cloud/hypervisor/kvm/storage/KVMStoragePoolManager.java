@@ -16,10 +16,14 @@
 // under the License.
 package com.cloud.hypervisor.kvm.storage;
 
+import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Modifier;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -30,10 +34,14 @@ import java.util.function.BooleanSupplier;
 
 import org.apache.cloudstack.storage.to.PrimaryDataStoreTO;
 import org.apache.cloudstack.storage.to.VolumeObjectTO;
+import org.apache.cloudstack.utils.qemu.QemuImg;
 import org.apache.cloudstack.utils.qemu.QemuImg.PhysicalDiskFormat;
+import org.apache.cloudstack.utils.qemu.QemuImgException;
+import org.apache.cloudstack.utils.qemu.QemuImgFile;
 import org.apache.commons.collections.MapUtils;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
+import org.libvirt.LibvirtException;
 import org.reflections.Reflections;
 
 import com.cloud.agent.api.to.DiskTO;
@@ -567,6 +575,75 @@ public class KVMStoragePoolManager {
     public void createTemplateOnClvmNg(String templatePath, String templateUuid, int timeout, KVMStoragePool pool) {
         StorageAdaptor adaptor = getStorageAdaptor(pool.getType());
         adaptor.createTemplate(templatePath, templateUuid, timeout, pool);
+    }
+
+    public boolean usesBlockVmSnapshotDeltas(KVMStoragePool pool) {
+        return getStorageAdaptor(pool.getType()).usesBlockVmSnapshotDeltas(pool);
+    }
+
+    public void createVmSnapshotDelta(KVMStoragePool pool, String deltaName, String backingPath) throws QemuImgException, LibvirtException {
+        StorageAdaptor adaptor = getStorageAdaptor(pool.getType());
+        if (adaptor.usesBlockVmSnapshotDeltas(pool)) {
+            adaptor.createVmSnapshotDelta(deltaName, backingPath, pool);
+            return;
+        }
+        new QemuImg(0).create(new QemuImgFile(pool.getLocalPathFor(deltaName), QemuImg.PhysicalDiskFormat.QCOW2),
+                new QemuImgFile(backingPath, QemuImg.PhysicalDiskFormat.QCOW2));
+    }
+
+    public void deleteVmSnapshotDelta(KVMStoragePool pool, String deltaName) throws IOException {
+        StorageAdaptor adaptor = getStorageAdaptor(pool.getType());
+        if (adaptor.usesBlockVmSnapshotDeltas(pool)) {
+            adaptor.deletePhysicalDisk(deltaName, pool, Storage.ImageFormat.QCOW2);
+            return;
+        }
+        Files.deleteIfExists(Path.of(pool.getLocalPathFor(deltaName)));
+    }
+
+    public void saveVmSnapshotSidecar(KVMStoragePool pool, String relativePath, Path source) throws IOException {
+        StorageAdaptor adaptor = getStorageAdaptor(pool.getType());
+        if (adaptor.usesBlockVmSnapshotDeltas(pool)) {
+            adaptor.saveVmSnapshotSidecar(pool, relativePath, source);
+            return;
+        }
+        Path target = Path.of(pool.getLocalPathFor(relativePath));
+        Files.createDirectories(target.getParent());
+        Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    public Path getVmSnapshotSidecarPath(KVMStoragePool pool, String relativePath) throws IOException {
+        StorageAdaptor adaptor = getStorageAdaptor(pool.getType());
+        if (adaptor.usesBlockVmSnapshotDeltas(pool)) {
+            return adaptor.materializeVmSnapshotSidecar(pool, relativePath);
+        }
+        return Path.of(pool.getLocalPathFor(relativePath));
+    }
+
+    public void releaseVmSnapshotSidecarPath(KVMStoragePool pool, Path sidecarPath) throws IOException {
+        if (usesBlockVmSnapshotDeltas(pool)) {
+            Files.deleteIfExists(sidecarPath);
+        }
+    }
+
+    public String createVmSnapshotMemoryFile(KVMStoragePool pool, String relativePath, long size) throws IOException {
+        return getStorageAdaptor(pool.getType()).createVmSnapshotMemoryFile(pool, relativePath, size);
+    }
+
+    public String activateVmSnapshotMemoryFile(KVMStoragePool pool, String relativePath) throws IOException {
+        return getStorageAdaptor(pool.getType()).activateVmSnapshotMemoryFile(pool, relativePath);
+    }
+
+    public void releaseVmSnapshotMemoryFile(KVMStoragePool pool, String relativePath) throws IOException {
+        getStorageAdaptor(pool.getType()).releaseVmSnapshotMemoryFile(pool, relativePath);
+    }
+
+    public void deleteVmSnapshotSidecar(KVMStoragePool pool, String relativePath) throws IOException {
+        StorageAdaptor adaptor = getStorageAdaptor(pool.getType());
+        if (adaptor.usesBlockVmSnapshotDeltas(pool)) {
+            adaptor.deleteVmSnapshotSidecar(pool, relativePath);
+            return;
+        }
+        Files.deleteIfExists(Path.of(pool.getLocalPathFor(relativePath)));
     }
 
     public Ternary<Boolean, Map<String, String>, String> prepareStorageClient(StoragePoolType type, String uuid, Map<String, String> details) {

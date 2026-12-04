@@ -30,6 +30,8 @@ import static org.mockito.Mockito.when;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -221,6 +223,62 @@ public class ClvmStorageAdaptorTest {
 
         assert result == null : "Should return null when VG doesn't exist";
         Mockito.verify(mockConn, never()).storagePoolDefineXML(anyString(), anyInt());
+    }
+
+    @Test
+    public void testSaveVmSnapshotSidecarSizesTheLvFromTheFile() throws Exception {
+        Path source = Files.write(Files.createTempFile("nvram", ".fd"), new byte[540672]);
+        Mockito.when(mockPool.getLocalPath()).thenReturn("testvg");
+        mockScriptConstruction = Mockito.mockConstruction(Script.class,
+            (mock, context) -> {
+                when(mock.execute()).thenReturn(null);
+            });
+
+        clvmStorageAdaptor.saveVmSnapshotSidecar(mockPool, ".cloudstack-vm-snapshot-nvram/7.fd", source);
+
+        Script lvcreate = mockScriptConstruction.constructed().get(0);
+        Mockito.verify(lvcreate).add("-n", "vmsnapshot-nvram-7", "-L", "540672B", "--addtag", "sidecarsize_540672", "--yes", "testvg");
+    }
+
+    @Test
+    public void testCreateVmSnapshotMemoryFileUsesItsOwnLvNameAndReturnsTheDevicePath() throws Exception {
+        Mockito.when(mockPool.getLocalPath()).thenReturn("testvg");
+        mockScriptConstruction = Mockito.mockConstruction(Script.class,
+            (mock, context) -> {
+                when(mock.execute()).thenReturn(null);
+            });
+
+        String devicePath = clvmStorageAdaptor.createVmSnapshotMemoryFile(mockPool, ".cloudstack-vm-snapshot-memory/7.img", 402653184L);
+
+        assertEquals("/dev/testvg/vmsnapshot-memory-7", devicePath);
+        Mockito.verify(mockScriptConstruction.constructed().get(0)).add("-n", "vmsnapshot-memory-7", "-L", "402653184B", "--yes", "testvg");
+    }
+
+    @Test
+    public void testActivateSharedWithRetryRetriesWhileAnotherHostHoldsTheLock() {
+        Mockito.doReturn(true).when(clvmStorageAdaptor).sleepBeforeLockRetry();
+        mockScriptConstruction = Mockito.mockConstruction(Script.class,
+            (mock, context) -> {
+                when(mock.execute()).thenReturn(context.getCount() <= 2 ? "  LV locked by other host: vg/lv" : null);
+            });
+
+        clvmStorageAdaptor.activateSharedWithRetry("/dev/vg/lv");
+
+        assertEquals("Two refused attempts and the one that succeeded", 3, mockScriptConstruction.constructed().size());
+        Mockito.verify(clvmStorageAdaptor, Mockito.times(2)).sleepBeforeLockRetry();
+        Mockito.doCallRealMethod().when(clvmStorageAdaptor).sleepBeforeLockRetry();
+    }
+
+    @Test
+    public void testActivateSharedWithRetryDoesNotRetryOtherFailures() {
+        mockScriptConstruction = Mockito.mockConstruction(Script.class,
+            (mock, context) -> {
+                when(mock.execute()).thenReturn("  Failed to find logical volume");
+            });
+
+        clvmStorageAdaptor.activateSharedWithRetry("/dev/vg/lv");
+
+        assertEquals(1, mockScriptConstruction.constructed().size());
     }
 
     @Test

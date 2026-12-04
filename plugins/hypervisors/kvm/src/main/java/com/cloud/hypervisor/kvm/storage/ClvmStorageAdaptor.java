@@ -19,14 +19,17 @@ package com.cloud.hypervisor.kvm.storage;
 import static com.cloud.utils.NumbersUtil.toHumanReadableSize;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
-import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.hypervisor.kvm.resource.LibvirtConnection;
 import com.cloud.hypervisor.kvm.resource.LibvirtStoragePoolDef;
+import com.cloud.hypervisor.kvm.storage.clvm.ClvmBackingChain;
 import com.cloud.storage.Storage;
 import com.cloud.storage.Storage.StoragePoolType;
 import com.cloud.storage.StorageLayer;
@@ -49,6 +52,11 @@ import org.libvirt.StorageVol;
  * using direct LVM commands instead of libvirt for volume operations.
  */
 public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
+    private static final long LOCK_RETRY_TIMEOUT_MILLIS = 180000L;
+    private static final long LOCK_RETRY_INTERVAL_MILLIS = 10000L;
+    private static final String LOCKED_BY_OTHER_HOST = "locked by other host";
+    private static final String SIDECAR_LV_PREFIX = "vmsnapshot-";
+    private static final String SIDECAR_SIZE_TAG_PREFIX = "sidecarsize_";
 
     public ClvmStorageAdaptor(StorageLayer storage) {
         super(storage);
@@ -644,45 +652,10 @@ public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
      */
     private void ensureClvmNgBackingFileAccessible(String volumeName, KVMStoragePool pool) {
         try {
-            String vgName = getVgName(pool.getLocalPath());
-            String volumePath = "/dev/" + vgName + "/" + volumeName;
-
-            logger.debug("Checking if CLVM_NG volume {} has a backing file that needs activation", volumePath);
-
-            Script qemuImgInfo = new Script("qemu-img", Duration.millis(10000), logger);
-            qemuImgInfo.add("info");
-            qemuImgInfo.add("--output=json");
-            qemuImgInfo.add(volumePath);
-
-            OutputInterpreter.AllLinesParser parser = new OutputInterpreter.AllLinesParser();
-            String result = qemuImgInfo.execute(parser);
-
-            if (result == null && parser.getLines() != null && !parser.getLines().isEmpty()) {
-                String jsonOutput = parser.getLines();
-
-                if (jsonOutput.contains("\"backing-filename\"")) {
-                    int backingStart = jsonOutput.indexOf("\"backing-filename\"");
-                    if (backingStart > 0) {
-                        int valueStart = jsonOutput.indexOf(":", backingStart);
-                        if (valueStart > 0) {
-                            valueStart = jsonOutput.indexOf("\"", valueStart) + 1;
-                            int valueEnd = jsonOutput.indexOf("\"", valueStart);
-
-                            if (valueEnd > valueStart) {
-                                String backingFile = jsonOutput.substring(valueStart, valueEnd).trim();
-                                if (!backingFile.isEmpty() && backingFile.startsWith("/dev/")) {
-                                    logger.info("Volume {} has backing file: {}. Ensuring backing file is in shared mode.", volumePath, backingFile);
-                                    ensureTemplateLvInSharedMode(backingFile, false);
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    logger.debug("Volume {} does not have a backing file (full clone)", volumePath);
-                }
-            }
+            String volumePath = "/dev/" + getVgName(pool.getLocalPath()) + "/" + volumeName;
+            ClvmBackingChain.walkBackingLvPaths(volumePath, backingPath -> ensureTemplateLvInSharedMode(backingPath, false));
         } catch (Exception e) {
-            logger.warn("Failed to check/activate backing file for volume {}: {}. VM deployment may fail if template is not accessible.",
+            logger.warn("Failed to check/activate backing files for volume {}: {}. VM deployment may fail if they are not accessible.",
                     volumeName, e.getMessage());
         }
     }
@@ -729,7 +702,7 @@ public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
 
                     if (!isShared || !isActive) {
                         logger.info("Template LV {} is not in shared mode (attr: {}). Activating in shared mode.", templatePath, lvAttr);
-                        LibvirtComputingResource.setClvmVolumeToSharedMode(templatePath);
+                        activateSharedWithRetry(templatePath);
                     } else {
                         logger.debug("Template LV {} is already in shared mode (attr: {})", templatePath, lvAttr);
                     }
@@ -925,6 +898,177 @@ public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
                 volumeUuid, lvSize, peAlignedVirtualSize, provisioningType, preallocation);
 
         return disk;
+    }
+
+    @Override
+    public boolean usesBlockVmSnapshotDeltas(KVMStoragePool pool) {
+        return StoragePoolType.CLVM_NG.equals(pool.getType());
+    }
+
+    @Override
+    public KVMPhysicalDisk createVmSnapshotDelta(String deltaName, String backingPath, KVMStoragePool pool) {
+        activateLvIfInactive(backingPath);
+        long virtualSize = getQcow2VirtualSize(backingPath);
+        return createClvmNgDiskWithBacking(deltaName, 0, virtualSize, backingPath, pool, Storage.ProvisioningType.THIN);
+    }
+
+    @Override
+    public void saveVmSnapshotSidecar(KVMStoragePool pool, String relativePath, Path source) throws IOException {
+        String vgName = getVgName(pool.getLocalPath());
+        String lvName = getSidecarLvName(relativePath);
+        String lvPath = "/dev/" + vgName + "/" + lvName;
+
+        long sidecarSize = Files.size(source);
+        Script lvcreate = new Script("lvcreate", Duration.millis(60000), logger);
+        lvcreate.add("-n", lvName, "-L", sidecarSize + "B", "--addtag", SIDECAR_SIZE_TAG_PREFIX + sidecarSize, "--yes", vgName);
+        runSidecarCommand(lvcreate, "create sidecar LV " + lvPath);
+        try {
+            Script dd = new Script("dd", Duration.millis(60000), logger);
+            dd.add("if=" + source, "of=" + lvPath, "conv=fsync");
+            runSidecarCommand(dd, "write sidecar LV " + lvPath);
+            Script deactivate = new Script("lvchange", Duration.millis(60000), logger);
+            deactivate.add("-an", lvPath);
+            runSidecarCommand(deactivate, "deactivate sidecar LV " + lvPath);
+        } catch (IOException | RuntimeException e) {
+            removeLvOnFailure(lvPath, 60000);
+            throw e;
+        }
+    }
+
+    @Override
+    public Path materializeVmSnapshotSidecar(KVMStoragePool pool, String relativePath) throws IOException {
+        String lvPath = "/dev/" + getVgName(pool.getLocalPath()) + "/" + getSidecarLvName(relativePath);
+        Script activate = new Script("lvchange", Duration.millis(60000), logger);
+        activate.add("-asy", lvPath);
+        runSidecarCommand(activate, "activate sidecar LV " + lvPath);
+        try {
+            Path target = Path.of(System.getProperty("java.io.tmpdir"), getSidecarLvName(relativePath) + ".fd");
+            Script dd = new Script("dd", Duration.millis(60000), logger);
+            dd.add("if=" + lvPath, "of=" + target, "iflag=count_bytes", "count=" + getSidecarSize(lvPath));
+            runSidecarCommand(dd, "read sidecar LV " + lvPath);
+            return target;
+        } finally {
+            Script deactivate = new Script("lvchange", Duration.millis(60000), logger);
+            deactivate.add("-an", lvPath);
+            deactivate.execute();
+        }
+    }
+
+    @Override
+    public void deleteVmSnapshotSidecar(KVMStoragePool pool, String relativePath) {
+        deletePhysicalDisk(getSidecarLvName(relativePath), pool, Storage.ImageFormat.RAW);
+    }
+
+    private String getSidecarLvName(String relativePath) {
+        Path path = Path.of(relativePath);
+        String fileName = path.getFileName().toString();
+        int extension = fileName.lastIndexOf('.');
+        String id = extension > 0 ? fileName.substring(0, extension) : fileName;
+        String kind = path.getParent() == null ? "" : path.getParent().getFileName().toString().replaceFirst("^\\.", "").replaceFirst("^cloudstack-vm-snapshot-", "")
+                .replaceAll("[^A-Za-z0-9_+.-]", "-") + "-";
+        return SIDECAR_LV_PREFIX + kind + id;
+    }
+
+    @Override
+    public String createVmSnapshotMemoryFile(KVMStoragePool pool, String relativePath, long size) throws IOException {
+        String vgName = getVgName(pool.getLocalPath());
+        String lvName = getSidecarLvName(relativePath);
+        Script lvcreate = new Script("lvcreate", Duration.millis(60000), logger);
+        lvcreate.add("-n", lvName, "-L", size + "B", "--yes", vgName);
+        runSidecarCommand(lvcreate, "create memory LV " + lvName);
+        return "/dev/" + vgName + "/" + lvName;
+    }
+
+    @Override
+    public String activateVmSnapshotMemoryFile(KVMStoragePool pool, String relativePath) throws IOException {
+        String lvPath = "/dev/" + getVgName(pool.getLocalPath()) + "/" + getSidecarLvName(relativePath);
+        Script activate = new Script("lvchange", Duration.millis(60000), logger);
+        activate.add("-asy", lvPath);
+        runSidecarCommand(activate, "activate memory LV " + lvPath);
+        return lvPath;
+    }
+
+    @Override
+    public void releaseVmSnapshotMemoryFile(KVMStoragePool pool, String relativePath) throws IOException {
+        String lvPath = "/dev/" + getVgName(pool.getLocalPath()) + "/" + getSidecarLvName(relativePath);
+        Script deactivate = new Script("lvchange", Duration.millis(60000), logger);
+        deactivate.add("-an", lvPath);
+        runSidecarCommand(deactivate, "deactivate memory LV " + lvPath);
+    }
+
+    private long getSidecarSize(String lvPath) throws IOException {
+        Script lvs = new Script("lvs", Duration.millis(30000), logger);
+        lvs.add("--noheadings", "-o", "lv_tags", lvPath);
+        OutputInterpreter.AllLinesParser parser = new OutputInterpreter.AllLinesParser();
+        runSidecarCommand(lvs, "read tags of sidecar LV " + lvPath, parser);
+        for (String tag : parser.getLines().trim().split(",")) {
+            if (tag.startsWith(SIDECAR_SIZE_TAG_PREFIX)) {
+                return Long.parseLong(tag.substring(SIDECAR_SIZE_TAG_PREFIX.length()));
+            }
+        }
+        throw new IOException("Sidecar LV " + lvPath + " has no size tag.");
+    }
+
+    private void runSidecarCommand(Script command, String description) throws IOException {
+        runSidecarCommand(command, description, null);
+    }
+
+    private void runSidecarCommand(Script command, String description, OutputInterpreter parser) throws IOException {
+        String result = parser == null ? command.execute() : command.execute(parser);
+        if (result != null) {
+            throw new IOException("Failed to " + description + ": " + result);
+        }
+    }
+
+    private void activateLvIfInactive(String lvPath) {
+        Script lvs = new Script("lvs", Duration.millis(30000), logger);
+        lvs.add("--noheadings");
+        lvs.add("-o", "lv_attr");
+        lvs.add(lvPath);
+        OutputInterpreter.AllLinesParser parser = new OutputInterpreter.AllLinesParser();
+        String result = lvs.execute(parser);
+        if (result != null) {
+            throw new CloudRuntimeException("Failed to read LV attributes of " + lvPath + ": " + result);
+        }
+        String attr = parser.getLines() == null ? "" : parser.getLines().trim();
+        if (attr.indexOf('a') < 0) {
+            logger.info("LV {} is inactive, activating it in shared mode so it can back a VM snapshot delta.", lvPath);
+            activateSharedWithRetry(lvPath);
+        }
+    }
+
+    /**
+     * Activates the LV in shared mode. While another host holds its lock, which also happens after a host failure until the lease of that host expires,
+     * the activation is retried for the same time the management server retries the lock of a volume.
+     */
+    protected void activateSharedWithRetry(String lvPath) {
+        long deadline = System.currentTimeMillis() + LOCK_RETRY_TIMEOUT_MILLIS;
+        while (true) {
+            Script activate = new Script("lvchange", Duration.millis(60000), logger);
+            activate.add("-asy", lvPath);
+            String result = activate.execute();
+            if (result == null) {
+                return;
+            }
+            if (!result.contains(LOCKED_BY_OTHER_HOST) || System.currentTimeMillis() >= deadline) {
+                logger.warn("Failed to activate LV {} in shared mode: {}", lvPath, result);
+                return;
+            }
+            logger.info("LV {} is locked by another host, retrying its activation in {} s.", lvPath, LOCK_RETRY_INTERVAL_MILLIS / 1000);
+            if (!sleepBeforeLockRetry()) {
+                return;
+            }
+        }
+    }
+
+    protected boolean sleepBeforeLockRetry() {
+        try {
+            Thread.sleep(LOCK_RETRY_INTERVAL_MILLIS);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     private boolean lvExists(String lvPath) {

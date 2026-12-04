@@ -31,8 +31,6 @@ import org.apache.cloudstack.storage.to.SnapshotObjectTO;
 import org.apache.commons.lang3.StringUtils;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 
 import com.cloud.storage.Volume;
@@ -52,19 +50,30 @@ public class LibvirtDeleteDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
             try {
                 String path = kvmStoragePool.getLocalPathFor(snapshot.getPath());
                 logger.debug("Deleting snapshot [{}] file [{}] as part of VM snapshot deletion.", snapshot.getId(), path);
-                Files.deleteIfExists(Path.of(path));
+                storagePoolMgr.deleteVmSnapshotDelta(kvmStoragePool, snapshot.getPath());
             } catch (IOException e) {
                 return new Answer(command, e);
             }
         }
 
         deleteNvramSnapshotIfNeeded(command, resource, storagePoolMgr, snapshotsToDelete);
+        deleteMemorySnapshotIfNeeded(command, resource, storagePoolMgr, snapshotsToDelete);
         return new Answer(command, true, null);
     }
 
     protected void deleteNvramSnapshotIfNeeded(DeleteDiskOnlyVmSnapshotCommand command, LibvirtComputingResource resource, KVMStoragePoolManager storagePoolMgr,
             List<DataTO> snapshotsToDelete) {
-        if (StringUtils.isBlank(command.getNvramSnapshotPath())) {
+        deleteSidecarIfNeeded(command.getNvramSnapshotPath(), "UEFI NVRAM snapshot", command, resource, storagePoolMgr, snapshotsToDelete);
+    }
+
+    protected void deleteMemorySnapshotIfNeeded(DeleteDiskOnlyVmSnapshotCommand command, LibvirtComputingResource resource, KVMStoragePoolManager storagePoolMgr,
+            List<DataTO> snapshotsToDelete) {
+        deleteSidecarIfNeeded(command.getMemorySnapshotPath(), "memory snapshot", command, resource, storagePoolMgr, snapshotsToDelete);
+    }
+
+    private void deleteSidecarIfNeeded(String sidecarPath, String description, DeleteDiskOnlyVmSnapshotCommand command, LibvirtComputingResource resource,
+            KVMStoragePoolManager storagePoolMgr, List<DataTO> snapshotsToDelete) {
+        if (StringUtils.isBlank(sidecarPath)) {
             return;
         }
 
@@ -81,16 +90,16 @@ public class LibvirtDeleteDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
                         .orElse(null);
 
                 if (rootVolumeSnapshot == null) {
-                    logger.warn("Unable to locate the root volume snapshot while deleting NVRAM snapshot [{}].", command.getNvramSnapshotPath());
+                    logger.warn("Unable to locate the root volume snapshot while deleting the {} [{}].", description, sidecarPath);
                     return;
                 }
 
                 storagePool = resource.getLibvirtUtilitiesHelper().getPrimaryPoolFromDataTo(rootVolumeSnapshot, storagePoolMgr);
             }
 
-            Files.deleteIfExists(Path.of(storagePool.getLocalPathFor(command.getNvramSnapshotPath())));
+            storagePoolMgr.deleteVmSnapshotSidecar(storagePool, sidecarPath);
         } catch (Exception e) {
-            logger.warn("Failed to delete the UEFI NVRAM snapshot [{}]. It will be left behind on storage.", command.getNvramSnapshotPath(), e);
+            logger.warn("Failed to delete the {} [{}]. It will be left behind on storage.", description, sidecarPath, e);
         }
     }
 }
