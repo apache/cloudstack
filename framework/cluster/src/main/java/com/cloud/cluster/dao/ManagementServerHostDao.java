@@ -51,6 +51,9 @@ public interface ManagementServerHostDao extends GenericDao<ManagementServerHost
 
     List<String> listNonUpStateMsIPs();
 
+    // Retire old Down records for the registering server without deleting their history
+    int removeStaleDuplicates(long currentMsid, String serviceIp, Date cutTime);
+
     /**
      * Lists msids for which hosts are orphaned, i.e. msids that hosts refer as their owning ms whilst no mshost entry exists with those msids
      *

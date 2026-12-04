@@ -18,6 +18,7 @@
 //
 package com.cloud.server;
 
+import org.apache.cloudstack.utils.identity.ManagementServerNode;
 import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Field;
@@ -89,7 +90,15 @@ import com.tngtech.java.junit.dataprovider.DataProviderRunner;
 public class StatsCollectorTest {
 
     @InjectMocks
-    private StatsCollector statsCollector = Mockito.spy(new StatsCollector());
+    private StatsCollector statsCollector = Mockito.spy(createCollector());
+
+    // Give this test a server ID without starting CloudStack
+    private static StatsCollector createCollector() {
+        try (MockedStatic<ManagementServerNode> node = Mockito.mockStatic(ManagementServerNode.class)) {
+            node.when(ManagementServerNode::getManagementServerId).thenReturn(123L);
+            return new StatsCollector();
+        }
+    }
 
     private static final int GRAPHITE_DEFAULT_PORT = 2003;
     private static final int INFLUXDB_DEFAULT_PORT = 8086;
