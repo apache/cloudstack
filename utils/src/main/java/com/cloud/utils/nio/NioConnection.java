@@ -323,17 +323,14 @@ public abstract class NioConnection implements Callable<Boolean> {
         try {
             final SocketChannel socketChannel = (SocketChannel)key.channel();
             logger.trace("Reading from: {}", socketChannel.socket().toString());
-            final byte[] data = link.read(socketChannel);
-            if (data == null) {
-                logger.trace("Packet is incomplete. Waiting for more.");
-                return;
-            }
-            final Task task = _factory.create(Task.Type.DATA, link, data);
-
-            try {
-                _executor.submit(task);
-            } catch (final Exception e) {
-                logger.warn("Exception occurred when submitting the task", e);
+            byte[] data;
+            while ((data = link.read(socketChannel)) != null) {
+                final Task task = _factory.create(Task.Type.DATA, link, data);
+                try {
+                    _executor.submit(task);
+                } catch (final Exception e) {
+                    logger.warn("Exception occurred when submitting the task", e);
+                }
             }
         } catch (final Exception e) {
             logDebug(e, key, 1);

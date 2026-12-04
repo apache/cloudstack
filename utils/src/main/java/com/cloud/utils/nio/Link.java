@@ -126,10 +126,15 @@ public class Link {
         ByteBuffer netBuf = ByteBuffer.allocate(session.getPacketBufferSize());
 
         // Build app sequence: 4-byte length header + payload buffers
-        int totalLen = 0;
-        for (ByteBuffer b : buffers) totalLen += b.remaining();
+        long totalLen = 0;
+        for (ByteBuffer buffer : buffers) {
+            totalLen += buffer.remaining();
+        }
+        if (totalLen > Integer.MAX_VALUE) {
+            throw new IOException("Message is too large to frame: " + totalLen);
+        }
         ByteBuffer header = ByteBuffer.allocate(4);
-        header.putInt(totalLen).flip();
+        header.putInt((int) totalLen).flip();
 
         ByteBuffer[] appSeq = new ByteBuffer[buffers.length + 1];
         appSeq[0] = header;
@@ -170,14 +175,14 @@ public class Link {
                 default:
                     throw new IOException("Unexpected SSLEngineResult status on wrap: " + res.getStatus());
             }
-            // Drain delegated tasks if any
-            if (res.getHandshakeStatus() == HandshakeStatus.NEED_TASK) {
-                Runnable task;
-                while ((task = sslEngine.getDelegatedTask()) != null) task.run();
+            runDelegatedTasks(sslEngine, res.getHandshakeStatus());
+            HandshakeStatus status = sslEngine.getHandshakeStatus();
+            if (status == HandshakeStatus.NEED_UNWRAP || status == HandshakeStatus.NEED_UNWRAP_AGAIN) {
+                throw new IOException("SSLEngine requires peer data during write");
             }
-            if (res.getHandshakeStatus() == HandshakeStatus.NEED_UNWRAP) {
-                // Unusual during application writes; upper layer should drive handshake
-                break;
+            if (res.getStatus() == SSLEngineResult.Status.OK && res.bytesConsumed() == 0
+                    && res.bytesProduced() == 0 && status == res.getHandshakeStatus()) {
+                throw new IOException("SSLEngine made no progress during write");
             }
         }
     }
@@ -201,84 +206,116 @@ public class Link {
         if (_sslEngine == null) {
             throw new IOException("SSLEngine not set");
         }
-        if (ch.read(netBuffer) == -1) {
-            throw new IOException("Connection closed with -1 on read.");
-        }
-        netBuffer.flip();
-        while (netBuffer.hasRemaining()) {
-            SSLEngineResult res;
+        byte[] frame = readFrame();
+        while (frame == null) {
+            netBuffer.flip();
+            SSLEngineResult result = null;
             try {
-                res = _sslEngine.unwrap(netBuffer, appBuffer);
-            } catch (SSLException e) {
-                throw new IOException("SSL unwrap failed: " + e.getMessage(), e);
+                if (netBuffer.hasRemaining()) {
+                    result = _sslEngine.unwrap(netBuffer, appBuffer);
+                }
+            } finally {
+                netBuffer.compact();
             }
-            switch (res.getStatus()) {
-                case OK:
-                    appBuffer.flip();
-                    while (appBuffer.hasRemaining()) {
-                        if (frameRemaining < 0) {
-                            int need = 4 - headerBuffer.position();
-                            int take = Math.min(need, appBuffer.remaining());
-                            int oldLimit = appBuffer.limit();
-                            appBuffer.limit(appBuffer.position() + take);
-                            headerBuffer.put(appBuffer);
-                            appBuffer.limit(oldLimit);
-                            if (headerBuffer.position() < 4) break;
-                            headerBuffer.flip();
-                            frameRemaining = headerBuffer.getInt();
-                            headerBuffer.clear();
-                            if (frameRemaining < 0) {
-                                throw new IOException("Negative frame length");
-                            }
-                            if (plainTextBuffer == null || plainTextBuffer.capacity() < frameRemaining) {
-                                plainTextBuffer = ByteBuffer.allocate(Math.max(frameRemaining, 2048));
-                            }
-                            plainTextBuffer.clear();
-                        } else {
-                            int toCopy = Math.min(frameRemaining, appBuffer.remaining());
-                            if (plainTextBuffer.remaining() < toCopy) {
-                                ByteBuffer newBuffer = ByteBuffer.allocate(plainTextBuffer.capacity() + Math.max(toCopy, 4096));
-                                plainTextBuffer.flip();
-                                newBuffer.put(plainTextBuffer);
-                                plainTextBuffer = newBuffer;
-                            }
-                            int oldLimit = appBuffer.limit();
-                            appBuffer.limit(appBuffer.position() + toCopy);
-                            plainTextBuffer.put(appBuffer);
-                            appBuffer.limit(oldLimit);
-                            frameRemaining -= toCopy;
-                            if (frameRemaining == 0) {
-                                plainTextBuffer.flip();
-                                byte[] result = new byte[plainTextBuffer.remaining()];
-                                plainTextBuffer.get(result);
-                                appBuffer.compact();
-                                netBuffer.compact();
-                                frameRemaining = -1;
-                                return result;
-                            }
+
+            if (result != null) {
+                runDelegatedTasks(_sslEngine, result.getHandshakeStatus());
+                switch (result.getStatus()) {
+                    case OK:
+                        if (result.bytesConsumed() == 0 && result.bytesProduced() == 0
+                                && result.getHandshakeStatus() == _sslEngine.getHandshakeStatus()) {
+                            throw new IOException("SSLEngine made no progress during read");
                         }
-                    }
-                    appBuffer.compact();
-                    break;
-                case BUFFER_OVERFLOW:
-                    appBuffer = enlargeBuffer(appBuffer, _sslEngine.getSession().getApplicationBufferSize());
-                    break;
-                case BUFFER_UNDERFLOW:
-                    netBuffer = handleBufferUnderflow(_sslEngine, netBuffer);
-                    netBuffer.compact();
-                    return null;
-                case CLOSED:
-                    throw new IOException("SSLEngine closed during read");
-                default:
-                    throw new IOException("Unexpected SSLEngineResult status on unwrap: " + res.getStatus());
+                        frame = readFrame();
+                        continue;
+                    case BUFFER_OVERFLOW:
+                        appBuffer = growWriteBuffer(appBuffer, _sslEngine.getSession().getApplicationBufferSize());
+                        continue;
+                    case BUFFER_UNDERFLOW:
+                        if (!netBuffer.hasRemaining()) {
+                            netBuffer = growWriteBuffer(netBuffer, _sslEngine.getSession().getPacketBufferSize());
+                        }
+                        break;
+                    case CLOSED:
+                        throw new IOException("SSLEngine closed during read");
+                    default:
+                        throw new IOException("Unexpected SSLEngineResult status on unwrap: " + result.getStatus());
+                }
             }
-            if (res.getHandshakeStatus() == HandshakeStatus.NEED_TASK) {
-                Runnable task;
-                while ((task = _sslEngine.getDelegatedTask()) != null) task.run();
+
+            int count = ch.read(netBuffer);
+            if (count < 0) {
+                throw new IOException("Connection closed with -1 on read.");
+            }
+            if (count == 0) {
+                return null;
             }
         }
-        netBuffer.compact();
-        return null;
+        return frame;
+    }
+
+    private byte[] readFrame() throws IOException {
+        appBuffer.flip();
+        try {
+            if (frameRemaining < 0) {
+                transfer(appBuffer, headerBuffer, Math.min(headerBuffer.remaining(), appBuffer.remaining()));
+                if (headerBuffer.hasRemaining()) {
+                    return null;
+                }
+                headerBuffer.flip();
+                frameRemaining = headerBuffer.getInt();
+                headerBuffer.clear();
+                if (frameRemaining < 0) {
+                    throw new IOException("Negative frame length");
+                }
+                plainTextBuffer = ByteBuffer.allocate(Math.min(frameRemaining, 2048));
+            }
+
+            int count = Math.min(frameRemaining, appBuffer.remaining());
+            if (count > plainTextBuffer.remaining()) {
+                int requiredCapacity = plainTextBuffer.position() + count;
+                int frameSize = plainTextBuffer.position() + frameRemaining;
+                int capacity = (int) Math.min(frameSize, Math.max(requiredCapacity, 2L * plainTextBuffer.capacity()));
+                plainTextBuffer = growWriteBuffer(plainTextBuffer, capacity);
+            }
+            transfer(appBuffer, plainTextBuffer, count);
+            frameRemaining -= count;
+            if (frameRemaining > 0) {
+                return null;
+            }
+
+            plainTextBuffer.flip();
+            byte[] frame = new byte[plainTextBuffer.remaining()];
+            plainTextBuffer.get(frame);
+            plainTextBuffer = null;
+            frameRemaining = -1;
+            return frame;
+        } finally {
+            appBuffer.compact();
+        }
+    }
+
+    private static void transfer(ByteBuffer source, ByteBuffer destination, int count) {
+        int limit = source.limit();
+        source.limit(source.position() + count);
+        destination.put(source);
+        source.limit(limit);
+    }
+
+    private static ByteBuffer growWriteBuffer(ByteBuffer buffer, int capacity) {
+        ByteBuffer replacement = enlargeBuffer(buffer, capacity);
+        buffer.flip();
+        replacement.put(buffer);
+        return replacement;
+    }
+
+    private static void runDelegatedTasks(SSLEngine engine, HandshakeStatus status) {
+        if (status == HandshakeStatus.NEED_TASK) {
+            Runnable task;
+            while ((task = engine.getDelegatedTask()) != null) {
+                task.run();
+            }
+        }
     }
 
     public void send(byte[] data) throws ClosedChannelException {
