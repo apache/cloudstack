@@ -1,3 +1,9 @@
+cloudstack (4.22.2.0) unstable; urgency=low
+
+  * Update the version to 4.22.2.0
+
+ -- the Apache CloudStack project <dev@cloudstack.apache.org>  пт, 04 дек 2026 09:41:27 +0200
+
 cloudstack (4.22.2.0-SNAPSHOT) unstable; urgency=low
 
   * Update the version to 4.22.2.0-SNAPSHOT
