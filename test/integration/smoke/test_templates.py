@@ -288,8 +288,7 @@ class TestCreateTemplate(cloudstackTestCase):
             cls._cleanup.append(cls.disk_offering)
             template = get_template(
                             cls.apiclient,
-                            cls.zone.id,
-                            cls.services["ostype"]
+                            cls.zone.id
                             )
             if template == FAILED:
                 assert False, "get_template() failed to return template with description %s" % cls.services["ostype"]
@@ -487,8 +486,7 @@ class TestTemplates(cloudstackTestCase):
                                     )
         template = get_template(
                             cls.apiclient,
-                            cls.zone.id,
-                            cls.services["ostype"]
+                            cls.zone.id
                             )
         if template == FAILED:
             assert False, "get_template() failed to return template with description %s" % cls.services["ostype"]
@@ -1026,8 +1024,7 @@ class TestCopyAndDeleteTemplatesAcrossZones(cloudstackTestCase):
             cls._cleanup.append(cls.disk_offering)
             cls.template = get_template(
                 cls.apiclient,
-                cls.zone.id,
-                cls.services["ostype"]
+                cls.zone.id
             )
             if cls.template == FAILED:
                 assert False, "get_template() failed to return template with description %s" % cls.services["ostype"]

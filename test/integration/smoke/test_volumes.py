@@ -93,7 +93,7 @@ class TestCreateVolume(cloudstackTestCase):
         )
         cls._cleanup.append(cls.custom_disk_offering)
 
-        template = get_template(cls.apiclient, cls.zone.id, cls.services["ostype"])
+        template = get_template(cls.apiclient, cls.zone.id)
         if template == FAILED:
             assert False, "get_template() failed to return template with description %s" % cls.services["ostype"]
 
@@ -302,7 +302,7 @@ class TestVolumes(cloudstackTestCase):
         )
         cls._cleanup.append(cls.custom_resized_disk_offering)
 
-        cls.template = get_template(cls.apiclient, cls.zone.id, cls.services["ostype"])
+        cls.template = get_template(cls.apiclient, cls.zone.id)
         if cls.template == FAILED:
             assert False, "get_template() failed to return template with description %s" % cls.services["ostype"]
 
@@ -1123,7 +1123,7 @@ class TestVolumeEncryption(cloudstackTestCase):
         cls.services["zoneid"] = cls.zone.id
 
         # Get template
-        template = get_template(cls.apiclient, cls.zone.id, cls.services["ostype"])
+        template = get_template(cls.apiclient, cls.zone.id)
         if template == FAILED:
             assert False, "get_template() failed to return template with description %s" % cls.services["ostype"]
 

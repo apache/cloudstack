@@ -62,8 +62,7 @@ class TestScaleVm(cloudstackTestCase):
 
         cls.template = get_template(
             cls.apiclient,
-            cls.zone.id,
-            cls.services["ostype"]
+            cls.zone.id
         )
         if cls.template == FAILED:
             assert False, "get_template() failed to return template\
