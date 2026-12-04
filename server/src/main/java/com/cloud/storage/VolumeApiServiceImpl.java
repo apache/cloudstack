@@ -3568,9 +3568,27 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         return orchestrateDetachVolumeFromVM(vmId, volumeId);
     }
 
+    /**
+     * A queued detach can run after the volume was already detached and attached elsewhere.
+     * In that case the detach must be skipped, so the newer attachment is left alone.
+     *
+     * @return true if the volume is no longer attached to the given VM
+     */
+    protected boolean shouldDetachBeSkipped(Volume volume, VMInstanceVO vm) {
+        if (volume.getInstanceId() == null || volume.getInstanceId() != vm.getId()) {
+            logger.warn("Volume {} is no longer attached to VM {}, skipping detach", volume, vm);
+            return true;
+        }
+        return false;
+    }
+
     private Volume orchestrateDetachVolumeFromVM(long vmId, long volumeId) {
         Volume volume = _volsDao.findById(volumeId);
         VMInstanceVO vm = _vmInstanceDao.findById(vmId);
+
+        if (shouldDetachBeSkipped(volume, vm)) {
+            return volume;
+        }
 
         String errorMsg = "Failed to detach volume " + volume.getName() + " from VM " + vm.getHostName();
         boolean sendCommand = vm.getState() == State.Running;
@@ -3621,8 +3639,15 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         }
 
         if (!sendCommand || (answer != null && answer.getResult())) {
-            // Mark the volume as detached
-            _volsDao.detachVolume(volume.getId());
+            // Mark the volume as detached, only if it is still attached to this VM. The host has already been told to
+            // unplug the disk by this point, so the remainder of this block is deliberately skipped when the volume
+            // moved: revoking access or publishing a detach event would assert something that is no longer true.
+            if (!_volsDao.detachVolume(volume.getId(), vmId)) {
+                Volume current = _volsDao.findById(volumeId);
+                logger.warn("Volume {} is no longer attached to VM {} (its attachment now points at VM id {}); leaving it unchanged",
+                        volume, vm, current == null ? null : current.getInstanceId());
+                return current;
+            }
 
             if (answer != null) {
                 String datastoreName = answer.getContextParam("datastoreName");
