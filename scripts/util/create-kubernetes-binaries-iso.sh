@@ -21,9 +21,17 @@ set -o nounset
 set -o pipefail
 
 if [ $# -lt 6 ]; then
-    echo "Invalid input. Valid usage: ./create-kubernetes-binaries-iso.sh OUTPUT_PATH KUBERNETES_VERSION CNI_VERSION CRICTL_VERSION WEAVENET_NETWORK_YAML_CONFIG HEADLAMP_DASHBOARD_VERSION BUILD_NAME [ARCH] [ETCD_VERSION]"
+    echo "Invalid input. Valid usage: ./create-kubernetes-binaries-iso.sh OUTPUT_PATH KUBERNETES_VERSION CNI_VERSION CRICTL_VERSION WEAVENET_NETWORK_YAML_CONFIG HEADLAMP_DASHBOARD_VERSION BUILD_NAME [ARCH] [ETCD_VERSION] [CILIUM_VERSION]"
     echo "eg: ./create-kubernetes-binaries-iso.sh ./ 1.11.4 0.7.1 1.11.1 https://github.com/weaveworks/weave/releases/download/latest_release/weave-daemonset-k8s-1.11.yaml 0.40.1 setup-v1.11.4 amd64"
+    echo "If CILIUM_VERSION is set, the Cilium manifest is generated with helm and WEAVENET_NETWORK_YAML_CONFIG is ignored."
+    echo "eg: ./create-kubernetes-binaries-iso.sh ./ 1.35.0 1.9.0 1.35.0 - 0.40.1 setup-v1.35.0 amd64 3.6.7 1.19.0"
     exit 1
+fi
+
+CILIUM_VERSION="${10:-}"
+if [ -n "${CILIUM_VERSION}" ] && ! command -v helm > /dev/null 2>&1; then
+  echo "ERROR: helm is required to generate the Cilium manifest. See https://helm.sh/docs/intro/install/"
+  exit 1
 fi
 
 ARCH="amd64"
@@ -110,10 +118,27 @@ else
   sed "s:/usr/bin:/opt/bin:g" "${SCRIPT_DIR}/cks/10-kubeadm.conf" > ${kubeadm_conf_file}
 fi
 
-NETWORK_CONFIG_URL="${5}"
-echo "Downloading network config ${NETWORK_CONFIG_URL}"
 network_conf_file="${working_dir}/network.yaml"
-curl -sSfL ${NETWORK_CONFIG_URL} -o ${network_conf_file}
+if [ -n "${CILIUM_VERSION}" ]; then
+  echo "Generating Cilium ${CILIUM_VERSION} manifest..."
+  # The pod CIDR avoids the default 10.0.0.0/8, which overlaps the usual CloudStack guest networks.
+  # Images are referenced by tag only: with tag@digest references, the kubelet does not find the
+  # images imported from the ISO and pulls them from the registry.
+  helm template cilium cilium \
+    --repo https://helm.cilium.io/ \
+    --version "${CILIUM_VERSION}" \
+    --kube-version "${RELEASE}" \
+    --namespace kube-system \
+    --set kubeProxyReplacement=true \
+    --set "ipam.operator.clusterPoolIPv4PodCIDRList={10.168.0.0/16}" \
+    --set image.useDigest=false \
+    --set operator.image.useDigest=false \
+    --set envoy.image.useDigest=false > "${network_conf_file}"
+else
+  NETWORK_CONFIG_URL="${5}"
+  echo "Downloading network config ${NETWORK_CONFIG_URL}"
+  curl -sSfL ${NETWORK_CONFIG_URL} -o ${network_conf_file}
+fi
 
 HEADLAMP_DASHBOARD_VERSION="${6}"
 HEADLAMP_DASHBOARD_URL="https://raw.githubusercontent.com/kubernetes-sigs/headlamp/v${HEADLAMP_DASHBOARD_VERSION}/kubernetes-headlamp.yaml"
