@@ -145,6 +145,8 @@ HEADLAMP_DASHBOARD_URL="https://raw.githubusercontent.com/kubernetes-sigs/headla
 echo "Downloading Headlamp manifest from ${HEADLAMP_DASHBOARD_URL}"
 headlamp_conf_file="${working_dir}/headlamp.yaml"
 curl -sSfL ${HEADLAMP_DASHBOARD_URL} -o ${headlamp_conf_file}
+# The upstream manifest always uses the latest image, pin it to the requested version
+sed -i "s|ghcr.io/headlamp-k8s/headlamp:latest|ghcr.io/headlamp-k8s/headlamp:v${HEADLAMP_DASHBOARD_VERSION}|" ${headlamp_conf_file}
 
 # TODO : Change the url once merged
 AUTOSCALER_URL="https://raw.githubusercontent.com/kubernetes/autoscaler/master/cluster-autoscaler/cloudprovider/cloudstack/examples/cluster-autoscaler-standard.yaml"
