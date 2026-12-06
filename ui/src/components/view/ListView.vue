@@ -178,6 +178,12 @@
                 <warning-outlined :style="{ color: $config.theme['@warning-color'] }" />
               </a-tooltip>
             </span>
+            <span v-else-if="$route.path.startsWith('/host') && record.vlanfilteringenabled && multiNetworkNicEnabledZones[record.zoneid]">
+              &nbsp;
+              <a-tooltip :title="$t('message.host.vlanfilteringenabled.tooltip')">
+                <a-tag color="blue">{{ $t('label.host.vlanfilteringenabled') }}</a-tag>
+              </a-tooltip>
+            </span>
           </span>
           <span
             v-if="record.leaseduration !== undefined"
@@ -423,6 +429,9 @@
         <span v-if="text">
           {{ isNaN(text) ? text : (parseFloat(text) / 1024.0).toFixed(2) + ' GB' }}
         </span>
+      </template>
+      <template v-if="['networkrate', 'publicnetworkrate'].includes(column.key)">
+        <span>{{ String(text) === '-1' ? $t('label.unlimited') : text }}</span>
       </template>
       <template v-if="column.key === 'physicalnetworkname'">
         <router-link :to="{ path: '/physicalnetwork/' + record.physicalnetworkid }">{{ text }}</router-link>
@@ -1085,6 +1094,7 @@ import cronstrue from 'cronstrue/i18n'
 import moment from 'moment-timezone'
 import { timeZoneName } from '@/utils/timezone'
 import { FileTextOutlined } from '@ant-design/icons-vue'
+import { multiNetworkNicEnabledZones, fetchMultiNetworkNicEnabledForZone } from '@/utils/multiNetworkNic'
 
 export default {
   name: 'ListView',
@@ -1185,7 +1195,8 @@ export default {
       },
       usageTypeMap: {},
       resourceIdToValidLinksMap: {},
-      listDayOfWeek: ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
+      listDayOfWeek: ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'],
+      multiNetworkNicEnabledZones: multiNetworkNicEnabledZones
     }
   },
   watch: {
@@ -1195,6 +1206,9 @@ export default {
         if (newData === oldData) return
         this.items.forEach(record => {
           this.resourceIdToValidLinksMap[record.id] = validateLinks(this.$router, false, record)
+          if (this.$route.path.startsWith('/host') && record.vlanfilteringenabled && record.zoneid) {
+            fetchMultiNetworkNicEnabledForZone(record.zoneid)
+          }
         })
       }
     }
@@ -1225,7 +1239,7 @@ export default {
           '/computeoffering', '/systemoffering', '/diskoffering', '/backupoffering', '/networkoffering', '/vpcoffering',
           '/tungstenfabric', '/oauthsetting', '/guestos', '/guestoshypervisormapping', '/webhook', 'webhookdeliveries', 'webhookfilters', '/quotatariff', '/sharedfs',
           '/ipv4subnets', '/managementserver', '/gpucard', '/gpudevices', '/vgpuprofile', '/extension', '/snapshotpolicy', '/backupschedule',
-          '/kmskey', '/hsmprofile', '/dnsserver', '/dnszone'].join('|'))
+          '/kmskey', '/hsmprofile', '/dnsserver', '/dnszone', '/resourcealerts'].join('|'))
           .test(this.$route.path)
     },
     enableGroupAction () {
@@ -1234,7 +1248,8 @@ export default {
         'project', 'account', 'systemvm', 'router', 'computeoffering', 'systemoffering',
         'diskoffering', 'backupoffering', 'networkoffering', 'vpcoffering', 'ilbvm', 'kubernetes', 'comment', 'buckets',
         'webhook', 'webhookdeliveries', 'sharedfs', 'ipv4subnets', 'asnumbers', 'guestos', 'gpucard', 'gpudevices', 'vgpuprofile',
-        'quotatariff'].includes(this.$route.name)
+        'quotatariff', 'resourcealerts'
+      ].includes(this.$route.name)
     },
     getDateAtTimeZone (date, timezone) {
       return date ? moment(date).tz(timezone).format('YYYY-MM-DD HH:mm:ss') : null

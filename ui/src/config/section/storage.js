@@ -20,6 +20,8 @@ import store from '@/store'
 import { getAPI } from '@/api'
 import { isZoneCreated } from '@/utils/zone'
 import { isAdmin } from '@/role'
+import { i18n } from '@/locales'
+import { escapeHtml } from '@/utils/util'
 
 export default {
   name: 'storage',
@@ -55,8 +57,10 @@ export default {
         if (store.getters.userInfo.roletype === 'Admin') {
           fields.push('storage')
           fields.push('account')
+          fields.push('domain')
         } else if (store.getters.userInfo.roletype === 'DomainAdmin') {
           fields.push('account')
+          fields.push('domain')
         }
         if (store.getters.listAllProjects) {
           fields.push('project')
@@ -81,6 +85,12 @@ export default {
           resourceType: 'Volume',
           component: shallowRef(defineAsyncComponent(() => import('@/components/view/StatsTab.vue'))),
           show: (record) => { return store.getters.features.instancesdisksstatsretentionenabled }
+        },
+        {
+          name: 'resourcealerts',
+          resourceType: 'Volume',
+          component: shallowRef(defineAsyncComponent(() => import('@/components/view/ResourceAlertsTab.vue'))),
+          show: () => { return 'listResourceAlerts' in store.getters.apis }
         },
         {
           name: 'events',
@@ -509,6 +519,32 @@ export default {
       ],
       actions: [
         {
+          api: 'downloadValidationScreenshot',
+          icon: 'picture-outlined',
+          label: 'label.action.download.screenshot',
+          message: 'message.action.download.screenshot',
+          dataView: true,
+          showSuccessMessage: false,
+          show: (record) => {
+            return record.status === 'BackedUp' && ['Valid', 'NotValid'].includes(record.validationstatus)
+          },
+          args: ['backupid'],
+          mapping: {
+            backupid: {
+              value: (record) => { return record.id }
+            }
+          },
+          response: (result) => {
+            const state = result?.downloadvalidationscreenshotresponse?.state
+            const url = result?.downloadvalidationscreenshotresponse?.url
+            if (state !== 'DOWNLOAD_URL_CREATED' || !url) {
+              return i18n.global.t('message.download.screenshot.failed')
+            }
+            const escapedUrl = escapeHtml(url)
+            return i18n.global.t('message.download.screenshot', { url: `<a href="${escapedUrl}" target="_blank">${escapedUrl}</a>` })
+          }
+        },
+        {
           api: 'restoreBackup',
           icon: 'sync-outlined',
           docHelp: 'adminguide/virtual_machines.html#restoring-instance-backups',
@@ -626,7 +662,18 @@ export default {
       title: 'label.buckets',
       icon: 'funnel-plot-outlined',
       permission: ['listBuckets'],
-      columns: ['name', 'state', 'objectstore', 'credentialscope', 'size', 'account'],
+      columns: () => {
+        var fields = ['name', 'state', 'objectstore', 'credentialscope', 'size', 'account']
+        if (['Admin', 'DomainAdmin'].includes(store.getters.userInfo.roletype)) {
+          if (store.getters.listAllProjects) {
+            fields.push('project')
+          }
+          fields.push('domain')
+        } else if (store.getters.listAllProjects) {
+          fields.push('project')
+        }
+        return fields
+      },
       // unticked until any bucket the viewer can see has its own credential: before that every
       // row would read "Account". Ticked once automatically, after which the viewer's own choice rules.
       optionalColumns: {
@@ -730,8 +777,10 @@ export default {
         if (store.getters.userInfo.roletype === 'Admin') {
           fields.push('storage')
           fields.push('account')
+          fields.push('domain')
         } else if (store.getters.userInfo.roletype === 'DomainAdmin') {
           fields.push('account')
+          fields.push('domain')
         }
         if (store.getters.listAllProjects) {
           fields.push('project')

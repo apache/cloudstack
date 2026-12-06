@@ -123,6 +123,8 @@ import com.cloud.projects.Project;
 import com.cloud.projects.ProjectAccount;
 import com.cloud.projects.dao.ProjectAccountDao;
 import com.cloud.projects.dao.ProjectDao;
+import com.cloud.service.ServiceOfferingVO;
+import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.user.Account;
 import com.cloud.user.AccountManager;
 import com.cloud.user.AccountVO;
@@ -141,6 +143,7 @@ import com.cloud.utils.db.SearchCriteria;
 import com.cloud.utils.db.SearchCriteria.Op;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.NetUtils;
+import com.cloud.vm.DomainRouterVO;
 import com.cloud.vm.Nic;
 import com.cloud.vm.NicProfile;
 import com.cloud.vm.NicVO;
@@ -148,7 +151,10 @@ import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachine.Type;
 import com.cloud.vm.VirtualMachineManager;
+import com.cloud.vm.dao.DomainRouterDao;
 import com.cloud.vm.dao.NicDao;
+import com.cloud.vm.dao.NicNetworkMapDao;
+import com.cloud.vm.dao.NicNetworkMapVO;
 import com.cloud.vm.dao.NicSecondaryIpDao;
 import com.cloud.vm.dao.VMInstanceDao;
 
@@ -173,6 +179,8 @@ public class NetworkModelImpl extends ManagerBase implements NetworkModel, Confi
     @Inject
     ConfigurationManager _configMgr;
     @Inject
+    ServiceOfferingDao _serviceOfferingDao;
+    @Inject
     NetworkOfferingDao _networkOfferingDao = null;
     @Inject
     NetworkDao _networksDao = null;
@@ -190,6 +198,8 @@ public class NetworkModelImpl extends ManagerBase implements NetworkModel, Confi
     VpcDao vpcDao;
     @Inject
     VpcOfferingServiceMapDao _vpcOffSvcMapDao;
+    @Inject
+    DomainRouterDao _routerDao;
 
     private List<NetworkElement> networkElements;
 
@@ -231,6 +241,8 @@ public class NetworkModelImpl extends ManagerBase implements NetworkModel, Confi
     UserIpv6AddressDao _ipv6Dao;
     @Inject
     NicSecondaryIpDao _nicSecondaryIpDao;
+    @Inject
+    NicNetworkMapDao _nicNetworkMapDao;
     @Inject
     ApplicationLoadBalancerRuleDao _appLbRuleDao;
     @Inject
@@ -1029,6 +1041,23 @@ public class NetworkModelImpl extends ManagerBase implements NetworkModel, Confi
     }
 
     @Override
+    public Pair<Nic, Network.IpAddresses> getNicAndIpInNetwork(long vmId, long networkId) {
+        NicVO nic = _nicDao.findByNtwkIdAndInstanceId(networkId, vmId);
+        if (nic != null) {
+            return new Pair<>(nic, new Network.IpAddresses(nic.getIPv4Address(), nic.getIPv6Address()));
+        }
+        // networkId isn't any nic's primary - check whether it's one of a trunk nic's associated networks instead,
+        // where the guest ip lives in nic_network_map rather than on the nic itself
+        for (NicVO candidate : _nicDao.listByVmId(vmId)) {
+            NicNetworkMapVO association = _nicNetworkMapDao.findByNicIdAndNetworkId(candidate.getId(), networkId);
+            if (association != null) {
+                return new Pair<>(candidate, new Network.IpAddresses(association.getIp4Address(), association.getIp6Address()));
+            }
+        }
+        return null;
+    }
+
+    @Override
     public String getIpInNetwork(long vmId, long networkId) {
         Nic guestNic = getNicInNetwork(vmId, networkId);
         assert (guestNic != null && guestNic.getIPv4Address() != null) : "Vm doesn't belong to network associated with " + "ipAddress or ip4 address is null";
@@ -1203,9 +1232,11 @@ public class NetworkModelImpl extends ManagerBase implements NetworkModel, Confi
         final Network network = getNetwork(networkId);
         final NetworkOffering ntwkOff = _entityMgr.findById(NetworkOffering.class, network.getNetworkOfferingId());
 
-        // For user VM: For default nic use network rate from the service/compute offering,
+        // For user VM: Use network rate from the service/compute offering for every nic (default or not),
         //              or on NULL from vm.network.throttling.rate global setting
-        // For router: Get network rate for guest and public networks from the guest network offering
+        // For router: For guest networks, use network rate from the router's own system offering first,
+        //              falling back to the guest network offering, or on NULL from network.throttling.rate
+        //              For public networks, use network rate from the router's guest network offering,
         //              or on NULL from network.throttling.rate
         // For others: Use network rate from their network offering,
         //              or on NULL from network.throttling.rate setting at zone > global level
@@ -1214,7 +1245,7 @@ public class NetworkModelImpl extends ManagerBase implements NetworkModel, Confi
             switch (vm.getType()) {
                 case User:
                     final Nic nic = _nicDao.findByNtwkIdAndInstanceId(networkId, vmId);
-                    if (nic != null && nic.isDefaultNic()) {
+                    if (nic != null) {
                         return _configMgr.getServiceOfferingNetworkRate(vm.getServiceOfferingId(), network.getDataCenterId());
                     }
                     break;
@@ -1222,9 +1253,23 @@ public class NetworkModelImpl extends ManagerBase implements NetworkModel, Confi
                     if (TrafficType.Guest.equals(network.getTrafficType())) {
                         final Nic routerNic = _nicDao.findByNtwkIdAndInstanceId(networkId, vmId);
                         if (routerNic != null) {
+                            final ServiceOfferingVO routerOffering = _serviceOfferingDao.findById(vm.getServiceOfferingId());
+                            if (routerOffering != null && routerOffering.getRateMbps() != null) {
+                                final int systemOfferingRate = routerOffering.getRateMbps();
+                                return systemOfferingRate > 0 ? systemOfferingRate : -1;
+                            }
                             return _configMgr.getNetworkOfferingNetworkRate(network.getNetworkOfferingId(), network.getDataCenterId());
                         }
                     } else if (TrafficType.Public.equals(network.getTrafficType())) {
+                        // Use the router's own vpc_id: the guest NIC isn't persisted yet when this runs for the public NIC during initial VR deployment.
+                        final DomainRouterVO routerVO = _routerDao.findById(vmId);
+                        final Long vpcId = routerVO != null ? routerVO.getVpcId() : null;
+                        if (vpcId != null) {
+                            final Vpc vpc = vpcDao.findById(vpcId);
+                            if (vpc != null) {
+                                return _configMgr.getVpcOfferingNetworkRate(vpc.getVpcOfferingId(), network.getDataCenterId());
+                            }
+                        }
                         List<NicVO> routerNics = _nicDao.listByVmId(vmId);
                         for (final Nic routerNic : routerNics) {
                             final NetworkVO nw = _networksDao.findById(routerNic.getNetworkId());
@@ -2351,6 +2396,12 @@ public class NetworkModelImpl extends ManagerBase implements NetworkModel, Confi
         //Get ips used by tungsten
         List<String> tfIps = tungstenGuestNetworkIpAddressDao.listGuestIpAddressByNetworkId(network.getId());
         ips.addAll(tfIps);
+        //Get ips used by nics that are associated with this network as a secondary (trunk) network, not their primary
+        for (NicNetworkMapVO association : _nicNetworkMapDao.listByNetworkId(network.getId())) {
+            if (StringUtils.isNotBlank(association.getIp4Address())) {
+                ips.add(association.getIp4Address());
+            }
+        }
         return ips;
     }
 
@@ -2511,6 +2562,7 @@ public class NetworkModelImpl extends ManagerBase implements NetworkModel, Confi
         Pair<String, String> ip6Dns = getNetworkIp6Dns(network, dataCenter);
         profile.setIPv6Dns1(ip6Dns.first());
         profile.setIPv6Dns2(ip6Dns.second());
+
         return profile;
     }
 

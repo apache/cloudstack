@@ -93,6 +93,9 @@
               {{ sizeInGiB(dataResource.chainsize) }} GiB
             </div>
           </div>
+          <div v-else-if="$route.meta.name === 'resourcealerts' && ['resourcetype', 'metric', 'condition', 'severity'].includes(item)">
+            {{ resourceAlertLabel(item, dataResource[item]) }}
+          </div>
           <div v-else-if="['name', 'type'].includes(item)">
             <span v-if="['USER.LOGIN', 'USER.LOGOUT', 'ROUTER.HEALTH.CHECKS', 'FIREWALL.CLOSE', 'ALERT.SERVICE.DOMAINROUTER'].includes(dataResource[item])">{{ $t(dataResource[item].toLowerCase()) }}</span>
             <span v-else>{{ dataResource[item] }}</span>
@@ -144,7 +147,7 @@
           <div v-else-if="$route.meta.name === 'kubernetes' && item === 'cniconfigname'">
               <router-link :to="{ path: '/cniconfiguration/' + dataResource.cniconfigurationid }">{{ dataResource.cniconfigname }}</router-link>
           </div>
-          <div v-else-if="item === 'allowedroletypes' && Array.isArray(dataResource[item])">
+          <div v-else-if="['allowedroletypes', 'webhooknames'].includes(item) && Array.isArray(dataResource[item])">
             {{ dataResource[item].join(', ') }}
           </div>
           <div v-else-if="item === 'credentialscope' && dataResource[item]">
@@ -152,6 +155,9 @@
           </div>
           <div v-else-if="item === 'perbucketcredentialsready'">
             {{ dataResource[item] ? $t('label.ready') : $t('label.not.ready') }}
+          </div>
+          <div v-else-if="['networkrate', 'publicnetworkrate'].includes(item)">
+            {{ String(dataResource[item]) === '-1' ? $t('label.unlimited') : dataResource[item] }}
           </div>
           <div v-else>{{ dataResource[item] }}</div>
         </div>
@@ -269,6 +275,7 @@ import ObjectListTable from '@/components/view/ObjectListTable'
 import ExternalConfigurationDetails from '@/views/extension/ExternalConfigurationDetails'
 import TooltipButton from '@/components/widgets/TooltipButton'
 import { genericCompare } from '@/utils/sort'
+import { resourceAlertLabel } from '@/views/resourcealert/resourceAlertOptions'
 import CodeHighlight from 'vue-code-highlight/src/CodeHighlight.vue'
 import 'vue-code-highlight/themes/prism-okaidia.css'
 
@@ -485,6 +492,7 @@ export default {
     }
   },
   methods: {
+    resourceAlertLabel,
     decodeUserData (userdata) {
       const decodedData = Buffer.from(userdata, 'base64')
       return decodedData.toString('utf-8')
