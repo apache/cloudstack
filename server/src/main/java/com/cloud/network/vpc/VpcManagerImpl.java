@@ -42,8 +42,10 @@ import javax.annotation.PostConstruct;
 import javax.inject.Inject;
 import javax.naming.ConfigurationException;
 
+import com.cloud.serializer.GsonHelper;
 import com.google.common.collect.Sets;
 
+import com.google.gson.reflect.TypeToken;
 import org.apache.cloudstack.acl.ControlledEntity.ACLType;
 import org.apache.cloudstack.alert.AlertService;
 import org.apache.cloudstack.annotation.AnnotationService;
@@ -69,11 +71,13 @@ import org.apache.cloudstack.extension.ExtensionHelper;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.Configurable;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
+import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
 import org.apache.cloudstack.managed.context.ManagedContextRunnable;
 import org.apache.cloudstack.network.Ipv4GuestSubnetNetworkMap;
 import org.apache.cloudstack.network.RoutedIpv4Manager;
 import org.apache.cloudstack.query.QueryService;
 import org.apache.cloudstack.reservation.dao.ReservationDao;
+import org.apache.cloudstack.resourcedetail.dao.VpcDetailsDao;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.EnumUtils;
 import org.apache.commons.lang3.ObjectUtils;
@@ -280,6 +284,10 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
     @Inject
     DataCenterDao _dcDao;
     @Inject
+    ConfigurationManager _configMgr;
+    @Inject
+    VpcDetailsDao vpcDetailsDao;
+    @Inject
     NetworkACLDao _networkAclDao;
     @Inject
     NetworkACLManager _networkAclMgr;
@@ -395,7 +403,7 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
                     }
                     createVpcOffering(VpcOffering.defaultVPCOfferingName, VpcOffering.defaultVPCOfferingName, svcProviderMap,
                             true, State.Enabled, null, false,
-                            false, false, null, null, false, false);
+                            false, false, null, null, false, false, null, null, null);
                 }
 
                 // configure default vpc offering with Netscaler as LB Provider
@@ -415,7 +423,7 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
                         }
                     }
                     createVpcOffering(VpcOffering.defaultVPCNSOfferingName, VpcOffering.defaultVPCNSOfferingName,
-                            svcProviderMap, false, State.Enabled, null, false, false, false, null, null, false, false);
+                            svcProviderMap, false, State.Enabled, null, false, false, false, null, null, false, false, null, null, null);
 
                 }
 
@@ -436,7 +444,7 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
                         }
                     }
                     createVpcOffering(VpcOffering.redundantVPCOfferingName, VpcOffering.redundantVPCOfferingName, svcProviderMap, true, State.Enabled,
-                            null, false, false, true, null, null, false, false);
+                            null, false, false, true, null, null, false, false, null, null, null);
                 }
 
                 // configure default vpc offering with NSX as network service provider in NAT mode
@@ -453,7 +461,7 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
                         }
                     }
                     createVpcOffering(VpcOffering.DEFAULT_VPC_NAT_NSX_OFFERING_NAME, VpcOffering.DEFAULT_VPC_NAT_NSX_OFFERING_NAME, svcProviderMap, false,
-                            State.Enabled, null, false, false, false, NetworkOffering.NetworkMode.NATTED, null, false, false);
+                            State.Enabled, null, false, false, false, NetworkOffering.NetworkMode.NATTED, null, false, false, null, null, null);
 
                 }
 
@@ -471,7 +479,7 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
                         }
                     }
                     createVpcOffering(VpcOffering.DEFAULT_VPC_ROUTE_NSX_OFFERING_NAME, VpcOffering.DEFAULT_VPC_ROUTE_NSX_OFFERING_NAME, svcProviderMap, false,
-                            State.Enabled, null, false, false, false, NetworkOffering.NetworkMode.ROUTED, null, false, false);
+                            State.Enabled, null, false, false, false, NetworkOffering.NetworkMode.ROUTED, null, false, false, null, null, null);
 
                 }
 
@@ -489,7 +497,7 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
                         }
                     }
                     createVpcOffering(VpcOffering.DEFAULT_VPC_ROUTE_NETRIS_OFFERING_NAME, VpcOffering.DEFAULT_VPC_ROUTE_NETRIS_OFFERING_NAME, svcProviderMap, false,
-                            State.Enabled, null, false, false, false, NetworkOffering.NetworkMode.ROUTED, null, false, false);
+                            State.Enabled, null, false, false, false, NetworkOffering.NetworkMode.ROUTED, null, false, false, null, null, null);
 
                 }
 
@@ -507,7 +515,7 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
                         }
                     }
                     createVpcOffering(VpcOffering.DEFAULT_VPC_NAT_NETRIS_OFFERING_NAME, VpcOffering.DEFAULT_VPC_NAT_NETRIS_OFFERING_NAME, svcProviderMap, false,
-                            State.Enabled, null, false, false, false, NetworkOffering.NetworkMode.NATTED, null, false, false);
+                            State.Enabled, null, false, false, false, NetworkOffering.NetworkMode.NATTED, null, false, false, null, null, null);
 
                 }
             }
@@ -591,6 +599,16 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
         boolean specifyAsNumber = cmd.getSpecifyAsNumber();
         String routingModeString = cmd.getRoutingMode();
         boolean conserveMode = cmd.isConserveMode();
+        Integer publicNetworkRate = cmd.getPublicNetworkRate();
+        if (publicNetworkRate != null) {
+            if (publicNetworkRate < -1) {
+                throw new InvalidParameterValueException("Failed to create VPC offering " + vpcOfferingName + ": specify the public network rate value as -1 (unlimited) or a positive value");
+            }
+            // 0 and -1 both mean unlimited
+            if (publicNetworkRate == 0) {
+                publicNetworkRate = -1;
+            }
+        }
 
         // check if valid domain
         if (CollectionUtils.isNotEmpty(cmd.getDomainIds())) {
@@ -627,9 +645,17 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
             throw new InvalidParameterValueException(msg);
         }
 
+        validateVpcOfferingMultiqueueParameters(cmd.getPublicMultiqueueNumber(), cmd.getPrivateGatewayMultiqueueNumber());
+
         return createVpcOffering(vpcOfferingName, displayText, supportedServices,
                 serviceProviderList, serviceCapabilityList, internetProtocol, serviceOfferingId, provider, networkMode,
-                domainIds, zoneIds, (enable ? State.Enabled : State.Disabled), routingMode, specifyAsNumber, conserveMode);
+                domainIds, zoneIds, (enable ? State.Enabled : State.Disabled), routingMode, specifyAsNumber, conserveMode,
+                publicNetworkRate, cmd.getPublicMultiqueueNumber(), cmd.getPrivateGatewayMultiqueueNumber());
+    }
+
+    private void validateVpcOfferingMultiqueueParameters(Integer publicMultiqueueNumber, Integer privateGatewayMultiqueueNumber) {
+        NetworkOrchestrationService.validateMultiqueueNumberParameter(publicMultiqueueNumber, ApiConstants.PUBLIC_MULTIQUEUE_NUMBER);
+        NetworkOrchestrationService.validateMultiqueueNumberParameter(privateGatewayMultiqueueNumber, ApiConstants.PRIVATE_GATEWAY_MULTIQUEUE_NUMBER);
     }
 
     @Override
@@ -637,7 +663,8 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
     public VpcOffering createVpcOffering(final String name, final String displayText, final List<String> supportedServices, final Map<String, List<String>> serviceProviders,
                                          final Map serviceCapabilityList, final NetUtils.InternetProtocol internetProtocol, final Long serviceOfferingId,
                                          final String externalProvider, final NetworkOffering.NetworkMode networkMode, List<Long> domainIds, List<Long> zoneIds, State state,
-                                         NetworkOffering.RoutingMode routingMode, boolean specifyAsNumber, boolean conserveMode) {
+                                         NetworkOffering.RoutingMode routingMode, boolean specifyAsNumber, boolean conserveMode, Integer publicNetworkRate,
+                                         Integer publicMultiqueueNumber, Integer privateGatewayMultiqueueNumber) {
 
         boolean isExternalProvider = externalProvider != null &&
                 Arrays.asList("NSX", "Netris").stream().anyMatch(s -> s.equalsIgnoreCase(externalProvider));
@@ -739,7 +766,7 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
         final boolean offersRegionLevelVPC = isVpcOfferingForRegionLevelVpc(serviceCapabilityList);
         final boolean redundantRouter = isVpcOfferingRedundantRouter(serviceCapabilityList, redundantRouterService);
         final VpcOfferingVO offering = createVpcOffering(name, displayText, svcProviderMap, false, state, serviceOfferingId, supportsDistributedRouter, offersRegionLevelVPC,
-                redundantRouter, networkMode, routingMode, specifyAsNumber, conserveMode);
+                redundantRouter, networkMode, routingMode, specifyAsNumber, conserveMode, publicNetworkRate, publicMultiqueueNumber, privateGatewayMultiqueueNumber);
 
         if (offering != null) {
             List<VpcOfferingDetailsVO> detailsVO = new ArrayList<>();
@@ -767,13 +794,15 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
     @DB
     protected VpcOfferingVO createVpcOffering(final String name, final String displayText, final Map<Service, Set<Provider>> svcProviderMap,
                                               final boolean isDefault, final State state, final Long serviceOfferingId, final boolean supportsDistributedRouter, final boolean offersRegionLevelVPC,
-                                              final boolean redundantRouter, NetworkOffering.NetworkMode networkMode, NetworkOffering.RoutingMode routingMode, boolean specifyAsNumber, boolean conserveMode) {
+                                              final boolean redundantRouter, NetworkOffering.NetworkMode networkMode, NetworkOffering.RoutingMode routingMode, boolean specifyAsNumber, boolean conserveMode,
+                                              Integer publicNetworkRate, Integer publicMultiqueueNumber, Integer privateGatewayMultiqueueNumber) {
 
         return Transaction.execute(new TransactionCallback<VpcOfferingVO>() {
             @Override
             public VpcOfferingVO doInTransaction(final TransactionStatus status) {
                 // create vpc offering object
-                VpcOfferingVO offering = new VpcOfferingVO(name, displayText, isDefault, serviceOfferingId, supportsDistributedRouter, offersRegionLevelVPC, redundantRouter);
+                VpcOfferingVO offering = new VpcOfferingVO(name, displayText, isDefault, serviceOfferingId, supportsDistributedRouter, offersRegionLevelVPC,
+                        redundantRouter, publicMultiqueueNumber, privateGatewayMultiqueueNumber);
 
                 if (state != null) {
                     offering.setState(state);
@@ -784,6 +813,7 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
                     offering.setRoutingMode(routingMode);
                 }
                 offering.setConserveMode(conserveMode);
+                offering.setPublicNetworkRate(publicNetworkRate);
 
                 logger.debug("Adding vpc offering " + offering);
                 offering = _vpcOffDao.persist(offering);
@@ -1039,6 +1069,12 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
                                               List<Long> sourceDomainIds, List<Long> sourceZoneIds,
                                               Map<String, String> sourceServiceCapabilityList) {
         try {
+            Map<String, String> requestPayload = new HashMap<>();
+            if (cmd.getJob() instanceof AsyncJobVO) {
+                String asyncJobPayload = ((AsyncJobVO) cmd.getJob()).getCmdInfo();
+                requestPayload = GsonHelper.getGson().fromJson(asyncJobPayload, new TypeToken<HashMap<String, String>>() {}.getType());
+            }
+
             if (cmd.getSupportedServices() == null || cmd.getSupportedServices().isEmpty()) {
                 logger.debug("Setting supportedServices to {} services from source offering", finalServices.size());
                 ConfigurationManagerImpl.setField(cmd, "supportedServices", finalServices);
@@ -1089,12 +1125,24 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
                 }
             }
 
+            if (!requestPayload.containsKey(ApiConstants.PUBLIC_MULTIQUEUE_NUMBER) && sourceOffering.getPublicMultiqueueNumber() != null) {
+                ConfigurationManagerImpl.setField(cmd, "publicMultiqueueNumber", sourceOffering.getPublicMultiqueueNumber());
+            }
+
+            if (!requestPayload.containsKey(ApiConstants.PRIVATE_GATEWAY_MULTIQUEUE_NUMBER) && sourceOffering.getPrivateGatewayMultiqueueNumber() != null) {
+                ConfigurationManagerImpl.setField(cmd, "privateGatewayMultiqueueNumber", sourceOffering.getPrivateGatewayMultiqueueNumber());
+            }
+
             if (cmd.getNetworkMode() == null && sourceOffering.getNetworkMode() != null) {
                 ConfigurationManagerImpl.setField(cmd, "networkMode", sourceOffering.getNetworkMode().toString());
             }
 
             if (cmd.getRoutingMode() == null && sourceOffering.getRoutingMode() != null) {
                 ConfigurationManagerImpl.setField(cmd, "routingMode", sourceOffering.getRoutingMode().toString());
+            }
+
+            if (cmd.getPublicNetworkRate() == null && sourceOffering.getPublicNetworkRate() != null) {
+                ConfigurationManagerImpl.setField(cmd, "publicNetworkRate", sourceOffering.getPublicNetworkRate());
             }
 
             if (cmd.getDomainIds() == null || cmd.getDomainIds().isEmpty()) {
@@ -1844,8 +1892,14 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
         });
         if (vpcVO != null) {
             UsageEventUtils.publishUsageEvent(EventTypes.EVENT_VPC_CREATE, vpcVO.getAccountId(), vpcVO.getZoneId(), vpcVO.getId(), vpcVO.getName(), Vpc.class.getName(), vpcVO.getUuid(), vpcVO.isDisplay());
+            saveVpcNetworkRateInDetails(vpcVO);
         }
         return vpcVO;
+    }
+
+    private void saveVpcNetworkRateInDetails(Vpc vpc) {
+        final Integer rate = _configMgr.getVpcOfferingNetworkRate(vpc.getVpcOfferingId(), vpc.getZoneId());
+        vpcDetailsDao.addDetail(vpc.getId(), ApiConstants.PUBLIC_NETWORK_RATE, String.valueOf(rate), true);
     }
 
     private Map<String, List<String>> finalizeServicesAndProvidersForVpc(final long zoneId, final long offeringId) {
@@ -2830,6 +2884,8 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
                     return false;
                 }
                 reconfigStaticNatForVpcVr(vpcId);
+                // only after a cleanup: the VR is recreated and its public NIC gets the new rate
+                saveVpcNetworkRateInDetails(vpc);
                 return true;
             }
 
