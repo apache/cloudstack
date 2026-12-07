@@ -3161,6 +3161,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             throw new CloudRuntimeException("Unable to find the host to migrate from: " + srcHostId);
         }
 
+        checkIncomingMigrationPlacement(fromHost, dest.getHost());
         if (fromHost.getClusterId() != dest.getCluster().getId() && vm.getHypervisorType() != HypervisorType.VMware) {
             final List<VolumeVO> volumes = _volsDao.findCreatedByInstance(vm.getId());
             for (final VolumeVO volume : volumes) {
@@ -3760,6 +3761,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
         final HostVO srcHost = _hostDao.findById(srcHostId);
         final HostVO destHost = _hostDao.findById(destHostId);
+        checkIncomingMigrationPlacement(srcHost, destHost);
         final VirtualMachineGuru vmGuru = getVmGuru(vm);
 
         final DataCenterVO dc = _dcDao.findById(destHost.getDataCenterId());
@@ -4066,7 +4068,6 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         while (true) {
 
             try {
-                plan.setMigrationPlan(true);
                 dest = _dpMgr.planDeployment(profile, plan, excludes, planner);
             } catch (final AffinityConflictException e2) {
                 String message = String.format("Unable to create deployment, affinity rules associated to the %s conflict.", vm.toString());
@@ -4118,6 +4119,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
     @Override
     public DataCenterDeployment getMigrationDeployment(final VirtualMachine vm, final Host host, final Long poolId, final ExcludeList excludes) {
+        final DataCenterDeployment plan;
         if (MIGRATE_VM_ACROSS_CLUSTERS.valueIn(host.getDataCenterId()) &&
                 (HypervisorType.VMware.equals(host.getHypervisorType()) || !checkIfVmHasClusterWideVolumes(vm.getId()))) {
             logger.info("Searching for hosts in the zone for vm migration");
@@ -4129,12 +4131,21 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             for (Long clusterId : clustersToExclude) {
                 excludes.addCluster(clusterId);
             }
-            if (VirtualMachine.systemVMs.contains(vm.getType())) {
-                return new DataCenterDeployment(host.getDataCenterId(), host.getPodId(), null, null, poolId, null);
-            }
-            return new DataCenterDeployment(host.getDataCenterId(), null, null, null, poolId, null);
+            Long podId = VirtualMachine.systemVMs.contains(vm.getType()) ? host.getPodId() : null;
+            plan = new DataCenterDeployment(host.getDataCenterId(), podId, null, null, poolId, null);
+        } else {
+            plan = new DataCenterDeployment(host.getDataCenterId(), host.getPodId(), host.getClusterId(), null, poolId, null);
         }
-        return new DataCenterDeployment(host.getDataCenterId(), host.getPodId(), host.getClusterId(), null, poolId, null);
+        plan.setMigrationPlan(true);
+        return plan;
+    }
+
+    void checkIncomingMigrationPlacement(Host sourceHost, Host destinationHost) {
+        Long destinationClusterId = destinationHost.getClusterId();
+        if (destinationClusterId != null && !Objects.equals(sourceHost.getClusterId(), destinationClusterId)
+                && _dpMgr.isClusterPausedForNewVmPlacements(destinationClusterId)) {
+            throw new CloudRuntimeException("Cluster " + destinationClusterId + " is temporarily paused for new VM placements.");
+        }
     }
 
     protected class CleanupTask extends ManagedContextRunnable {
