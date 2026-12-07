@@ -268,7 +268,6 @@ public class ManagementServerHostDaoImpl extends GenericDaoBase<ManagementServer
         return listBy(sc);
     }
 
-    // Clean up duplicates left by the old bug when this server registers
     @Override
     @DB
     public int removeStaleDuplicates(long currentMsid, String serviceIp, Date cutTime) {
@@ -280,8 +279,6 @@ public class ManagementServerHostDaoImpl extends GenericDaoBase<ManagementServer
             statement.setLong(3, currentMsid);
             statement.setString(4, cutoff);
             statement.setString(5, cutoff);
-            // The same update rechecks activity and invalidates the old heartbeat session
-            // Keep the rows themselves so existing references still point to a valid record
             return statement.executeUpdate();
         } catch (SQLException e) {
             throw new CloudRuntimeException("Unable to retire stale management server records for " + serviceIp, e);

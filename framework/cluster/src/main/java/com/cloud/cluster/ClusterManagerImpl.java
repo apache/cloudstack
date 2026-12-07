@@ -1080,13 +1080,7 @@ public class ClusterManagerImpl extends ManagerBase implements ClusterManager, C
                     }
                 }
 
-                // Retire old Down copies only after this server has registered successfully
-                // Keep registration and cleanup in the same transaction
-                Date cutoff = new Date(DateUtil.currentGMTTime().getTime() - HeartbeatThreshold.value());
-                int retired = _mshostDao.removeStaleDuplicates(_msId, _clusterNodeIP, cutoff);
-                if (retired > 0) {
-                    logger.info("Retired {} stale management server records for IP {}", retired, _clusterNodeIP);
-                }
+                retireStaleDuplicateRecords();
 
                 return mshost;
             }
@@ -1109,6 +1103,17 @@ public class ClusterManagerImpl extends ManagerBase implements ClusterManager, C
         }
 
         return true;
+    }
+
+    /**
+     * Retires stale records after registration, within the same database transaction
+     */
+    private void retireStaleDuplicateRecords() {
+        Date cutoff = new Date(DateUtil.currentGMTTime().getTime() - HeartbeatThreshold.value());
+        int retired = _mshostDao.removeStaleDuplicates(_msId, _clusterNodeIP, cutoff);
+        if (retired > 0) {
+            logger.info("Retired {} stale management server records for IP {}", retired, _clusterNodeIP);
+        }
     }
 
     @Override

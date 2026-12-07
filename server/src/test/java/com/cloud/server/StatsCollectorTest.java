@@ -92,7 +92,6 @@ public class StatsCollectorTest {
     @InjectMocks
     private StatsCollector statsCollector = Mockito.spy(createCollector());
 
-    // Give this test a server ID without starting CloudStack
     private static StatsCollector createCollector() {
         try (MockedStatic<ManagementServerNode> node = Mockito.mockStatic(ManagementServerNode.class)) {
             node.when(ManagementServerNode::getManagementServerId).thenReturn(123L);

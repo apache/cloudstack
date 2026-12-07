@@ -104,9 +104,12 @@ final class ManagementServerId {
         return load(path, configuredId, initialId, id -> { }, null, initialId);
     }
 
+    /**
+     * Loads or initializes the ID under a shared file lock
+     * A reset applies once because it identifies the copied ID to replace
+     */
     static long load(Path path, String configuredId, LongSupplier initialId, LongConsumer validate,
             String resetFrom, LongSupplier newId) throws IOException {
-        // A reset names the copied ID so leaving the setting in place cannot reset it again
         Long copiedId = resetFrom == null ? null : parse(resetFrom);
         if (configuredId != null) {
             if (copiedId != null) {
@@ -117,29 +120,12 @@ final class ManagementServerId {
             return id;
         }
 
-        // Ensure the directory exists, then lock the neighboring .lock file so
-        // two processes cannot initialize the same identity file at the same time
         Files.createDirectories(path.toAbsolutePath().getParent());
         try (FileChannel lockChannel = FileChannel.open(path.resolveSibling(path.getFileName() + ".lock"),
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                 FileLock lock = lockChannel.lock()) {
             if (Files.exists(path)) {
-                // An ID is a short number; reject an unexpectedly large file
-                if (Files.size(path) > 64) {
-                    throw new IllegalArgumentException("Invalid management server ID file");
-                }
-                long savedId = parse(new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
-                if (copiedId == null || copiedId.longValue() != savedId) {
-                    validate.accept(savedId);
-                    return savedId;
-                }
-                long replacement = parse(Long.toString(newId.getAsLong()));
-                if (replacement == savedId) {
-                    throw new IllegalArgumentException("A cloned server must receive a different ID");
-                }
-                validate.accept(replacement);
-                save(path, replacement);
-                return replacement;
+                return loadOrReplaceSavedId(path, validate, copiedId, newId);
             }
             if (copiedId != null) {
                 throw new IllegalArgumentException("management.server.id.reset.from requires an existing copied ID file");
@@ -152,8 +138,32 @@ final class ManagementServerId {
         }
     }
 
+    /**
+     * Reuses the saved ID unless an explicit reset names that ID
+     * The caller holds the file lock through validation and replacement
+     */
+    private static long loadOrReplaceSavedId(Path path, LongConsumer validate, Long copiedId, LongSupplier newId) throws IOException {
+        if (Files.size(path) > 64) {
+            throw new IllegalArgumentException("Invalid management server ID file");
+        }
+        long savedId = parse(new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
+        if (copiedId == null || copiedId.longValue() != savedId) {
+            validate.accept(savedId);
+            return savedId;
+        }
+        long replacement = parse(Long.toString(newId.getAsLong()));
+        if (replacement == savedId) {
+            throw new IllegalArgumentException("A cloned server must receive a different ID");
+        }
+        validate.accept(replacement);
+        save(path, replacement);
+        return replacement;
+    }
+
+    /**
+     * Writes the complete ID to a temporary file in the same directory for an atomic rename
+     */
     private static void save(Path path, long id) throws IOException {
-        // Write in the same directory so the completed file can be renamed atomically
         Path temporary = Files.createTempFile(path.toAbsolutePath().getParent(), "management-server-id-", ".tmp");
         try {
             try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE)) {
@@ -161,12 +171,10 @@ final class ManagementServerId {
                 while (buffer.hasRemaining()) {
                     channel.write(buffer);
                 }
-                // Flush the complete ID to storage before publishing it
                 channel.force(true);
             }
             Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally {
-            // Clean up after a failed save; a successful move already removed this name
             Files.deleteIfExists(temporary);
         }
     }

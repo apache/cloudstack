@@ -66,7 +66,6 @@ public class SecondaryStorageManagerTest {
     @InjectMocks
     SecondaryStorageManagerImpl _ssMgr = createManager();
 
-    // Give this test a server ID without starting CloudStack
     private static SecondaryStorageManagerImpl createManager() {
         try (MockedStatic<ManagementServerNode> node = Mockito.mockStatic(ManagementServerNode.class)) {
             node.when(ManagementServerNode::getManagementServerId).thenReturn(123L);

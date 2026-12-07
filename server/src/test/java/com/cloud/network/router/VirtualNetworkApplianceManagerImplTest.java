@@ -248,7 +248,6 @@ public class VirtualNetworkApplianceManagerImplTest {
     @InjectMocks
     private VirtualNetworkApplianceManagerImpl virtualNetworkApplianceManagerImpl = createManager();
 
-    // Give this test a server ID without starting CloudStack
     private static VirtualNetworkApplianceManagerImpl createManager() {
         try (org.mockito.MockedStatic<ManagementServerNode> node = Mockito.mockStatic(ManagementServerNode.class)) {
             node.when(ManagementServerNode::getManagementServerId).thenReturn(123L);

@@ -42,13 +42,11 @@ import com.cloud.utils.exception.CloudRuntimeException;
 public class ManagementServerIdRecoveryTest {
     private final ResultSet records = mock(ResultSet.class);
 
-    // A new server has no old ID to recover
     @Test
     public void noMatchingRecordsReturnsEmpty() throws SQLException {
         assertFalse(ManagementServerIdProviderImpl.selectId(records).isPresent());
     }
 
-    // Keep the old ID even when it has no saved update time
     @Test
     public void singleRecordReturnsMsid() throws SQLException {
         when(records.next()).thenReturn(true, false);
@@ -56,7 +54,6 @@ public class ManagementServerIdRecoveryTest {
         assertEquals(111L, ManagementServerIdProviderImpl.selectId(records).getAsLong());
     }
 
-    // Reuse the newest ID when older copies of this server exist
     @Test
     public void newestRecordWins() throws SQLException {
         when(records.next()).thenReturn(true, true);
@@ -65,7 +62,6 @@ public class ManagementServerIdRecoveryTest {
         assertEquals(222L, ManagementServerIdProviderImpl.selectId(records).getAsLong());
     }
 
-    // An old record with no update time does not beat a dated record
     @Test
     public void datedRecordWinsOverUnknownTime() throws SQLException {
         when(records.next()).thenReturn(true, true);
@@ -74,7 +70,6 @@ public class ManagementServerIdRecoveryTest {
         assertEquals(222L, ManagementServerIdProviderImpl.selectId(records).getAsLong());
     }
 
-    // Do not guess when different IDs have the same latest update time
     @Test
     public void rejectsTiedLatestTimes() throws SQLException {
         when(records.next()).thenReturn(true, true);
@@ -83,7 +78,6 @@ public class ManagementServerIdRecoveryTest {
         assertThrows(CloudRuntimeException.class, () -> ManagementServerIdProviderImpl.selectId(records));
     }
 
-    // Missing update times cannot tell us which of two IDs was used last
     @Test
     public void rejectsMultipleUnknownTimes() throws SQLException {
         when(records.next()).thenReturn(true, true);
@@ -91,7 +85,6 @@ public class ManagementServerIdRecoveryTest {
         assertThrows(CloudRuntimeException.class, () -> ManagementServerIdProviderImpl.selectId(records));
     }
 
-    // Look up the configured server IP and exclude removed records in the query
     @Test
     public void queriesConfiguredIpUsingLatestNonRemovedRecords() throws SQLException {
         Properties properties = new Properties();
@@ -99,13 +92,11 @@ public class ManagementServerIdRecoveryTest {
         checkLookup(properties, "192.0.2.10", false);
     }
 
-    // Keep the same default IP as the existing cluster manager
     @Test
     public void usesDefaultIpWhenNotConfigured() throws SQLException {
         checkLookup(new Properties(), "127.0.0.1", false);
     }
 
-    // Database failures must stop recovery instead of pretending this is a new server
     @Test
     public void reportsDatabaseFailure() throws SQLException {
         checkLookup(new Properties(), "127.0.0.1", true);
@@ -134,19 +125,16 @@ public class ManagementServerIdRecoveryTest {
         }
     }
 
-    // Read the recorded IP without changing the server record
     @Test
     public void readsIpForExistingId() throws SQLException {
         checkRecordedIp(true, false);
     }
 
-    // A fresh ID has no recorded IP yet
     @Test
     public void missingIdHasNoRecordedIp() throws SQLException {
         checkRecordedIp(false, false);
     }
 
-    // A broken lookup must not let a possible clone continue
     @Test
     public void recordedIpLookupFailureStopsStartup() throws SQLException {
         checkRecordedIp(false, true);
@@ -177,7 +165,6 @@ public class ManagementServerIdRecoveryTest {
         }
     }
 
-    // Make sure the ID helper can discover the real database lookup
     @Test
     public void databaseProviderIsDiscoverable() {
         assertEquals(ManagementServerIdProviderImpl.class,

@@ -26,18 +26,17 @@ import com.cloud.utils.component.ComponentLifecycle;
 import com.cloud.utils.component.SystemIntegrityChecker;
 import com.cloud.utils.exception.CloudRuntimeException;
 
-// Holds the management server ID and shares it with other CloudStack components
+/**
+ * Holds the management server ID for use by other CloudStack components
+ */
 public class ManagementServerNode extends AdapterBase implements SystemIntegrityChecker {
 
-    // Keep the ID after it has been loaded successfully
     private static Long s_nodeId;
 
-    // Register this component to run early during CloudStack startup
     public ManagementServerNode() {
         setRunLevel(ComponentLifecycle.RUN_LEVEL_FRAMEWORK_BOOTSTRAP);
     }
 
-    // A valid server ID must be greater than zero
     @Override
     public void check() {
         if (getManagementServerId() <= 0) {
@@ -45,7 +44,9 @@ public class ManagementServerNode extends AdapterBase implements SystemIntegrity
         }
     }
 
-    // Return the ID loaded by start without reading a file or the database
+    /**
+     * Returns the ID loaded during startup
+     */
     public static synchronized long getManagementServerId() {
         if (s_nodeId == null) {
             throw new CloudRuntimeException("Management server ID has not been initialized; start ManagementServerNode first");
@@ -53,7 +54,9 @@ public class ManagementServerNode extends AdapterBase implements SystemIntegrity
         return s_nodeId;
     }
 
-    // Load the ID during startup before other components need it
+    /**
+     * Loads and checks the ID before other components use it
+     */
     @Override
     public boolean start() {
         synchronized (ManagementServerNode.class) {

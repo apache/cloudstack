@@ -20,11 +20,15 @@ package org.apache.cloudstack.utils.identity;
 import java.util.OptionalLong;
 import java.util.Optional;
 
-// Lets the database module find an old ID without making utils depend on it
+/**
+ * Lets the identity code look up management server IDs through the database module
+ */
 public interface ManagementServerIdProvider {
     OptionalLong findExistingId();
 
-    // Find the IP already recorded for an ID, including old removed records
+    /**
+     * Returns the IP recorded for an ID, including removed records
+     */
     Optional<String> findServiceIp(long id);
 
     String getServiceIp();

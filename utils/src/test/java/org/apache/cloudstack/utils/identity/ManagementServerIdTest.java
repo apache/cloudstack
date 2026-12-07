@@ -50,23 +50,19 @@ import com.cloud.utils.net.MacAddress;
 
 public class ManagementServerIdTest {
 
-    // Give each test its own temporary folder
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
 
-    // Choose where this test will save its ID
     private Path idFile() {
         return folder.getRoot().toPath().resolve("identity/management-server.id");
     }
 
-    // Fail the test if the code asks for a new ID when it should not
     private LongSupplier unexpectedLookup() {
         return () -> {
             throw new AssertionError("Network interfaces must not be consulted");
         };
     }
 
-    // Keep the saved ID even when the network card would give a different ID
     @Test
     public void preservesInitialIdWhenNetworkInterfacesChange() throws IOException {
         Path path = idFile();
@@ -75,7 +71,6 @@ public class ManagementServerIdTest {
         assertEquals(130014950130305L, ManagementServerId.load(path, null, unexpectedLookup()));
     }
 
-    // Use the chosen ID first and keep the saved ID for later
     @Test
     public void configuredIdTakesPrecedenceOverSavedId() throws IOException {
         Path path = idFile();
@@ -84,14 +79,12 @@ public class ManagementServerIdTest {
         assertEquals(42L, ManagementServerId.load(path, null, unexpectedLookup()));
     }
 
-    // A chosen ID still works when we cannot save a file
     @Test
     public void configuredIdDoesNotRequireWritableStorage() throws IOException {
         Path path = folder.newFile("not-a-directory").toPath().resolve("id");
         assertEquals(123L, ManagementServerId.load(path, "123", unexpectedLookup()));
     }
 
-    // Reject bad IDs from the settings and do not save them
     @Test
     public void rejectsInvalidConfiguredIds() {
         for (String value : new String[] {"", "0", "-1", "invalid", "9223372036854775808"}) {
@@ -101,7 +94,6 @@ public class ManagementServerIdTest {
         assertFalse(Files.exists(idFile()));
     }
 
-    // Reject a bad saved ID without changing its file
     @Test
     public void rejectsInvalidSavedIdsWithoutReplacingThem() throws IOException {
         Path path = folder.newFile("id").toPath();
@@ -113,7 +105,6 @@ public class ManagementServerIdTest {
         }
     }
 
-    // Do not save a new ID if it is zero or negative
     @Test
     public void rejectsInvalidInitialIdsWithoutSavingThem() {
         for (long value : new long[] {0L, -1L}) {
@@ -123,19 +114,16 @@ public class ManagementServerIdTest {
         assertFalse(Files.exists(idFile()));
     }
 
-    // Report an error when the ID file cannot be saved
     @Test
     public void failsWhenIdentityCannotBeSaved() throws IOException {
         Path path = folder.newFile("not-a-directory").toPath().resolve("id");
         assertThrows(IOException.class, () -> ManagementServerId.load(path, null, unexpectedLookup()));
     }
 
-    // A failed write leaves no broken ID file and a later try can succeed
     @Test
     public void failedInitialWriteDoesNotPublishAnInvalidIdentity() throws IOException {
         Path path = idFile();
         AtomicReference<FileChannel> underlyingWriter = new AtomicReference<>();
-        // Make the file writer fail on purpose
         FileChannel failedWriter = Mockito.mock(FileChannel.class);
         Mockito.when(failedWriter.write(Mockito.any(ByteBuffer.class))).thenThrow(new IOException("Interrupted write"));
         Mockito.doAnswer(invocation -> {
@@ -157,12 +145,11 @@ public class ManagementServerIdTest {
 
         assertFalse(Files.exists(path));
         try (Stream<Path> files = Files.list(path.getParent())) {
-            assertEquals(1L, files.count()); // Only the interprocess lock remains
+            assertEquals(1L, files.count());
         }
         assertEquals(43L, ManagementServerId.load(path, null, () -> 43L));
     }
 
-    // Allow spaces around a valid ID and accept the biggest allowed number
     @Test
     public void readsWhitespaceAndFullLongIds() throws IOException {
         Path path = folder.newFile("id").toPath();
@@ -170,7 +157,6 @@ public class ManagementServerIdTest {
         assertEquals(Long.MAX_VALUE, ManagementServerId.load(path, null, unexpectedLookup()));
     }
 
-    // Use the chosen file and ID settings and report a bad saved file
     @Test
     public void usesJvmSettingsAndReportsInvalidStorage() throws IOException {
         String previousFile = System.getProperty("management.server.id.file");
@@ -194,19 +180,16 @@ public class ManagementServerIdTest {
         }
     }
 
-    // Save the database ID on upgrade even when the network card gives another ID
     @Test
     public void recoversDatabaseIdBeforeMacAndKeepsItOnRestart() throws IOException {
         checkDatabaseRecovery(OptionalLong.of(111L), false);
     }
 
-    // Only a server with no matching database record gets a MAC based ID
     @Test
     public void newServerUsesMacWhenDatabaseHasNoRecord() throws IOException {
         checkDatabaseRecovery(OptionalLong.empty(), false);
     }
 
-    // Failed database lookups must not leave a new permanent ID file
     @Test
     public void databaseFailureDoesNotCreateIdFile() throws IOException {
         checkDatabaseRecovery(OptionalLong.empty(), true);
@@ -251,13 +234,11 @@ public class ManagementServerIdTest {
         }
     }
 
-    // Keep the ID when the database already records this server IP
     @Test
     public void matchingIpIsAllowed() {
         ManagementServerId.validate(111L, provider("192.0.2.1", "192.0.2.1"), null);
     }
 
-    // Stop a possible clone and tell the admin the two choices
     @Test
     public void differentIpRequiresExplicitChoice() {
         CloudRuntimeException error = assertThrows(CloudRuntimeException.class,
@@ -268,7 +249,6 @@ public class ManagementServerIdTest {
         assertTrue(error.getMessage().contains("previous.ip=192.0.2.1"));
     }
 
-    // The original server may keep its ID after confirming its recorded old IP
     @Test
     public void confirmedIpMoveKeepsIdentity() {
         ManagementServerId.validate(111L, provider("192.0.2.1", "192.0.2.2"), "192.0.2.1");
@@ -276,13 +256,11 @@ public class ManagementServerIdTest {
                 () -> ManagementServerId.validate(111L, provider("192.0.2.1", "192.0.2.2"), "192.0.2.3"));
     }
 
-    // An ID that has not been registered yet is allowed
     @Test
     public void unregisteredIdIsAllowed() {
         ManagementServerId.validate(222L, provider("192.0.2.1", "192.0.2.2"), null);
     }
 
-    // A rejected clone must keep the copied file untouched
     @Test
     public void rejectedCloneDoesNotChangeSavedId() throws IOException {
         Path path = folder.newFile("copied-id").toPath();
@@ -292,7 +270,6 @@ public class ManagementServerIdTest {
         assertEquals("111\n", Files.readString(path));
     }
 
-    // A conflicting first ID must not create a permanent file
     @Test
     public void rejectedInitialIdDoesNotCreateFile() {
         assertThrows(CloudRuntimeException.class, () -> ManagementServerId.load(idFile(), null, () -> 111L,
@@ -300,7 +277,6 @@ public class ManagementServerIdTest {
         assertFalse(Files.exists(idFile()));
     }
 
-    // Replace the copied ID once and keep the replacement on later starts
     @Test
     public void cloneResetIsPersistentAndRepeatSafe() throws IOException {
         Path path = folder.newFile("copied-id").toPath();
@@ -313,7 +289,6 @@ public class ManagementServerIdTest {
                 id -> ManagementServerId.validate(id, lookup, null), "111", unexpectedLookup()));
     }
 
-    // A reset needs a copied file and must not compete with an explicit ID
     @Test
     public void rejectsInvalidResetRequests() {
         assertThrows(IllegalArgumentException.class, () -> ManagementServerId.load(idFile(), null,
@@ -325,7 +300,6 @@ public class ManagementServerIdTest {
         assertFalse(Files.exists(idFile()));
     }
 
-    // A bad replacement must leave the old file unchanged
     @Test
     public void rejectedReplacementKeepsOldFile() throws IOException {
         Path path = folder.newFile("copied-id").toPath();
@@ -337,7 +311,6 @@ public class ManagementServerIdTest {
         assertEquals("111\n", Files.readString(path));
     }
 
-    // A failed replacement write must preserve the original ID file
     @Test
     public void failedResetWriteKeepsOldFile() throws IOException {
         Path path = folder.newFile("copied-id").toPath();
@@ -352,7 +325,6 @@ public class ManagementServerIdTest {
         assertEquals(222L, ManagementServerId.load(path, null, unexpectedLookup(), id -> { }, "111", () -> 222L));
     }
 
-    // Skip zero and IDs that are already recorded in the database
     @Test
     public void choosesUnusedPositiveCloneId() {
         ManagementServerIdProvider lookup = provider("192.0.2.1", "192.0.2.2");
@@ -361,7 +333,6 @@ public class ManagementServerIdTest {
         assertThrows(CloudRuntimeException.class, () -> ManagementServerId.freshId(lookup, () -> 111L));
     }
 
-    // The real settings must keep a moved server ID or reset a copied ID only once
     @Test
     public void startupSettingsHandleIpMoveAndCloneReset() throws IOException {
         String oldFile = System.getProperty("management.server.id.file");
@@ -402,7 +373,6 @@ public class ManagementServerIdTest {
         return lookup;
     }
 
-    // Supply a fake database lookup without opening a real database connection
     private static class ProviderMock implements AutoCloseable {
         final ManagementServerIdProvider provider = Mockito.mock(ManagementServerIdProvider.class);
         final MockedStatic<ServiceLoader> services;
@@ -421,7 +391,6 @@ public class ManagementServerIdTest {
         }
     }
 
-    // Three programs using the same file must all get the same ID
     @Test
     public void concurrentProcessesUseTheSameId() throws Exception {
         Path path = idFile();
@@ -445,14 +414,12 @@ public class ManagementServerIdTest {
         }
     }
 
-    // A small helper program that loads an ID and prints it
     public static class IdWriter {
         public static void main(String[] args) throws IOException {
             System.out.println(ManagementServerId.load(Paths.get(args[0]), null, () -> Long.parseLong(args[1])));
         }
     }
 
-    // Put the settings back so one test does not affect another
     private void restoreProperty(String name, String value) {
         if (value == null) {
             System.clearProperty(name);

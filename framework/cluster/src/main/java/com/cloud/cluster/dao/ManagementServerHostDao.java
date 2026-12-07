@@ -51,7 +51,10 @@ public interface ManagementServerHostDao extends GenericDao<ManagementServerHost
 
     List<String> listNonUpStateMsIPs();
 
-    // Retire old Down records for the registering server without deleting their history
+    /**
+     * Marks stale Down records at the same IP as removed while preserving their history
+     * Leaves records with a recent Up report from another management server untouched
+     */
     int removeStaleDuplicates(long currentMsid, String serviceIp, Date cutTime);
 
     /**

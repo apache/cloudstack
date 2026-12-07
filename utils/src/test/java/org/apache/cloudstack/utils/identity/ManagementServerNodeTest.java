@@ -49,7 +49,6 @@ public class ManagementServerNodeTest {
         idField.set(null, previousId);
     }
 
-    // Creating the component and asking too early must not read the ID
     @Test
     public void getterDoesNotLoadIdBeforeStart() {
         try (MockedStatic<ManagementServerId> ids = mockStatic(ManagementServerId.class)) {
@@ -59,7 +58,6 @@ public class ManagementServerNodeTest {
         }
     }
 
-    // Starting loads the ID once and shares it with every later caller
     @Test
     public void startLoadsIdOnlyOnce() {
         try (MockedStatic<ManagementServerId> ids = mockStatic(ManagementServerId.class)) {
@@ -73,7 +71,6 @@ public class ManagementServerNodeTest {
         }
     }
 
-    // A failed read gives a startup error and does not break the Java class
     @Test
     public void failedStartCanBeRetried() {
         try (MockedStatic<ManagementServerId> ids = mockStatic(ManagementServerId.class)) {
@@ -88,7 +85,6 @@ public class ManagementServerNodeTest {
         }
     }
 
-    // Checking an unstarted component must not secretly load the ID
     @Test
     public void integrityCheckDoesNotLoadId() {
         try (MockedStatic<ManagementServerId> ids = mockStatic(ManagementServerId.class)) {

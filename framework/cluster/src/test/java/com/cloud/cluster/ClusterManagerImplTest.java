@@ -47,7 +47,6 @@ public class ClusterManagerImplTest {
     @InjectMocks
     ClusterManagerImpl clusterManager = createManager();
 
-    // Give this test a server ID without starting CloudStack
     private static ClusterManagerImpl createManager() {
         try (MockedStatic<ManagementServerNode> node = Mockito.mockStatic(ManagementServerNode.class)) {
             node.when(ManagementServerNode::getManagementServerId).thenReturn(123L);
@@ -61,31 +60,29 @@ public class ClusterManagerImplTest {
         ReflectionTestUtils.setField(clusterManager, "_clusterNodeIP", ip);
         Assert.assertEquals(ip, clusterManager.getSelfNodeIP());
     }
-    // Clean old copies after a new registration and before heartbeat jobs start
+    /**
+     * Verifies that a new registration retires stale records before heartbeat jobs start
+     */
     @Test
     public void newRegistrationCleansStaleDuplicates() {
         checkRegistration(false, false, false);
     }
 
-    // Updating the saved ID record must also clean old copies
     @Test
     public void existingRegistrationCleansStaleDuplicates() {
         checkRegistration(true, false, false);
     }
 
-    // A failed new registration must never remove other server records
     @Test
     public void failedNewRegistrationSkipsCleanup() {
         checkRegistration(false, true, false);
     }
 
-    // A failed update must never remove other server records
     @Test
     public void failedRegistrationUpdateSkipsCleanup() {
         checkRegistration(true, true, false);
     }
 
-    // Cleanup failure must stop startup before heartbeat jobs are started
     @Test
     public void failedCleanupStopsStartup() {
         checkRegistration(true, false, true);
