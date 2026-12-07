@@ -1604,6 +1604,9 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         }
 
         if (minIops != null && maxIops != null) {
+            if (minIops < 0 || maxIops < 0) {
+                throw new InvalidParameterValueException("The 'miniops' and 'maxiops' parameters must not be negative.");
+            }
             if (minIops > maxIops) {
                 throw new InvalidParameterValueException("The 'miniops' parameter must be less than or equal to the 'maxiops' parameter.");
             }
