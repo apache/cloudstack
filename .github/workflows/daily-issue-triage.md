@@ -28,6 +28,10 @@ models:
     input: 0.1
     output: 0.5
 
+# llm.apache.org doesn't report cached prompt tokens, so every turn counts as a cache miss
+# and the default limit of 5 consecutive misses kills the run on turn 6.
+max-turn-cache-misses: 1000
+
 # qwen3.8-27b takes ~80s to its first answer token, so the 10m detection default is too tight
 jobs:
   detection:
