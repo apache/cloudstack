@@ -25,6 +25,9 @@ A modern role-based progressive CloudStack UI based on Vue.js and Ant Design.
 
 ## Getting Started
 
+Building the UI requires Node.js 18 or later. Distribution-provided packages
+may be older (for example the EL8 default module stream), so check `node -v`.
+
 Install node: (Debian/Ubuntu)
 
     curl -sL https://deb.nodesource.com/setup_24.x | sudo -E bash -
