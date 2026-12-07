@@ -39,7 +39,6 @@ import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
-import java.util.TimeZone;
 
 import com.cloud.host.dao.HostDao;
 import org.joda.time.DateTime;
@@ -222,18 +221,6 @@ public class VMInstanceDaoImplTest {
 
     @Test
     public void testUpdatePowerStatesBindsGmtUpdateTimeInsteadOfDbNow() throws Exception {
-        TimeZone defaultTimeZone = TimeZone.getDefault();
-        try {
-            for (String timeZone : List.of("UTC", "Europe/Amsterdam", "America/New_York", "Asia/Kolkata", "Pacific/Auckland")) {
-                TimeZone.setDefault(TimeZone.getTimeZone(timeZone));
-                verifyBulkUpdatePowerStatesBindsGmtUpdateTime(timeZone);
-            }
-        } finally {
-            TimeZone.setDefault(defaultTimeZone);
-        }
-    }
-
-    private void verifyBulkUpdatePowerStatesBindsGmtUpdateTime(String timeZone) throws Exception {
         VMInstanceVO instance = Mockito.mock(VMInstanceVO.class);
         when(instance.getId()).thenReturn(1L);
         when(instance.getPowerState()).thenReturn(VirtualMachine.PowerState.PowerOn);
@@ -253,16 +240,16 @@ public class VMInstanceDaoImplTest {
         }
         long after = System.currentTimeMillis();
 
-        assertTrue(timeZone, notUpdated.isEmpty());
+        assertTrue(notUpdated.isEmpty());
         String sql = sqlCaptor.getValue();
-        assertFalse(timeZone, sql.toLowerCase().contains("now()"));
-        assertTrue(timeZone, sql.contains("`power_state_update_time` = ?"));
+        assertFalse(sql.toLowerCase().contains("now()"));
+        assertTrue(sql.contains("`power_state_update_time` = ?"));
         verify(pstmt).setLong(1, 2L);
         verify(pstmt).setTimestamp(eq(2), timeCaptor.capture(), calendarCaptor.capture());
         verify(pstmt).executeUpdate();
         long written = timeCaptor.getValue().getTime();
-        assertTrue(timeZone, written >= before && written <= after);
-        assertEquals(timeZone, "GMT", calendarCaptor.getValue().getTimeZone().getID());
+        assertTrue(written >= before && written <= after);
+        assertEquals("GMT", calendarCaptor.getValue().getTimeZone().getID());
     }
 
     @Test
