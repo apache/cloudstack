@@ -42,6 +42,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -70,6 +71,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -216,8 +218,39 @@ public class KMSManagerImplMigrationTest {
         assertArrayEquals(new byte[]{1, 2, 3}, wrappedKey.getWrappedBlob());
         assertEquals("AES/GCM/NoPadding", wrappedKey.getWrapAlgorithm());
         assertFalse(wrappedKey.isFormatCheckPending());
-        verify(kmsWrappedKeyDao).update(WRAPPED_KEY_ID, wrappedKey);
+        InOrder lockedSave = inOrder(kmsWrappedKeyDao);
+        lockedSave.verify(kmsWrappedKeyDao).lockRow(WRAPPED_KEY_ID, true);
+        lockedSave.verify(kmsWrappedKeyDao).update(WRAPPED_KEY_ID, wrappedKey);
         verifyKmsKeyEvent(EventVO.LEVEL_INFO, EventTypes.EVENT_KMS_KEY_WRAP);
+    }
+
+    /**
+     * A storage migration that started while the key was being rewrapped added a copy that got the passphrase 4.23
+     * used, so the repaired key isn't saved. The check before the save runs under the lock on the key's row.
+     */
+    @Test
+    public void testRepairKeyFormatBatch_KeepsKeyWhenVolumeIsAddedDuringRewrap() {
+        KMSWrappedKeyVO wrappedKey = flaggedWrappedKey();
+        mockActiveVersionInDatabaseProfile();
+        doReturn(Base64.getEncoder().encode(legacyPassphrase())).when(kmsManager).unwrapKey(WRAPPED_KEY_ID);
+        mockKmsKeyVO();
+        mockWrap();
+        VolumeVO copy = mockVolumeCreated(new Date(wrappedKey.getCreated().getTime() + 60_000));
+        when(volumeDao.listIncludingRemovedByKmsWrappedKeyId(WRAPPED_KEY_ID)).thenReturn(List.of(), List.of(copy));
+
+        assertFalse(runRepairKeyFormatBatch());
+
+        assertArrayEquals(new byte[]{9}, wrappedKey.getWrappedBlob());
+        assertEquals("AES/CBC/PKCS5Padding", wrappedKey.getWrapAlgorithm());
+        assertFalse(wrappedKey.isFormatCheckPending());
+        InOrder lockedCheck = inOrder(kmsWrappedKeyDao, volumeDao);
+        lockedCheck.verify(volumeDao).listIncludingRemovedByKmsWrappedKeyId(WRAPPED_KEY_ID);
+        lockedCheck.verify(kmsWrappedKeyDao).lockRow(WRAPPED_KEY_ID, true);
+        lockedCheck.verify(volumeDao).listIncludingRemovedByKmsWrappedKeyId(WRAPPED_KEY_ID);
+        verify(volumeDao, never()).findByKmsWrappedKeyId(anyLong());
+        actionEventUtils.verify(() -> ActionEventUtils.onCompletedActionEvent(anyLong(), anyLong(),
+                eq(EventVO.LEVEL_INFO), eq(EventTypes.EVENT_KMS_KEY_WRAP), eq(true), anyString(), anyLong(),
+                anyString(), anyLong()), never());
     }
 
     @Test
@@ -261,6 +294,22 @@ public class KMSManagerImplMigrationTest {
 
         assertArrayEquals(new byte[]{9}, wrappedKey.getWrappedBlob());
         assertFalse(wrappedKey.isFormatCheckPending());
+        verify(kmsProvider, never()).wrapKey(any(byte[].class), any(KeyPurpose.class), any(), any());
+    }
+
+    /**
+     * The times are stored to the second only, so a volume created in the same second as the key may be such a copy.
+     */
+    @Test
+    public void testRepairKeyFormatBatch_SkipsKeyUsedByVolumeCreatedInTheSameSecond() {
+        KMSWrappedKeyVO wrappedKey = flaggedWrappedKey();
+        doReturn(Base64.getEncoder().encode(legacyPassphrase())).when(kmsManager).unwrapKey(WRAPPED_KEY_ID);
+        VolumeVO volume = mockVolumeCreated(new Date(wrappedKey.getCreated().getTime()));
+        when(volumeDao.listIncludingRemovedByKmsWrappedKeyId(WRAPPED_KEY_ID)).thenReturn(List.of(volume));
+
+        assertFalse(runRepairKeyFormatBatch());
+
+        assertArrayEquals(new byte[]{9}, wrappedKey.getWrappedBlob());
         verify(kmsProvider, never()).wrapKey(any(byte[].class), any(KeyPurpose.class), any(), any());
     }
 

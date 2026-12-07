@@ -51,6 +51,7 @@ import com.cloud.utils.db.GlobalLock;
 import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
 import com.cloud.utils.db.Transaction;
+import com.cloud.utils.db.TransactionCallback;
 import com.cloud.utils.db.TransactionCallbackWithException;
 import com.cloud.utils.exception.CloudRuntimeException;
 import org.apache.cloudstack.api.ApiCommandResourceType;
@@ -2159,10 +2160,9 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
         }
         byte[] passphrase = decodeLegacyMigratedKey(key);
         try {
-            if (passphrase != null) {
-                rewrapLegacyMigratedKey(wrappedKeyVO, passphrase);
+            if (passphrase == null || !rewrapLegacyMigratedKey(wrappedKeyVO, passphrase)) {
+                markFormatChecked(wrappedKeyVO);
             }
-            markFormatChecked(wrappedKeyVO);
         } finally {
             Arrays.fill(key, (byte) 0);
             if (passphrase != null) {
@@ -2172,17 +2172,15 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
     }
 
     /**
-     * Rewraps a key that 4.23 migrated in the wrong format with the raw passphrase, and records an event for each
-     * volume that uses it. The key is left as it is if {@link #listVolumesCreatedAfterMigration} finds a volume
-     * that may need the passphrase 4.23 used; that is left to the admin.
+     * Rewraps a key that 4.23 migrated in the wrong format with the raw passphrase, and records an event for the KMS
+     * key and for each volume that uses it. The key is left as it is if {@link #listVolumesCreatedAfterMigration}
+     * finds a volume that may need the passphrase 4.23 used; that is left to the admin.
+     *
+     * @return whether the key was repaired; it is then saved as checked
      */
-    private void rewrapLegacyMigratedKey(KMSWrappedKeyVO wrappedKeyVO, byte[] passphrase) {
-        List<VolumeVO> createdAfterMigration = listVolumesCreatedAfterMigration(wrappedKeyVO);
-        if (!createdAfterMigration.isEmpty()) {
-            logger.warn("Not repairing KMS wrapped key {}, which 4.23 migrated in a wrong format: volume(s) {} were "
-                    + "created after the migration, and they or their snapshots may be encrypted with the passphrase "
-                    + "4.23 used. Check these volumes manually.", wrappedKeyVO, createdAfterMigration);
-            return;
+    private boolean rewrapLegacyMigratedKey(KMSWrappedKeyVO wrappedKeyVO, byte[] passphrase) {
+        if (isUsedByVolumeCreatedAfterMigration(wrappedKeyVO)) {
+            return false;
         }
 
         KMSKeyVO kmsKey = kmsKeyDao.findById(wrappedKeyVO.getKmsKeyId());
@@ -2190,9 +2188,13 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
         HSMProfileVO hsmProfile = hsmProfileDao.findById(activeVersion.getHsmProfileId());
         KMSProvider provider = getKMSProvider(hsmProfile.getProtocol());
         WrappedKey rewrapped = wrapRawPassphrase(provider, passphrase, wrappedKeyVO, kmsKey, activeVersion);
-        wrappedKeyVO.setKekVersionId(activeVersion.getId());
-        wrappedKeyVO.setWrappedBlob(rewrapped.getWrappedKeyMaterial());
-        wrappedKeyVO.setWrapAlgorithm(rewrapped.getAlgorithm());
+        if (!saveRepairedKey(wrappedKeyVO, rewrapped, activeVersion)) {
+            return false;
+        }
+        recordKmsKeyEvent(kmsKey, true, EventTypes.EVENT_KMS_KEY_WRAP, String.format(
+                "Rewrapped %s key (wrapped key uuid: %s), which 4.23 migrated in a wrong format, with the raw "
+                        + "passphrase and KEK version %d", kmsKey.getPurpose().getName(), wrappedKeyVO.getUuid(),
+                activeVersion.getVersionNumber()));
 
         for (VolumeVO volume : volumeDao.findByKmsWrappedKeyId(wrappedKeyVO.getId())) {
             logger.info("Repaired the KMS key of volume {}, which was migrated to KMS by 4.23", volume);
@@ -2202,17 +2204,56 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
                             kmsKey.getUuid()),
                     volume.getId(), ApiCommandResourceType.Volume.toString(), CallContext.current().getStartEventId());
         }
+        return true;
     }
 
     /**
-     * Wraps the raw passphrase of a key that 4.23 migrated in the wrong format with the active KEK version. The wrap,
-     * or its failure, is {@link #recordKmsKeyEvent recorded as an event} on the KMS key.
+     * Whether a volume that may need the passphrase 4.23 used refers to the key (see
+     * {@link #listVolumesCreatedAfterMigration}). Such a key isn't repaired, and a warning names the volumes.
+     */
+    private boolean isUsedByVolumeCreatedAfterMigration(KMSWrappedKeyVO wrappedKeyVO) {
+        List<VolumeVO> createdAfterMigration = listVolumesCreatedAfterMigration(wrappedKeyVO);
+        if (createdAfterMigration.isEmpty()) {
+            return false;
+        }
+        logger.warn("Not repairing KMS wrapped key {}, which 4.23 migrated in a wrong format: volume(s) {} were "
+                + "created after the migration, and they or their snapshots may be encrypted with the passphrase "
+                + "4.23 used. Check these volumes manually.", wrappedKeyVO, createdAfterMigration);
+        return true;
+    }
+
+    /**
+     * Saves the repaired key as checked, unless a volume that may need the passphrase 4.23 used was added since
+     * {@link #rewrapLegacyMigratedKey} checked, e.g. the copy of a storage migration that started meanwhile.
+     * <p>
+     * The check and the save hold an exclusive lock on the key's row. Adding or changing a volume that refers to the
+     * key takes a shared lock on that row for the foreign key check, at any isolation level, so a storage migration
+     * either added its copy before the check, or adds it after the save and then unwraps the repaired key.
+     *
+     * @return whether the repaired key was saved
+     */
+    private boolean saveRepairedKey(KMSWrappedKeyVO wrappedKeyVO, WrappedKey rewrapped, KMSKekVersionVO activeVersion) {
+        return Transaction.execute((TransactionCallback<Boolean>) status -> {
+            kmsWrappedKeyDao.lockRow(wrappedKeyVO.getId(), true);
+            if (isUsedByVolumeCreatedAfterMigration(wrappedKeyVO)) {
+                return false;
+            }
+            wrappedKeyVO.setKekVersionId(activeVersion.getId());
+            wrappedKeyVO.setWrappedBlob(rewrapped.getWrappedKeyMaterial());
+            wrappedKeyVO.setWrapAlgorithm(rewrapped.getAlgorithm());
+            markFormatChecked(wrappedKeyVO);
+            return true;
+        });
+    }
+
+    /**
+     * Wraps the raw passphrase of a key that 4.23 migrated in the wrong format with the active KEK version. A failure
+     * is {@link #recordKmsKeyEvent recorded as an event} on the KMS key.
      */
     private WrappedKey wrapRawPassphrase(KMSProvider provider, byte[] passphrase, KMSWrappedKeyVO wrappedKeyVO,
                                          KMSKeyVO kmsKey, KMSKekVersionVO activeVersion) {
-        WrappedKey rewrapped;
         try {
-            rewrapped = wrapWithOperationTimeout(provider, passphrase, kmsKey, activeVersion);
+            return wrapWithOperationTimeout(provider, passphrase, kmsKey, activeVersion);
         } catch (RuntimeException e) {
             recordKmsKeyEvent(kmsKey, false, EventTypes.EVENT_KMS_KEY_WRAP, String.format(
                     "Failed to rewrap key (wrapped key uuid: %s), which 4.23 migrated in a wrong format, with KEK "
@@ -2220,21 +2261,19 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
                     e.getMessage()));
             throw e;
         }
-        recordKmsKeyEvent(kmsKey, true, EventTypes.EVENT_KMS_KEY_WRAP, String.format(
-                "Rewrapped %s key (wrapped key uuid: %s), which 4.23 migrated in a wrong format, with the raw "
-                        + "passphrase and KEK version %d", kmsKey.getPurpose().getName(), wrappedKeyVO.getUuid(),
-                activeVersion.getVersionNumber()));
-        return rewrapped;
     }
 
     /**
      * Returns the volumes using the key that were created after 4.23 migrated it and that exist or still have
      * snapshots, e.g. the copy made by a storage migration on 4.23. Such a volume was encrypted with the passphrase
      * 4.23 derived from the key, so repairing the key would make it and its snapshots unreadable.
+     * <p>
+     * A volume created in the same second as the key counts too: both times are stored to the second only, so
+     * such a volume may have been created after the key.
      */
     private List<VolumeVO> listVolumesCreatedAfterMigration(KMSWrappedKeyVO wrappedKeyVO) {
         return volumeDao.listIncludingRemovedByKmsWrappedKeyId(wrappedKeyVO.getId()).stream()
-                .filter(volume -> volume.getCreated().after(wrappedKeyVO.getCreated()))
+                .filter(volume -> !volume.getCreated().before(wrappedKeyVO.getCreated()))
                 .filter(this::existsOrHasSnapshots)
                 .collect(Collectors.toList());
     }
