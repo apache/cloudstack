@@ -60,6 +60,7 @@ import org.apache.cloudstack.storage.to.SnapshotObjectTO;
 import org.apache.cloudstack.storage.to.TemplateObjectTO;
 import org.apache.cloudstack.storage.to.VolumeObjectTO;
 import org.apache.cloudstack.storage.volume.VolumeObject;
+import org.apache.commons.collections.CollectionUtils;
 
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.to.DataObjectType;
@@ -646,12 +647,12 @@ public class AdaptiveDataStoreDriverImpl extends CloudStackPrimaryDataStoreDrive
             String externalUuid = null;
             List<SnapshotDetailsVO> list = _snapshotDetailsDao.findDetails(snapshot.getId(),
                     ProviderAdapterConstants.EXTERNAL_NAME);
-            if (list != null && list.size() > 0) {
+            if (CollectionUtils.isNotEmpty(list)) {
                 externalName = list.get(0).getValue();
             }
 
             list = _snapshotDetailsDao.findDetails(snapshot.getId(), ProviderAdapterConstants.EXTERNAL_UUID);
-            if (list != null && list.size() > 0) {
+            if (CollectionUtils.isNotEmpty(list)) {
                 externalUuid = list.get(0).getValue();
             }
 
@@ -955,13 +956,13 @@ public class AdaptiveDataStoreDriverImpl extends CloudStackPrimaryDataStoreDrive
             List<VolumeDetailVO> list = _volumeDetailsDao.findDetails(data.getId(),
                     ProviderAdapterConstants.EXTERNAL_NAME);
             String externalName = null;
-            if (list != null && list.size() > 0) {
+            if (CollectionUtils.isNotEmpty(list)) {
                 externalName = list.get(0).getValue();
             }
 
             list = _volumeDetailsDao.findDetails(data.getId(), ProviderAdapterConstants.EXTERNAL_UUID);
             String externalUuid = null;
-            if (list != null && list.size() > 0) {
+            if (CollectionUtils.isNotEmpty(list)) {
                 externalUuid = list.get(0).getValue();
             }
 
@@ -972,13 +973,13 @@ public class AdaptiveDataStoreDriverImpl extends CloudStackPrimaryDataStoreDrive
             List<SnapshotDetailsVO> list = _snapshotDetailsDao.findDetails(data.getId(),
                     ProviderAdapterConstants.EXTERNAL_NAME);
             String externalName = null;
-            if (list != null && list.size() > 0) {
+            if (CollectionUtils.isNotEmpty(list)) {
                 externalName = list.get(0).getValue();
             }
 
             list = _snapshotDetailsDao.findDetails(data.getId(), ProviderAdapterConstants.EXTERNAL_UUID);
             String externalUuid = null;
-            if (list != null && list.size() > 0) {
+            if (CollectionUtils.isNotEmpty(list)) {
                 externalUuid = list.get(0).getValue();
             }
 
@@ -1003,5 +1004,105 @@ public class AdaptiveDataStoreDriverImpl extends CloudStackPrimaryDataStoreDrive
 
     public boolean volumesRequireGrantAccessWhenUsed() {
         return true;
+    }
+
+    @Override
+    public boolean requiresDetachVolumeFromAllStorageNodesForHA() {
+        return true;
+    }
+
+    /**
+     * Storage fence used by the HA framework before restarting a VM on another host: detach the volume from
+     * every host connection on the array so the failed host can no longer write the LUN. No-op when the volume
+     * was never provisioned on the array (no external identifiers recorded).
+     */
+    @Override
+    public void detachVolumeFromAllStorageNodes(Volume volume) {
+        if (volume == null) {
+            return;
+        }
+
+        StoragePoolVO storagePool = _storagePoolDao.findById(volume.getPoolId());
+        if (storagePool == null) {
+            return;
+        }
+
+        ProviderAdapterDataObject dataIn = newManagedDataObjectForVolume(volume, storagePool);
+        if (dataIn.getExternalName() == null && dataIn.getExternalUuid() == null) {
+            logger.debug("Volume {} has no array-side object, skipping detach from all storage nodes.", volume);
+            return;
+        }
+
+        try {
+            Map<String, String> details = _storagePoolDao.getDetails(storagePool.getId());
+            ProviderAdapter api = getAPI(storagePool, details);
+            ProviderAdapterContext context = newManagedVolumeContextForVolume(volume);
+            api.disconnectAll(context, dataIn);
+            logger.info("Detached volume {} from all storage nodes on {}", volume, storagePool);
+        } catch (Throwable e) {
+            String msg = String.format("Error detaching volume %s from all storage nodes: %s", volume, e.getMessage());
+            logger.error(msg);
+            throw new CloudRuntimeException(msg, e);
+        }
+    }
+
+    @Override
+    public Boolean isHostActiveOnStorage(Host host, StoragePool pool, long activityCheckWindowInSeconds) {
+        if (host == null || pool == null) {
+            return null;
+        }
+        try {
+            StoragePoolVO storagePool = _storagePoolDao.findById(pool.getId());
+            if (storagePool == null) {
+                return null;
+            }
+            Map<String, String> details = _storagePoolDao.getDetails(storagePool.getId());
+            ProviderAdapter api = getAPI(storagePool, details);
+            ProviderAdapterContext context = new ProviderAdapterContext();
+            return api.isHostWritingToStorage(context, host.getName(), activityCheckWindowInSeconds);
+        } catch (Throwable e) {
+            logger.warn("Unable to determine activity of host {} on {} via the storage array: {}", host, pool, e.getMessage());
+            return null;
+        }
+    }
+
+    ProviderAdapterContext newManagedVolumeContextForVolume(Volume volume) {
+        ProviderAdapterContext ctx = new ProviderAdapterContext();
+        ctx.setAccountId(volume.getAccountId());
+        ctx.setDomainId(volume.getDomainId());
+        AccountVO acct = _accountDao.findById(volume.getAccountId());
+        if (acct != null) {
+            ctx.setAccountUuid(acct.getUuid());
+            ctx.setAccountName(acct.getName());
+        }
+        DomainVO domain = _domainDao.findById(volume.getDomainId());
+        if (domain != null) {
+            ctx.setDomainUuid(domain.getUuid());
+            ctx.setDomainName(domain.getName());
+        }
+        return ctx;
+    }
+
+    ProviderAdapterDataObject newManagedDataObjectForVolume(Volume volume, StoragePool storagePool) {
+        ProviderAdapterDataObject dataIn = new ProviderAdapterDataObject();
+
+        List<VolumeDetailVO> list = _volumeDetailsDao.findDetails(volume.getId(), ProviderAdapterConstants.EXTERNAL_NAME);
+        if (CollectionUtils.isNotEmpty(list)) {
+            dataIn.setExternalName(list.get(0).getValue());
+        }
+
+        list = _volumeDetailsDao.findDetails(volume.getId(), ProviderAdapterConstants.EXTERNAL_UUID);
+        if (CollectionUtils.isNotEmpty(list)) {
+            dataIn.setExternalUuid(list.get(0).getValue());
+        }
+
+        dataIn.setName(volume.getName());
+        dataIn.setId(volume.getId());
+        dataIn.setUuid(volume.getUuid());
+        dataIn.setDataStoreId(storagePool.getId());
+        dataIn.setDataStoreUuid(storagePool.getUuid());
+        dataIn.setDataStoreName(storagePool.getName());
+        dataIn.setType(ProviderAdapterDataObject.Type.VOLUME);
+        return dataIn;
     }
 }

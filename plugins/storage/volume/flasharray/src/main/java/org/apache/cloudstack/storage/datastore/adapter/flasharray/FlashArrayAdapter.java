@@ -211,6 +211,51 @@ public class FlashArrayAdapter implements ProviderAdapter {
     }
 
     @Override
+    public void disconnectAll(ProviderAdapterContext context, ProviderAdapterDataObject dataObject) {
+        removeVlunsAll(context, pod, dataObject.getExternalName());
+    }
+
+    @Override
+    public Boolean isHostWritingToStorage(ProviderAdapterContext context, String hostname, long windowInSeconds) {
+        FlashArrayHost host = getHost(hostname);
+        if (host == null) {
+            // no host object on the array: we cannot say whether the host is writing, so report unknown
+            return null;
+        }
+        try {
+            // Look at the host's write performance across the window [now - windowInSeconds, now] rather than a
+            // single instant, so a momentary I/O lull on a busy host is not mistaken for inactivity. The host is
+            // considered writing if any sample in the window shows writes.
+            long endTime = System.currentTimeMillis();
+            long startTime = endTime - (windowInSeconds * 1000L);
+            FlashArrayList<FlashArrayHostPerformance> list = GET(
+                    "/hosts/performance?names=" + host.getName() + "&start_time=" + startTime + "&end_time=" + endTime,
+                    new TypeReference<FlashArrayList<FlashArrayHostPerformance>>() {
+                    });
+            if (list == null || list.getItems() == null || list.getItems().isEmpty()) {
+                return null;
+            }
+            boolean sawMetric = false;
+            for (FlashArrayHostPerformance perf : list.getItems()) {
+                Long writesPerSec = perf.getWritesPerSec();
+                Long writeBytesPerSec = perf.getWriteBytesPerSec();
+                if (writesPerSec != null || writeBytesPerSec != null) {
+                    sawMetric = true;
+                }
+                if ((writesPerSec != null && writesPerSec > 0) || (writeBytesPerSec != null && writeBytesPerSec > 0)) {
+                    return true;
+                }
+            }
+            // samples present but all zero => not writing; no usable metric => unknown
+            return sawMetric ? Boolean.FALSE : null;
+        } catch (Exception e) {
+            // conservative: on any error the caller must not conclude the host is dead
+            logger.debug("Unable to read host [{}] performance from FlashArray [{}]: {}", host.getName(), url, e.getMessage());
+            return null;
+        }
+    }
+
+    @Override
     public void delete(ProviderAdapterContext context, ProviderAdapterDataObject dataObject) {
         String fullName = normalizeName(pod, dataObject.getExternalName());
 
