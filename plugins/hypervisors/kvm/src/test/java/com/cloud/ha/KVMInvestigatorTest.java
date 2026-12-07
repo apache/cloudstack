@@ -69,6 +69,7 @@ public class KVMInvestigatorTest {
         PrimaryDataStoreDriver driver = mock(PrimaryDataStoreDriver.class);
         when(dataStoreProviderMgr.getDataStoreProvider("Flash Array")).thenReturn(provider);
         when(provider.getDataStoreDriver()).thenReturn(driver);
+        when(driver.supportsHostStorageActivityCheck()).thenReturn(true);
         when(driver.isHostActiveOnStorage(eq(host), eq(pool), anyLong())).thenReturn(activeVerdict);
         return driver;
     }

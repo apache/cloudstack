@@ -37,6 +37,7 @@ import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 
 import javax.inject.Inject;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -121,28 +122,53 @@ public class KVMInvestigator extends AdapterBase implements Investigator {
     }
 
     /**
-     * Management-side liveness for host-exclusive managed block storage (e.g. Pure FlashArray/FiberChannel):
-     * ask each managed-array pool's driver whether the host is still writing to the array. The array can only
-     * see its own LUNs, so a "no activity" result is trusted as death only when the host has no file-based HA
-     * storage (NFS/SharedMountPoint) whose heartbeat could independently prove the host alive.
-     * @return TRUE if the array shows write activity (host alive); FALSE if it positively shows none and the host
-     *         has no file-based HA storage to fall back on (host dead); null otherwise (caller falls back to the
-     *         agent-side investigation).
+     * Management-side liveness for a host on managed block storage (e.g. Pure FlashArray/FiberChannel): ask each
+     * array-checkable pool's driver whether the host is still writing to the array, evaluating the host's cluster
+     * and zone-wide pools together.
+     *
+     * The verdict is conservative so a live host is never fenced on incomplete evidence:
+     *  - any array pool shows write activity => alive (TRUE);
+     *  - the host is declared dead (FALSE) only when EVERY pool it uses is an array-checkable pool that positively
+     *    reported inactivity - i.e. no active writes, no undetermined array result (e.g. an unreachable array),
+     *    and no other storage (NFS, RBD, local, ...) on which the host could still be alive;
+     *  - anything else => unknown (null), leaving the decision to the agent-side investigation / fencers.
      */
     private Boolean getManagedStorageHostLiveness(Host host) {
+        long activityWindowInSeconds = getActivityCheckWindowInSeconds(host);
+
+        List<StoragePoolVO> pools = new ArrayList<>();
         List<StoragePoolVO> clusterPools = _storagePoolDao.findPoolsInClusters(Collections.singletonList(host.getClusterId()), null);
         List<StoragePoolVO> zonePools = _storagePoolDao.findZoneWideStoragePoolsByHypervisor(host.getDataCenterId(), host.getHypervisorType());
-
-        long activityWindowInSeconds = getActivityCheckWindowInSeconds(host);
-        Boolean arrayActive = checkHostActivityOnManagedStoragePools(host, clusterPools, activityWindowInSeconds);
-        if (arrayActive == null) {
-            arrayActive = checkHostActivityOnManagedStoragePools(host, zonePools, activityWindowInSeconds);
+        if (clusterPools != null) {
+            pools.addAll(clusterPools);
+        }
+        if (zonePools != null) {
+            pools.addAll(zonePools);
         }
 
-        if (Boolean.TRUE.equals(arrayActive)) {
-            return true;
+        boolean anyArrayInactive = false;
+        boolean anyArrayUnknown = false;
+        boolean anyOtherStorage = false;
+
+        for (StoragePoolVO pool : pools) {
+            PrimaryDataStoreDriver driver = getPrimaryStoreDriver(pool);
+            if (driver != null && pool.isManaged() && driver.supportsHostStorageActivityCheck()) {
+                Boolean active = driver.isHostActiveOnStorage(host, pool, activityWindowInSeconds);
+                if (Boolean.TRUE.equals(active)) {
+                    return true;
+                } else if (Boolean.FALSE.equals(active)) {
+                    anyArrayInactive = true;
+                } else {
+                    anyArrayUnknown = true;
+                }
+            } else {
+                // Not an array-checkable pool (NFS/SharedMountPoint/RBD/local/...): the host could be alive on
+                // this storage, so the array verdict must not be trusted as death.
+                anyOtherStorage = true;
+            }
         }
-        if (Boolean.FALSE.equals(arrayActive) && !storageSupportsHA(clusterPools) && !storageSupportsHA(zonePools)) {
+
+        if (anyArrayInactive && !anyArrayUnknown && !anyOtherStorage) {
             return false;
         }
         return null;
@@ -160,29 +186,10 @@ public class KVMInvestigator extends AdapterBase implements Investigator {
         return window != null ? window : 360L;
     }
 
-    private Boolean checkHostActivityOnManagedStoragePools(Host host, List<StoragePoolVO> pools, long activityWindowInSeconds) {
-        if (pools == null) {
-            return null;
-        }
-        boolean anyPositivelyInactive = false;
-        for (StoragePoolVO pool : pools) {
-            if (!pool.isManaged()) {
-                // Non-managed pools (e.g. NFS/SharedMountPoint) are not host-exclusive and are investigated
-                // through the agent-side heartbeat path, not the storage array.
-                continue;
-            }
-            DataStoreProvider storeProvider = dataStoreProviderMgr.getDataStoreProvider(pool.getStorageProviderName());
-            DataStoreDriver storeDriver = storeProvider != null ? storeProvider.getDataStoreDriver() : null;
-            if (storeDriver instanceof PrimaryDataStoreDriver) {
-                Boolean active = ((PrimaryDataStoreDriver) storeDriver).isHostActiveOnStorage(host, pool, activityWindowInSeconds);
-                if (Boolean.TRUE.equals(active)) {
-                    return true;
-                } else if (Boolean.FALSE.equals(active)) {
-                    anyPositivelyInactive = true;
-                }
-            }
-        }
-        return anyPositivelyInactive ? Boolean.FALSE : null;
+    private PrimaryDataStoreDriver getPrimaryStoreDriver(StoragePoolVO pool) {
+        DataStoreProvider storeProvider = dataStoreProviderMgr.getDataStoreProvider(pool.getStorageProviderName());
+        DataStoreDriver storeDriver = storeProvider != null ? storeProvider.getDataStoreDriver() : null;
+        return storeDriver instanceof PrimaryDataStoreDriver ? (PrimaryDataStoreDriver) storeDriver : null;
     }
 
     private boolean storageSupportsHA(List<StoragePoolVO> pools) {
