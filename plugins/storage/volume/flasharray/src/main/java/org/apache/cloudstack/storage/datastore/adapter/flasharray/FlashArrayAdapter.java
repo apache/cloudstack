@@ -27,6 +27,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -77,6 +78,8 @@ public class FlashArrayAdapter implements ProviderAdapter {
     protected Logger logger = LogManager.getLogger(getClass());
 
     public static final String HOSTGROUP = "hostgroup";
+    // Safety cap on performance result pages followed by isHostWritingToStorage, to bound a host-liveness check.
+    private static final int MAX_PERFORMANCE_PAGES = 50;
     public static final String STORAGE_POD = "pod";
     public static final String KEY_TTL = "keyttl";
     public static final String CONNECT_TIMEOUT_MS = "connectTimeoutMs";
@@ -212,7 +215,40 @@ public class FlashArrayAdapter implements ProviderAdapter {
 
     @Override
     public void disconnectAll(ProviderAdapterContext context, ProviderAdapterDataObject dataObject) {
-        removeVlunsAll(context, pod, dataObject.getExternalName());
+        String volumeName = normalizeName(pod, dataObject.getExternalName());
+        // This is a storage fence, so it must not silently succeed while a host still has access: listing
+        // failures are propagated (not swallowed), every connection is removed (not just the first host-group),
+        // and the result is re-verified so HA aborts the restart if the fence cannot be confirmed.
+        for (FlashArrayConnection conn : getVolumeConnections(volumeName)) {
+            if (conn.getHostGroup() != null && conn.getHostGroup().getName() != null) {
+                DELETE("/connections?host_group_names=" + conn.getHostGroup().getName() + "&volume_names=" + volumeName);
+            } else if (conn.getHost() != null && conn.getHost().getName() != null) {
+                DELETE("/connections?host_names=" + conn.getHost().getName() + "&volume_names=" + volumeName);
+            }
+        }
+        List<FlashArrayConnection> remaining = getVolumeConnections(volumeName);
+        if (!remaining.isEmpty()) {
+            throw new CloudRuntimeException("Failed to detach volume [" + volumeName + "] from all hosts on FlashArray ["
+                    + url + "]: " + remaining.size() + " connection(s) remain");
+        }
+    }
+
+    /**
+     * Returns the host/host-group connections for a volume. An empty list means the volume no longer exists on
+     * the array (nothing to detach); any other error is propagated so a storage fence cannot silently succeed.
+     */
+    private List<FlashArrayConnection> getVolumeConnections(String volumeName) {
+        try {
+            FlashArrayList<FlashArrayConnection> list = GET("/connections?volume_names=" + volumeName,
+                    new TypeReference<FlashArrayList<FlashArrayConnection>>() {
+                    });
+            return list != null && list.getItems() != null ? list.getItems() : new ArrayList<>();
+        } catch (CloudRuntimeException e) {
+            if (e.toString().contains("Bad Request")) {
+                return new ArrayList<>();
+            }
+            throw e;
+        }
     }
 
     @Override
@@ -225,26 +261,38 @@ public class FlashArrayAdapter implements ProviderAdapter {
         try {
             // Look at the host's write performance across the window [now - windowInSeconds, now] rather than a
             // single instant, so a momentary I/O lull on a busy host is not mistaken for inactivity. The host is
-            // considered writing if any sample in the window shows writes.
+            // considered writing if any sample in the window shows writes. All result pages are followed, so a
+            // later page carrying writes is not missed.
             long endTime = System.currentTimeMillis();
             long startTime = endTime - (windowInSeconds * 1000L);
-            FlashArrayList<FlashArrayHostPerformance> list = GET(
-                    "/hosts/performance?names=" + host.getName() + "&start_time=" + startTime + "&end_time=" + endTime,
-                    new TypeReference<FlashArrayList<FlashArrayHostPerformance>>() {
-                    });
-            if (list == null || list.getItems() == null || list.getItems().isEmpty()) {
-                return null;
-            }
+            String basePath = "/hosts/performance?names=" + host.getName() + "&start_time=" + startTime + "&end_time=" + endTime;
             boolean sawMetric = false;
-            for (FlashArrayHostPerformance perf : list.getItems()) {
-                Long writesPerSec = perf.getWritesPerSec();
-                Long writeBytesPerSec = perf.getWriteBytesPerSec();
-                if (writesPerSec != null || writeBytesPerSec != null) {
-                    sawMetric = true;
+            String continuationToken = null;
+            int page = 0;
+            do {
+                String path = continuationToken != null ? basePath + "&continuation_token=" + continuationToken : basePath;
+                FlashArrayList<FlashArrayHostPerformance> list = GET(path,
+                        new TypeReference<FlashArrayList<FlashArrayHostPerformance>>() {
+                        });
+                if (list == null || list.getItems() == null) {
+                    return null;
                 }
-                if ((writesPerSec != null && writesPerSec > 0) || (writeBytesPerSec != null && writeBytesPerSec > 0)) {
-                    return true;
+                for (FlashArrayHostPerformance perf : list.getItems()) {
+                    Long writesPerSec = perf.getWritesPerSec();
+                    Long writeBytesPerSec = perf.getWriteBytesPerSec();
+                    if (writesPerSec != null || writeBytesPerSec != null) {
+                        sawMetric = true;
+                    }
+                    if ((writesPerSec != null && writesPerSec > 0) || (writeBytesPerSec != null && writeBytesPerSec > 0)) {
+                        return true;
+                    }
                 }
+                continuationToken = Boolean.TRUE.equals(list.getMoreItemsRemaining()) ? list.getContinuationToken() : null;
+            } while (continuationToken != null && ++page < MAX_PERFORMANCE_PAGES);
+
+            if (continuationToken != null) {
+                // more pages remain but we stopped paging: cannot rule out writes, so report unknown
+                return null;
             }
             // samples present but all zero => not writing; no usable metric => unknown
             return sawMetric ? Boolean.FALSE : null;

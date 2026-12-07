@@ -1066,6 +1066,11 @@ public class AdaptiveDataStoreDriverImpl extends CloudStackPrimaryDataStoreDrive
         }
     }
 
+    @Override
+    public boolean supportsHostStorageActivityCheck() {
+        return true;
+    }
+
     ProviderAdapterContext newManagedVolumeContextForVolume(Volume volume) {
         ProviderAdapterContext ctx = new ProviderAdapterContext();
         ctx.setAccountId(volume.getAccountId());

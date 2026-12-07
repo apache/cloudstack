@@ -217,6 +217,17 @@ public interface PrimaryDataStoreDriver extends DataStoreDriver {
     }
 
     /**
+     * Whether this driver can answer {@link #isHostActiveOnStorage(Host, StoragePool, long)} by querying the
+     * storage array for a host's write activity. HA uses this to tell array-checkable pools apart from other
+     * storage (NFS, RBD, local, ...): a host is only declared dead from the array check when every pool it uses
+     * is array-checkable and positively inactive; any non-array pool means the host could be alive on that
+     * storage and the array verdict must not be trusted as death.
+     */
+    default boolean supportsHostStorageActivityCheck() {
+        return false;
+    }
+
+    /**
      * Data store driver needs its grantAccess() method called for volumes in order for them to be used with a host.
      * @return true if we should call grantAccess() to use a volume
      */
