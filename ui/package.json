@@ -23,6 +23,9 @@
     "mail": "dev@cloudstack.apache.org",
     "url": "https://github.com/apache/cloudstack/issues"
   },
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "prebuild": "./prebuild.sh",
     "start": "./node-options-wrapper.sh vue-cli-service lint --no-fix && ./node-options-wrapper.sh vue-cli-service serve",
