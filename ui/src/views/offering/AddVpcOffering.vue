@@ -202,6 +202,44 @@
           </template>
           <a-switch v-model:checked="form.conservemode" />
         </a-form-item>
+        <a-form-item name="publicnetworkrate" ref="publicnetworkrate">
+          <template #label>
+            <tooltip-label :title="$t('label.publicnetworkrate')" :tooltip="apiParams.publicnetworkrate.description"/>
+          </template>
+          <a-input-number
+            style="width: 100%"
+            v-model:value="form.publicnetworkrate"
+            :min="-1"
+            :max="2147483647"
+            :precision="0"
+            :placeholder="apiParams.publicnetworkrate.description"/>
+        </a-form-item>
+        <a-row :guttter="12">
+          <a-col :md="12" :lg="12">
+            <a-form-item name="publicmultiqueuenumber" ref="publicmultiqueuenumber">
+              <template #label>
+                <tooltip-label :title="$t('label.public.multiqueue.number')" :tooltip="apiParams.publicmultiqueuenumber.description"/>
+              </template>
+              <a-input
+                v-model:value="form.publicmultiqueuenumber"
+                :placeholder="apiParams.publicmultiqueuenumber.description"
+                style="width: 75%;"
+              />
+            </a-form-item>
+          </a-col>
+          <a-col :md="12" :lg="12">
+            <a-form-item name="privategatewaymultiqueuenumber" ref="privategatewaymultiqueuenumber">
+              <template #label>
+                <tooltip-label :title="$t('label.private.gateway.multiqueue.number')" :tooltip="apiParams.privategatewaymultiqueuenumber.description"/>
+              </template>
+              <a-input
+                v-model:value="form.privategatewaymultiqueuenumber"
+                :placeholder="apiParams.privategatewaymultiqueuenumber.description"
+                style="width: 75%;"
+              />
+            </a-form-item>
+          </a-col>
+        </a-row>
         <a-form-item name="ispublic" ref="ispublic" :label="$t('label.ispublic')" v-if="isAdmin()">
           <a-switch v-model:checked="form.ispublic" />
         </a-form-item>
@@ -274,6 +312,7 @@ import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
 import { isAdmin } from '@/role'
 import { mixinForm } from '@/utils/mixin'
+import { validateMultiqueueValue } from '@/utils/network'
 import CheckBoxSelectPair from '@/components/CheckBoxSelectPair'
 import ResourceIcon from '@/components/view/ResourceIcon'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
@@ -376,7 +415,9 @@ export default {
             }
             return Promise.resolve()
           }
-        }]
+        }],
+        publicmultiqueuenumber: [{ type: 'number', validator: validateMultiqueueValue }],
+        privategatewaymultiqueuenumber: [{ type: 'number', validator: validateMultiqueueValue }]
       })
     },
     fetchData () {
@@ -740,6 +781,9 @@ export default {
         }
         params.networkmode = values.networkmode
         params.conservemode = values.conservemode
+        if (values.publicnetworkrate !== undefined && values.publicnetworkrate !== null) {
+          params.publicnetworkrate = values.publicnetworkrate
+        }
         if (!values.forVpc) {
           params.specifyasnumber = values.specifyasnumber
         }
@@ -761,6 +805,8 @@ export default {
         if (values.enable) {
           params.enable = values.enable
         }
+        params.publicmultiqueuenumber = values.publicmultiqueuenumber
+        params.privategatewaymultiqueuenumber = values.privategatewaymultiqueuenumber
         postAPI('createVPCOffering', params).then(json => {
           this.$message.success(`${this.$t('message.create.vpc.offering')}: ` + values.name)
           this.$emit('refresh-data')
