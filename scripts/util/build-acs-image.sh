@@ -656,8 +656,8 @@ make_sha512sums() {
   local -A mine=()
   local -a names=()
   for f in "$(basename "$WORK_IMAGE")" "$OUT_BASE.vhd" "$OUT_BASE.ova" "$OUT_BASE-xen.vhd.bz2"; do
-    [ -f "$OUTDIR/$f" ] || continue
     mine[$f]=1
+    [ -f "$OUTDIR/$f" ] || continue
     names+=("$f")
   done
   [ ${#names[@]} -gt 0 ] || return 0
