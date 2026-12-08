@@ -521,11 +521,15 @@ public abstract class MultipathSCSIAdapterBase implements StorageAdaptor {
     }
 
     boolean hasActivePath(String path) {
-        Script pathTest = new Script("/bin/bash", LOGGER);
-        pathTest.add("-c");
-        pathTest.add(String.format("multipath -ll '%s' 2>/dev/null | grep -q 'active ready'", path));
-        pathTest.execute();
-        return pathTest.getExitValue() == 0;
+        // Run multipath directly, not through a shell, so the path is passed as a single argument
+        Script pathTest = new Script("multipath", LOGGER);
+        pathTest.add("-ll", path);
+        OutputInterpreter.AllLinesParser parser = new OutputInterpreter.AllLinesParser();
+        String result = pathTest.execute(parser);
+        if (result != null || parser.getLines() == null) {
+            return false;
+        }
+        return parser.getLines().contains("active ready");
     }
 
     long getPhysicalDiskSize(String diskPath) {
