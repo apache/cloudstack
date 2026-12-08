@@ -20,6 +20,9 @@ engine:
   env:
     COPILOT_PROVIDER_BASE_URL: https://llm.apache.org/v1
     COPILOT_PROVIDER_API_KEY: ${{ secrets.LLMAO_API_KEY }}
+    # qwen3.8-27b's window is 131,072 tokens. Set the budget well below it: Copilot compacts at
+    # ~80% of this value, and one batch of tool results can add ~40k tokens before compaction finishes.
+    COPILOT_PROVIDER_MAX_PROMPT_TOKENS: "96000"
 
 # qwen3.8-27b isn't in gh-aw's pricing catalog, and the AI-credit budget rejects unpriced
 # models. The ASF endpoint is free; this nominal $/1M rate keeps the budget as a runaway cap.
@@ -29,8 +32,9 @@ models:
     output: 0.5
 
 # llm.apache.org doesn't report cached prompt tokens, so every turn counts as a cache miss
-# and the default limit of 5 consecutive misses kills the run on turn 6.
-max-turn-cache-misses: 1000
+# and the default limit of 5 consecutive misses kills the run on turn 6. 500 matches the
+# max-turns default, so this guard can't stop a run before the turn cap does.
+max-turn-cache-misses: 500
 
 # qwen3.8-27b takes ~80s to its first answer token, so the 10m detection default is too tight
 jobs:
