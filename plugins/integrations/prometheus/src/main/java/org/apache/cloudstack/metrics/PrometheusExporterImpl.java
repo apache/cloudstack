@@ -513,9 +513,13 @@ public class PrometheusExporterImpl extends ManagerBase implements PrometheusExp
         }
     }
 
+    /**
+     * Adds the health check results of the running virtual routers in a zone; results of stopped or destroyed routers
+     * are stale. The router lookup doesn't join router_network_ref, so VPC routers without tiers are included and
+     * routers on several networks appear once. The results of all routers are fetched in one query. A row without a
+     * last update time gets a result but no last check sample.
+     */
     protected void addVirtualRouterHealthCheckMetrics(final List<Item> metricsList, final long dcId, final String zoneName, final String zoneUuid) {
-        // only running virtual routers; results of stopped or destroyed routers are stale. This lookup doesn't join
-        // router_network_ref, so VPC routers without tiers are included and routers on several networks appear once.
         List<DomainRouterVO> routers = domainRouterDao.listRunningByDataCenter(dcId);
         if (CollectionUtils.isEmpty(routers)) {
             return;
@@ -526,7 +530,6 @@ public class PrometheusExporterImpl extends ManagerBase implements PrometheusExp
         if (runningRouters.isEmpty()) {
             return;
         }
-        // one query for all routers in the zone instead of one per router
         List<RouterHealthCheckResultVO> checks = routerHealthCheckResultDao.getHealthCheckResults(new ArrayList<>(runningRouters.keySet()));
         if (checks == null) {
             return;
@@ -1245,22 +1248,24 @@ public class PrometheusExporterImpl extends ManagerBase implements PrometheusExp
         return value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n");
     }
 
-    class ItemVRHealthCheckResult extends Item {
+    /**
+     * One sample of a virtual router health check. The result and the last check time are separate metric families,
+     * because HELP and TYPE are written per {@link Item#name}, so they share the labels but not the item.
+     */
+    abstract class ItemVRHealthCheck extends Item {
         String zoneName;
         String routerName;
         String checkName;
         String checkType;
-        int result;
+        long value;
 
-        public ItemVRHealthCheckResult(String zn, String rn, String cn, String ct, int res) {
-            super("cloudstack_virtualrouter_healthcheck_result",
-                    "Virtual Router Health Check result (1=success, 0=failure/unknown)",
-                    "gauge");
+        ItemVRHealthCheck(String metricName, String metricHelp, String zn, String rn, String cn, String ct, long val) {
+            super(metricName, metricHelp, "gauge");
             zoneName = zn;
             routerName = rn;
             checkName = cn;
             checkType = ct;
-            result = res;
+            value = val;
         }
 
         @Override
@@ -1268,34 +1273,23 @@ public class PrometheusExporterImpl extends ManagerBase implements PrometheusExp
             return String.format(
                     "%s{checkname=\"%s\",checktype=\"%s\",zone=\"%s\",virtualrouter=\"%s\"} %d",
                     name, escapeLabelValue(checkName), escapeLabelValue(checkType), escapeLabelValue(zoneName),
-                    escapeLabelValue(routerName), result);
+                    escapeLabelValue(routerName), value);
         }
     }
 
-    class ItemVRHealthCheckLastCheck extends Item {
-        String zoneName;
-        String routerName;
-        String checkName;
-        String checkType;
-        long lastCheckEpochSeconds;
+    class ItemVRHealthCheckResult extends ItemVRHealthCheck {
+        public ItemVRHealthCheckResult(String zn, String rn, String cn, String ct, int res) {
+            super("cloudstack_virtualrouter_healthcheck_result",
+                    "Virtual Router Health Check result (1=success, 0=failure/unknown)",
+                    zn, rn, cn, ct, res);
+        }
+    }
 
-        public ItemVRHealthCheckLastCheck(String zn, String rn, String cn, String ct, long ts) {
+    class ItemVRHealthCheckLastCheck extends ItemVRHealthCheck {
+        public ItemVRHealthCheckLastCheck(String zn, String rn, String cn, String ct, long epochSeconds) {
             super("cloudstack_virtualrouter_healthcheck_lastcheck",
                     "Virtual Router Health Check last check timestamp (Unix seconds)",
-                    "gauge");
-            zoneName = zn;
-            routerName = rn;
-            checkName = cn;
-            checkType = ct;
-            lastCheckEpochSeconds = ts;
-        }
-
-        @Override
-        public String toMetricsString() {
-            return String.format(
-                    "%s{checkname=\"%s\",checktype=\"%s\",zone=\"%s\",virtualrouter=\"%s\"} %d",
-                    name, escapeLabelValue(checkName), escapeLabelValue(checkType), escapeLabelValue(zoneName),
-                    escapeLabelValue(routerName), lastCheckEpochSeconds);
+                    zn, rn, cn, ct, epochSeconds);
         }
     }
 }
