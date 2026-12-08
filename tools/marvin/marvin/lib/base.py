@@ -5846,13 +5846,20 @@ class InstanceBootGroupReadinessRule:
         if enabled is not None:
             cmd.enabled = enabled
         if details is not None:
-            cmd.details = details
+            # details is a map-type API param -- marvin's request serializer
+            # (cloudstackConnection.__sanitizeCmd) only flattens a map param into
+            # details[0].key=.../details[0].value=... when it's given as a list
+            # containing one dict; a bare dict is left untouched and corrupts the
+            # request signature instead.
+            cmd.details = [details]
         return InstanceBootGroupReadinessRule(apiclient.createInstanceBootGroupReadinessRule(cmd).__dict__)
 
     def update(self, apiclient, **kwargs):
         """Updates the readiness rule"""
         cmd = updateInstanceBootGroupReadinessRule.updateInstanceBootGroupReadinessRuleCmd()
         cmd.id = self.id
+        if "details" in kwargs and kwargs["details"] is not None:
+            kwargs["details"] = [kwargs["details"]]
         [setattr(cmd, k, v) for k, v in list(kwargs.items())]
         return apiclient.updateInstanceBootGroupReadinessRule(cmd)
 

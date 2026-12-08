@@ -419,7 +419,15 @@ class TestInstanceBootGroup(cloudstackTestCase):
         except Exception as e:
             msg = str(e)
             self.assertTrue(msg.startswith("Job failed"), "Check the failure was the async job itself, not something else: %s" % msg)
-            self.assertIn("failed readiness after", msg, "Check the job failed for the expected reason (exhausted readiness retries)")
+            # With maxRetryAttempts=1 the per-VM exhaustion check and the tier's own overall
+            # maxWaitMs deadline land on the exact same instant (no spare retry leaves any slack
+            # between them), so either message is a legitimate, race-dependent way for this to
+            # surface -- both mean the same thing: the job failed once the retry/timeout budget
+            # was exhausted, not instantly and not forever.
+            self.assertTrue(
+                "failed readiness after" in msg or "did not become ready within the maximum wait" in msg,
+                "Check the job failed for the expected reason (exhausted readiness retries): %s" % msg
+            )
 
         vm1 = VirtualMachine.list(self.apiclient, id=vm1.id)[0]
         self.assertEqual(vm1.state, 'Running', "Check tier0 VM did start; only its readiness check kept failing")
