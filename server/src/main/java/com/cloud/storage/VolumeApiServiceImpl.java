@@ -3585,6 +3585,23 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         return false;
     }
 
+    /**
+     * Marks the volume as detached, only if it is still attached to the given VM.
+     * The host has already been told to unplug the disk by this point, so when the volume moved to another VM the
+     * rest of the detach is skipped: revoking access or publishing a detach event would no longer be true.
+     *
+     * @return false if the volume is no longer attached to the given VM and was left unchanged
+     */
+    protected boolean markVolumeDetachedIfStillAttached(Volume volume, VMInstanceVO vm) {
+        if (_volsDao.detachVolume(volume.getId(), vm.getId())) {
+            return true;
+        }
+        Volume current = _volsDao.findById(volume.getId());
+        logger.warn("Volume {} is no longer attached to VM {} (its attachment now points at VM id {}); leaving it unchanged",
+                volume, vm, current == null ? null : current.getInstanceId());
+        return false;
+    }
+
     private Volume orchestrateDetachVolumeFromVM(long vmId, long volumeId) {
         Volume volume = _volsDao.findById(volumeId);
         VMInstanceVO vm = _vmInstanceDao.findById(vmId);
@@ -3642,14 +3659,8 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         }
 
         if (!sendCommand || (answer != null && answer.getResult())) {
-            // Mark the volume as detached, only if it is still attached to this VM. The host has already been told to
-            // unplug the disk by this point, so the remainder of this block is deliberately skipped when the volume
-            // moved: revoking access or publishing a detach event would assert something that is no longer true.
-            if (!_volsDao.detachVolume(volume.getId(), vmId)) {
-                Volume current = _volsDao.findById(volumeId);
-                logger.warn("Volume {} is no longer attached to VM {} (its attachment now points at VM id {}); leaving it unchanged",
-                        volume, vm, current == null ? null : current.getInstanceId());
-                return current;
+            if (!markVolumeDetachedIfStillAttached(volume, vm)) {
+                return _volsDao.findById(volumeId);
             }
 
             if (answer != null) {
