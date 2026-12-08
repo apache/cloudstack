@@ -1952,6 +1952,114 @@ public class VolumeApiServiceImplTest {
             verify(volumeServiceMock, times(0)).resize(any(VolumeInfo.class));
         }
     }
+
+    @Test
+    public void testResizeVolumeToSameSizeWithNewDiskOfferingPublishesUsageEvent() throws ResourceAllocationException, ExecutionException, InterruptedException {
+        ResizeVolumeCmd cmd = new ResizeVolumeCmd();
+        ReflectionTestUtils.setField(cmd, "id", volumeMockId);
+        ReflectionTestUtils.setField(cmd, "newDiskOfferingId", newDiskOfferingMockId);
+
+        testResizeVolumeSetup();
+
+        when(volumeVoMock.getSize()).thenReturn(newVolumeSizeMock);
+        when(newDiskOfferingMock.getId()).thenReturn(newDiskOfferingMockId);
+        when(storageMgr.storagePoolHasEnoughSpaceForResize(any(), nullable(Long.class), nullable(Long.class))).thenReturn(true);
+        doReturn(volumeVoMock).when(volumeApiServiceImpl).updateDiskOfferingAndPublishUsageEvent(volumeMockId, newDiskOfferingMockId);
+
+        volumeApiServiceImpl.resizeVolume(cmd);
+
+        verify(volumeApiServiceImpl).updateDiskOfferingAndPublishUsageEvent(volumeMockId, newDiskOfferingMockId);
+        verify(volumeServiceMock, times(0)).resize(any(VolumeInfo.class));
+    }
+
+    @Test
+    public void updateDiskOfferingAndPublishUsageEventTestDiskOfferingChanged() {
+        VolumeVO updatedVolume = mock(VolumeVO.class);
+        when(volumeDaoMock.findById(volumeMockId)).thenReturn(volumeVoMock, updatedVolume);
+        when(volumeVoMock.getDiskOfferingId()).thenReturn(diskOfferingMockId);
+        doNothing().when(volumeApiServiceImpl).publishVolumeResizeUsageEvent(updatedVolume);
+
+        VolumeVO result = volumeApiServiceImpl.updateDiskOfferingAndPublishUsageEvent(volumeMockId, newDiskOfferingMockId);
+
+        Assert.assertEquals(updatedVolume, result);
+        verify(volumeDaoMock).updateDiskOffering(volumeMockId, newDiskOfferingMockId);
+        verify(volumeApiServiceImpl).publishVolumeResizeUsageEvent(updatedVolume);
+    }
+
+    @Test
+    public void updateDiskOfferingAndPublishUsageEventTestDiskOfferingUnchanged() {
+        when(volumeDaoMock.findById(volumeMockId)).thenReturn(volumeVoMock);
+        when(volumeVoMock.getDiskOfferingId()).thenReturn(diskOfferingMockId);
+
+        volumeApiServiceImpl.updateDiskOfferingAndPublishUsageEvent(volumeMockId, diskOfferingMockId);
+
+        verify(volumeDaoMock).updateDiskOffering(volumeMockId, diskOfferingMockId);
+        verify(volumeApiServiceImpl, times(0)).publishVolumeResizeUsageEvent(any());
+    }
+
+    @Test
+    public void publishVolumeResizeUsageEventTestUsesCurrentDiskOfferingAndSize() {
+        when(volumeVoMock.getAccountId()).thenReturn(1L);
+        when(volumeVoMock.getDataCenterId()).thenReturn(2L);
+        when(volumeVoMock.getId()).thenReturn(volumeMockId);
+        when(volumeVoMock.getName()).thenReturn("vol");
+        when(volumeVoMock.getDiskOfferingId()).thenReturn(newDiskOfferingMockId);
+        when(volumeVoMock.getTemplateId()).thenReturn(null);
+        when(volumeVoMock.getSize()).thenReturn(newVolumeSizeMock);
+        when(volumeVoMock.getUuid()).thenReturn("uuid");
+
+        try (MockedStatic<UsageEventUtils> usageEventUtilsMocked = Mockito.mockStatic(UsageEventUtils.class)) {
+            volumeApiServiceImpl.publishVolumeResizeUsageEvent(volumeVoMock);
+
+            usageEventUtilsMocked.verify(() -> UsageEventUtils.publishUsageEvent(EventTypes.EVENT_VOLUME_RESIZE, 1L, 2L, volumeMockId, "vol",
+                    newDiskOfferingMockId, null, newVolumeSizeMock, Volume.class.getName(), "uuid"));
+        }
+    }
+
+    private void changeDiskOfferingToSameSizeSetup(Volume.State state) {
+        when(volumeDaoMock.findById(volumeMockId)).thenReturn(volumeVoMock);
+        when(volumeVoMock.getId()).thenReturn(volumeMockId);
+        when(volumeVoMock.getState()).thenReturn(state);
+        when(volumeVoMock.getSize()).thenReturn(newVolumeSizeMock);
+        when(_diskOfferingDao.findByIdIncludingRemoved(diskOfferingMockId)).thenReturn(diskOfferingMock);
+        when(_diskOfferingDao.findById(newDiskOfferingMockId)).thenReturn(newDiskOfferingMock);
+        lenient().when(newDiskOfferingMock.getId()).thenReturn(newDiskOfferingMockId);
+        doNothing().when(volumeApiServiceImpl).validateVolumeResizeWithNewDiskOfferingAndLoad(any(), any(), any(), any(), any(), any(), any());
+        when(volumeDataFactoryMock.getVolume(volumeMockId)).thenReturn(Mockito.mock(VolumeInfo.class));
+    }
+
+    @Test
+    public void changeDiskOfferingForVolumeInternalTestSameSizeNoMigrationPublishesUsageEvent() throws ResourceAllocationException {
+        changeDiskOfferingToSameSizeSetup(Volume.State.Ready);
+        when(volumeVoMock.getDiskOfferingId()).thenReturn(diskOfferingMockId);
+        Long poolId = 11L;
+        when(volumeVoMock.getPoolId()).thenReturn(poolId);
+        StoragePoolVO storagePool = Mockito.mock(StoragePoolVO.class);
+        when(storagePool.getId()).thenReturn(poolId);
+        when(primaryDataStoreDaoMock.findById(poolId)).thenReturn(storagePool);
+        Pair<List<? extends StoragePool>, List<? extends StoragePool>> poolsPair = new Pair<>(List.of(storagePool), List.of(storagePool));
+        when(managementService.listStoragePoolsForSystemMigrationOfVolume(anyLong(), anyLong(), anyLong(), nullable(Long.class), nullable(Long.class), anyBoolean(), anyBoolean())).thenReturn(poolsPair);
+        doReturn(volumeVoMock).when(volumeApiServiceImpl).updateDiskOfferingAndPublishUsageEvent(volumeMockId, newDiskOfferingMockId);
+
+        volumeApiServiceImpl.changeDiskOfferingForVolumeInternal(volumeMockId, newDiskOfferingMockId, newVolumeSizeMock, null, null, false, false);
+
+        verify(volumeApiServiceImpl).updateDiskOfferingAndPublishUsageEvent(volumeMockId, newDiskOfferingMockId);
+        verify(volumeApiServiceImpl, times(0)).migrateVolume(any());
+        verify(volumeServiceMock, times(0)).resize(any(VolumeInfo.class));
+    }
+
+    @Test
+    public void changeDiskOfferingForVolumeInternalTestAllocatedSameSizePublishesUsageEvent() throws ResourceAllocationException {
+        changeDiskOfferingToSameSizeSetup(Volume.State.Allocated);
+        when(volumeVoMock.getDiskOfferingId()).thenReturn(diskOfferingMockId, newDiskOfferingMockId);
+        doNothing().when(volumeApiServiceImpl).publishVolumeResizeUsageEvent(volumeVoMock);
+
+        volumeApiServiceImpl.changeDiskOfferingForVolumeInternal(volumeMockId, newDiskOfferingMockId, newVolumeSizeMock, null, null, false, false);
+
+        verify(volumeVoMock).setDiskOfferingId(newDiskOfferingMockId);
+        verify(volumeApiServiceImpl).publishVolumeResizeUsageEvent(volumeVoMock);
+    }
+
     private UserVmVO getMockedVm() {
         UserVmVO vm = Mockito.mock(UserVmVO.class);
         Mockito.when(vm.getId()).thenReturn(1L);
