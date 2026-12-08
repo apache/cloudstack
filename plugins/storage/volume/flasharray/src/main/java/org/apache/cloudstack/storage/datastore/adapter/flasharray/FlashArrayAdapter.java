@@ -682,8 +682,15 @@ public class FlashArrayAdapter implements ProviderAdapter {
     }
 
     String legacyLoginFailureMessage(int statusCode, String arrayMessage) {
-        String msg = "Authentication to FlashArray [" + url + "] with user [" + username
-                + "] failed, check the username and password configured for this storage pool (HTTP " + statusCode;
+        String msg;
+        if (statusCode == 403) {
+            // the credentials were accepted but the user is not allowed to create an api token
+            msg = "Authorization to FlashArray [" + url + "] with user [" + username
+                    + "] failed, check that this user is allowed to create an api token (HTTP " + statusCode;
+        } else {
+            msg = "Authentication to FlashArray [" + url + "] with user [" + username
+                    + "] failed, check the username and password configured for this storage pool (HTTP " + statusCode;
+        }
         if (arrayMessage != null && !arrayMessage.isBlank()) {
             msg += ": " + arrayMessage.trim();
         }

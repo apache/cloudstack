@@ -42,4 +42,14 @@ public class FlashArrayAdapterLoginTest {
         Assert.assertTrue(msg.contains("check the username and password"));
         Assert.assertTrue(msg.endsWith("(HTTP 401)"));
     }
+
+    @Test
+    public void forbiddenUserSaysToCheckPermissions() {
+        String msg = adapter.legacyLoginFailureMessage(403, "{\"msg\": \"forbidden\"}");
+
+        Assert.assertTrue(msg.contains("Authorization"));
+        Assert.assertTrue(msg.contains("allowed to create an api token"));
+        Assert.assertFalse(msg.contains("check the username and password"));
+        Assert.assertTrue(msg.contains("HTTP 403"));
+    }
 }
