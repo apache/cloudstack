@@ -35,11 +35,11 @@ from marvin.lib.base import (Account,
                              Volume,
                              Snapshot,
                              Template,
+                             SecurityGroup,
                              StoragePool)
 from marvin.lib.common import (get_domain,
                                get_zone,
-                               get_template,
-                               list_disk_offering)
+                               get_template)
 from marvin.lib.decoratorGenerators import skipTestIf
 from marvin.codes import FAILED, PASS
 from nose.plugins.attrib import attr
@@ -88,9 +88,14 @@ class TestSnapshotCopy(cloudstackTestCase):
 
         cls.storpool_pool = None
         for pool in cls.pools:
-            if pool.provider == "StorPool" and pool.zoneid != cls.zone.id:
+            if pool.provider == "StorPool" and pool.zoneid == cls.additional_zone.id:
                 cls.storpool_pool = pool
                 break
+
+        if cls.storpool_pool is None:
+            cls.testsNotSupported = True
+            cls.logger.info("Unsupported: no StorPool primary storage in the additional zone %s" % cls.additional_zone.name)
+            return
 
         template = get_template(
             cls.apiclient,
@@ -98,6 +103,9 @@ class TestSnapshotCopy(cloudstackTestCase):
             cls.services["ostype"])
         if template == FAILED:
             assert False, "get_template() failed to return template with description %s" % cls.services["ostype"]
+
+        # The snapshots are all of cls.virtual_machine's ROOT volume, which is as big as the template
+        cls.root_disk_size = int(math.ceil(template.size / (1024 ** 3)))
 
         # Set Zones and disk offerings
         cls.services["small"]["zoneid"] = cls.zone.id
@@ -110,15 +118,39 @@ class TestSnapshotCopy(cloudstackTestCase):
             domainid=cls.domain.id)
         cls._cleanup.append(cls.account)
 
-        compute_offering_service = cls.services["service_offerings"]["tiny"].copy()
+        cls.helper = StorPoolHelper()
+        # The account's default security group blocks all ingress, so the VMs couldn't be reached over SSH.
+        # Security groups are per account, so the rules apply to the VMs in both zones.
+        if cls.zone.securitygroupsenabled or cls.additional_zone.securitygroupsenabled:
+            securitygroup = SecurityGroup.list(cls.apiclient, account=cls.account.name, domainid=cls.account.domainid)[0]
+            cls.helper.set_securityGroups(cls.apiclient, account=cls.account.name, domainid=cls.account.domainid,
+                                          id=securitygroup.id)
+
+        # Not based on the "tiny" offering: its 128 MB isn't enough for the test template to boot
+        compute_offering_service = {
+            "name": "StorPoolSnapshotCopy-%s" % uuid.uuid4(),
+            "displaytext": "StorPool snapshot copy test",
+            "cpunumber": 1,
+            "cpuspeed": 500,
+            "memory": 512
+        }
         td = TestData()
         cls.testdata = td.testdata
-        cls.helper = StorPoolHelper()
-        cls.disk_offerings  = cls.create_do_if_not_exists(cls.testdata[TestData.diskOfferingCustomAdditionalZone])
+        # Tag the offering with the additional zone's StorPool pool tags, so volumes created with it land on that pool
+        disk_offering_data = dict(cls.testdata[TestData.diskOfferingCustomAdditionalZone])
+        disk_offering_data[TestData.tags] = cls.storpool_pool.tags
+        cls.disk_offerings = DiskOffering.create(cls.apiclient, services=disk_offering_data, custom=True)
+        cls._cleanup.append(cls.disk_offerings)
         cls.service_offering = ServiceOffering.create(
             cls.apiclient,
             compute_offering_service)
         cls._cleanup.append(cls.service_offering)
+        # The VMs in the additional zone need their ROOT volumes on its StorPool pool
+        cls.service_offering_additional_zone = ServiceOffering.create(
+            cls.apiclient,
+            compute_offering_service,
+            tags=cls.storpool_pool.tags)
+        cls._cleanup.append(cls.service_offering_additional_zone)
         cls.services["virtual_machine"]["zoneid"] = cls.zone.id
         cls.services["virtual_machine"]["template"] = template.id
         cls.virtual_machine = VirtualMachine.create(
@@ -130,6 +162,14 @@ class TestSnapshotCopy(cloudstackTestCase):
             mode=cls.services["mode"]
         )
         cls._cleanup.append(cls.virtual_machine)
+
+        # Written before any snapshot is taken, so every VM deployed from a snapshot copy can be checked
+        # for the same data, not only that it boots
+        cls.marker_file = "storpool-snapshot-copy-marker"
+        cls.marker = random_gen(size=100)
+        ssh_client = cls.virtual_machine.get_ssh_client()
+        ssh_client.execute("echo %s > %s && sync" % (cls.marker, cls.marker_file))
+
         cls.volume = Volume.list(
             cls.apiclient,
             virtualmachineid=cls.virtual_machine.id,
@@ -229,7 +269,7 @@ class TestSnapshotCopy(cloudstackTestCase):
         disk_offering_id = None
         if snapshot.volumetype == 'ROOT':
             service = self.services["disk_offering"]
-            service["disksize"] = math.ceil(snapshot.virtualsize/(1024*1024*1024))
+            service["disksize"] = self.root_disk_size
             self.disk_offering = DiskOffering.create(
                 self.apiclient,
                 service
@@ -257,6 +297,8 @@ class TestSnapshotCopy(cloudstackTestCase):
         self.cleanup.append(self.template)
         if self.additional_zone.id != self.template.zoneid:
             self.fail("Template from snapshot not created in the additional zone")
+        self.template.download(self.userapiclient)
+        self.deploy_vm(self.additional_zone.id, templateid=self.template.id)
         return
 
     @skipTestIf("testsNotSupported")
@@ -286,66 +328,76 @@ class TestSnapshotCopy(cloudstackTestCase):
         self.cleanup.append(snapshot)
         self.snapshot_id = snapshot.id
         self.helper.verify_snapshot_copies(self.userapiclient, self.snapshot_id, [self.zone.id, self.additional_zone.id])
-        vm = self.create_volume_from_snapshot_deploy_vm(snapshotid=self.snapshot_id, zoneid=self.additional_zone.id)
+        vm = self.create_volume_from_snapshot_deploy_vm(snapshot, zoneid=self.additional_zone.id)
         time.sleep(420)
         if self.additional_zone.id != vm.zoneid:
             self.fail("VM from snapshot not created in the additional zone")
         return
 
-    def create_volume_from_snapshot_deploy_vm(self, snapshotid, zoneid=None):
+    def create_volume_from_snapshot_deploy_vm(self, snapshot, zoneid=None):
         volume = Volume.create_from_snapshot(
             self.apiclient,
-            snapshot_id=snapshotid,
+            snapshot_id=snapshot.id,
             services=self.services,
             disk_offering=self.disk_offerings.id,
-            size=8,
+            size=self.root_disk_size,
             account=self.account.name,
             domainid=self.account.domainid,
             zoneid=zoneid,
         )
-        virtual_machine = VirtualMachine.create(self.apiclient,
-                                                {"name": "Test-%s" % uuid.uuid4()},
-                                                accountid=self.account.name,
-                                                domainid=self.account.domainid,
-                                                zoneid=zoneid,
-                                                serviceofferingid=self.service_offering.id,
-                                                volumeid=volume.id,
-                                                mode="basic",
-                                                )
-        self.cleanup.append(virtual_machine)
-        try:
-            virtual_machine.get_ssh_client()
-        except Exception as e:
-            self.fail("SSH failed for virtual machine: %s - %s" %
-                      (virtual_machine.ipaddress, e))
+        # Until it becomes the VM's ROOT volume, the volume has to be cleaned up on its own
+        self.cleanup.append(volume)
+        virtual_machine = self.create_vm(zoneid, volumeid=volume.id)
+        # The ROOT volume is expunged together with the VM
+        self.cleanup.remove(volume)
+        self.verify_vm(virtual_machine)
         return virtual_machine
 
     def deploy_vm_from_snapshot(self, snapshot, zoneid=None):
+        return self.deploy_vm(zoneid, snapshotid=snapshot.id)
+
+    def deploy_vm(self, zoneid, **source):
+        virtual_machine = self.create_vm(zoneid, **source)
+        self.verify_vm(virtual_machine)
+        return virtual_machine
+
+    def create_vm(self, zoneid, **source):
         virtual_machine = VirtualMachine.create(self.apiclient,
                                                 {"name": "Test-%s" % uuid.uuid4()},
                                                 accountid=self.account.name,
                                                 domainid=self.account.domainid,
                                                 zoneid=zoneid,
-                                                serviceofferingid=self.service_offering.id,
-                                                snapshotid=snapshot.id,
+                                                serviceofferingid=self.service_offering_additional_zone.id,
                                                 mode="basic",
+                                                **source
                                                 )
         self.cleanup.append(virtual_machine)
+        return virtual_machine
+
+    def verify_vm(self, virtual_machine):
+        self.verify_root_volume_on_additional_zone_storpool(virtual_machine)
+        self.verify_marker(virtual_machine)
+        return virtual_machine
+
+    def verify_root_volume_on_additional_zone_storpool(self, virtual_machine):
+        root_volume = Volume.list(
+            self.apiclient,
+            virtualmachineid=virtual_machine.id,
+            type='ROOT',
+            listall=True
+        )[0]
+        pool = StoragePool.list(self.apiclient, id=root_volume.storageid)[0]
+        self.assertEqual(pool.provider, "StorPool",
+                         "ROOT volume of VM %s is on %s pool %s, not on StorPool" % (virtual_machine.id, pool.provider, pool.name))
+        self.assertEqual(pool.zoneid, self.additional_zone.id,
+                         "ROOT volume of VM %s is on pool %s, which is not in the additional zone" % (virtual_machine.id, pool.name))
+
+    def verify_marker(self, virtual_machine):
         try:
-            virtual_machine.get_ssh_client()
+            ssh_client = virtual_machine.get_ssh_client()
         except Exception as e:
             self.fail("SSH failed for virtual machine: %s - %s" %
                       (virtual_machine.ipaddress, e))
-        return virtual_machine
-
-    @classmethod
-    def create_do_if_not_exists(cls, data):
-        disk_offerings = list_disk_offering(
-            cls.apiclient,
-            name=data["name"]
-        )
-        if disk_offerings is None:
-            disk_offerings = DiskOffering.create(cls.apiclient, services=data, custom=True)
-        else:
-            disk_offerings = disk_offerings[0]
-        return disk_offerings
+        result = ssh_client.execute("cat %s" % self.marker_file)
+        self.assertEqual(result, [self.marker],
+                         "VM %s doesn't have the data written to the source volume before the snapshot" % virtual_machine.id)

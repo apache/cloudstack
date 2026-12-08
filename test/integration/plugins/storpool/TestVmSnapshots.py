@@ -16,6 +16,7 @@
 # under the License.
 
 # Import Local Modules
+import math
 import random
 import time
 
@@ -103,6 +104,8 @@ class TestVmSnapshot(cloudstackTestCase):
             assert False, "get_template() failed to return template\
                     with description %s" % cls.services["ostype"]
 
+        cls.root_disk_size = int(math.ceil(template.size / (1024 ** 3)))
+
         cls.template = template
 
         cls.account = cls.helper.create_account(
@@ -169,7 +172,7 @@ class TestVmSnapshot(cloudstackTestCase):
             domainid=cls.account.domainid,
             serviceofferingid=cls.service_offering_only.id,
             hypervisor=cls.hypervisor,
-            rootdisksize=10
+            rootdisksize=cls.root_disk_size
         )
 
         cls.random_data_0 = random_gen(size=100)

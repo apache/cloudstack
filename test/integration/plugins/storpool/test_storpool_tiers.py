@@ -16,6 +16,7 @@
 # under the License.
 
 import pprint
+import math
 import uuid
 
 from marvin.cloudstackAPI import (listResourceDetails, addResourceDetail, changeOfferingForVolume)
@@ -159,6 +160,8 @@ class TestStorPoolTiers(cloudstackTestCase):
             assert False, "get_template() failed to return template\
                     with description %s" % cls.services["ostype"]
 
+        cls.root_disk_size = int(math.ceil(template.size / (1024 ** 3)))
+
         cls.services["domainid"] = cls.domain.id
         cls.services["small"]["zoneid"] = cls.zone.id
         cls.services["templates"]["ostypeid"] = template.ostypeid
@@ -181,7 +184,7 @@ class TestStorPoolTiers(cloudstackTestCase):
             serviceofferingid=cls.service_offering.id,
             overridediskofferingid=cls.disk_offerings_tier1_tags.id,
             hypervisor=cls.hypervisor,
-            rootdisksize=10
+            rootdisksize=cls.root_disk_size
         )
 
         volume = list_volumes(
@@ -270,7 +273,7 @@ class TestStorPoolTiers(cloudstackTestCase):
             diskofferingid=self.disk_offerings_tier1_template.id,
             size=2,
             hypervisor=self.hypervisor,
-            rootdisksize=10
+            rootdisksize=self.root_disk_size
         )
         volumes = list_volumes(self.apiclient, virtualmachineid=virtual_machine_template_tier1.id, listall=True)
         for v in volumes:
@@ -292,7 +295,7 @@ class TestStorPoolTiers(cloudstackTestCase):
             diskofferingid=self.disk_offerings_tier2_template.id,
             size=2,
             hypervisor=self.hypervisor,
-            rootdisksize=10
+            rootdisksize=self.root_disk_size
         )
         volumes = list_volumes(self.apiclient, virtualmachineid=virtual_machine_template_tier2.id, listall=True)
         for v in volumes:
@@ -315,7 +318,7 @@ class TestStorPoolTiers(cloudstackTestCase):
             diskofferingid=disk_off_id,
             size=2,
             hypervisor=self.hypervisor,
-            rootdisksize=10
+            rootdisksize=self.root_disk_size
         )
         virtual_machine_tier2_tag.stop(self.apiclient, forced=True)
         volumes = list_volumes(self.apiclient, virtualmachineid=virtual_machine_tier2_tag.id, type="DATADISK",
@@ -349,7 +352,7 @@ class TestStorPoolTiers(cloudstackTestCase):
             diskofferingid=disk_off_id,
             size=2,
             hypervisor=self.hypervisor,
-            rootdisksize=10
+            rootdisksize=self.root_disk_size
         )
         virtual_machine_tier2_template.stop(self.apiclient, forced=True)
         volumes = list_volumes(self.apiclient, virtualmachineid=virtual_machine_tier2_template.id, type="DATADISK",
@@ -385,7 +388,7 @@ class TestStorPoolTiers(cloudstackTestCase):
             diskofferingid=disk_off_id,
             size=2,
             hypervisor=self.hypervisor,
-            rootdisksize=10
+            rootdisksize=self.root_disk_size
         )
         virtual_machine_tier2_template.stop(self.apiclient, forced=True)
         volumes = list_volumes(self.apiclient, virtualmachineid=virtual_machine_tier2_template.id, type="DATADISK",
@@ -507,7 +510,7 @@ class TestStorPoolTiers(cloudstackTestCase):
             diskofferingid=self.disk_offerings_tier1_tags.id,
             size=2,
             hypervisor=self.hypervisor,
-            rootdisksize=10
+            rootdisksize=self.root_disk_size
         )
         volumes = list_volumes(self.apiclient, virtualmachineid=virtual_machine_tier1_tag.id, listall=True)
         self.vc_policy_tags(volumes=volumes, vm=virtual_machine_tier1_tag, qos_or_template=self.qos,
@@ -608,6 +611,8 @@ class TestStorPoolTiers(cloudstackTestCase):
                                                     accountid=self.account.name,
                                                     domainid=self.account.domainid,
                                                     serviceofferingid=self.service_offering.id,
+                                                    overridediskofferingid=self.disk_offerings_tier1_tags.id,
+                                                    rootdisksize=self.root_disk_size,
                                                     snapshotid=snapshotid,
                                                     )
             try:
@@ -625,7 +630,7 @@ class TestStorPoolTiers(cloudstackTestCase):
             domainid=self.account.domainid,
             disk_offering=self.disk_offerings_tier1_tags.id,
             zoneid=self.zone.id,
-            size=10
+            size=self.root_disk_size
         )
         virtual_machine = VirtualMachine.create(self.apiclient,
                                                 {"name": "StorPool-%s" % uuid.uuid4()},

@@ -70,6 +70,25 @@ class TestDeployVMFromSnapshotOrVolume(cloudstackTestCase):
 
         cls.services["small"]["zoneid"] = cls.zone.id
 
+        storage_pools_response = list_storage_pools(cls.apiclient,
+                                                    zoneid=cls.zone.id,
+                                                    scope="ZONE",
+                                                    status="Up")
+        if not storage_pools_response:
+            raise unittest.SkipTest("No zone wide storage found. Skipping tests")
+
+        # Without a tag the offerings can't pin the volumes to the zone wide storage,
+        # and the tests would pass on any other pool in the zone
+        cls.zone_wide_storage = None
+        for pool in storage_pools_response:
+            if pool.tags:
+                cls.zone_wide_storage = pool
+                break
+        if cls.zone_wide_storage is None:
+            raise unittest.SkipTest("No zone wide storage with storage tags found. Skipping tests")
+        storage_tag = cls.zone_wide_storage.tags
+        cls.debug("zone wide storage id is %s" % cls.zone_wide_storage.id)
+
         cls._cleanup = []
 
         cls.account = Account.create(
@@ -80,41 +99,24 @@ class TestDeployVMFromSnapshotOrVolume(cloudstackTestCase):
         cls._cleanup.append(cls.account)
         cls.debug(cls.account.id)
 
-        storage_pools_response = list_storage_pools(cls.apiclient,
-                                                    zoneid=cls.zone.id,
-                                                    scope="ZONE",
-                                                    status="Up")
+        cls.service_offering = ServiceOffering.create(
+            cls.apiclient,
+            cls.services["service_offerings"]["small"],
+            tags=storage_tag
+        )
+        cls._cleanup.append(cls.service_offering)
 
-        if storage_pools_response:
-            cls.zone_wide_storage = storage_pools_response[0]
-            storage_tag = None
-            if cls.zone_wide_storage.tags:
-                storage_tag = cls.zone_wide_storage.tags
-
-            cls.debug(
-                "zone wide storage id is %s" %
-                cls.zone_wide_storage.id)
-            cls.service_offering = ServiceOffering.create(
-                cls.apiclient,
-                cls.services["service_offerings"]["small"],
-                tags=storage_tag
-            )
-            cls._cleanup.append(cls.service_offering)
-
-            do = {
-                "name": "do-tags",
-                "displaytext": "Disk offering with tags",
-                "disksize":8,
-                "tags": storage_tag
-            }
-            cls.disk_offering = DiskOffering.create(
-                cls.apiclient,
-                do,
-            )
-            cls._cleanup.append(cls.disk_offering)
-        else:
-            raise unittest.SkipTest("No zone wide storage found. Skipping tests")
-
+        do = {
+            "name": "do-tags",
+            "displaytext": "Disk offering with tags",
+            "disksize":8,
+            "tags": storage_tag
+        }
+        cls.disk_offering = DiskOffering.create(
+            cls.apiclient,
+            do,
+        )
+        cls._cleanup.append(cls.disk_offering)
 
         cls.virtual_machine = VirtualMachine.create(
             cls.apiclient,
@@ -125,6 +127,14 @@ class TestDeployVMFromSnapshotOrVolume(cloudstackTestCase):
             serviceofferingid=cls.service_offering.id,
             mode=cls.services['mode']
         )
+
+        # Written before the snapshot, so the VMs deployed from it (or from volumes and templates made of it)
+        # can be checked for the same data, not only that they boot
+        cls.marker_file = "deploy-from-snapshot-marker"
+        cls.marker = random_gen(size=100)
+        ssh_client = cls.virtual_machine.get_ssh_client()
+        ssh_client.execute("echo %s > %s && sync" % (cls.marker, cls.marker_file))
+
         volume = list_volumes(
             cls.apiclient,
             virtualmachineid=cls.virtual_machine.id,
@@ -255,7 +265,7 @@ class TestDeployVMFromSnapshotOrVolume(cloudstackTestCase):
                                                 mode="basic",
                                                 )
         try:
-            ssh_client = virtual_machine.get_ssh_client()
+            virtual_machine.get_ssh_client()
         except Exception as e:
             self.fail("SSH failed for virtual machine: %s - %s" %
                       (virtual_machine.ipaddress, e))
@@ -271,10 +281,11 @@ class TestDeployVMFromSnapshotOrVolume(cloudstackTestCase):
             root_volume.id,
         )
         VirtualMachine.delete(virtual_machine, self.apiclient, expunge=True)
-        self.deploy_vm_from_snapshot(snapshot)
+        # The VM was deployed from the plain template, so it never had the marker
+        self.deploy_vm_from_snapshot(snapshot, check_marker=False)
 
-    def deploy_vm_from_snapshot(self, snapshot):
-        self.virtual_machine = VirtualMachine.create(self.apiclient,
+    def deploy_vm_from_snapshot(self, snapshot, check_marker=True):
+        virtual_machine = VirtualMachine.create(self.apiclient,
                                                 {"name": "Test-%s" % uuid.uuid4()},
                                                 accountid=self.account.name,
                                                 domainid=self.account.domainid,
@@ -283,12 +294,8 @@ class TestDeployVMFromSnapshotOrVolume(cloudstackTestCase):
                                                 snapshotid=snapshot.id,
                                                 mode="basic",
                                                 )
-        self.cleanup.append(self.virtual_machine)
-        try:
-            ssh_client = self.virtual_machine.get_ssh_client()
-        except Exception as e:
-            self.fail("SSH failed for virtual machine: %s - %s" %
-                      (self.virtual_machine.ipaddress, e))
+        self.cleanup.append(virtual_machine)
+        self.verify_deployed_vm(virtual_machine, check_marker)
 
     def create_volume_from_snapshot_deploy_vm(self, snapshotid):
         volume = Volume.create_from_snapshot(
@@ -300,7 +307,7 @@ class TestDeployVMFromSnapshotOrVolume(cloudstackTestCase):
             domainid=self.account.domainid,
             zoneid=self.zone.id,
         )
-        self.virtual_machine = VirtualMachine.create(self.apiclient,
+        virtual_machine = VirtualMachine.create(self.apiclient,
                                                 {"name": "Test-%s" % uuid.uuid4()},
                                                 accountid=self.account.name,
                                                 domainid=self.account.domainid,
@@ -309,9 +316,25 @@ class TestDeployVMFromSnapshotOrVolume(cloudstackTestCase):
                                                 volumeid=volume.id,
                                                 mode="basic",
                                                 )
-        self.cleanup.append(self.virtual_machine)
+        self.cleanup.append(virtual_machine)
+        self.verify_deployed_vm(virtual_machine)
+
+    def verify_deployed_vm(self, virtual_machine, check_marker=True):
+        root_volume = list_volumes(
+            self.apiclient,
+            virtualmachineid=virtual_machine.id,
+            type='ROOT',
+            listall=True
+        )[0]
+        self.assertEqual(root_volume.storageid, self.zone_wide_storage.id,
+                         "ROOT volume of VM %s is on pool %s, not on the zone wide storage %s" %
+                         (virtual_machine.id, root_volume.storage, self.zone_wide_storage.name))
         try:
-            ssh_client = self.virtual_machine.get_ssh_client()
+            ssh_client = virtual_machine.get_ssh_client()
         except Exception as e:
             self.fail("SSH failed for virtual machine: %s - %s" %
-                      (self.virtual_machine.ipaddress, e))
+                      (virtual_machine.ipaddress, e))
+        if check_marker:
+            result = ssh_client.execute("cat %s" % self.marker_file)
+            self.assertEqual(result, [self.marker],
+                             "VM %s doesn't have the data written to the source volume before the snapshot" % virtual_machine.id)

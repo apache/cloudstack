@@ -63,11 +63,11 @@ from marvin.sshClient import SshClient
 
 import time
 import pprint
+import math
 import random
 import subprocess
 from storpool import spapi
 from storpool import sptypes
-import unittest
 
 import uuid
 from sp_util import (TestData, StorPoolHelper)
@@ -198,6 +198,11 @@ class TestEncryptedVolumes(cloudstackTestCase):
             assert False, "get_template() failed to return template\
                      with description %s" % cls.services["ostype"]
 
+        cls.root_disk_size = int(math.ceil(template.size / (1024 ** 3)))
+        # The tests switch it, so the value is restored for the tests that run after them
+        cls.snapshot_backup_to_secondary = Configurations.list(cls.apiclient,
+            name="snapshot.backup.to.secondary")[0].value
+
         cls.services["domainid"] = cls.domain.id
         cls.services["small"]["zoneid"] = cls.zone.id
         cls.services["templates"]["ostypeid"] = template.ostypeid
@@ -244,7 +249,7 @@ class TestEncryptedVolumes(cloudstackTestCase):
             templateid=template.id,
             serviceofferingid=cls.service_offering.id,
             hypervisor=cls.hypervisor,
-            rootdisksize=10
+            rootdisksize=cls.root_disk_size
         )
 
         cls.virtual_machine2 = VirtualMachine.create(
@@ -256,7 +261,7 @@ class TestEncryptedVolumes(cloudstackTestCase):
             templateid=template.id,
             serviceofferingid=cls.service_offering.id,
             hypervisor=cls.hypervisor,
-            rootdisksize=10
+            rootdisksize=cls.root_disk_size
         )
 
         cls.virtual_machine3 = VirtualMachine.create(
@@ -268,7 +273,7 @@ class TestEncryptedVolumes(cloudstackTestCase):
             templateid=template.id,
             serviceofferingid=cls.service_offering.id,
             hypervisor=cls.hypervisor,
-            rootdisksize=10
+            rootdisksize=cls.root_disk_size
         )
 
         cls.template = template
@@ -280,6 +285,9 @@ class TestEncryptedVolumes(cloudstackTestCase):
 
     @classmethod
     def tearDownClass(cls):
+        Configurations.update(cls.apiclient,
+            name="snapshot.backup.to.secondary",
+            value=cls.snapshot_backup_to_secondary)
         cls.cleanUpCloudStack()
 
     @classmethod
@@ -512,15 +520,14 @@ class TestEncryptedVolumes(cloudstackTestCase):
         self.assertIsNone(list_snapshot_response, "snapshot is already deleted")
 
 # Take volume snapshot
-    @unittest.expectedFailure
     @attr(tags=["advanced", "advancedns", "smoke"], required_hardware="true")
     def test_05_snapshot_volume_with_secondary(self):
         '''
             Test Create snapshot and backup to secondary
         '''
-        backup_config = Configurations.update(self.apiclient,
-            name = "sp.bypass.secondary.storage",
-            value = "false")
+        Configurations.update(self.apiclient,
+            name="snapshot.backup.to.secondary",
+            value="true")
         volume = list_volumes(
                         self.apiclient,
                         virtualmachineid = self.virtual_machine3.id,
@@ -539,11 +546,11 @@ class TestEncryptedVolumes(cloudstackTestCase):
     @attr(tags=["advanced", "advancedns", "smoke"], required_hardware="true")
     def test_06_snapshot_volume_on_primary(self):
         '''
-            Test Create snapshot and backup to secondary
+            Test Create snapshot kept only on StorPool
         '''
-        backup_config = Configurations.update(self.apiclient,
-            name = "sp.bypass.secondary.storage",
-            value = "true")
+        Configurations.update(self.apiclient,
+            name="snapshot.backup.to.secondary",
+            value="false")
         volume = list_volumes(
                         self.apiclient,
                         virtualmachineid = self.virtual_machine3.id,
