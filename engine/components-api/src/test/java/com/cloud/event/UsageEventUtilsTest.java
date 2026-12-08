@@ -32,19 +32,22 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 
 import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.event.dao.UsageEventDao;
 import com.cloud.network.dao.NetworkDao;
 import com.cloud.network.dao.NetworkVO;
 import com.cloud.user.dao.AccountDao;
+import com.cloud.utils.component.ComponentContext;
 import com.cloud.vm.Nic;
 import com.cloud.vm.dao.NicNetworkMapDao;
 import com.cloud.vm.dao.NicNetworkMapVO;
 
-import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
+import org.apache.cloudstack.framework.events.EventDistributor;
 
 /**
  * Verifies {@link UsageEventUtils#publishNicNetworkOfferingUsageEvents} - the mechanism that emits one usage
@@ -63,6 +66,7 @@ public class UsageEventUtilsTest {
     private static final String ENTITY_UUID = "vm-uuid";
 
     protected Map<String, Object> staticFieldValues = new HashMap<>();
+    private MockedStatic<ComponentContext> componentContextMock;
 
     @Mock
     protected UsageEventDao usageEventDao;
@@ -70,8 +74,6 @@ public class UsageEventUtilsTest {
     protected AccountDao accountDao;
     @Mock
     protected DataCenterDao dcDao;
-    @Mock
-    protected ConfigurationDao configDao;
     @Mock
     protected NetworkDao networkDao;
     @Mock
@@ -99,13 +101,24 @@ public class UsageEventUtilsTest {
         }
         utils.init();
 
-        // configDao.getValue(...) defaults to null -> event-bus publish short-circuits without needing an
-        // EventDistributor bean; only the usage_event persistence path (what billing actually reads) matters here
+        stubMissingEventDistributor();
         Mockito.when(usageEventDao.persist(Mockito.any(UsageEventVO.class))).thenAnswer(invocation -> invocation.getArgument(0));
+    }
+
+    /**
+     * publish.usage.events defaults to true, so the event-bus publish looks up an EventDistributor bean. Without a
+     * Spring context, make that lookup report a missing bean so the publish short-circuits; only the usage_event
+     * persistence path (what billing actually reads) matters here.
+     */
+    private void stubMissingEventDistributor() {
+        componentContextMock = Mockito.mockStatic(ComponentContext.class);
+        componentContextMock.when(() -> ComponentContext.getComponent(EventDistributor.class))
+                .thenThrow(new NoSuchBeanDefinitionException(EventDistributor.class));
     }
 
     @After
     public void teardown() throws Exception {
+        componentContextMock.close();
         UsageEventUtils utils = new UsageEventUtils();
         for (String fieldName : staticFieldValues.keySet()) {
             Field field = UsageEventUtils.class.getDeclaredField("s_" + fieldName);
