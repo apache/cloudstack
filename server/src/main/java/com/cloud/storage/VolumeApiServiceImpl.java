@@ -3425,7 +3425,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     public Volume migrateVolume(MigrateVolumeCmd cmd) {
         Account caller = CallContext.current().getCallingAccount();
         Long volumeId = cmd.getVolumeId();
-        Long storagePoolId = cmd.getStoragePoolId();
+        Long destPoolId = cmd.getStoragePoolId();
 
         VolumeVO vol = _volsDao.findById(volumeId);
         if (vol == null) {
@@ -3438,7 +3438,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             throw new InvalidParameterValueException("Volume must be in ready state");
         }
 
-        if (vol.getPoolId() == storagePoolId.longValue()) {
+        if (vol.getPoolId() == destPoolId.longValue()) {
             throw new InvalidParameterValueException("Volume " + vol + " is already on the destination storage pool");
         }
 
@@ -3487,10 +3487,10 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                 }
 
                 if (liveMigrateVolume && HypervisorType.KVM.equals(host.getHypervisorType()) && !srcStoragePoolVO.getPoolType().equals(Storage.StoragePoolType.PowerFlex)) {
-                    StoragePoolVO destinationStoragePoolVo = _storagePoolDao.findById(storagePoolId);
+                    StoragePoolVO destinationStoragePoolVo = _storagePoolDao.findById(destPoolId);
 
                     if (isSourceOrDestNotOnStorPool(srcStoragePoolVO, destinationStoragePoolVo)) {
-                        checkKvmLiveMigrationFromManagedPool(vol, srcStoragePoolVO, storagePoolId);
+                        checkKvmLiveMigrationFromManagedPool(vol, srcStoragePoolVO, destPoolId);
                         throw new InvalidParameterValueException("KVM does not support volume live migration due to the limited possibility to refresh VM XML domain. " +
                                 "Therefore, to live migrate a volume between storage pools, one must migrate the VM to a different host as well to force the VM XML domain update. " +
                                 "Use 'migrateVirtualMachineWithVolumes' instead.");
@@ -3520,9 +3520,9 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             liveMigrateVolume = true;
         }
 
-        StoragePool destPool = (StoragePool)dataStoreMgr.getDataStore(storagePoolId, DataStoreRole.Primary);
+        StoragePool destPool = (StoragePool)dataStoreMgr.getDataStore(destPoolId, DataStoreRole.Primary);
         if (destPool == null) {
-            throw new InvalidParameterValueException("Failed to find the destination storage pool: " + storagePoolId);
+            throw new InvalidParameterValueException("Failed to find the destination storage pool: " + destPoolId);
         } else if (destPool.isInMaintenance()) {
             throw new InvalidParameterValueException("Cannot migrate volume " + vol + "to the destination storage pool " + destPool.getName() + " as the storage pool is in maintenance mode.");
         }
