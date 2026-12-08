@@ -156,7 +156,6 @@ import com.cloud.hypervisor.HypervisorGuru;
 import com.cloud.hypervisor.HypervisorGuruManager;
 import com.cloud.projects.Project;
 import com.cloud.projects.ProjectManager;
-import com.cloud.projects.dao.ProjectAccountDao;
 import com.cloud.storage.DataStoreRole;
 import com.cloud.storage.GuestOSVO;
 import com.cloud.storage.ImageStoreUploadMonitorImpl;
@@ -277,8 +276,6 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
     private LaunchPermissionDao _launchPermissionDao;
     @Inject
     private ProjectManager _projectMgr;
-    @Inject
-    private ProjectAccountDao _projectAccountDao;
     @Inject
     private VolumeDataFactory _volFactory;
     @Inject
@@ -1547,24 +1544,6 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
         return accountNames;
     }
 
-    /**
-     * Checks whether the caller is a Project Admin of the project that owns the template, resolving the project from the
-     * owner account itself rather than from the project of the API call.
-     */
-    protected boolean isAdminOfOwningProject(Account caller, User user, Account owner) {
-        if (owner.getType() != Account.Type.PROJECT) {
-            return false;
-        }
-        Project project = _projectMgr.findByProjectAccountId(owner.getId());
-        if (project == null) {
-            return false;
-        }
-        if (_projectAccountDao.findByProjectIdUserId(project.getId(), caller.getId(), user.getId()) != null) {
-            return _projectAccountDao.canUserModifyProject(project.getId(), caller.getId(), user.getId());
-        }
-        return _projectAccountDao.canModifyProjectAccount(caller.getId(), owner.getId());
-    }
-
     @DB
     @Override
     public boolean updateTemplateOrIsoPermissions(BaseUpdateTemplateOrIsoPermissionsCmd cmd) {
@@ -1650,7 +1629,7 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
         boolean isAdmin = _accountMgr.isAdmin(caller.getId());
         boolean isOwner = caller.getId() == ownerId;
         if (!isOwner && !isAdmin) {
-            isOwner = isAdminOfOwningProject(caller, user, owner);
+            isOwner = _projectMgr.isProjectAdminOfProjectAccount(caller, user, ownerId);
         }
         boolean allowPublicUserTemplates = AllowPublicUserTemplates.valueIn(template.getAccountId());
         if (!isAdmin && !allowPublicUserTemplates && isPublic != null && isPublic) {

@@ -26,10 +26,7 @@ import com.cloud.exception.ResourceAllocationException;
 import com.cloud.host.Status;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.hypervisor.HypervisorGuruManager;
-import com.cloud.projects.Project;
-import com.cloud.projects.ProjectAccountVO;
 import com.cloud.projects.ProjectManager;
-import com.cloud.projects.dao.ProjectAccountDao;
 import com.cloud.resourcelimit.CheckedReservation;
 import com.cloud.storage.DataStoreRole;
 import com.cloud.storage.GuestOSVO;
@@ -186,9 +183,6 @@ public class TemplateManagerImplTest extends TestCase {
 
     @Mock
     ProjectManager _projectMgr;
-
-    @Mock
-    ProjectAccountDao _projectAccountDao;
 
     @Mock
     DomainDao _domainDao;
@@ -796,13 +790,7 @@ public class TemplateManagerImplTest extends TestCase {
         when(vmTemplateDao.findById(10L)).thenReturn(template);
 
         Account projectOwnerAccount = mock(Account.class);
-        when(projectOwnerAccount.getId()).thenReturn(5L);
-        when(projectOwnerAccount.getType()).thenReturn(Account.Type.PROJECT);
         when(_accountMgr.getAccount(5L)).thenReturn(projectOwnerAccount);
-
-        Project project = mock(Project.class);
-        when(project.getId()).thenReturn(7L);
-        when(_projectMgr.findByProjectAccountId(5L)).thenReturn(project);
         return cmd;
     }
 
@@ -815,10 +803,7 @@ public class TemplateManagerImplTest extends TestCase {
         Account projectOwnerAccount = _accountMgr.getAccount(5L);
         when(projectOwnerAccount.getDomainId()).thenReturn(1L);
         when(_domainDao.findById(1L)).thenReturn(mock(DomainVO.class));
-
-        // caller is a project member who is not the template's owner account (the project) and not a
-        // CloudStack admin, but is the Project Admin of the project that owns the template
-        when(_projectAccountDao.canModifyProjectAccount(anyLong(), eq(5L))).thenReturn(true);
+        when(_projectMgr.isProjectAdminOfProjectAccount(any(Account.class), any(User.class), eq(5L))).thenReturn(true);
 
         boolean result = templateManager.updateTemplateOrIsoPermissions(cmd);
 
@@ -828,7 +813,7 @@ public class TemplateManagerImplTest extends TestCase {
     @Test(expected = InvalidParameterValueException.class)
     public void testUpdateTemplatePermissionsRejectsProjectMemberThatIsNotProjectAdmin() {
         UpdateTemplatePermissionsCmd cmd = mockProjectTemplatePermissionsUpdate();
-        when(_projectAccountDao.canModifyProjectAccount(anyLong(), eq(5L))).thenReturn(false);
+        when(_projectMgr.isProjectAdminOfProjectAccount(any(Account.class), any(User.class), eq(5L))).thenReturn(false);
 
         templateManager.updateTemplateOrIsoPermissions(cmd);
     }
@@ -839,13 +824,11 @@ public class TemplateManagerImplTest extends TestCase {
         long callerId = CallContext.current().getCallingAccount().getId();
         VMTemplateVO template = vmTemplateDao.findById(10L);
         when(template.getAccountId()).thenReturn(callerId);
-        Account owner = mock(Account.class);
-        when(owner.getType()).thenReturn(Account.Type.NORMAL);
-        when(_accountMgr.getAccount(callerId)).thenReturn(owner);
+        when(_accountMgr.getAccount(callerId)).thenReturn(mock(Account.class));
         when(vmTemplateDao.createForUpdate()).thenReturn(mock(VMTemplateVO.class));
 
         Assert.assertTrue(templateManager.updateTemplateOrIsoPermissions(cmd));
-        Mockito.verify(templateManager, Mockito.never()).isAdminOfOwningProject(any(Account.class), any(User.class), any(Account.class));
+        Mockito.verify(_projectMgr, Mockito.never()).isProjectAdminOfProjectAccount(any(Account.class), any(User.class), anyLong());
     }
 
     @Test
@@ -858,50 +841,7 @@ public class TemplateManagerImplTest extends TestCase {
         when(_domainDao.findById(1L)).thenReturn(mock(DomainVO.class));
 
         Assert.assertTrue(templateManager.updateTemplateOrIsoPermissions(cmd));
-        Mockito.verify(templateManager, Mockito.never()).isAdminOfOwningProject(any(Account.class), any(User.class), any(Account.class));
-        Mockito.verifyNoInteractions(_projectAccountDao);
-    }
-
-    @Test
-    public void isAdminOfOwningProjectTestOwnerIsNotAProject() {
-        Account owner = mock(Account.class);
-        when(owner.getType()).thenReturn(Account.Type.NORMAL);
-
-        Assert.assertFalse(templateManager.isAdminOfOwningProject(mock(Account.class), mock(User.class), owner));
-        Mockito.verifyNoInteractions(_projectMgr, _projectAccountDao);
-    }
-
-    @Test
-    public void isAdminOfOwningProjectTestProjectNotFound() {
-        Account owner = mock(Account.class);
-        when(owner.getId()).thenReturn(5L);
-        when(owner.getType()).thenReturn(Account.Type.PROJECT);
-        when(_projectMgr.findByProjectAccountId(5L)).thenReturn(null);
-
-        Assert.assertFalse(templateManager.isAdminOfOwningProject(mock(Account.class), mock(User.class), owner));
-        Mockito.verifyNoInteractions(_projectAccountDao);
-    }
-
-    @Test
-    public void isAdminOfOwningProjectTestUsesUserRoleInOwningProject() {
-        Account caller = mock(Account.class);
-        when(caller.getId()).thenReturn(2L);
-        User user = mock(User.class);
-        when(user.getId()).thenReturn(3L);
-        Account owner = mock(Account.class);
-        when(owner.getType()).thenReturn(Account.Type.PROJECT);
-        when(owner.getId()).thenReturn(5L);
-        Project project = mock(Project.class);
-        when(project.getId()).thenReturn(7L);
-        when(_projectMgr.findByProjectAccountId(5L)).thenReturn(project);
-        when(_projectAccountDao.findByProjectIdUserId(7L, 2L, 3L)).thenReturn(mock(ProjectAccountVO.class));
-        when(_projectAccountDao.canUserModifyProject(7L, 2L, 3L)).thenReturn(false);
-
-        Assert.assertFalse(templateManager.isAdminOfOwningProject(caller, user, owner));
-        Mockito.verify(_projectAccountDao, Mockito.never()).canModifyProjectAccount(anyLong(), anyLong());
-
-        when(_projectAccountDao.canUserModifyProject(7L, 2L, 3L)).thenReturn(true);
-        Assert.assertTrue(templateManager.isAdminOfOwningProject(caller, user, owner));
+        Mockito.verify(_projectMgr, Mockito.never()).isProjectAdminOfProjectAccount(any(Account.class), any(User.class), anyLong());
     }
 
     @Test

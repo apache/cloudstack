@@ -665,6 +665,18 @@ public class ProjectManagerImpl extends ManagerBase implements ProjectManager, C
         return _projectAccountDao.canModifyProjectAccount(caller.getId(), accountId);
     }
 
+    @Override
+    public boolean isProjectAdminOfProjectAccount(Account caller, User user, long projectAccountId) {
+        ProjectVO project = _projectDao.findByProjectAccountId(projectAccountId);
+        if (project == null) {
+            return false;
+        }
+        if (_projectAccountDao.findByProjectIdUserId(project.getId(), caller.getId(), user.getId()) != null) {
+            return _projectAccountDao.canUserModifyProject(project.getId(), caller.getId(), user.getId());
+        }
+        return _projectAccountDao.canModifyProjectAccount(caller.getId(), projectAccountId);
+    }
+
     private void updateProjectAccount(ProjectAccountVO futureOwner, Role newAccRole, Long accountId) throws ResourceAllocationException {
         Account account = _accountMgr.getAccount(accountId);
         boolean shouldIncrementResourceCount = Role.Admin == newAccRole;

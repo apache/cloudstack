@@ -21,6 +21,7 @@ import com.cloud.exception.ResourceAllocationException;
 import com.cloud.exception.ResourceUnavailableException;
 import com.cloud.projects.ProjectAccount.Role;
 import com.cloud.user.Account;
+import com.cloud.user.User;
 import com.cloud.utils.component.ManagerBase;
 
 import javax.naming.ConfigurationException;
@@ -175,6 +176,11 @@ public class MockProjectManagerImpl extends ManagerBase implements ProjectManage
     @Override
     public boolean canModifyProjectAccount(Account caller, long accountId) {
         // TODO Auto-generated method stub
+        return false;
+    }
+
+    @Override
+    public boolean isProjectAdminOfProjectAccount(Account caller, User user, long projectAccountId) {
         return false;
     }
 

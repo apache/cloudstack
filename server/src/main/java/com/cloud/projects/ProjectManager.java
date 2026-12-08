@@ -19,6 +19,7 @@ package com.cloud.projects;
 import java.util.List;
 
 import com.cloud.user.Account;
+import com.cloud.user.User;
 import org.apache.cloudstack.framework.config.ConfigKey;
 
 public interface ProjectManager extends ProjectService {
@@ -34,6 +35,15 @@ public interface ProjectManager extends ProjectService {
     boolean canAccessProjectAccount(Account caller, long accountId);
 
     boolean canModifyProjectAccount(Account caller, long accountId);
+
+    /**
+     * Checks whether the caller has the project Admin role in the project that owns the given project account. The
+     * project is looked up from the project account itself, not from the project of the API call. A user-level project
+     * role, if present, takes precedence over the account-level role.
+     *
+     * @return false if the account does not belong to a project, or the caller is not an Admin of that project
+     */
+    boolean isProjectAdminOfProjectAccount(Account caller, User user, long projectAccountId);
 
     boolean deleteAccountFromProject(long projectId, Account account);
 

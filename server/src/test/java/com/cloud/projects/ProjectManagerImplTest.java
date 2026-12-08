@@ -35,7 +35,10 @@ import org.mockito.junit.MockitoJUnitRunner;
 import org.mockito.stubbing.Answer;
 import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 
+import com.cloud.projects.dao.ProjectAccountDao;
 import com.cloud.projects.dao.ProjectDao;
+import com.cloud.user.Account;
+import com.cloud.user.User;
 import com.cloud.utils.component.ComponentContext;
 
 
@@ -48,6 +51,9 @@ public class ProjectManagerImplTest {
 
     @Mock
     ProjectDao projectDao;
+
+    @Mock
+    ProjectAccountDao projectAccountDao;
 
     List<ProjectVO> updateProjects;
 
@@ -127,5 +133,58 @@ public class ProjectManagerImplTest {
                     projectManager.listWebhooksForProject(Mockito.mock(Project.class));
             Assert.assertTrue(CollectionUtils.isEmpty(result));
         }
+    }
+
+    private Account mockCaller() {
+        Account caller = Mockito.mock(Account.class);
+        Mockito.when(caller.getId()).thenReturn(2L);
+        return caller;
+    }
+
+    private User mockUser() {
+        User user = Mockito.mock(User.class);
+        Mockito.when(user.getId()).thenReturn(3L);
+        return user;
+    }
+
+    private void mockProjectForProjectAccount() {
+        ProjectVO project = Mockito.mock(ProjectVO.class);
+        Mockito.when(project.getId()).thenReturn(7L);
+        Mockito.when(projectDao.findByProjectAccountId(5L)).thenReturn(project);
+    }
+
+    @Test
+    public void isProjectAdminOfProjectAccountTestNoProjectForAccount() {
+        Mockito.when(projectDao.findByProjectAccountId(5L)).thenReturn(null);
+
+        Assert.assertFalse(projectManager.isProjectAdminOfProjectAccount(Mockito.mock(Account.class), Mockito.mock(User.class), 5L));
+        Mockito.verifyNoInteractions(projectAccountDao);
+    }
+
+    @Test
+    public void isProjectAdminOfProjectAccountTestUserRoleTakesPrecedence() {
+        mockProjectForProjectAccount();
+        Account caller = mockCaller();
+        User user = mockUser();
+        Mockito.when(projectAccountDao.findByProjectIdUserId(7L, 2L, 3L)).thenReturn(Mockito.mock(ProjectAccountVO.class));
+        Mockito.when(projectAccountDao.canUserModifyProject(7L, 2L, 3L)).thenReturn(false);
+
+        Assert.assertFalse(projectManager.isProjectAdminOfProjectAccount(caller, user, 5L));
+
+        Mockito.when(projectAccountDao.canUserModifyProject(7L, 2L, 3L)).thenReturn(true);
+        Assert.assertTrue(projectManager.isProjectAdminOfProjectAccount(caller, user, 5L));
+        Mockito.verify(projectAccountDao, Mockito.never()).canModifyProjectAccount(Mockito.anyLong(), Mockito.anyLong());
+    }
+
+    @Test
+    public void isProjectAdminOfProjectAccountTestFallsBackToAccountRole() {
+        mockProjectForProjectAccount();
+        Account caller = mockCaller();
+        User user = mockUser();
+        Mockito.when(projectAccountDao.findByProjectIdUserId(7L, 2L, 3L)).thenReturn(null);
+        Mockito.when(projectAccountDao.canModifyProjectAccount(2L, 5L)).thenReturn(true);
+
+        Assert.assertTrue(projectManager.isProjectAdminOfProjectAccount(caller, user, 5L));
+        Mockito.verify(projectAccountDao, Mockito.never()).canUserModifyProject(Mockito.anyLong(), Mockito.anyLong(), Mockito.anyLong());
     }
 }
