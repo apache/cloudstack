@@ -215,7 +215,8 @@ if [ -n "${9:-}" ]; then
   etcd_dir="${working_dir}/etcd"
   mkdir -p "${etcd_dir}"
   ETCD_VERSION=v${9}
-  wget -q --show-progress "https://github.com/etcd-io/etcd/releases/download/${ETCD_VERSION}/etcd-${ETCD_VERSION}-linux-amd64.tar.gz" -O ${etcd_dir}/etcd-linux-amd64.tar.gz
+  # The file name stays etcd-linux-amd64.tar.gz for every ARCH, etcd-node.yml expects it
+  wget -q --show-progress "https://github.com/etcd-io/etcd/releases/download/${ETCD_VERSION}/etcd-${ETCD_VERSION}-linux-${ARCH}.tar.gz" -O ${etcd_dir}/etcd-linux-amd64.tar.gz
 fi
 
 mkisofs -o "${output_dir}/${build_name}" -J -R -l "${iso_dir}"
