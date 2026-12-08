@@ -1369,8 +1369,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                 _volsDao.update(volume.getId(), volume);
                 _resourceLimitMgr.updateVolumeResourceCountForDiskOfferingChange(volume.getAccountId(), volume.isDisplayVolume(), currentSize, newSize,
                         diskOffering, newDiskOffering);
-                UsageEventUtils.publishUsageEvent(EventTypes.EVENT_VOLUME_RESIZE, volume.getAccountId(), volume.getDataCenterId(), volume.getId(), volume.getName(),
-                        volume.getDiskOfferingId(), volume.getTemplateId(), volume.getSize(), Volume.class.getName(), volume.getUuid());
+                publishVolumeResizeUsageEvent(volume);
                 return volume;
             }
 
@@ -1402,8 +1401,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                 volumeResizeRequired = true;
             }
             if (!volumeMigrateRequired && !volumeResizeRequired && newDiskOffering != null) {
-                _volsDao.updateDiskOffering(volume.getId(), newDiskOffering.getId());
-                volume = _volsDao.findById(volume.getId());
+                volume = updateDiskOfferingAndPublishUsageEvent(volume.getId(), newDiskOffering.getId());
                 updateStorageWithTheNewDiskOffering(volume, newDiskOffering);
 
                 return volume;
@@ -1683,8 +1681,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             DiskOffering currentDiskOffering = _diskOfferingDao.findByIdIncludingRemoved(currentDiskOfferingId);
             _resourceLimitMgr.updateVolumeResourceCountForDiskOfferingChange(volume.getAccountId(), volume.isDisplayVolume(), currentSize, newSize, currentDiskOffering, diskOffering);
 
-            UsageEventUtils.publishUsageEvent(EventTypes.EVENT_VOLUME_RESIZE, volume.getAccountId(), volume.getDataCenterId(), volume.getId(), volume.getName(),
-                    volume.getDiskOfferingId(), volume.getTemplateId(), volume.getSize(), Volume.class.getName(), volume.getUuid());
+            publishVolumeResizeUsageEvent(volume);
 
             return volume;
         } catch (Exception e) {
@@ -2209,9 +2206,8 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                 _resourceLimitMgr.updateVolumeResourceCountForDiskOfferingChange(volume.getAccountId(), volume.isDisplayVolume(), currentSize, newSize,
                         existingDiskOffering, newDiskOffering);
 
-                if (currentSize != newSize) {
-                    UsageEventUtils.publishUsageEvent(EventTypes.EVENT_VOLUME_RESIZE, volume.getAccountId(), volume.getDataCenterId(), volume.getId(), volume.getName(),
-                            volume.getDiskOfferingId(), volume.getTemplateId(), volume.getSize(), Volume.class.getName(), volume.getUuid());
+                if (currentSize != newSize || existingDiskOfferingId != volume.getDiskOfferingId()) {
+                    publishVolumeResizeUsageEvent(volume);
                 }
                 return volume;
             }
@@ -2234,8 +2230,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             }
 
             if (!volumeMigrateRequired && !volumeResizeRequired) {
-                _volsDao.updateDiskOffering(volume.getId(), newDiskOffering.getId());
-                volume = _volsDao.findById(volume.getId());
+                volume = updateDiskOfferingAndPublishUsageEvent(volume.getId(), newDiskOffering.getId());
                 updateStorageWithTheNewDiskOffering(volume, newDiskOffering);
 
                 return volume;
@@ -2282,6 +2277,33 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         } finally {
             ReservationHelper.closeAll(reservations);
         }
+    }
+
+    /**
+     * Sets the given disk offering on the volume, without resizing it. When this changes the disk offering of the volume, a
+     * {@link EventTypes#EVENT_VOLUME_RESIZE} usage event is published, so that the usage records of the volume reference the
+     * new disk offering, even though its size did not change.
+     *
+     * @return the volume as persisted after the disk offering update.
+     */
+    protected VolumeVO updateDiskOfferingAndPublishUsageEvent(long volumeId, long newDiskOfferingId) {
+        VolumeVO volume = _volsDao.findById(volumeId);
+        boolean diskOfferingChanged = volume.getDiskOfferingId() != newDiskOfferingId;
+        _volsDao.updateDiskOffering(volumeId, newDiskOfferingId);
+        volume = _volsDao.findById(volumeId);
+        if (diskOfferingChanged) {
+            publishVolumeResizeUsageEvent(volume);
+        }
+        return volume;
+    }
+
+    /**
+     * Publishes a {@link EventTypes#EVENT_VOLUME_RESIZE} usage event with the current disk offering and size of the volume. The usage
+     * server reacts to it by closing the open usage records of the volume and opening new ones with these values.
+     */
+    protected void publishVolumeResizeUsageEvent(VolumeVO volume) {
+        UsageEventUtils.publishUsageEvent(EventTypes.EVENT_VOLUME_RESIZE, volume.getAccountId(), volume.getDataCenterId(), volume.getId(), volume.getName(),
+                volume.getDiskOfferingId(), volume.getTemplateId(), volume.getSize(), Volume.class.getName(), volume.getUuid());
     }
 
     private void updateStorageWithTheNewDiskOffering(VolumeVO volume, DiskOfferingVO newDiskOffering) {
@@ -3873,7 +3895,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                 newVol = _volumeMgr.migrateVolume(volume, destPool);
             }
             if (newDiskOffering != null) {
-                _volsDao.updateDiskOffering(newVol.getId(), newDiskOffering.getId());
+                newVol = updateDiskOfferingAndPublishUsageEvent(newVol.getId(), newDiskOffering.getId());
             }
         } catch (StorageUnavailableException e) {
             logger.debug("Failed to migrate volume", e);
