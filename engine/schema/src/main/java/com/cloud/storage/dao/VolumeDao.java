@@ -34,6 +34,11 @@ public interface VolumeDao extends GenericDao<VolumeVO, Long>, StateDao<Volume.S
 
     List<VolumeVO> findByAccount(long accountId);
 
+    /**
+     * Lists IDs of volumes that are detached or attached to user VMs, leaving out system VM and router volumes.
+     */
+    List<Long> listUserVolumeIdsByAccountOrDomainsAndState(Long accountId, List<Long> domainIds, Volume.State state);
+
     List<VolumeVO> findIncludingRemovedByAccount(long accountId);
 
     Pair<Long, Long> getCountAndTotalByPool(long poolId);
@@ -181,6 +186,13 @@ public interface VolumeDao extends GenericDao<VolumeVO, Long>, StateDao<Volume.S
     VolumeVO findByLastIdAndState(long lastVolumeId, Volume.State...states);
 
     boolean existsWithKmsKey(long kmsKeyId);
+
+    /**
+     * Returns true if any VM with a Ready ROOT volume on poolId also has an attached
+     * Ready DATADISK on a different primary storage pool. Existence check only
+     * ({@code LIMIT 1}); does not load volumes into memory.
+     */
+    boolean hasMultiPrimaryStoragePoolVm(long poolId);
 
     /**
      *  Retrieves volume by its externalId

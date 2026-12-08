@@ -15,6 +15,26 @@
 // specific language governing permissions and limitations
 // under the License.
 
+import { i18n } from '@/locales'
+
+export const MULTIQUEUE_MAX_VALUE = 256
+
+export async function validateMultiqueueValue (rule, value) {
+  if (value === undefined || value === null || value === '') {
+    return
+  }
+  const multiqueue = Number(value)
+  if (!Number.isInteger(multiqueue)) {
+    throw new Error(i18n.global.t('message.error.multiqueue.not.integer'))
+  }
+  if (multiqueue <= 0 && multiqueue !== -1) {
+    throw new Error(i18n.global.t('message.error.multiqueue.non.positive'))
+  }
+  if (multiqueue > MULTIQUEUE_MAX_VALUE) {
+    throw new Error(i18n.global.t('message.error.multiqueue.max', { max: MULTIQUEUE_MAX_VALUE }))
+  }
+}
+
 // Parsing CIDR into Gateway,Netmask Placeholders
 
 export function getNetmaskFromCidr (cidr) {

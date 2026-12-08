@@ -27,6 +27,7 @@ import com.cloud.dc.ClusterDetailsVO;
 import com.cloud.dc.ClusterVO;
 import com.cloud.dc.DataCenter;
 import com.cloud.dc.DataCenterVO;
+import com.cloud.dc.DedicatedResourceVO;
 import com.cloud.dc.HostPodVO;
 import com.cloud.dc.dao.ClusterDao;
 import com.cloud.dc.dao.DataCenterDao;
@@ -35,6 +36,7 @@ import com.cloud.dc.dao.HostPodDao;
 import com.cloud.deploy.DeploymentPlanner.ExcludeList;
 import com.cloud.deploy.DeploymentPlanner.PlannerResourceUsage;
 import com.cloud.deploy.dao.PlannerHostReservationDao;
+import com.cloud.domain.dao.DomainDao;
 import com.cloud.exception.AffinityConflictException;
 import com.cloud.exception.InsufficientServerCapacityException;
 import com.cloud.gpu.GPU;
@@ -80,11 +82,18 @@ import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachine.Type;
 import com.cloud.vm.VirtualMachineProfile;
 import com.cloud.vm.VirtualMachineProfileImpl;
+import com.cloud.network.Networks;
+import com.cloud.network.dao.NetworkDao;
+import com.cloud.network.dao.NetworkVO;
+import com.cloud.vm.NicVO;
+import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.UserVmDao;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.cloud.vm.dao.VMInstanceDao;
 import org.apache.cloudstack.affinity.AffinityGroupProcessor;
+import org.apache.cloudstack.affinity.AffinityGroupDomainMapVO;
 import org.apache.cloudstack.affinity.AffinityGroupService;
+import org.apache.cloudstack.affinity.AffinityGroupVO;
 import org.apache.cloudstack.affinity.dao.AffinityGroupDao;
 import org.apache.cloudstack.affinity.dao.AffinityGroupDomainMapDao;
 import org.apache.cloudstack.affinity.dao.AffinityGroupVMMapDao;
@@ -130,6 +139,7 @@ import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -228,8 +238,26 @@ public class DeploymentPlanningManagerImplTest {
     @Mock
     DataStoreManager _dataStoreManager;
 
+    @Mock
+    NicDao nicDao;
+
+    @Mock
+    NetworkDao networkDao;
+
     @Inject
     HostPodDao _podDao;
+
+    @Inject
+    HostDao _hostDao;
+
+    @Mock
+    AffinityGroupDao _affinityGroupDao;
+
+    @Mock
+    AffinityGroupDomainMapDao _affinityGroupDomainMapDao;
+
+    @Mock
+    DomainDao _domainDao;
 
     private static final long dataCenterId = 1L;
     private static final long instanceId = 123L;
@@ -267,6 +295,7 @@ public class DeploymentPlanningManagerImplTest {
         Mockito.when(vmDetailsDao.listDetailsKeyPairs(ArgumentMatchers.anyLong())).thenReturn(null);
 
         Mockito.when(volDao.findByInstance(ArgumentMatchers.anyLong())).thenReturn(new ArrayList<>());
+        Mockito.when(nicDao.listByVmId(ArgumentMatchers.anyLong())).thenReturn(new ArrayList<>());
 
         Mockito.when(_dcDao.findById(ArgumentMatchers.anyLong())).thenReturn(dc);
         Mockito.when(dc.getId()).thenReturn(dataCenterId);
@@ -474,6 +503,101 @@ public class DeploymentPlanningManagerImplTest {
                 assertAvoidIsEmpty(avoids, true, true, true, true);
             }
         }
+    }
+
+    @Test
+    public void avoidHostsNotReadyForMultiNetworkNicsNoTrunkNic() {
+        VirtualMachineProfile vmProfile = Mockito.mock(VirtualMachineProfile.class);
+        Mockito.when(vmProfile.getId()).thenReturn(instanceId);
+        DataCenter dc = Mockito.mock(DataCenter.class);
+        Mockito.when(dc.getId()).thenReturn(dataCenterId);
+        ExcludeList avoids = new ExcludeList();
+
+        NicVO ordinaryNic = Mockito.mock(NicVO.class);
+        Mockito.when(ordinaryNic.getMultiNetwork()).thenReturn(false);
+        Mockito.when(nicDao.listByVmId(instanceId)).thenReturn(Arrays.asList(ordinaryNic));
+
+        _dpm.avoidHostsNotReadyForMultiNetworkNics(vmProfile, dc, avoids);
+
+        assertAvoidIsEmpty(avoids, true, true, true, true);
+        Mockito.verify(hostDao, Mockito.never()).listEnabledIdsByDataCenterId(Mockito.anyLong());
+    }
+
+    @Test
+    public void avoidHostsNotReadyForMultiNetworkNicsExcludesNotReadyHosts() {
+        VirtualMachineProfile vmProfile = Mockito.mock(VirtualMachineProfile.class);
+        Mockito.when(vmProfile.getId()).thenReturn(instanceId);
+        DataCenter dc = Mockito.mock(DataCenter.class);
+        Mockito.when(dc.getId()).thenReturn(dataCenterId);
+        ExcludeList avoids = new ExcludeList();
+
+        NicVO trunkNic = Mockito.mock(NicVO.class);
+        Mockito.when(trunkNic.getMultiNetwork()).thenReturn(true);
+        Mockito.when(nicDao.listByVmId(instanceId)).thenReturn(Arrays.asList(trunkNic));
+
+        long readyHostId = 10L;
+        long notReadyHostId = 11L;
+        long noDetailHostId = 12L;
+        Mockito.when(hostDao.listEnabledIdsByDataCenterId(dataCenterId))
+                .thenReturn(Arrays.asList(readyHostId, notReadyHostId, noDetailHostId));
+
+        Mockito.when(hostDetailsDao.findHostIdsWithVlanFilteringEnabled())
+                .thenReturn(Collections.singleton(readyHostId));
+
+        _dpm.avoidHostsNotReadyForMultiNetworkNics(vmProfile, dc, avoids);
+
+        Assert.assertEquals(2, avoids.getHostsToAvoid().size());
+        Assert.assertTrue(avoids.getHostsToAvoid().contains(notReadyHostId));
+        Assert.assertTrue(avoids.getHostsToAvoid().contains(noDetailHostId));
+        Assert.assertFalse(avoids.getHostsToAvoid().contains(readyHostId));
+    }
+
+    @Test
+    public void avoidHostsNotReadyForMultiNetworkNicsExcludesFilteringHostsForGuestVlanOneNic() {
+        VirtualMachineProfile vmProfile = Mockito.mock(VirtualMachineProfile.class);
+        Mockito.when(vmProfile.getId()).thenReturn(instanceId);
+        DataCenter dc = Mockito.mock(DataCenter.class);
+        Mockito.when(dc.getId()).thenReturn(dataCenterId);
+        ExcludeList avoids = new ExcludeList();
+
+        NicVO vlanOneNic = Mockito.mock(NicVO.class);
+        Mockito.when(vlanOneNic.getMultiNetwork()).thenReturn(false);
+        Mockito.when(vlanOneNic.getNetworkId()).thenReturn(5L);
+        Mockito.when(vlanOneNic.getBroadcastUri()).thenReturn(Networks.BroadcastDomainType.Vlan.toUri(1));
+        Mockito.when(nicDao.listByVmId(instanceId)).thenReturn(Arrays.asList(vlanOneNic));
+        NetworkVO network = Mockito.mock(NetworkVO.class);
+        Mockito.when(network.getTrafficType()).thenReturn(Networks.TrafficType.Guest);
+        Mockito.when(networkDao.findById(5L)).thenReturn(network);
+
+        long filteringHostId = 10L;
+        long legacyHostId = 11L;
+        Mockito.when(hostDao.listEnabledIdsByDataCenterId(dataCenterId)).thenReturn(Arrays.asList(filteringHostId, legacyHostId));
+        Mockito.when(hostDetailsDao.findHostIdsWithVlanFilteringEnabled()).thenReturn(Collections.singleton(filteringHostId));
+
+        _dpm.avoidHostsNotReadyForMultiNetworkNics(vmProfile, dc, avoids);
+
+        Assert.assertEquals(1, avoids.getHostsToAvoid().size());
+        Assert.assertTrue(avoids.getHostsToAvoid().contains(filteringHostId));
+    }
+
+    @Test
+    public void avoidHostsNotReadyForMultiNetworkNicsDoesNoLookupsForNicsOnOtherVlans() {
+        VirtualMachineProfile vmProfile = Mockito.mock(VirtualMachineProfile.class);
+        Mockito.when(vmProfile.getId()).thenReturn(instanceId);
+        DataCenter dc = Mockito.mock(DataCenter.class);
+        ExcludeList avoids = new ExcludeList();
+        NicVO nic = Mockito.mock(NicVO.class);
+        Mockito.when(nic.getMultiNetwork()).thenReturn(false);
+        Mockito.when(nic.getBroadcastUri()).thenReturn(Networks.BroadcastDomainType.Vlan.toUri(100));
+        Mockito.when(nicDao.listByVmId(instanceId)).thenReturn(Arrays.asList(nic));
+        Mockito.clearInvocations(hostDao, hostDetailsDao);
+
+        _dpm.avoidHostsNotReadyForMultiNetworkNics(vmProfile, dc, avoids);
+
+        assertAvoidIsEmpty(avoids, true, true, true, true);
+        Mockito.verify(networkDao, Mockito.never()).findById(Mockito.anyLong());
+        Mockito.verify(hostDetailsDao, Mockito.never()).findHostIdsWithVlanFilteringEnabled();
+        Mockito.verify(hostDao, Mockito.never()).listEnabledIdsByDataCenterId(Mockito.anyLong());
     }
 
     @Test
@@ -997,6 +1121,420 @@ public class DeploymentPlanningManagerImplTest {
         Assert.assertEquals(isHostsEmpty, CollectionUtils.isEmpty(avoids.getHostsToAvoid()));
     }
 
+    /**
+     * Helper: set up mocks for checkForNonDedicatedResources tests.
+     * Sets up a non-root, non-explicit user VM with the given domain and account.
+     */
+    private VMInstanceVO setupNonExplicitUserVmMocks(long vmDomainId, long vmAccountId) {
+        // Zone is not dedicated
+        Mockito.when(_dedicatedDao.findByZoneId(Mockito.anyLong())).thenReturn(null);
+        // Not root admin
+        Mockito.when(_accountMgr.isRootAdmin(Mockito.anyLong())).thenReturn(false);
+        // No explicit dedication affinity group for the VM
+        Mockito.when(_affinityGroupVMMapDao.findByVmIdType(Mockito.anyLong(), Mockito.eq("ExplicitDedication")))
+                .thenReturn(new ArrayList<>());
+
+        VMInstanceVO mockVm = Mockito.mock(VMInstanceVO.class);
+        Mockito.when(mockVm.getType()).thenReturn(VirtualMachine.Type.User);
+        Mockito.when(mockVm.getDomainId()).thenReturn(vmDomainId);
+        Mockito.when(mockVm.getAccountId()).thenReturn(vmAccountId);
+        Mockito.when(mockVm.getId()).thenReturn(instanceId);
+
+        // The VM's domain has no parent domain unless a test says otherwise
+        Mockito.when(_domainDao.getDomainParentIds(vmDomainId)).thenReturn(Set.of(vmDomainId));
+
+        // No dedicated clusters or hosts in DC
+        Mockito.when(_clusterDao.listAllClusterIds(Mockito.anyLong())).thenReturn(new ArrayList<>());
+        Mockito.when(_dedicatedDao.listAllClusters()).thenReturn(new ArrayList<>());
+        Mockito.when(_hostDao.listAllHosts(Mockito.anyLong())).thenReturn(new ArrayList<>());
+        Mockito.when(_dedicatedDao.listAllHosts()).thenReturn(new ArrayList<>());
+        Mockito.when(_dedicatedDao.searchDedicatedPods(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+                .thenReturn(new Pair<>(new ArrayList<>(), 0));
+        Mockito.when(_dedicatedDao.searchDedicatedClusters(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+                .thenReturn(new Pair<>(new ArrayList<>(), 0));
+        Mockito.when(_dedicatedDao.searchDedicatedHosts(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+                .thenReturn(new Pair<>(new ArrayList<>(), 0));
+
+        return mockVm;
+    }
+
+    /**
+     * A regular user in the same domain as a domain-dedicated pod
+     * must be allowed to deploy on that pod (i.e., the pod must NOT appear in the avoid list).
+     */
+    @Test
+    public void checkForNonDedicatedResources_domainDedicatedPod_sameDomainUser_podNotInAvoidList() {
+        long vmDomainId = 10L;
+        long vmAccountId = 200L;
+        long dedicatedPodId = 42L;
+
+        DataCenter mockDc = Mockito.mock(DataCenter.class);
+        Mockito.when(mockDc.getId()).thenReturn(dataCenterId);
+
+        VMInstanceVO mockVm = setupNonExplicitUserVmMocks(vmDomainId, vmAccountId);
+
+        // Pod in DC and it is dedicated
+        List<Long> podsInDc = new ArrayList<>(Arrays.asList(dedicatedPodId));
+        Mockito.when(_podDao.listAllPods(dataCenterId)).thenReturn(podsInDc);
+        Mockito.when(_dedicatedDao.listAllPods()).thenReturn(new ArrayList<>(Arrays.asList(dedicatedPodId)));
+
+        // Domain has an ExplicitDedication domain-level affinity group (pod dedicated to this domain).
+        Mockito.when(_affinityGroupDao.findDomainLevelGroupByType(vmDomainId, "ExplicitDedication"))
+                .thenReturn(Mockito.mock(AffinityGroupVO.class));
+
+        // The pod is found when searching by domain (accountId = null)
+        DedicatedResourceVO dedicatedPod = Mockito.mock(DedicatedResourceVO.class);
+        Mockito.when(dedicatedPod.getPodId()).thenReturn(dedicatedPodId);
+        Mockito.when(_dedicatedDao.searchDedicatedPods(Mockito.isNull(), Mockito.eq(vmDomainId),
+                Mockito.isNull(), Mockito.isNull(), Mockito.any(com.cloud.utils.db.Filter.class)))
+                .thenReturn(new Pair<>(new ArrayList<>(Arrays.asList(dedicatedPod)), 1));
+
+        VirtualMachineProfileImpl mockProfile = Mockito.mock(VirtualMachineProfileImpl.class);
+        Mockito.when(mockProfile.getVirtualMachine()).thenReturn(mockVm);
+        Mockito.when(mockProfile.getOwner()).thenReturn(Mockito.mock(com.cloud.user.Account.class));
+
+        ExcludeList avoids = new ExcludeList();
+        _dpm.checkForNonDedicatedResources(mockProfile, mockDc, avoids);
+
+        // The dedicated pod belongs to the same domain as the VM owner: must NOT be in avoid list
+        assertFalse("Domain-dedicated pod should not be in avoid list for same-domain user",
+                avoids.getPodsToAvoid() != null && avoids.getPodsToAvoid().contains(dedicatedPodId));
+    }
+
+    /**
+     * A user from a different domain must NOT be allowed to deploy on a pod dedicated to another domain.
+     */
+    @Test
+    public void checkForNonDedicatedResources_domainDedicatedPod_differentDomainUser_podInAvoidList() {
+        long podDomainId = 10L;   // domain the pod is dedicated to
+        long vmDomainId = 20L;    // VM owner belongs to a DIFFERENT domain
+        long vmAccountId = 300L;
+        long dedicatedPodId = 43L;
+
+        DataCenter mockDc = Mockito.mock(DataCenter.class);
+        Mockito.when(mockDc.getId()).thenReturn(dataCenterId);
+
+        VMInstanceVO mockVm = setupNonExplicitUserVmMocks(vmDomainId, vmAccountId);
+
+        // Pod in DC and it is dedicated (to podDomainId, NOT to vmDomainId)
+        List<Long> podsInDc = new ArrayList<>(Arrays.asList(dedicatedPodId));
+        Mockito.when(_podDao.listAllPods(dataCenterId)).thenReturn(podsInDc);
+        Mockito.when(_dedicatedDao.listAllPods()).thenReturn(new ArrayList<>(Arrays.asList(dedicatedPodId)));
+
+        // VM owner's domain has no ExplicitDedication domain-level affinity group
+        Mockito.when(_affinityGroupDao.findDomainLevelGroupByType(vmDomainId, "ExplicitDedication"))
+                .thenReturn(null);
+
+        // No pods dedicated to the VM owner's account
+        Mockito.when(_dedicatedDao.searchDedicatedPods(Mockito.isNull(), Mockito.eq(vmDomainId),
+                Mockito.eq(vmAccountId), Mockito.isNull(), Mockito.any(com.cloud.utils.db.Filter.class)))
+                .thenReturn(new Pair<>(new ArrayList<>(), 0));
+
+        VirtualMachineProfileImpl mockProfile = Mockito.mock(VirtualMachineProfileImpl.class);
+        Mockito.when(mockProfile.getVirtualMachine()).thenReturn(mockVm);
+        Mockito.when(mockProfile.getOwner()).thenReturn(Mockito.mock(com.cloud.user.Account.class));
+
+        ExcludeList avoids = new ExcludeList();
+        _dpm.checkForNonDedicatedResources(mockProfile, mockDc, avoids);
+
+        // The pod is dedicated to a different domain: must be in avoid list
+        assertTrue("Domain-dedicated pod should be in avoid list for different-domain user",
+                avoids.getPodsToAvoid() != null && avoids.getPodsToAvoid().contains(dedicatedPodId));
+    }
+
+    /**
+     * An account-dedicated pod should be accessible to the owning account
+     * (no domain-level affinity groups, but account-level dedicated resource exists).
+     */
+    @Test
+    public void checkForNonDedicatedResources_accountDedicatedPod_sameAccount_podNotInAvoidList() {
+        long vmDomainId = 10L;
+        long vmAccountId = 200L;
+        long dedicatedPodId = 44L;
+
+        DataCenter mockDc = Mockito.mock(DataCenter.class);
+        Mockito.when(mockDc.getId()).thenReturn(dataCenterId);
+
+        VMInstanceVO mockVm = setupNonExplicitUserVmMocks(vmDomainId, vmAccountId);
+
+        // Pod in DC and it is dedicated
+        List<Long> podsInDc = new ArrayList<>(Arrays.asList(dedicatedPodId));
+        Mockito.when(_podDao.listAllPods(dataCenterId)).thenReturn(podsInDc);
+        Mockito.when(_dedicatedDao.listAllPods()).thenReturn(new ArrayList<>(Arrays.asList(dedicatedPodId)));
+
+        // Domain has no ExplicitDedication domain-level affinity group (account-level dedication, not domain-level)
+        Mockito.when(_affinityGroupDao.findDomainLevelGroupByType(vmDomainId, "ExplicitDedication"))
+                .thenReturn(null);
+
+        // The pod IS found when searching by account
+        DedicatedResourceVO dedicatedPod = Mockito.mock(DedicatedResourceVO.class);
+        Mockito.when(dedicatedPod.getPodId()).thenReturn(dedicatedPodId);
+        Mockito.when(_dedicatedDao.searchDedicatedPods(Mockito.isNull(), Mockito.eq(vmDomainId),
+                Mockito.eq(vmAccountId), Mockito.isNull(), Mockito.any(com.cloud.utils.db.Filter.class)))
+                .thenReturn(new Pair<>(new ArrayList<>(Arrays.asList(dedicatedPod)), 1));
+
+        VirtualMachineProfileImpl mockProfile = Mockito.mock(VirtualMachineProfileImpl.class);
+        Mockito.when(mockProfile.getVirtualMachine()).thenReturn(mockVm);
+        Mockito.when(mockProfile.getOwner()).thenReturn(Mockito.mock(com.cloud.user.Account.class));
+
+        ExcludeList avoids = new ExcludeList();
+        _dpm.checkForNonDedicatedResources(mockProfile, mockDc, avoids);
+
+        // The pod is dedicated to this account: must NOT be in avoid list
+        assertFalse("Account-dedicated pod should not be in avoid list for same-account user",
+                avoids.getPodsToAvoid() != null && avoids.getPodsToAvoid().contains(dedicatedPodId));
+    }
+
+    /**
+     * A user whose account is different from the account a pod is dedicated to
+     * must NOT be able to deploy on that pod.
+     */
+    @Test
+    public void checkForNonDedicatedResources_accountDedicatedPod_differentAccount_podInAvoidList() {
+        long vmDomainId = 10L;
+        long vmAccountId = 300L;  // different account
+        long dedicatedPodId = 45L;
+
+        DataCenter mockDc = Mockito.mock(DataCenter.class);
+        Mockito.when(mockDc.getId()).thenReturn(dataCenterId);
+
+        VMInstanceVO mockVm = setupNonExplicitUserVmMocks(vmDomainId, vmAccountId);
+
+        // Pod in DC and it is dedicated (to a different account)
+        List<Long> podsInDc = new ArrayList<>(Arrays.asList(dedicatedPodId));
+        Mockito.when(_podDao.listAllPods(dataCenterId)).thenReturn(podsInDc);
+        Mockito.when(_dedicatedDao.listAllPods()).thenReturn(new ArrayList<>(Arrays.asList(dedicatedPodId)));
+
+        // Domain has no ExplicitDedication domain-level affinity group
+        Mockito.when(_affinityGroupDao.findDomainLevelGroupByType(vmDomainId, "ExplicitDedication"))
+                .thenReturn(null);
+
+        // No pods dedicated to this account
+        Mockito.when(_dedicatedDao.searchDedicatedPods(Mockito.isNull(), Mockito.eq(vmDomainId),
+                Mockito.eq(vmAccountId), Mockito.isNull(), Mockito.any(com.cloud.utils.db.Filter.class)))
+                .thenReturn(new Pair<>(new ArrayList<>(), 0));
+
+        VirtualMachineProfileImpl mockProfile = Mockito.mock(VirtualMachineProfileImpl.class);
+        Mockito.when(mockProfile.getVirtualMachine()).thenReturn(mockVm);
+        Mockito.when(mockProfile.getOwner()).thenReturn(Mockito.mock(com.cloud.user.Account.class));
+
+        ExcludeList avoids = new ExcludeList();
+        _dpm.checkForNonDedicatedResources(mockProfile, mockDc, avoids);
+
+        // The pod is dedicated to a different account: must be in avoid list
+        assertTrue("Account-dedicated pod should be in avoid list for different-account user",
+                avoids.getPodsToAvoid() != null && avoids.getPodsToAvoid().contains(dedicatedPodId));
+    }
+
+    /**
+     * The same domain-dedication rule applied to pods above must also apply to
+     * clusters and hosts, since findAvoidSetForNonExplicitUserVM handles all three resource types.
+     */
+    @Test
+    public void checkForNonDedicatedResources_domainDedicatedClusterAndHost_sameDomainUser_notInAvoidList() {
+        long vmDomainId = 10L;
+        long vmAccountId = 200L;
+        long dedicatedClusterId = 52L;
+        long dedicatedHostId = 62L;
+
+        DataCenter mockDc = Mockito.mock(DataCenter.class);
+        Mockito.when(mockDc.getId()).thenReturn(dataCenterId);
+
+        VMInstanceVO mockVm = setupNonExplicitUserVmMocks(vmDomainId, vmAccountId);
+
+        // Cluster and host in DC are dedicated
+        Mockito.when(_clusterDao.listAllClusterIds(dataCenterId)).thenReturn(new ArrayList<>(Arrays.asList(dedicatedClusterId)));
+        Mockito.when(_dedicatedDao.listAllClusters()).thenReturn(new ArrayList<>(Arrays.asList(dedicatedClusterId)));
+        Mockito.when(_hostDao.listAllHosts(dataCenterId)).thenReturn(new ArrayList<>(Arrays.asList(dedicatedHostId)));
+        Mockito.when(_dedicatedDao.listAllHosts()).thenReturn(new ArrayList<>(Arrays.asList(dedicatedHostId)));
+
+        // Domain has an ExplicitDedication domain-level affinity group
+        Mockito.when(_affinityGroupDao.findDomainLevelGroupByType(vmDomainId, "ExplicitDedication"))
+                .thenReturn(Mockito.mock(AffinityGroupVO.class));
+
+        // The cluster and host are found when searching by domain (accountId = null)
+        DedicatedResourceVO dedicatedCluster = Mockito.mock(DedicatedResourceVO.class);
+        Mockito.when(dedicatedCluster.getClusterId()).thenReturn(dedicatedClusterId);
+        Mockito.when(_dedicatedDao.searchDedicatedClusters(Mockito.isNull(), Mockito.eq(vmDomainId),
+                Mockito.isNull(), Mockito.isNull(), Mockito.any(com.cloud.utils.db.Filter.class)))
+                .thenReturn(new Pair<>(new ArrayList<>(Arrays.asList(dedicatedCluster)), 1));
+
+        DedicatedResourceVO dedicatedHost = Mockito.mock(DedicatedResourceVO.class);
+        Mockito.when(dedicatedHost.getHostId()).thenReturn(dedicatedHostId);
+        Mockito.when(_dedicatedDao.searchDedicatedHosts(Mockito.isNull(), Mockito.eq(vmDomainId),
+                Mockito.isNull(), Mockito.isNull(), Mockito.any(com.cloud.utils.db.Filter.class)))
+                .thenReturn(new Pair<>(new ArrayList<>(Arrays.asList(dedicatedHost)), 1));
+
+        VirtualMachineProfileImpl mockProfile = Mockito.mock(VirtualMachineProfileImpl.class);
+        Mockito.when(mockProfile.getVirtualMachine()).thenReturn(mockVm);
+        Mockito.when(mockProfile.getOwner()).thenReturn(Mockito.mock(com.cloud.user.Account.class));
+
+        ExcludeList avoids = new ExcludeList();
+        _dpm.checkForNonDedicatedResources(mockProfile, mockDc, avoids);
+
+        assertFalse("Domain-dedicated cluster should not be in avoid list for same-domain user",
+                avoids.getClustersToAvoid() != null && avoids.getClustersToAvoid().contains(dedicatedClusterId));
+        assertFalse("Domain-dedicated host should not be in avoid list for same-domain user",
+                avoids.getHostsToAvoid() != null && avoids.getHostsToAvoid().contains(dedicatedHostId));
+    }
+
+    /**
+     * The same account-dedication rule applied to pods above must also apply to
+     * clusters and hosts, since findAvoidSetForNonExplicitUserVM handles all three resource types.
+     */
+    @Test
+    public void checkForNonDedicatedResources_accountDedicatedClusterAndHost_sameAccount_notInAvoidList() {
+        long vmDomainId = 10L;
+        long vmAccountId = 200L;
+        long dedicatedClusterId = 53L;
+        long dedicatedHostId = 63L;
+
+        DataCenter mockDc = Mockito.mock(DataCenter.class);
+        Mockito.when(mockDc.getId()).thenReturn(dataCenterId);
+
+        VMInstanceVO mockVm = setupNonExplicitUserVmMocks(vmDomainId, vmAccountId);
+
+        // Cluster and host in DC are dedicated
+        Mockito.when(_clusterDao.listAllClusterIds(dataCenterId)).thenReturn(new ArrayList<>(Arrays.asList(dedicatedClusterId)));
+        Mockito.when(_dedicatedDao.listAllClusters()).thenReturn(new ArrayList<>(Arrays.asList(dedicatedClusterId)));
+        Mockito.when(_hostDao.listAllHosts(dataCenterId)).thenReturn(new ArrayList<>(Arrays.asList(dedicatedHostId)));
+        Mockito.when(_dedicatedDao.listAllHosts()).thenReturn(new ArrayList<>(Arrays.asList(dedicatedHostId)));
+
+        // Domain has no ExplicitDedication domain-level affinity group (account-level dedication, not domain-level)
+        Mockito.when(_affinityGroupDao.findDomainLevelGroupByType(vmDomainId, "ExplicitDedication"))
+                .thenReturn(null);
+
+        // The cluster and host ARE found when searching by account
+        DedicatedResourceVO dedicatedCluster = Mockito.mock(DedicatedResourceVO.class);
+        Mockito.when(dedicatedCluster.getClusterId()).thenReturn(dedicatedClusterId);
+        Mockito.when(_dedicatedDao.searchDedicatedClusters(Mockito.isNull(), Mockito.eq(vmDomainId),
+                Mockito.eq(vmAccountId), Mockito.isNull(), Mockito.any(com.cloud.utils.db.Filter.class)))
+                .thenReturn(new Pair<>(new ArrayList<>(Arrays.asList(dedicatedCluster)), 1));
+
+        DedicatedResourceVO dedicatedHost = Mockito.mock(DedicatedResourceVO.class);
+        Mockito.when(dedicatedHost.getHostId()).thenReturn(dedicatedHostId);
+        Mockito.when(_dedicatedDao.searchDedicatedHosts(Mockito.isNull(), Mockito.eq(vmDomainId),
+                Mockito.eq(vmAccountId), Mockito.isNull(), Mockito.any(com.cloud.utils.db.Filter.class)))
+                .thenReturn(new Pair<>(new ArrayList<>(Arrays.asList(dedicatedHost)), 1));
+
+        VirtualMachineProfileImpl mockProfile = Mockito.mock(VirtualMachineProfileImpl.class);
+        Mockito.when(mockProfile.getVirtualMachine()).thenReturn(mockVm);
+        Mockito.when(mockProfile.getOwner()).thenReturn(Mockito.mock(com.cloud.user.Account.class));
+
+        ExcludeList avoids = new ExcludeList();
+        _dpm.checkForNonDedicatedResources(mockProfile, mockDc, avoids);
+
+        assertFalse("Account-dedicated cluster should not be in avoid list for same-account user",
+                avoids.getClustersToAvoid() != null && avoids.getClustersToAvoid().contains(dedicatedClusterId));
+        assertFalse("Account-dedicated host should not be in avoid list for same-account user",
+                avoids.getHostsToAvoid() != null && avoids.getHostsToAvoid().contains(dedicatedHostId));
+    }
+
+    /**
+     * Sets up a VM in {@code childDomainId} whose parent domain {@code parentDomainId} has a pod dedicated to it.
+     * The parent's ExplicitDedication group grants subdomain access as given; the child has no group of its own.
+     */
+    private ExcludeList deployInChildDomainOfPodDedicatedToParent(long parentDomainId, long childDomainId, long vmAccountId,
+            long dedicatedPodId, boolean parentGroupSubdomainAccess) {
+        DataCenter mockDc = Mockito.mock(DataCenter.class);
+        Mockito.when(mockDc.getId()).thenReturn(dataCenterId);
+
+        VMInstanceVO mockVm = setupNonExplicitUserVmMocks(childDomainId, vmAccountId);
+        Mockito.when(_domainDao.getDomainParentIds(childDomainId)).thenReturn(Set.of(childDomainId, parentDomainId));
+
+        Mockito.when(_podDao.listAllPods(dataCenterId)).thenReturn(new ArrayList<>(Arrays.asList(dedicatedPodId)));
+        Mockito.when(_dedicatedDao.listAllPods()).thenReturn(new ArrayList<>(Arrays.asList(dedicatedPodId)));
+
+        long parentGroupId = 77L;
+        AffinityGroupVO parentGroup = Mockito.mock(AffinityGroupVO.class);
+        Mockito.when(parentGroup.getId()).thenReturn(parentGroupId);
+        Mockito.when(_affinityGroupDao.findDomainLevelGroupByType(childDomainId, "ExplicitDedication")).thenReturn(null);
+        Mockito.when(_affinityGroupDao.findDomainLevelGroupByType(parentDomainId, "ExplicitDedication")).thenReturn(parentGroup);
+        Mockito.when(_affinityGroupDomainMapDao.findByAffinityGroup(parentGroupId))
+                .thenReturn(new AffinityGroupDomainMapVO(parentGroupId, parentDomainId, parentGroupSubdomainAccess));
+
+        // The pod is dedicated to the parent domain as a whole (accountId = null)
+        DedicatedResourceVO dedicatedPod = Mockito.mock(DedicatedResourceVO.class);
+        Mockito.when(dedicatedPod.getPodId()).thenReturn(dedicatedPodId);
+        Mockito.when(_dedicatedDao.searchDedicatedPods(Mockito.isNull(), Mockito.eq(parentDomainId),
+                Mockito.isNull(), Mockito.isNull(), Mockito.any(com.cloud.utils.db.Filter.class)))
+                .thenReturn(new Pair<>(new ArrayList<>(Arrays.asList(dedicatedPod)), 1));
+
+        VirtualMachineProfileImpl mockProfile = Mockito.mock(VirtualMachineProfileImpl.class);
+        Mockito.when(mockProfile.getVirtualMachine()).thenReturn(mockVm);
+        Mockito.when(mockProfile.getOwner()).thenReturn(Mockito.mock(com.cloud.user.Account.class));
+
+        ExcludeList avoids = new ExcludeList();
+        _dpm.checkForNonDedicatedResources(mockProfile, mockDc, avoids);
+        return avoids;
+    }
+
+    /**
+     * A user in a child domain inherits a pod dedicated to its parent domain, as explicit dedication does
+     * through subdomain access, so the pod must not be in the avoid list.
+     */
+    @Test
+    public void checkForNonDedicatedResources_podDedicatedToParentDomain_childDomainUser_podNotInAvoidList() {
+        long dedicatedPodId = 46L;
+        ExcludeList avoids = deployInChildDomainOfPodDedicatedToParent(10L, 11L, 210L, dedicatedPodId, true);
+
+        assertFalse("Pod dedicated to the parent domain should not be in avoid list for a child-domain user",
+                avoids.getPodsToAvoid() != null && avoids.getPodsToAvoid().contains(dedicatedPodId));
+    }
+
+    /**
+     * If the parent domain's ExplicitDedication group does not grant subdomain access,
+     * a child-domain user must stay off the pod dedicated to the parent domain.
+     */
+    @Test
+    public void checkForNonDedicatedResources_podDedicatedToParentDomainWithoutSubdomainAccess_childDomainUser_podInAvoidList() {
+        long dedicatedPodId = 47L;
+        ExcludeList avoids = deployInChildDomainOfPodDedicatedToParent(10L, 11L, 210L, dedicatedPodId, false);
+
+        assertTrue("Pod dedicated to the parent domain without subdomain access should be in avoid list for a child-domain user",
+                avoids.getPodsToAvoid() != null && avoids.getPodsToAvoid().contains(dedicatedPodId));
+    }
+
+    /**
+     * A pod dedicated to an account in the parent domain is not inherited by a child-domain user:
+     * only domain-wide dedications of ancestor domains are.
+     */
+    @Test
+    public void checkForNonDedicatedResources_podDedicatedToAccountInParentDomain_childDomainUser_podInAvoidList() {
+        long parentDomainId = 10L;
+        long childDomainId = 11L;
+        long vmAccountId = 210L;
+        long dedicatedPodId = 48L;
+
+        DataCenter mockDc = Mockito.mock(DataCenter.class);
+        Mockito.when(mockDc.getId()).thenReturn(dataCenterId);
+
+        VMInstanceVO mockVm = setupNonExplicitUserVmMocks(childDomainId, vmAccountId);
+        Mockito.when(_domainDao.getDomainParentIds(childDomainId)).thenReturn(Set.of(childDomainId, parentDomainId));
+
+        Mockito.when(_podDao.listAllPods(dataCenterId)).thenReturn(new ArrayList<>(Arrays.asList(dedicatedPodId)));
+        Mockito.when(_dedicatedDao.listAllPods()).thenReturn(new ArrayList<>(Arrays.asList(dedicatedPodId)));
+
+        // Parent domain has an ExplicitDedication group with subdomain access, but no domain-wide dedications:
+        // the pod is dedicated to another account in the parent domain, which the default search stub does not return.
+        long parentGroupId = 78L;
+        AffinityGroupVO parentGroup = Mockito.mock(AffinityGroupVO.class);
+        Mockito.when(parentGroup.getId()).thenReturn(parentGroupId);
+        Mockito.when(_affinityGroupDao.findDomainLevelGroupByType(parentDomainId, "ExplicitDedication")).thenReturn(parentGroup);
+        Mockito.when(_affinityGroupDomainMapDao.findByAffinityGroup(parentGroupId))
+                .thenReturn(new AffinityGroupDomainMapVO(parentGroupId, parentDomainId, true));
+
+        VirtualMachineProfileImpl mockProfile = Mockito.mock(VirtualMachineProfileImpl.class);
+        Mockito.when(mockProfile.getVirtualMachine()).thenReturn(mockVm);
+        Mockito.when(mockProfile.getOwner()).thenReturn(Mockito.mock(com.cloud.user.Account.class));
+
+        ExcludeList avoids = new ExcludeList();
+        _dpm.checkForNonDedicatedResources(mockProfile, mockDc, avoids);
+
+        assertTrue("Pod dedicated to an account in the parent domain should be in avoid list for a child-domain user",
+                avoids.getPodsToAvoid() != null && avoids.getPodsToAvoid().contains(dedicatedPodId));
+    }
+
     @Configuration
     @ComponentScan(basePackageClasses = {DeploymentPlanningManagerImpl.class},
                    includeFilters = {@Filter(value = TestConfiguration.Library.class,
@@ -1036,6 +1574,16 @@ public class DeploymentPlanningManagerImplTest {
         @Bean
         public HostDetailsDao hostDetailsDao() {
             return Mockito.mock(HostDetailsDao.class);
+        }
+
+        @Bean
+        public NicDao nicDao() {
+            return Mockito.mock(NicDao.class);
+        }
+
+        @Bean
+        public NetworkDao networkDao() {
+            return Mockito.mock(NetworkDao.class);
         }
 
 
@@ -1147,6 +1695,11 @@ public class DeploymentPlanningManagerImplTest {
         @Bean
         public AffinityGroupDao affinityGroupDao() {
             return Mockito.mock(AffinityGroupDao.class);
+        }
+
+        @Bean
+        public DomainDao domainDao() {
+            return Mockito.mock(DomainDao.class);
         }
 
         @Bean

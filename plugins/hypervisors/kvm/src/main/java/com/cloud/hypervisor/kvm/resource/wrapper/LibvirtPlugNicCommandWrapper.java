@@ -27,8 +27,10 @@ import com.cloud.exception.InternalErrorException;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.hypervisor.kvm.resource.LibvirtVMDef.InterfaceDef;
 import com.cloud.hypervisor.kvm.resource.VifDriver;
+import com.cloud.network.Networks.BroadcastDomainType;
 import com.cloud.resource.CommandWrapper;
 import com.cloud.resource.ResourceWrapper;
+import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.VirtualMachine;
 import org.apache.cloudstack.utils.security.ParserUtils;
 import org.libvirt.Connect;
@@ -76,9 +78,7 @@ public final class LibvirtPlugNicCommandWrapper extends CommandWrapper<PlugNicCo
             }
             final VifDriver vifDriver = libvirtComputingResource.getVifDriver(nic.getType(), nic.getName());
             final InterfaceDef interfaceDef = vifDriver.plug(nic, "Other PV", "", null);
-            if (command.getDetails() != null) {
-                libvirtComputingResource.setInterfaceDefQueueSettings(command.getDetails(), null, interfaceDef);
-            }
+            libvirtComputingResource.setInterfaceDefQueueSettings(command.getDetails(), command.getTargetVmCpus(), interfaceDef, nic.getMultiqueueNumber(), vmType == VirtualMachine.Type.DomainRouter);
 
             // Pin the PCI slot to the lowest free one above the existing NICs so the guest sees a
             // deterministic, monotonic NIC order across hot-plugs (see findNextAvailablePciSlot).
@@ -89,6 +89,15 @@ public final class LibvirtPlugNicCommandWrapper extends CommandWrapper<PlugNicCo
             }
 
             vm.attachDevice(interfaceDef.toString());
+
+            if (nic.getBroadcastType() == BroadcastDomainType.Vlan) {
+                try {
+                    final InterfaceDef liveInterfaceDef = libvirtComputingResource.getInterface(conn, vmName, nic.getMac());
+                    vifDriver.ensureVlanTrunkMembership(liveInterfaceDef, nic);
+                } catch (CloudRuntimeException e) {
+                    throw new InternalErrorException("Failed to locate live tap for trunk nic " + nic.getMac() + ": " + e.getMessage());
+                }
+            }
 
             // apply default network rules on new nic
             if (vmType == VirtualMachine.Type.User && nic.isSecurityGroupEnabled()) {
