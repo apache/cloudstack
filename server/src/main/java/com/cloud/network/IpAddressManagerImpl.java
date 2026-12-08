@@ -1118,7 +1118,7 @@ public class IpAddressManagerImpl extends ManagerBase implements IpAddressManage
 
         if (lockOneRow && addresses.isEmpty()) {
             if (podId != null) {
-                InsufficientAddressCapacityException ex = new InsufficientAddressCapacityException("Insufficient address capacity", Pod.class, podId);
+                InsufficientAddressCapacityException ex = new InsufficientAddressCapacityException(getInsufficientAddressCapacityMessage(vlanUse, network, requestedIp), Pod.class, podId);
                 // for now, we hardcode the table names, but we should ideally do a lookup for the tablename from the VO object.
                 ex.addProxyObject(ApiDBUtils.findPodById(podId).getUuid());
                 throw ex;
