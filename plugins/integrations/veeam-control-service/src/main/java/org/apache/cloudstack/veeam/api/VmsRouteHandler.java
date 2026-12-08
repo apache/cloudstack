@@ -28,6 +28,7 @@ import org.apache.cloudstack.veeam.RouteHandler;
 import org.apache.cloudstack.veeam.VeeamControlServlet;
 import org.apache.cloudstack.veeam.adapter.AsyncJobFailedException;
 import org.apache.cloudstack.veeam.adapter.AsyncJobPendingException;
+import org.apache.cloudstack.veeam.adapter.ResourceConflictException;
 import org.apache.cloudstack.veeam.adapter.ServerAdapter;
 import org.apache.cloudstack.veeam.api.converter.AsyncJobJoinVOToJobConverter;
 import org.apache.cloudstack.veeam.api.dto.Backup;
@@ -274,6 +275,8 @@ public class VmsRouteHandler extends ManagerBase implements RouteHandler {
             Vm request = io.getMapper().jsonMapper().readValue(data, Vm.class);
             Vm response = serverAdapter.createInstance(request);
             io.getWriter().write(resp, HttpServletResponse.SC_CREATED, response, outFormat);
+        } catch (ResourceConflictException e) {
+            io.getWriter().writeFault(resp, HttpServletResponse.SC_CONFLICT, "Conflict", e.getMessage(), outFormat);
         } catch (JsonProcessingException | CloudRuntimeException e) {
             io.badRequest(resp, e.getMessage(), outFormat);
         }

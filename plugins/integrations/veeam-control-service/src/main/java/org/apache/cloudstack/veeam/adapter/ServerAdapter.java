@@ -1054,7 +1054,7 @@ public class ServerAdapter extends ManagerBase {
                 continue;
             }
             if (vmInstanceDao.listDistinctHostNames(network.getId()).contains(hostName)) {
-                throw new CloudRuntimeException(String.format("%s Network %s already has an Instance with host name: %s",
+                throw new ResourceConflictException(String.format("%s Network %s already has an Instance with host name: %s",
                         VM_NAME_IN_USE_MESSAGE, network.getName(), hostName));
             }
         }

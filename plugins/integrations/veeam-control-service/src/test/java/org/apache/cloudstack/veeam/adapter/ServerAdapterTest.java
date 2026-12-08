@@ -1668,7 +1668,7 @@ public class ServerAdapterTest {
         when(networkDao.findByUuid(OVF_NETWORK_ID)).thenReturn(network);
         when(vmInstanceDao.listDistinctHostNames(10L)).thenReturn(List.of("other-vm", "restored-vm"));
 
-        final CloudRuntimeException e = assertThrows(CloudRuntimeException.class,
+        final ResourceConflictException e = assertThrows(ResourceConflictException.class,
                 () -> serverAdapter.checkInstanceNameUniqueInRestoreNetworks(newRestoreRequest(false), "restored-vm", 1L));
 
         assertTrue(e.getMessage().startsWith("Cannot add VM. The VM name is already in use"));

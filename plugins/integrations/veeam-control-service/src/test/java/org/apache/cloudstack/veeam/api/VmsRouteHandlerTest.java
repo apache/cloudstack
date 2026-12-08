@@ -20,6 +20,7 @@ package org.apache.cloudstack.veeam.api;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -36,6 +37,7 @@ import java.util.Map;
 
 import org.apache.cloudstack.veeam.adapter.AsyncJobFailedException;
 import org.apache.cloudstack.veeam.adapter.AsyncJobPendingException;
+import org.apache.cloudstack.veeam.adapter.ResourceConflictException;
 import org.apache.cloudstack.veeam.api.dto.Backup;
 import org.apache.cloudstack.veeam.api.dto.Checkpoint;
 import org.apache.cloudstack.veeam.api.dto.Disk;
@@ -104,6 +106,22 @@ public class VmsRouteHandlerTest extends RouteHandlerTestSupport {
         verify(put.response).setStatus(200);
         assertEquals("vm-updated", updateCaptor.getValue().getName());
         assertContains(put.body(), "vm-updated");
+    }
+
+    @Test
+    public void testHandlePostReturnsConflictForDuplicateHostname() throws Exception {
+        final VmsRouteHandler handler = new VmsRouteHandler();
+        handler.serverAdapter = mock(org.apache.cloudstack.veeam.adapter.ServerAdapter.class);
+        final String detail = "Network Internet already has an Instance with host name: restored-vm";
+        when(handler.serverAdapter.createInstance(any(Vm.class))).thenThrow(new ResourceConflictException(detail));
+
+        final ResponseCapture response = newResponse();
+        handler.handle(newRequest("POST", Map.of(), "application/json", "{\"name\":\"restored-vm\"}"),
+                response.response, "/api/vms", Negotiation.OutFormat.JSON, newServlet());
+
+        verify(response.response).setStatus(409);
+        assertContains(response.body(), "Conflict");
+        assertContains(response.body(), detail);
     }
 
     @Test
