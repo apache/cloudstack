@@ -24,13 +24,13 @@ import org.junit.Test;
 public class AdaptiveDataStoreLifeCycleImplTest {
 
     @Test
-    public void portOrDefaultUsesSchemeDefaultWhenUrlHasNoPort() throws Exception {
-        Assert.assertEquals(443, AdaptiveDataStoreLifeCycleImpl.portOrDefault(new URL("https://array/api?pod=p1")));
-        Assert.assertEquals(80, AdaptiveDataStoreLifeCycleImpl.portOrDefault(new URL("http://array/api?pod=p1")));
+    public void getPortUsesSchemeDefaultWhenUrlHasNoPort() throws Exception {
+        Assert.assertEquals(443, AdaptiveDataStoreLifeCycleImpl.getPort(new URL("https://array/api?pod=p1")));
+        Assert.assertEquals(80, AdaptiveDataStoreLifeCycleImpl.getPort(new URL("http://array/api?pod=p1")));
     }
 
     @Test
-    public void portOrDefaultKeepsExplicitPort() throws Exception {
-        Assert.assertEquals(8443, AdaptiveDataStoreLifeCycleImpl.portOrDefault(new URL("https://array:8443/api?pod=p1")));
+    public void getPortKeepsExplicitPort() throws Exception {
+        Assert.assertEquals(8443, AdaptiveDataStoreLifeCycleImpl.getPort(new URL("https://array:8443/api?pod=p1")));
     }
 }
