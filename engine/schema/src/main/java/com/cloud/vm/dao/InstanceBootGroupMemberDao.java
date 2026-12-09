@@ -32,6 +32,8 @@ public interface InstanceBootGroupMemberDao extends GenericDao<InstanceBootGroup
 
     List<InstanceBootGroupMemberVO> listByBootGroupIdAndHigherOrder(long bootGroupId, int order);
 
+    List<InstanceBootGroupMemberVO> listByBootGroupIdAndOrder(long bootGroupId, int order);
+
     List<InstanceBootGroupMemberVO> listByBootGroupIdAndOrderRange(long bootGroupId, int low, int high);
 
     Pair<List<InstanceBootGroupMemberVO>, Integer> searchAndCountByBootGroupId(long bootGroupId);

@@ -21,6 +21,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -70,6 +71,7 @@ import com.cloud.vm.UserVmService;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachineManager;
+import com.cloud.vm.dao.InstanceBootGroupDao;
 import com.cloud.vm.dao.InstanceBootGroupDetailsDao;
 import com.cloud.vm.dao.InstanceBootGroupMemberDao;
 import com.cloud.vm.dao.InstanceGroupDao;
@@ -91,6 +93,8 @@ public class InstanceBootGroupManagerImplTest {
     @InjectMocks
     InstanceBootGroupManagerImpl manager;
 
+    @Mock
+    InstanceBootGroupDao instanceBootGroupDao;
     @Mock
     InstanceBootGroupMemberDao instanceBootGroupMemberDao;
     @Mock
@@ -137,6 +141,8 @@ public class InstanceBootGroupManagerImplTest {
         when(entityManager.findById(eq(User.class), any(Long.class))).thenReturn(callerUser);
         CallContext.init(entityManager);
         CallContext.register(callerUser, callerAccount);
+        // Default to lock always acquired -- tests exercising the "busy" rejection override this.
+        Mockito.lenient().when(instanceBootGroupDao.acquireInLockTable(anyLong(), anyInt())).thenReturn(mock(InstanceBootGroupVO.class));
     }
 
     @After
@@ -429,7 +435,7 @@ public class InstanceBootGroupManagerImplTest {
         UserVmVO vm = mock(UserVmVO.class);
         when(vm.getName()).thenReturn("vm1");
         when(userVmDao.findById(VM_ID_1)).thenReturn(vm);
-        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString()))
+        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString(), any()))
                 .thenReturn(InstanceBootGroupReadinessRule.Status.NotReady);
 
         Map<Long, InstanceBootGroupMemberVO> memberById = new HashMap<>();
@@ -457,7 +463,7 @@ public class InstanceBootGroupManagerImplTest {
         assertTrue("halt message must report the capped attempt count (3/3), not 4/3: " + thrown.getMessage(),
                 thrown.getMessage().contains("failed readiness after 3/3 retry attempts"));
         verify(instanceBootGroupReadinessRuleService, Mockito.times((int) maxAttempts))
-                .evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString());
+                .evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString(), any());
     }
 
     //
@@ -480,7 +486,7 @@ public class InstanceBootGroupManagerImplTest {
 
         UserVmVO vm = mock(UserVmVO.class);
         when(userVmDao.findById(VM_ID_1)).thenReturn(vm);
-        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString()))
+        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString(), any()))
                 .thenReturn(InstanceBootGroupReadinessRule.Status.NotReady);
 
         manager.checkVmReadiness(group, progress, new HashMap<>(), new HashMap<>(), 5L, 300L, false);
@@ -505,7 +511,7 @@ public class InstanceBootGroupManagerImplTest {
 
         UserVmVO vm = mock(UserVmVO.class);
         when(userVmDao.findById(VM_ID_1)).thenReturn(vm);
-        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString()))
+        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString(), any()))
                 .thenReturn(InstanceBootGroupReadinessRule.Status.Error);
 
         manager.checkVmReadiness(group, progress, new HashMap<>(), new HashMap<>(), 5L, 300L, false);
@@ -530,7 +536,7 @@ public class InstanceBootGroupManagerImplTest {
 
         UserVmVO vm = mock(UserVmVO.class);
         when(userVmDao.findById(VM_ID_1)).thenReturn(vm);
-        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString()))
+        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString(), any()))
                 .thenReturn(InstanceBootGroupReadinessRule.Status.NotReady);
 
         manager.checkVmReadiness(group, progress, new HashMap<>(), new HashMap<>(), 5L, 300L, true);
@@ -558,7 +564,7 @@ public class InstanceBootGroupManagerImplTest {
         UserVmVO vm = mock(UserVmVO.class);
         when(userVmDao.findById(VM_ID_1)).thenReturn(vm);
         ArgumentCaptor<Long> remainingMsCaptor = ArgumentCaptor.forClass(Long.class);
-        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), remainingMsCaptor.capture(), anyString()))
+        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), remainingMsCaptor.capture(), anyString(), any()))
                 .thenReturn(InstanceBootGroupReadinessRule.Status.NotReady);
 
         // attemptTimeoutSeconds=30 < initialDelaySeconds=40.
@@ -585,7 +591,7 @@ public class InstanceBootGroupManagerImplTest {
         UserVmVO vm = mock(UserVmVO.class);
         when(vm.getUuid()).thenReturn("vm-uuid-1");
         when(userVmDao.findById(VM_ID_1)).thenReturn(vm);
-        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString()))
+        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString(), any()))
                 .thenReturn(InstanceBootGroupReadinessRule.Status.NotReady);
         Mockito.doThrow(new CloudRuntimeException("Domain not found"))
                 .when(virtualMachineManager).reboot(eq("vm-uuid-1"), any());
@@ -618,12 +624,55 @@ public class InstanceBootGroupManagerImplTest {
 
         when(instanceBootGroupDetailsDao.getDetail(eq(GROUP_ID), eq(InstanceBootGroupManagerImpl.ReadinessInitialDelaySeconds.key())))
                 .thenReturn("0");
-        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString()))
+        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString(), any()))
                 .thenReturn(InstanceBootGroupReadinessRule.Status.Ready);
 
         manager.startInstanceBootGroup(group); // must not throw — the transient failure should be retried
 
         verify(userVmService, Mockito.times(2)).startVirtualMachine(vm, null);
+    }
+
+    /**
+     * {@code VirtualMachineManagerImpl.retrieveVmFromJobOutcome} wraps a work-job's
+     * ResourceUnavailableException in a generic unchecked RuntimeException -- the retry must still
+     * recognize it as transient (via its cause chain) instead of escalating on the first attempt.
+     */
+    @Test
+    public void testStartInstanceBootGroupRetriesAWrappedResourceUnavailableException() throws Exception {
+        InstanceBootGroupVO group = newGroup(GROUP_ID, "group1");
+        InstanceBootGroupMemberVO member = newMember(MEMBER_ID_1, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, VM_ID_1, 1);
+        when(instanceBootGroupMemberDao.listByBootGroupId(GROUP_ID)).thenReturn(List.of(member));
+
+        UserVmVO vm = mock(UserVmVO.class);
+        when(vm.getState()).thenReturn(VirtualMachine.State.Stopped);
+        when(userVmDao.findById(VM_ID_1)).thenReturn(vm);
+
+        RuntimeException wrapped = new RuntimeException("Unable to retrieve result from job",
+                new java.util.concurrent.ExecutionException(new ResourceUnavailableException("host disconnected", VirtualMachine.class, 0L)));
+        Mockito.doThrow(wrapped)
+                .doNothing()
+                .when(userVmService).startVirtualMachine(vm, null);
+
+        when(instanceBootGroupDetailsDao.getDetail(eq(GROUP_ID), eq(InstanceBootGroupManagerImpl.ReadinessInitialDelaySeconds.key())))
+                .thenReturn("0");
+        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString(), any()))
+                .thenReturn(InstanceBootGroupReadinessRule.Status.Ready);
+
+        manager.startInstanceBootGroup(group); // must not throw — the wrapped cause must still be recognized as transient
+
+        verify(userVmService, Mockito.times(2)).startVirtualMachine(vm, null);
+    }
+
+    /**
+     * A second start while one is already in progress on the same boot group must be refused
+     * outright, not queued behind the first -- the lock-busy path must surface as a clear error.
+     */
+    @Test(expected = CloudRuntimeException.class)
+    public void testStartInstanceBootGroupRefusesWhenGroupIsAlreadyLocked() {
+        InstanceBootGroupVO group = newGroup(GROUP_ID, "group1");
+        when(instanceBootGroupDao.acquireInLockTable(eq(GROUP_ID), anyInt())).thenReturn(null);
+
+        manager.startInstanceBootGroup(group);
     }
 
     /**
@@ -651,7 +700,7 @@ public class InstanceBootGroupManagerImplTest {
 
         when(instanceBootGroupDetailsDao.getDetail(eq(GROUP_ID), eq(InstanceBootGroupManagerImpl.ReadinessInitialDelaySeconds.key())))
                 .thenReturn("0");
-        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_2), anyLong(), anyString()))
+        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_2), anyLong(), anyString(), any()))
                 .thenReturn(InstanceBootGroupReadinessRule.Status.Ready);
         // A quorum rule needing only 1 of 2 members should be consulted and satisfied even though
         // VM_ID_1 could never be started.
@@ -683,6 +732,27 @@ public class InstanceBootGroupManagerImplTest {
         List<String> failures = manager.stopInstanceBootGroup(group, false);
 
         assertFalse("a stop failure must be surfaced to the caller instead of silently discarded", failures.isEmpty());
+    }
+
+    /**
+     * {@code UserVmService.stopVirtualMachine} can return {@code null} instead of throwing when it
+     * didn't actually stop the VM (e.g. host unreachable) -- that must be surfaced as a failure too,
+     * not just a thrown exception.
+     */
+    @Test
+    public void testStopInstanceBootGroupTreatsANullStopResultAsAFailure() {
+        InstanceBootGroupVO group = newGroup(GROUP_ID, "group1");
+        InstanceBootGroupMemberVO member = newMember(MEMBER_ID_1, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, VM_ID_1, 1);
+        when(instanceBootGroupMemberDao.listByBootGroupId(GROUP_ID)).thenReturn(List.of(member));
+
+        UserVmVO vm = mock(UserVmVO.class);
+        when(vm.getState()).thenReturn(VirtualMachine.State.Running);
+        when(userVmDao.findById(VM_ID_1)).thenReturn(vm);
+        when(userVmService.stopVirtualMachine(VM_ID_1, false)).thenReturn(null);
+
+        List<String> failures = manager.stopInstanceBootGroup(group, false);
+
+        assertFalse("a null stop result must be surfaced as a failure instead of silently discarded", failures.isEmpty());
     }
 
     //
@@ -874,14 +944,14 @@ public class InstanceBootGroupManagerImplTest {
 
         when(instanceBootGroupDetailsDao.getDetail(eq(GROUP_ID), eq(InstanceBootGroupManagerImpl.ReadinessInitialDelaySeconds.key())))
                 .thenReturn("0");
-        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString()))
+        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString(), any()))
                 .thenReturn(InstanceBootGroupReadinessRule.Status.Ready);
 
         manager.startInstanceBootGroup(group);
 
         verify(userVmService).startVirtualMachine(vm, null);
         verify(instanceBootGroupReadinessRuleService, Mockito.atLeastOnce())
-                .evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString());
+                .evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString(), any());
     }
 
     @Test
@@ -897,7 +967,7 @@ public class InstanceBootGroupManagerImplTest {
 
         when(instanceBootGroupDetailsDao.getDetail(eq(GROUP_ID), eq(InstanceBootGroupManagerImpl.ReadinessInitialDelaySeconds.key())))
                 .thenReturn("0");
-        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString()))
+        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString(), any()))
                 .thenReturn(InstanceBootGroupReadinessRule.Status.Ready);
 
         manager.startInstanceBootGroup(group);
@@ -926,7 +996,7 @@ public class InstanceBootGroupManagerImplTest {
         // the overall bound — not the per-VM halt branch — is what actually fires here.
         when(instanceBootGroupDetailsDao.getDetail(eq(GROUP_ID), eq(InstanceBootGroupManagerImpl.ReadinessAttemptTimeoutSeconds.key())))
                 .thenReturn("1");
-        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString()))
+        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString(), any()))
                 .thenReturn(InstanceBootGroupReadinessRule.Status.NotReady);
 
         // Zeroed so repeated polls within that 1s window don't each pay a real 10s sleep.
@@ -1045,31 +1115,52 @@ public class InstanceBootGroupManagerImplTest {
         verify(userVmService).stopVirtualMachine(VM_ID_1, true);
     }
 
+    /**
+     * reboot shares a single lock acquisition across the stop+start sequence (so a second operation
+     * can't slip into the gap between them), which means it drives both halves directly rather than
+     * through the public start/stop methods -- verify the actual stop-then-start side effects instead.
+     */
     @Test
-    public void testRebootInstanceBootGroupCallsStopThenStart() {
+    public void testRebootInstanceBootGroupCallsStopThenStart() throws Exception {
         InstanceBootGroupVO group = newGroup(GROUP_ID, "group1");
-        InstanceBootGroupManagerImpl spyManager = Mockito.spy(manager);
-        Mockito.doReturn(Collections.emptyList()).when(spyManager).stopInstanceBootGroup(group, false);
-        Mockito.doNothing().when(spyManager).startInstanceBootGroup(group);
+        InstanceBootGroupMemberVO member = newMember(MEMBER_ID_1, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, VM_ID_1, 1);
+        when(instanceBootGroupMemberDao.listByBootGroupId(GROUP_ID)).thenReturn(List.of(member));
 
-        spyManager.rebootInstanceBootGroup(group, false);
+        UserVmVO vm = mock(UserVmVO.class);
+        // Running during the stop half, Stopped during the start half -- simulates the stop having
+        // actually taken effect by the time reboot's start half checks the VM's state.
+        when(vm.getState()).thenReturn(VirtualMachine.State.Running, VirtualMachine.State.Stopped);
+        when(userVmDao.findById(VM_ID_1)).thenReturn(vm);
+        when(instanceBootGroupDetailsDao.getDetail(eq(GROUP_ID), eq(InstanceBootGroupManagerImpl.ReadinessInitialDelaySeconds.key())))
+                .thenReturn("0");
+        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString(), any()))
+                .thenReturn(InstanceBootGroupReadinessRule.Status.Ready);
 
-        InOrder inOrder = Mockito.inOrder(spyManager);
-        inOrder.verify(spyManager).stopInstanceBootGroup(group, false);
-        inOrder.verify(spyManager).startInstanceBootGroup(group);
+        manager.rebootInstanceBootGroup(group, false);
+
+        InOrder inOrder = Mockito.inOrder(userVmService);
+        inOrder.verify(userVmService).stopVirtualMachine(VM_ID_1, false);
+        inOrder.verify(userVmService).startVirtualMachine(vm, null);
     }
 
     @Test
     public void testRebootInstanceBootGroupPropagatesForcedFlagToStop() {
         InstanceBootGroupVO group = newGroup(GROUP_ID, "group1");
-        InstanceBootGroupManagerImpl spyManager = Mockito.spy(manager);
-        Mockito.doReturn(Collections.emptyList()).when(spyManager).stopInstanceBootGroup(group, true);
-        Mockito.doNothing().when(spyManager).startInstanceBootGroup(group);
+        InstanceBootGroupMemberVO member = newMember(MEMBER_ID_1, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, VM_ID_1, 1);
+        when(instanceBootGroupMemberDao.listByBootGroupId(GROUP_ID)).thenReturn(List.of(member));
 
-        spyManager.rebootInstanceBootGroup(group, true);
+        UserVmVO vm = mock(UserVmVO.class);
+        when(vm.getState()).thenReturn(VirtualMachine.State.Running, VirtualMachine.State.Stopped);
+        when(userVmDao.findById(VM_ID_1)).thenReturn(vm);
+        when(instanceBootGroupDetailsDao.getDetail(eq(GROUP_ID), eq(InstanceBootGroupManagerImpl.ReadinessInitialDelaySeconds.key())))
+                .thenReturn("0");
+        when(instanceBootGroupReadinessRuleService.evaluateVmReadiness(eq(GROUP_ID), eq(VM_ID_1), anyLong(), anyString(), any()))
+                .thenReturn(InstanceBootGroupReadinessRule.Status.Ready);
 
-        verify(spyManager).stopInstanceBootGroup(group, true);
-        verify(spyManager, never()).stopInstanceBootGroup(group, false);
+        manager.rebootInstanceBootGroup(group, true);
+
+        verify(userVmService).stopVirtualMachine(VM_ID_1, true);
+        verify(userVmService, never()).stopVirtualMachine(VM_ID_1, false);
     }
 
     //

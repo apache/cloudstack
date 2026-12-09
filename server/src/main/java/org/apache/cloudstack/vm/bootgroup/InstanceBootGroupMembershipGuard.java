@@ -189,11 +189,25 @@ public class InstanceBootGroupMembershipGuard {
         if (member != null) {
             for (InstanceBootGroupReadinessRuleVO rule : instanceBootGroupReadinessRuleDao.listByItem(
                     member.getBootGroupId(), InstanceBootGroupMember.MemberType.InstanceGroup, instanceGroupId)) {
-                instanceBootGroupReadinessRuleDetailsDao.removeDetails(rule.getId());
-                instanceBootGroupReadinessCheckResultDao.deleteByRuleId(rule.getId());
-                instanceBootGroupReadinessRuleDao.remove(rule.getId());
+                cascadeDeleteReadinessRule(rule);
+            }
+            // A child VM can also carry its own direct VM-targeted rule (legitimate per
+            // validateItemBelongsToBootGroup); without this it would be orphaned, since the loop
+            // above only covers rules attached to the InstanceGroup item itself. Caller must resolve
+            // these members before expunging the group_vm_map rows this id depends on.
+            for (InstanceGroupVMMapVO mapping : instanceGroupVMMapDao.listByGroupId(instanceGroupId)) {
+                for (InstanceBootGroupReadinessRuleVO rule : instanceBootGroupReadinessRuleDao.listByItem(
+                        member.getBootGroupId(), InstanceBootGroupMember.MemberType.VirtualMachine, mapping.getInstanceId())) {
+                    cascadeDeleteReadinessRule(rule);
+                }
             }
             instanceBootGroupMemberDao.expunge(member.getId());
         }
+    }
+
+    private void cascadeDeleteReadinessRule(InstanceBootGroupReadinessRuleVO rule) {
+        instanceBootGroupReadinessRuleDetailsDao.removeDetails(rule.getId());
+        instanceBootGroupReadinessCheckResultDao.deleteByRuleId(rule.getId());
+        instanceBootGroupReadinessRuleDao.remove(rule.getId());
     }
 }

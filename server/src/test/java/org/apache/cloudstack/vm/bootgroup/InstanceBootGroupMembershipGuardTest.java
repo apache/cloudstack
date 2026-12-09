@@ -315,6 +315,31 @@ public class InstanceBootGroupMembershipGuardTest {
         org.mockito.Mockito.verify(instanceBootGroupMemberDao).expunge(999L);
     }
 
+    /**
+     * A child VM of the InstanceGroup can carry its own direct VM-targeted rule (legitimate per
+     * validateItemBelongsToBootGroup); removing the group's boot-group membership must also delete
+     * that rule, or it's orphaned -- invisible to any future listing, yet never cleaned up.
+     */
+    @Test
+    public void testRemoveInstanceGroupBootGroupMembershipIfPresentAlsoDeletesAChildVmsOwnReadinessRule() {
+        InstanceBootGroupMemberVO member = mock(InstanceBootGroupMemberVO.class);
+        when(member.getId()).thenReturn(999L);
+        when(member.getBootGroupId()).thenReturn(BOOT_GROUP_ID);
+        when(instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.InstanceGroup, FIRST_GROUP_ID))
+                .thenReturn(member);
+        long childVmId = 777L;
+        when(instanceGroupVMMapDao.listByGroupId(FIRST_GROUP_ID))
+                .thenReturn(Collections.singletonList(new com.cloud.vm.InstanceGroupVMMapVO(FIRST_GROUP_ID, childVmId)));
+        InstanceBootGroupReadinessRuleVO childVmRule = mock(InstanceBootGroupReadinessRuleVO.class);
+        when(childVmRule.getId()).thenReturn(600L);
+        when(instanceBootGroupReadinessRuleDao.listByItem(BOOT_GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, childVmId))
+                .thenReturn(Collections.singletonList(childVmRule));
+
+        guard.removeInstanceGroupBootGroupMembershipIfPresent(FIRST_GROUP_ID);
+
+        org.mockito.Mockito.verify(instanceBootGroupReadinessRuleDao).remove(600L);
+    }
+
     @Test
     public void testRemoveInstanceGroupBootGroupMembershipIfPresentNoOpWhenNotAMember() {
         when(instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.InstanceGroup, FIRST_GROUP_ID))

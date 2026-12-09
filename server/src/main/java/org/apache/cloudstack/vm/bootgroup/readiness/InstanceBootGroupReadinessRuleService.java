@@ -53,6 +53,16 @@ public interface InstanceBootGroupReadinessRuleService {
     InstanceBootGroupReadinessRule.Status evaluateVmReadiness(long bootGroupId, long vmId, long remainingMs, String attemptLabel);
 
     /**
+     * Same as {@link #evaluateVmReadiness(long, long, long, String)}, but resolves {@code vmId}'s
+     * inherited rules against {@code pinnedInstanceGroupId} instead of the VM's live InstanceGroup
+     * membership. Pass the InstanceGroup id already resolved at the start of a boot-group wait (e.g.
+     * from the member row being orchestrated) so a VM moved out of its group mid-wait keeps being
+     * checked against the rule it was actually waiting on, instead of silently losing it and
+     * reporting Ready. Pass {@code null} to fall back to a live lookup, same as the 4-arg overload.
+     */
+    InstanceBootGroupReadinessRule.Status evaluateVmReadiness(long bootGroupId, long vmId, long remainingMs, String attemptLabel, Long pinnedInstanceGroupId);
+
+    /**
      * AND of the group's own enabled rules (e.g. MemberQuorum) and every member VM's own readiness.
      * @param permanentlyFailedVmIds members the caller has given up retrying — lets a MemberQuorum
      *        rule distinguish "not met yet" from "mathematically impossible"; pass an empty set

@@ -24,11 +24,17 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import static org.junit.Assert.fail;
+
 import java.lang.reflect.Field;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -132,7 +138,7 @@ public class InstanceReadinessCheckExecutionTest {
      * lock — it is read-only and should be dispatched on a lock-free path instead. Simulates a slow
      * config push on the same router by holding that router's lock on another thread first.
      */
-    @Test
+    @Test(timeout = 10000)
     @SuppressWarnings("unchecked")
     public void doesNotBlockOnAnotherCommandsRouterLock() throws Exception {
         String routerName = "r-under-test";
@@ -156,19 +162,37 @@ public class InstanceReadinessCheckExecutionTest {
             }
         });
         holder.start();
+        // executeRequest() runs on its own thread, bounded by a timed get() below, rather than
+        // directly on this test method's thread -- a plain ReentrantLock.lock() ignores interrupts,
+        // so if the lock-bypass regresses and this call genuinely blocks on routerLock, nothing
+        // this method's own finally does could ever unblock it in time if it were waited on inline.
+        // Bounding the wait instead means a regression fails this test with a clear message *and*
+        // still reaches the finally below, which releases the holder thread so the lock -- and
+        // eventually the abandoned request thread once it finally acquires it -- clean up instead
+        // of leaking for the rest of the JVM's life.
+        ExecutorService requestExecutor = Executors.newSingleThreadExecutor();
         try {
             assertTrue(lockHeld.await(5, TimeUnit.SECONDS));
 
             InstanceReadinessCheckCommand cmd = new InstanceReadinessCheckCommand("10.1.1.5", false);
             cmd.setAccessDetail(NetworkElementCommand.ROUTER_NAME, routerName);
 
-            Answer answer = resource.executeRequest(cmd);
+            Future<Answer> future = requestExecutor.submit(() -> resource.executeRequest(cmd));
+            Answer answer;
+            try {
+                answer = future.get(5, TimeUnit.SECONDS);
+            } catch (TimeoutException e) {
+                fail("a query command must be dispatched without waiting on another command's router lock -- "
+                        + "executeRequest() did not return within 5s, so it is blocked on the router lock");
+                return;
+            }
 
             assertTrue("a query command must be dispatched without waiting on another command's router lock",
                     answer instanceof InstanceReadinessCheckAnswer);
         } finally {
             releaseLock.countDown();
             holder.join(5000);
+            requestExecutor.shutdownNow();
         }
     }
 }

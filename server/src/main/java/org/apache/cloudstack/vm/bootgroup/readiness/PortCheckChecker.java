@@ -130,7 +130,8 @@ public class PortCheckChecker implements ReadinessChecker {
                 .findFirst()
                 .orElse(null);
         if (router == null || router.getHostId() == null) {
-            return logAndReturn(rule, vm, new Result(InstanceBootGroupReadinessRule.Status.Error, "No running VR found for the VM's default network"));
+            return logAndReturn(rule, vm, new Result(InstanceBootGroupReadinessRule.Status.Error,
+                    "No running VR found for the VM's default network (" + VrPingChecker.describeRoutersForErrorMessage(routers) + ")"));
         }
 
         InstanceReadinessCheckCommand command = new InstanceReadinessCheckCommand(nic.getIPv4Address(), port,
@@ -155,7 +156,7 @@ public class PortCheckChecker implements ReadinessChecker {
             return logAndReturn(rule, vm, new Result(InstanceBootGroupReadinessRule.Status.Error, "Failed to dispatch port check via VR: " + e.getMessage()));
         }
         if (answer == null) {
-            return logAndReturn(rule, vm, new Result(InstanceBootGroupReadinessRule.Status.Error, "No answer from the VR's host"));
+            return logAndReturn(rule, vm, new Result(InstanceBootGroupReadinessRule.Status.Error, "No answer from " + router + "'s host"));
         }
 
         if (!(answer instanceof InstanceReadinessCheckAnswer)) {

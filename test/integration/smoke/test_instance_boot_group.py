@@ -28,6 +28,7 @@ from marvin.lib.common import (get_domain,
                                get_zone,
                                get_template)
 from marvin.lib.utils import (random_gen)
+from marvin.lib.decoratorGenerators import skipTestIf
 from marvin.cloudstackException import CloudstackAPIException
 from marvin.codes import FAILED
 from nose.plugins.attrib import attr
@@ -51,6 +52,11 @@ class TestInstanceBootGroup(cloudstackTestCase):
         cls.domain = get_domain(cls.apiclient)
         cls.zone = get_zone(cls.apiclient, testClient.getZoneForTests())
         cls.hypervisor = testClient.getHypervisorInfo()
+        # Ping/PortCheck rules dispatch a script-execution command to the VR's host agent; the
+        # simulator hypervisor has no handler for it and always answers "unsupported", which the
+        # readiness checker correctly treats as NotReady rather than erroring out -- so these
+        # rules can never become Ready on the simulator, not even when everything is healthy.
+        cls.hypervisorIsSimulator = cls.hypervisor.lower() == 'simulator'
 
         cls.template = get_template(
             cls.apiclient,
@@ -248,6 +254,7 @@ class TestInstanceBootGroup(cloudstackTestCase):
         self.assertEqual(vm2.state, 'Stopped', "Check tier1 VM is Stopped after boot group stop")
 
     @attr(tags=["advanced", "advancedns"], required_hardware="false")
+    @skipTestIf("hypervisorIsSimulator")
     def test_04_readiness_cache_invalidated_on_out_of_band_restart(self):
         """Regression test for InstanceBootGroupVmStateListener: once a member is Ready,
         restarting its VM directly (outside boot group orchestration) must invalidate the
@@ -311,6 +318,7 @@ class TestInstanceBootGroup(cloudstackTestCase):
             boot_group2.addMember(self.apiclient, order=0, virtualmachineid=vm.id)
 
     @attr(tags=["advanced", "advancedns"], required_hardware="false")
+    @skipTestIf("hypervisorIsSimulator")
     def test_06_boot_group_readiness_gates_the_next_tier(self):
         """A tier with a readiness rule attached must report Ready before the next tier is
         started; the later tier's VM is observed still Stopped at least once while the
@@ -374,6 +382,7 @@ class TestInstanceBootGroup(cloudstackTestCase):
         self.assertEqual(vm2.state, 'Running', "Check tier1 VM eventually started once tier0 was Ready")
 
     @attr(tags=["advanced", "advancedns"], required_hardware="false")
+    @skipTestIf("hypervisorIsSimulator")
     def test_07_failing_readiness_check_halts_tier_and_skips_later_tiers(self):
         """A readiness check that never passes must halt the group once its retry budget is
         exhausted (not instantly, not forever), and a later tier must never start"""
