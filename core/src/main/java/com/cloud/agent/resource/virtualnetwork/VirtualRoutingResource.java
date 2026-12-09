@@ -659,9 +659,17 @@ public class VirtualRoutingResource {
         return new Answer(cmd, false, "Fail to recognize aggregation action " + action.toString());
     }
 
+    /**
+     * Waits until a secondary storage or console proxy VM has finished bootstrapping.
+     * <p>
+     * The VM's bootstrap.sh creates {@link VRScripts#SYSTEM_VM_BOOTSTRAP_DONE} as its last step, after it has
+     * unpacked the agent and rewritten agent.properties. Waiting for that marker keeps the certificate setup
+     * that follows the start from racing with that rewrite. The marker lives on tmpfs, so a marker left by an
+     * earlier boot cannot satisfy the check.
+     */
     public boolean isSystemVMSetup(String vmName, String controlIp) throws InterruptedException {
         if (vmName.startsWith("s-") || vmName.startsWith("v-")) {
-            ScriptConfigItem scriptConfigItem = new ScriptConfigItem(VRScripts.SYSTEM_VM_PATCHED, "/opt/cloud/bin/keystore*");
+            ScriptConfigItem scriptConfigItem = new ScriptConfigItem(VRScripts.SYSTEM_VM_PATCHED, VRScripts.SYSTEM_VM_BOOTSTRAP_DONE);
             ExecutionResult result = new ExecutionResult(false, "");
             int retries = 0;
             while (!result.isSuccess() && retries < 600) {
