@@ -116,7 +116,16 @@ public class DestroyVMCmd extends BaseAsyncCmd implements UserCmd {
 
     @Override
     public String getEventDescription() {
-        return  "destroying Instance: " + this._uuidMgr.getUuid(VirtualMachine.class, getId());
+        return  "destroying Instance: " + getVmUuid();
+    }
+
+    /**
+     * Looks the uuid up including removed Instances: the background expunge task can remove the Instance while
+     * this command is queued or running, and the event text must not make the command fail.
+     */
+    private String getVmUuid() {
+        VirtualMachine vm = _entityMgr.findByIdIncludingRemoved(VirtualMachine.class, getId());
+        return vm != null ? vm.getUuid() : String.valueOf(getId());
     }
 
     @Override
@@ -131,7 +140,7 @@ public class DestroyVMCmd extends BaseAsyncCmd implements UserCmd {
 
     @Override
     public void execute() throws ResourceUnavailableException, ConcurrentOperationException {
-        CallContext.current().setEventDetails("Vm Id: " + this._uuidMgr.getUuid(VirtualMachine.class, getId()));
+        CallContext.current().setEventDetails("Vm Id: " + getVmUuid());
         UserVm result = _userVmService.destroyVm(this);
 
         UserVmResponse response = new UserVmResponse();
