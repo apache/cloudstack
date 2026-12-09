@@ -98,4 +98,9 @@ public class LibvirtStoragePoolTest extends TestCase {
         LibvirtStoragePool clvmPool = new LibvirtStoragePool(uuid, name, StoragePoolType.CLVM, adapter, storage);
         assertTrue(clvmPool.isExternalSnapshot());
     }
+
+    @Test
+    public void testHeartBeatDeadIntervalIsTwoUpdateIntervals() {
+        assertEquals(2 * KVMStoragePool.HeartBeatUpdateFreqInMs / 1000, LibvirtStoragePool.getHeartBeatDeadIntervalInSeconds());
+    }
 }

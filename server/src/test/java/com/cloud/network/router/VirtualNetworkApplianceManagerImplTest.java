@@ -35,6 +35,7 @@ import com.cloud.host.dao.HostDao;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.network.Network;
 import com.cloud.network.NetworkModel;
+import com.cloud.network.Networks.TrafficType;
 import com.cloud.network.Site2SiteVpnConnection;
 import com.cloud.network.dao.FirewallRulesDao;
 import com.cloud.network.dao.IPAddressDao;
@@ -70,8 +71,11 @@ import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.dao.UserDao;
 import com.cloud.user.dao.UserStatisticsDao;
 import com.cloud.user.dao.UserStatsLogDao;
+import com.cloud.utils.exception.CloudRuntimeException;
+import com.cloud.utils.fsm.StateMachine2;
 import com.cloud.utils.net.NetUtils;
 import com.cloud.vm.DomainRouterVO;
+import com.cloud.vm.NicVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachineManager;
 import com.cloud.vm.dao.DomainRouterDao;
@@ -93,6 +97,7 @@ import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 
@@ -414,5 +419,127 @@ public class VirtualNetworkApplianceManagerImplTest {
         virtualNetworkApplianceManagerImpl.updateWithLbRuleSslCertificates(loadBalancingData, loadBalancer, sourceIp);
 
         Assert.assertEquals(",sslcert=1_2_3_4-443.pem",  loadBalancingData.toString());
+    }
+
+    private NicVO mockNic(long networkId, TrafficType trafficType, String ip) {
+        NicVO nic = Mockito.mock(NicVO.class);
+        when(nic.getNetworkId()).thenReturn(networkId);
+        lenient().when(nic.getIPv4Address()).thenReturn(ip);
+        NetworkVO network = Mockito.mock(NetworkVO.class);
+        when(network.getTrafficType()).thenReturn(trafficType);
+        when(_networkDao.findById(networkId)).thenReturn(network);
+        return nic;
+    }
+
+    private DomainRouterVO mockRouterWithNics(NicVO... nics) {
+        DomainRouterVO router = Mockito.mock(DomainRouterVO.class);
+        when(router.getId()).thenReturn(21L);
+        when(_nicDao.listByVmId(21L)).thenReturn(List.of(nics));
+        return router;
+    }
+
+    private StateMachine2.Transition<VirtualMachine.State, VirtualMachine.Event> transition(VirtualMachine.State from, VirtualMachine.Event event, VirtualMachine.State to) {
+        return new StateMachine2.Transition<>(from, event, to, Collections.emptyList());
+    }
+
+    @Test
+    public void isControlNicWithoutIpTrueWhenControlNicHasNoAddress() {
+        DomainRouterVO router = mockRouterWithNics(mockNic(1L, TrafficType.Guest, "10.1.1.1"), mockNic(2L, TrafficType.Control, null));
+
+        Assert.assertTrue(virtualNetworkApplianceManagerImpl.isControlNicWithoutIp(router));
+    }
+
+    @Test
+    public void isControlNicWithoutIpFalseWhenControlNicHasAddress() {
+        DomainRouterVO router = mockRouterWithNics(mockNic(2L, TrafficType.Control, "169.254.61.84"));
+
+        Assert.assertFalse(virtualNetworkApplianceManagerImpl.isControlNicWithoutIp(router));
+    }
+
+    @Test
+    public void isControlNicWithoutIpFalseWithoutControlNic() {
+        DomainRouterVO router = mockRouterWithNics(mockNic(1L, TrafficType.Guest, null));
+
+        Assert.assertFalse(virtualNetworkApplianceManagerImpl.isControlNicWithoutIp(router));
+    }
+
+    @Test
+    public void postStateTransitionEventSchedulesRecoveryForPowerOnReportWithoutControlIp() {
+        VirtualNetworkApplianceManagerImpl spy = Mockito.spy(virtualNetworkApplianceManagerImpl);
+        DomainRouterVO router = Mockito.mock(DomainRouterVO.class);
+        when(router.getType()).thenReturn(VirtualMachine.Type.DomainRouter);
+        doReturn(true).when(spy).isControlNicWithoutIp(router);
+        Mockito.doNothing().when(spy).scheduleControlIpRecovery(router);
+
+        spy.postStateTransitionEvent(transition(VirtualMachine.State.Stopped, VirtualMachine.Event.FollowAgentPowerOnReport, VirtualMachine.State.Running), router, true, null);
+
+        Mockito.verify(spy).scheduleControlIpRecovery(router);
+    }
+
+    @Test
+    public void postStateTransitionEventDoesNotScheduleRecoveryWhenControlIpPresent() {
+        VirtualNetworkApplianceManagerImpl spy = Mockito.spy(virtualNetworkApplianceManagerImpl);
+        DomainRouterVO router = Mockito.mock(DomainRouterVO.class);
+        when(router.getType()).thenReturn(VirtualMachine.Type.DomainRouter);
+        doReturn(false).when(spy).isControlNicWithoutIp(router);
+
+        spy.postStateTransitionEvent(transition(VirtualMachine.State.Stopped, VirtualMachine.Event.FollowAgentPowerOnReport, VirtualMachine.State.Running), router, true, null);
+
+        Mockito.verify(spy, Mockito.never()).scheduleControlIpRecovery(any());
+    }
+
+    @Test
+    public void postStateTransitionEventDoesNotScheduleRecoveryForOtherEvents() {
+        VirtualNetworkApplianceManagerImpl spy = Mockito.spy(virtualNetworkApplianceManagerImpl);
+        DomainRouterVO router = Mockito.mock(DomainRouterVO.class);
+        when(router.getType()).thenReturn(VirtualMachine.Type.DomainRouter);
+
+        spy.postStateTransitionEvent(transition(VirtualMachine.State.Starting, VirtualMachine.Event.OperationSucceeded, VirtualMachine.State.Running), router, true, null);
+
+        Mockito.verify(spy, Mockito.never()).isControlNicWithoutIp(any());
+        Mockito.verify(spy, Mockito.never()).scheduleControlIpRecovery(any());
+    }
+
+    @Test
+    public void controlIpRecoveryTaskRebootsRunningRouterWithoutControlIp() throws Exception {
+        VirtualNetworkApplianceManagerImpl spy = Mockito.spy(virtualNetworkApplianceManagerImpl);
+        DomainRouterVO router = Mockito.mock(DomainRouterVO.class);
+        when(router.getState()).thenReturn(VirtualMachine.State.Running);
+        when(_routerDao.findById(21L)).thenReturn(router);
+        doReturn(true).when(spy).isControlNicWithoutIp(router);
+        doReturn(router).when(spy).rebootRouter(21L, true, false);
+
+        spy.new ControlIpRecoveryTask(21L).runInContext();
+
+        Mockito.verify(spy).rebootRouter(21L, true, false);
+        Mockito.verify(_alertMgr).sendAlert(Mockito.eq(AlertManager.AlertType.ALERT_TYPE_DOMAIN_ROUTER), Mockito.anyLong(), Mockito.any(), Mockito.anyString(), Mockito.anyString());
+    }
+
+    @Test
+    public void controlIpRecoveryTaskSkipsRouterThatGotItsControlIpBack() throws Exception {
+        VirtualNetworkApplianceManagerImpl spy = Mockito.spy(virtualNetworkApplianceManagerImpl);
+        DomainRouterVO router = Mockito.mock(DomainRouterVO.class);
+        when(router.getState()).thenReturn(VirtualMachine.State.Running);
+        when(_routerDao.findById(21L)).thenReturn(router);
+        doReturn(false).when(spy).isControlNicWithoutIp(router);
+
+        spy.new ControlIpRecoveryTask(21L).runInContext();
+
+        Mockito.verify(spy, Mockito.never()).rebootRouter(Mockito.anyLong(), Mockito.anyBoolean(), Mockito.anyBoolean());
+        Mockito.verifyNoInteractions(_alertMgr);
+    }
+
+    @Test
+    public void controlIpRecoveryTaskAlertsWhenRebootFails() throws Exception {
+        VirtualNetworkApplianceManagerImpl spy = Mockito.spy(virtualNetworkApplianceManagerImpl);
+        DomainRouterVO router = Mockito.mock(DomainRouterVO.class);
+        when(router.getState()).thenReturn(VirtualMachine.State.Running);
+        when(_routerDao.findById(21L)).thenReturn(router);
+        doReturn(true).when(spy).isControlNicWithoutIp(router);
+        Mockito.doThrow(new CloudRuntimeException("stop failed")).when(spy).rebootRouter(21L, true, false);
+
+        spy.new ControlIpRecoveryTask(21L).runInContext();
+
+        Mockito.verify(_alertMgr, Mockito.times(2)).sendAlert(Mockito.eq(AlertManager.AlertType.ALERT_TYPE_DOMAIN_ROUTER), Mockito.anyLong(), Mockito.any(), Mockito.anyString(), Mockito.anyString());
     }
 }
