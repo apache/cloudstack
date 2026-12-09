@@ -135,6 +135,7 @@ import com.cloud.configuration.Config;
 import com.cloud.configuration.ConfigurationManager;
 import com.cloud.configuration.Resource.ResourceType;
 import com.cloud.dc.ClusterDetailsDao;
+import com.cloud.dc.ClusterVO;
 import com.cloud.dc.DataCenter;
 import com.cloud.dc.DataCenterVO;
 import com.cloud.dc.Pod;
@@ -1090,6 +1091,13 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             throw new InvalidParameterValueException(String.format("Disk offering: %s is not compatible with the storage pool", diskOffering.getUuid()));
         }
 
+        if (volume.getFormat() == null) {
+            ImageFormat format = _volumeMgr.getSupportedImageFormatForCluster(getHypervisorTypeForStoragePool(storagePool));
+            if (format != null) {
+                volume.setFormat(format);
+                _volsDao.update(volume.getId(), volume);
+            }
+        }
         _volumeMgr.setUpVolumeEncryption(volumeId, diskOffering);
 
         DataStore dataStore = dataStoreMgr.getDataStore(storageId, DataStoreRole.Primary);
@@ -1100,6 +1108,19 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             throw new CloudRuntimeException("Volume creation on storage failed: " + createVolumeResult.getResult());
         }
         return _volsDao.findById(volumeInfo.getId());
+    }
+
+    private HypervisorType getHypervisorTypeForStoragePool(StoragePool storagePool) {
+        if (storagePool.getHypervisor() != null) {
+            return storagePool.getHypervisor();
+        }
+        if (storagePool.getClusterId() != null) {
+            ClusterVO cluster = clusterDao.findById(storagePool.getClusterId());
+            if (cluster != null) {
+                return cluster.getHypervisorType();
+            }
+        }
+        return null;
     }
 
     @Override
