@@ -163,6 +163,8 @@ class TestAddConfigtoDeployVM(cloudstackTestCase):
         cmd.zoneid = self.zone.id
         cmd.templateid = template.id
         cmd.serviceofferingid = self.service_offering.id
+        cmd.account = self.account.name
+        cmd.domainid = self.account.domainid
         return self.apiclient.deployVirtualMachine(cmd)
 
     def list_vm(self):
