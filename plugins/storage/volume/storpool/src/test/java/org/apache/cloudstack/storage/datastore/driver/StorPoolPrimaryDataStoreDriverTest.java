@@ -34,6 +34,7 @@ import com.cloud.storage.StoragePool;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.tags.dao.ResourceTagDao;
+import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine.State;
 import com.cloud.vm.dao.VMInstanceDao;
@@ -665,6 +666,20 @@ public class StorPoolPrimaryDataStoreDriverTest {
     }
 
     @Test
+    public void testResizeRollbackWhenGenericAnswerHasNoDetails() throws Exception {
+        VolumeObject vol = mockVolumeForResize(10 * GiB, 20 * GiB, 1L);
+        mockStorPoolVolumeUpdate(new StorPoolUtil.SpApiResponse());
+        when(storageMgr.sendToPool(any(StoragePool.class), any(), any(StorPoolResizeVolumeCommand.class)))
+                .thenReturn(new Answer(null, false, null));
+        when(StorPoolUtil.volumeUpdate(any(String.class), anyLong(), any(Boolean.class), any(), eq(conn))).thenReturn(new StorPoolUtil.SpApiResponse());
+
+        storPoolPrimaryDataStoreDriver.resize(vol, resizeCallback);
+
+        utilities.verify(() -> StorPoolUtil.volumeUpdate("~t.t.t", 10 * GiB + StorPoolPrimaryDataStoreDriver.LUKS_HEADER_SIZE, true, null, conn), times(1));
+        verify(vol, times(0)).setSize(anyLong());
+    }
+
+    @Test
     public void testResizeRollbackWhenSendingToAgentFails() throws Exception {
         VolumeObject vol = mockVolumeForResize(10 * GiB, 20 * GiB, 1L);
         mockStorPoolVolumeUpdate(new StorPoolUtil.SpApiResponse());
@@ -752,6 +767,38 @@ public class StorPoolPrimaryDataStoreDriverTest {
         CreateCmdResult result = captureCreateResult();
         Assert.assertFalse(result.isSuccess());
         Assert.assertEquals("host is not available", result.getResult());
+        utilities.verify(() -> StorPoolUtil.volumeDelete("~t.t.t", conn), times(1));
+        verify(storagePool, times(0)).update(anyLong(), any(StoragePoolVO.class));
+    }
+
+    @Test
+    public void testCreateEncryptedVolumeFailsWhenGenericAnswerHasNoDetails() {
+        VolumeInfo vinfo = mockEncryptedVolumeForCreate();
+        EndPoint ep = mock(EndPoint.class);
+        when(selector.select(vinfo, true)).thenReturn(ep);
+        when(ep.sendMessage(any(StorPoolSetVolumeEncryptionCommand.class))).thenReturn(new Answer(null, false, null));
+
+        storPoolPrimaryDataStoreDriver.createAsync(destStore, vinfo, createCallback);
+
+        CreateCmdResult result = captureCreateResult();
+        Assert.assertFalse(result.isSuccess());
+        Assert.assertNotNull(result.getResult());
+        utilities.verify(() -> StorPoolUtil.volumeDelete("~t.t.t", conn), times(1));
+        verify(storagePool, times(0)).update(anyLong(), any(StoragePoolVO.class));
+    }
+
+    @Test
+    public void testCreateEncryptedVolumeDeletesVolumeWhenSendingToAgentFails() {
+        VolumeInfo vinfo = mockEncryptedVolumeForCreate();
+        EndPoint ep = mock(EndPoint.class);
+        when(selector.select(vinfo, true)).thenReturn(ep);
+        when(ep.sendMessage(any(StorPoolSetVolumeEncryptionCommand.class))).thenThrow(new CloudRuntimeException("Operation timed out"));
+
+        storPoolPrimaryDataStoreDriver.createAsync(destStore, vinfo, createCallback);
+
+        CreateCmdResult result = captureCreateResult();
+        Assert.assertFalse(result.isSuccess());
+        Assert.assertTrue(result.getResult().contains("Operation timed out"));
         utilities.verify(() -> StorPoolUtil.volumeDelete("~t.t.t", conn), times(1));
         verify(storagePool, times(0)).update(anyLong(), any(StoragePoolVO.class));
     }

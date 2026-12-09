@@ -84,6 +84,7 @@ public class StorPoolSetVolumeEncryptionCommandWrapper extends
     private KVMPhysicalDisk encryptRootDisk(StorPoolSetVolumeEncryptionCommand command, VolumeObjectTO volume,
             String srcVolumeName, KVMStoragePool pool, KVMPhysicalDisk disk) {
         StorPoolStorageAdaptor.attachOrDetachVolume("attach", "snapshot", srcVolumeName);
+        RuntimeException failure = null;
         try {
             KVMPhysicalDisk srcVolume = pool.getPhysicalDisk(srcVolumeName);
             disk = copyPhysicalDisk(srcVolume, disk, command.getWait() * 1000, null, volume.getPassphrase());
@@ -91,8 +92,22 @@ public class StorPoolSetVolumeEncryptionCommandWrapper extends
             disk.setFormat(QemuImg.PhysicalDiskFormat.RAW);
             volume.setEncryptFormat(disk.getQemuEncryptFormat().toString());
             return disk;
+        } catch (RuntimeException e) {
+            failure = e;
+            throw e;
         } finally {
+            detachSourceSnapshot(srcVolumeName, failure);
+        }
+    }
+
+    private void detachSourceSnapshot(String srcVolumeName, RuntimeException failure) {
+        try {
             StorPoolStorageAdaptor.attachOrDetachVolume("detach", "snapshot", srcVolumeName);
+        } catch (RuntimeException e) {
+            if (failure == null) {
+                throw e;
+            }
+            failure.addSuppressed(e);
         }
     }
 

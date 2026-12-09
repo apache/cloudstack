@@ -388,11 +388,19 @@ public class StorPoolPrimaryDataStoreDriver implements PrimaryDataStoreDriver {
             ans = new StorPoolSetVolumeEncryptionAnswer(null, false, "Could not find a host with volume encryption");
         } else {
             StorPoolSetVolumeEncryptionCommand cmd = new StorPoolSetVolumeEncryptionCommand(volume, parentName, isDataDisk);
-            Answer answer = ep.sendMessage(cmd);
+            Answer answer;
+            try {
+                answer = ep.sendMessage(cmd);
+            } catch (Exception e) {
+                // the volume is new and not used by any VM, so it is deleted even if the agent may still be encrypting it
+                answer = new Answer(cmd, false, String.format("Could not send the encryption command for volume [%s] due to: %s", volume.getPath(), e.getMessage()));
+            }
             if (answer instanceof StorPoolSetVolumeEncryptionAnswer) {
                 ans = (StorPoolSetVolumeEncryptionAnswer) answer;
+            } else if (answer == null) {
+                ans = new StorPoolSetVolumeEncryptionAnswer(cmd, false, "Could not encrypt the volume, a null answer was returned");
             } else {
-                ans = new StorPoolSetVolumeEncryptionAnswer(cmd, false, answer != null ? answer.getDetails() : "Could not encrypt the volume, a null answer was returned");
+                ans = new StorPoolSetVolumeEncryptionAnswer(cmd, false, StringUtils.defaultIfEmpty(answer.getDetails(), "Could not encrypt the volume for unknown reason"));
             }
         }
         if (!ans.getResult()) {
@@ -487,7 +495,7 @@ public class StorPoolPrimaryDataStoreDriver implements PrimaryDataStoreDriver {
         }
 
         if (answer == null || !answer.getResult()) {
-            err = answer != null ? answer.getDetails() : "return a null answer, resize failed for unknown reason";
+            err = answer != null ? StringUtils.defaultIfEmpty(answer.getDetails(), "resize failed for unknown reason") : "return a null answer, resize failed for unknown reason";
         }
         return err;
     }

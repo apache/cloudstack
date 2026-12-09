@@ -760,7 +760,6 @@ class TestEncryptedVolumes(cloudstackTestCase):
             listall=True,
         )[0]
         self.check_volume_size(root.id, root.size)
-        old_size = root.size
         new_size = self.get_unused_disk_size(self.virtual_machine)
 
         cmd = resizeVolume.resizeVolumeCmd()
@@ -769,7 +768,7 @@ class TestEncryptedVolumes(cloudstackTestCase):
         self.apiclient.resizeVolume(cmd)
 
         self.check_volume_size(root.id, new_size * GiB)
-        self.check_guest_disk_size(self.virtual_machine, new_size * GiB, old_size=old_size)
+        self.check_guest_disk_size(self.virtual_machine, new_size * GiB)
 
     def ensure_vm_is_running(self, vm):
         state = VirtualMachine.list(self.apiclient, id=vm.id, listall=True)[0].state

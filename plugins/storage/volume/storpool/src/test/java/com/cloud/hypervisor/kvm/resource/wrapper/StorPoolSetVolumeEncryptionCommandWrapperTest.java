@@ -129,6 +129,20 @@ public class StorPoolSetVolumeEncryptionCommandWrapperTest {
         assertPassphraseCleared();
     }
 
+    @Test
+    public void testEncryptRootDiskKeepsEncryptionErrorWhenSnapshotDetachFails() {
+        when(pool.getPhysicalDisk(SRC_SNAPSHOT_PATH)).thenThrow(new CloudRuntimeException("snapshot not found"));
+        storPoolStorageAdaptor.when(() -> StorPoolStorageAdaptor.attachOrDetachVolume("detach", "snapshot", SRC_SNAPSHOT_PATH))
+                .thenThrow(new CloudRuntimeException("Unable to detach snapshot"));
+
+        StorPoolSetVolumeEncryptionAnswer answer = wrapper.execute(new StorPoolSetVolumeEncryptionCommand(volume, SRC_SNAPSHOT_PATH, false), libvirtComputingResource);
+
+        Assert.assertFalse(answer.getResult());
+        Assert.assertTrue(answer.getDetails().contains("snapshot not found"));
+        storPoolStorageAdaptor.verify(() -> StorPoolStorageAdaptor.attachOrDetachVolume(eq("detach"), eq("volume"), eq(VOLUME_PATH)));
+        assertPassphraseCleared();
+    }
+
     private void assertPassphraseCleared() {
         Assert.assertArrayEquals(new byte[PASSPHRASE.length()], volume.getPassphrase());
     }
