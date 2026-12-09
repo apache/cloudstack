@@ -256,8 +256,7 @@ public class UnifiedNASStrategy extends NASStrategy {
             throw new CloudRuntimeException("Failed to resize file, invalid size " + sizeInBytes);
         }
 
-        DataObject volumeInfo = cloudstackVolume.getVolumeInfo();
-        Answer answer = resizeVolumeOnKVMHost(volumeInfo, sizeInBytes);
+        Answer answer = resizeVolumeOnKVMHost(cloudstackVolume, sizeInBytes);
         if (answer == null || !answer.getResult()) {
             String errMsg = answer != null ? answer.getDetails() : "Failed to resize qcow2 on KVM host";
             logger.error("resizeCloudStackVolume: " + errMsg);
@@ -266,10 +265,12 @@ public class UnifiedNASStrategy extends NASStrategy {
         if (cloudstackVolume.getFile() != null && cloudstackVolume.getFile().getQosPolicy() != null) {
             updateCloudStackVolume(cloudstackVolume);
         }
-        logger.info("resizeCloudStackVolume: Resized volume [{}] to {} bytes", volumeInfo.getUuid(), sizeInBytes);
+        logger.info("resizeCloudStackVolume: Resized volume [{}] to {} bytes",
+                cloudstackVolume.getVolumeInfo().getUuid(), sizeInBytes);
     }
 
-    private Answer resizeVolumeOnKVMHost(DataObject volumeInfo, long sizeInBytes) {
+    private Answer resizeVolumeOnKVMHost(CloudStackVolume cloudstackVolume, long sizeInBytes) {
+        DataObject volumeInfo = cloudstackVolume.getVolumeInfo();
         VolumeObject volumeObject = (VolumeObject) volumeInfo;
         VolumeVO volume = volumeDao.findById(volumeObject.getId());
         if (volume == null) {
@@ -284,11 +285,16 @@ public class UnifiedNASStrategy extends NASStrategy {
         // instanceName is set by VolumeApiServiceImpl.orchestrateResizeVolume() before calling the
         // driver — it is the VM instance name when attached, or "none" when the volume is detached.
         ResizeVolumePayload resizePayload = volumeObject.getpayload() instanceof ResizeVolumePayload
-        ? (ResizeVolumePayload) volumeObject.getpayload()
-        : null;
-       String instanceName = resizePayload != null ? resizePayload.instanceName : "none";
-       ResizeVolumeCommand cmd = new ResizeVolumeCommand(volume.getPath(), new StorageFilerTO(storagePool),
-        volume.getSize(), sizeInBytes, false, instanceName);
+                ? (ResizeVolumePayload) volumeObject.getpayload()
+                : null;
+        String instanceName = resizePayload != null ? resizePayload.instanceName : "none";
+        // A clone's volume row is already the offering size. Use the cloned file's virtual size
+        // when the driver recorded it, so the agent does not see current == new and skip the grow.
+        Long clonedFileSize = cloudstackVolume.getCurrentSize();
+        long currentSize = clonedFileSize != null && clonedFileSize > 0 ? clonedFileSize : volume.getSize();
+        // TODO: Remove this volume resize call and update size from control path once NFS pool type is supported.
+        ResizeVolumeCommand cmd = new ResizeVolumeCommand(volume.getPath(), new StorageFilerTO(storagePool),
+                currentSize, sizeInBytes, false, instanceName);
 
         EndPoint ep = epSelector.select(volumeInfo);
         if (ep == null) {

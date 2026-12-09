@@ -498,18 +498,34 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
     }
 
     /**
-     * Persists SAN cache identity on {@code template_spool_ref} when a LUN was created.
-     * NFS returns the template uuid as the create path; {@code install_path} is filled later.
+     * Persists the template virtual size on {@code template_spool_ref}.
+     * iSCSI also stores the cache LUN uuid in {@code local_download_path}.
+     * NFS has no LUN; {@code install_path} is filled later by the KVM copy.
+     *
+     * <p>The size is written here, before that copy, because the copy answer reports the
+     * qcow2's allocated size. {@code TemplateObject} stores that answer only while
+     * {@code template_size} is still 0.</p>
      */
     private String recordTemplateCacheOnSpoolRef(StoragePoolVO storagePool, TemplateInfo templateInfo,
                                                  CloudStackVolume created, long sizeInBytes) {
+        if (storagePool == null || storagePool.getId() <= 0) {
+            throw new CloudRuntimeException("Cannot record template cache: storage pool is null or has no id");
+        }
+        if (templateInfo == null || templateInfo.getId() <= 0) {
+            throw new CloudRuntimeException("Cannot record template cache: template info is null or has no id");
+        }
+        VMTemplateStoragePoolVO templatePoolRef = findTemplatePoolRef(storagePool.getId(), templateInfo.getId());
+        if (sizeInBytes > 0) {
+            templatePoolRef.setTemplateSize(sizeInBytes);
+        }
         if (created == null || created.getLun() == null) {
+            if (sizeInBytes > 0) {
+                vmTemplatePoolDao.update(templatePoolRef.getId(), templatePoolRef);
+            }
             return templateInfo.getUuid();
         }
         Lun lun = created.getLun();
-        VMTemplateStoragePoolVO templatePoolRef = findTemplatePoolRef(storagePool.getId(), templateInfo.getId());
         templatePoolRef.setLocalDownloadPath(lun.getUuid());
-        templatePoolRef.setTemplateSize(sizeInBytes);
         vmTemplatePoolDao.update(templatePoolRef.getId(), templatePoolRef);
         return lun.getName();
     }
@@ -559,6 +575,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
             if (requestedSize > templateSize) {
                 logger.info("cloneCloudStackVolumeFromTemplate: Growing clone of template [{}] from {} to {} bytes for volume [{}]",
                         templateId, templateSize, requestedSize, volumeInfo.getId());
+                cloned.setCurrentSize(templateSize);
                 resizeClonedVolumeOrCleanup(storageStrategy, cloned, requestedSize,
                         "cloneCloudStackVolumeFromTemplate template [" + templateId + "] volume [" + volumeInfo.getId() + "]");
             }
@@ -691,6 +708,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
             if (snapshotSize > 0 && requestedSize > snapshotSize) {
                 logger.info("cloneCloudStackVolumeFromSnapshot: Growing clone of snapshot [{}] from {} to {} bytes for volume [{}]",
                         csSnapshotId, snapshotSize, requestedSize, volumeInfo.getId());
+                cloned.setCurrentSize(snapshotSize);
                 resizeClonedVolumeOrCleanup(storageStrategy, cloned, requestedSize,
                         "cloneCloudStackVolumeFromSnapshot snapshot [" + csSnapshotId + "] volume [" + volumeInfo.getId() + "]");
             }
@@ -714,7 +732,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
 
     /**
      * Grows a just-created ONTAP clone to the requested size. If resize fails, deletes the clone
-     * so the CloudStack create-failure path does not leave an orphaned LUN/file on the array.
+     * so the CloudStack create-failure path does not leave an orphaned LUN or file on the array.
      */
     private void resizeClonedVolumeOrCleanup(StorageStrategy storageStrategy, CloudStackVolume cloned,
                                              long requestedSize, String context) {

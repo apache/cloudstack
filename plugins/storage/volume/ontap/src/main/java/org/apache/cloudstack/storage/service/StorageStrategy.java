@@ -971,7 +971,11 @@ public abstract class StorageStrategy {
      * Grows an existing backend object to {@code sizeInBytes}.
      *
      * <p>Needed after cloning a cached template, because a clone inherits the size of its source
-     * while the service offering may ask for a larger disk.</p>
+     * while the disk offering may ask for a larger disk. The volume row already holds that
+     * offering size, so a clone sets {@link org.apache.cloudstack.storage.service.model.CloudStackVolume#setCurrentSize}
+     * to the cloned file's virtual size before this call. NFS uses that value as the current
+     * size. A normal resize leaves it unset and the volume row still holds the current size.
+     * iSCSI resizes the LUN to {@code sizeInBytes}.</p>
      *
      * <p>When the request already carries a QoS policy on the LUN or file, that policy is applied
      * as part of this resize. iSCSI sends one LUN update with the new size and the policy.

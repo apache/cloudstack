@@ -53,6 +53,13 @@ public class CloudStackVolume {
 
     private DataObject volumeInfo; // This is needed as we need DataObject to be passed to agent to create volume
 
+    /**
+     * Virtual size of a qcow2 that was just cloned, when the volume row already holds the
+     * disk offering size. NFS resize uses this as the current size so the KVM agent grows the
+     * file. Null on a normal resize, where the volume row still holds the current size.
+     */
+    private Long currentSize;
+
     public FileInfo getFile() {
         return file;
     }
@@ -99,6 +106,14 @@ public class CloudStackVolume {
 
     public void setDestinationPath(String destinationPath) {
         this.destinationPath = destinationPath;
+    }
+
+    public Long getCurrentSize() {
+        return currentSize;
+    }
+
+    public void setCurrentSize(Long currentSize) {
+        this.currentSize = currentSize;
     }
 
 }
