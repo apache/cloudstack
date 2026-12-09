@@ -1149,7 +1149,8 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
         }
     }
 
-    private ImageFormat getSupportedImageFormatForCluster(HypervisorType hyperType) {
+    @Override
+    public ImageFormat getSupportedImageFormatForCluster(HypervisorType hyperType) {
         if (hyperType == HypervisorType.XenServer) {
             return ImageFormat.VHD;
         } else if (hyperType == HypervisorType.KVM) {
