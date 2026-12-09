@@ -41,6 +41,7 @@ import org.apache.http.client.methods.HttpGet;
 import org.apache.http.client.methods.HttpPost;
 import org.apache.http.client.methods.HttpPut;
 import org.apache.http.client.methods.HttpUriRequest;
+import org.apache.http.client.utils.URIBuilder;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClientBuilder;
@@ -203,20 +204,43 @@ public class BunnyDnsClient implements AutoCloseable {
 
     /**
      * Makes the records of a name and type match the given contents, like a PowerDNS rrset REPLACE.
-     * Records which already match are left untouched.
+     * Records which already match are left untouched. The others are changed in place where an
+     * existing record can be reused, then the remaining contents are added and only after that the
+     * leftover records are removed, so a failing call never leaves the name with fewer records than
+     * it had or is asked to have.
      */
     public String replaceRecords(String baseUrl, Integer port, String apiKey, long zoneId, String zoneDomain,
                                  String recordName, String type, int ttl, List<String> contents) throws DnsProviderException {
+        String bunnyName = toBunnyRecordName(recordName, zoneDomain);
         List<String> missing = new ArrayList<>(contents);
+        List<JsonNode> stale = new ArrayList<>();
         for (JsonNode record : findRecordsByNameAndType(baseUrl, port, apiKey, zoneId, zoneDomain, recordName, type)) {
-            if (record.path("Ttl").asInt() != ttl || !missing.remove(formatContent(type, record))) {
-                deleteRecord(baseUrl, port, apiKey, zoneId, record.path("Id").asLong());
+            String content = formatContent(type, record);
+            if (!missing.remove(content)) {
+                stale.add(record);
+            } else if (record.path("Ttl").asInt() != ttl) {
+                updateRecord(baseUrl, port, apiKey, zoneId, record.path("Id").asLong(), bunnyName, type, ttl, content);
             }
+        }
+        while (!stale.isEmpty() && !missing.isEmpty()) {
+            updateRecord(baseUrl, port, apiKey, zoneId, stale.remove(0).path("Id").asLong(), bunnyName, type, ttl, missing.remove(0));
         }
         for (String content : missing) {
             addRecord(baseUrl, port, apiKey, zoneId, zoneDomain, recordName, type, ttl, content);
         }
-        return toFqdn(toBunnyRecordName(recordName, zoneDomain), zoneDomain);
+        for (JsonNode record : stale) {
+            deleteRecord(baseUrl, port, apiKey, zoneId, record.path("Id").asLong());
+        }
+        return toFqdn(bunnyName, zoneDomain);
+    }
+
+    private void updateRecord(String baseUrl, Integer port, String apiKey, long zoneId, long recordId, String bunnyName,
+                              String type, int ttl, String content) throws DnsProviderException {
+        ObjectNode body = buildRecordBody(bunnyName, type, ttl, content);
+        body.put("Id", recordId);
+        HttpPost request = new HttpPost(buildUrl(baseUrl, port, "/dnszone/" + zoneId + "/records/" + recordId));
+        request.setEntity(new StringEntity(body.toString(), StandardCharsets.UTF_8));
+        execute(request, apiKey, 204);
     }
 
     private void deleteRecord(String baseUrl, Integer port, String apiKey, long zoneId, long recordId) throws DnsProviderException {
@@ -227,8 +251,9 @@ public class BunnyDnsClient implements AutoCloseable {
                                                    String zoneDomain, String recordName, String type) throws DnsProviderException {
         String bunnyName = toBunnyRecordName(recordName, zoneDomain);
         List<JsonNode> matches = new ArrayList<>();
-        for (JsonNode record : listRecordsRaw(baseUrl, port, apiKey, zoneId, typeCode(type))) {
-            if (bunnyName.equalsIgnoreCase(record.path("Name").asText(""))) {
+        int typeCode = typeCode(type);
+        for (JsonNode record : listRecords(baseUrl, port, apiKey, zoneId)) {
+            if (record.path("Type").asInt(-1) == typeCode && bunnyName.equalsIgnoreCase(record.path("Name").asText(""))) {
                 matches.add(record);
             }
         }
@@ -243,30 +268,15 @@ public class BunnyDnsClient implements AutoCloseable {
         return toFqdn(toBunnyRecordName(recordName, zoneDomain), zoneDomain);
     }
 
+    /** Bunny has no call to list records: they are only returned as part of the zone itself. */
     public List<JsonNode> listRecords(String baseUrl, Integer port, String apiKey, long zoneId) throws DnsProviderException {
-        return listRecordsRaw(baseUrl, port, apiKey, zoneId, null);
-    }
-
-    private List<JsonNode> listRecordsRaw(String baseUrl, Integer port, String apiKey, long zoneId, Integer typeFilter) throws DnsProviderException {
         List<JsonNode> results = new ArrayList<>();
-        int page = 1;
-        while (true) {
-            StringBuilder urlPath = new StringBuilder("/dnszone/" + zoneId + "/records?perPage=" + PAGE_SIZE + "&page=" + page);
-            if (typeFilter != null) {
-                urlPath.append("&type=").append(typeFilter);
+        JsonNode response = execute(new HttpGet(buildUrl(baseUrl, port, "/dnszone/" + zoneId)), apiKey, 200);
+        JsonNode records = response != null ? response.path("Records") : null;
+        if (records != null && records.isArray()) {
+            for (JsonNode record : records) {
+                results.add(record);
             }
-            HttpGet request = new HttpGet(buildUrl(baseUrl, port, urlPath.toString()));
-            JsonNode response = execute(request, apiKey, 200);
-            JsonNode items = response != null ? response.path("Items") : null;
-            if (items != null && items.isArray()) {
-                for (JsonNode item : items) {
-                    results.add(item);
-                }
-            }
-            if (response == null || !response.path("HasMoreItems").asBoolean(false)) {
-                break;
-            }
-            page++;
         }
         return results;
     }
@@ -376,7 +386,8 @@ public class BunnyDnsClient implements AutoCloseable {
     /**
      * Bunny record names are relative to the zone (empty string for the apex), unlike PowerDNS's
      * fully-qualified rrset names. Absolute input (trailing dot, or equal to/suffixed by the zone)
-     * has the zone suffix stripped; anything else is assumed already relative.
+     * has the zone suffix stripped; anything else is assumed already relative. A name with a
+     * trailing dot which lies outside the zone is refused.
      */
     String toBunnyRecordName(String recordName, String zoneDomain) {
         if (recordName == null) {
@@ -387,7 +398,8 @@ public class BunnyDnsClient implements AutoCloseable {
         if (name.equals("@") || name.isEmpty()) {
             return "";
         }
-        if (name.endsWith(".")) {
+        boolean absolute = name.endsWith(".");
+        if (absolute) {
             name = name.substring(0, name.length() - 1);
         }
         if (name.equals(normalizedZone)) {
@@ -395,6 +407,9 @@ public class BunnyDnsClient implements AutoCloseable {
         }
         if (name.endsWith("." + normalizedZone)) {
             return name.substring(0, name.length() - normalizedZone.length() - 1);
+        }
+        if (absolute) {
+            throw new IllegalArgumentException(String.format("Record '%s' does not belong to zone '%s'", recordName, zoneDomain));
         }
         return name;
     }
@@ -438,16 +453,17 @@ public class BunnyDnsClient implements AutoCloseable {
         }
     }
 
-    private String buildUrl(String baseUrl, Integer port, String path) {
+    /** The port only applies when the URL does not carry one itself, and is set on the authority so a path prefix in the URL is kept. */
+    String buildUrl(String baseUrl, Integer port, String path) {
         String fullUrl = normalizeBaseUrl(baseUrl);
         if (port != null && port > 0) {
             try {
                 URI uri = new URI(fullUrl);
                 if (uri.getPort() == -1) {
-                    fullUrl = fullUrl + ":" + port;
+                    fullUrl = StringUtils.removeEnd(new URIBuilder(uri).setPort(port).build().toString(), "/");
                 }
             } catch (URISyntaxException e) {
-                fullUrl = fullUrl + ":" + port;
+                throw new IllegalArgumentException("Invalid Bunny DNS API URL: " + baseUrl, e);
             }
         }
         if (!path.startsWith("/")) {

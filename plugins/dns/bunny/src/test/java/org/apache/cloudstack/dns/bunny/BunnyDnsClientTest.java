@@ -20,6 +20,7 @@ package org.apache.cloudstack.dns.bunny;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -34,11 +35,13 @@ import org.apache.cloudstack.dns.exception.DnsAuthenticationException;
 import org.apache.cloudstack.dns.exception.DnsConflictException;
 import org.apache.cloudstack.dns.exception.DnsNotFoundException;
 import org.apache.cloudstack.dns.exception.DnsOperationException;
+import org.apache.http.HttpEntityEnclosingRequest;
 import org.apache.http.StatusLine;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpUriRequest;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
+import org.apache.http.util.EntityUtils;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -128,6 +131,39 @@ public class BunnyDnsClientTest {
     public void testToBunnyRecordNameAlreadyRelativeDotted() {
         // Not absolute (no trailing dot) and doesn't match the zone suffix -> passed through as-is.
         assertEquals("api.internal", client.toBunnyRecordName("api.internal", "example.com"));
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void testToBunnyRecordNameAbsoluteOutsideZoneThrows() {
+        client.toBunnyRecordName("www.other.net.", "example.com");
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void testToBunnyRecordNameAbsoluteSuffixLookalikeThrows() {
+        client.toBunnyRecordName("www.notexample.com.", "example.com");
+    }
+
+    @Test
+    public void testBuildUrlSetsPortOnHost() {
+        assertEquals("https://api.bunny.net:443/dnszone", client.buildUrl("https://api.bunny.net", 443, "/dnszone"));
+        assertEquals("https://api.bunny.net/dnszone", client.buildUrl("https://api.bunny.net/", null, "dnszone"));
+        assertEquals("https://api.bunny.net/dnszone", client.buildUrl(null, null, "/dnszone"));
+    }
+
+    @Test
+    public void testBuildUrlKeepsPathPrefixWhenSettingPort() {
+        assertEquals("https://dns-proxy.example:8443/bunny/dnszone?page=1",
+                client.buildUrl("https://dns-proxy.example/bunny", 8443, "/dnszone?page=1"));
+    }
+
+    @Test
+    public void testBuildUrlKeepsPortFromUrl() {
+        assertEquals("https://dns-proxy.example:9443/bunny/dnszone", client.buildUrl("https://dns-proxy.example:9443/bunny/", 8443, "/dnszone"));
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void testBuildUrlInvalidUrlThrows() {
+        client.buildUrl("https://bad host", 443, "/dnszone");
     }
 
     @Test(expected = IllegalArgumentException.class)
@@ -304,7 +340,8 @@ public class BunnyDnsClientTest {
 
     @Test
     public void testFindRecordsByNameAndType() throws Exception {
-        mockHttpResponse(200, "{\"Items\":[{\"Id\":1,\"Name\":\"www\",\"Type\":0},{\"Id\":2,\"Name\":\"other\",\"Type\":0}],\"HasMoreItems\":false}");
+        mockHttpResponse(200, "{\"Id\":42,\"Domain\":\"example.com\",\"Records\":[{\"Id\":1,\"Name\":\"www\",\"Type\":0},"
+                + "{\"Id\":2,\"Name\":\"other\",\"Type\":0},{\"Id\":3,\"Name\":\"www\",\"Type\":3}]}");
         List<JsonNode> matches = client.findRecordsByNameAndType("https://api.bunny.net", null, "key", 42L, "example.com", "www", "A");
         assertEquals(1, matches.size());
         assertEquals(1, matches.get(0).path("Id").asInt());
@@ -312,36 +349,110 @@ public class BunnyDnsClientTest {
 
     @Test
     public void testDeleteRecordsByNameAndType() throws Exception {
-        when(httpClientMock.execute(any(HttpUriRequest.class))).thenAnswer(new Answer<CloseableHttpResponse>() {
-            @Override
-            public CloseableHttpResponse answer(InvocationOnMock invocation) {
-                HttpUriRequest request = invocation.getArgument(0);
-                if (request.getMethod().equals("GET")) {
-                    return createResponse(200, "{\"Items\":[{\"Id\":1,\"Name\":\"www\",\"Type\":0}],\"HasMoreItems\":false}");
-                }
-                return createResponse(204, null);
-            }
-        });
+        List<String> requests = recordRequests(zoneWithRecords("{\"Id\":1,\"Name\":\"www\",\"Type\":0},{\"Id\":2,\"Name\":\"www\",\"Type\":1}"), null);
         String fqdn = client.deleteRecordsByNameAndType("https://api.bunny.net", null, "key", 42L, "example.com", "www", "A");
         assertEquals("www.example.com", fqdn);
+        assertEquals(Arrays.asList("DELETE /dnszone/42/records/1"), requests);
     }
 
-    @Test
-    public void testReplaceRecordsKeepsMatchingDeletesStaleAddsMissing() throws Exception {
+    private String zoneWithRecords(String records) {
+        return "{\"Id\":42,\"Domain\":\"example.com\",\"Records\":[" + records + "]}";
+    }
+
+    private String aRecord(int id, int ttl, String value) {
+        return "{\"Id\":" + id + ",\"Name\":\"www\",\"Type\":0,\"Ttl\":" + ttl + ",\"Value\":\"" + value + "\"}";
+    }
+
+    /**
+     * Answers the zone lookup with the given body and records every other request as "METHOD path".
+     * A request whose method equals failingMethod is answered with HTTP 500.
+     */
+    private List<String> recordRequests(String zoneBody, String failingMethod) throws IOException {
         List<String> requests = new ArrayList<>();
         when(httpClientMock.execute(any(HttpUriRequest.class))).thenAnswer(invocation -> {
             HttpUriRequest request = invocation.getArgument(0);
             if (request.getMethod().equals("GET")) {
-                return createResponse(200, "{\"Items\":[{\"Id\":1,\"Name\":\"www\",\"Type\":0,\"Ttl\":300,\"Value\":\"1.2.3.4\"},"
-                        + "{\"Id\":2,\"Name\":\"www\",\"Type\":0,\"Ttl\":300,\"Value\":\"9.9.9.9\"}],\"HasMoreItems\":false}");
+                return createResponse(200, zoneBody);
             }
             requests.add(request.getMethod() + " " + request.getURI().getPath());
+            if (request.getMethod().equals(failingMethod)) {
+                return createResponse(500, "Server Error");
+            }
             return createResponse(request.getMethod().equals("PUT") ? 201 : 204, null);
         });
+        return requests;
+    }
+
+    @Test
+    public void testReplaceRecordsKeepsMatchingAndReusesStaleRecord() throws Exception {
+        List<String> requests = recordRequests(zoneWithRecords(aRecord(1, 300, "1.2.3.4") + "," + aRecord(2, 300, "9.9.9.9")), null);
         String fqdn = client.replaceRecords("https://api.bunny.net", null, "key", 42L, "example.com", "www", "A", 300,
                 Arrays.asList("1.2.3.4", "5.6.7.8"));
         assertEquals("www.example.com", fqdn);
-        assertEquals(Arrays.asList("DELETE /dnszone/42/records/2", "PUT /dnszone/42/records"), requests);
+        assertEquals(Arrays.asList("POST /dnszone/42/records/2"), requests);
+    }
+
+    @Test
+    public void testReplaceRecordsChangesTtlInPlace() throws Exception {
+        List<String> requests = recordRequests(zoneWithRecords(aRecord(1, 300, "1.2.3.4") + "," + aRecord(2, 300, "5.6.7.8")), null);
+        client.replaceRecords("https://api.bunny.net", null, "key", 42L, "example.com", "www", "A", 600,
+                Arrays.asList("1.2.3.4", "5.6.7.8"));
+        assertEquals(Arrays.asList("POST /dnszone/42/records/1", "POST /dnszone/42/records/2"), requests);
+    }
+
+    @Test
+    public void testReplaceRecordsNoRequestsWhenAlreadyMatching() throws Exception {
+        List<String> requests = recordRequests(zoneWithRecords(aRecord(1, 300, "1.2.3.4")), null);
+        client.replaceRecords("https://api.bunny.net", null, "key", 42L, "example.com", "www", "A", 300, Arrays.asList("1.2.3.4"));
+        assertTrue(requests.isEmpty());
+    }
+
+    @Test
+    public void testReplaceRecordsAddsMissingWhenGrowing() throws Exception {
+        List<String> requests = recordRequests(zoneWithRecords(aRecord(1, 300, "9.9.9.9")), null);
+        client.replaceRecords("https://api.bunny.net", null, "key", 42L, "example.com", "www", "A", 300,
+                Arrays.asList("1.2.3.4", "5.6.7.8"));
+        assertEquals(Arrays.asList("POST /dnszone/42/records/1", "PUT /dnszone/42/records"), requests);
+    }
+
+    @Test
+    public void testReplaceRecordsDeletesLeftoversLastWhenShrinking() throws Exception {
+        List<String> requests = recordRequests(zoneWithRecords(aRecord(1, 300, "8.8.8.8") + "," + aRecord(2, 300, "9.9.9.9")), null);
+        client.replaceRecords("https://api.bunny.net", null, "key", 42L, "example.com", "www", "A", 300, Arrays.asList("1.2.3.4"));
+        assertEquals(Arrays.asList("POST /dnszone/42/records/1", "DELETE /dnszone/42/records/2"), requests);
+    }
+
+    @Test
+    public void testReplaceRecordsDeletesNothingWhenUpdateFails() throws Exception {
+        List<String> requests = recordRequests(zoneWithRecords(aRecord(1, 300, "8.8.8.8") + "," + aRecord(2, 300, "9.9.9.9")), "POST");
+        try {
+            client.replaceRecords("https://api.bunny.net", null, "key", 42L, "example.com", "www", "A", 300, Arrays.asList("1.2.3.4"));
+            fail("Expected the failing update to be reported");
+        } catch (DnsOperationException e) {
+            assertEquals(Arrays.asList("POST /dnszone/42/records/1"), requests);
+        }
+    }
+
+    @Test
+    public void testReplaceRecordsSendsRecordFieldsOnUpdate() throws Exception {
+        List<String> bodies = new ArrayList<>();
+        when(httpClientMock.execute(any(HttpUriRequest.class))).thenAnswer(invocation -> {
+            HttpUriRequest request = invocation.getArgument(0);
+            if (request.getMethod().equals("GET")) {
+                return createResponse(200, "{\"Records\":[{\"Id\":7,\"Name\":\"\",\"Type\":4,\"Ttl\":300,\"Value\":\"old.example.com\",\"Priority\":5}]}");
+            }
+            bodies.add(EntityUtils.toString(((HttpEntityEnclosingRequest) request).getEntity()));
+            return createResponse(204, null);
+        });
+        client.replaceRecords("https://api.bunny.net", null, "key", 42L, "example.com", "@", "MX", 600, Arrays.asList("10 mail.example.com."));
+        assertEquals(1, bodies.size());
+        JsonNode body = new com.fasterxml.jackson.databind.ObjectMapper().readTree(bodies.get(0));
+        assertEquals(7, body.path("Id").asInt());
+        assertEquals("", body.path("Name").asText());
+        assertEquals(4, body.path("Type").asInt());
+        assertEquals(600, body.path("Ttl").asInt());
+        assertEquals("mail.example.com", body.path("Value").asText());
+        assertEquals(10, body.path("Priority").asInt());
     }
 
     @Test
@@ -353,19 +464,22 @@ public class BunnyDnsClientTest {
     }
 
     @Test
-    public void testListRecordsPaginates() throws Exception {
-        when(httpClientMock.execute(any(HttpUriRequest.class))).thenAnswer(new Answer<CloseableHttpResponse>() {
-            @Override
-            public CloseableHttpResponse answer(InvocationOnMock invocation) {
-                HttpUriRequest request = invocation.getArgument(0);
-                if (request.getURI().getQuery().contains("page=1")) {
-                    return createResponse(200, "{\"Items\":[{\"Id\":1,\"Name\":\"www\",\"Type\":0}],\"HasMoreItems\":true}");
-                }
-                return createResponse(200, "{\"Items\":[{\"Id\":2,\"Name\":\"mail\",\"Type\":4}],\"HasMoreItems\":false}");
-            }
+    public void testListRecordsReadsRecordsOfTheZone() throws Exception {
+        List<String> paths = new ArrayList<>();
+        when(httpClientMock.execute(any(HttpUriRequest.class))).thenAnswer(invocation -> {
+            HttpUriRequest request = invocation.getArgument(0);
+            paths.add(request.getMethod() + " " + request.getURI().getPath());
+            return createResponse(200, "{\"Id\":42,\"Records\":[{\"Id\":1,\"Name\":\"www\",\"Type\":0},{\"Id\":2,\"Name\":\"mail\",\"Type\":4}]}");
         });
         List<JsonNode> records = client.listRecords("https://api.bunny.net", null, "key", 42L);
         assertEquals(2, records.size());
+        assertEquals(Arrays.asList("GET /dnszone/42"), paths);
+    }
+
+    @Test
+    public void testListRecordsEmptyWhenZoneHasNoRecords() throws Exception {
+        mockHttpResponse(200, "{\"Id\":42,\"Domain\":\"example.com\"}");
+        assertTrue(client.listRecords("https://api.bunny.net", null, "key", 42L).isEmpty());
     }
 
     @Test(expected = DnsNotFoundException.class)
