@@ -133,7 +133,10 @@ export default {
       this.formRef = ref()
       this.form = reactive({})
       this.rules = reactive({
-        name: [{ required: true, message: this.$t('message.error.name') }]
+        name: [
+          { required: true, message: this.$t('message.error.name') },
+          { pattern: /^[\p{L}\p{N}._@+-]+( [\p{L}\p{N}._@+-]+)*$/u, message: this.$t('message.error.keypair.name') }
+        ]
       })
     },
     fetchData () {
