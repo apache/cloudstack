@@ -850,7 +850,7 @@ import com.cloud.vm.dao.UserVmDetailsDao;
 import com.cloud.vm.dao.VMInstanceDao;
 
 public class ManagementServerImpl extends ManagerBase implements ManagementServer, Configurable {
-    private static final Pattern SSH_KEYPAIR_NAME_PATTERN = Pattern.compile("[\\p{L}\\p{N}._@+-]+( [\\p{L}\\p{N}._@+-]+)*");
+    private static final Pattern SSH_KEYPAIR_NAME_PATTERN = Pattern.compile("[\\p{L}\\p{N}._@+-]++(?: [\\p{L}\\p{N}._@+-]++)*+");
     protected StateMachine2<State, VirtualMachine.Event, VirtualMachine> _stateMachine;
 
     static final String FOR_SYSTEMVMS = "forsystemvms";
