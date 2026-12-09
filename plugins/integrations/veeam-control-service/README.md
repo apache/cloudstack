@@ -28,7 +28,7 @@ All settings are global settings, changed with `updateConfiguration` or in the U
 dynamic take effect after a management server restart.
 
 | Setting | Default | Dynamic | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `integration.veeam.control.enabled` | `false` | No | Enables the Veeam Control Service REST API server. |
 | `integration.veeam.control.bind.address` | empty | No | Address the REST API server binds to. Can be set per management server. |
 | `integration.veeam.control.port` | `8090` | No | Port of the REST API server. |
