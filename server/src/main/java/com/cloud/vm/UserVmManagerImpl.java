@@ -3599,16 +3599,24 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
         deleteVolumesFromVm(vm, volumesToBeDeleted, expunge);
 
-        if (getDestroyRootVolumeOnVmDestruction(vm.getDomainId())) {
-            VolumeVO rootVolume = _volsDao.getInstanceRootVolume(vm.getId());
-            if (rootVolume != null) {
-                _volService.destroyVolume(rootVolume.getId());
-            } else {
-                logger.warn("Tried to destroy ROOT volume for VM [{}], but couldn't retrieve it.", vm);
-            }
-        }
+        destroyRootVolumeIfConfigured(vm);
 
         return destroyedVm;
+    }
+
+    /**
+     * Destroys the ROOT volume of the Instance when the domain is configured to do so on Instance destruction.
+     */
+    protected void destroyRootVolumeIfConfigured(UserVmVO vm) {
+        if (!getDestroyRootVolumeOnVmDestruction(vm.getDomainId())) {
+            return;
+        }
+        VolumeVO rootVolume = _volsDao.getInstanceRootVolume(vm.getId());
+        if (rootVolume != null) {
+            _volService.destroyVolume(rootVolume.getId());
+        } else {
+            logger.warn("Tried to destroy ROOT volume for VM [{}], but couldn't retrieve it.", vm);
+        }
     }
 
     /**
