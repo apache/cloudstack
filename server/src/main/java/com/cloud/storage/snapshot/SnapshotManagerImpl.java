@@ -298,7 +298,7 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
 
     protected void validateClvmSnapshotBackupToSecondary(StoragePoolType poolType, boolean backupSnapToSecondary) {
         if (ClvmPoolManager.isClvmPoolType(poolType) && !backupSnapToSecondary) {
-            throw new InvalidParameterValueException(String.format("Snapshots of volumes on %s storage require [%s] to be true.", poolType, SnapshotInfo.BackupSnapshotAfterTakingSnapshot.key()));
+            throw new InvalidParameterValueException(String.format("Snapshots of volumes on %s storage require backup to secondary storage: [%s] must be true and the zone must not be an Edge zone.", poolType, SnapshotInfo.BackupSnapshotAfterTakingSnapshot.key()));
         }
     }
 
@@ -1677,17 +1677,12 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
         boolean archiveSnapshotToSecondary = backupSnapToSecondary
                 && !isOntapManagedPrimaryLocationSnapshot(storagePool, payload);
 
-        if ((isKvmAndFileBasedStorage || isClvmNgIncrementalCandidate) && archiveSnapshotToSecondary) {
-            DataStore imageStore = snapshotSrv.findSnapshotImageStore(snapshot);
-            if (imageStore == null) {
-                throw new CloudRuntimeException(String.format("Could not find any secondary storage to allocate snapshot [%s].", snapshot));
-            }
-            snapshot.setImageStore(imageStore);
-        }
-
-
         snapshot.addPayload(payload);
         try {
+            if ((isKvmAndFileBasedStorage || isClvmNgIncrementalCandidate) && archiveSnapshotToSecondary) {
+                setImageStoreForSnapshot(snapshot);
+            }
+
             SnapshotStrategy snapshotStrategy = _storageStrategyFactory.getSnapshotStrategy(snapshot, SnapshotOperation.TAKE);
 
             if (snapshotStrategy == null) {
@@ -1782,6 +1777,14 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
             throw new CloudRuntimeException("Failed to create snapshot", e);
         }
         return snapshot;
+    }
+
+    private void setImageStoreForSnapshot(SnapshotInfo snapshot) {
+        DataStore imageStore = snapshotSrv.findSnapshotImageStore(snapshot);
+        if (imageStore == null) {
+            throw new CloudRuntimeException(String.format("Could not find any secondary storage to allocate snapshot [%s].", snapshot));
+        }
+        snapshot.setImageStore(imageStore);
     }
 
     /**
