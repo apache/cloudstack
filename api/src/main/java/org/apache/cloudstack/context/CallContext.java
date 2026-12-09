@@ -66,7 +66,7 @@ public class CallContext {
     private final Map<String, String> apiResourcesUuids = new HashMap<>();
     private Project project;
     private String apiName;
-    private String requestRemoteAddress;
+    private String requestAuthority;
 
     static EntityManager s_entityMgr;
 
@@ -402,12 +402,12 @@ public class CallContext {
         return context;
     }
 
-    public String getRequestRemoteAddress() {
-        return requestRemoteAddress;
+    public String getRequestAuthority() {
+        return requestAuthority;
     }
 
-    public void setRequestRemoteAddress(String remoteAddress) {
-        this.requestRemoteAddress = remoteAddress;
+    public void setRequestAuthority(String authority) {
+        this.requestAuthority = authority;
     }
 
     public void putContextParameters(Map<Object, Object> details){
