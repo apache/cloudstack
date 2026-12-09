@@ -306,6 +306,7 @@ import com.cloud.vm.ItWorkVO.Step;
 import com.cloud.vm.VirtualMachine.Event;
 import com.cloud.vm.VirtualMachine.PowerState;
 import com.cloud.vm.VirtualMachine.State;
+import com.cloud.vm.dao.DomainRouterDao;
 import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.UserVmDao;
 import com.cloud.vm.dao.VMInstanceDao;
@@ -347,6 +348,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     private ItWorkDao _workDao;
     @Inject
     private UserVmDao _userVmDao;
+    @Inject
+    private DomainRouterDao routerDao;
     @Inject
     private UserVmService _userVmService;
     @Inject
@@ -4061,13 +4064,14 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         final ExcludeList excludes = new ExcludeList();
         excludes.addHost(hostId);
         DataCenterDeployment plan = getMigrationDeployment(vm, host, poolId, excludes);
+        final Set<Long> routerPeerHostIds = getRedundantRouterPeerHostIds(vm);
 
         DeployDestination dest = null;
         while (true) {
 
             try {
                 plan.setMigrationPlan(true);
-                dest = _dpMgr.planDeployment(profile, plan, excludes, planner);
+                dest = planMigrationAway(profile, plan, excludes, planner, routerPeerHostIds);
             } catch (final AffinityConflictException e2) {
                 String message = String.format("Unable to create deployment, affinity rules associated to the %s conflict.", vm.toString());
                 logger.warn(message, e2);
@@ -4100,6 +4104,48 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 throw new CloudRuntimeException("Unable to migrate " + vm);
             }
         }
+    }
+
+    protected DeployDestination planMigrationAway(final VirtualMachineProfile profile, final DataCenterDeployment plan, final ExcludeList excludes,
+            final DeploymentPlanner planner, final Set<Long> routerPeerHostIds) throws InsufficientServerCapacityException, AffinityConflictException {
+        if (!routerPeerHostIds.isEmpty()) {
+            final ExcludeList peerExcludes = new ExcludeList(excludes.getDataCentersToAvoid(), excludes.getPodsToAvoid(),
+                    excludes.getClustersToAvoid(), excludes.getHostsToAvoid(), excludes.getPoolsToAvoid());
+            peerExcludes.addHostList(routerPeerHostIds);
+            final DeployDestination dest = _dpMgr.planDeployment(profile, plan, peerExcludes, planner);
+            if (dest != null) {
+                return dest;
+            }
+            logger.debug("No host found for {} away from the hosts of its redundant peers {}, trying all hosts", profile, routerPeerHostIds);
+        }
+        return _dpMgr.planDeployment(profile, plan, excludes, planner);
+    }
+
+    protected Set<Long> getRedundantRouterPeerHostIds(final VirtualMachine vm) {
+        final Set<Long> peerHostIds = new HashSet<>();
+        if (vm.getType() != VirtualMachine.Type.DomainRouter) {
+            return peerHostIds;
+        }
+        final DomainRouterVO router = routerDao.findById(vm.getId());
+        if (router == null || !router.getIsRedundantRouter()) {
+            return peerHostIds;
+        }
+        final List<Long> networkIds = routerDao.getRouterNetworks(router.getId());
+        List<DomainRouterVO> routerList = null;
+        if (CollectionUtils.isNotEmpty(networkIds)) {
+            routerList = routerDao.findByNetwork(networkIds.get(0));
+        } else if (router.getVpcId() != null) {
+            routerList = routerDao.listByVpcId(router.getVpcId());
+        }
+        if (routerList == null) {
+            return peerHostIds;
+        }
+        for (final DomainRouterVO peer : routerList) {
+            if (peer.getId() != router.getId() && peer.getHostId() != null && peer.getIsRedundantRouter()) {
+                peerHostIds.add(peer.getHostId());
+            }
+        }
+        return peerHostIds;
     }
 
     /**
