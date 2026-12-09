@@ -103,6 +103,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -295,6 +296,36 @@ public class ManagementServerImplTest {
 
         spy.registerSSHKeyPair(regCmd);
         Mockito.verify(spy, Mockito.times(3)).getPublicKeyFromKeyKeyMaterial(anyString());
+    }
+
+    @Test
+    public void validateSSHKeyPairNameAcceptsValidNames() {
+        for (String name : List.of("key", "my-key_1.pub", "user@host", "a+b", "my laptop key", "clé", "鍵")) {
+            spy.validateSSHKeyPairName(name);
+        }
+    }
+
+    @Test
+    public void validateSSHKeyPairNameRejectsInvalidNames() {
+        for (String name : Arrays.asList(null, "", "   ", "test,test", "test, test", "a&b", "a;b", "a|b", "$(id)", "`id`",
+                "a'b", "a\"b", "<b>", "a/b", " key", "key ", "my  key", "a\tb", "a\nb")) {
+            try {
+                spy.validateSSHKeyPairName(name);
+                Assert.fail("Expected key pair name to be rejected: " + name);
+            } catch (InvalidParameterValueException e) {
+                Assert.assertNotNull(e.getMessage());
+            }
+        }
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void registerSSHKeyPairRejectsNameWithComma() {
+        Mockito.doReturn("test,test").when(regCmd).getName();
+        try {
+            spy.registerSSHKeyPair(regCmd);
+        } finally {
+            Mockito.verify(spy, Mockito.never()).getOwner(regCmd);
+        }
     }
 
     @Test
