@@ -16,17 +16,21 @@
 // under the License.
 package com.cloud.api.query.dao;
 
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.MockitoAnnotations.openMocks;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.EnumSet;
 
 import com.cloud.storage.dao.VMTemplateDao;
 import org.apache.cloudstack.annotation.dao.AnnotationDao;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.ResponseObject;
+import org.apache.cloudstack.api.response.NicResponse;
 import org.apache.cloudstack.api.response.UserVmResponse;
+import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.extension.ExtensionHelper;
 import org.junit.After;
 import org.junit.Assert;
@@ -35,6 +39,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
@@ -49,9 +54,13 @@ import com.cloud.user.AccountManager;
 import com.cloud.user.UserStatisticsVO;
 import com.cloud.user.dao.UserDao;
 import com.cloud.user.dao.UserStatisticsDao;
+import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
+import com.cloud.vm.dao.NicExtraDhcpOptionDao;
+import com.cloud.vm.dao.NicNetworkMapDao;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
+import com.cloud.vm.dao.VmIsoMapDao;
 
 @RunWith(MockitoJUnitRunner.class)
 public class UserVmJoinDaoImplTest extends GenericDaoBaseWithTagInformationBaseTest<UserVmJoinVO, UserVmResponse> {
@@ -84,7 +93,19 @@ public class UserVmJoinDaoImplTest extends GenericDaoBaseWithTagInformationBaseT
     private VMTemplateDao vmTemplateDao;
 
     @Mock
+    private VmIsoMapDao vmIsoMapDao;
+
+    @Mock
+    private HostDetailsDao hostDetailsDao;
+
+    @Mock
     ExtensionHelper extensionHelper;
+
+    @Mock
+    NicExtraDhcpOptionDao nicExtraDhcpOptionDao;
+
+    @Mock
+    NicNetworkMapDao nicNetworkMapDao;
 
     private UserVmJoinVO userVm = new UserVmJoinVO();
     private UserVmResponse userVmResponse = new UserVmResponse();
@@ -103,6 +124,7 @@ public class UserVmJoinDaoImplTest extends GenericDaoBaseWithTagInformationBaseT
     @Before
     public void setup() {
         closeable = openMocks(this);
+        Mockito.lenient().when(vmIsoMapDao.listByVmId(anyLong())).thenReturn(Collections.emptyList());
         prepareSetup();
     }
 
@@ -165,5 +187,94 @@ public class UserVmJoinDaoImplTest extends GenericDaoBaseWithTagInformationBaseT
 
         Assert.assertEquals(2, response.getVnfNics().size());
         Assert.assertEquals(3, response.getVnfDetails().size());
+    }
+
+    @Test
+    public void advertisedCdromCapReturnsDefaultWhenHostIdNull() {
+        Assert.assertEquals(com.cloud.template.TemplateManager.DEFAULT_CDROM_MAX_PER_VM,
+                _userVmJoinDaoImpl.advertisedCdromCap(null));
+    }
+
+    @Test
+    public void advertisedCdromCapReturnsParsedValue() {
+        com.cloud.host.DetailVO detail = Mockito.mock(com.cloud.host.DetailVO.class);
+        Mockito.when(detail.getValue()).thenReturn("2");
+        Mockito.when(hostDetailsDao.findDetail(7L, com.cloud.host.Host.HOST_CDROM_MAX_COUNT)).thenReturn(detail);
+        Assert.assertEquals(2, _userVmJoinDaoImpl.advertisedCdromCap(7L));
+    }
+
+    @Test
+    public void advertisedCdromCapFallsBackOnInvalidValue() {
+        com.cloud.host.DetailVO detail = Mockito.mock(com.cloud.host.DetailVO.class);
+        Mockito.when(detail.getValue()).thenReturn("xyz");
+        Mockito.when(hostDetailsDao.findDetail(7L, com.cloud.host.Host.HOST_CDROM_MAX_COUNT)).thenReturn(detail);
+        Assert.assertEquals(com.cloud.template.TemplateManager.DEFAULT_CDROM_MAX_PER_VM,
+                _userVmJoinDaoImpl.advertisedCdromCap(7L));
+    }
+
+    @Test
+    public void effectiveCdromMaxCountClampsToHypervisorCap() {
+        UserVmJoinVO userVm = Mockito.mock(UserVmJoinVO.class);
+        Mockito.when(userVm.getHostId()).thenReturn(7L);
+        Mockito.when(userVm.getClusterId()).thenReturn(5L);
+        com.cloud.host.DetailVO detail = Mockito.mock(com.cloud.host.DetailVO.class);
+        Mockito.when(detail.getValue()).thenReturn("2");
+        Mockito.when(hostDetailsDao.findDetail(7L, com.cloud.host.Host.HOST_CDROM_MAX_COUNT)).thenReturn(detail);
+        // Configured cap defaults to 1 (no cluster override mocked); host advertises 2; clamps to 1.
+        Assert.assertEquals(1, _userVmJoinDaoImpl.effectiveCdromMaxCount(userVm));
+    }
+
+    private UserVmJoinVO userVmWithNic(Integer nicNetworkRate) {
+        UserVmJoinVO uvo = Mockito.mock(UserVmJoinVO.class);
+        Mockito.when(uvo.getId()).thenReturn(vmId);
+        Mockito.when(uvo.getNicId()).thenReturn(5L);
+        Mockito.when(uvo.getNicNetworkRate()).thenReturn(nicNetworkRate);
+        return uvo;
+    }
+
+    private NicResponse onlyNicOf(UserVmResponse response) {
+        Assert.assertEquals(1, response.getNics().size());
+        return response.getNics().iterator().next();
+    }
+
+    private NicResponse setUserVmResponseNic(Integer nicNetworkRate) {
+        CallContext callContext = Mockito.mock(CallContext.class);
+        Mockito.when(callContext.getCallingAccount()).thenReturn(caller);
+        try (MockedStatic<CallContext> callContextStatic = Mockito.mockStatic(CallContext.class)) {
+            callContextStatic.when(CallContext::current).thenReturn(callContext);
+            UserVmResponse response = _userVmJoinDaoImpl.setUserVmResponse(ResponseObject.ResponseView.Full, new UserVmResponse(), userVmWithNic(nicNetworkRate));
+            return onlyNicOf(response);
+        }
+    }
+
+    @Test
+    public void testSetUserVmResponseReportsNicNetworkRate() {
+        Assert.assertEquals(Integer.valueOf(150), setUserVmResponseNic(150).getNetworkRate());
+    }
+
+    @Test
+    public void testSetUserVmResponseReportsMissingZeroAndNegativeNicRateAsUnlimited() {
+        Assert.assertEquals(Integer.valueOf(-1), setUserVmResponseNic(null).getNetworkRate());
+        Assert.assertEquals(Integer.valueOf(-1), setUserVmResponseNic(0).getNetworkRate());
+        Assert.assertEquals(Integer.valueOf(-1), setUserVmResponseNic(-1).getNetworkRate());
+    }
+
+    private NicResponse newUserVmResponseNic(Integer nicNetworkRate) {
+        prepareNewUserVmResponseForVnfAppliance();
+        Mockito.when(userVmMock.getNicId()).thenReturn(5L);
+        Mockito.when(userVmMock.getNicNetworkRate()).thenReturn(nicNetworkRate);
+        UserVmResponse response = _userVmJoinDaoImpl.newUserVmResponse(ResponseObject.ResponseView.Full, "virtualmachine", userVmMock,
+                EnumSet.of(ApiConstants.VMDetails.all), null, null, caller);
+        return onlyNicOf(response);
+    }
+
+    @Test
+    public void testNewUserVmResponseReportsNicNetworkRate() {
+        Assert.assertEquals(Integer.valueOf(150), newUserVmResponseNic(150).getNetworkRate());
+    }
+
+    @Test
+    public void testNewUserVmResponseReportsMissingNicRateAsUnlimited() {
+        Assert.assertEquals(Integer.valueOf(-1), newUserVmResponseNic(null).getNetworkRate());
     }
 }

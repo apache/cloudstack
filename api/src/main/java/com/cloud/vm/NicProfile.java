@@ -55,6 +55,7 @@ public class NicProfile implements InternalIdentity, Serializable {
     boolean enabled;
 
     Integer orderIndex;
+    private Integer multiqueueNumber;
 
     // IPv4
     String iPv4Address;
@@ -424,6 +425,14 @@ public class NicProfile implements InternalIdentity, Serializable {
         this.enabled = enabled;
     }
 
+    public Integer getMultiqueueNumber() {
+        return multiqueueNumber;
+    }
+
+    public void setMultiqueueNumber(Integer multiqueueNumber) {
+        this.multiqueueNumber = multiqueueNumber;
+    }
+
     //
     // OTHER METHODS
     //
@@ -463,6 +472,6 @@ public class NicProfile implements InternalIdentity, Serializable {
         return String.format("NicProfile %s",
                 ReflectionToStringBuilderUtils.reflectOnlySelectedFields(
                         this, "id", "uuid", "vmId", "deviceId",
-                        "broadcastUri", "reservationId", "iPv4Address"));
+                        "broadcastType", "broadcastUri", "reservationId", "iPv4Address"));
     }
 }

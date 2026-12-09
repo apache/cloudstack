@@ -94,6 +94,14 @@ public class NicResponse extends BaseResponse {
     @Param(description = "The Secondary IPv4 addr of NIC")
     private List<NicSecondaryIpResponse> secondaryIps;
 
+    @SerializedName(ApiConstants.TRUNKED)
+    @Param(description = "True if this nic is a multi-VLAN trunk nic (associated with additional networks beyond its primary)", since = "24.0.0")
+    private Boolean trunked;
+
+    @SerializedName(ApiConstants.ASSOCIATED_NETWORKS)
+    @Param(description = "The additional networks this nic is associated with as a multi-VLAN trunk", since = "24.0.0")
+    private List<NicNetworkMapResponse> associatedNetworks;
+
     @SerializedName(ApiConstants.EXTRA_DHCP_OPTION)
     @Param(description = "The extra DHCP options on the NIC", since = "4.11.0")
     private List<NicExtraDhcpOptionResponse> extraDhcpOptions;
@@ -138,6 +146,10 @@ public class NicResponse extends BaseResponse {
     @Param(description = "MTU configured on the NIC", since="4.18.0")
     private Integer mtu;
 
+    @SerializedName(ApiConstants.NETWORKRATE)
+    @Param(description = "Network rate (in Mb/s) configured for the NIC; -1 if unlimited", since = "24.0.0")
+    private Integer networkRate;
+
     @SerializedName(ApiConstants.PUBLIC_IP_ID)
     @Param(description = "Public IP address ID associated with this NIC via Static NAT rule")
     private String publicIpId;
@@ -149,6 +161,10 @@ public class NicResponse extends BaseResponse {
     @SerializedName(ApiConstants.ENABLED)
     @Param(description = "whether the NIC is enabled or not")
     private Boolean isEnabled;
+
+    @SerializedName(ApiConstants.NIC_DNS_NAME)
+    @Param(description = "DNS name associated with this NIC's IP address")
+    private String nicDnsName;
 
     public void setVmId(String vmId) {
         this.vmId = vmId;
@@ -265,6 +281,14 @@ public class NicResponse extends BaseResponse {
         this.secondaryIps = ipList;
     }
 
+    public void setTrunked(Boolean trunked) {
+        this.trunked = trunked;
+    }
+
+    public void setAssociatedNetworks(List<NicNetworkMapResponse> associatedNetworks) {
+        this.associatedNetworks = associatedNetworks;
+    }
+
     public void setNsxLogicalSwitch(String nsxLogicalSwitch) {
         this.nsxLogicalSwitch = nsxLogicalSwitch;
     }
@@ -331,6 +355,14 @@ public class NicResponse extends BaseResponse {
 
     public List<NicSecondaryIpResponse> getSecondaryIps() {
         return secondaryIps;
+    }
+
+    public Boolean getTrunked() {
+        return trunked;
+    }
+
+    public List<NicNetworkMapResponse> getAssociatedNetworks() {
+        return associatedNetworks;
     }
 
     public String getDeviceId() {
@@ -409,6 +441,14 @@ public class NicResponse extends BaseResponse {
         this.mtu = mtu;
     }
 
+    public Integer getNetworkRate() {
+        return networkRate;
+    }
+
+    public void setNetworkRate(Integer networkRate) {
+        this.networkRate = networkRate;
+    }
+
     public String getVpcId() {
         return vpcId;
     }
@@ -427,5 +467,9 @@ public class NicResponse extends BaseResponse {
 
     public void setEnabled(Boolean enabled) {
         isEnabled = enabled;
+    }
+
+    public void setNicDnsName(String nicDnsName) {
+        this.nicDnsName = nicDnsName;
     }
 }

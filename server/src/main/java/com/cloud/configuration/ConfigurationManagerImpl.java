@@ -107,11 +107,13 @@ import org.apache.cloudstack.config.Configuration;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.engine.orchestration.service.VolumeOrchestrationService;
+import org.apache.cloudstack.engine.subsystem.api.storage.TemplateService;
 import org.apache.cloudstack.engine.subsystem.api.storage.ZoneScope;
 import org.apache.cloudstack.framework.config.ConfigDepot;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.Configurable;
 import org.apache.cloudstack.framework.config.ValidatedConfigKey;
+import org.apache.cloudstack.kms.KMSManager;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.framework.config.dao.ConfigurationGroupDao;
 import org.apache.cloudstack.framework.config.dao.ConfigurationSubGroupDao;
@@ -143,12 +145,13 @@ import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolDetailsDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.userdata.UserDataManager;
-import org.apache.cloudstack.utils.jsinterpreter.TagAsRuleHelper;
+import org.apache.cloudstack.utils.jsinterpreter.GenericRuleHelper;
 import org.apache.cloudstack.utils.reflectiontostringbuilderutils.ReflectionToStringBuilderUtils;
 import org.apache.cloudstack.vm.UnmanagedVMsManager;
 import org.apache.cloudstack.vm.lease.VMLeaseManager;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.collections.MapUtils;
+import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.EnumUtils;
 import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -160,6 +163,9 @@ import com.cloud.api.query.dao.NetworkOfferingJoinDao;
 import com.cloud.api.query.vo.NetworkOfferingJoinVO;
 import com.cloud.capacity.CapacityManager;
 import com.cloud.capacity.dao.CapacityDao;
+import com.cloud.cluster.ManagementServerHostVO;
+import com.cloud.cluster.dao.ManagementServerHostDao;
+import com.cloud.cluster.dao.ManagementServerHostDetailsDao;
 import com.cloud.configuration.Resource.ResourceType;
 import com.cloud.dc.AccountVlanMapVO;
 import com.cloud.dc.ClusterDetailsDao;
@@ -257,6 +263,7 @@ import com.cloud.network.element.NsxProviderVO;
 import com.cloud.network.netris.NetrisService;
 import com.cloud.network.rules.LoadBalancerContainer.Scheme;
 import com.cloud.network.vpc.VpcManager;
+import com.cloud.network.vpc.VpcOffering;
 import com.cloud.offering.DiskOffering;
 import com.cloud.offering.NetworkOffering;
 import com.cloud.offering.NetworkOffering.Availability;
@@ -465,9 +472,15 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
     @Inject
     StorageManager _storageManager;
     @Inject
+    TemplateService _templateService;
+    @Inject
     ImageStoreDao _imageStoreDao;
     @Inject
     ImageStoreDetailsDao _imageStoreDetailsDao;
+    @Inject
+    ManagementServerHostDao managementServerHostDao;
+    @Inject
+    ManagementServerHostDetailsDao managementServerHostDetailsDao;
     @Inject
     MessageBus messageBus;
     @Inject
@@ -553,7 +566,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
     public static final ConfigKey<Long> DELETE_QUERY_BATCH_SIZE = new ConfigKey<>("Advanced", Long.class, "delete.query.batch.size", "0",
             "Indicates the limit applied while deleting entries in bulk. With this, the delete query will apply the limit as many times as necessary," +
                     " to delete all the entries. This is advised when retaining several days of records, which can lead to slowness. <= 0 means that no limit will " +
-                    "be applied. Default value is 0. For now, this is used for deletion of VM stats, volume stats, and usage records.", true);
+                    "be applied. Default value is 0. For now, this is used for deletion of VM stats, volume stats, events, and usage records.", true);
 
     private static final String IOPS_READ_RATE = "IOPS Read";
     private static final String IOPS_WRITE_RATE = "IOPS Write";
@@ -885,6 +898,13 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                 }
                 break;
 
+                case ManagementServer:
+                    final ManagementServerHostVO managementServer = managementServerHostDao.findById(resourceId);
+                    Preconditions.checkState(managementServer != null);
+                    resourceType = ApiCommandResourceType.ManagementServer;
+                    managementServerHostDetailsDao.addDetail(resourceId, name, value, true);
+                    break;
+
             default:
                 throw new InvalidParameterValueException("Scope provided is invalid");
             }
@@ -1032,8 +1052,9 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         String value = cmd.getValue();
         final Long zoneId = cmd.getZoneId();
         final Long clusterId = cmd.getClusterId();
-        final Long storagepoolId = cmd.getStoragepoolId();
+        final Long storagepoolId = cmd.getStoragePoolId();
         final Long imageStoreId = cmd.getImageStoreId();
+        final Long managementServerId = cmd.getManagementServerId();
         Long accountId = cmd.getAccountId();
         Long domainId = cmd.getDomainId();
         // check if config value exists
@@ -1113,6 +1134,11 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
             id = imageStoreId;
             paramCountCheck++;
         }
+        if (managementServerId != null) {
+            scope = ConfigKey.Scope.ManagementServer;
+            id = managementServerId;
+            paramCountCheck++;
+        }
 
         if (paramCountCheck > 1) {
             throw new InvalidParameterValueException("cannot handle multiple IDs, provide only one ID corresponding to the scope");
@@ -1128,7 +1154,13 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                     encryptEventValueIfConfigIsEncrypted(config, value),
                     scope != null ? scope : ConfigKey.Scope.Global.name());
 
-            return _configDao.findByName(name);
+            ConfigurationVO updatedConfig = _configDao.findByName(name);
+            if (updatedConfig != null && scope != null) {
+                // The configuration table holds the global value. Report the value just set in the
+                // requested scope instead. This object is only used for the response; it is not persisted.
+                updatedConfig.setValue(updatedValue);
+            }
+            return updatedConfig;
         } else {
             throw new CloudRuntimeException("Unable to update configuration parameter " + name);
         }
@@ -1168,6 +1200,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         final Long accountId = cmd.getAccountId();
         final Long domainId = cmd.getDomainId();
         final Long imageStoreId = cmd.getImageStoreId();
+        final Long managementServerId = cmd.getManagementServerId();
         ConfigKey<?> configKey = null;
         Optional optionalValue;
         String defaultValue;
@@ -1201,6 +1234,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         scopeMap.put(ConfigKey.Scope.Account.toString(), accountId);
         scopeMap.put(ConfigKey.Scope.StoragePool.toString(), storagepoolId);
         scopeMap.put(ConfigKey.Scope.ImageStore.toString(), imageStoreId);
+        scopeMap.put(ConfigKey.Scope.ManagementServer.toString(), managementServerId);
 
         ParamCountPair paramCountPair = getParamCount(scopeMap);
         id = paramCountPair.getId();
@@ -1293,6 +1327,16 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                 if (imageStoreDetailVO != null) {
                     _imageStoreDetailsDao.remove(imageStoreDetailVO.getId());
                 }
+                optionalValue = Optional.ofNullable(configKey != null ? configKey.valueIn(id) : config.getValue());
+                newValue = optionalValue.isPresent() ? optionalValue.get().toString() : defaultValue;
+                break;
+
+            case ManagementServer:
+                final ManagementServerHostVO managementServer = managementServerHostDao.findById(id);
+                if (managementServer == null) {
+                    throw new InvalidParameterValueException("unable to find management server by id " + id);
+                }
+                managementServerHostDetailsDao.removeDetail(id, name);
                 optionalValue = Optional.ofNullable(configKey != null ? configKey.valueIn(id) : config.getValue());
                 newValue = optionalValue.isPresent() ? optionalValue.get().toString() : defaultValue;
                 break;
@@ -1483,11 +1527,21 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
 
         if (type.equals(Integer.class)) {
             int val = Integer.parseInt(value);
+            if (KMSManager.KMSDekSizeBits.key().equalsIgnoreCase(name)) {
+                if (val != 128 && val != 192 && val != 256) {
+                    return String.format("Please enter a valid value for configuration parameter [%s]. Supported values are 128, 192, or 256.", name);
+                }
+            }
             if (NetworkModel.MACIdentifier.key().equalsIgnoreCase(name)) {
                 // The value needs to be between 0 to 255 because the MAC generation needs a value of 8 bits
                 // 0 is considered as disabled.
                 if (val < 0 || val > 255){
                     return String.format("[%s] value should be between 0 and 255. 0 value will disable this feature.", name);
+                }
+            }
+            if (NetworkOrchestrationService.VpcPublicNetworkThrottlingRate.key().equalsIgnoreCase(name)) {
+                if (val < -1) {
+                    return String.format("Please enter -1 (unlimited) or a positive value for the configuration parameter: [%s].", name);
                 }
             }
             if (UnmanagedVMsManager.ThreadsOnMSToImportVMwareVMFiles.key().equalsIgnoreCase(name) ||
@@ -1559,7 +1613,20 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                     throw new InvalidParameterValueException(errMsg);
                 }
             }
+        } else if (name.equals(NetworkOrchestrationService.RouterNicMultiqueueNumber.key())) {
+            validateRouterNicMultiqueueNumberConfigValue(value);
         }
+    }
+
+    protected void validateRouterNicMultiqueueNumberConfigValue(String value) {
+        int multiqueueNumber;
+        try {
+            multiqueueNumber = Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            return;
+        }
+
+        NetworkOrchestrationService.validateMultiqueueNumberConfiguration(multiqueueNumber, NetworkOrchestrationService.RouterNicMultiqueueNumber.key());
     }
 
     protected Pair<Boolean, String> validateCommaSeparatedKeyValueConfigWithPositiveIntegerValues(String value) {
@@ -3179,6 +3246,12 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                 // Create default system networks
                 createDefaultSystemNetworks(zone.getId());
 
+                // Associate cross zone templates with the Edge Zones here because they don't have SSVMs
+                // For Core zones, this happens when the SSVM starts up.
+                if (isEdge) {
+                    _templateService.associateCrossZoneTemplatesToZone(zone.getId());
+                }
+
                 return zone;
             }
         });
@@ -3403,6 +3476,9 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         // check if cache_mode parameter is valid
         validateCacheMode(cmd.getCacheMode());
 
+        // check if error_policy parameter is valid
+        validateErrorPolicy(cmd.getErrorPolicy());
+
         final Boolean offerHA = cmd.isOfferHa();
 
         boolean localStorageRequired = false;
@@ -3505,7 +3581,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                 cmd.getBytesWriteRate(), cmd.getBytesWriteRateMax(), cmd.getBytesWriteRateMaxLength(),
                 cmd.getIopsReadRate(), cmd.getIopsReadRateMax(), cmd.getIopsReadRateMaxLength(),
                 cmd.getIopsWriteRate(), cmd.getIopsWriteRateMax(), cmd.getIopsWriteRateMaxLength(),
-                cmd.getHypervisorSnapshotReserve(), cmd.getCacheMode(), storagePolicyId, cmd.getDynamicScalingEnabled(), diskOfferingId,
+                cmd.getHypervisorSnapshotReserve(), cmd.getCacheMode(), cmd.getErrorPolicy(), storagePolicyId, cmd.getDynamicScalingEnabled(), diskOfferingId,
                 cmd.getDiskOfferingStrictness(), cmd.isCustomized(), cmd.getEncryptRoot(), vgpuProfileId, gpuCount, cmd.getGpuDisplay(), cmd.isPurgeResources(), leaseDuration, leaseExpiryAction);
     }
 
@@ -3534,7 +3610,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                                                       Long bytesWriteRate, Long bytesWriteRateMax, Long bytesWriteRateMaxLength,
                                                       Long iopsReadRate, Long iopsReadRateMax, Long iopsReadRateMaxLength,
                                                       Long iopsWriteRate, Long iopsWriteRateMax, Long iopsWriteRateMaxLength,
-                                                      final Integer hypervisorSnapshotReserve, String cacheMode, final Long storagePolicyID,
+                                                      final Integer hypervisorSnapshotReserve, String cacheMode, String errorPolicy, final Long storagePolicyID,
                                                       final boolean dynamicScalingEnabled, final Long diskOfferingId, final boolean diskOfferingStrictness,
                                                       final boolean isCustomized, final boolean encryptRoot, Long vgpuProfileId, Integer gpuCount, Boolean gpuDisplay, final boolean purgeResources, Integer leaseDuration, VMLeaseManager.ExpiryAction leaseExpiryAction) {
 
@@ -3631,7 +3707,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                     bytesWriteRate, bytesWriteRateMax, bytesWriteRateMaxLength,
                     iopsReadRate, iopsReadRateMax, iopsReadRateMaxLength,
                     iopsWriteRate, iopsWriteRateMax, iopsWriteRateMaxLength,
-                    hypervisorSnapshotReserve, cacheMode, storagePolicyID, encryptRoot);
+                    hypervisorSnapshotReserve, cacheMode, errorPolicy, storagePolicyID, encryptRoot);
         } else {
             diskOffering = _diskOfferingDao.findById(diskOfferingId);
             String diskStoragePolicyId = diskOfferingDetailsDao.getDetail(diskOfferingId, ApiConstants.STORAGE_POLICY);
@@ -3714,7 +3790,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                                                       Long bytesWriteRate, Long bytesWriteRateMax, Long bytesWriteRateMaxLength,
                                                       Long iopsReadRate, Long iopsReadRateMax, Long iopsReadRateMaxLength,
                                                       Long iopsWriteRate, Long iopsWriteRateMax, Long iopsWriteRateMaxLength,
-                                                      final Integer hypervisorSnapshotReserve, String cacheMode, final Long storagePolicyID, boolean encrypt) {
+                                                      final Integer hypervisorSnapshotReserve, String cacheMode, String errorPolicy, final Long storagePolicyID, boolean encrypt) {
 
         DiskOfferingVO diskOffering = new DiskOfferingVO(name, displayText, typedProvisioningType, false, tags, false, localStorageRequired, false);
 
@@ -3761,6 +3837,10 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
 
         if(cacheMode != null) {
             diskOffering.setCacheMode(DiskOffering.DiskCacheMode.valueOf(cacheMode.toUpperCase()));
+        }
+
+        if (errorPolicy != null) {
+            diskOffering.setErrorPolicy(DiskOffering.DiskErrorPolicy.valueOf(errorPolicy.toUpperCase()));
         }
 
         if (hypervisorSnapshotReserve != null && hypervisorSnapshotReserve < 0) {
@@ -3909,6 +3989,9 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         if (cmd.getCacheMode() != null) {
             validateCacheMode(cmd.getCacheMode());
         }
+        if (cmd.getErrorPolicy() != null) {
+            validateErrorPolicy(cmd.getErrorPolicy());
+        }
         final Integer finalGpuCount = validateVgpuProfileAndGetGpuCount(vgpuProfileId, gpuCount);
 
         final Map<String, String> mergedDetails = mergeOfferingDetails(cmd, sourceOffering, customParams);
@@ -3929,7 +4012,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                 diskParams.bytesWriteRate, diskParams.bytesWriteRateMax, diskParams.bytesWriteRateMaxLength,
                 diskParams.iopsReadRate, diskParams.iopsReadRateMax, diskParams.iopsReadRateMaxLength,
                 diskParams.iopsWriteRate, diskParams.iopsWriteRateMax, diskParams.iopsWriteRateMaxLength,
-                diskParams.hypervisorSnapshotReserve, diskParams.cacheMode, customParams.storagePolicy, dynamicScalingEnabled,
+                diskParams.hypervisorSnapshotReserve, diskParams.cacheMode, diskParams.errorPolicy, customParams.storagePolicy, dynamicScalingEnabled,
                 diskOfferingId, diskOfferingStrictness, isCustomized, encryptRoot,
                 vgpuProfileId, finalGpuCount, gpuDisplay, purgeResources, leaseParams.leaseDuration, leaseParams.leaseExpiryAction);
     }
@@ -4017,6 +4100,12 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
             params.cacheMode = cmd.getCacheMode();
         } else if (sourceDiskOffering != null && sourceDiskOffering.getCacheMode() != null) {
             params.cacheMode = sourceDiskOffering.getCacheMode().toString();
+        }
+
+        if (cmd.getErrorPolicy() != null) {
+            params.errorPolicy = cmd.getErrorPolicy();
+        } else if (sourceDiskOffering != null && sourceDiskOffering.getErrorPolicy() != null) {
+            params.errorPolicy = sourceDiskOffering.getErrorPolicy().toString();
         }
 
         return params;
@@ -4131,6 +4220,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         Long maxIops;
         Integer hypervisorSnapshotReserve;
         String cacheMode;
+        String errorPolicy;
     }
 
     private static class CustomOfferingParams {
@@ -4176,12 +4266,16 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
 
         final Integer hypervisorSnapshotReserve = getOrDefault(cmd.getHypervisorSnapshotReserve(), sourceOffering.getHypervisorSnapshotReserve());
         final String cacheMode = resolveCacheMode(cmd, sourceOffering);
+        final String errorPolicy = resolveErrorPolicy(cmd, sourceOffering);
         final Long storagePolicy = resolveStoragePolicyForDiskOffering(cmd, sourceOffering);
 
         final Map<String, String> mergedDetails = mergeDiskOfferingDetails(cmd, sourceOffering);
 
         if (cmd.getCacheMode() != null) {
             validateCacheMode(cmd.getCacheMode());
+        }
+        if (cmd.getErrorPolicy() != null) {
+            validateErrorPolicy(cmd.getErrorPolicy());
         }
 
         validateMaxRateEqualsOrGreater(iopsParams.iopsReadRate, iopsParams.iopsReadRateMax, IOPS_READ_RATE);
@@ -4197,7 +4291,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                 rateParams.bytesWriteRate, rateParams.bytesWriteRateMax, rateParams.bytesWriteRateMaxLength,
                 iopsParams.iopsReadRate, iopsParams.iopsReadRateMax, iopsParams.iopsReadRateMaxLength,
                 iopsParams.iopsWriteRate, iopsParams.iopsWriteRateMax, iopsParams.iopsWriteRateMaxLength,
-                hypervisorSnapshotReserve, cacheMode, mergedDetails, storagePolicy, diskSizeStrictness, encrypt);
+                hypervisorSnapshotReserve, cacheMode, errorPolicy, mergedDetails, storagePolicy, diskSizeStrictness, encrypt);
     }
 
     private DiskOfferingVO getAndValidateSourceDiskOffering(Long sourceOfferingId) {
@@ -4237,6 +4331,16 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         }
         if (sourceOffering.getCacheMode() != null) {
             return sourceOffering.getCacheMode().toString();
+        }
+        return null;
+    }
+
+    private String resolveErrorPolicy(CloneDiskOfferingCmd cmd, DiskOfferingVO sourceOffering) {
+        if (cmd.getErrorPolicy() != null) {
+            return cmd.getErrorPolicy();
+        }
+        if (sourceOffering.getErrorPolicy() != null) {
+            return sourceOffering.getErrorPolicy().toString();
         }
         return null;
     }
@@ -4549,7 +4653,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                                                 Long bytesWriteRate, Long bytesWriteRateMax, Long bytesWriteRateMaxLength,
                                                 Long iopsReadRate, Long iopsReadRateMax, Long iopsReadRateMaxLength,
                                                 Long iopsWriteRate, Long iopsWriteRateMax, Long iopsWriteRateMaxLength,
-                                                final Integer hypervisorSnapshotReserve, String cacheMode, final Map<String, String> details, final Long storagePolicyID,
+                                                final Integer hypervisorSnapshotReserve, String cacheMode, String errorPolicy, final Map<String, String> details, final Long storagePolicyID,
                                                 final boolean diskSizeStrictness, final boolean encrypt) {
         long diskSize = 0;// special case for custom disk offerings
         long maxVolumeSizeInGb = VolumeOrchestrationService.MaxVolumeSize.value();
@@ -4626,6 +4730,10 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
 
         if (cacheMode != null) {
             newDiskOffering.setCacheMode(DiskOffering.DiskCacheMode.valueOf(cacheMode.toUpperCase()));
+        }
+
+        if (errorPolicy != null) {
+            newDiskOffering.setErrorPolicy(DiskOffering.DiskErrorPolicy.valueOf(errorPolicy.toUpperCase()));
         }
 
         if (hypervisorSnapshotReserve != null && hypervisorSnapshotReserve < 0) {
@@ -4712,6 +4820,9 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         // check if cache_mode parameter is valid
         validateCacheMode(cmd.getCacheMode());
 
+        // check if error_policy parameter is valid
+        validateErrorPolicy(cmd.getErrorPolicy());
+
         boolean localStorageRequired = false;
         final String storageType = cmd.getStorageType();
         if (storageType != null) {
@@ -4745,6 +4856,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         final Long iopsWriteRateMaxLength = cmd.getIopsWriteRateMaxLength();
         final Integer hypervisorSnapshotReserve = cmd.getHypervisorSnapshotReserve();
         final String cacheMode = cmd.getCacheMode();
+        final String errorPolicy = cmd.getErrorPolicy();
         final boolean encrypt = cmd.getEncrypt();
 
         validateMaxRateEqualsOrGreater(iopsReadRate, iopsReadRateMax, IOPS_READ_RATE);
@@ -4759,7 +4871,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                 localStorageRequired, isDisplayOfferingEnabled, isCustomizedIops, minIops,
                 maxIops, bytesReadRate, bytesReadRateMax, bytesReadRateMaxLength, bytesWriteRate, bytesWriteRateMax, bytesWriteRateMaxLength,
                 iopsReadRate, iopsReadRateMax, iopsReadRateMaxLength, iopsWriteRate, iopsWriteRateMax, iopsWriteRateMaxLength,
-                hypervisorSnapshotReserve, cacheMode, details, storagePolicyId, diskSizeStrictness, encrypt);
+                hypervisorSnapshotReserve, cacheMode, errorPolicy, details, storagePolicyId, diskSizeStrictness, encrypt);
     }
 
     /**
@@ -4838,6 +4950,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         Long iopsWriteRateMax = cmd.getIopsWriteRateMax();
         Long iopsWriteRateMaxLength = cmd.getIopsWriteRateMaxLength();
         String cacheMode = cmd.getCacheMode();
+        String errorPolicy = cmd.getErrorPolicy();
         DiskOffering.State state = cmd.getState();
 
         // Check if diskOffering exists
@@ -4892,7 +5005,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
             throw new InvalidParameterValueException(String.format("Unable to update disk offering: %s by id user: %s because it is not root-admin or domain-admin", diskOfferingHandle, user));
         }
 
-        boolean updateNeeded = shouldUpdateDiskOffering(name, displayText, sortKey, displayDiskOffering, tags, cacheMode, state) ||
+        boolean updateNeeded = shouldUpdateDiskOffering(name, displayText, sortKey, displayDiskOffering, tags, cacheMode, errorPolicy, state) ||
                 shouldUpdateIopsRateParameters(iopsReadRate, iopsReadRateMax, iopsReadRateMaxLength, iopsWriteRate, iopsWriteRateMax, iopsWriteRateMaxLength) ||
                 shouldUpdateBytesRateParameters(bytesReadRate, bytesReadRateMax, bytesReadRateMaxLength, bytesWriteRate, bytesWriteRateMax, bytesWriteRateMaxLength);
 
@@ -4918,6 +5031,11 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         if (cacheMode != null) {
             validateCacheMode(cacheMode);
             diskOffering.setCacheMode(DiskOffering.DiskCacheMode.valueOf(cacheMode.toUpperCase()));
+        }
+
+        if (errorPolicy != null) {
+            validateErrorPolicy(errorPolicy);
+            diskOffering.setErrorPolicy(DiskOffering.DiskErrorPolicy.valueOf(errorPolicy.toUpperCase()));
         }
 
         if (state != null) {
@@ -5083,7 +5201,8 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
 
                     if ((CollectionUtils.isNotEmpty(tagsAsString) && tagsAsString.containsAll(listOfTags)) ||
                         (tagsOnPool.size() == 1 && tagsOnPool.get(0).isTagARule() &&
-                        TagAsRuleHelper.interpretTagAsRule(tagsOnPool.get(0).getTag(), tags, VolumeApiServiceImpl.storageTagRuleExecutionTimeout.value()))) {
+                        GenericRuleHelper.interpretTagAsRule(tagsOnPool.get(0).getTag(), tags, VolumeApiServiceImpl.storageTagRuleExecutionTimeout.value(),
+                                VolumeApiServiceImpl.storageTagRuleExecutionTimeout.key()))) {
                         continue;
                     }
 
@@ -5126,7 +5245,8 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
 
                     if ((CollectionUtils.isNotEmpty(tagsAsString) && tagsAsString.containsAll(listOfHostTags)) ||
                         (tagsOnHost.size() == 1 && tagsOnHost.get(0).getIsTagARule() &&
-                        TagAsRuleHelper.interpretTagAsRule(tagsOnHost.get(0).getTag(), hostTags, HostTagsDao.hostTagRuleExecutionTimeout.value()))) {
+                        GenericRuleHelper.interpretTagAsRule(tagsOnHost.get(0).getTag(), hostTags, HostTagsDao.hostTagRuleExecutionTimeout.value(),
+                                HostTagsDao.hostTagRuleExecutionTimeout.key()))) {
                         continue;
                     }
 
@@ -5144,8 +5264,8 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
      * Check if it needs to update any parameter when updateDiskoffering is called
      * Verify if name or displayText are not blank, tags is not null, sortkey and displayDiskOffering is not null
      */
-    protected boolean shouldUpdateDiskOffering(String name, String displayText, Integer sortKey, Boolean displayDiskOffering, String tags, String cacheMode, DiskOffering.State state) {
-        return !StringUtils.isAllBlank(name, displayText, cacheMode) || tags != null || sortKey != null || displayDiskOffering != null || state != null;
+    protected boolean shouldUpdateDiskOffering(String name, String displayText, Integer sortKey, Boolean displayDiskOffering, String tags, String cacheMode, String errorPolicy, DiskOffering.State state) {
+        return !StringUtils.isAllBlank(name, displayText, cacheMode, errorPolicy) || tags != null || sortKey != null || displayDiskOffering != null || state != null;
     }
 
     protected boolean shouldUpdateBytesRateParameters(Long bytesReadRate, Long bytesReadRateMax, Long bytesReadRateMaxLength, Long bytesWriteRate, Long bytesWriteRateMax, Long bytesWriteRateMaxLength) {
@@ -6135,7 +6255,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         Long domainId = domainMap != null ? domainMap.getDomainId() : null;
 
         final Boolean isRangeForSystemVM = checkIfVlanRangeIsForSystemVM(id);
-        if (forSystemVms != null && isRangeForSystemVM != forSystemVms) {
+        if (forSystemVms != null && !isRangeForSystemVM.equals(forSystemVms)) {
             if (VlanType.DirectAttached.equals(vlanRange.getVlanType())) {
                 throw new InvalidParameterValueException("forSystemVms is not available for this IP range with vlan type: " + VlanType.DirectAttached);
             }
@@ -7208,6 +7328,8 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
             _networkSvc.validateIfServiceOfferingIsActiveAndSystemVmTypeIsDomainRouter(serviceOfferingId);
         }
 
+        validateNetworkOfferingMultiqueueParameters(cmd.getPublicMultiqueueNumber(), cmd.getPrivateMultiqueueNumber(), guestType, BooleanUtils.isTrue(forVpc));
+
         NetworkOffering.RoutingMode routingMode = verifyRoutingMode(routingModeString);
 
         // configure service provider map
@@ -7223,7 +7345,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
             }
 
             if (forVpc == null) {
-                if (service == Service.SecurityGroup || service == Service.Firewall) {
+                if (service == Service.SecurityGroup) {
                     forVpc = false;
                 } else if (service == Service.NetworkACL) {
                     forVpc = true;
@@ -7268,7 +7390,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                     }
                     for (final String prvNameStr : svcPrv.get(serviceStr)) {
                         // check if provider is supported
-                        final Network.Provider provider = Network.Provider.getProvider(prvNameStr);
+                        final Network.Provider provider = _networkModel.resolveProvider(prvNameStr);
                         if (provider == null) {
                             throw new InvalidParameterValueException("Invalid service provider: " + prvNameStr);
                         }
@@ -7420,7 +7542,8 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         }
 
         final NetworkOfferingVO offering = createNetworkOffering(name, displayText, trafficType, tags, specifyVlan, availability, networkRate, serviceProviderMap, false, guestType, false,
-                serviceOfferingId, conserveMode, serviceCapabilityMap, specifyIpRanges, isPersistent, details, egressDefaultPolicy, maxconn, enableKeepAlive, forVpc, forTungsten, forNsx, forNetris, networkMode, domainIds, zoneIds, enable, internetProtocol, routingMode, specifyAsNumber);
+                serviceOfferingId, conserveMode, serviceCapabilityMap, specifyIpRanges, isPersistent, details, egressDefaultPolicy, maxconn, enableKeepAlive, forVpc, forTungsten, forNsx,
+                forNetris, networkMode, domainIds, zoneIds, enable, internetProtocol, routingMode, specifyAsNumber, cmd.getPublicMultiqueueNumber(), cmd.getPrivateMultiqueueNumber());
         if (Boolean.TRUE.equals(forNsx) && nsxSupportInternalLbSvc) {
             offering.setInternalLb(true);
             offering.setPublicLb(false);
@@ -7429,6 +7552,19 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         CallContext.current().setEventDetails(" ID: " + offering.getUuid() + " Name: " + name);
         CallContext.current().putContextParameter(NetworkOffering.class, offering.getId());
         return offering;
+    }
+
+    private void validateNetworkOfferingMultiqueueParameters(Integer publicMultiqueueNumber, Integer privateMultiqueueNumber, GuestType guestType, boolean forVpc) {
+        if (guestType == GuestType.L2 && ObjectUtils.anyNotNull(publicMultiqueueNumber, privateMultiqueueNumber)) {
+            throw new InvalidParameterValueException("Multiqueue parameters cannot be specified for L2 network offerings.");
+        }
+
+        if (publicMultiqueueNumber != null && forVpc) {
+            throw new InvalidParameterValueException(String.format("The [%s] parameter cannot be specified for offerings that are meant to be used for VPC tiers.", ApiConstants.PUBLIC_MULTIQUEUE_NUMBER));
+        }
+
+        NetworkOrchestrationService.validateMultiqueueNumberParameter(publicMultiqueueNumber, ApiConstants.PUBLIC_MULTIQUEUE_NUMBER);
+        NetworkOrchestrationService.validateMultiqueueNumberParameter(privateMultiqueueNumber, ApiConstants.PRIVATE_MULTIQUEUE_NUMBER);
     }
 
     public static NetworkOffering.RoutingMode verifyRoutingMode(String routingModeString) {
@@ -7588,7 +7724,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                                                    final boolean conserveMode, final Map<Service, Map<Capability, String>> serviceCapabilityMap, final boolean specifyIpRanges, final boolean isPersistent,
                                                    final Map<Detail, String> details, final boolean egressDefaultPolicy, final Integer maxconn, final boolean enableKeepAlive, Boolean forVpc,
                                                    Boolean forTungsten, boolean forNsx, boolean forNetris, NetworkOffering.NetworkMode networkMode, final List<Long> domainIds, final List<Long> zoneIds, final boolean enableOffering, final NetUtils.InternetProtocol internetProtocol,
-                                                   final NetworkOffering.RoutingMode routingMode, final boolean specifyAsNumber) {
+                                                   final NetworkOffering.RoutingMode routingMode, final boolean specifyAsNumber, Integer publicMultiqueueNumber, Integer privateMultiqueueNumber) {
 
         String servicePackageUuid;
         String spDescription = null;
@@ -7819,6 +7955,9 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         }
         offeringFinal.setNetworkMode(networkMode);
 
+        offeringFinal.setPublicMultiqueueNumber(publicMultiqueueNumber);
+        offeringFinal.setPrivateMultiqueueNumber(privateMultiqueueNumber);
+
         if (enableOffering) {
             offeringFinal.setState(NetworkOffering.State.Enabled);
         }
@@ -7954,7 +8093,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                 // 1) Vaidate the detail values - have to match the lb provider
                 // name
                 final String providerStr = details.get(detail);
-                if (Network.Provider.getProvider(providerStr) == null) {
+                if (_networkModel.resolveProvider(providerStr) == null) {
                     throw new InvalidParameterValueException("Invalid value " + providerStr + " for the detail " + detail);
                 }
                 if (serviceProviderMap.get(Service.Lb) != null) {
@@ -8446,8 +8585,11 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
     private Map<String, String> getSourceOfferingDetails(Long sourceOfferingId) {
         List<NetworkOfferingDetailsVO> sourceDetailsVOs = networkOfferingDetailsDao.listDetails(sourceOfferingId);
         Map<String, String> sourceDetailsMap = new HashMap<>();
+        Set<String> ignoredSourceDetails = new HashSet<>(Arrays.asList(Detail.internetProtocol.name(), Detail.domainid.name(), Detail.zoneid.name()));
         for (NetworkOfferingDetailsVO detailVO : sourceDetailsVOs) {
-            sourceDetailsMap.put(detailVO.getName(), detailVO.getValue());
+            if (!ignoredSourceDetails.contains(detailVO.getName())) {
+                sourceDetailsMap.put(detailVO.getName(), detailVO.getValue());
+            }
         }
         return sourceDetailsMap;
     }
@@ -8578,6 +8720,14 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
             applyBooleanIfNotProvided(cmd, requestParams, "enable", ApiConstants.ENABLE, sourceOffering.getState() == NetworkOffering.State.Enabled);
             applyBooleanIfNotProvided(cmd, requestParams, "specifyAsNumber", ApiConstants.SPECIFY_AS_NUMBER, sourceOffering.isSpecifyAsNumber());
 
+            boolean isL2Offering = StringUtils.equalsIgnoreCase(GuestType.L2.name(), cmd.getGuestIpType());
+            if (!isL2Offering && BooleanUtils.isFalse(cmd.getForVpc())) {
+                applyIfNotProvided(cmd, requestParams, "publicMultiqueueNumber", ApiConstants.PUBLIC_MULTIQUEUE_NUMBER, cmd.getPublicMultiqueueNumber(), sourceOffering.getPublicMultiqueueNumber());
+            }
+            if (!isL2Offering) {
+                applyIfNotProvided(cmd, requestParams, "privateMultiqueueNumber", ApiConstants.PRIVATE_MULTIQUEUE_NUMBER, cmd.getPrivateMultiqueueNumber(), sourceOffering.getPrivateMultiqueueNumber());
+            }
+
             if (!requestParams.containsKey(ApiConstants.INTERNET_PROTOCOL)) {
                 String internetProtocol = networkOfferingDetailsDao.getDetail(sourceOffering.getId(), Detail.internetProtocol);
                 if (internetProtocol != null) {
@@ -8595,7 +8745,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
 
             if (cmd.getDetails() == null || cmd.getDetails().isEmpty()) {
                 if (!sourceDetailsMap.isEmpty()) {
-                    setField(cmd, "details", sourceDetailsMap);
+                    setField(cmd, "sourceDetailsMap", sourceDetailsMap);
                 }
             }
 
@@ -8945,36 +9095,6 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         return networkOfferingDetailsDao.findZoneIds(networkOfferingId);
     }
 
-    @Override
-    @ActionEvent(eventType = EventTypes.EVENT_ACCOUNT_MARK_DEFAULT_ZONE, eventDescription = "Marking account with the " + "default zone", async = true)
-    public AccountVO markDefaultZone(final String accountName, final long domainId, final long defaultZoneId) {
-
-        // Check if the account exists
-        final Account account = _accountDao.findEnabledAccount(accountName, domainId);
-        if (account == null) {
-            DomainVO domain = _domainDao.findById(domainId);
-            String domainStr = domain == null ? String.valueOf(domainId) : domain.toString();
-            logger.error("Unable to find account by name: {} in domain {}", accountName, domainStr);
-            throw new InvalidParameterValueException(String.format("Account by name: %s doesn't exist in domain %s", accountName, domainStr));
-        }
-
-        // Don't allow modification of system account
-        if (account.getId() == Account.ACCOUNT_ID_SYSTEM) {
-            throw new InvalidParameterValueException("Can not modify system account");
-        }
-
-        final AccountVO acctForUpdate = _accountDao.findById(account.getId());
-
-        acctForUpdate.setDefaultZoneId(defaultZoneId);
-
-        if (_accountDao.update(account.getId(), acctForUpdate)) {
-            CallContext.current().setEventDetails("Default zone ID: " + defaultZoneId);
-            return _accountDao.findById(account.getId());
-        } else {
-            return null;
-        }
-    }
-
     // Note: This method will be used for entity name validations in the coming
     // releases (place holder for now)
     @SuppressWarnings("unused")
@@ -9013,6 +9133,30 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         // networkRate is unsigned int in networkOfferings table, and can't be
         // set to -1
         // so 0 means unlimited; we convert it to -1, so we are consistent with
+        // all our other resources where -1 means unlimited
+        if (networkRate == 0) {
+            networkRate = -1;
+        }
+
+        return networkRate;
+    }
+
+    @Override
+    public Integer getVpcOfferingNetworkRate(final long vpcOfferingId, final Long dataCenterId) {
+
+        final VpcOffering vpcOffering = _entityMgr.findById(VpcOffering.class, vpcOfferingId);
+        if (vpcOffering == null) {
+            throw new InvalidParameterValueException("Unable to find VPC offering by id=" + vpcOfferingId);
+        }
+
+        Integer networkRate;
+        if (vpcOffering.getPublicNetworkRate() != null) {
+            networkRate = vpcOffering.getPublicNetworkRate();
+        } else {
+            networkRate = NetworkOrchestrationService.VpcPublicNetworkThrottlingRate.valueIn(dataCenterId);
+        }
+
+        // 0 also means unlimited; we convert it to -1, so we are consistent with
         // all our other resources where -1 means unlimited
         if (networkRate == 0) {
             networkRate = -1;
@@ -9165,7 +9309,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
             if (offering.getVmType() != null && offering.getVmType().equalsIgnoreCase(VirtualMachine.Type.DomainRouter.toString())) {
                 networkRate = NetworkOrchestrationService.NetworkThrottlingRate.valueIn(dataCenterId);
             } else {
-                networkRate = Integer.parseInt(_configDao.getValue(Config.VmNetworkThrottlingRate.key()));
+                networkRate = NetworkOrchestrationService.VmNetworkThrottlingRate.valueIn(dataCenterId);
             }
         }
 
@@ -9366,6 +9510,15 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                         cacheMode.toUpperCase()).isPresent()) {
             throw new InvalidParameterValueException(String.format("Invalid cache mode (%s). Please specify one of the following " +
                     "valid cache mode parameters: none, writeback, writethrough or hypervisor_default.", cacheMode));
+        }
+    }
+
+    protected void validateErrorPolicy(String errorPolicy){
+        if (errorPolicy != null &&
+                !Enums.getIfPresent(DiskOffering.DiskErrorPolicy.class,
+                        errorPolicy.toUpperCase()).isPresent()) {
+            throw new InvalidParameterValueException(String.format("Invalid error policy (%s). Please specify one of the following " +
+                    "valid error policy parameters: report, stop, ignore or enospace.", errorPolicy));
         }
     }
 

@@ -24,7 +24,7 @@
     <parent>
         <groupId>org.apache.cloudstack</groupId>
         <artifactId>cloudstack</artifactId>
-        <version>4.23.0.0-SNAPSHOT</version>
+        <version>24.0.0-SNAPSHOT</version>
     </parent>
     <build>
         <plugins>
@@ -63,6 +63,7 @@
         <module>backup/dummy</module>
         <module>backup/networker</module>
         <module>backup/nas</module>
+        <module>backup/kboss</module>
 
         <module>ca/root-ca</module>
 
@@ -94,8 +95,12 @@
         <module>integrations/cloudian</module>
         <module>integrations/prometheus</module>
         <module>integrations/kubernetes-service</module>
+        <module>integrations/veeam-control-service</module>
+
+        <module>kms</module>
 
         <module>metrics</module>
+
 
         <module>network-elements/bigswitch</module>
         <module>network-elements/dns-notifier</module>
@@ -153,6 +158,7 @@
 
         <module>user-two-factor-authenticators/totp</module>
         <module>user-two-factor-authenticators/static-pin</module>
+        <module>dns/powerdns</module>
 
     </modules>
     <dependencies>
@@ -202,13 +208,13 @@
         <dependency>
             <groupId>io.minio</groupId>
             <artifactId>minio</artifactId>
-            <version>8.5.2</version>
+            <version>${cs.minio.version}</version>
             <scope>compile</scope>
         </dependency>
         <dependency>
             <groupId>io.minio</groupId>
             <artifactId>minio-admin</artifactId>
-            <version>8.5.2</version>
+            <version>${cs.minio.version}</version>
             <scope>compile</scope>
         </dependency>
         <dependency>

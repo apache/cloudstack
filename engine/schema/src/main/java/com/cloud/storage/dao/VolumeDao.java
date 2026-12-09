@@ -34,6 +34,11 @@ public interface VolumeDao extends GenericDao<VolumeVO, Long>, StateDao<Volume.S
 
     List<VolumeVO> findByAccount(long accountId);
 
+    /**
+     * Lists IDs of volumes that are detached or attached to user VMs, leaving out system VM and router volumes.
+     */
+    List<Long> listUserVolumeIdsByAccountOrDomainsAndState(Long accountId, List<Long> domainIds, Volume.State state);
+
     List<VolumeVO> findIncludingRemovedByAccount(long accountId);
 
     Pair<Long, Long> getCountAndTotalByPool(long poolId);
@@ -45,6 +50,8 @@ public interface VolumeDao extends GenericDao<VolumeVO, Long>, StateDao<Volume.S
     List<VolumeVO> findByInstance(long id);
 
     List<VolumeVO> findByInstanceAndType(long id, Volume.Type vType);
+
+    List<VolumeVO> findByInstanceAndNotStates(long id, Volume.State...states);
 
     List<VolumeVO> findIncludingRemovedByInstanceAndType(long id, Volume.Type vType);
 
@@ -110,6 +117,17 @@ public interface VolumeDao extends GenericDao<VolumeVO, Long>, StateDao<Volume.S
     List<VolumeVO> listVolumesByPassphraseId(long passphraseId);
 
     /**
+     * List volumes with passphrase_id for migration to KMS
+     *
+     * @param zoneId    Zone ID (required)
+     * @param accountId Account ID filter (optional, null for all accounts)
+     * @param domainId  Domain ID filter (optional, null for all domains)
+     * @param limit     Maximum number of volumes to return
+     * @return list of volumes that need migration
+     */
+    Pair<List<VolumeVO>, Integer> listVolumesForKMSMigration(Long zoneId, Long accountId, Long domainId, Integer limit);
+
+    /**
      * Gets the Total Primary Storage space allocated for an account
      *
      * @param accountId
@@ -167,6 +185,15 @@ public interface VolumeDao extends GenericDao<VolumeVO, Long>, StateDao<Volume.S
 
     VolumeVO findByLastIdAndState(long lastVolumeId, Volume.State...states);
 
+    boolean existsWithKmsKey(long kmsKeyId);
+
+    /**
+     * Returns true if any VM with a Ready ROOT volume on poolId also has an attached
+     * Ready DATADISK on a different primary storage pool. Existence check only
+     * ({@code LIMIT 1}); does not load volumes into memory.
+     */
+    boolean hasMultiPrimaryStoragePoolVm(long poolId);
+
     /**
      *  Retrieves volume by its externalId
      *
@@ -174,4 +201,6 @@ public interface VolumeDao extends GenericDao<VolumeVO, Long>, StateDao<Volume.S
      * @return Volume Object of matching search criteria
      */
     VolumeVO findByExternalUuid(String externalUuid);
+
+    List<VolumeVO> findByKmsWrappedKeyId(Long kmsWrappedKeyId);
 }

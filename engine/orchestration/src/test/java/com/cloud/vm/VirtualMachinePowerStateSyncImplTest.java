@@ -22,7 +22,6 @@ import java.util.Map;
 
 import org.apache.cloudstack.framework.messagebus.MessageBus;
 import org.apache.cloudstack.framework.messagebus.PublishScope;
-import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InjectMocks;
@@ -30,8 +29,6 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
-import com.cloud.host.HostVO;
-import com.cloud.host.dao.HostDao;
 import com.cloud.vm.dao.VMInstanceDao;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -40,17 +37,9 @@ public class VirtualMachinePowerStateSyncImplTest {
     MessageBus messageBus;
     @Mock
     VMInstanceDao instanceDao;
-    @Mock
-    HostDao hostDao;
 
     @InjectMocks
     VirtualMachinePowerStateSyncImpl virtualMachinePowerStateSync = new VirtualMachinePowerStateSyncImpl();
-
-    @Before
-    public void setup() {
-        Mockito.lenient().when(instanceDao.findById(Mockito.anyLong())).thenReturn(Mockito.mock(VMInstanceVO.class));
-        Mockito.lenient().when(hostDao.findById(Mockito.anyLong())).thenReturn(Mockito.mock(HostVO.class));
-    }
 
     @Test
     public void test_updateAndPublishVmPowerStates_emptyStates() {

@@ -17,6 +17,7 @@
 package org.apache.cloudstack.storage.datastore.driver;
 
 import com.linbit.linstor.api.ApiException;
+import org.apache.cloudstack.storage.datastore.util.LinstorImportHelper;
 import com.linbit.linstor.api.CloneWaiter;
 import com.linbit.linstor.api.DevelopersApi;
 import com.linbit.linstor.api.model.ApiCallRc;
@@ -31,6 +32,7 @@ import com.linbit.linstor.api.model.ResourceMakeAvailable;
 import com.linbit.linstor.api.model.ResourceWithVolumes;
 import com.linbit.linstor.api.model.Snapshot;
 import com.linbit.linstor.api.model.SnapshotRestore;
+import com.linbit.linstor.api.model.SnapshotRollback;
 import com.linbit.linstor.api.model.VolumeDefinitionModify;
 
 import javax.annotation.Nonnull;
@@ -102,6 +104,8 @@ import org.apache.cloudstack.storage.command.CopyCmdAnswer;
 import org.apache.cloudstack.storage.command.CopyCommand;
 import org.apache.cloudstack.storage.command.CreateObjectAnswer;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreVO;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.storage.datastore.util.LinstorConfigurationManager;
 import org.apache.cloudstack.storage.datastore.util.LinstorUtil;
@@ -123,6 +127,7 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
     @Inject private VMTemplatePoolDao _vmTemplatePoolDao;
     @Inject private SnapshotDao _snapshotDao;
     @Inject private SnapshotDetailsDao _snapshotDetailsDao;
+    @Inject private SnapshotDataStoreDao _snapshotStoreDao;
     @Inject private StorageManager _storageMgr;
     @Inject
     ConfigurationDao _configDao;
@@ -216,9 +221,21 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
         return LinstorUtil.RSC_PREFIX + snapshotUuid;
     }
 
+    private DevelopersApi getLinstorAPI(StoragePool pool) {
+        return LinstorUtil.getLinstorAPI(pool.getHostAddress(),
+                LinstorConfigurationManager.ApiToken.valueIn(pool.getId()),
+                Boolean.TRUE.equals(LinstorConfigurationManager.InsecureSsl.valueIn(pool.getId())));
+    }
+
+    @Override
+    public void validateVolumeForImport(StoragePool pool, String path) {
+        LinstorImportHelper.validateResourceGroup(
+                getLinstorAPI(pool), pool.getPath(), path);
+    }
+
     private void deleteResourceDefinition(StoragePoolVO storagePoolVO, String rscDefName)
     {
-        DevelopersApi linstorApi = LinstorUtil.getLinstorAPI(storagePoolVO.getHostAddress());
+        DevelopersApi linstorApi = getLinstorAPI(storagePoolVO);
 
         try
         {
@@ -232,6 +249,20 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
                 throw new CloudRuntimeException("Linstor: Unable to delete resource definition: " + rscDefName);
             }
             logger.info("Linstor: Deleted resource {}", rscDefName);
+
+            // LINSTOR can return success on the delete API call while the resource lingers in
+            // DELETING state (peer issues, lost quorum, satellite down). Verify the resource is
+            // actually gone — if not, log a WARN so operators see it. We deliberately do NOT
+            // throw here: the volume is already considered gone on the CloudStack side, and
+            // throwing would leave the CS DB and LINSTOR in different states.
+            if (!LinstorUtil.waitForResourceDefinitionDeleted(linstorApi, rscDefName,
+                    LinstorUtil.DEFAULT_RD_DELETE_VERIFY_TIMEOUT_MILLIS))
+            {
+                logger.warn("Linstor: resource {} still present {}ms after delete returned success — " +
+                        "may be stuck in DELETING. Check the LINSTOR controller (linstor resource list) " +
+                        "and clear manually if the resource has no live peers.",
+                        rscDefName, LinstorUtil.DEFAULT_RD_DELETE_VERIFY_TIMEOUT_MILLIS);
+            }
         } catch (ApiException apiEx)
         {
             logger.error("Linstor: ApiEx - " + apiEx.getMessage());
@@ -242,11 +273,11 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
     private void deleteSnapshot(@Nonnull DataStore dataStore, @Nonnull String rscDefName, @Nonnull String snapshotName)
     {
         StoragePoolVO storagePool = _storagePoolDao.findById(dataStore.getId());
-        DevelopersApi linstorApi = LinstorUtil.getLinstorAPI(storagePool.getHostAddress());
+        DevelopersApi linstorApi = getLinstorAPI(storagePool);
 
         try
         {
-            ApiCallRcList answers = linstorApi.resourceSnapshotDelete(rscDefName, snapshotName, Collections.emptyList());
+            ApiCallRcList answers = linstorApi.resourceSnapshotDelete(rscDefName, snapshotName, Collections.emptyList(), null);
             if (answers.hasError())
             {
                 for (ApiCallRc answer : answers)
@@ -413,7 +444,7 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
             }
             final String rscName = LinstorUtil.RSC_PREFIX + volumeInfo.getUuid();
 
-            final DevelopersApi linstorApi = LinstorUtil.getLinstorAPI(storagePoolVO.getHostAddress());
+            final DevelopersApi linstorApi = getLinstorAPI(storagePoolVO);
 
             try {
                 ResourceDefinition templateRD = LinstorUtil.findResourceDefinition(
@@ -422,7 +453,7 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
                 logger.info("Clone resource definition {} to {}", cloneRes, rscName);
                 ResourceDefinitionCloneRequest cloneRequest = new ResourceDefinitionCloneRequest();
                 cloneRequest.setName(rscName);
-                if (volumeInfo.getPassphraseId() != null) {
+                if (volumeInfo.getPassphraseId() != null || volumeInfo.getKmsKeyId() != null) {
                     List<LayerType> encryptionLayer = LinstorUtil.getEncryptedLayerList(
                             linstorApi, LinstorUtil.getRscGrp(storagePoolVO));
                     cloneRequest.setLayerList(encryptionLayer);
@@ -430,6 +461,25 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
                         String utf8Passphrase = new String(volumeInfo.getPassphrase(), StandardCharsets.UTF_8);
                         cloneRequest.setVolumePassphrases(Collections.singletonList(utf8Passphrase));
                     }
+                } else {
+                    // pin the clone target to the resource group's layer stack (e.g. STORAGE on
+                    // shared pools); otherwise the target can end up with a default DRBD stack
+                    // that has no common clone strategy with the source
+                    List<LayerType> rgLayers = LinstorUtil.getRscGrpLayerList(
+                            linstorApi, LinstorUtil.getRscGrp(storagePoolVO));
+                    if (!rgLayers.isEmpty()) {
+                        cloneRequest.setLayerList(rgLayers);
+                    }
+                }
+                // Shared storage pool templates are INACTIVE while unused (e.g. after a node
+                // reboot) and the clone source selection skips inactive resources. Activate one
+                // diskful resource and leave it active: concurrent clones share the source, so
+                // deactivating after a clone would race with other clones still using it.
+                final String activateNode = LinstorUtil.getDiskfulNodeToActivate(linstorApi, cloneRes);
+                if (activateNode != null) {
+                    logger.info("Linstor: activating template resource {} on {} for cloning",
+                            cloneRes, activateNode);
+                    LinstorUtil.checkLinstorAnswersThrow(linstorApi.activateRsc(cloneRes, activateNode));
                 }
                 ResourceDefinitionCloneStarted cloneStarted = linstorApi.resourceDefinitionClone(
                     cloneRes, cloneRequest);
@@ -476,7 +526,7 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
 
     private String createResourceFromSnapshot(long csSnapshotId, String rscName, StoragePoolVO storagePoolVO) {
         final String rscGrp = LinstorUtil.getRscGrp(storagePoolVO);
-        final DevelopersApi linstorApi = LinstorUtil.getLinstorAPI(storagePoolVO.getHostAddress());
+        final DevelopersApi linstorApi = getLinstorAPI(storagePoolVO);
 
         SnapshotVO snapshotVO = _snapshotDao.findById(csSnapshotId);
         String snapName = LinstorUtil.RSC_PREFIX + snapshotVO.getUuid();
@@ -656,32 +706,33 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
             VirtualMachineManager.ExecuteInSequence.value());
 
         final StoragePool pool = (StoragePool) volumeInfo.getDataStore();
-        Optional<RemoteHostEndPoint> optEP = getDiskfullEP(linstorApi, pool, rscName);
-        if (optEP.isEmpty()) {
-            optEP = getLinstorEP(linstorApi, pool, rscName);
-        }
-
-        if (optEP.isPresent()) {
-            Answer answer = optEP.get().sendMessage(cmd);
-            if (!answer.getResult()) {
-                resultMsg = answer.getDetails();
-            }
+        Host diskfulHost = getDiskfulHost(linstorApi, pool, rscName);
+        Answer answer;
+        if (diskfulHost != null) {
+            answer = sendWithRscActivated(linstorApi, rscName, diskfulHost, cmd);
         } else {
-            resultMsg = "Unable to get matching Linstor endpoint.";
+            Optional<RemoteHostEndPoint> optEP = getLinstorEP(linstorApi, pool, rscName);
+            if (optEP.isEmpty()) {
+                return "Unable to get matching Linstor endpoint.";
+            }
+            answer = optEP.get().sendMessage(cmd);
+        }
+        if (!answer.getResult()) {
+            resultMsg = answer.getDetails();
         }
         return resultMsg;
     }
 
     private String doRevertSnapshot(final SnapshotInfo snapshot, final VolumeInfo volumeInfo) {
         final StoragePool pool = (StoragePool) volumeInfo.getDataStore();
-        final DevelopersApi linstorApi = LinstorUtil.getLinstorAPI(pool.getHostAddress());
+        final DevelopersApi linstorApi = getLinstorAPI(pool);
         final String rscName = LinstorUtil.RSC_PREFIX + volumeInfo.getPath();
         String resultMsg;
         try {
             if (snapshot.getDataStore().getRole() == DataStoreRole.Primary) {
                 final String snapName = LinstorUtil.RSC_PREFIX + snapshot.getUuid();
 
-                ApiCallRcList answers = linstorApi.resourceSnapshotRollback(rscName, snapName);
+                ApiCallRcList answers = linstorApi.resourceSnapshotRollback(rscName, snapName, new SnapshotRollback());
                 resultMsg = checkLinstorAnswers(answers);
             } else if (snapshot.getDataStore().getRole() == DataStoreRole.Image) {
                 resultMsg = revertSnapshotFromImageStore(snapshot, volumeInfo, linstorApi, rscName);
@@ -874,20 +925,55 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
         return Optional.empty();
     }
 
-    private Optional<RemoteHostEndPoint> getDiskfullEP(DevelopersApi api, StoragePool storagePool, String rscName)
+    private Host getDiskfulHost(DevelopersApi api, StoragePool storagePool, String rscName)
             throws ApiException {
-        List<com.linbit.linstor.api.model.StoragePool> linSPs = LinstorUtil.getDiskfulStoragePools(api, rscName);
-        if (linSPs != null) {
-            List<String> linstorNodeNames = linSPs.stream()
-                    .map(com.linbit.linstor.api.model.StoragePool::getNodeName)
-                    .collect(Collectors.toList());
-            Host host = getEnabledClusterHost(storagePool, linstorNodeNames);
+        // Take the first diskful copy whose host can be used: the copies are ordered by how
+        // suited they are (in use, then active, then inactive), and for shared storage pools
+        // only the active node may be read, so the order must not be broken here.
+        for (com.linbit.linstor.api.model.StoragePool linSP
+                : LinstorUtil.getDiskfulStoragePoolsByPreference(api, rscName)) {
+            Host host = getEnabledClusterHost(storagePool, Collections.singletonList(linSP.getNodeName()));
             if (host != null) {
-                return Optional.of(RemoteHostEndPoint.getHypervisorHostEndPoint(host));
+                return host;
+            }
+            logger.debug("Linstor: no usable cloudstack host for diskful node {}, trying next copy",
+                    linSP.getNodeName());
+        }
+        logger.error("Linstor: No diskful host found.");
+        return null;
+    }
+
+    /**
+     * Send the given command to the host, temporarily activating the resource there if it is
+     * inactive (e.g. a shared storage pool resource of a stopped VM). Activation goes through
+     * the Linstor controller, so the shared-space activation lock is honored; the agent itself
+     * must only activate/deactivate the snapshot LV, never the resource.
+     */
+    private Answer sendWithRscActivated(DevelopersApi api, String rscName, Host host, CopyCommand cmd)
+            throws ApiException {
+        boolean activated = false;
+        if (LinstorUtil.isResourceInactiveOnNode(api, rscName, host.getName())) {
+            ApiCallRcList answers = api.activateRsc(rscName, host.getName());
+            if (answers.hasError()) {
+                throw new CloudRuntimeException(String.format(
+                        "Linstor: Unable to activate resource %s on node %s: %s",
+                        rscName, host.getName(), LinstorUtil.getBestErrorMessage(answers)));
+            }
+            activated = true;
+        }
+        try {
+            return RemoteHostEndPoint.getHypervisorHostEndPoint(host).sendMessage(cmd);
+        } finally {
+            if (activated) {
+                ApiCallRcList answers = api.deactivateRsc(rscName, host.getName());
+                if (answers.hasError()) {
+                    // don't fail the copy over cleanup, but a stray active resource on a shared
+                    // storage pool must be visible in the logs
+                    logger.error("Linstor: Unable to deactivate resource {} on node {}: {}",
+                            rscName, host.getName(), LinstorUtil.getBestErrorMessage(answers));
+                }
             }
         }
-        logger.error("Linstor: No diskfull host found.");
-        return Optional.empty();
     }
 
     private String restoreResourceFromSnapshot(
@@ -939,9 +1025,8 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
     private Answer copyTemplate(DataObject srcData, DataObject dstData) {
         TemplateInfo tInfo = (TemplateInfo) dstData;
         final StoragePoolVO pool = _storagePoolDao.findById(dstData.getDataStore().getId());
-        final DevelopersApi api = LinstorUtil.getLinstorAPI(pool.getHostAddress());
-        final String rscName = LinstorUtil.RSC_PREFIX + dstData.getUuid();
-        boolean newCreated = LinstorUtil.createResourceBase(
+        final DevelopersApi api = getLinstorAPI(pool);
+        Pair<String, Boolean> crResult = LinstorUtil.createResourceBase(
             LinstorUtil.RSC_PREFIX + dstData.getUuid(),
             tInfo.getSize(),
             tInfo.getName(),
@@ -955,7 +1040,9 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
             false);
 
         Answer answer;
-        if (newCreated) {
+        boolean newRscCreated = crResult.second();
+        if (newRscCreated) {
+            String newRscName = crResult.first();
             int nMaxExecutionMinutes = NumbersUtil.parseInt(
                     _configDao.getValue(Config.SecStorageCmdExecutionTimeMax.key()), 30);
             CopyCommand cmd = new CopyCommand(
@@ -965,16 +1052,16 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
                     VirtualMachineManager.ExecuteInSequence.value());
 
             try {
-                Optional<RemoteHostEndPoint> optEP = getLinstorEP(api, pool, rscName);
+                Optional<RemoteHostEndPoint> optEP = getLinstorEP(api, pool, newRscName);
                 if (optEP.isPresent()) {
                     answer = optEP.get().sendMessage(cmd);
                 } else {
-                    deleteResourceDefinition(pool, rscName);
+                    deleteResourceDefinition(pool, newRscName);
                     throw new CloudRuntimeException("Unable to get matching Linstor endpoint.");
                 }
             } catch (ApiException exc) {
                 logger.error("copy template failed: ", exc);
-                deleteResourceDefinition(pool, rscName);
+                deleteResourceDefinition(pool, newRscName);
                 throw new CloudRuntimeException(exc.getBestMessage());
             }
         } else {
@@ -987,7 +1074,7 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
     private Answer copyVolume(DataObject srcData, DataObject dstData) {
         VolumeInfo srcVolInfo = (VolumeInfo) srcData;
         final StoragePoolVO pool = _storagePoolDao.findById(srcVolInfo.getDataStore().getId());
-        final DevelopersApi api = LinstorUtil.getLinstorAPI(pool.getHostAddress());
+        final DevelopersApi api = getLinstorAPI(pool);
         final String rscName = LinstorUtil.RSC_PREFIX + srcVolInfo.getPath();
 
         VolumeObjectTO to = (VolumeObjectTO) srcVolInfo.getTO();
@@ -1090,15 +1177,30 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
             value, Integer.parseInt(Config.BackupSnapshotWait.getDefaultValue()));
 
         SnapshotObject snapshotObject = (SnapshotObject)srcData;
-        Boolean snapshotFullBackup = snapshotObject.getFullBackup();
         final StoragePoolVO pool = _storagePoolDao.findById(srcData.getDataStore().getId());
-        final DevelopersApi api = LinstorUtil.getLinstorAPI(pool.getHostAddress());
-        boolean fullSnapshot = true;
-        if (snapshotFullBackup != null) {
-            fullSnapshot = snapshotFullBackup;
-        }
+        final DevelopersApi api = getLinstorAPI(pool);
+
+        // For encrypted volumes Linstor adds a LUKS layer (DRBD -> LUKS -> STORAGE). The storage
+        // layer snapshot device (getSnapshotPath) therefore only exposes the raw LUKS ciphertext,
+        // while restore writes onto the decrypted DRBD device (/dev/drbd/by-res/.../0). Backing up
+        // the ciphertext and writing it back to the decrypted layer corrupts the volume (and the
+        // shrink to the net volume size would even truncate the ciphertext). So for encrypted
+        // volumes we never read the storage snapshot directly: restore the snapshot into a temporary
+        // resource and back up its decrypted DRBD device instead, symmetric to the restore path.
+        final boolean encrypted = snapshotObject.getBaseVolume().getPassphraseId() != null;
+
+        SnapshotDataStoreVO destRef = _snapshotStoreDao.findByStoreSnapshot(
+            destData.getDataStore().getRole(), destData.getDataStore().getId(), destData.getId());
+        // encrypted volumes are always backed up as full copies: an incremental rebase would need
+        // the LUKS secret for both the delta and the backing file
+        String parentPath = encrypted ? null : getIncrementalParentPath(destRef);
+        boolean fullSnapshot = parentPath == null;
+
         Map<String, String> options = new HashMap<>();
         options.put("fullSnapshot", fullSnapshot + "");
+        if (parentPath != null) {
+            options.put(LinstorBackupSnapshotCommand.OPTION_PARENT_PATH, parentPath);
+        }
         options.put(SnapshotInfo.BackupSnapshotAfterTakingSnapshot.key(),
             String.valueOf(SnapshotInfo.BackupSnapshotAfterTakingSnapshot.value()));
         options.put("volumeSize", snapshotObject.getBaseVolume().getSize() + "");
@@ -1114,13 +1216,17 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
                 VirtualMachineManager.ExecuteInSequence.value());
             cmd.setOptions(options);
 
-            Optional<RemoteHostEndPoint> optEP = getDiskfullEP(api, pool, rscName);
+            Host diskfulHost = encrypted ? null : getDiskfulHost(api, pool, rscName);
             Answer answer;
-            if (optEP.isPresent()) {
-                answer = optEP.get().sendMessage(cmd);
+            if (diskfulHost != null) {
+                answer = sendWithRscActivated(api, rscName, diskfulHost, cmd);
             } else {
-                logger.debug("No diskfull endpoint found to copy image, creating diskless endpoint");
+                logger.debug("No diskfull endpoint used to copy image (encrypted={}), using temporary resource",
+                    encrypted);
                 answer = copyFromTemporaryResource(api, pool, rscName, snapshotName, snapshotObject, cmd);
+            }
+            if (answer != null && answer.getResult()) {
+                clearChainParentIfFullCopy(destRef, answer);
             }
             return answer;
         } catch (Exception e) {
@@ -1128,6 +1234,64 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
             throw new CloudRuntimeException(e.toString());
         }
 
+    }
+
+    /**
+     * Returns the secondary storage install path of the parent snapshot to build an incremental
+     * (content-diff) backup against, or null if a full backup has to be taken. The parent link on the
+     * destination store ref was set at allocation time (honoring end_of_chain and kvm.incremental.snapshot).
+     */
+    protected String getIncrementalParentPath(SnapshotDataStoreVO destRef) {
+        if (destRef == null || destRef.getParentSnapshotId() <= 0) {
+            return null;
+        }
+        if (!LinstorConfigurationManager.BackupSnapshots.value()) {
+            // snapshots-kept-on-primary mode: copies to secondary are only temporary (template from
+            // snapshot, extract, cross-zone copy) and their refs get expunged after use. A delta
+            // against such a parent would be left with a dangling backing file, so always copy full.
+            logger.debug("{} is disabled, taking full backup of snapshot {}",
+                LinstorConfigurationManager.BackupSnapshots.key(), destRef.getSnapshotId());
+            return null;
+        }
+        SnapshotDataStoreVO parentRef = _snapshotStoreDao.findByStoreSnapshot(
+            destRef.getRole(), destRef.getDataStoreId(), destRef.getParentSnapshotId());
+        if (parentRef == null || parentRef.getInstallPath() == null
+                || parentRef.getState() != ObjectInDataStoreStateMachine.State.Ready) {
+            logger.debug("Parent snapshot {} of snapshot {} not ready on store, taking full backup instead",
+                destRef.getParentSnapshotId(), destRef.getSnapshotId());
+            return null;
+        }
+        if (parentRef.getSize() != destRef.getSize()) {
+            // volume was resized between the two snapshots; the delta would need to cover the size
+            // change through beyond-EOF backing semantics, take a full backup instead
+            logger.debug("Parent snapshot {} has a different volume size than snapshot {} ({} != {}), taking full backup instead",
+                destRef.getParentSnapshotId(), destRef.getSnapshotId(), parentRef.getSize(), destRef.getSize());
+            return null;
+        }
+        return parentRef.getInstallPath();
+    }
+
+    /**
+     * The parent link is only valid if the backup really was written as a delta of the parent file.
+     * If a full copy was made instead (encrypted volume, missing/unready parent or agent-side
+     * fallback), drop the link so chain bookkeeping (delete ordering, chain length, flattening)
+     * matches what is on disk.
+     */
+    protected void clearChainParentIfFullCopy(SnapshotDataStoreVO destRef, Answer answer) {
+        if (destRef == null || destRef.getParentSnapshotId() <= 0) {
+            return;
+        }
+        boolean deltaWritten = false;
+        if (answer instanceof CopyCmdAnswer) {
+            DataTO newData = ((CopyCmdAnswer) answer).getNewData();
+            deltaWritten = newData instanceof SnapshotObjectTO && ((SnapshotObjectTO) newData).isKvmIncrementalSnapshot();
+        }
+        if (!deltaWritten) {
+            logger.debug("Snapshot {} was backed up as a full copy, clearing its chain parent {}",
+                destRef.getSnapshotId(), destRef.getParentSnapshotId());
+            destRef.setParentSnapshotId(0);
+            _snapshotStoreDao.update(destRef.getId(), destRef);
+        }
     }
 
     @Override
@@ -1173,7 +1337,7 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
     {
         final VolumeObject vol = (VolumeObject) data;
         final StoragePoolVO pool = _storagePoolDao.findById(data.getDataStore().getId());
-        final DevelopersApi api = LinstorUtil.getLinstorAPI(pool.getHostAddress());
+        final DevelopersApi api = getLinstorAPI(pool);
         final ResizeVolumePayload resizeParameter = (ResizeVolumePayload) vol.getpayload();
 
         final String rscName = LinstorUtil.RSC_PREFIX + vol.getPath();
@@ -1247,7 +1411,7 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
 
         long storagePoolId = volumeVO.getPoolId();
         final StoragePoolVO storagePool = _storagePoolDao.findById(storagePoolId);
-        final DevelopersApi api = LinstorUtil.getLinstorAPI(storagePool.getHostAddress());
+        final DevelopersApi api = getLinstorAPI(storagePool);
         final String rscName = LinstorUtil.RSC_PREFIX + volumeVO.getPath();
 
         Snapshot snapshot = new Snapshot();
@@ -1291,7 +1455,9 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
     @Override
     public Pair<Long, Long> getStorageStats(StoragePool storagePool) {
         logger.debug(String.format("Requesting storage stats: %s", storagePool));
-        return LinstorUtil.getStorageStats(storagePool.getHostAddress(), LinstorUtil.getRscGrp(storagePool));
+        return LinstorUtil.getStorageStats(storagePool.getHostAddress(), LinstorUtil.getRscGrp(storagePool),
+                LinstorConfigurationManager.ApiToken.valueIn(storagePool.getId()),
+                Boolean.TRUE.equals(LinstorConfigurationManager.InsecureSsl.valueIn(storagePool.getId())));
     }
 
     @Override
@@ -1303,8 +1469,8 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
      * Updates the cache map containing current allocated size data.
      * @param linstorAddr Linstor cluster api address
      */
-    private void fillVolumeStatsCache(String linstorAddr) {
-        final DevelopersApi api = LinstorUtil.getLinstorAPI(linstorAddr);
+    private void fillVolumeStatsCache(String linstorAddr, String apiToken, boolean insecureSsl) {
+        final DevelopersApi api = LinstorUtil.getLinstorAPI(linstorAddr, apiToken, insecureSsl);
         try {
             logger.trace("Start volume stats cache update for " + linstorAddr);
             List<ResourceWithVolumes> resources = api.viewResources(
@@ -1353,7 +1519,9 @@ public class LinstorPrimaryDataStoreDriverImpl implements PrimaryDataStoreDriver
             long invalidateCacheTime = volumeStatsLastUpdate.getOrDefault(storagePool.getHostAddress(), 0L) +
                     LinstorConfigurationManager.VolumeStatsCacheTime.value() * 1000;
             if (invalidateCacheTime < System.currentTimeMillis()) {
-                fillVolumeStatsCache(storagePool.getHostAddress());
+                fillVolumeStatsCache(storagePool.getHostAddress(),
+                        LinstorConfigurationManager.ApiToken.valueIn(storagePool.getId()),
+                        Boolean.TRUE.equals(LinstorConfigurationManager.InsecureSsl.valueIn(storagePool.getId())));
             }
             String volumeKey = linstorAddr + "/" + LinstorUtil.RSC_PREFIX + volumeId;
             Pair<Long, Long> sizePair = volumeStats.get(volumeKey);
