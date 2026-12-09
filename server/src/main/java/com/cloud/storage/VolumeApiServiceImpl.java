@@ -1111,16 +1111,13 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     }
 
     private HypervisorType getHypervisorTypeForStoragePool(StoragePool storagePool) {
-        if (storagePool.getHypervisor() != null) {
-            return storagePool.getHypervisor();
-        }
         if (storagePool.getClusterId() != null) {
             ClusterVO cluster = clusterDao.findById(storagePool.getClusterId());
-            if (cluster != null) {
+            if (cluster != null && cluster.getHypervisorType() != null) {
                 return cluster.getHypervisorType();
             }
         }
-        return null;
+        return storagePool.getHypervisor();
     }
 
     @Override
