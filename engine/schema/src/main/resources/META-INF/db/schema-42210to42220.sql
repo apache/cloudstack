@@ -86,3 +86,15 @@ SET `object_store`.allocated_size = buckets_quota_sum_view.total_quota;
 -- Widen vm_template.url to match the url parameter of registerTemplate/registerIso and the VO (2048), like the
 -- sibling url columns. A URL of 1025 to 2048 characters, such as an S3 presigned URL, failed on insert. See #14715.
 ALTER TABLE `cloud`.`vm_template` MODIFY COLUMN `url` VARCHAR(2048) DEFAULT NULL COMMENT 'the url where the template exists externally';
+
+--- Set the image format of volumes created on a specified storage pool that were left without one
+UPDATE `cloud`.`volumes` v
+JOIN `cloud`.`storage_pool` sp ON sp.id = v.pool_id
+LEFT JOIN `cloud`.`cluster` c ON c.id = sp.cluster_id
+SET v.format = CASE COALESCE(sp.hypervisor, c.hypervisor_type)
+    WHEN 'XenServer' THEN 'VHD'
+    WHEN 'KVM' THEN 'QCOW2'
+    WHEN 'VMware' THEN 'OVA'
+END
+WHERE v.format IS NULL AND v.removed IS NULL AND v.state = 'Ready' AND v.volume_type = 'DATADISK'
+  AND COALESCE(sp.hypervisor, c.hypervisor_type) IN ('XenServer', 'KVM', 'VMware');
