@@ -85,6 +85,9 @@ public class EventVO implements Event {
     @Column(name = "display", updatable = true, nullable = false)
     protected boolean display = true;
 
+    @Column(name = "context_ids", length = 1024)
+    private String contextIds;
+
     @Transient
     private int totalSize;
 
@@ -94,6 +97,14 @@ public class EventVO implements Event {
 
     public EventVO() {
         uuid = UUID.randomUUID().toString();
+    }
+
+    public String getContextIds() {
+        return contextIds;
+    }
+
+    public void setContextIds(String contextIds) {
+        this.contextIds = contextIds;
     }
 
     @Override

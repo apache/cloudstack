@@ -17,6 +17,7 @@
 package org.apache.cloudstack.api.response;
 
 import java.util.Date;
+import java.util.List;
 
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.BaseResponse;
@@ -101,6 +102,10 @@ public class EventResponse extends BaseResponse implements ControlledViewEntityR
     @Param(description = "Whether the event has been archived or not")
     private Boolean archived;
 
+    @SerializedName(ApiConstants.CONTEXT_IDS)
+    @Param(description = "The log context ids (logid:…, ctx-…, job-…) of the thread that recorded the event; its management server log lines carry them", since = "4.22.2")
+    private List<String> contextIds;
+
     public void setId(String id) {
         this.id = id;
     }
@@ -175,6 +180,10 @@ public class EventResponse extends BaseResponse implements ControlledViewEntityR
 
     public void setParentId(String parentId) {
         this.parentId = parentId;
+    }
+
+    public void setContextIds(List<String> contextIds) {
+        this.contextIds = contextIds;
     }
 
     @Override

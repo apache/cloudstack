@@ -72,6 +72,9 @@ public class EventJoinVO extends BaseViewVO implements ControlledViewEntity {
     @Column(name = "parameters", length = 1024)
     private String parameters;
 
+    @Column(name = "context_ids", length = 1024)
+    private String contextIds;
+
     @Column(name = "account_id")
     private long accountId;
 
@@ -231,6 +234,10 @@ public class EventJoinVO extends BaseViewVO implements ControlledViewEntity {
 
     public String getParameters() {
         return parameters;
+    }
+
+    public String getContextIds() {
+        return contextIds;
     }
 
     public boolean getArchived() {
