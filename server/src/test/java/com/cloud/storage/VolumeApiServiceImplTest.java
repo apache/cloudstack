@@ -1699,6 +1699,82 @@ public class VolumeApiServiceImplTest {
         }
     }
 
+    private VolumeVO prepareCreateVolumeOnStoragePool(PrimaryDataStore storagePool, Storage.ImageFormat existingFormat) throws Exception {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        Mockito.when(volume.getId()).thenReturn(1L);
+        Mockito.when(volume.getDataCenterId()).thenReturn(1L);
+        Mockito.when(volume.getDiskOfferingId()).thenReturn(1L);
+        Mockito.when(volume.getFormat()).thenReturn(existingFormat);
+        Mockito.when(volumeDaoMock.findById(1L)).thenReturn(volume);
+
+        Mockito.when(storagePool.getStatus()).thenReturn(StoragePoolStatus.Up);
+        Mockito.when(storagePool.getDataCenterId()).thenReturn(1L);
+        Mockito.when(dataStoreMgr.getDataStore(2L, DataStoreRole.Primary)).thenReturn(storagePool);
+
+        DiskOfferingVO diskOffering = Mockito.mock(DiskOfferingVO.class);
+        Mockito.when(_diskOfferingDao.findById(1L)).thenReturn(diskOffering);
+        Mockito.doReturn(true).when(volumeApiServiceImpl).doesStoragePoolSupportDiskOffering(storagePool, diskOffering);
+
+        VolumeInfo volumeInfo = Mockito.mock(VolumeInfo.class);
+        Mockito.when(volumeInfo.getId()).thenReturn(1L);
+        Mockito.when(volumeDataFactoryMock.getVolume(1L, storagePool)).thenReturn(volumeInfo);
+        VolumeApiResult result = Mockito.mock(VolumeApiResult.class);
+        Mockito.when(result.isFailed()).thenReturn(false);
+        AsyncCallFuture<VolumeApiResult> future = Mockito.mock(AsyncCallFuture.class);
+        Mockito.when(future.get()).thenReturn(result);
+        Mockito.when(volumeServiceMock.createVolumeAsync(volumeInfo, storagePool)).thenReturn(future);
+
+        CreateVolumeCmd cmd = Mockito.mock(CreateVolumeCmd.class);
+        Mockito.when(cmd.getEntityId()).thenReturn(1L);
+        Mockito.when(cmd.getSnapshotId()).thenReturn(null);
+        Mockito.when(cmd.getStorageId()).thenReturn(2L);
+        volumeApiServiceImpl.createVolume(cmd);
+        return volume;
+    }
+
+    @Test
+    public void testCreateVolumeOnZoneWideStoragePoolSetsFormatFromPoolHypervisor() throws Exception {
+        PrimaryDataStore storagePool = Mockito.mock(PrimaryDataStore.class);
+        Mockito.when(storagePool.getHypervisor()).thenReturn(HypervisorType.KVM);
+        Mockito.when(volumeOrchestrationService.getSupportedImageFormatForCluster(HypervisorType.KVM)).thenReturn(Storage.ImageFormat.QCOW2);
+
+        VolumeVO volume = prepareCreateVolumeOnStoragePool(storagePool, null);
+
+        InOrder inOrder = Mockito.inOrder(volume, volumeDaoMock, volumeServiceMock);
+        inOrder.verify(volume).setFormat(Storage.ImageFormat.QCOW2);
+        inOrder.verify(volumeDaoMock).update(1L, volume);
+        inOrder.verify(volumeServiceMock).createVolumeAsync(any(), any());
+        Mockito.verify(clusterDao, Mockito.never()).findById(any());
+    }
+
+    @Test
+    public void testCreateVolumeOnClusterScopedStoragePoolSetsFormatFromClusterHypervisor() throws Exception {
+        PrimaryDataStore storagePool = Mockito.mock(PrimaryDataStore.class);
+        Mockito.when(storagePool.getHypervisor()).thenReturn(null);
+        Mockito.when(storagePool.getClusterId()).thenReturn(3L);
+        ClusterVO cluster = Mockito.mock(ClusterVO.class);
+        Mockito.when(cluster.getHypervisorType()).thenReturn(HypervisorType.VMware);
+        Mockito.when(clusterDao.findById(3L)).thenReturn(cluster);
+        Mockito.when(volumeOrchestrationService.getSupportedImageFormatForCluster(HypervisorType.VMware)).thenReturn(Storage.ImageFormat.OVA);
+
+        VolumeVO volume = prepareCreateVolumeOnStoragePool(storagePool, null);
+
+        Mockito.verify(volume).setFormat(Storage.ImageFormat.OVA);
+        Mockito.verify(volumeDaoMock).update(1L, volume);
+    }
+
+    @Test
+    public void testCreateVolumeOnStoragePoolKeepsExistingFormat() throws Exception {
+        PrimaryDataStore storagePool = Mockito.mock(PrimaryDataStore.class);
+
+        VolumeVO volume = prepareCreateVolumeOnStoragePool(storagePool, Storage.ImageFormat.RAW);
+
+        Mockito.verify(volume, Mockito.never()).setFormat(any());
+        Mockito.verify(volumeDaoMock, Mockito.never()).update(Mockito.anyLong(), any());
+        Mockito.verify(volumeOrchestrationService, Mockito.never()).getSupportedImageFormatForCluster(any());
+        Mockito.verify(volumeServiceMock).createVolumeAsync(any(), any());
+    }
+
     @Test
     public void testValidationsForCheckVolumeAPI() {
         VolumeVO volume = mock(VolumeVO.class);
