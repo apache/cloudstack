@@ -1735,6 +1735,7 @@ public class VolumeApiServiceImplTest {
     @Test
     public void testCreateVolumeOnZoneWideStoragePoolSetsFormatFromPoolHypervisor() throws Exception {
         PrimaryDataStore storagePool = Mockito.mock(PrimaryDataStore.class);
+        Mockito.when(storagePool.getClusterId()).thenReturn(null);
         Mockito.when(storagePool.getHypervisor()).thenReturn(HypervisorType.KVM);
         Mockito.when(volumeOrchestrationService.getSupportedImageFormatForCluster(HypervisorType.KVM)).thenReturn(Storage.ImageFormat.QCOW2);
 
@@ -1750,7 +1751,7 @@ public class VolumeApiServiceImplTest {
     @Test
     public void testCreateVolumeOnClusterScopedStoragePoolSetsFormatFromClusterHypervisor() throws Exception {
         PrimaryDataStore storagePool = Mockito.mock(PrimaryDataStore.class);
-        Mockito.when(storagePool.getHypervisor()).thenReturn(null);
+        Mockito.lenient().when(storagePool.getHypervisor()).thenReturn(HypervisorType.KVM);
         Mockito.when(storagePool.getClusterId()).thenReturn(3L);
         ClusterVO cluster = Mockito.mock(ClusterVO.class);
         Mockito.when(cluster.getHypervisorType()).thenReturn(HypervisorType.VMware);
@@ -1761,6 +1762,7 @@ public class VolumeApiServiceImplTest {
 
         Mockito.verify(volume).setFormat(Storage.ImageFormat.OVA);
         Mockito.verify(volumeDaoMock).update(1L, volume);
+        Mockito.verify(volumeOrchestrationService, Mockito.never()).getSupportedImageFormatForCluster(HypervisorType.KVM);
     }
 
     @Test

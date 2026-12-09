@@ -87,10 +87,10 @@ SET `object_store`.allocated_size = buckets_quota_sum_view.total_quota;
 UPDATE `cloud`.`volumes` v
 JOIN `cloud`.`storage_pool` sp ON sp.id = v.pool_id
 LEFT JOIN `cloud`.`cluster` c ON c.id = sp.cluster_id
-SET v.format = CASE COALESCE(sp.hypervisor, c.hypervisor_type)
+SET v.format = CASE COALESCE(c.hypervisor_type, sp.hypervisor)
     WHEN 'XenServer' THEN 'VHD'
     WHEN 'KVM' THEN 'QCOW2'
     WHEN 'VMware' THEN 'OVA'
 END
 WHERE v.format IS NULL AND v.removed IS NULL AND v.state = 'Ready' AND v.volume_type = 'DATADISK'
-  AND COALESCE(sp.hypervisor, c.hypervisor_type) IN ('XenServer', 'KVM', 'VMware');
+  AND COALESCE(c.hypervisor_type, sp.hypervisor) IN ('XenServer', 'KVM', 'VMware');
