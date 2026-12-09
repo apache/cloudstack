@@ -71,7 +71,6 @@ import org.apache.cloudstack.utils.volume.VirtualMachineDiskInfo;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
-import org.junit.Assert;
 import com.vmware.vim25.VirtualDiskFlatVer2BackingInfo;
 import com.vmware.vim25.VirtualDisk;
 import org.junit.runner.RunWith;

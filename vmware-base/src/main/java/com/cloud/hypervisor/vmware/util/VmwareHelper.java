@@ -35,6 +35,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -1246,7 +1247,7 @@ public class VmwareHelper {
      * @param isSystemVm if true, only the root disk controller is required; otherwise, both controllers are required.
      */
     public static Set<DiskControllerType> getRequiredDiskControllers(Pair<DiskControllerType, DiskControllerType> controllerInfo,
-                                                                          boolean isSystemVm) {
+                                                                     boolean isSystemVm) {
         Set<DiskControllerType> requiredDiskControllers = new HashSet<>();
         requiredDiskControllers.add(controllerInfo.first());
         if (!isSystemVm) {
