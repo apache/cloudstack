@@ -3455,13 +3455,13 @@ Configurable, StateListener<VirtualMachine.State, VirtualMachine.Event, VirtualM
                 return;
             }
             final String subject = String.format("Router %s lost its control IP", router.getHostName());
-            _alertMgr.sendAlert(AlertManager.AlertType.ALERT_TYPE_DOMAIN_ROUTER, router.getDataCenterId(), router.getPodIdToDeployIn(), subject,
+            _alertMgr.sendAlert(AlertType.ALERT_TYPE_DOMAIN_ROUTER, router.getDataCenterId(), router.getPodIdToDeployIn(), subject,
                     String.format("Router %s was synced to Running by a power-on report without a control IP address. Rebooting it to restore the control IP.", router.getHostName()));
             try {
                 rebootRouter(routerId, true, false);
             } catch (final Exception e) {
                 logger.warn("Failed to reboot router {} to restore its control IP.", router, e);
-                _alertMgr.sendAlert(AlertManager.AlertType.ALERT_TYPE_DOMAIN_ROUTER, router.getDataCenterId(), router.getPodIdToDeployIn(), subject,
+                _alertMgr.sendAlert(AlertType.ALERT_TYPE_DOMAIN_ROUTER, router.getDataCenterId(), router.getPodIdToDeployIn(), subject,
                         String.format("Router %s has no control IP address and the reboot to restore it failed: %s. Reboot the router to restore management access.",
                                 router.getHostName(), e.getMessage()));
             }

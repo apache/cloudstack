@@ -102,12 +102,22 @@ import java.util.Date;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
-import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 
@@ -422,17 +432,17 @@ public class VirtualNetworkApplianceManagerImplTest {
     }
 
     private NicVO mockNic(long networkId, TrafficType trafficType, String ip) {
-        NicVO nic = Mockito.mock(NicVO.class);
+        NicVO nic = mock(NicVO.class);
         when(nic.getNetworkId()).thenReturn(networkId);
         lenient().when(nic.getIPv4Address()).thenReturn(ip);
-        NetworkVO network = Mockito.mock(NetworkVO.class);
+        NetworkVO network = mock(NetworkVO.class);
         when(network.getTrafficType()).thenReturn(trafficType);
         when(_networkDao.findById(networkId)).thenReturn(network);
         return nic;
     }
 
     private DomainRouterVO mockRouterWithNics(NicVO... nics) {
-        DomainRouterVO router = Mockito.mock(DomainRouterVO.class);
+        DomainRouterVO router = mock(DomainRouterVO.class);
         when(router.getId()).thenReturn(21L);
         when(_nicDao.listByVmId(21L)).thenReturn(List.of(nics));
         return router;
@@ -465,45 +475,45 @@ public class VirtualNetworkApplianceManagerImplTest {
 
     @Test
     public void postStateTransitionEventSchedulesRecoveryForPowerOnReportWithoutControlIp() {
-        VirtualNetworkApplianceManagerImpl spy = Mockito.spy(virtualNetworkApplianceManagerImpl);
-        DomainRouterVO router = Mockito.mock(DomainRouterVO.class);
+        VirtualNetworkApplianceManagerImpl spy = spy(virtualNetworkApplianceManagerImpl);
+        DomainRouterVO router = mock(DomainRouterVO.class);
         when(router.getType()).thenReturn(VirtualMachine.Type.DomainRouter);
         doReturn(true).when(spy).isControlNicWithoutIp(router);
-        Mockito.doNothing().when(spy).scheduleControlIpRecovery(router);
+        doNothing().when(spy).scheduleControlIpRecovery(router);
 
         spy.postStateTransitionEvent(transition(VirtualMachine.State.Stopped, VirtualMachine.Event.FollowAgentPowerOnReport, VirtualMachine.State.Running), router, true, null);
 
-        Mockito.verify(spy).scheduleControlIpRecovery(router);
+        verify(spy).scheduleControlIpRecovery(router);
     }
 
     @Test
     public void postStateTransitionEventDoesNotScheduleRecoveryWhenControlIpPresent() {
-        VirtualNetworkApplianceManagerImpl spy = Mockito.spy(virtualNetworkApplianceManagerImpl);
-        DomainRouterVO router = Mockito.mock(DomainRouterVO.class);
+        VirtualNetworkApplianceManagerImpl spy = spy(virtualNetworkApplianceManagerImpl);
+        DomainRouterVO router = mock(DomainRouterVO.class);
         when(router.getType()).thenReturn(VirtualMachine.Type.DomainRouter);
         doReturn(false).when(spy).isControlNicWithoutIp(router);
 
         spy.postStateTransitionEvent(transition(VirtualMachine.State.Stopped, VirtualMachine.Event.FollowAgentPowerOnReport, VirtualMachine.State.Running), router, true, null);
 
-        Mockito.verify(spy, Mockito.never()).scheduleControlIpRecovery(any());
+        verify(spy, never()).scheduleControlIpRecovery(any());
     }
 
     @Test
     public void postStateTransitionEventDoesNotScheduleRecoveryForOtherEvents() {
-        VirtualNetworkApplianceManagerImpl spy = Mockito.spy(virtualNetworkApplianceManagerImpl);
-        DomainRouterVO router = Mockito.mock(DomainRouterVO.class);
+        VirtualNetworkApplianceManagerImpl spy = spy(virtualNetworkApplianceManagerImpl);
+        DomainRouterVO router = mock(DomainRouterVO.class);
         when(router.getType()).thenReturn(VirtualMachine.Type.DomainRouter);
 
         spy.postStateTransitionEvent(transition(VirtualMachine.State.Starting, VirtualMachine.Event.OperationSucceeded, VirtualMachine.State.Running), router, true, null);
 
-        Mockito.verify(spy, Mockito.never()).isControlNicWithoutIp(any());
-        Mockito.verify(spy, Mockito.never()).scheduleControlIpRecovery(any());
+        verify(spy, never()).isControlNicWithoutIp(any());
+        verify(spy, never()).scheduleControlIpRecovery(any());
     }
 
     @Test
     public void controlIpRecoveryTaskRebootsRunningRouterWithoutControlIp() throws Exception {
-        VirtualNetworkApplianceManagerImpl spy = Mockito.spy(virtualNetworkApplianceManagerImpl);
-        DomainRouterVO router = Mockito.mock(DomainRouterVO.class);
+        VirtualNetworkApplianceManagerImpl spy = spy(virtualNetworkApplianceManagerImpl);
+        DomainRouterVO router = mock(DomainRouterVO.class);
         when(router.getState()).thenReturn(VirtualMachine.State.Running);
         when(_routerDao.findById(21L)).thenReturn(router);
         doReturn(true).when(spy).isControlNicWithoutIp(router);
@@ -511,35 +521,35 @@ public class VirtualNetworkApplianceManagerImplTest {
 
         spy.new ControlIpRecoveryTask(21L).runInContext();
 
-        Mockito.verify(spy).rebootRouter(21L, true, false);
-        Mockito.verify(_alertMgr).sendAlert(Mockito.eq(AlertManager.AlertType.ALERT_TYPE_DOMAIN_ROUTER), Mockito.anyLong(), Mockito.any(), Mockito.anyString(), Mockito.anyString());
+        verify(spy).rebootRouter(21L, true, false);
+        verify(_alertMgr).sendAlert(eq(AlertManager.AlertType.ALERT_TYPE_DOMAIN_ROUTER), anyLong(), any(), anyString(), anyString());
     }
 
     @Test
     public void controlIpRecoveryTaskSkipsRouterThatGotItsControlIpBack() throws Exception {
-        VirtualNetworkApplianceManagerImpl spy = Mockito.spy(virtualNetworkApplianceManagerImpl);
-        DomainRouterVO router = Mockito.mock(DomainRouterVO.class);
+        VirtualNetworkApplianceManagerImpl spy = spy(virtualNetworkApplianceManagerImpl);
+        DomainRouterVO router = mock(DomainRouterVO.class);
         when(router.getState()).thenReturn(VirtualMachine.State.Running);
         when(_routerDao.findById(21L)).thenReturn(router);
         doReturn(false).when(spy).isControlNicWithoutIp(router);
 
         spy.new ControlIpRecoveryTask(21L).runInContext();
 
-        Mockito.verify(spy, Mockito.never()).rebootRouter(Mockito.anyLong(), Mockito.anyBoolean(), Mockito.anyBoolean());
-        Mockito.verifyNoInteractions(_alertMgr);
+        verify(spy, never()).rebootRouter(anyLong(), anyBoolean(), anyBoolean());
+        verifyNoInteractions(_alertMgr);
     }
 
     @Test
     public void controlIpRecoveryTaskAlertsWhenRebootFails() throws Exception {
-        VirtualNetworkApplianceManagerImpl spy = Mockito.spy(virtualNetworkApplianceManagerImpl);
-        DomainRouterVO router = Mockito.mock(DomainRouterVO.class);
+        VirtualNetworkApplianceManagerImpl spy = spy(virtualNetworkApplianceManagerImpl);
+        DomainRouterVO router = mock(DomainRouterVO.class);
         when(router.getState()).thenReturn(VirtualMachine.State.Running);
         when(_routerDao.findById(21L)).thenReturn(router);
         doReturn(true).when(spy).isControlNicWithoutIp(router);
-        Mockito.doThrow(new CloudRuntimeException("stop failed")).when(spy).rebootRouter(21L, true, false);
+        doThrow(new CloudRuntimeException("stop failed")).when(spy).rebootRouter(21L, true, false);
 
         spy.new ControlIpRecoveryTask(21L).runInContext();
 
-        Mockito.verify(_alertMgr, Mockito.times(2)).sendAlert(Mockito.eq(AlertManager.AlertType.ALERT_TYPE_DOMAIN_ROUTER), Mockito.anyLong(), Mockito.any(), Mockito.anyString(), Mockito.anyString());
+        verify(_alertMgr, times(2)).sendAlert(eq(AlertManager.AlertType.ALERT_TYPE_DOMAIN_ROUTER), anyLong(), any(), anyString(), anyString());
     }
 }
