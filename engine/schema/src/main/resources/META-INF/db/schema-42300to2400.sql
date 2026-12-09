@@ -20,7 +20,7 @@
 --;
 
 ------------------------------------------------------------------------------------------------
--- Including 4.22.2.0 schema changes
+-- Including 4.22.2.0 schema changes (as 4.23 was released before 4.22.2)
 ------------------------------------------------------------------------------------------------
 -- Last backup usage metric published per VM and backup offering
 CREATE TABLE IF NOT EXISTS `cloud`.`backup_usage_metric` (
@@ -65,7 +65,6 @@ UPDATE `cloud`.`ip4_guest_subnet_network_map` m
     SET m.data_center_id = n.data_center_id
 WHERE m.data_center_id IS NULL;
 
-CALL `cloud`.`IDEMPOTENT_DROP_FOREIGN_KEY`('cloud.ip4_guest_subnet_network_map', 'fk_ip4_guest_subnet_network_map__data_center_id');
 CALL `cloud`.`IDEMPOTENT_ADD_FOREIGN_KEY`('cloud.ip4_guest_subnet_network_map', 'fk_ip4_guest_subnet_network_map__data_center_id', '(`data_center_id`)', '`data_center`(`id`)');
 
 --- Add existing cross zone templates to the missing edge zones
@@ -76,7 +75,21 @@ JOIN cloud.vm_template vt ON vt.cross_zones = 1 AND vt.removed IS NULL
 WHERE dc.type = 'Edge' AND dc.removed IS NULL
   AND NOT EXISTS (SELECT 1 FROM cloud.template_zone_ref tzr
                   WHERE tzr.zone_id = dc.id AND tzr.template_id = vt.id AND tzr.removed IS NULL);
+
+--- Recalculate the allocated size in bytes for each Object Storage provider
+UPDATE `cloud`.`object_store`
+JOIN (
+    SELECT object_store_id, SUM(quota) * 1024 * 1024 * 1024 AS total_quota
+    FROM `cloud`.`bucket`
+    WHERE removed IS NULL
+    GROUP BY object_store_id
+) buckets_quota_sum_view ON `object_store`.id = buckets_quota_sum_view.object_store_id
+SET `object_store`.allocated_size = buckets_quota_sum_view.total_quota;
 ------------------------------------------------------------------------------------------------
+
+ALTER TABLE `cloud`.`nics` ADD COLUMN `network_rate` int DEFAULT NULL COMMENT 'effective network rate in Mb/s for this NIC, -1 means unlimited';
+
+ALTER TABLE `cloud`.`vpc_offerings` ADD COLUMN `public_nw_rate` int DEFAULT NULL COMMENT 'public gateway (internet-facing) network rate throttle mbits/s';
 
 -- VMware CBT warm migration session state
 CREATE TABLE IF NOT EXISTS `cloud`.`vmware_cbt_migration` (
@@ -204,6 +217,7 @@ CREATE TABLE IF NOT EXISTS `cloud`.`vmware_cbt_migration_cycle` (
     UNIQUE KEY `uc_vmware_cbt_migration_cycle__migration_id__cycle_number` (`migration_id`, `cycle_number`),
     INDEX `i_vmware_cbt_migration_cycle__migration_id` (`migration_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+
 -- InstanceBootGroup: ordered boot sequencing for VMs and InstanceGroups
 CREATE TABLE IF NOT EXISTS `cloud`.`instance_boot_group` (
     `id`          bigint unsigned NOT NULL UNIQUE AUTO_INCREMENT,
@@ -286,6 +300,67 @@ CREATE TABLE IF NOT EXISTS `cloud`.`instance_boot_group_details` (
     CONSTRAINT `fk_instance_boot_group_details__group_id` FOREIGN KEY (`boot_group_id`) REFERENCES `instance_boot_group` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- resource_alert_rules: stores per-resource or generic metric threshold rules
+CREATE TABLE IF NOT EXISTS `cloud`.`resource_alert_rules` (
+    `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+    `uuid` varchar(255) NOT NULL UNIQUE,
+    `name` varchar(255) NOT NULL,
+    `resource_type` varchar(64) NOT NULL COMMENT 'VirtualMachine, Volume, Host, StoragePool',
+    `resource_id` bigint unsigned DEFAULT NULL COMMENT 'null = applies to all resources of the type in scope',
+    `account_id` bigint unsigned NOT NULL,
+    `domain_id` bigint unsigned NOT NULL,
+    `metric` varchar(64) NOT NULL,
+    `condition_operator` varchar(8) NOT NULL COMMENT 'GT, GTE, LT, LTE, EQ',
+    `threshold` double NOT NULL,
+    `severity` varchar(32) NOT NULL COMMENT 'CRITICAL, HIGH, MEDIUM, LOW',
+    `message` varchar(4096) DEFAULT NULL,
+    `email` tinyint(1) NOT NULL DEFAULT 0,
+    `reset_interval` int unsigned NOT NULL DEFAULT 600 COMMENT 'minimum seconds between repeat firings of this rule',
+    `state` varchar(32) NOT NULL DEFAULT 'Enabled' COMMENT 'Enabled or Disabled; disabled rules are not checked',
+    `created` datetime DEFAULT NULL,
+    `updated` datetime DEFAULT NULL,
+    `removed` datetime DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    INDEX `i_resource_alert_rules__account_id`(`account_id`),
+    INDEX `i_resource_alert_rules__domain_id`(`domain_id`),
+    INDEX `i_resource_alert_rules__resource_type__resource_id`(`resource_type`, `resource_id`),
+    CONSTRAINT `fk_resource_alert_rules__account_id` FOREIGN KEY (`account_id`) REFERENCES `account`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_resource_alert_rules__domain_id` FOREIGN KEY (`domain_id`) REFERENCES `domain`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- resource_alerts: immutable log of fired alerts
+CREATE TABLE IF NOT EXISTS `cloud`.`resource_alerts` (
+    `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+    `uuid` varchar(255) NOT NULL UNIQUE,
+    `alert_rule_id` bigint unsigned NOT NULL,
+    `resource_id` bigint unsigned DEFAULT NULL COMMENT 'the specific resource that triggered the alert',
+    `metric_type` varchar(64) NOT NULL,
+    `metric_value` double NOT NULL,
+    `severity` varchar(32) NOT NULL,
+    `message` varchar(4096) DEFAULT NULL,
+    `alert_timestamp` datetime NOT NULL,
+    PRIMARY KEY (`id`),
+    INDEX `i_resource_alerts__alert_rule_id__resource_id__alert_timestamp`(`alert_rule_id`, `resource_id`, `alert_timestamp`),
+    INDEX `i_resource_alerts__resource_id__alert_timestamp`(`resource_id`, `alert_timestamp`),
+    INDEX `i_resource_alerts__alert_timestamp`(`alert_timestamp`),
+    CONSTRAINT `fk_resource_alerts__alert_rule_id` FOREIGN KEY (`alert_rule_id`) REFERENCES `resource_alert_rules`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- resource_alert_rules_webhook: webhooks a rule delivers its alerts to
+CREATE TABLE IF NOT EXISTS `cloud`.`resource_alert_rules_webhook` (
+    `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+    `resource_alert_rule_id` bigint unsigned NOT NULL,
+    `webhook_id` bigint unsigned NOT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uc_resource_alert_rules_webhook__rule_webhook`(`resource_alert_rule_id`, `webhook_id`),
+    CONSTRAINT `fk_resource_alert_rules_webhook__rule_id` FOREIGN KEY (`resource_alert_rule_id`) REFERENCES `resource_alert_rules`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_resource_alert_rules_webhook__webhook_id` FOREIGN KEY (`webhook_id`) REFERENCES `webhook`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- webhook_delivery: allow deliveries that are not tied to a stored event, such as resource alerts
+CALL `cloud`.`IDEMPOTENT_CHANGE_COLUMN`('cloud.webhook_delivery', 'event_id', 'event_id', 'bigint unsigned COMMENT "id of the event"');
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.webhook_delivery', 'event_type', 'varchar(255) COMMENT "type of the event when the delivery is not tied to a stored event"');
+
 -- Multi-VLAN trunk nics: a nic may be associated with additional networks beyond its primary nics.network_id.
 CREATE TABLE IF NOT EXISTS `cloud`.`nic_network_map` (
                                                          `id` bigint unsigned NOT NULL UNIQUE AUTO_INCREMENT,
@@ -340,3 +415,11 @@ WHERE   sp.`storage_provider_name` = 'NetApp ONTAP'
 
 -- Rename persisted FlashArray provider name (plugin getName() changed from 'Flash Array' to 'FlashArray')
 UPDATE `cloud`.`storage_pool` SET `storage_provider_name` = 'FlashArray' WHERE `storage_provider_name` = 'Flash Array';
+
+-- Multiqueue for VRs
+-- Add 'public_multiqueue_number' and 'private_multiqueue_number' columns to the 'cloud.network_offerings' table
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.network_offerings', 'public_multiqueue_number', 'INT DEFAULT NULL');
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.network_offerings', 'private_multiqueue_number', 'INT DEFAULT NULL');
+-- Add 'public_multiqueue_number' and 'private_gateway_multiqueue_number' columns to the 'cloud.vpc_offerings' table
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'public_multiqueue_number', 'INT DEFAULT NULL');
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'private_gateway_multiqueue_number', 'INT DEFAULT NULL');

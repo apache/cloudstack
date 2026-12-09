@@ -51,14 +51,12 @@ github:
   collaborators:
     - ingox
     - gp-santos
-    - erikbocks
     - Imvedansh
-    - Damans227
     - jmsperu
-    - GaOrtiga
-    - bhouse-nexthop
     - Dogface2k
     - prashanthr2
+    - rootnomad
+    - stag7824
 
   rulesets:
     - name: "Default Branch Protection"
