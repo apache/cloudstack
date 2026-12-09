@@ -39,14 +39,59 @@ public class KVMHAMonitor extends KVMHABase implements Runnable {
 
     private final String hostPrivateIp;
 
+    private final Object heartBeatSignal = new Object();
+    private boolean heartBeatRequested = false;
+
     public KVMHAMonitor(String host) {
         hostPrivateIp = host;
         rebootHostAndAlertManagementOnHeartbeatTimeout = AgentPropertiesFileHandler.getPropertyValue(AgentProperties.REBOOT_HOST_AND_ALERT_MANAGEMENT_ON_HEARTBEAT_TIMEOUT);
     }
 
+    /**
+     * Adds a pool to the heartbeat list. A pool that was not monitored yet gets its heartbeat written right away,
+     * instead of after the next {@code kvm.heartbeat.update.frequency} sleep. Otherwise a host whose agent just
+     * (re)connected keeps a stale heartbeat file for up to one interval, and a neighbour checking it in that
+     * window considers the host dead.
+     */
     public void addStoragePool(HAStoragePool pool) {
+        HAStoragePool previous;
         synchronized (haStoragePools) {
-            haStoragePools.put(pool.getPoolUUID(), pool);
+            previous = haStoragePools.put(pool.getPoolUUID(), pool);
+        }
+        if (previous == null) {
+            requestHeartBeat();
+        }
+    }
+
+    /**
+     * Wakes up the monitor thread so that it writes the heartbeat for all pools without waiting for the rest of
+     * the current interval.
+     */
+    protected void requestHeartBeat() {
+        synchronized (heartBeatSignal) {
+            heartBeatRequested = true;
+            heartBeatSignal.notifyAll();
+        }
+    }
+
+    /**
+     * Waits for {@code kvm.heartbeat.update.frequency} milliseconds, or less when a heartbeat is requested through
+     * {@link #requestHeartBeat()} in the meantime.
+     */
+    protected void waitForNextHeartBeat() {
+        synchronized (heartBeatSignal) {
+            long deadline = System.currentTimeMillis() + _heartBeatUpdateFreqInMs;
+            long remaining = _heartBeatUpdateFreqInMs;
+            while (!heartBeatRequested && remaining > 0) {
+                try {
+                    heartBeatSignal.wait(remaining);
+                } catch (InterruptedException e) {
+                    logger.debug("[IGNORED] Interrupted between heartbeats.", e);
+                    break;
+                }
+                remaining = deadline - System.currentTimeMillis();
+            }
+            heartBeatRequested = false;
         }
     }
 
@@ -145,14 +190,8 @@ public class KVMHAMonitor extends KVMHABase implements Runnable {
     @Override
     public void run() {
         while (true) {
-
             runHeartBeat();
-
-            try {
-                Thread.sleep(_heartBeatUpdateFreqInMs);
-            } catch (InterruptedException e) {
-                logger.debug("[IGNORED] Interrupted between heartbeats.", e);
-            }
+            waitForNextHeartBeat();
         }
     }
 }

@@ -369,6 +369,15 @@ public class LibvirtStoragePool implements KVMStoragePool {
         return null;
     }
 
+    /**
+     * Age, in seconds, after which another host's heartbeat counts as dead. It is two write intervals
+     * ({@code kvm.heartbeat.update.frequency}): with a limit of one interval, a single write that comes a few
+     * seconds late, or is retried, already makes a live host look dead.
+     */
+    protected static long getHeartBeatDeadIntervalInSeconds() {
+        return 2 * HeartBeatUpdateFreqInMs / 1000;
+    }
+
     @Override
     public Boolean hasHeartBeat(HAStoragePool pool, HostTO host) {
         String hostIp = host.getPrivateNetwork().getIp();
@@ -378,7 +387,7 @@ public class LibvirtStoragePool implements KVMStoragePool {
         cmd.add("-m", pool.getMountDestPath());
         cmd.add("-h", hostIp);
         cmd.add("-r");
-        cmd.add("-t", String.valueOf(HeartBeatUpdateFreqInMs / 1000));
+        cmd.add("-t", String.valueOf(getHeartBeatDeadIntervalInSeconds()));
         OutputInterpreter.OneLineParser parser = new OutputInterpreter.OneLineParser();
         String result = cmd.execute(parser);
         String parsedLine = parser.getLine();
