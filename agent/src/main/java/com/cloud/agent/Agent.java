@@ -1242,6 +1242,12 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
         logger.debug("Received response: {}", response);
         if (answer instanceof StartupAnswer) {
             processStartupAnswer((StartupAnswer) answer, response, link);
+            // the connect process sent the startup synchronously and is still blocked on this sequence;
+            // deliver only after the process was stopped above so that stop() still saw it running
+            ServerAttache attachment = (ServerAttache) link.attachment();
+            if (attachment != null) {
+                attachment.processAnswers(response.getSequence(), response);
+            }
         } else if (answer instanceof AgentControlAnswer) {
             // Notice, we are doing callback while holding a lock!
             for (final IAgentControlListener listener : controlListeners) {

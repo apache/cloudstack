@@ -39,16 +39,8 @@ public class ThreadContextCommandUtil {
         if (cmd == null) {
             return;
         }
-        putOrRemove(ThreadContextUtil.MDC_LOG_CONTEXT_ID_KEY, cmd.getTraceContextParam(ThreadContextUtil.CONTEXT_LOG_ID_KEY));
-        putOrRemove(ThreadContextUtil.MDC_UUID_KEY, cmd.getTraceContextParam(ThreadContextUtil.CONTEXT_UUID_KEY));
-    }
-
-    private static void putOrRemove(String mdcKey, String value) {
-        if (StringUtils.isNotEmpty(value)) {
-            ThreadContext.put(mdcKey, value);
-        } else {
-            ThreadContext.remove(mdcKey);
-        }
+        ThreadContextUtil.setLogContextId(cmd.getTraceContextParam(ThreadContextUtil.CONTEXT_LOG_ID_KEY));
+        ThreadContextUtil.setUuid(cmd.getTraceContextParam(ThreadContextUtil.CONTEXT_UUID_KEY));
     }
 
     /**
