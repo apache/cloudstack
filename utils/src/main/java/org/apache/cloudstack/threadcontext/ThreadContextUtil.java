@@ -74,9 +74,7 @@ public class ThreadContextUtil {
      * @param uuid the UUID value to set
      */
     public static void setUuid(String uuid) {
-        if (StringUtils.isNotEmpty(uuid)) {
-            ThreadContext.put(MDC_UUID_KEY, uuid);
-        }
+        putOrRemove(MDC_UUID_KEY, uuid);
     }
 
     /**
@@ -85,8 +83,15 @@ public class ThreadContextUtil {
      * @param logContextId the log context ID value to set
      */
     public static void setLogContextId(String logContextId) {
-        if (StringUtils.isNotEmpty(logContextId)) {
-            ThreadContext.put(MDC_LOG_CONTEXT_ID_KEY, logContextId);
+        putOrRemove(MDC_LOG_CONTEXT_ID_KEY, logContextId);
+    }
+
+    // a blank value clears the key: API worker threads are reused and would otherwise carry the previous request's value
+    private static void putOrRemove(String mdcKey, String value) {
+        if (StringUtils.isNotEmpty(value)) {
+            ThreadContext.put(mdcKey, value);
+        } else {
+            ThreadContext.remove(mdcKey);
         }
     }
 
