@@ -790,6 +790,7 @@ public class TemplateManagerImplTest extends TestCase {
         when(vmTemplateDao.findById(10L)).thenReturn(template);
 
         Account projectOwnerAccount = mock(Account.class);
+        when(projectOwnerAccount.getType()).thenReturn(Account.Type.PROJECT);
         when(_accountMgr.getAccount(5L)).thenReturn(projectOwnerAccount);
         return cmd;
     }
@@ -803,7 +804,7 @@ public class TemplateManagerImplTest extends TestCase {
         Account projectOwnerAccount = _accountMgr.getAccount(5L);
         when(projectOwnerAccount.getDomainId()).thenReturn(1L);
         when(_domainDao.findById(1L)).thenReturn(mock(DomainVO.class));
-        when(_projectMgr.isProjectAdminOfProjectAccount(any(Account.class), any(User.class), eq(5L))).thenReturn(true);
+        when(_projectMgr.canModifyProjectAccount(any(Account.class), any(User.class), eq(5L))).thenReturn(true);
 
         boolean result = templateManager.updateTemplateOrIsoPermissions(cmd);
 
@@ -813,9 +814,22 @@ public class TemplateManagerImplTest extends TestCase {
     @Test(expected = InvalidParameterValueException.class)
     public void testUpdateTemplatePermissionsRejectsProjectMemberThatIsNotProjectAdmin() {
         UpdateTemplatePermissionsCmd cmd = mockProjectTemplatePermissionsUpdate();
-        when(_projectMgr.isProjectAdminOfProjectAccount(any(Account.class), any(User.class), eq(5L))).thenReturn(false);
+        when(_projectMgr.canModifyProjectAccount(any(Account.class), any(User.class), eq(5L))).thenReturn(false);
 
         templateManager.updateTemplateOrIsoPermissions(cmd);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testUpdateTemplatePermissionsDoesNotConsultProjectRoleForNonProjectOwner() {
+        UpdateTemplatePermissionsCmd cmd = mockProjectTemplatePermissionsUpdate();
+        Account ownerAccount = _accountMgr.getAccount(5L);
+        when(ownerAccount.getType()).thenReturn(Account.Type.NORMAL);
+
+        try {
+            templateManager.updateTemplateOrIsoPermissions(cmd);
+        } finally {
+            Mockito.verify(_projectMgr, Mockito.never()).canModifyProjectAccount(any(Account.class), any(User.class), anyLong());
+        }
     }
 
     @Test
@@ -828,7 +842,7 @@ public class TemplateManagerImplTest extends TestCase {
         when(vmTemplateDao.createForUpdate()).thenReturn(mock(VMTemplateVO.class));
 
         Assert.assertTrue(templateManager.updateTemplateOrIsoPermissions(cmd));
-        Mockito.verify(_projectMgr, Mockito.never()).isProjectAdminOfProjectAccount(any(Account.class), any(User.class), anyLong());
+        Mockito.verify(_projectMgr, Mockito.never()).canModifyProjectAccount(any(Account.class), any(User.class), anyLong());
     }
 
     @Test
@@ -841,7 +855,7 @@ public class TemplateManagerImplTest extends TestCase {
         when(_domainDao.findById(1L)).thenReturn(mock(DomainVO.class));
 
         Assert.assertTrue(templateManager.updateTemplateOrIsoPermissions(cmd));
-        Mockito.verify(_projectMgr, Mockito.never()).isProjectAdminOfProjectAccount(any(Account.class), any(User.class), anyLong());
+        Mockito.verify(_projectMgr, Mockito.never()).canModifyProjectAccount(any(Account.class), any(User.class), anyLong());
     }
 
     @Test

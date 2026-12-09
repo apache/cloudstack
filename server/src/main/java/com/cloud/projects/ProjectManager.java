@@ -37,13 +37,13 @@ public interface ProjectManager extends ProjectService {
     boolean canModifyProjectAccount(Account caller, long accountId);
 
     /**
-     * Checks whether the caller has the project Admin role in the project that owns the given project account. The
-     * project is looked up from the project account itself, not from the project of the API call. A user-level project
-     * role, if present, takes precedence over the account-level role.
+     * Same checks as {@link #canModifyProjectAccount(Account, long)}, but the project is looked up from the given project
+     * account itself instead of taken from the API call context, so the role is checked in the project that owns it.
      *
-     * @return false if the account does not belong to a project, or the caller is not an Admin of that project
+     * @return false for a non-admin caller if the account does not belong to a project, or the caller is not an Admin
+     * of that project
      */
-    boolean isProjectAdminOfProjectAccount(Account caller, User user, long projectAccountId);
+    boolean canModifyProjectAccount(Account caller, User user, long projectAccountId);
 
     boolean deleteAccountFromProject(long projectId, Account account);
 

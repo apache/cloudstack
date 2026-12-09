@@ -180,7 +180,7 @@ public class MockProjectManagerImpl extends ManagerBase implements ProjectManage
     }
 
     @Override
-    public boolean isProjectAdminOfProjectAccount(Account caller, User user, long projectAccountId) {
+    public boolean canModifyProjectAccount(Account caller, User user, long projectAccountId) {
         return false;
     }
 

@@ -645,7 +645,20 @@ public class ProjectManagerImpl extends ManagerBase implements ProjectManager, C
 
     @Override
     public boolean canModifyProjectAccount(Account caller, long accountId) {
-        //ROOT admin always can access the project
+        return canModifyProjectAccount(caller, CallContext.current().getCallingUser(), CallContext.current().getProject(), accountId);
+    }
+
+    @Override
+    public boolean canModifyProjectAccount(Account caller, User user, long projectAccountId) {
+        return canModifyProjectAccount(caller, user, _projectDao.findByProjectAccountId(projectAccountId), projectAccountId);
+    }
+
+    /**
+     * Root admins can always modify the project account and domain admins can if it is in their domain. Otherwise the
+     * caller needs the project Admin role: a user-level project role in the given project, if present, takes precedence
+     * over the account-level role on the project account.
+     */
+    private boolean canModifyProjectAccount(Account caller, User user, Project project, long accountId) {
         if (_accountMgr.isRootAdmin(caller.getId())) {
             return true;
         } else if (_accountMgr.isDomainAdmin(caller.getId())) {
@@ -654,27 +667,13 @@ public class ProjectManagerImpl extends ManagerBase implements ProjectManager, C
             return true;
         }
 
-        User user = CallContext.current().getCallingUser();
-        Project project = CallContext.current().getProject();
         if (project != null) {
-            ProjectAccountVO projectUser = _projectAccountDao.findByProjectIdUserId(project.getId(), caller.getAccountId(), user.getId());
+            ProjectAccountVO projectUser = _projectAccountDao.findByProjectIdUserId(project.getId(), caller.getId(), user.getId());
             if (projectUser != null) {
-                return _projectAccountDao.canUserModifyProject(project.getId(), caller.getAccountId(), user.getId());
+                return _projectAccountDao.canUserModifyProject(project.getId(), caller.getId(), user.getId());
             }
         }
         return _projectAccountDao.canModifyProjectAccount(caller.getId(), accountId);
-    }
-
-    @Override
-    public boolean isProjectAdminOfProjectAccount(Account caller, User user, long projectAccountId) {
-        ProjectVO project = _projectDao.findByProjectAccountId(projectAccountId);
-        if (project == null) {
-            return false;
-        }
-        if (_projectAccountDao.findByProjectIdUserId(project.getId(), caller.getId(), user.getId()) != null) {
-            return _projectAccountDao.canUserModifyProject(project.getId(), caller.getId(), user.getId());
-        }
-        return _projectAccountDao.canModifyProjectAccount(caller.getId(), projectAccountId);
     }
 
     private void updateProjectAccount(ProjectAccountVO futureOwner, Role newAccRole, Long accountId) throws ResourceAllocationException {

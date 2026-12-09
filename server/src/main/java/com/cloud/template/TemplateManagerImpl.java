@@ -1628,8 +1628,8 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
         // the template owner
         boolean isAdmin = _accountMgr.isAdmin(caller.getId());
         boolean isOwner = caller.getId() == ownerId;
-        if (!isOwner && !isAdmin) {
-            isOwner = _projectMgr.isProjectAdminOfProjectAccount(caller, user, ownerId);
+        if (!isOwner && !isAdmin && owner.getType() == Account.Type.PROJECT) {
+            isOwner = _projectMgr.canModifyProjectAccount(caller, user, ownerId);
         }
         boolean allowPublicUserTemplates = AllowPublicUserTemplates.valueIn(template.getAccountId());
         if (!isAdmin && !allowPublicUserTemplates && isPublic != null && isPublic) {
