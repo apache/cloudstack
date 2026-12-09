@@ -78,6 +78,7 @@ import org.apache.cloudstack.annotation.dao.AnnotationDao;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.BaseCmd;
 import org.apache.cloudstack.api.command.user.address.ListPublicIpAddressesCmd;
+import org.apache.cloudstack.api.command.user.ssh.CreateSSHKeyPairCmd;
 import org.apache.cloudstack.api.command.user.ssh.RegisterSSHKeyPairCmd;
 import org.apache.cloudstack.api.command.user.userdata.DeleteUserDataCmd;
 import org.apache.cloudstack.api.command.user.userdata.ListUserDataCmd;
@@ -110,7 +111,10 @@ import java.util.Map;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -320,11 +324,22 @@ public class ManagementServerImplTest {
 
     @Test(expected = InvalidParameterValueException.class)
     public void registerSSHKeyPairRejectsNameWithComma() {
-        Mockito.doReturn("test,test").when(regCmd).getName();
+        doReturn("test,test").when(regCmd).getName();
         try {
             spy.registerSSHKeyPair(regCmd);
         } finally {
-            Mockito.verify(spy, Mockito.never()).getOwner(regCmd);
+            verify(spy, never()).getOwner(regCmd);
+        }
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void createSSHKeyPairRejectsNameWithComma() {
+        CreateSSHKeyPairCmd createCmd = Mockito.mock(CreateSSHKeyPairCmd.class);
+        doReturn("test,test").when(createCmd).getName();
+        try {
+            spy.createSSHKeyPair(createCmd);
+        } finally {
+            verify(_accountMgr, never()).finalizeOwner(any(), any(), any(), any());
         }
     }
 
