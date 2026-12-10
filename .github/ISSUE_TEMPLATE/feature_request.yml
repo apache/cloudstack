@@ -34,6 +34,6 @@ body:
 - type: textarea
   attributes:
     label: "AI assistance"
-    description: "If AI was used to write this issue, say so here and add (or link to) the generated documentation, tests and suggested code. Leave empty if no AI was used."
+    description: "If AI tools were used to write this issue, say so here. Leave empty if not."
   validations:
     required: false

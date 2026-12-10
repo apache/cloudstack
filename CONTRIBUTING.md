@@ -74,7 +74,7 @@ Contributions made with the help of AI tools are welcome and appreciated. Genera
 
 If you use AI to submit an issue of any kind (bug report, improvement, feature idea, documentation report, security finding) or a pull request, we kindly ask you to spend extra tokens and include the work that makes it actionable, including:
 
-- **Documentation**: a clear description of the problem or change, the affected versions and components, and, for new or changed behaviour, the documentation or PendingReleaseNotes text that goes with it.
+- **Documentation**: a clear and straightforward description of the problem or change, the affected versions and components, and, for new or changed behaviour, the corresponding documentation. Documentation content, including user guides, should be submitted as a separate PR to the https://github.com/apache/cloudstack-documentation/ repository, and linked from the code PR.
 - **Tests**: a reproducer for bugs (steps, a unit test or a Marvin/integration test) and unit and/or integration tests for proposed changes.
 - **Suggested code**: a proposed fix or implementation, preferably as a pull request against the right branch (see [Bug fixes](#bug-fixes) and [Developing new features](#developing-new-features)), or at least as a patch or code snippet in the issue.
 
