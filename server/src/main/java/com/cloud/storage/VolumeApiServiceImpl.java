@@ -223,6 +223,7 @@ import com.cloud.utils.db.UUIDManager;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.fsm.NoTransitionException;
 import com.cloud.utils.fsm.StateMachine2;
+import com.cloud.utils.net.NetUtils;
 import com.cloud.vm.DiskProfile;
 import com.cloud.vm.UserVmManager;
 import com.cloud.vm.UserVmService;
@@ -531,7 +532,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                     GetUploadParamsResponse response = new GetUploadParamsResponse();
 
                     String ssvmUrlDomain = _configDao.getValue(Config.SecStorageSecureCopyCert.key());
-                    String protocol = UseHttpsToUpload.valueIn(zoneId) ? "https" : "http";
+                    String protocol = UseHttpsToUpload.valueIn(zoneId) ? NetUtils.HTTPS_PROTO : NetUtils.HTTP_PROTO;
 
                     String url = ImageStoreUtil.generatePostUploadUrl(ssvmUrlDomain, ep.getPublicAddr(), vol.getUuid(),  protocol);
                     response.setPostURL(new URL(url));
