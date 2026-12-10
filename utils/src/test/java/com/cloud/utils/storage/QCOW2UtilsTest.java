@@ -153,4 +153,10 @@ public class QCOW2UtilsTest {
     public void isQcow2FalseForMissingFile() {
         assertFalse(QCOW2Utils.isQcow2(new File(folder.getRoot(), "missing").getAbsolutePath()));
     }
+
+    @Test(expected = IOException.class)
+    public void getVirtualSizeRejectsNonQcow2Stream() throws IOException {
+        byte[] notQcow2 = "<metalink version=\"3.0\">not a qcow2 image</metalink>".getBytes(StandardCharsets.UTF_8);
+        QCOW2Utils.getVirtualSize(new ByteArrayInputStream(notQcow2), false);
+    }
 }
