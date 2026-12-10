@@ -893,6 +893,12 @@ public class ClvmPoolManager implements Configurable {
      */
     public boolean transferClvmVolumeLock(String volumeUuid, Long volumeId, String volumePath,
                                           StoragePool pool, Long sourceHostId, Long destHostId) {
+        return transferClvmVolumeLock(volumeUuid, volumeId, volumePath, pool, sourceHostId, destHostId, newLockLookup(destHostId));
+    }
+
+    /** Same as above, sharing {@code lookup} with the other volumes of the same operation, see {@link #newLockLookup()}. */
+    public boolean transferClvmVolumeLock(String volumeUuid, Long volumeId, String volumePath,
+                                          StoragePool pool, Long sourceHostId, Long destHostId, LockLookup lookup) {
         if (pool == null) {
             logger.error("Cannot transfer CLVM lock for volume {} - pool is null", volumeUuid);
             return false;
@@ -931,7 +937,7 @@ public class ClvmPoolManager implements Configurable {
 
             // A live source refuses with "locked by other host": fail fast. Only wait for the destination's lockspace to start.
             if (tryActivateExclusivelyOnHost(volumeId, volumeUuid, lvPath, destHostId, true,
-                    newLockLookup(destHostId), List.of(LOCK_START_IN_PROGRESS)) == null) {
+                    lookup, List.of(LOCK_START_IN_PROGRESS)) == null) {
                 logger.error("Failed to activate CLVM volume {} exclusively on dest host {}", volumeUuid, destHostId);
                 return false;
             }

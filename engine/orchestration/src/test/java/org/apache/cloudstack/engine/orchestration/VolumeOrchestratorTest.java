@@ -700,7 +700,7 @@ public class VolumeOrchestratorTest {
         Mockito.when(clvmPoolManager.getClvmLockHostId(Mockito.eq(102L), Mockito.anyString(),
                 Mockito.anyString(), Mockito.any(), Mockito.eq(true), Mockito.any())).thenReturn(currentHostId);
         Mockito.when(clvmPoolManager.transferClvmVolumeLock(Mockito.anyString(), Mockito.anyLong(),
-            Mockito.anyString(), Mockito.any(), Mockito.anyLong(), Mockito.anyLong())).thenReturn(true);
+            Mockito.anyString(), Mockito.any(), Mockito.anyLong(), Mockito.anyLong(), Mockito.any())).thenReturn(true);
 
         Mockito.when(storagePoolDao.findById(poolId)).thenReturn(clvmPool);
 
@@ -715,10 +715,10 @@ public class VolumeOrchestratorTest {
 
         Mockito.verify(clvmPoolManager, Mockito.times(1)).transferClvmVolumeLock(
             Mockito.eq("vol-uuid-1"), Mockito.eq(101L), Mockito.eq("vol-path-1"),
-            Mockito.eq(clvmPool), Mockito.eq(currentHostId), Mockito.eq(destHostId));
+            Mockito.eq(clvmPool), Mockito.eq(currentHostId), Mockito.eq(destHostId), Mockito.any());
         Mockito.verify(clvmPoolManager, Mockito.times(1)).transferClvmVolumeLock(
             Mockito.eq("vol-uuid-2"), Mockito.eq(102L), Mockito.eq("vol-path-2"),
-            Mockito.eq(clvmPool), Mockito.eq(currentHostId), Mockito.eq(destHostId));
+            Mockito.eq(clvmPool), Mockito.eq(currentHostId), Mockito.eq(destHostId), Mockito.any());
     }
 
     @Test
@@ -749,7 +749,7 @@ public class VolumeOrchestratorTest {
 
         Mockito.verify(clvmPoolManager, Mockito.never()).transferClvmVolumeLock(
             Mockito.anyString(), Mockito.anyLong(), Mockito.anyString(),
-            Mockito.any(), Mockito.anyLong(), Mockito.anyLong());
+            Mockito.any(), Mockito.anyLong(), Mockito.anyLong(), Mockito.any());
     }
 
     @Test
@@ -783,7 +783,7 @@ public class VolumeOrchestratorTest {
 
         Mockito.verify(clvmPoolManager, Mockito.never()).transferClvmVolumeLock(
             Mockito.anyString(), Mockito.anyLong(), Mockito.anyString(),
-            Mockito.any(), Mockito.anyLong(), Mockito.anyLong());
+            Mockito.any(), Mockito.anyLong(), Mockito.anyLong(), Mockito.any());
     }
 
     @Test
@@ -858,7 +858,7 @@ public class VolumeOrchestratorTest {
         Mockito.verify(clvmPoolManager, Mockito.times(1)).setClvmLockHostId(101L, destHostId);
         Mockito.verify(clvmPoolManager, Mockito.never()).transferClvmVolumeLock(
             Mockito.anyString(), Mockito.anyLong(), Mockito.anyString(),
-            Mockito.any(), Mockito.anyLong(), Mockito.anyLong());
+            Mockito.any(), Mockito.anyLong(), Mockito.anyLong(), Mockito.any());
     }
 
     @Test
@@ -890,7 +890,7 @@ public class VolumeOrchestratorTest {
         Mockito.when(clvmPoolManager.getClvmLockHostId(Mockito.eq(101L), Mockito.anyString(),
                 Mockito.anyString(), Mockito.any(), Mockito.eq(true), Mockito.any())).thenReturn(currentHostId);
         Mockito.when(clvmPoolManager.transferClvmVolumeLock(Mockito.anyString(), Mockito.anyLong(),
-            Mockito.anyString(), Mockito.any(), Mockito.anyLong(), Mockito.anyLong())).thenReturn(true);
+            Mockito.anyString(), Mockito.any(), Mockito.anyLong(), Mockito.anyLong(), Mockito.any())).thenReturn(true);
 
         Mockito.when(storagePoolDao.findById(clvmPoolId)).thenReturn(clvmPool);
         Mockito.when(storagePoolDao.findById(nfsPoolId)).thenReturn(nfsPool);
@@ -906,7 +906,7 @@ public class VolumeOrchestratorTest {
 
         Mockito.verify(clvmPoolManager, Mockito.times(1)).transferClvmVolumeLock(
             Mockito.eq("clvm-vol-uuid"), Mockito.eq(101L), Mockito.eq("clvm-vol-path"),
-            Mockito.eq(clvmPool), Mockito.eq(currentHostId), Mockito.eq(destHostId));
+            Mockito.eq(clvmPool), Mockito.eq(currentHostId), Mockito.eq(destHostId), Mockito.any());
     }
 
     @Test(expected = CloudRuntimeException.class)
@@ -931,7 +931,7 @@ public class VolumeOrchestratorTest {
         Mockito.when(clvmPoolManager.getClvmLockHostId(Mockito.eq(101L), Mockito.anyString(),
                 Mockito.anyString(), Mockito.any(), Mockito.eq(true), Mockito.any())).thenReturn(currentHostId);
         Mockito.when(clvmPoolManager.transferClvmVolumeLock(Mockito.anyString(), Mockito.anyLong(),
-            Mockito.anyString(), Mockito.any(), Mockito.anyLong(), Mockito.anyLong())).thenReturn(false);
+            Mockito.anyString(), Mockito.any(), Mockito.anyLong(), Mockito.anyLong(), Mockito.any())).thenReturn(false);
 
         Mockito.when(storagePoolDao.findById(poolId)).thenReturn(clvmPool);
 

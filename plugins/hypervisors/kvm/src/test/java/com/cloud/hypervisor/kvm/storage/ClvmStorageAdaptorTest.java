@@ -27,6 +27,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
+import java.io.BufferedReader;
+import java.io.StringReader;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -1221,5 +1223,46 @@ public class ClvmStorageAdaptorTest {
             qemuImgAddArgs.contains(String.valueOf(peAlignedVirtualSize)));
         assertFalse("qemu-img create must not use non-PE-aligned virtual size",
             qemuImgAddArgs.contains(String.valueOf(nonAlignedVirtualSize)));
+    }
+
+    private boolean secureZeroFill(String blkdiscardResult, String ddResult, String ddOutput) throws Exception {
+        mockScriptConstruction = Mockito.mockConstruction(Script.class, (mock, context) -> {
+            when(mock.execute()).thenReturn(blkdiscardResult);
+            when(mock.execute(Mockito.<OutputInterpreter>any())).thenAnswer(invocation -> {
+                OutputInterpreter parser = invocation.getArgument(0);
+                parser.interpret(new BufferedReader(new StringReader(ddOutput)));
+                return ddResult;
+            });
+        });
+        Method method = ClvmStorageAdaptor.class.getDeclaredMethod("secureZeroFillVolume", String.class, String.class);
+        method.setAccessible(true);
+        return (boolean) method.invoke(clvmStorageAdaptor, "/dev/testvg/vol", "vol");
+    }
+
+    @Test
+    public void testSecureZeroFill_BlkdiscardSucceeds() throws Exception {
+        assertTrue(secureZeroFill(null, "dd must not run", ""));
+        assertEquals(1, mockScriptConstruction.constructed().size());
+    }
+
+    @Test
+    public void testSecureZeroFill_DdExitZero() throws Exception {
+        assertTrue(secureZeroFill("BLKDISCARD ioctl failed", null, ""));
+    }
+
+    @Test
+    public void testSecureZeroFill_DdFillsTheVolume() throws Exception {
+        assertTrue(secureZeroFill("Operation not supported", "exit 1", "dd: error writing '/dev/testvg/vol': No space left on device"));
+    }
+
+    @Test
+    public void testSecureZeroFill_DdFailsAfterPartialWrite() throws Exception {
+        assertFalse(secureZeroFill("Operation not supported", "exit 1",
+                "dd: error writing '/dev/testvg/vol': Input/output error\n12+0 records in\n11+0 records out\n11534336 bytes (12 MB) copied"));
+    }
+
+    @Test
+    public void testSecureZeroFill_DdFailsWithoutOutput() throws Exception {
+        assertFalse(secureZeroFill("Operation not supported", "exit 1", ""));
     }
 }

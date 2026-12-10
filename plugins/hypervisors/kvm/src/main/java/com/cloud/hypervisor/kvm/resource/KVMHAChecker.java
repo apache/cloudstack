@@ -73,18 +73,21 @@ public class KVMHAChecker extends KVMHABase implements Callable<Boolean> {
      * otherwise it is dead only when none of the pools has one.
      */
     private boolean doesAnyPoolHasHeartBeat() {
+        boolean anyPoolChecked = false;
         boolean anyPoolHasHeartBeat = false;
         for (HAStoragePool pool : storagePools) {
             if (isClvmPoolUnusedByHost(pool)) {
                 continue;
             }
+            anyPoolChecked = true;
             boolean poolHasHeartBeat = pool.getPool().hasHeartBeat(pool, host);
             if (reportIfHeartBeatFailedForOneStoragePool && !poolHasHeartBeat) {
                 return false;
             }
             anyPoolHasHeartBeat = anyPoolHasHeartBeat || poolHasHeartBeat;
         }
-        return anyPoolHasHeartBeat;
+        // no pool to vote (all unused CLVM pools) is unknown, not dead
+        return !anyPoolChecked || anyPoolHasHeartBeat;
     }
 
     /** A CLVM pool without volumes of the host's VMs says nothing about the host. Without volume info from the sender, every pool votes. */

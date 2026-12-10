@@ -173,4 +173,22 @@ public class KVMHACheckerTest {
         assertTrue(checkWithClvmVolumes(new HashMap<>(), false, pool("nfs", StoragePoolType.NetworkFilesystem, true), pool("rbd", StoragePoolType.RBD, false)));
         assertFalse(checkWithClvmVolumes(new HashMap<>(), false, pool("nfs", StoragePoolType.NetworkFilesystem, false), pool("rbd", StoragePoolType.RBD, false)));
     }
+
+    @Test
+    public void testHostWithOnlyUnusedClvmPoolsIsNotDead() {
+        Map<String, List<String>> volumes = new HashMap<>();
+        HAStoragePool clvm = pool("clvm", StoragePoolType.CLVM, false);
+        HAStoragePool clvmNg = pool("clvmng", StoragePoolType.CLVM_NG, false);
+        assertTrue(checkWithClvmVolumes(volumes, false, clvm, clvmNg));
+        assertTrue(checkWithClvmVolumes(volumes, true, clvm, clvmNg));
+        verify(clvm.getPool(), never()).hasHeartBeat(any(), any());
+        verify(clvmNg.getPool(), never()).hasHeartBeat(any(), any());
+    }
+
+    @Test
+    public void testHostIsDeadIfTheOnlyUsedClvmPoolHasNoHeartBeat() {
+        Map<String, List<String>> volumes = Map.of("used", List.of("lv1"));
+        assertFalse(checkWithClvmVolumes(volumes, false, pool("used", StoragePoolType.CLVM_NG, false), pool("idle", StoragePoolType.CLVM_NG, true)));
+        assertFalse(checkWithClvmVolumes(volumes, true, pool("used", StoragePoolType.CLVM_NG, false), pool("idle", StoragePoolType.CLVM_NG, true)));
+    }
 }
