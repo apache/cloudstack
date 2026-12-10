@@ -1056,17 +1056,15 @@ public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
         }
     }
 
-    /** An LV inactive on every host (e.g. an evicted template) has no device node: activate it exclusively here so it can be wiped. */
+    /** Takes the exclusive lock first (a no-op when already held here), so an LV still active on other hosts is never wiped. */
     private boolean prepareLvForZeroFill(String lvPath, String uuid) {
-        if (!new File(lvPath).exists()) {
-            Script activateLv = new Script("lvchange", 30000, logger);
-            activateLv.add("-aey");
-            activateLv.add(lvPath);
-            String result = activateLv.execute();
-            if (result != null) {
-                logger.error("Failed to exclusively activate CLVM volume {} for zero-fill: {}", uuid, result);
-                return false;
-            }
+        Script activateLv = new Script("lvchange", 30000, logger);
+        activateLv.add("-aey");
+        activateLv.add(lvPath);
+        String result = activateLv.execute();
+        if (result != null) {
+            logger.error("Failed to exclusively activate CLVM volume {} for zero-fill: {}", uuid, result);
+            return false;
         }
         if (!isBlockDevice(lvPath)) {
             logger.error("CLVM volume {} at {} is not a block device, cannot zero-fill it", uuid, lvPath);

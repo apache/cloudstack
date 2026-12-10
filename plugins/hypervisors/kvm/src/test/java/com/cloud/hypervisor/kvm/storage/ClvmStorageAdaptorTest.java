@@ -1265,4 +1265,29 @@ public class ClvmStorageAdaptorTest {
     public void testSecureZeroFill_DdFailsWithoutOutput() throws Exception {
         assertFalse(secureZeroFill("Operation not supported", "exit 1", ""));
     }
+
+    private boolean prepareLvForZeroFill(String lvchangeResult, String testResult) throws Exception {
+        mockScriptConstruction = Mockito.mockConstruction(Script.class, (mock, context) -> {
+            boolean isLvchange = "lvchange".equals(context.arguments().get(0));
+            when(mock.execute()).thenReturn(isLvchange ? lvchangeResult : testResult);
+        });
+        Method method = ClvmStorageAdaptor.class.getDeclaredMethod("prepareLvForZeroFill", String.class, String.class);
+        method.setAccessible(true);
+        return (boolean) method.invoke(clvmStorageAdaptor, "/dev/testvg/vol", "vol");
+    }
+
+    @Test
+    public void testPrepareLvForZeroFill_ExclusiveActivationFails() throws Exception {
+        assertFalse(prepareLvForZeroFill("LV locked by other host", null));
+    }
+
+    @Test
+    public void testPrepareLvForZeroFill_NotABlockDevice() throws Exception {
+        assertFalse(prepareLvForZeroFill(null, "exit 1"));
+    }
+
+    @Test
+    public void testPrepareLvForZeroFill_ExclusiveAndBlockDevice() throws Exception {
+        assertTrue(prepareLvForZeroFill(null, null));
+    }
 }

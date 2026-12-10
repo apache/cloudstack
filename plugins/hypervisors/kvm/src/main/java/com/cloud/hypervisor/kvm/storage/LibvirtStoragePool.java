@@ -20,6 +20,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -395,7 +396,15 @@ public class LibvirtStoragePool implements KVMStoragePool {
         if (volumesByPool == null) {
             return hasClvmHostLease(host);
         }
-        return ClvmSanlockHaChecker.areHostVolumeLeasesAlive(ClvmStorageAdaptor.getVgName(getLocalPath()), host.getSanlockHostId(), volumesByPool.get(pool.getPoolUUID()));
+        return hasClvmVolumeLeases(host, volumesByPool.get(pool.getPoolUUID()));
+    }
+
+    private Boolean hasClvmVolumeLeases(HostTO host, String volumePaths) {
+        return hasClvmVolumeLeases(host, StringUtils.isBlank(volumePaths) ? null : Arrays.asList(volumePaths.split(",")));
+    }
+
+    private Boolean hasClvmVolumeLeases(HostTO host, List<String> volumePaths) {
+        return ClvmSanlockHaChecker.areHostVolumeLeasesAlive(ClvmStorageAdaptor.getVgName(getLocalPath()), host.getSanlockHostId(), volumePaths);
     }
 
     /**
@@ -582,7 +591,7 @@ public class LibvirtStoragePool implements KVMStoragePool {
     @Override
     public Boolean hasVmActivity(HAStoragePool pool, HostTO host, Duration activityScriptTimeout, String volumeUUIDListString, String vmActivityCheckPath, long duration) {
         if (ClvmPoolManager.isClvmPoolType(type)) {
-            return hasClvmHostLease(host);
+            return hasClvmVolumeLeases(host, volumeUUIDListString);
         }
         String heartBeatHostId = getHeartBeatHostId(host);
         Script cmd = new Script(vmActivityCheckPath, activityScriptTimeout.getStandardSeconds(), logger);

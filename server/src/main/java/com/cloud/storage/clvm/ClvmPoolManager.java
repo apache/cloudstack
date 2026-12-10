@@ -490,7 +490,8 @@ public class ClvmPoolManager implements Configurable {
         if (lockHostId.equals(dbHostId)) {
             active = dbHostActive;
         } else {
-            active = isUpKvmRoutingHost(_hostDao.findById(lockHostId)) ? querySingleHostLockState(lockHostId, lvPath, volumeUuid, lookup) : null;
+            boolean askHost = !lookup.isUnreachable(lockHostId) && isUpKvmRoutingHost(_hostDao.findById(lockHostId));
+            active = askHost ? querySingleHostLockState(lockHostId, lvPath, volumeUuid, lookup) : null;
         }
         if (Boolean.TRUE.equals(active)) {
             return true;
@@ -912,6 +913,12 @@ public class ClvmPoolManager implements Configurable {
 
             logger.info("Transferring CLVM lock for volume {}: source={}, destination={}",
                     volumeUuid, sourceHostId, destHostId);
+
+            if (hostToDeactivate != null && lookup.isUnreachable(hostToDeactivate)) {
+                logger.warn("Not transferring the CLVM lock of volume {}: its holder host {} did not answer earlier in this operation",
+                        volumeUuid, hostToDeactivate);
+                return false;
+            }
 
             if (hostToDeactivate != null && !hostToDeactivate.equals(destHostId)) {
                 HostVO deactivateHost = _hostDao.findById(hostToDeactivate);

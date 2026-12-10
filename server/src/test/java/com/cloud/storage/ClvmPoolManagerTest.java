@@ -1747,4 +1747,37 @@ public class ClvmPoolManagerTest {
         Assert.assertNull(hostTO.getClvmVolumesByPool());
         Mockito.verifyNoInteractions(vmInstanceDao);
     }
+
+    private void markUnreachable(ClvmPoolManager.LockLookup lookup, Long hostId) throws ReflectiveOperationException {
+        java.lang.reflect.Field field = ClvmPoolManager.LockLookup.class.getDeclaredField("unreachableHostIds");
+        field.setAccessible(true);
+        ((java.util.Set<Long>) field.get(lookup)).add(hostId);
+    }
+
+    @Test
+    public void testLease_HolderUnreachableInEarlierVolume_NotQueriedAgain() throws AgentUnavailableException, OperationTimedoutException {
+        StoragePoolVO pool = prepareLeaseLookup();
+        stubLease(ClvmLockTransferAnswer.leaseOwner(null, ClvmLockTransferAnswer.LeaseMode.EXCLUSIVE, 2L, true, true, Collections.emptyList()));
+        when(agentMgr.send(eq(HOST_ID_2), operation(ClvmLockTransferCommand.Operation.QUERY_LOCK_STATE)))
+                .thenThrow(new OperationTimedoutException(null, HOST_ID_2, 0, 0, false));
+        ClvmPoolManager.LockLookup lookup = clvmPoolManager.newLockLookup(HOST_ID_1);
+
+        Assert.assertEquals(HOST_ID_2, clvmPoolManager.getClvmLockHostId(VOLUME_ID, VOLUME_UUID, VOLUME_PATH, pool, true, lookup));
+        Assert.assertEquals(HOST_ID_2, clvmPoolManager.getClvmLockHostId(VOLUME_ID + 1, "second-volume-uuid", "second-volume-path", pool, true, lookup));
+
+        verify(agentMgr, times(1)).send(eq(HOST_ID_2), operation(ClvmLockTransferCommand.Operation.QUERY_LOCK_STATE));
+    }
+
+    @Test
+    public void testTransfer_SourceKnownUnreachable_FailsFastWithoutAskingIt() throws AgentUnavailableException, OperationTimedoutException, ReflectiveOperationException {
+        RetryTestClvmPoolManager manager = newRetryManager();
+        StoragePoolVO pool = prepareTransfer();
+        ClvmPoolManager.LockLookup lookup = manager.newLockLookup(HOST_ID_2);
+        markUnreachable(lookup, HOST_ID_1);
+
+        Assert.assertFalse(manager.transferClvmVolumeLock(VOLUME_UUID, VOLUME_ID, VOLUME_PATH, pool, HOST_ID_1, HOST_ID_2, lookup));
+
+        verify(agentMgr, never()).send(eq(HOST_ID_1), any(ClvmLockTransferCommand.class));
+        verify(agentMgr, never()).send(eq(HOST_ID_2), operation(ClvmLockTransferCommand.Operation.ACTIVATE_EXCLUSIVE));
+    }
 }
