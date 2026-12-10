@@ -495,9 +495,42 @@ public class BunnyDnsClientTest {
     }
 
     @Test(expected = DnsConflictException.class)
-    public void testExecuteThrowsConflictError() throws Exception {
-        mockHttpResponse(409, "Conflict");
-        client.validateAccess("https://api.bunny.net", null, "key");
+    public void testCreateZoneReportsConflictWhenRefusedZoneExists() throws Exception {
+        when(httpClientMock.execute(any(HttpUriRequest.class))).thenAnswer(invocation -> {
+            HttpUriRequest request = invocation.getArgument(0);
+            if (request.getMethod().equals("POST")) {
+                return createResponse(400, "{\"ErrorKey\":\"dnszone.validation\",\"Field\":\"Domain\",\"Message\":\"refused\"}");
+            }
+            return createResponse(200, "{\"Items\":[{\"Id\":42,\"Domain\":\"example.com\"}],\"HasMoreItems\":false}");
+        });
+        client.createZone("https://api.bunny.net", null, "key", "example.com");
+    }
+
+    @Test(expected = DnsOperationException.class)
+    public void testCreateZoneReportsRefusalWhenZoneDoesNotExist() throws Exception {
+        when(httpClientMock.execute(any(HttpUriRequest.class))).thenAnswer(invocation -> {
+            HttpUriRequest request = invocation.getArgument(0);
+            if (request.getMethod().equals("POST")) {
+                return createResponse(400, "{\"ErrorKey\":\"dnszone.validation\",\"Field\":\"Domain\",\"Message\":\"refused\"}");
+            }
+            return createResponse(200, "{\"Items\":[],\"HasMoreItems\":false}");
+        });
+        client.createZone("https://api.bunny.net", null, "key", "example.com");
+    }
+
+    @Test
+    public void testParseContentTxtRemovesSurroundingQuotes() {
+        assertEquals("v=spf1 -all", BunnyDnsClient.parseContent("TXT", "\"v=spf1 -all\"").value);
+        assertEquals("v=spf1 -all", BunnyDnsClient.parseContent("TXT", "v=spf1 -all").value);
+        assertEquals("\"a\" \"b\"", BunnyDnsClient.parseContent("TXT", "\"a\" \"b\"").value);
+        assertEquals("\"", BunnyDnsClient.parseContent("TXT", "\"").value);
+    }
+
+    @Test
+    public void testReplaceRecordsMatchesQuotedTxtAgainstStoredText() throws Exception {
+        List<String> requests = recordRequests("{\"Records\":[{\"Id\":1,\"Name\":\"www\",\"Type\":3,\"Ttl\":300,\"Value\":\"v=spf1 -all\"}]}", null);
+        client.replaceRecords("https://api.bunny.net", null, "key", 42L, "example.com", "www", "TXT", 300, Arrays.asList("\"v=spf1 -all\""));
+        assertTrue(requests.isEmpty());
     }
 
     @Test(expected = DnsOperationException.class)

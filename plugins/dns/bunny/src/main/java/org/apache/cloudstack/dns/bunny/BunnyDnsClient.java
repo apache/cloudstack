@@ -167,14 +167,26 @@ public class BunnyDnsClient implements AutoCloseable {
         }
     }
 
-    /** The response body of Bunny's Add DNS Zone call is undocumented, hence the lookup when it carries no id. */
+    /**
+     * The response body of Bunny's Add DNS Zone call is undocumented, hence the lookup when it carries no id.
+     * Bunny has no conflict status either: a domain which is already a zone is refused like any other
+     * invalid request, so a refusal is reported as a conflict when the zone turns out to exist.
+     */
     public long createZone(String baseUrl, Integer port, String apiKey, String domain) throws DnsProviderException {
         String normalizedDomain = normalizeDomain(domain);
         ObjectNode json = MAPPER.createObjectNode();
         json.put("Domain", normalizedDomain);
         HttpPost request = new HttpPost(buildUrl(baseUrl, port, "/dnszone"));
         request.setEntity(new StringEntity(json.toString(), StandardCharsets.UTF_8));
-        JsonNode response = execute(request, apiKey, 201);
+        JsonNode response;
+        try {
+            response = execute(request, apiKey, 201);
+        } catch (DnsOperationException e) {
+            if (zoneExists(baseUrl, port, apiKey, normalizedDomain)) {
+                throw new DnsConflictException("Bunny DNS zone already exists: " + normalizedDomain);
+            }
+            throw e;
+        }
         if (response != null && response.hasNonNull("Id")) {
             return response.path("Id").asLong();
         }
@@ -212,7 +224,10 @@ public class BunnyDnsClient implements AutoCloseable {
     public String replaceRecords(String baseUrl, Integer port, String apiKey, long zoneId, String zoneDomain,
                                  String recordName, String type, int ttl, List<String> contents) throws DnsProviderException {
         String bunnyName = toBunnyRecordName(recordName, zoneDomain);
-        List<String> missing = new ArrayList<>(contents);
+        List<String> missing = new ArrayList<>();
+        for (String content : contents) {
+            missing.add("TXT".equalsIgnoreCase(type) ? unquote(content.trim()) : content);
+        }
         List<JsonNode> stale = new ArrayList<>();
         for (JsonNode record : findRecordsByNameAndType(baseUrl, port, apiKey, zoneId, zoneDomain, recordName, type)) {
             String content = formatContent(type, record);
@@ -304,7 +319,8 @@ public class BunnyDnsClient implements AutoCloseable {
      * MX/SRV contents arrive as PowerDNS-style zonefile text (e.g. "10 mail.example.com" or
      * "10 20 5061 sip.example.com") from DnsProviderUtil.normalizeDnsRecordValue, but Bunny's API
      * wants priority/weight/port as discrete fields with the target alone in Value. Hostnames
-     * arrive with a trailing dot, which Bunny does not use.
+     * arrive with a trailing dot, which Bunny does not use. TXT contents arrive as typed, which may
+     * be zonefile style in double quotes as PowerDNS requires, while Bunny stores the bare text.
      */
     static ContentFields parseContent(String type, String content) {
         if (StringUtils.isBlank(content)) {
@@ -330,6 +346,8 @@ public class BunnyDnsClient implements AutoCloseable {
             case "NS":
             case "PTR":
                 return new ContentFields(stripTrailingDot(trimmed), null, null, null);
+            case "TXT":
+                return new ContentFields(unquote(trimmed), null, null, null);
             default:
                 return new ContentFields(trimmed, null, null, null);
         }
@@ -349,6 +367,14 @@ public class BunnyDnsClient implements AutoCloseable {
             default:
                 return value;
         }
+    }
+
+    /** Removes the double quotes around a single quoted string, anything else is returned as is. */
+    static String unquote(String value) {
+        if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"") && value.indexOf('"', 1) == value.length() - 1) {
+            return value.substring(1, value.length() - 1);
+        }
+        return value;
     }
 
     private static String stripTrailingDot(String value) {
@@ -444,8 +470,6 @@ public class BunnyDnsClient implements AutoCloseable {
                 throw new DnsNotFoundException("Resource not found: " + body);
             } else if (status == 401 || status == 403) {
                 throw new DnsAuthenticationException("Invalid API key");
-            } else if (status == 409) {
-                throw new DnsConflictException("Conflict: " + body);
             }
             throw new DnsOperationException("Unexpected Bunny DNS response: HTTP " + status + " Body: " + body);
         } catch (IOException ex) {
