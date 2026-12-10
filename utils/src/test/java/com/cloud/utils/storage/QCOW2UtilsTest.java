@@ -118,4 +118,10 @@ public class QCOW2UtilsTest {
     public void getVirtualSizeTest() throws IOException {
         assertEquals(virtualSize.longValue(), QCOW2Utils.getVirtualSize(inputStream, false));
     }
+
+    @Test(expected = IOException.class)
+    public void getVirtualSizeRejectsNonQcow2Stream() throws IOException {
+        byte[] notQcow2 = "<metalink version=\"3.0\">not a qcow2 image</metalink>".getBytes(StandardCharsets.UTF_8);
+        QCOW2Utils.getVirtualSize(new ByteArrayInputStream(notQcow2), false);
+    }
 }
