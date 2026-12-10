@@ -21,6 +21,7 @@ package org.apache.cloudstack.storage.snapshot;
 import com.cloud.agent.api.Answer;
 import com.cloud.storage.DataStoreRole;
 import com.cloud.storage.ImageStore;
+import com.cloud.storage.Snapshot;
 import org.apache.cloudstack.engine.subsystem.api.storage.CopyCommandResult;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreManager;
@@ -262,27 +263,53 @@ public class SnapshotServiceImplTest {
         Mockito.verify(snapshotDataStoreDaoMock).update(Mockito.anyLong(), Mockito.any());
     }
 
-    @Test
     @SuppressWarnings("unchecked")
-    public void copySnapshotAsyncCallbackTestFailedResultWithoutPayloadCompletesFutureWithAgentError() throws Exception {
+    private AsyncCallbackDispatcher<SnapshotServiceImpl, CopyCommandResult> mockFailedCopyCallback(String error) {
+        CopyCommandResult result = new CopyCommandResult(null, null);
+        result.setResult(error);
+        AsyncCallbackDispatcher<SnapshotServiceImpl, CopyCommandResult> callback = Mockito.mock(AsyncCallbackDispatcher.class);
+        Mockito.when(callback.getResult()).thenReturn(result);
+        return callback;
+    }
+
+    @Test
+    public void testCopySnapshotAsyncCallbackFailedCopyOfNewSnapshotWithoutPayloadCleansUpSnapshot() throws Exception {
         SnapshotObject srcSnapshot = Mockito.mock(SnapshotObject.class);
         Mockito.when(srcSnapshot.getPayload()).thenReturn(null);
         SnapshotInfo destSnapshot = Mockito.mock(SnapshotInfo.class);
         AsyncCallFuture<SnapshotResult> future = new AsyncCallFuture<>();
-        SnapshotServiceImpl.CopySnapshotContext<CommandResult> context = new SnapshotServiceImpl.CopySnapshotContext<>(null, srcSnapshot, destSnapshot, future);
-
-        CopyCommandResult result = new CopyCommandResult(null, null);
-        result.setResult("Failed to backup snapshot: qemu-img: Could not create destination: No such file or directory");
-        AsyncCallbackDispatcher<SnapshotServiceImpl, CopyCommandResult> callback = Mockito.mock(AsyncCallbackDispatcher.class);
-        Mockito.when(callback.getResult()).thenReturn(result);
+        SnapshotServiceImpl.CopySnapshotContext<CommandResult> context = new SnapshotServiceImpl.CopySnapshotContext<>(null, srcSnapshot, destSnapshot, future,
+                Snapshot.State.CreatedOnPrimary);
+        String error = "Failed to backup snapshot: qemu-img: Could not create destination: No such file or directory";
         Mockito.doNothing().when(snapshotService).cleanupOnSnapshotBackupFailure(srcSnapshot);
 
-        snapshotService.copySnapshotAsyncCallback(callback, context);
+        snapshotService.copySnapshotAsyncCallback(mockFailedCopyCallback(error), context);
 
         SnapshotResult snapshotResult = future.get();
         Assert.assertTrue(snapshotResult.isFailed());
-        Assert.assertEquals(result.getResult(), snapshotResult.getResult());
+        Assert.assertEquals(error, snapshotResult.getResult());
         Mockito.verify(destSnapshot).processEvent(ObjectInDataStoreStateMachine.Event.OperationFailed);
         Mockito.verify(snapshotService).cleanupOnSnapshotBackupFailure(srcSnapshot);
+        Mockito.verify(srcSnapshot, Mockito.never()).processEvent(Mockito.any(Snapshot.Event.class));
+    }
+
+    @Test
+    public void testCopySnapshotAsyncCallbackFailedCopyOfBackedUpSnapshotKeepsSnapshot() throws Exception {
+        SnapshotObject srcSnapshot = Mockito.mock(SnapshotObject.class);
+        Mockito.when(srcSnapshot.getPayload()).thenReturn(null);
+        SnapshotInfo destSnapshot = Mockito.mock(SnapshotInfo.class);
+        AsyncCallFuture<SnapshotResult> future = new AsyncCallFuture<>();
+        SnapshotServiceImpl.CopySnapshotContext<CommandResult> context = new SnapshotServiceImpl.CopySnapshotContext<>(null, srcSnapshot, destSnapshot, future,
+                Snapshot.State.BackedUp);
+        String error = "Failed to backup snapshot: forced failure for test";
+
+        snapshotService.copySnapshotAsyncCallback(mockFailedCopyCallback(error), context);
+
+        SnapshotResult snapshotResult = future.get();
+        Assert.assertTrue(snapshotResult.isFailed());
+        Assert.assertEquals(error, snapshotResult.getResult());
+        Mockito.verify(destSnapshot).processEvent(ObjectInDataStoreStateMachine.Event.OperationFailed);
+        Mockito.verify(srcSnapshot).processEvent(Snapshot.Event.OperationNotPerformed);
+        Mockito.verify(snapshotService, Mockito.never()).cleanupOnSnapshotBackupFailure(Mockito.any());
     }
 }
