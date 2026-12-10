@@ -18,6 +18,7 @@ package com.cloud.event.dao;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.List;
 
 import javax.inject.Inject;
@@ -106,6 +107,9 @@ public class EventJoinDaoImpl extends GenericDaoBase<EventJoinVO, Long> implemen
         responseEvent.setId(event.getUuid());
         responseEvent.setLevel(event.getLevel());
         responseEvent.setParentId(event.getStartUuid());
+        if (StringUtils.isNotBlank(event.getContextIds())) {
+            responseEvent.setContextIds(Arrays.asList(event.getContextIds().split(",")));
+        }
         responseEvent.setState(event.getState());
         responseEvent.setUsername(event.getUserName());
         if (event.getArchived()) {

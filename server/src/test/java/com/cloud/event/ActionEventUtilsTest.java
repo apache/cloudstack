@@ -31,6 +31,7 @@ import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.framework.events.Event;
 import org.apache.cloudstack.framework.events.EventBusException;
 import org.apache.cloudstack.framework.events.EventDistributor;
+import org.apache.logging.log4j.ThreadContext;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -54,6 +55,7 @@ import com.cloud.user.User;
 import com.cloud.user.UserVO;
 import com.cloud.user.dao.AccountDao;
 import com.cloud.user.dao.UserDao;
+import com.cloud.utils.UuidUtils;
 import com.cloud.utils.component.ComponentContext;
 import com.cloud.utils.db.EntityManager;
 import com.cloud.vm.VirtualMachine;
@@ -250,6 +252,43 @@ public class ActionEventUtilsTest {
         Assert.assertEquals(eventVO.getResourceId(), resourceId);
 
         CallContext.unregister();
+    }
+
+    @Test
+    public void testPersistedEventCarriesLogContextIds() {
+        CallContext.register(user, account);
+        try {
+            String ctx = "ctx-" + UuidUtils.first(CallContext.current().getContextId());
+            ThreadContext.put("logcontextid", "abcd1234");
+            ThreadContext.push("job-41/job-42");
+
+            ActionEventUtils.onActionEvent(USER_ID, ACCOUNT_ID, account.getDomainId(), EventTypes.EVENT_VM_START, "Test event", null, null);
+
+            Assert.assertEquals(1, persistedEvents.size());
+            Assert.assertEquals("logid:abcd1234," + ctx + ",job-41,job-42", persistedEvents.get(0).getContextIds());
+        } finally {
+            ThreadContext.pop();
+            CallContext.unregister();
+            ThreadContext.remove("logcontextid");
+        }
+    }
+
+    @Test
+    public void testCurrentContextIdsEmptyAndCapped() {
+        ThreadContext.clearAll();
+        try {
+            Assert.assertNull(ActionEventUtils.currentContextIds());
+
+            for (int i = 0; i < 200; i++) {
+                ThreadContext.push(String.format("ctx-%08x", i));
+            }
+            String ids = ActionEventUtils.currentContextIds();
+            Assert.assertTrue(ids.length() <= ActionEventUtils.CONTEXT_IDS_MAX_LENGTH);
+            Assert.assertTrue(ids.startsWith("ctx-00000000,ctx-00000001,"));
+            Assert.assertFalse(ids.endsWith(","));
+        } finally {
+            ThreadContext.clearAll();
+        }
     }
 
     @Test

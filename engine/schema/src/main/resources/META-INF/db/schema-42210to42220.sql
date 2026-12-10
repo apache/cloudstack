@@ -82,3 +82,6 @@ JOIN (
     GROUP BY object_store_id
 ) buckets_quota_sum_view ON `object_store`.id = buckets_quota_sum_view.object_store_id
 SET `object_store`.allocated_size = buckets_quota_sum_view.total_quota;
+
+-- Log context ids (logid:…, ctx-…, job-…) of the thread that recorded each event, so its log lines can be found
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.event', 'context_ids', 'varchar(1024) DEFAULT NULL COMMENT "comma-separated log context ids of the thread that recorded the event"');
