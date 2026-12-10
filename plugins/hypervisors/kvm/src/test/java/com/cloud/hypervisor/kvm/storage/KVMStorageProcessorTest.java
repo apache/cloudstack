@@ -37,6 +37,7 @@ import org.apache.cloudstack.utils.qemu.QemuImageOptions;
 import org.apache.cloudstack.utils.qemu.QemuImg;
 import org.apache.cloudstack.utils.qemu.QemuImgException;
 import org.apache.cloudstack.utils.qemu.QemuImgFile;
+import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.Logger;
 import org.junit.After;
 import org.junit.Assert;
@@ -574,6 +575,62 @@ public class KVMStorageProcessorTest {
             Assert.assertNull(result);
             Mockito.verify(rbd.constructed().get(0)).close(rbdImageMock);
             Mockito.verify(radosMock).ioCtxDestroy(ioCtxMock);
+        }
+    }
+
+    private LibvirtVMDef.DiskDef createBlockDiskDef(String path, int devId) {
+        LibvirtVMDef.DiskDef diskDef = new LibvirtVMDef.DiskDef();
+        diskDef.defBlockBasedDisk(path, devId, LibvirtVMDef.DiskDef.DiskBus.VIRTIO);
+        return diskDef;
+    }
+
+    @Test
+    public void findDiskDefByPathTestReturnsDiskWithSamePath() {
+        LibvirtVMDef.DiskDef rootDisk = createBlockDiskDef("/dev/drbd/by-res/cs-root/0", 0);
+        LibvirtVMDef.DiskDef dataDisk = createBlockDiskDef("/dev/drbd/by-res/cs-data/0", 1);
+
+        LibvirtVMDef.DiskDef result = storageProcessorSpy.findDiskDefByPath(List.of(rootDisk, dataDisk), "/dev/drbd/by-res/cs-data/0");
+
+        Assert.assertSame(dataDisk, result);
+    }
+
+    /**
+     * An instance started before the Linstor plugin provided /dev/drbd/by-res/ paths still has the /dev/drbdX device
+     * in its domain XML, the disk has to be found anyway as it would otherwise stay attached to the instance.
+     */
+    @Test
+    public void findDiskDefByPathTestReturnsDiskAttachedWithTargetOfLink() throws IOException {
+        Path dir = Files.createTempDirectory("findDiskDefByPath");
+        try {
+            Path rootDevice = Files.createFile(dir.resolve("drbd1000"));
+            Path dataDevice = Files.createFile(dir.resolve("drbd1001"));
+            Path dataLink = Files.createSymbolicLink(dir.resolve("by-res-cs-data"), dataDevice);
+            LibvirtVMDef.DiskDef cdrom = new LibvirtVMDef.DiskDef();
+            LibvirtVMDef.DiskDef rootDisk = createBlockDiskDef(rootDevice.toString(), 0);
+            LibvirtVMDef.DiskDef dataDisk = createBlockDiskDef(dataDevice.toString(), 1);
+
+            LibvirtVMDef.DiskDef result = storageProcessorSpy.findDiskDefByPath(List.of(cdrom, rootDisk, dataDisk), dataLink.toString());
+
+            Assert.assertSame(dataDisk, result);
+        } finally {
+            FileUtils.deleteQuietly(dir.toFile());
+        }
+    }
+
+    @Test
+    public void findDiskDefByPathTestReturnsNullWhenNoDiskUsesThePath() throws IOException {
+        Path dir = Files.createTempDirectory("findDiskDefByPath");
+        try {
+            Path rootDevice = Files.createFile(dir.resolve("drbd1000"));
+            Path dataDevice = Files.createFile(dir.resolve("drbd1001"));
+            LibvirtVMDef.DiskDef rootDisk = createBlockDiskDef(rootDevice.toString(), 0);
+            LibvirtVMDef.DiskDef networkDisk = createBlockDiskDef("pool/image", 1);
+
+            Assert.assertNull(storageProcessorSpy.findDiskDefByPath(List.of(rootDisk, networkDisk), dataDevice.toString()));
+            Assert.assertNull(storageProcessorSpy.findDiskDefByPath(List.of(rootDisk, networkDisk), dir.resolve("missing").toString()));
+            Assert.assertNull(storageProcessorSpy.findDiskDefByPath(List.of(rootDisk, networkDisk), "pool/other"));
+        } finally {
+            FileUtils.deleteQuietly(dir.toFile());
         }
     }
 }
