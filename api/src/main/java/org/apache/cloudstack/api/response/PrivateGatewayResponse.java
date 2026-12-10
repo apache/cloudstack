@@ -109,6 +109,10 @@ public class PrivateGatewayResponse extends BaseResponseWithAssociatedNetwork im
     @Param(description = "ACL name set for private gateway")
     private String aclName;
 
+    @SerializedName(ApiConstants.DESCRIPTION)
+    @Param(description = "The description of the private gateway", since = "24.0.0")
+    private String description;
+
     @Override
     public String getObjectId() {
         return this.id;
@@ -197,5 +201,9 @@ public class PrivateGatewayResponse extends BaseResponseWithAssociatedNetwork im
 
     public void setAclName(String aclName) {
         this.aclName = aclName;
+    }
+
+    public void setDescription(String description) {
+        this.description = description;
     }
 }

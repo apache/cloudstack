@@ -94,6 +94,11 @@ public class CreatePrivateGatewayCmd extends BaseAsyncCreateCmd implements UserC
             description = "The Isolated Network this private gateway is associated to.")
     private Long associatedNetworkId;
 
+    @Parameter(name = ApiConstants.DESCRIPTION,
+            type = CommandType.STRING,
+            since = "24.0.0",
+            description = "The description of the Private Gateway")
+    private String description;
     /////////////////////////////////////////////////////
     /////////////////// Accessors ///////////////////////
     /////////////////////////////////////////////////////
@@ -131,6 +136,10 @@ public class CreatePrivateGatewayCmd extends BaseAsyncCreateCmd implements UserC
 
     public Long getAssociatedNetworkId() {
         return associatedNetworkId;
+    }
+
+    public String getDescription() {
+        return description;
     }
 
     /////////////////////////////////////////////////////
