@@ -84,6 +84,10 @@ public class AutoScaleVmProfileResponse extends BaseResponse implements Controll
     @SerializedName(ApiConstants.USER_DATA_DETAILS) @Param(description="list of variables and values for the variables declared in userdata", since = "4.18.1")
     private String userDataDetails;
 
+    @SerializedName(ApiConstants.USER_DATA_SENSITIVE_PARAMS)
+    @Param(description = "Comma separated list of userdata params whose values are masked in userdatadetails", since = "24.0.0")
+    private String userDataSensitiveParams;
+
     @SerializedName(ApiConstants.AUTOSCALE_USER_ID)
     @Param(description = "The ID of the User used to launch and destroy the Instances")
     private String autoscaleUserId;
@@ -248,5 +252,13 @@ public class AutoScaleVmProfileResponse extends BaseResponse implements Controll
 
     public String getUserDataDetails() {
         return userDataDetails;
+    }
+
+    public String getUserDataSensitiveParams() {
+        return userDataSensitiveParams;
+    }
+
+    public void setUserDataSensitiveParams(String userDataSensitiveParams) {
+        this.userDataSensitiveParams = userDataSensitiveParams;
     }
 }

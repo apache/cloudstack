@@ -545,6 +545,7 @@ import org.apache.cloudstack.api.command.user.template.UpdateTemplatePermissions
 import org.apache.cloudstack.api.command.user.userdata.BaseRegisterUserDataCmd;
 import org.apache.cloudstack.api.command.user.userdata.DeleteCniConfigurationCmd;
 import org.apache.cloudstack.api.command.user.userdata.DeleteUserDataCmd;
+import org.apache.cloudstack.api.command.user.userdata.GetUserDataDetailsCmd;
 import org.apache.cloudstack.api.command.user.userdata.LinkUserDataToTemplateCmd;
 import org.apache.cloudstack.api.command.user.userdata.ListCniConfigurationCmd;
 import org.apache.cloudstack.api.command.user.userdata.ListUserDataCmd;
@@ -4211,6 +4212,7 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
         cmdList.add(DestroyVMCmd.class);
         cmdList.add(ExpungeVMCmd.class);
         cmdList.add(GetVMPasswordCmd.class);
+        cmdList.add(GetUserDataDetailsCmd.class);
         cmdList.add(ListVMsCmd.class);
         cmdList.add(ScaleVMCmd.class);
         cmdList.add(RebootVMCmd.class);
@@ -5410,7 +5412,7 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
 
         userdata = userDataManager.validateUserData(userdata, cmd.getHttpMethod());
 
-        return createAndSaveUserData(name, userdata, params, owner, true);
+        return createAndSaveUserData(name, userdata, params, cmd.getSensitiveParams(), owner, true);
     }
 
     @Override
@@ -5423,10 +5425,11 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
         String userdata = cmd.getUserData();
         checkForUserData(cmd, owner);
         final String params = cmd.getParams();
+        final String sensitiveParams = cmd.getSensitiveParams();
 
         userdata = userDataManager.validateUserData(userdata, cmd.getHttpMethod());
 
-        return createAndSaveUserData(name, userdata, params, owner, false);
+        return createAndSaveUserData(name, userdata, params, sensitiveParams, owner, false);
     }
 
     /**
@@ -5540,7 +5543,8 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
         return newPair;
     }
 
-    private UserData createAndSaveUserData(final String name, final String userdata, final String params, final Account owner, final boolean isForCks) {
+    private UserData createAndSaveUserData(final String name, final String userdata, final String params, final String sensitiveParams,
+                                           final Account owner, final boolean isForCks) {
         final UserDataVO userDataVO = new UserDataVO();
 
         userDataVO.setAccountId(owner.getAccountId());
@@ -5548,6 +5552,7 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
         userDataVO.setName(name);
         userDataVO.setUserData(userdata);
         userDataVO.setParams(params);
+        userDataVO.setSensitiveParams(sensitiveParams);
         userDataVO.setForCks(isForCks);
 
         userDataDao.persist(userDataVO);

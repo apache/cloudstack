@@ -18,6 +18,7 @@ package org.apache.cloudstack.api.command.user.userdata;
 
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.network.NetworkModel;
+import com.cloud.utils.UserDataDetailsUtils;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.BaseCmd;
 import org.apache.cloudstack.api.Parameter;
@@ -27,7 +28,9 @@ import org.apache.commons.lang3.StringUtils;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 public abstract class BaseRegisterUserDataCmd extends BaseCmd {
 
@@ -49,6 +52,11 @@ public abstract class BaseRegisterUserDataCmd extends BaseCmd {
 
     @Parameter(name = ApiConstants.PARAMS, type = CommandType.STRING, description = "comma separated list of variables declared in user data content")
     private String params;
+
+    @Parameter(name = ApiConstants.SENSITIVE_PARAMS, type = CommandType.STRING, since = "24.0.0",
+            description = "comma separated subset of params whose values are sensitive (e.g. passwords). " +
+                    "Their values are masked in API responses and stored encrypted")
+    private String sensitiveParams;
 
     /////////////////////////////////////////////////////
     /////////////////// Accessors ///////////////////////
@@ -73,6 +81,20 @@ public abstract class BaseRegisterUserDataCmd extends BaseCmd {
     public String getParams() {
         checkForVRMetadataFileNames(params);
         return params;
+    }
+
+    public String getSensitiveParams() {
+        if (StringUtils.isBlank(sensitiveParams)) {
+            return null;
+        }
+        Set<String> declared = UserDataDetailsUtils.splitParams(params);
+        Set<String> sensitive = UserDataDetailsUtils.splitParams(sensitiveParams);
+        Set<String> undeclared = new LinkedHashSet<>(sensitive);
+        undeclared.removeAll(declared);
+        if (!undeclared.isEmpty()) {
+            throw new InvalidParameterValueException(String.format("Sensitive params %s are not declared in params", undeclared));
+        }
+        return String.join(",", sensitive);
     }
 
     public void checkForVRMetadataFileNames(String params) {

@@ -190,6 +190,20 @@ public class UserVmJoinDaoImplTest extends GenericDaoBaseWithTagInformationBaseT
     }
 
     @Test
+    public void testNewUserVmResponseMasksSensitiveUserDataDetails() {
+        prepareNewUserVmResponseForVnfAppliance();
+        Mockito.when(userVmMock.getUserDataId()).thenReturn(5L);
+        Mockito.when(userVmMock.getUserDataDetails()).thenReturn("{POSTGRES_VERSION=18, POSTGRES_PASSWORD=secret}");
+        Mockito.when(userVmMock.getUserDataSensitiveParams()).thenReturn("POSTGRES_PASSWORD");
+
+        UserVmResponse response = _userVmJoinDaoImpl.newUserVmResponse(ResponseObject.ResponseView.Full, "virtualmachine", userVmMock,
+                EnumSet.of(ApiConstants.VMDetails.all), null, null, caller);
+
+        Assert.assertEquals("{POSTGRES_VERSION=18, POSTGRES_PASSWORD=*****}", response.getUserDataDetails());
+        Assert.assertEquals("POSTGRES_PASSWORD", response.getUserDataSensitiveParams());
+    }
+
+    @Test
     public void advertisedCdromCapReturnsDefaultWhenHostIdNull() {
         Assert.assertEquals(com.cloud.template.TemplateManager.DEFAULT_CDROM_MAX_PER_VM,
                 _userVmJoinDaoImpl.advertisedCdromCap(null));

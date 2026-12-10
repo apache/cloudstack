@@ -78,6 +78,19 @@
             </a-select-option>
           </a-select>
         </a-form-item>
+        <a-form-item name="sensitiveparams" ref="sensitiveparams" v-if="form.params && form.params.length > 0">
+          <template #label>
+            <tooltip-label :title="$t('label.sensitiveparams')" :tooltip="apiParams.sensitiveparams?.description"/>
+          </template>
+          <a-select
+            mode="multiple"
+            v-model:value="form.sensitiveparams"
+            :placeholder="apiParams.sensitiveparams?.description">
+            <a-select-option v-for="opt in form.params" :key="opt" :value="opt">
+              {{ opt }}
+            </a-select-option>
+          </a-select>
+        </a-form-item>
         <a-form-item name="domainid" ref="domainid" v-if="isAdminOrDomainAdmin()">
           <template #label>
             <tooltip-label :title="$t('label.domainid')" :tooltip="apiParams.domainid.description"/>
@@ -238,6 +251,10 @@ export default {
         if (values.params != null && values.params.length > 0) {
           var userdataparams = values.params.join(',')
           params.params = userdataparams
+          const sensitiveparams = (values.sensitiveparams || []).filter(p => values.params.includes(p))
+          if (sensitiveparams.length > 0) {
+            params.sensitiveparams = sensitiveparams.join(',')
+          }
         }
 
         postAPI(apiName, params).then(json => {

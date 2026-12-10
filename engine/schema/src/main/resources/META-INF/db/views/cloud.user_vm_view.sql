@@ -185,6 +185,7 @@ SELECT
     `user_data`.`uuid` AS `user_data_uuid`,
     `user_data`.`name` AS `user_data_name`,
     `user_vm`.`user_data_details` AS `user_data_details`,
+    `user_data`.`sensitive_params` AS `user_data_sensitive_params`,
     `vm_template`.`user_data_link_policy` AS `user_data_policy`,
     `lease_expiry_date`.`value` AS `lease_expiry_date`,
     `lease_expiry_action`.`value` AS `lease_expiry_action`,
