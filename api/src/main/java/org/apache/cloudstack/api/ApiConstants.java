@@ -483,6 +483,7 @@ public class ApiConstants {
     public static final String OUTPUT = "output";
     public static final String PROPERTIES = "properties";
     public static final String PARAMS = "params";
+    public static final String SENSITIVE_PARAMS = "sensitiveparams";
     public static final String PARENT = "parent";
     public static final String PARENT_ID = "parentid";
     public static final String PARENT_DOMAIN_ID = "parentdomainid";
@@ -666,6 +667,7 @@ public class ApiConstants {
     public static final String USER_DATA_ID = "userdataid";
     public static final String USER_DATA_POLICY = "userdatapolicy";
     public static final String USER_DATA_DETAILS = "userdatadetails";
+    public static final String USER_DATA_SENSITIVE_PARAMS = "userdatasensitiveparams";
     public static final String USER_DATA_PARAMS = "userdataparams";
     public static final String USER_FILTER = "userfilter";
     public static final String USER_ID = "userid";

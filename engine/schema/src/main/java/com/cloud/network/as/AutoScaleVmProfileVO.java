@@ -42,6 +42,7 @@ import org.apache.commons.collections.MapUtils;
 import org.apache.commons.lang3.StringUtils;
 
 import com.cloud.utils.Pair;
+import com.cloud.utils.db.Encrypt;
 import com.cloud.utils.db.GenericDao;
 import com.cloud.utils.net.NetUtils;
 
@@ -92,7 +93,8 @@ public class AutoScaleVmProfileVO implements AutoScaleVmProfile, Identity, Inter
     @Column(name = "user_data_id", nullable = true)
     private Long userDataId = null;
 
-    @Column(name = "user_data_details", updatable = true, length = 4096)
+    @Encrypt
+    @Column(name = "user_data_details", updatable = true, length = 16777215)
     private String userDataDetails;
 
     @Column(name = GenericDao.REMOVED_COLUMN)

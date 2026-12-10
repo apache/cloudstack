@@ -151,11 +151,14 @@ import com.cloud.user.AccountService;
 import com.cloud.user.AccountVO;
 import com.cloud.user.SSHKeyPairVO;
 import com.cloud.user.User;
+import com.cloud.user.UserDataVO;
 import com.cloud.user.UserVO;
 import com.cloud.user.dao.SSHKeyPairDao;
 import com.cloud.user.dao.UserDao;
+import com.cloud.user.dao.UserDataDao;
 import com.cloud.uservm.UserVm;
 import com.cloud.utils.Pair;
+import com.cloud.utils.UserDataDetailsUtils;
 import com.cloud.utils.component.ComponentContext;
 import com.cloud.utils.db.EntityManager;
 import com.cloud.utils.db.GenericSearchBuilder;
@@ -184,6 +187,9 @@ public class AutoScaleManagerImplTest {
 
     @Mock
     CounterDao counterDao;
+
+    @Mock
+    UserDataDao userDataDao;
 
     @Mock
     ConditionDao conditionDao;
@@ -866,6 +872,29 @@ public class AutoScaleManagerImplTest {
 
         Mockito.verify(userVmMgr).finalizeUserData(any(), any(), any());
         Mockito.verify(userDataMgr).validateUserData(eq(userDataFinal), nullable(BaseCmd.HTTPMethod.class));
+    }
+
+    @Test
+    public void testMergeUserDataDetailsKeepsMaskedSensitiveValue() {
+        UserDataVO userDataVO = Mockito.mock(UserDataVO.class);
+        when(userDataVO.getSensitiveParams()).thenReturn("PASS");
+        when(userDataDao.findById(userDataId)).thenReturn(userDataVO);
+        Map<String, String> incoming = new LinkedHashMap<>();
+        incoming.put("PASS", UserDataDetailsUtils.MASK);
+        incoming.put("VER", "18");
+
+        String result = autoScaleManagerImplSpy.mergeUserDataDetails(incoming, userDataId, "{PASS=secret, VER=17}");
+
+        Assert.assertEquals("{PASS=secret, VER=18}", result);
+    }
+
+    @Test
+    public void testMergeUserDataDetailsWithoutUserData() {
+        Map<String, String> incoming = new LinkedHashMap<>();
+        incoming.put("PASS", UserDataDetailsUtils.MASK);
+
+        Assert.assertEquals("{PASS=*****}", autoScaleManagerImplSpy.mergeUserDataDetails(incoming, null, "{PASS=secret}"));
+        Assert.assertNull(autoScaleManagerImplSpy.mergeUserDataDetails(new HashMap<>(), userDataId, "{PASS=secret}"));
     }
 
     @Test

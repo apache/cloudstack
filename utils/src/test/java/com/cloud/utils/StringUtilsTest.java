@@ -355,4 +355,33 @@ public class StringUtilsTest {
         String tunnel = "ovstunnel create_tunnel --bridge br0 --remote_ip 10.0.0.2 --key 1234 failed";
         assertEquals(tunnel, StringUtils.maskCephKey(tunnel));
     }
+
+    @Test
+    public void testCleanUserDataDetailsFromRequest() {
+        final String input = "command=deployVirtualMachine&userdatadetails[0].POSTGRES_PASSWORD=s3cr3t&userdatadetails[0].POSTGRES_VERSION=18&name=vm1";
+        final String expected = "command=deployVirtualMachine&name=vm1";
+        assertEquals(expected, StringUtils.cleanString(input));
+    }
+
+    @Test
+    public void testCleanUserDataDetailsFromUrlEncodedRequest() {
+        final String input = "command%3DdeployVirtualMachine%26userdatadetails%5B0%5D.POSTGRES_PASSWORD%3Ds3cr3t%26name%3Dvm1";
+        final String expected = "command%3DdeployVirtualMachine%26name%3Dvm1";
+        assertEquals(expected, StringUtils.cleanString(input));
+    }
+
+    @Test
+    public void testCleanUserDataDetailsFromJson() {
+        final String input = "{\"httpmethod\":\"GET\",\"userdatadetails[0].POSTGRES_PASSWORD\":\"s3cr3t\",\"name\":\"vm1\"}";
+        final String expected = "{\"httpmethod\":\"GET\",\"name\":\"vm1\"}";
+        assertEquals(expected, StringUtils.cleanString(input));
+    }
+
+    @Test
+    public void testCleanUserDataDetailsFromEscapedJson() {
+        final String input = "AsyncJob {\"cmdInfo\":\"{\\\"userdatadetails[0].POSTGRES_VERSION\\\":\\\"18\\\",\\\"userdatadetails[0].POSTGRES_PASSWORD\\\":\\\"s3cr3t\\\",\\\"name\\\":\\\"vm1\\\"}\"}";
+        final String result = StringUtils.cleanString(input);
+        assertEquals(false, result.contains("s3cr3t"));
+        assertEquals(true, result.contains("vm1"));
+    }
 }

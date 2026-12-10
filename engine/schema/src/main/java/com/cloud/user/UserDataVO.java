@@ -62,6 +62,9 @@ public class UserDataVO implements UserData {
     @Column(name = "params", length = 4096)
     private String params;
 
+    @Column(name = "sensitive_params", length = 4096)
+    private String sensitiveParams;
+
     @Column(name = GenericDao.REMOVED_COLUMN)
     private Date removed;
 
@@ -109,6 +112,11 @@ public class UserDataVO implements UserData {
     }
 
     @Override
+    public String getSensitiveParams() {
+        return sensitiveParams;
+    }
+
+    @Override
     public boolean isForCks() {
         return forCks;
     }
@@ -131,6 +139,10 @@ public class UserDataVO implements UserData {
 
     public void setParams(String params) {
         this.params = params;
+    }
+
+    public void setSensitiveParams(String sensitiveParams) {
+        this.sensitiveParams = sensitiveParams;
     }
 
     public void setRemoved(Date removed) {

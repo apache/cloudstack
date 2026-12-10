@@ -112,4 +112,25 @@ public class RegisterUserDataCmdTest {
         cmd.getParams();
     }
 
+
+    @Test
+    public void getSensitiveParamsNormalizesDeclaredSubset() {
+        ReflectionTestUtils.setField(cmd, "params", "POSTGRES_VERSION,POSTGRES_PASSWORD,TOKEN");
+        ReflectionTestUtils.setField(cmd, "sensitiveParams", " POSTGRES_PASSWORD , TOKEN");
+        Assert.assertEquals("POSTGRES_PASSWORD,TOKEN", cmd.getSensitiveParams());
+    }
+
+    @Test
+    public void getSensitiveParamsBlankIsNull() {
+        ReflectionTestUtils.setField(cmd, "params", "A");
+        ReflectionTestUtils.setField(cmd, "sensitiveParams", " ");
+        Assert.assertNull(cmd.getSensitiveParams());
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void getSensitiveParamsRejectsUndeclaredParam() {
+        ReflectionTestUtils.setField(cmd, "params", "POSTGRES_VERSION");
+        ReflectionTestUtils.setField(cmd, "sensitiveParams", "POSTGRES_PASSWORD");
+        cmd.getSensitiveParams();
+    }
 }

@@ -94,7 +94,10 @@
           <div class="form__label">
             <tooltip-label :title="$t('label.user.data.details')"/>
           </div>
-          {{ userdatadetails }}
+          <user-data-details
+            :userDataDetails="userdatadetails"
+            :sensitiveParams="userdatasensitiveparams"
+            :vmProfileId="profileid" />
         </div>
       </div>
       <div class="form" v-if="userdatapolicy">
@@ -313,6 +316,7 @@ import { isAdmin, isAdminOrDomainAdmin } from '@/role'
 import Status from '@/components/widgets/Status'
 import TooltipButton from '@/components/widgets/TooltipButton'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
+import UserDataDetails from '@/components/view/UserDataDetails'
 import ResetUserData from '@views/compute/ResetUserData'
 
 export default {
@@ -321,7 +325,8 @@ export default {
     ResetUserData,
     Status,
     TooltipButton,
-    TooltipLabel
+    TooltipLabel,
+    UserDataDetails
   },
   props: {
     resource: {
@@ -345,6 +350,7 @@ export default {
       userdataid: null,
       userdataname: null,
       userdatadetails: null,
+      userdatasensitiveparams: null,
       userdatapolicy: null,
       usersList: [],
       templatesList: [],
@@ -467,6 +473,7 @@ export default {
         this.userdataid = response.listautoscalevmprofilesresponse?.autoscalevmprofile?.[0]?.userdataid
         this.userdataname = response.listautoscalevmprofilesresponse?.autoscalevmprofile?.[0]?.userdataname
         this.userdatadetails = response.listautoscalevmprofilesresponse?.autoscalevmprofile?.[0]?.userdatadetails
+        this.userdatasensitiveparams = response.listautoscalevmprofilesresponse?.autoscalevmprofile?.[0]?.userdatasensitiveparams
         this.userdatapolicy = response.listautoscalevmprofilesresponse?.autoscalevmprofile?.[0]?.userdatapolicy
 
         const counterparam = response.listautoscalevmprofilesresponse?.autoscalevmprofile?.[0]?.counterparam || {}
