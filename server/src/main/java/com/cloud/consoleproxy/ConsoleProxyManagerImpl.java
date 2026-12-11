@@ -138,6 +138,7 @@ import com.cloud.vm.ReservationContext;
 import com.cloud.vm.SystemVmLoadScanHandler;
 import com.cloud.vm.SystemVmLoadScanner;
 import com.cloud.vm.SystemVmLoadScanner.AfterScanAction;
+import com.cloud.vm.SystemVmOtelBootArg;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachine.State;
@@ -1205,6 +1206,7 @@ public class ConsoleProxyManagerImpl extends ManagerBase implements ConsoleProxy
         buf.append(" guid=Proxy.").append(profile.getId());
         buf.append(" proxy_vm=").append(profile.getId());
         buf.append(" consoleproxy.session.timeout=").append(ConsoleProxySessionTimeout.valueIn(datacenterId));
+        buf.append(SystemVmOtelBootArg.of(VirtualMachineManager.SystemVmOtelEndpoint.valueIn(datacenterId)));
         Boolean disableRpFilter = ConsoleProxyDisableRpFilter.valueIn(datacenterId);
         if (Boolean.TRUE.equals(disableRpFilter)) {
             buf.append(" disable_rp_filter=true");

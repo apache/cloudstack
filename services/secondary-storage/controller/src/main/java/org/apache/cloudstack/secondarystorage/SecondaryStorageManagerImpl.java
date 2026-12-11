@@ -152,6 +152,7 @@ import com.cloud.vm.SecondaryStorageVmVO;
 import com.cloud.vm.SystemVmLoadScanHandler;
 import com.cloud.vm.SystemVmLoadScanner;
 import com.cloud.vm.SystemVmLoadScanner.AfterScanAction;
+import com.cloud.vm.SystemVmOtelBootArg;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachine.State;
 import com.cloud.vm.VirtualMachineGuru;
@@ -1155,6 +1156,7 @@ public class SecondaryStorageManagerImpl extends ManagerBase implements Secondar
         buf.append(" pod=").append(dest.getPod().getId());
 
         buf.append(" guid=").append(vmName);
+        buf.append(SystemVmOtelBootArg.of(VirtualMachineManager.SystemVmOtelEndpoint.valueIn(dest.getDataCenter().getId())));
 
         buf.append(" workers=").append(_configDao.getValue("workers"));
         String msPublicKey = _configDao.getValue("ssh.publickey");
