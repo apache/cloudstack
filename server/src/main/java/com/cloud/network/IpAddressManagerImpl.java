@@ -2248,6 +2248,9 @@ public class IpAddressManagerImpl extends ManagerBase implements IpAddressManage
             } else if (NetUtils.IsIpEqualToNetworkOrBroadCastIp(requestedIp, cidr[0], Integer.parseInt(cidr[1]))) {
                 logger.warn("Requested ip address " + requestedIp + " is equal to the to the network/broadcast ip of the network" + network);
                 return null;
+            } else if (!availableIps.contains(NetUtils.ip2Long(requestedIp))) {
+                logger.warn("Requested IP address {} is outside the IP range guest IPs are allocated from in network {}", requestedIp, network);
+                return null;
             }
             return requestedIp;
         }
