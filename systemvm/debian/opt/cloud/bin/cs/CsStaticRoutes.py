@@ -53,7 +53,7 @@ class CsStaticRoutes(CsDataBag):
                 logging.info("Deleted static route %s via %s from PBR table %s" % (network, gateway, table_name))
         else:
             # Add to main table (existing logic)
-            command = "ip route show | grep '^%s' | awk '{print $1, $3}'" % network
+            command = "ip route show | grep '^%s' | grep -v 'proto bgp' | awk '{print $1, $3}'" % network
             result = CsHelper.execute(command)
             if not result:
                 route_command = "ip route add %s via %s" % (network, gateway)
