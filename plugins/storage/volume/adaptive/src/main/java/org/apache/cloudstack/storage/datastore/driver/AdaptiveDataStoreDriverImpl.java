@@ -326,16 +326,18 @@ public class AdaptiveDataStoreDriverImpl extends CloudStackPrimaryDataStoreDrive
             }
 
             try {
-                StoragePoolVO storagePool = _storagePoolDao.findById(srcdata.getDataStore().getId());
-                Map<String, String> details = _storagePoolDao.getDetails(storagePool.getId());
-                ProviderAdapter api = getAPI(storagePool, details);
+                StoragePoolVO srcPool = _storagePoolDao.findById(srcdata.getDataStore().getId());
+                StoragePoolVO destPool = _storagePoolDao.findById(destdata.getDataStore().getId());
+                Map<String, String> details = _storagePoolDao.getDetails(destPool.getId());
+                // The destination pool's adapter decides where the new volume is created
+                ProviderAdapter api = getAPI(destPool, details);
 
                 logger.info("Copy volume {} to {}", srcdata, destdata);
 
                 ProviderVolume outVolume;
                 ProviderAdapterContext context = newManagedVolumeContext(destdata);
-                ProviderAdapterDataObject sourceIn = newManagedDataObject(srcdata, storagePool);
-                ProviderAdapterDataObject destIn = newManagedDataObject(destdata, storagePool);
+                ProviderAdapterDataObject sourceIn = newManagedDataObject(srcdata, srcPool);
+                ProviderAdapterDataObject destIn = newManagedDataObject(destdata, destPool);
 
                 // Call provider adapter copy method with destination size parameter for resize-during-copy support
                 outVolume = api.copy(context, sourceIn, destIn, destdata.getSize());
@@ -354,7 +356,7 @@ public class AdaptiveDataStoreDriverImpl extends CloudStackPrimaryDataStoreDrive
 
                 // initial volume info does not have connection map yet.  That is added when grantAccess is called later.
                 String finalPath = generatePathInfo(outVolume, null);
-                persistVolumeData(storagePool, details, destdata, outVolume, null);
+                persistVolumeData(destPool, details, destdata, outVolume, null);
                 logger.info("Copy completed from [{}] to [{}]", srcdata, destdata);
 
                 VolumeObjectTO voto = new VolumeObjectTO();
