@@ -154,7 +154,8 @@ public class OAuth2AuthManagerImpl extends ManagerBase implements OAuth2AuthMana
      * domain-level override can be layered on top of the global list. A domain can only add
      * further exclusions, never un-exclude something the global list already excludes.
      */
-    protected boolean isProviderExcluded(String providerName, Long domainId) {
+    @Override
+    public boolean isProviderExcluded(String providerName, Long domainId) {
         if (isExcludedByList(providerName, OAuth2AuthManager.OAuth2PluginsExclude.value())) {
             return true;
         }

@@ -65,6 +65,14 @@ public interface OAuth2AuthManager extends PluggableAPIAuthenticator, PluggableS
      */
     UserOAuth2Authenticator getUserOAuth2AuthenticationProvider(final String providerName, final Long domainId);
 
+    /**
+     * Checks if a provider is excluded by oauth2.plugins.exclude, either globally or for the given domain.
+     * @param providerName name of the provider
+     * @param domainId domain to check, or null for the global scope only
+     * @return true if the provider is excluded
+     */
+    boolean isProviderExcluded(String providerName, Long domainId);
+
     String verifySecretCodeAndFetchEmail(String code, String provider, Long domainId);
 
     OauthProviderVO registerOauthProvider(RegisterOAuthProviderCmd cmd);

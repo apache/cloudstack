@@ -23,6 +23,7 @@ import com.cloud.user.UserVO;
 import com.cloud.user.dao.UserAccountDao;
 import com.cloud.user.dao.UserDao;
 import com.cloud.utils.Pair;
+import com.cloud.utils.exception.CloudRuntimeException;
 import org.apache.cloudstack.auth.UserOAuth2Authenticator;
 import org.junit.After;
 import org.junit.Before;
@@ -212,5 +213,29 @@ public class OAuth2UserAuthenticatorTest {
         assertFalse(result.first());
         assertNull(result.second());
         verify(userOAuth2mgr, never()).getUserOAuth2AuthenticationProvider(anyString(), any());
+    }
+
+    @Test
+    public void testAuthenticateExcludedProviderFailsWithoutThrowing() {
+        String username = "testuser";
+        Long domainId = 5L;
+        String[] provider = {"google"};
+
+        UserAccount userAccount = mock(UserAccount.class);
+        UserVO user = mock(UserVO.class);
+        when(userAccountDao.getUserAccount(username, domainId)).thenReturn(userAccount);
+        when(userDao.getUser(userAccount.getId())).thenReturn(user);
+        when(userOAuth2mgr.getUserOAuth2AuthenticationProvider("google", domainId))
+                .thenThrow(new CloudRuntimeException("Failed to find OAuth2 authentication provider by the name: google."));
+
+        Map<String, Object[]> requestParameters = new HashMap<>();
+        requestParameters.put("provider", provider);
+        requestParameters.put("email", new String[]{"testemail"});
+        requestParameters.put("secretcode", new String[]{"testsecretcode"});
+
+        Pair<Boolean, OAuth2UserAuthenticator.ActionOnFailedAuthentication> result = authenticator.authenticate(username, null, domainId, requestParameters);
+
+        assertFalse(result.first());
+        assertNull(result.second());
     }
 }
