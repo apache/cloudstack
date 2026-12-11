@@ -78,6 +78,7 @@ import org.apache.cloudstack.annotation.dao.AnnotationDao;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.BaseCmd;
 import org.apache.cloudstack.api.command.user.address.ListPublicIpAddressesCmd;
+import org.apache.cloudstack.api.command.user.ssh.CreateSSHKeyPairCmd;
 import org.apache.cloudstack.api.command.user.ssh.RegisterSSHKeyPairCmd;
 import org.apache.cloudstack.api.command.user.userdata.DeleteUserDataCmd;
 import org.apache.cloudstack.api.command.user.userdata.ListUserDataCmd;
@@ -103,13 +104,17 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -295,6 +300,47 @@ public class ManagementServerImplTest {
 
         spy.registerSSHKeyPair(regCmd);
         Mockito.verify(spy, Mockito.times(3)).getPublicKeyFromKeyKeyMaterial(anyString());
+    }
+
+    @Test
+    public void validateSSHKeyPairNameAcceptsValidNames() {
+        for (String name : List.of("key", "my-key_1.pub", "user@host", "a+b", "my laptop key", "clé", "鍵")) {
+            spy.validateSSHKeyPairName(name);
+        }
+    }
+
+    @Test
+    public void validateSSHKeyPairNameRejectsInvalidNames() {
+        for (String name : Arrays.asList(null, "", "   ", "test,test", "test, test", "a&b", "a;b", "a|b", "$(id)", "`id`",
+                "a'b", "a\"b", "<b>", "a/b", " key", "key ", "my  key", "a\tb", "a\nb")) {
+            try {
+                spy.validateSSHKeyPairName(name);
+                Assert.fail("Expected key pair name to be rejected: " + name);
+            } catch (InvalidParameterValueException e) {
+                Assert.assertNotNull(e.getMessage());
+            }
+        }
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void registerSSHKeyPairRejectsNameWithComma() {
+        doReturn("test,test").when(regCmd).getName();
+        try {
+            spy.registerSSHKeyPair(regCmd);
+        } finally {
+            verify(spy, never()).getOwner(regCmd);
+        }
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void createSSHKeyPairRejectsNameWithComma() {
+        CreateSSHKeyPairCmd createCmd = Mockito.mock(CreateSSHKeyPairCmd.class);
+        doReturn("test,test").when(createCmd).getName();
+        try {
+            spy.createSSHKeyPair(createCmd);
+        } finally {
+            verify(_accountMgr, never()).finalizeOwner(any(), any(), any(), any());
+        }
     }
 
     @Test
