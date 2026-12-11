@@ -73,6 +73,10 @@ import org.apache.cloudstack.threadcontext.ThreadContextUtil;
 import org.apache.cloudstack.utils.identity.ManagementServerNode;
 import org.apache.logging.log4j.ThreadContext;
 
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.context.Scope;
+
 import com.cloud.cluster.ClusterManagerListener;
 import com.cloud.network.Network;
 import com.cloud.network.dao.NetworkDao;
@@ -291,6 +295,7 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
         job.setInitMsid(getMsid());
         job.setExecutingMsid(getMsid());
         job.setSyncSource(null);        // no sync source originally
+        JobTraceContext.capture(job);
         dao.persist(job);
 
         publishOnEventBus(job, "submit");
@@ -327,6 +332,7 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
                     @Override
                     public Long doInTransaction(TransactionStatus status) {
                         job.setInitMsid(getMsid());
+                        JobTraceContext.capture(job);
                         dao.persist(job);
 
                         syncAsyncJobExecution(job, syncObjType, syncObjId, 1);
@@ -580,6 +586,7 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
         if (executeInContext) {
             runnable.run();
         } else {
+            runnable = JobTraceContext.detached(runnable);
             if (job.getDispatcher() == null || job.getDispatcher().equalsIgnoreCase("ApiAsyncJobDispatcher"))
                 _apiJobExecutor.submit(runnable);
             else
@@ -641,10 +648,19 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
                     ThreadContext.push("job-" + job.getId());
                 }
                 ThreadContext.put("logcontextid", logContext);
-                try {
+                Span jobSpan = JobTraceContext.startJobSpanSafely(job);
+                try (Scope ignored = JobTraceContext.makeCurrentIfRecording(jobSpan)) {
                     super.run();
+                } catch (RuntimeException | Error e) {
+                    jobSpan.recordException(e);
+                    jobSpan.setStatus(StatusCode.ERROR);
+                    throw e;
                 } finally {
-                    ThreadContext.pop();
+                    try {
+                        JobTraceContext.endJobSpan(jobSpan, () -> _jobDao.findByIdIncludingRemoved(job.getId()));
+                    } finally {
+                        ThreadContext.pop();
+                    }
                 }
             }
 
@@ -683,6 +699,7 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
                             Type type = new TypeToken<Map<String, String>>() {
                             }.getType();
                             Map<String, String> ctx = new Gson().fromJson(contextJson, type);
+                            JobTraceContext.removeTracingKeys(ctx);
                             LogContext.current().putContextParameters(ctx);
                             // don't fail the job due to logs
                         } catch (JsonParseException e) {
