@@ -16,6 +16,7 @@
 // under the License.
 package com.cloud.utils.script;
 
+import java.io.BufferedReader;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -108,4 +109,71 @@ public class ScriptTest {
         Assert.assertEquals("test.sh -y ****** ", commandLine);
     }
 
+    private static final String CEPH_KEY = "AQBfake+key/ForUnitTests0000000000000000==";
+    private static final String RBD_URI = "rbd:cloudstack/vol-1:mon_host=10.0.0.1:auth_client_required=cephx:id=cloudstack:key=" + CEPH_KEY
+            + ":rbd_default_format=2";
+    private static final String MASKED_RBD_URI = "rbd:cloudstack/vol-1:mon_host=10.0.0.1:auth_client_required=cephx:id=cloudstack:key=******"
+            + ":rbd_default_format=2";
+
+    @Test
+    public void testBuildCommandLineMasksCephKeyInRbdUri() {
+        Script script = new Script("qemu-img");
+        script.add("convert", "-O", "raw", "/mnt/template.qcow2", RBD_URI);
+        Assert.assertEquals("qemu-img convert -O raw /mnt/template.qcow2 " + MASKED_RBD_URI + " ", script.toString());
+    }
+
+    @Test
+    public void testBuildCommandLineMasksCephKeyInImageOpts() {
+        Script script = new Script("qemu-img");
+        script.add("convert", "--image-opts", "driver=qcow2,file.filename=" + RBD_URI, "/mnt/template.qcow2");
+        Assert.assertEquals("qemu-img convert --image-opts driver=qcow2,file.filename=" + MASKED_RBD_URI + " /mnt/template.qcow2 ",
+                script.toString());
+    }
+
+    @Test
+    public void testBuildCommandLineMasksEveryCephKeyInOneArgument() {
+        Script script = new Script("nasbackup.sh");
+        script.add("-d", "/mnt/vol-0," + RBD_URI + "," + RBD_URI);
+        Assert.assertEquals("nasbackup.sh -d /mnt/vol-0," + MASKED_RBD_URI + "," + MASKED_RBD_URI + " ", script.toString());
+    }
+
+    @Test
+    public void testBuildCommandLineMasksCephKeyInRbdCliCommand() {
+        Script script = new Script("/bin/bash");
+        script.add("-c", "rbd du cloudstack/vol-1@snap --format json --id cloudstack --key " + CEPH_KEY + " 2>/dev/null");
+        Assert.assertEquals("/bin/bash -c rbd du cloudstack/vol-1@snap --format json --id cloudstack --key ****** 2>/dev/null ",
+                script.toString());
+    }
+
+    @Test
+    public void testExecuteMasksCephKeyInErrorOutput() {
+        if (System.getProperty("os.name").startsWith("Windows")) {
+            return;
+        }
+        Script script = new Script("/bin/sh");
+        script.add("-c", "echo \"qemu-img: " + RBD_URI + ": error rbd create: Permission denied\" >&2; exit 1");
+        String error = script.execute();
+        Assert.assertEquals("qemu-img: " + MASKED_RBD_URI + ": error rbd create: Permission denied", error);
+    }
+
+    @Test
+    public void testExecuteIgnoreExitValueMasksCephKeyInErrorOutput() {
+        if (System.getProperty("os.name").startsWith("Windows")) {
+            return;
+        }
+        Script script = new Script("/bin/sh");
+        script.add("-c", "exit 1");
+        String error = script.executeIgnoreExitValue(new OutputInterpreter() {
+            @Override
+            public String interpret(BufferedReader reader) {
+                return null;
+            }
+
+            @Override
+            public String processError(BufferedReader reader) {
+                return "qemu-img: " + RBD_URI + ": error";
+            }
+        }, 2);
+        Assert.assertEquals("qemu-img: " + MASKED_RBD_URI + ": error", error);
+    }
 }
