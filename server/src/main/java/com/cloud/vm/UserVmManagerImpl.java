@@ -293,6 +293,8 @@ import com.cloud.network.NetworkModel;
 import com.cloud.network.Networks.TrafficType;
 import com.cloud.network.PhysicalNetwork;
 import com.cloud.network.as.AutoScaleManager;
+import com.cloud.network.as.AutoScaleVmProfileVO;
+import com.cloud.network.as.dao.AutoScaleVmProfileDao;
 import com.cloud.network.dao.FirewallRulesDao;
 import com.cloud.network.dao.IPAddressDao;
 import com.cloud.network.dao.IPAddressVO;
@@ -399,6 +401,7 @@ import com.cloud.utils.Journal;
 import com.cloud.utils.NumbersUtil;
 import com.cloud.utils.Pair;
 import com.cloud.utils.StringUtils;
+import com.cloud.utils.UserDataDetailsUtils;
 import com.cloud.utils.component.ComponentContext;
 import com.cloud.utils.component.ManagerBase;
 import com.cloud.utils.concurrency.NamedThreadFactory;
@@ -662,6 +665,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     LaunchPermissionDao launchPermissionDao;
     @Inject
     private UserDataDao userDataDao;
+    @Inject
+    private AutoScaleVmProfileDao autoScaleVmProfileDao;
     @Inject
     protected SnapshotHelper snapshotHelper;
     @Inject
@@ -1041,10 +1046,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
 
         String userData = cmd.getUserData();
-        String userDataDetails = null;
-        if (MapUtils.isNotEmpty(cmd.getUserdataDetails())) {
-            userDataDetails = cmd.getUserdataDetails().toString();
-        }
+        String userDataDetails = mergeUserDataDetails(cmd.getUserdataDetails(), userDataId, userVm);
         userData = finalizeUserData(userData, userDataId, template);
         userData = userDataManager.validateUserData(userData, cmd.getHttpMethod());
 
@@ -3099,10 +3101,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
         String userData = cmd.getUserData();
         Long userDataId = cmd.getUserdataId();
-        String userDataDetails = null;
-        if (MapUtils.isNotEmpty(cmd.getUserdataDetails())) {
-            userDataDetails = cmd.getUserdataDetails().toString();
-        }
+        String userDataDetails = mergeUserDataDetails(cmd.getUserdataDetails(), userDataId, userVm);
         userData = finalizeUserData(userData, userDataId, template);
         userData = userDataManager.validateUserData(userData, cmd.getHttpMethod());
 
@@ -10017,6 +10016,45 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
         _accountMgr.checkAccess(CallContext.current().getCallingAccount(), null, true, vm);
         return vm.getUserData();
+    }
+
+    /**
+     * Serializes the given userdata details, keeping the stored value of every sensitive param
+     * that the client sent back masked (as read from listVirtualMachines).
+     */
+    protected String mergeUserDataDetails(Map<String, String> details, Long userDataId, UserVm vm) {
+        if (MapUtils.isEmpty(details)) {
+            return null;
+        }
+        Long effectiveUserDataId = userDataId != null ? userDataId : (vm != null ? vm.getUserDataId() : null);
+        UserData userData = effectiveUserDataId != null ? userDataDao.findById(effectiveUserDataId) : null;
+        if (userData == null || vm == null) {
+            return details.toString();
+        }
+        return UserDataDetailsUtils.keepMaskedValues(details, vm.getUserDataDetails(),
+                UserDataDetailsUtils.splitParams(userData.getSensitiveParams())).toString();
+    }
+
+    @Override
+    @ActionEvent(eventType = EventTypes.EVENT_USER_DATA_DETAILS_VIEW, eventDescription = "revealing userdata details")
+    public String getUserDataDetails(Long vmId, Long autoScaleVmProfileId) {
+        Account caller = CallContext.current().getCallingAccount();
+        if (vmId != null) {
+            UserVmVO vm = _vmDao.findById(vmId);
+            if (vm == null) {
+                throw new InvalidParameterValueException("Unable to find virtual machine with ID " + vmId);
+            }
+            _accountMgr.checkAccess(caller, null, true, vm);
+            CallContext.current().setEventDetails("Instance: " + vm.getUuid());
+            return vm.getUserDataDetails();
+        }
+        AutoScaleVmProfileVO profile = autoScaleVmProfileDao.findById(autoScaleVmProfileId);
+        if (profile == null) {
+            throw new InvalidParameterValueException("Unable to find AutoScale Instance profile with ID " + autoScaleVmProfileId);
+        }
+        _accountMgr.checkAccess(caller, null, true, profile);
+        CallContext.current().setEventDetails("AutoScale Instance profile: " + profile.getUuid());
+        return profile.getUserDataDetails();
     }
 
     @Override

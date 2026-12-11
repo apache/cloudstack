@@ -61,6 +61,7 @@ import java.util.Map;
 import java.util.TimeZone;
 import java.util.UUID;
 
+import com.cloud.utils.UserDataDetailsUtils;
 import com.cloud.utils.db.SearchCriteria;
 import com.cloud.vm.dao.InstanceGroupVMMapDao;
 import org.apache.cloudstack.acl.ControlledEntity;
@@ -1368,6 +1369,52 @@ public class UserVmManagerImplTest {
         String finalUserdata = userVmManagerImpl.finalizeUserData(null, userDataId, template);
 
         Assert.assertEquals(templateUserData, finalUserdata);
+    }
+
+    @Test
+    public void mergeUserDataDetailsKeepsStoredValueOfMaskedSensitiveParam() {
+        UserDataVO userDataVO = Mockito.mock(UserDataVO.class);
+        when(userDataVO.getSensitiveParams()).thenReturn("PASS");
+        doReturn(userDataVO).when(userDataDao).findById(1L);
+        when(userVmVoMock.getUserDataDetails()).thenReturn("{PASS=secret, VER=17}");
+        Map<String, String> incoming = new LinkedHashMap<>();
+        incoming.put("PASS", UserDataDetailsUtils.MASK);
+        incoming.put("VER", "18");
+
+        Assert.assertEquals("{PASS=secret, VER=18}", userVmManagerImpl.mergeUserDataDetails(incoming, 1L, userVmVoMock));
+    }
+
+    @Test
+    public void mergeUserDataDetailsUsesVmUserDataWhenNoneGiven() {
+        UserDataVO userDataVO = Mockito.mock(UserDataVO.class);
+        when(userDataVO.getSensitiveParams()).thenReturn("PASS");
+        doReturn(userDataVO).when(userDataDao).findById(2L);
+        when(userVmVoMock.getUserDataId()).thenReturn(2L);
+        when(userVmVoMock.getUserDataDetails()).thenReturn("{PASS=secret}");
+        Map<String, String> incoming = new LinkedHashMap<>();
+        incoming.put("PASS", UserDataDetailsUtils.MASK);
+
+        Assert.assertEquals("{PASS=secret}", userVmManagerImpl.mergeUserDataDetails(incoming, null, userVmVoMock));
+    }
+
+    @Test
+    public void mergeUserDataDetailsEmpty() {
+        Assert.assertNull(userVmManagerImpl.mergeUserDataDetails(new HashMap<>(), 1L, userVmVoMock));
+    }
+
+    @Test
+    public void getUserDataDetailsOfVmChecksAccessAndReturnsUnmaskedValue() {
+        when(userVmVoMock.getUserDataDetails()).thenReturn("{PASS=secret}");
+
+        Assert.assertEquals("{PASS=secret}", userVmManagerImpl.getUserDataDetails(vmId, null));
+        Mockito.verify(accountManager).checkAccess(callerAccount, null, true, userVmVoMock);
+    }
+
+    @Test(expected = PermissionDeniedException.class)
+    public void getUserDataDetailsOfVmWithoutAccess() {
+        Mockito.doThrow(new PermissionDeniedException("denied")).when(accountManager).checkAccess(callerAccount, null, true, userVmVoMock);
+
+        userVmManagerImpl.getUserDataDetails(vmId, null);
     }
 
     @Test

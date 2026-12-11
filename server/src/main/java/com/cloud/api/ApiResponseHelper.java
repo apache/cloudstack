@@ -439,6 +439,7 @@ import com.cloud.user.dao.UserDataDao;
 import com.cloud.user.dao.UserStatisticsDao;
 import com.cloud.uservm.UserVm;
 import com.cloud.utils.Pair;
+import com.cloud.utils.UserDataDetailsUtils;
 import com.cloud.utils.crypt.DBEncryptionUtil;
 import com.cloud.utils.db.EntityManager;
 import com.cloud.utils.db.SearchBuilder;
@@ -3843,14 +3844,17 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
             }
         }
         response.setUserData(profile.getUserData());
+        String sensitiveParams = null;
         if (profile.getUserDataId() != null) {
             UserData userData = userDataDao.findById(profile.getUserDataId());
             if (userData != null) {
                 response.setUserDataId(userData.getUuid());
                 response.setUserDataName(userData.getName());
+                sensitiveParams = userData.getSensitiveParams();
             }
         }
-        response.setUserDataDetails(profile.getUserDataDetails());
+        response.setUserDataDetails(UserDataDetailsUtils.mask(profile.getUserDataDetails(), UserDataDetailsUtils.splitParams(sensitiveParams)));
+        response.setUserDataSensitiveParams(sensitiveParams);
         response.setOtherDeployParams(profile.getOtherDeployParamsList());
         response.setCounterParams(profile.getCounterParams());
         response.setExpungeVmGracePeriod(profile.getExpungeVmGracePeriod());
@@ -5221,6 +5225,7 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
     @Override
     public UserDataResponse createUserDataResponse(UserData userData) {
         UserDataResponse response = new UserDataResponse(userData.getUuid(), userData.getName(), userData.getUserData(), userData.getParams());
+        response.setSensitiveParams(userData.getSensitiveParams());
         populateOwner(response, userData);
         response.setHasAnnotation(annotationDao.hasAnnotations(userData.getUuid(), AnnotationService.EntityType.USER_DATA.name(),
                 _accountMgr.isRootAdmin(CallContext.current().getCallingAccount().getId())));

@@ -92,6 +92,7 @@ import com.cloud.user.UserStatisticsVO;
 import com.cloud.user.dao.UserDao;
 import com.cloud.user.dao.UserStatisticsDao;
 import com.cloud.uservm.UserVm;
+import com.cloud.utils.UserDataDetailsUtils;
 import com.cloud.utils.db.Filter;
 import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
@@ -560,7 +561,9 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
         if (userVm.getUserDataId() != null) {
             userVmResponse.setUserDataId(userVm.getUserDataUuid());
             userVmResponse.setUserDataName(userVm.getUserDataName());
-            userVmResponse.setUserDataDetails(userVm.getUserDataDetails());
+            String sensitiveParams = userVm.getUserDataSensitiveParams();
+            userVmResponse.setUserDataDetails(UserDataDetailsUtils.mask(userVm.getUserDataDetails(), UserDataDetailsUtils.splitParams(sensitiveParams)));
+            userVmResponse.setUserDataSensitiveParams(sensitiveParams);
             userVmResponse.setUserDataPolicy(userVm.getUserDataPolicy());
         }
 

@@ -436,6 +436,10 @@ public class UserVmResponse extends BaseResponseWithTagInformation implements Co
     @SerializedName(ApiConstants.USER_DATA_DETAILS) @Param(description = "List of variables and values for the variables declared in userdata", since = "4.18.0")
     private String userDataDetails;
 
+    @SerializedName(ApiConstants.USER_DATA_SENSITIVE_PARAMS)
+    @Param(description = "Comma separated list of userdata params whose values are masked in userdatadetails", since = "24.0.0")
+    private String userDataSensitiveParams;
+
     @SerializedName(ApiConstants.VNF_NICS)
     @Param(description = "NICs of the VNF appliance", since = "4.19.0")
     private List<VnfNicResponse> vnfNics;
@@ -1372,5 +1376,13 @@ public class UserVmResponse extends BaseResponseWithTagInformation implements Co
 
     public void setBackupProvider(String backupProvider) {
         this.backupProvider = backupProvider;
+    }
+
+    public String getUserDataSensitiveParams() {
+        return userDataSensitiveParams;
+    }
+
+    public void setUserDataSensitiveParams(String userDataSensitiveParams) {
+        this.userDataSensitiveParams = userDataSensitiveParams;
     }
 }

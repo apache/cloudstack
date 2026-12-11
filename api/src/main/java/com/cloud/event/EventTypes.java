@@ -124,6 +124,7 @@ public class EventTypes {
     public static final String EVENT_VM_RESETSSHKEY = "VM.RESETSSHKEY";
 
     public static final String EVENT_VM_RESETUSERDATA = "VM.RESETUSERDATA";
+    public static final String EVENT_USER_DATA_DETAILS_VIEW = "USERDATA.DETAILS.VIEW";
     public static final String EVENT_VM_MIGRATE = "VM.MIGRATE";
     public static final String EVENT_VM_MOVE = "VM.MOVE";
     public static final String EVENT_VM_RESTORE = "VM.RESTORE";

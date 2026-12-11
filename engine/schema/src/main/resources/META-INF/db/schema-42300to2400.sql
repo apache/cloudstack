@@ -424,3 +424,12 @@ CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.network_offerings', 'private_multiqu
 -- Add 'public_multiqueue_number' and 'private_gateway_multiqueue_number' columns to the 'cloud.vpc_offerings' table
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'public_multiqueue_number', 'INT DEFAULT NULL');
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'private_gateway_multiqueue_number', 'INT DEFAULT NULL');
+
+-- Userdata parameters whose values are masked in API responses
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.user_data', 'sensitive_params', 'varchar(4096) DEFAULT NULL COMMENT "comma-separated list of params whose values are sensitive" AFTER `params`');
+
+-- Allow revealing userdata details to the same roles allowed to get the Instance password
+INSERT INTO cloud.role_permissions (uuid, role_id, rule, permission, sort_order)
+SELECT uuid(), role_id, 'getUserDataDetails', permission, sort_order
+FROM cloud.role_permissions rp
+WHERE rule = 'getVMPassword' AND NOT EXISTS(SELECT 1 FROM cloud.role_permissions rp_ WHERE rp.role_id = rp_.role_id AND rp_.rule = 'getUserDataDetails');

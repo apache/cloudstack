@@ -151,7 +151,13 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
 
     private static final Pattern REGEX_PASSWORD_DETAILS_INDEX = Pattern.compile("details(\\[|%5B)\\d*(\\]|%5D)");
 
-    private static final Pattern REGEX_SESSION_KEY = Pattern.compile("sessionkey=[A-Za-z0-9_-]+");
+    // removes every userdatadetails[N].KEY=VALUE request param, as userdata variables may carry secrets
+    private static final Pattern REGEX_USER_DATA_DETAILS = Pattern.compile("(&|%26)?userdatadetails(\\[|%5B)\\d*(\\]|%5D)\\.[^=&\"\\\\]*?(=|%3D).*?(?=(%26|[&'\"]|$))");
+
+    // removes every "userdatadetails[N].KEY":"VALUE" property from a json object, escaped or not (e.g. async job cmdInfo)
+    private static final Pattern REGEX_USER_DATA_DETAILS_JSON = Pattern.compile("\\\\?\"userdatadetails\\[\\d*\\]\\.[^\"\\\\]*\\\\?\":\\s?\\\\?\".*?\\\\?\",?");
+
+    private static final Pattern REGEX_SESSION_KEY =Pattern.compile("sessionkey=[A-Za-z0-9_-]+");
 
     private static final Pattern REGEX_REDUNDANT_AND = Pattern.compile("(&|%26)(&|%26)+");
 
@@ -161,6 +167,8 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
         if (stringToClean != null) {
             cleanResult = REGEX_PASSWORD_QUERYSTRING.matcher(stringToClean).replaceAll("");
             cleanResult = REGEX_PASSWORD_JSON.matcher(cleanResult).replaceAll("");
+            cleanResult = REGEX_USER_DATA_DETAILS_JSON.matcher(cleanResult).replaceAll("");
+            cleanResult = REGEX_USER_DATA_DETAILS.matcher(cleanResult).replaceAll("");
             cleanResult = REGEX_SESSION_KEY.matcher(cleanResult).replaceAll("");
             final Matcher detailsMatcher = REGEX_PASSWORD_DETAILS.matcher(cleanResult);
             while (detailsMatcher.find()) {

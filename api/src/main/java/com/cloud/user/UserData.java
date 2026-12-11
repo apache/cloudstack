@@ -29,5 +29,8 @@ public interface UserData extends ControlledEntity, InternalIdentity, Identity {
     String getUserData();
 
     String getParams();
+
+    String getSensitiveParams();
+
     boolean isForCks();
 }

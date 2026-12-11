@@ -45,6 +45,7 @@ import com.cloud.storage.Storage.TemplateType;
 import com.cloud.storage.Volume;
 import com.cloud.user.Account;
 import com.cloud.util.StoragePoolTypeConverter;
+import com.cloud.utils.db.Encrypt;
 import com.cloud.utils.db.GenericDao;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachine.State;
@@ -474,8 +475,12 @@ public class UserVmJoinVO extends BaseViewWithTagInformationVO implements Contro
     @Column(name = "user_data_policy")
     private String userDataPolicy;
 
+    @Encrypt
     @Column(name = "user_data_details")
     private String userDataDetails;
+
+    @Column(name = "user_data_sensitive_params")
+    private String userDataSensitiveParams;
 
     transient String password;
 
@@ -1092,6 +1097,10 @@ public class UserVmJoinVO extends BaseViewWithTagInformationVO implements Contro
 
     public String getUserDataDetails() {
         return userDataDetails;
+    }
+
+    public String getUserDataSensitiveParams() {
+        return userDataSensitiveParams;
     }
 
     public String getArch() {

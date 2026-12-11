@@ -158,12 +158,15 @@ import com.cloud.user.AccountManager;
 import com.cloud.user.AccountService;
 import com.cloud.user.SSHKeyPairVO;
 import com.cloud.user.User;
+import com.cloud.user.UserData;
 import com.cloud.user.dao.AccountDao;
 import com.cloud.user.dao.SSHKeyPairDao;
 import com.cloud.user.dao.UserDao;
+import com.cloud.user.dao.UserDataDao;
 import com.cloud.uservm.UserVm;
 import com.cloud.utils.Pair;
 import com.cloud.utils.Ternary;
+import com.cloud.utils.UserDataDetailsUtils;
 import com.cloud.utils.component.ComponentContext;
 import com.cloud.utils.component.ManagerBase;
 import com.cloud.utils.concurrency.NamedThreadFactory;
@@ -222,6 +225,8 @@ public class AutoScaleManagerImpl extends ManagerBase implements AutoScaleManage
     LoadBalancerDao lbDao;
     @Inject
     AutoScaleVmProfileDao autoScaleVmProfileDao;
+    @Inject
+    UserDataDao userDataDao;
     @Inject
     AutoScalePolicyDao autoScalePolicyDao;
     @Inject
@@ -603,6 +608,20 @@ public class AutoScaleManagerImpl extends ManagerBase implements AutoScaleManage
         return profileVO;
     }
 
+    /**
+     * Serializes the given userdata details, keeping the stored value of every sensitive param sent back masked.
+     */
+    protected String mergeUserDataDetails(Map<String, String> details, Long userDataId, String storedDetails) {
+        if (MapUtils.isEmpty(details)) {
+            return null;
+        }
+        UserData userData = userDataId != null ? userDataDao.findById(userDataId) : null;
+        if (userData == null) {
+            return details.toString();
+        }
+        return UserDataDetailsUtils.keepMaskedValues(details, storedDetails, UserDataDetailsUtils.splitParams(userData.getSensitiveParams())).toString();
+    }
+
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_AUTOSCALEVMPROFILE_UPDATE, eventDescription = "updating autoscale vm profile")
     public AutoScaleVmProfile updateAutoScaleVmProfile(UpdateAutoScaleVmProfileCmd cmd) {
@@ -614,15 +633,13 @@ public class AutoScaleManagerImpl extends ManagerBase implements AutoScaleManage
         Map counterParamList = cmd.getCounterParamList();
         String userData = cmd.getUserData();
         Long userDataId = cmd.getUserDataId();
-        String userDataDetails = null;
-        if (MapUtils.isNotEmpty(cmd.getUserDataDetails())) {
-            userDataDetails = cmd.getUserDataDetails().toString();
-        }
         boolean userdataUpdate = userData != null || userDataId != null || MapUtils.isNotEmpty(cmd.getUserDataDetails());
 
         Integer expungeVmGracePeriod = cmd.getExpungeVmGracePeriod();
 
         AutoScaleVmProfileVO vmProfile = getEntityInDatabase(CallContext.current().getCallingAccount(), "Auto Scale Vm Profile", profileId, autoScaleVmProfileDao);
+        String userDataDetails = mergeUserDataDetails(cmd.getUserDataDetails(), userDataId != null ? userDataId : vmProfile.getUserDataId(),
+                vmProfile.getUserDataDetails());
 
         boolean physicalParameterUpdate = (templateId != null || autoscaleUserId != null || counterParamList != null
                 || otherDeployParams != null || expungeVmGracePeriod != null || userdataUpdate);
