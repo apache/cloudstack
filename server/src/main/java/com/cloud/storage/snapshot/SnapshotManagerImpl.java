@@ -286,6 +286,22 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
         return null;
     }
 
+    protected void validateClvmSnapshotPolicyBackupToSecondary(VolumeVO volume) {
+        if (volume.getPoolId() == null) {
+            return;
+        }
+        StoragePoolVO storagePool = _storagePoolDao.findById(volume.getPoolId());
+        if (storagePool != null) {
+            validateClvmSnapshotBackupToSecondary(storagePool.getPoolType(), isBackupSnapshotToSecondaryForZone(volume.getDataCenterId()));
+        }
+    }
+
+    protected void validateClvmSnapshotBackupToSecondary(StoragePoolType poolType, boolean backupSnapToSecondary) {
+        if (ClvmPoolManager.isClvmPoolType(poolType) && !backupSnapToSecondary) {
+            throw new InvalidParameterValueException(String.format("Snapshots of volumes on %s storage require backup to secondary storage: [%s] must be true and the zone must not be an Edge zone.", poolType, SnapshotInfo.BackupSnapshotAfterTakingSnapshot.key()));
+        }
+    }
+
     protected boolean isBackupSnapshotToSecondaryForZone(long zoneId) {
         if (Boolean.FALSE.equals(SnapshotInfo.BackupSnapshotAfterTakingSnapshot.value())) {
             return false;
@@ -1273,6 +1289,8 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
             }
         }
 
+        validateClvmSnapshotPolicyBackupToSecondary(volume);
+
         final List<Long> zoneIds = cmd.getZoneIds();
         VolumeInfo volumeInfo = volFactory.getVolume(volumeId);
         final List<Long> poolIds = snapshotHelper.addStoragePoolsForCopyToPrimary(volumeInfo, zoneIds, cmd.getStoragePoolIds(), cmd.useStorageReplication());
@@ -1649,8 +1667,9 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
         boolean backupSnapToSecondary = isBackupSnapshotToSecondaryForZone(volume.getDataCenterId());
 
         StoragePoolType poolType = volume.getStoragePoolType();
+        boolean isClvmNgIncrementalCandidate = StoragePoolType.CLVM_NG == poolType && backupSnapToSecondary && kvmIncrementalSnapshot.valueIn(clusterId);
 
-        updateSnapshotPayload(volume.getPoolId(), payload, isKvmAndFileBasedStorage, poolType, clusterId);
+        updateSnapshotPayload(volume.getPoolId(), payload, isKvmAndFileBasedStorage, isClvmNgIncrementalCandidate, clusterId);
 
         // NetApp ONTAP managed PRIMARY snapshots remain on primary/array storage (FlexVol).
         // They must not use secondary archive bookkeeping (postSnapshotDirectlyToSecondary) or a physical
@@ -1658,17 +1677,12 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
         boolean archiveSnapshotToSecondary = backupSnapToSecondary
                 && !isOntapManagedPrimaryLocationSnapshot(storagePool, payload);
 
-        if (isKvmAndFileBasedStorage && archiveSnapshotToSecondary) {
-            DataStore imageStore = snapshotSrv.findSnapshotImageStore(snapshot);
-            if (imageStore == null) {
-                throw new CloudRuntimeException(String.format("Could not find any secondary storage to allocate snapshot [%s].", snapshot));
-            }
-            snapshot.setImageStore(imageStore);
-        }
-
-
         snapshot.addPayload(payload);
         try {
+            if ((isKvmAndFileBasedStorage || isClvmNgIncrementalCandidate) && archiveSnapshotToSecondary) {
+                setImageStoreForSnapshot(snapshot);
+            }
+
             SnapshotStrategy snapshotStrategy = _storageStrategyFactory.getSnapshotStrategy(snapshot, SnapshotOperation.TAKE);
 
             if (snapshotStrategy == null) {
@@ -1681,7 +1695,7 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
             SnapshotInfo snapshotOnPrimary = snapshotStrategy.takeSnapshot(snapshot);
 
             if (archiveSnapshotToSecondary) {
-                if (!isKvmAndFileBasedStorage) {
+                if (!isKvmAndFileBasedStorage && !isClvmNgIncrementalCandidate) {
                     backupSnapshotToSecondary(payload.getAsyncBackup(), snapshotStrategy, snapshotOnPrimary, payload.getZoneIds(), payload.getStoragePoolIds());
                     if (!payload.getAsyncBackup() && ClvmPoolManager.isClvmPoolType(storagePool.getPoolType())) {
                         _snapshotStoreDao.removeBySnapshotStore(snapshotId, snapshotOnPrimary.getDataStore().getId(), snapshotOnPrimary.getDataStore().getRole());
@@ -1714,7 +1728,7 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
                 snapshotZoneDao.addSnapshotToZone(snapshotId, snapshot.getDataCenterId());
 
                 DataStoreRole dataStoreRole;
-                if (payload.getAsyncBackup() && archiveSnapshotToSecondary && !isKvmAndFileBasedStorage) {
+                if (payload.getAsyncBackup() && archiveSnapshotToSecondary && !isKvmAndFileBasedStorage && !isClvmNgIncrementalCandidate) {
                     dataStoreRole = DataStoreRole.Primary;
                 } else {
                     dataStoreRole = archiveSnapshotToSecondary ? snapshotHelper.getDataStoreRole(snapshot) : DataStoreRole.Primary;
@@ -1739,6 +1753,8 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
                     if (CollectionUtils.isNotEmpty(payload.getStoragePoolIds())) {
                         copyNewSnapshotToZonesOnPrimary(payload, snapshot);
                     }
+                } else if (isClvmNgIncrementalCandidate && archiveSnapshotToSecondary) {
+                    copyNewSnapshotToZones(snapshotId, snapshot.getDataCenterId(), payload.getZoneIds());
                 }
             } catch (Exception e) {
                 logger.debug("post process snapshot failed", e);
@@ -1761,6 +1777,14 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
             throw new CloudRuntimeException("Failed to create snapshot", e);
         }
         return snapshot;
+    }
+
+    private void setImageStoreForSnapshot(SnapshotInfo snapshot) {
+        DataStore imageStore = snapshotSrv.findSnapshotImageStore(snapshot);
+        if (imageStore == null) {
+            throw new CloudRuntimeException(String.format("Could not find any secondary storage to allocate snapshot [%s].", snapshot));
+        }
+        snapshot.setImageStore(imageStore);
     }
 
     /**
@@ -1913,7 +1937,7 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
         }
     }
 
-    private void updateSnapshotPayload(long storagePoolId, CreateSnapshotPayload payload, boolean isKvmAndFileBasedStorage, StoragePoolType poolType, Long clusterId) {
+    private void updateSnapshotPayload(long storagePoolId, CreateSnapshotPayload payload, boolean isKvmAndFileBasedStorage, boolean isClvmNgIncrementalCandidate, Long clusterId) {
         StoragePoolVO storagePoolVO = _storagePoolDao.findById(storagePoolId);
 
         if (storagePoolVO.isManaged()) {
@@ -1926,7 +1950,7 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
             payload.setLocationType(null);
         }
 
-        if (isKvmAndFileBasedStorage && kvmIncrementalSnapshot.valueIn(clusterId)) {
+        if ((isKvmAndFileBasedStorage && kvmIncrementalSnapshot.valueIn(clusterId)) || isClvmNgIncrementalCandidate) {
             payload.setKvmIncrementalSnapshot(true);
         }
     }
@@ -2101,6 +2125,9 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
 
         HypervisorType hypervisorType = HypervisorType.None;
         StoragePoolVO storagePool = _storagePoolDao.findById(volume.getDataStore().getId());
+        if (!Boolean.TRUE.equals(isFromVmSnapshot)) {
+            validateClvmSnapshotBackupToSecondary(storagePool.getPoolType(), isBackupSnapshotToSecondaryForZone(volume.getDataCenterId()));
+        }
         if (storagePool.getScope() == ScopeType.ZONE) {
             hypervisorType = storagePool.getHypervisor();
 
