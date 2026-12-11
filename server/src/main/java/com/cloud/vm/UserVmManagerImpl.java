@@ -1333,7 +1333,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         //UserVmVO vmInstance = _vmDao.findById(vmId);
         VMInstanceVO vmInstance = _vmInstanceDao.findById(vmId);
         if (vmInstance == null) {
-            throw Exceptions.invalidParameterValueException("unable to find an Instance with id " + vmId);
+            throw Exceptions.invalidParameterValueException("vm.upgrade.vm.not.found");
         } else if (!(vmInstance.getState().equals(State.Stopped))) {
             throw Exceptions.invalidParameterValueException("vm.upgrade.vm.not.right.state",
                     Map.of("instance", vmInstance,
