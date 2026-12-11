@@ -963,6 +963,16 @@ public class IpAddressManagerImpl extends ManagerBase implements IpAddressManage
         return PublicIp.createFromAddrAndVlan(addr, _vlanDao.findById(addr.getVlanId()));
     }
 
+    protected String getInsufficientAddressCapacityMessage(VlanType vlanUse, Network network, String requestedIp) {
+        if (vlanUse != VlanType.DirectAttached || network == null) {
+            return "Insufficient address capacity";
+        }
+        if (requestedIp != null) {
+            return String.format("Insufficient address capacity: the requested IP address %s is not available in the IP ranges of network %s", requestedIp, network.getName());
+        }
+        return String.format("Insufficient address capacity: no free IP address left in the IP ranges of network %s", network.getName());
+    }
+
     @Override
     public List<IPAddressVO> listAvailablePublicIps(final long dcId, final Long podId, final List<Long> vlanDbIds, final Account owner, final VlanType vlanUse, final Long guestNetworkId,
                                                     final boolean sourceNat, final boolean assign, final boolean allocate, final String requestedIp, final String requestedGateway, final boolean isSystem,
@@ -1108,13 +1118,13 @@ public class IpAddressManagerImpl extends ManagerBase implements IpAddressManage
 
         if (lockOneRow && addresses.isEmpty()) {
             if (podId != null) {
-                InsufficientAddressCapacityException ex = new InsufficientAddressCapacityException("Insufficient address capacity", Pod.class, podId);
+                InsufficientAddressCapacityException ex = new InsufficientAddressCapacityException(getInsufficientAddressCapacityMessage(vlanUse, network, requestedIp), Pod.class, podId);
                 // for now, we hardcode the table names, but we should ideally do a lookup for the tablename from the VO object.
                 ex.addProxyObject(ApiDBUtils.findPodById(podId).getUuid());
                 throw ex;
             }
             logger.warn(errorMessage.toString());
-            InsufficientAddressCapacityException ex = new InsufficientAddressCapacityException("Insufficient address capacity", DataCenter.class, dcId);
+            InsufficientAddressCapacityException ex = new InsufficientAddressCapacityException(getInsufficientAddressCapacityMessage(vlanUse, network, requestedIp), DataCenter.class, dcId);
             ex.addProxyObject(ApiDBUtils.findZoneById(dcId).getUuid());
             throw ex;
         }
