@@ -407,7 +407,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     public static final String WINDOWS_GUEST_CONVERSION_SUPPORTED_CHECK_CMD = "rpm -qa | grep -i virtio-win";
     public static final String UBUNTU_WINDOWS_GUEST_CONVERSION_SUPPORTED_CHECK_CMD = "dpkg -l virtio-win";
     public static final String UBUNTU_NBDKIT_PKG_CHECK_CMD = "dpkg -l nbdkit";
-    public static final String VDDK_AUTODETECT_PATH_CMD = "find / -type d -name 'vmware-vix-disklib-distrib' 2>/dev/null | head -n 1";
+    /** Where the CloudStack admin guide unpacks VDDK; used only when vddk.lib.dir is not set. */
+    public static final String VDDK_DEFAULT_LIB_DIR = "/opt/vmware-vddk/vmware-vix-disklib-distrib";
     public static final String NBDKIT_VDDK_DUMP_PLUGIN_CMD = "nbdkit vddk --dump-plugin";
     public static final String QEMU_IMG_SUPPORTED_CHECK_CMD = "qemu-img --version";
     public static final String QEMU_NBD_SUPPORTED_CHECK_CMD = "qemu-nbd --version";
@@ -1296,23 +1297,19 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
         setConvertInstanceEnv(convertEnvTmpDir, convertEnvVirtv2vTmpDir);
 
-        vddkLibDir = StringUtils.trimToNull(AgentPropertiesFileHandler.getPropertyValue(AgentProperties.VDDK_LIB_DIR));
-        if (StringUtils.isNotBlank(vddkLibDir) && !isVddkLibDirValid(vddkLibDir)) {
-            LOGGER.warn("Configured VDDK library dir [{}] is invalid (missing lib64/libvixDiskLib.so), attempting auto-detection", vddkLibDir);
-            vddkLibDir = null;
-        }
-        if (StringUtils.isBlank(vddkLibDir)) {
-            vddkLibDir = detectVddkLibDir();
-        }
-        if (StringUtils.isNotBlank(vddkLibDir)) {
-            LOGGER.info("Detected VDDK library dir: {}", vddkLibDir);
+        vddkLibDir = selectVddkLibDir(AgentPropertiesFileHandler.getPropertyValue(AgentProperties.VDDK_LIB_DIR));
+        if (isVddkLibDirValid(vddkLibDir)) {
+            LOGGER.info("Using VDDK library dir: {}", vddkLibDir);
+            vddkVersion = detectVddkVersion(vddkLibDir);
+            if (StringUtils.isNotBlank(vddkVersion)) {
+                LOGGER.info("Detected usable VMware VDDK library version: {}", vddkVersion);
+            }
+        } else if (vddkLibDir != null) {
+            // Kept rather than cleared: the VDDK support checks validate the directory each time, so a library
+            // installed there later is used without changing agent.properties.
+            LOGGER.warn("Configured VDDK library dir [{}] is invalid (missing lib64/libvixDiskLib.so); VDDK conversion is unavailable until the library is installed there", vddkLibDir);
         } else {
-            LOGGER.warn("Could not detect a valid VDDK library dir; VDDK conversion will be unavailable");
-        }
-
-        vddkVersion = detectVddkVersion(vddkLibDir);
-        if (StringUtils.isNotBlank(vddkVersion)) {
-            LOGGER.info("Detected usable VMware VDDK library version: {}", vddkVersion);
+            LOGGER.info("{} is not set and {} has no VDDK library; VDDK conversion will be unavailable", AgentProperties.VDDK_LIB_DIR.getName(), VDDK_DEFAULT_LIB_DIR);
         }
 
         vddkTransports = StringUtils.trimToNull(
@@ -6585,23 +6582,24 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         return libs != null && libs.length > 0;
     }
 
+    /**
+     * The VDDK library directory to use: the configured one, else {@link #VDDK_DEFAULT_LIB_DIR} if the library is
+     * there. The filesystem is never searched (#14585): a search can take minutes and can find stray copies.
+     */
+    protected String selectVddkLibDir(String configuredVddkLibDir) {
+        String configured = StringUtils.trimToNull(configuredVddkLibDir);
+        if (configured != null) {
+            return configured;
+        }
+        return isVddkLibDirValid(VDDK_DEFAULT_LIB_DIR) ? VDDK_DEFAULT_LIB_DIR : null;
+    }
+
     protected String resolveVddkLibDir(String overriddenVddkLibDir) {
         String effectiveVddkLibDir = StringUtils.trimToNull(overriddenVddkLibDir);
         if (StringUtils.isBlank(effectiveVddkLibDir)) {
             effectiveVddkLibDir = StringUtils.trimToNull(vddkLibDir);
         }
-        if (StringUtils.isBlank(effectiveVddkLibDir) || !isVddkLibDirValid(effectiveVddkLibDir)) {
-            effectiveVddkLibDir = detectVddkLibDir();
-        }
         return effectiveVddkLibDir;
-    }
-
-    protected String detectVddkLibDir() {
-        String detectedPath = StringUtils.trimToNull(Script.runSimpleBashScript(VDDK_AUTODETECT_PATH_CMD));
-        if (StringUtils.isNotBlank(detectedPath) && isVddkLibDirValid(detectedPath)) {
-            return detectedPath;
-        }
-        return null;
     }
 
     protected String detectVddkVersion() {

@@ -925,6 +925,8 @@ public class AgentProperties{
     /**
      * Path to the VDDK library directory on the KVM conversion host, used when converting VMs from VMware to KVM via VDDK.
      * This directory is passed to virt-v2v as <code>-io vddk-libdir=&lt;path&gt;</code>.
+     * The agent does not search for the library; when this is not set it only checks
+     * <code>/opt/vmware-vddk/vmware-vix-disklib-distrib</code>.
      * Data type: String.<br>
      * Default value: <code>null</code>
      */
