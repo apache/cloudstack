@@ -6358,12 +6358,15 @@ class BackupRepository:
         cmd.id = self.id
         return (apiclient.deleteBackupRepository(cmd))
 
-    def update(self, apiclient, crosszoneinstancecreation):
+    def update(self, apiclient, crosszoneinstancecreation=None, mountopts=None):
         """Update backup repository"""
 
         cmd = updateBackupRepository.updateBackupRepositoryCmd()
         cmd.id = self.id
-        cmd.crosszoneinstancecreation = crosszoneinstancecreation
+        if crosszoneinstancecreation is not None:
+            cmd.crosszoneinstancecreation = crosszoneinstancecreation
+        if mountopts is not None:
+            cmd.mountopts = mountopts
         return (apiclient.updateBackupRepository(cmd))
 
     def list(self, apiclient):

@@ -224,6 +224,47 @@ class TestNASBackupAndRecovery(cloudstackTestCase):
         self.backup_offering.removeOffering(self.apiclient, self.vm.id)
 
     @attr(tags=["advanced", "backup"], required_hardware="true")
+    def test_vm_backup_restore_with_whitespace_in_mount_options(self):
+        """
+        Back up, restore and delete a VM when the repository's mount options carry stray
+        whitespace, such as "timeo=600 ". The options are stored as given, so they must be
+        trimmed before they reach mount (#14013).
+        """
+        self.backup_repository.update(self.apiclient, mountopts="timeo=600 ")
+        self.backup_offering.assignOffering(self.apiclient, self.vm.id)
+        try:
+            ssh_client_vm = self.vm.get_ssh_client(reconnect=True)
+            ssh_client_vm.execute("touch /root/marker_mountopts.txt")
+            time.sleep(5)
+
+            Backup.create(self.apiclient, self.vm.id, "mountopts_whitespace")
+            backups = Backup.list(self.apiclient, self.vm.id)
+            self.assertEqual(len(backups), 1, "There should exist only one backup for the VM")
+            backup = backups[0]
+
+            # Remove the marker, restore the backup and check that the marker is back
+            ssh_client_vm.execute("rm -f /root/marker_mountopts.txt")
+            self.vm.stop(self.apiclient, forced=True)
+            Backup.restoreVM(self.apiclient, backup.id)
+            self.vm.start(self.apiclient)
+
+            ssh_client_vm = self.vm.get_ssh_client(reconnect=True)
+            result = ssh_client_vm.execute("ls /root/marker_mountopts.txt")
+            self.assertIn("marker_mountopts.txt", result[0],
+                          "The restored VM should have the file that was present at backup time")
+
+            Backup.delete(self.apiclient, backup.id)
+            backups = Backup.list(self.apiclient, self.vm.id)
+            self.assertEqual(backups, None, "There should not exist any backup for the VM")
+        finally:
+            # Leave the VM running for the other tests, even if the restore failed
+            vms = VirtualMachine.list(self.apiclient, id=self.vm.id)
+            if vms and vms[0].state == "Stopped":
+                self.vm.start(self.apiclient)
+            self.backup_offering.removeOffering(self.apiclient, self.vm.id)
+            self.backup_repository.update(self.apiclient, mountopts="")
+
+    @attr(tags=["advanced", "backup"], required_hardware="true")
     def test_vm_backup_create_vm_from_backup(self):
         """
         Test creating a new VM from a backup
