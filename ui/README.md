@@ -25,6 +25,9 @@ A modern role-based progressive CloudStack UI based on Vue.js and Ant Design.
 
 ## Getting Started
 
+Building the UI requires Node.js 18 or later. Distribution-provided packages
+may be older (for example the EL8 default module stream), so check `node -v`.
+
 Install node: (Debian/Ubuntu)
 
     curl -sL https://deb.nodesource.com/setup_24.x | sudo -E bash -
@@ -62,10 +65,6 @@ To configure https, you may use `.env.local.https.example`.
 To use the community Simulator QA server you can do this:
 
     echo "CS_URL=https://qa.cloudstack.cloud" > .env.local
-
-This may be required for newer npm versions:
-
-    export NODE_OPTIONS=--openssl-legacy-provider
 
 Build and run:
 
