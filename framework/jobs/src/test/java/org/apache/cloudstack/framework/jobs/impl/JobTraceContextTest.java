@@ -18,24 +18,31 @@ package org.apache.cloudstack.framework.jobs.impl;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.util.Date;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.cloudstack.context.LogContext;
 import org.apache.cloudstack.framework.jobs.AsyncJob;
 import org.apache.cloudstack.jobs.JobInfo;
+import org.apache.cloudstack.trace.TraceContextCarrier;
 import org.apache.logging.log4j.ThreadContext;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.mockito.Mockito;
 
 import com.google.gson.Gson;
 
+import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.StatusCode;
@@ -44,14 +51,19 @@ import io.opentelemetry.api.trace.TraceState;
 import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
+import io.opentelemetry.sdk.testing.junit4.OpenTelemetryRule;
+import io.opentelemetry.sdk.trace.data.LinkData;
+import io.opentelemetry.sdk.trace.data.SpanData;
 
-/** Runs without an OpenTelemetry SDK: span contexts are built by hand. */
 public class JobTraceContextTest {
 
     private static final String TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
     private static final String SPAN_ID = "00f067aa0ba902b7";
     private static final String OTHER_TRACE_ID = "d75597dcda4f6e7b9c1a2b3c4d5e6f70";
     private static final String OTHER_SPAN_ID = "aabbccddeeff0011";
+
+    @Rule
+    public final OpenTelemetryRule otel = OpenTelemetryRule.create();
 
     @Before
     public void setUp() {
@@ -71,10 +83,27 @@ public class JobTraceContextTest {
 
     /** Context JSON as {@link JobTraceContext#capture} stores it when the given span submitted the job. */
     private static String storedContext(String traceId, String spanId) {
+        return storedContext(traceId, spanId, 0);
+    }
+
+    private static String storedContext(String traceId, String spanId, long submittedMs) {
         Map<String, String> ctx = new HashMap<>();
         Context parent = Context.root().with(Span.wrap(SpanContext.create(traceId, spanId, TraceFlags.getSampled(), TraceState.getDefault())));
         W3CTraceContextPropagator.getInstance().inject(parent, ctx, Map::put);
+        if (submittedMs > 0) {
+            ctx.put(JobTraceContext.SUBMIT_TIME_MS, String.valueOf(submittedMs));
+        }
         return new Gson().toJson(ctx);
+    }
+
+    private SpanData span(String name) {
+        return otel.getSpans().stream().filter(s -> s.getName().equals(name)).findFirst().orElseThrow(AssertionError::new);
+    }
+
+    private static Span start(AsyncJob job, String mode) {
+        Span span = JobTraceContext.startJobSpanSafely(job, () -> mode);
+        span.end();
+        return span;
     }
 
     private static String storedTraceId(String contextJson) {
@@ -90,16 +119,19 @@ public class JobTraceContextTest {
     }
 
     @Test
-    public void captureStoresLogContextAndSampledTraceContext() {
+    public void captureStoresLogContextSubmitTimeAndSampledTraceContext() {
         LogContext.current().putContextParameter(LogContext.TRACEID_KEY, "request-trace");
         AsyncJobVO job = new AsyncJobVO();
+        long before = System.currentTimeMillis();
         try (Scope ignored = activate(TRACE_ID, SPAN_ID, TraceFlags.getSampled())) {
             JobTraceContext.capture(job);
         }
 
         Map<String, String> stored = JobTraceContext.parse(job.getContextJson());
         assertEquals("request-trace", stored.get(LogContext.TRACEID_KEY));
-        assertEquals("00-" + TRACE_ID + "-" + SPAN_ID + "-01", stored.get(JobTraceContext.TRACEPARENT));
+        long submitted = Long.parseLong(stored.get(JobTraceContext.SUBMIT_TIME_MS));
+        assertTrue(submitted >= before && submitted <= System.currentTimeMillis());
+        assertEquals("00-" + TRACE_ID + "-" + SPAN_ID + "-01", stored.get(TraceContextCarrier.TRACEPARENT));
 
         SpanContext parent = Span.fromContext(JobTraceContext.extract(job.getContextJson())).getSpanContext();
         assertEquals(TRACE_ID, parent.getTraceId());
@@ -114,7 +146,7 @@ public class JobTraceContextTest {
         try (Scope ignored = activate(TRACE_ID, SPAN_ID, TraceFlags.getDefault())) {
             JobTraceContext.capture(job);
         }
-        assertNull(JobTraceContext.parse(job.getContextJson()).get(JobTraceContext.TRACEPARENT));
+        assertNull(JobTraceContext.parse(job.getContextJson()).get(TraceContextCarrier.TRACEPARENT));
         assertEquals("request-trace", JobTraceContext.parse(job.getContextJson()).get(LogContext.TRACEID_KEY));
     }
 
@@ -125,6 +157,7 @@ public class JobTraceContextTest {
             JobTraceContext.capture(job);
         }
         assertEquals(TRACE_ID, storedTraceId(job.getContextJson()));
+        assertTrue(JobTraceContext.submittedAtMs(job) > 1L);
 
         AsyncJobVO notSampled = job(storedContext(OTHER_TRACE_ID, OTHER_SPAN_ID));
         JobTraceContext.capture(notSampled);
@@ -150,7 +183,8 @@ public class JobTraceContextTest {
     @Test
     public void tracingKeysAreNotLogFields() {
         Map<String, String> ctx = JobTraceContext.parse(storedContext(TRACE_ID, SPAN_ID));
-        ctx.put(JobTraceContext.TRACESTATE, "k=v");
+        ctx.put(TraceContextCarrier.TRACESTATE, "k=v");
+        ctx.put(JobTraceContext.SUBMIT_TIME_MS, "1000");
         ctx.put(LogContext.TRACEID_KEY, "request-trace");
         JobTraceContext.removeTracingKeys(ctx);
         Map<String, String> expected = new HashMap<>();
@@ -160,22 +194,133 @@ public class JobTraceContextTest {
     }
 
     @Test
+    public void aSubmitTimeThatIsNotALongFallsBackToCreated() {
+        AsyncJobVO job = new AsyncJobVO();
+        job.setCreated(new Date(1_000_000L));
+        job.setContextJson("{\"queuedms\":\"99999999999999999999\"}");
+        assertEquals("an overflowing value must not throw into the job", 1_000_000L, JobTraceContext.submittedAtMs(job));
+        job.setContextJson("{\"queuedms\":\"12x\"}");
+        assertEquals(1_000_000L, JobTraceContext.submittedAtMs(job));
+    }
+
+    @Test
+    public void submitTimePrefersTheMillisecondValueOverCreated() {
+        AsyncJobVO job = new AsyncJobVO();
+        assertEquals(-1L, JobTraceContext.submittedAtMs(job));
+        job.setCreated(new Date(1_000_000L));
+        assertEquals(1_000_000L, JobTraceContext.submittedAtMs(job));
+        job.setContextJson("{\"queuedms\":\"1000789\",\"logcontextid\":\"abc\"}");
+        assertEquals(1_000_789L, JobTraceContext.submittedAtMs(job));
+    }
+
+    @Test
     public void jobSpanParentIsTheStoredContextNotTheExecutingThread() {
-        // no SDK: the API's no-op tracer propagates the parent's span context, which shows which parent was used
         AsyncJobVO stored = job(storedContext(TRACE_ID, SPAN_ID));
         AsyncJobVO none = job(null);
         try (Scope ignored = activate(OTHER_TRACE_ID, OTHER_SPAN_ID, TraceFlags.getSampled())) {
-            assertEquals(TRACE_ID, JobTraceContext.startJobSpanSafely(stored).getSpanContext().getTraceId());
-            assertFalse("without a stored context the job span is a root, not a child of the dispatching thread",
-                    JobTraceContext.startJobSpanSafely(none).getSpanContext().isValid());
+            assertEquals(TRACE_ID, start(stored, "parent").getSpanContext().getTraceId());
+            assertNotEquals("without a stored context the job span is a root, not a child of the dispatching thread",
+                    OTHER_TRACE_ID, start(none, "parent").getSpanContext().getTraceId());
         }
+        for (SpanData span : otel.getSpans()) {
+            assertNotEquals(OTHER_SPAN_ID, span.getParentSpanId());
+        }
+    }
+
+    @Test
+    public void queueWaitIsASiblingThatStartsAtSubmitTime() {
+        long submitted = System.currentTimeMillis() - 5_000;
+        start(job(storedContext(TRACE_ID, SPAN_ID, submitted)), "parent");
+
+        SpanData job = span("job.execute DeployVMCmd");
+        SpanData queueWait = span("job.queue_wait");
+        assertEquals(SPAN_ID, job.getParentSpanId());
+        assertEquals("sibling of the job span, so it does not start before its parent", SPAN_ID, queueWait.getParentSpanId());
+        assertEquals(TimeUnit.MILLISECONDS.toNanos(submitted), queueWait.getStartEpochNanos());
+        assertEquals(job.getStartEpochNanos(), queueWait.getEndEpochNanos());
+        assertTrue(job.getAttributes().get(AttributeKey.longKey("cloudstack.job.queue_wait_ms")) >= 5_000);
+        assertEquals(false, job.getAttributes().get(AttributeKey.booleanKey("cloudstack.job.wakeup")));
+    }
+
+    @Test
+    public void noQueueWaitSpanWithoutParentForFutureSubmitTimeOrOnWakeup() {
+        start(job("{\"queuedms\":\"1000\"}"), "parent");
+        start(job(storedContext(TRACE_ID, SPAN_ID, System.currentTimeMillis() + 60_000)), "parent");
+        AsyncJobVO wakeup = job(storedContext(TRACE_ID, SPAN_ID, 1000L));
+        wakeup.setPendingSignals(AsyncJob.Constants.SIGNAL_MASK_WAKEUP);
+        assertTrue(JobTraceContext.isWakeupRun(wakeup));
+        start(wakeup, "parent");
+
+        assertEquals(3, otel.getSpans().size());
+        assertTrue(otel.getSpans().stream().allMatch(s -> s.getName().startsWith("job.execute")));
+        assertFalse(JobTraceContext.isWakeupRun(new AsyncJobVO()));
+    }
+
+    @Test
+    public void linkModeStartsANewTraceLinkedToTheSubmitter() {
+        start(job(storedContext(TRACE_ID, SPAN_ID, System.currentTimeMillis() - 5_000)), " LINK ");
+
+        assertEquals(1, otel.getSpans().size());
+        SpanData job = otel.getSpans().get(0);
+        assertFalse(job.getParentSpanContext().isValid());
+        assertNotEquals(TRACE_ID, job.getTraceId());
+        List<LinkData> links = job.getLinks();
+        assertEquals(1, links.size());
+        assertEquals(TRACE_ID, links.get(0).getSpanContext().getTraceId());
+        assertEquals(SPAN_ID, links.get(0).getSpanContext().getSpanId());
+        assertTrue("the wait stays available as an attribute",
+                job.getAttributes().get(AttributeKey.longKey("cloudstack.job.queue_wait_ms")) >= 5_000);
+    }
+
+    @Test
+    public void parentModeAndUnknownModesKeepTheSubmitterAsParent() {
+        for (String mode : new String[] {"parent", "", null, "something"}) {
+            start(job(storedContext(TRACE_ID, SPAN_ID)), mode);
+        }
+        assertEquals(4, otel.getSpans().size());
+        for (SpanData span : otel.getSpans()) {
+            assertEquals(SPAN_ID, span.getParentSpanId());
+            assertTrue(span.getLinks().isEmpty());
+        }
+    }
+
+    @Test
+    public void theModeIsOnlyReadForJobsWithAStoredContext() {
+        AtomicReference<Boolean> read = new AtomicReference<>(false);
+        JobTraceContext.startJobSpanSafely(job(null), () -> {
+            read.set(true);
+            return "link";
+        }).end();
+        assertFalse(read.get());
+        assertTrue(otel.getSpans().get(0).getLinks().isEmpty());
+    }
+
+    @Test
+    public void aModeThatCannotBeReadDoesNotStopTheJob() {
+        Span span = JobTraceContext.startJobSpanSafely(job(storedContext(TRACE_ID, SPAN_ID)), () -> {
+            throw new RuntimeException("db down");
+        });
+        assertFalse(span.getSpanContext().isValid());
     }
 
     @Test
     public void startJobSpanSafelyNeverThrows() {
         AsyncJob job = Mockito.mock(AsyncJob.class);
         Mockito.when(job.getContextJson()).thenThrow(new RuntimeException("db down"));
-        assertFalse(JobTraceContext.startJobSpanSafely(job).getSpanContext().isValid());
+        assertFalse(JobTraceContext.startJobSpanSafely(job, () -> "parent").getSpanContext().isValid());
+    }
+
+    @Test
+    public void aCancelledJobIsAFailedSpanInTheSubmittersTrace() {
+        JobTraceContext.recordCancelled(job(storedContext(TRACE_ID, SPAN_ID, 1000L)), "restart");
+        JobTraceContext.recordCancelled(job("not json"), "restart");
+        JobTraceContext.recordCancelled(job(null), "restart");
+
+        assertEquals(1, otel.getSpans().size());
+        SpanData cancelled = span("job.cancelled DeployVMCmd");
+        assertEquals(SPAN_ID, cancelled.getParentSpanId());
+        assertEquals(StatusCode.ERROR, cancelled.getStatus().getStatusCode());
+        assertEquals("restart", cancelled.getAttributes().get(AttributeKey.stringKey("cloudstack.job.cancel_reason")));
     }
 
     @Test

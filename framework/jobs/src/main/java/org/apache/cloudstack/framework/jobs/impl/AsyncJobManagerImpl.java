@@ -137,6 +137,10 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
     private static final ConfigKey<Boolean> HidePassword = new ConfigKey<Boolean>("Advanced", Boolean.class, "log.hide.password", "true", "If set to true, the password is hidden", true, ConfigKey.Scope.Global);
     public static final ConfigKey<Integer> ApiJobPoolSize = new ConfigKey<>("Advanced", Integer.class, "api.job.pool.size", "50",
         "Minimum size of the API job executor thread pool. Actual size is the max of this value and db.cloud.maxActive / 2.", false, ConfigKey.Scope.Global);
+    public static final ConfigKey<String> JobTraceMode = new ConfigKey<>("Advanced", String.class, "async.job.trace.mode", "parent",
+        "How the span of an async job relates to the request or job that submitted it, with the OpenTelemetry Java agent attached: " +
+        "'parent' makes it a child of the submitter, so that an operation and all its jobs are one trace; 'link' starts a new " +
+        "trace for every job, with a span link to the submitter, for smaller traces.", true, ConfigKey.Kind.Select, "parent,link");
     public static final ConfigKey<Integer> WorkJobPoolSize = new ConfigKey<>("Advanced", Integer.class, "work.job.pool.size", "50",
         "Minimum size of the Worker job executor thread pool. Actual size is the max of this value and db.cloud.maxActive * 2 / 3.", false, ConfigKey.Scope.Global);
 
@@ -212,7 +216,7 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
 
     @Override
     public ConfigKey<?>[] getConfigKeys() {
-        return new ConfigKey<?>[] {JobExpireMinutes, JobCancelThresholdMinutes, VmJobLockTimeout, HidePassword, ApiJobPoolSize, WorkJobPoolSize};
+        return new ConfigKey<?>[] {JobExpireMinutes, JobCancelThresholdMinutes, VmJobLockTimeout, HidePassword, ApiJobPoolSize, WorkJobPoolSize, JobTraceMode};
     }
 
     @Override
@@ -654,7 +658,7 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
                     ThreadContext.push("job-" + job.getId());
                 }
                 ThreadContext.put("logcontextid", logContext);
-                Span jobSpan = JobTraceContext.startJobSpanSafely(job);
+                Span jobSpan = JobTraceContext.startJobSpanSafely(job, JobTraceMode::value);
                 try (Scope ignored = JobTraceContext.makeCurrentIfRecording(jobSpan)) {
                     super.run();
                 } catch (RuntimeException | Error e) {
@@ -1230,6 +1234,7 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
                             logger.debug("Cancel left-over job-" + job.getId());
                         }
                         cleanupResources(job);
+                        JobTraceContext.recordCancelled(job, "management server restart or shutdown (msid " + msid + ")");
                         job.setStatus(JobInfo.Status.FAILED);
                         job.setResultCode(ApiErrorCode.INTERNAL_ERROR.getHttpCode());
                         job.updateResultWithEncryptionIfNeeded("job cancelled because of management server restart or shutdown");

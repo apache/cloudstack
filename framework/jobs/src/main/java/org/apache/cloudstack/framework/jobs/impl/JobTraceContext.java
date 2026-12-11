@@ -19,12 +19,15 @@ package org.apache.cloudstack.framework.jobs.impl;
 import java.lang.reflect.Type;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 import org.apache.cloudstack.context.LogContext;
 import org.apache.cloudstack.framework.jobs.AsyncJob;
 import org.apache.cloudstack.jobs.JobInfo;
+import org.apache.cloudstack.trace.TraceContextCarrier;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -39,35 +42,26 @@ import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
-import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
-import io.opentelemetry.context.propagation.TextMapGetter;
 
 /**
  * Carries the W3C trace context across the async job boundary. Jobs run on whichever thread dispatches them,
  * so the submitter's context is stored in {@code async_job.context} and used as the explicit parent of the
- * job's {@code job.execute <Cmd>} span. Without the OpenTelemetry Java agent only the log context is stored.
+ * job's {@code job.execute <Cmd>} span. Without the OpenTelemetry Java agent only the log context and the submit time are stored.
  */
 public final class JobTraceContext {
     private static final Logger LOGGER = LogManager.getLogger(JobTraceContext.class);
     private static final Type MAP_TYPE = new TypeToken<Map<String, String>>() { }.getType();
     private static final String INSTRUMENTATION = "org.apache.cloudstack.framework.jobs";
 
-    static final String TRACEPARENT = "traceparent";
-    static final String TRACESTATE = "tracestate";
+    /** {@code async.job.trace.mode}: the job span is a child of the span that submitted the job. */
+    static final String MODE_PARENT = "parent";
+    /** {@code async.job.trace.mode}: the job span starts a new trace, with a span link to the submitter. */
+    static final String MODE_LINK = "link";
 
-    private static final TextMapGetter<Map<String, String>> GETTER = new TextMapGetter<Map<String, String>>() {
-        @Override
-        public Iterable<String> keys(Map<String, String> carrier) {
-            return carrier.keySet();
-        }
-
-        @Override
-        public String get(Map<String, String> carrier, String key) {
-            return carrier == null ? null : carrier.get(key);
-        }
-    };
+    /** Submit time in epoch milliseconds; {@code async_job.created} only has second resolution. */
+    static final String SUBMIT_TIME_MS = "queuedms";
 
     private JobTraceContext() {
     }
@@ -92,14 +86,15 @@ public final class JobTraceContext {
     /** Removes the tracing keys, so they do not become log fields when the job's log context is restored. */
     static void removeTracingKeys(Map<String, String> context) {
         if (context != null) {
-            context.remove(TRACEPARENT);
-            context.remove(TRACESTATE);
+            context.remove(TraceContextCarrier.TRACEPARENT);
+            context.remove(TraceContextCarrier.TRACESTATE);
+            context.remove(SUBMIT_TIME_MS);
         }
     }
 
     /**
-     * Called right before a job (API or VM work job) is persisted: stores the submitting thread's log context
-     * and, if the current span is sampled, its W3C trace context. Work jobs bypass AsyncJobDaoImpl.persist.
+     * Called right before a job (API or VM work job) is persisted: stores the submitting thread's log context,
+     * the submit time and, if the current span is sampled, its W3C trace context. Work jobs bypass AsyncJobDaoImpl.persist.
      */
     static void capture(AsyncJob job) {
         if (!(job instanceof AsyncJobVO)) {
@@ -117,9 +112,8 @@ public final class JobTraceContext {
                 }
             }
             removeTracingKeys(ctx);
-            if (Span.current().getSpanContext().isSampled()) {
-                W3CTraceContextPropagator.getInstance().inject(Context.current(), ctx, Map::put);
-            }
+            ctx.put(SUBMIT_TIME_MS, String.valueOf(System.currentTimeMillis()));
+            TraceContextCarrier.injectCurrent(ctx);
             vo.setContextJson(new Gson().toJson(ctx));
         } catch (RuntimeException e) {
             LOGGER.debug("Unable to store the trace context of job {}: {}", job.getId(), e.toString());
@@ -136,11 +130,24 @@ public final class JobTraceContext {
 
     /** Parent context stored with the job, or {@code null} if none was stored. */
     static Context extract(String json) {
-        Map<String, String> ctx = parse(json);
-        if (!ctx.containsKey(TRACEPARENT)) {
-            return null;
+        return TraceContextCarrier.extract(parse(json));
+    }
+
+    /**
+     * A job run again after a wakeup signal (it waited for joined jobs): its submit time is from the first run,
+     * so it has no queue wait to report.
+     */
+    static boolean isWakeupRun(AsyncJob job) {
+        return (job.getPendingSignals() & AsyncJob.Constants.SIGNAL_MASK_WAKEUP) != 0;
+    }
+
+    /** When the job was submitted (ms), from the stored context, else {@code created} (1 s resolution), else -1. */
+    static long submittedAtMs(AsyncJob job) {
+        long ms = NumberUtils.toLong(parse(job.getContextJson()).get(SUBMIT_TIME_MS), -1);
+        if (ms > 0) {
+            return ms;
         }
-        return W3CTraceContextPropagator.getInstance().extract(Context.root(), ctx, GETTER);
+        return job.getCreated() == null ? -1 : job.getCreated().getTime();
     }
 
     /** Executors must not hand the submitting thread's context to a job: its parent comes from the stored context. */
@@ -148,19 +155,33 @@ public final class JobTraceContext {
         return Context.root().wrap(r);
     }
 
-    /** Tracing must never stop a job: if the span cannot be started the job runs untraced. */
-    static Span startJobSpanSafely(AsyncJob job) {
+    /**
+     * Tracing must never stop a job: if the span cannot be started (stored context, {@code mode} setting) the job
+     * runs untraced. {@code mode} ({@link #MODE_PARENT} or {@link #MODE_LINK}) is only read for a job with a stored context.
+     */
+    static Span startJobSpanSafely(AsyncJob job, Supplier<String> mode) {
         try {
-            return startJobSpan(job, tracer());
+            return startJobSpan(job, mode);
         } catch (RuntimeException e) {
             LOGGER.debug("Unable to start the span of job {}, running it untraced: {}", job.getId(), e.toString());
             return Span.getInvalid();
         }
     }
 
-    /** {@code job.execute <Cmd>} span whose parent is the stored context, never the executing thread's. */
-    static Span startJobSpan(AsyncJob job, Tracer tracer) {
-        Context parent = extract(job.getContextJson());
+    static boolean isLinkMode(String mode) {
+        return MODE_LINK.equalsIgnoreCase(StringUtils.trimToEmpty(mode));
+    }
+
+    /**
+     * {@code job.execute <Cmd>} span whose parent is the stored context, never the executing thread's (in link mode a
+     * new trace with a span link to it). With a stored parent and a known submit time not in the future (another
+     * management server's clock), a {@code job.queue_wait} sibling span from submit to now is recorded.
+     */
+    static Span startJobSpan(AsyncJob job, Supplier<String> mode) {
+        Tracer tracer = tracer();
+        Context stored = extract(job.getContextJson());
+        boolean link = stored != null && isLinkMode(mode.get());
+        Context parent = link ? null : stored;
         String cmd = StringUtils.defaultString(job.getCmd());
 
         SpanBuilder builder = tracer.spanBuilder("job.execute " + shortName(cmd)).setSpanKind(SpanKind.INTERNAL);
@@ -168,6 +189,9 @@ public final class JobTraceContext {
             builder.setParent(parent);
         } else {
             builder.setNoParent();
+        }
+        if (link) {
+            builder.addLink(Span.fromContext(stored).getSpanContext());
         }
         builder.setAttribute("cloudstack.job.id", job.getId());
         if (StringUtils.isNotBlank(job.getUuid())) {
@@ -178,7 +202,25 @@ public final class JobTraceContext {
         if (StringUtils.isNotBlank(job.getRelated())) {
             builder.setAttribute("cloudstack.job.related", job.getRelated());
         }
-        return builder.startSpan();
+        boolean wakeup = isWakeupRun(job);
+        builder.setAttribute("cloudstack.job.wakeup", wakeup);
+
+        long now = System.currentTimeMillis();
+        Span span = builder.setStartTimestamp(now, TimeUnit.MILLISECONDS).startSpan();
+
+        long submittedMs = wakeup ? -1 : submittedAtMs(job);
+        if (submittedMs > 0) {
+            span.setAttribute("cloudstack.job.queue_wait_ms", Math.max(0, now - submittedMs));
+            if (parent != null && submittedMs <= now) {
+                tracer.spanBuilder("job.queue_wait")
+                        .setParent(parent)
+                        .setAttribute("cloudstack.job.id", job.getId())
+                        .setStartTimestamp(submittedMs, TimeUnit.MILLISECONDS)
+                        .startSpan()
+                        .end(now, TimeUnit.MILLISECONDS);
+            }
+        }
+        return span;
     }
 
     /** Simple class name of a job command, {@code unknown} if there is none. */
@@ -211,6 +253,23 @@ public final class JobTraceContext {
         if (job.getStatus() == JobInfo.Status.FAILED) {
             span.setStatus(StatusCode.ERROR, "job failed, result code " + job.getResultCode());
         }
+    }
+
+    /** A job cancelled without running (left over after a management server restart) shows up in the submitter's trace. */
+    static void recordCancelled(AsyncJob job, String reason) {
+        Context parent = extract(job.getContextJson());
+        if (parent == null) {
+            return;
+        }
+        String cmd = StringUtils.defaultString(job.getCmd());
+        Span span = tracer().spanBuilder("job.cancelled " + shortName(cmd))
+                .setParent(parent)
+                .setAttribute("cloudstack.job.id", job.getId())
+                .setAttribute("cloudstack.job.cmd", cmd)
+                .setAttribute("cloudstack.job.cancel_reason", reason)
+                .startSpan();
+        span.setStatus(StatusCode.ERROR, reason);
+        span.end();
     }
 
     private static String traceIdOf(String contextJson) {

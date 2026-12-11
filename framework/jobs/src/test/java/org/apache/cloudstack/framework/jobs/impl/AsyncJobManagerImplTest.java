@@ -19,6 +19,7 @@ package org.apache.cloudstack.framework.jobs.impl;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -270,6 +271,17 @@ public class AsyncJobManagerImplTest {
         invokeConfigureAndSwallowPostSetupNpe();
         // apiPoolSize = max(3000, 4000/2) = 3000 (configured wins)
         Assert.assertEquals(3000, apiPoolCoreSize());
+    }
+
+    @Test
+    public void jobTraceModeIsADynamicGlobalSelectionOfParentOrLink() {
+        Assert.assertTrue(Arrays.asList(asyncJobManager.getConfigKeys()).contains(AsyncJobManagerImpl.JobTraceMode));
+        Assert.assertEquals("async.job.trace.mode", AsyncJobManagerImpl.JobTraceMode.key());
+        Assert.assertEquals("parent", AsyncJobManagerImpl.JobTraceMode.defaultValue());
+        Assert.assertTrue(AsyncJobManagerImpl.JobTraceMode.isDynamic());
+        Assert.assertEquals(ConfigKey.Kind.Select, AsyncJobManagerImpl.JobTraceMode.kind());
+        Assert.assertEquals("parent,link", AsyncJobManagerImpl.JobTraceMode.options());
+        Assert.assertEquals(ConfigKey.Scope.Global, AsyncJobManagerImpl.JobTraceMode.getScopes().get(0));
     }
 
     @Test
