@@ -47,6 +47,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -173,6 +174,7 @@ import com.cloud.utils.db.EntityManager;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.fsm.StateMachine2;
 import com.cloud.vm.VirtualMachine.State;
+import com.cloud.vm.dao.DomainRouterDao;
 import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.UserVmDao;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
@@ -274,6 +276,8 @@ public class VirtualMachineManagerImplTest {
     private ResourceManager _resourceMgr;
     @Mock
     private DeploymentPlanningManager _dpMgr;
+    @Mock
+    private DomainRouterDao routerDaoMock;
     @Mock
     private HypervisorGuruManager _hvGuruMgr;
     @Mock
@@ -2412,5 +2416,114 @@ public class VirtualMachineManagerImplTest {
 
         verify(volumeOrchestrationServiceMock).cleanupVolumes(1L);
         verify(networkOrchestrationServiceMock).cleanupNics(Mockito.argThat(profile -> profile.getVirtualMachine() == vmInstanceMock));
+    }
+
+    private DomainRouterVO mockRouter(long id, Long hostId, boolean redundant) {
+        DomainRouterVO router = mock(DomainRouterVO.class);
+        Mockito.lenient().when(router.getId()).thenReturn(id);
+        Mockito.lenient().when(router.getHostId()).thenReturn(hostId);
+        Mockito.lenient().when(router.getIsRedundantRouter()).thenReturn(redundant);
+        return router;
+    }
+
+    @Test
+    public void getRedundantRouterPeerHostIdsReturnsHostsOfPeersOnAHost() {
+        DomainRouterVO router = mockRouter(10L, 1L, true);
+        DomainRouterVO peer = mockRouter(11L, 2L, true);
+        DomainRouterVO stoppedPeer = mockRouter(12L, null, true);
+        when(vmInstanceMock.getType()).thenReturn(VirtualMachine.Type.DomainRouter);
+        when(vmInstanceMock.getId()).thenReturn(10L);
+        when(routerDaoMock.findById(10L)).thenReturn(router);
+        when(routerDaoMock.getRouterNetworks(10L)).thenReturn(List.of(5L));
+        when(routerDaoMock.findByNetwork(5L)).thenReturn(List.of(router, peer, stoppedPeer));
+
+        assertEquals(Set.of(2L), virtualMachineManagerImpl.getRedundantRouterPeerHostIds(vmInstanceMock));
+    }
+
+    @Test
+    public void getRedundantRouterPeerHostIdsReturnsDestinationOfMigratingPeer() {
+        DomainRouterVO router = mockRouter(10L, 1L, true);
+        DomainRouterVO migratingPeer = mockRouter(11L, 3L, true);
+        Mockito.lenient().when(migratingPeer.getState()).thenReturn(State.Migrating);
+        Mockito.lenient().when(migratingPeer.getLastHostId()).thenReturn(1L);
+        when(vmInstanceMock.getType()).thenReturn(VirtualMachine.Type.DomainRouter);
+        when(vmInstanceMock.getId()).thenReturn(10L);
+        when(routerDaoMock.findById(10L)).thenReturn(router);
+        when(routerDaoMock.getRouterNetworks(10L)).thenReturn(List.of(5L));
+        when(routerDaoMock.findByNetwork(5L)).thenReturn(List.of(router, migratingPeer));
+
+        assertEquals(Set.of(3L), virtualMachineManagerImpl.getRedundantRouterPeerHostIds(vmInstanceMock));
+    }
+
+    @Test
+    public void getRedundantRouterPeerHostIdsUsesVpcRoutersWhenRouterHasNoNetworks() {
+        DomainRouterVO router = mockRouter(10L, 1L, true);
+        DomainRouterVO peer = mockRouter(11L, 2L, true);
+        when(router.getVpcId()).thenReturn(7L);
+        when(vmInstanceMock.getType()).thenReturn(VirtualMachine.Type.DomainRouter);
+        when(vmInstanceMock.getId()).thenReturn(10L);
+        when(routerDaoMock.findById(10L)).thenReturn(router);
+        when(routerDaoMock.getRouterNetworks(10L)).thenReturn(Collections.emptyList());
+        when(routerDaoMock.listByVpcId(7L)).thenReturn(List.of(router, peer));
+
+        assertEquals(Set.of(2L), virtualMachineManagerImpl.getRedundantRouterPeerHostIds(vmInstanceMock));
+    }
+
+    @Test
+    public void getRedundantRouterPeerHostIdsIsEmptyForNonRedundantRouter() {
+        DomainRouterVO router = mockRouter(10L, 1L, false);
+        when(vmInstanceMock.getType()).thenReturn(VirtualMachine.Type.DomainRouter);
+        when(vmInstanceMock.getId()).thenReturn(10L);
+        when(routerDaoMock.findById(10L)).thenReturn(router);
+
+        assertTrue(virtualMachineManagerImpl.getRedundantRouterPeerHostIds(vmInstanceMock).isEmpty());
+        verify(routerDaoMock, never()).getRouterNetworks(anyLong());
+    }
+
+    @Test
+    public void getRedundantRouterPeerHostIdsIsEmptyForUserVm() {
+        when(vmInstanceMock.getType()).thenReturn(VirtualMachine.Type.User);
+
+        assertTrue(virtualMachineManagerImpl.getRedundantRouterPeerHostIds(vmInstanceMock).isEmpty());
+        verify(routerDaoMock, never()).findById(anyLong());
+    }
+
+    @Test
+    public void planMigrationAwayAvoidsRedundantPeerHosts() throws Exception {
+        VirtualMachineProfile profile = mock(VirtualMachineProfile.class);
+        DataCenterDeployment plan = mock(DataCenterDeployment.class);
+        DeployDestination dest = mock(DeployDestination.class);
+        ExcludeList excludes = new ExcludeList();
+        excludes.addHost(1L);
+        when(_dpMgr.planDeployment(eq(profile), eq(plan), Mockito.argThat(e -> e.getHostsToAvoid().contains(2L)), any())).thenReturn(dest);
+
+        assertEquals(dest, virtualMachineManagerImpl.planMigrationAway(profile, plan, excludes, null, Set.of(2L)));
+        verify(_dpMgr, times(1)).planDeployment(any(), any(), any(), any());
+        assertEquals(Set.of(1L), excludes.getHostsToAvoid());
+    }
+
+    @Test
+    public void planMigrationAwayFallsBackToPeerHostsWhenNoOtherHostFits() throws Exception {
+        VirtualMachineProfile profile = mock(VirtualMachineProfile.class);
+        DataCenterDeployment plan = mock(DataCenterDeployment.class);
+        DeployDestination dest = mock(DeployDestination.class);
+        ExcludeList excludes = new ExcludeList();
+        excludes.addHost(1L);
+        when(_dpMgr.planDeployment(eq(profile), eq(plan), Mockito.argThat(e -> e.getHostsToAvoid().contains(2L)), any())).thenReturn(null);
+        when(_dpMgr.planDeployment(eq(profile), eq(plan), eq(excludes), any())).thenReturn(dest);
+
+        assertEquals(dest, virtualMachineManagerImpl.planMigrationAway(profile, plan, excludes, null, Set.of(2L)));
+        verify(_dpMgr, times(2)).planDeployment(any(), any(), any(), any());
+    }
+
+    @Test
+    public void planMigrationAwayWithoutPeersPlansOnce() throws Exception {
+        VirtualMachineProfile profile = mock(VirtualMachineProfile.class);
+        DataCenterDeployment plan = mock(DataCenterDeployment.class);
+        ExcludeList excludes = new ExcludeList();
+        excludes.addHost(1L);
+
+        assertNull(virtualMachineManagerImpl.planMigrationAway(profile, plan, excludes, null, Collections.emptySet()));
+        verify(_dpMgr, times(1)).planDeployment(profile, plan, excludes, null);
     }
 }
