@@ -2279,13 +2279,6 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         }
     }
 
-    /**
-     * Sets the given disk offering on the volume, without resizing it. When this changes the disk offering of the volume, a
-     * {@link EventTypes#EVENT_VOLUME_RESIZE} usage event is published, so that the usage records of the volume reference the
-     * new disk offering, even though its size did not change.
-     *
-     * @return the volume as persisted after the disk offering update.
-     */
     protected VolumeVO updateDiskOfferingAndPublishUsageEvent(long volumeId, long newDiskOfferingId) {
         VolumeVO volume = _volsDao.findById(volumeId);
         boolean diskOfferingChanged = volume.getDiskOfferingId() != newDiskOfferingId;
@@ -2297,10 +2290,6 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         return volume;
     }
 
-    /**
-     * Publishes a {@link EventTypes#EVENT_VOLUME_RESIZE} usage event with the current disk offering and size of the volume. The usage
-     * server reacts to it by closing the open usage records of the volume and opening new ones with these values.
-     */
     protected void publishVolumeResizeUsageEvent(VolumeVO volume) {
         UsageEventUtils.publishUsageEvent(EventTypes.EVENT_VOLUME_RESIZE, volume.getAccountId(), volume.getDataCenterId(), volume.getId(), volume.getName(),
                 volume.getDiskOfferingId(), volume.getTemplateId(), volume.getSize(), Volume.class.getName(), volume.getUuid());
