@@ -19,6 +19,7 @@
 
 package org.apache.cloudstack.cluster;
 
+import com.cloud.agent.AgentManager;
 import com.cloud.api.ApiGsonHelper;
 import com.cloud.api.query.dao.HostJoinDao;
 import com.cloud.api.query.vo.HostJoinVO;
@@ -32,9 +33,13 @@ import com.cloud.event.EventTypes;
 import com.cloud.event.EventVO;
 import com.cloud.event.dao.EventDao;
 import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.host.DetailVO;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
+import com.cloud.host.Status;
 import com.cloud.host.dao.HostDao;
+import com.cloud.host.dao.HostDetailsDao;
+import com.cloud.resource.ResourceState;
 import com.cloud.offering.ServiceOffering;
 import com.cloud.org.Cluster;
 import com.cloud.server.ManagementServer;
@@ -54,6 +59,8 @@ import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.VMInstanceDetailVO;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
+import org.apache.cloudstack.outofbandmanagement.OutOfBandManagement;
+import org.apache.cloudstack.outofbandmanagement.OutOfBandManagementService;
 import com.cloud.vm.VirtualMachineProfile;
 import com.cloud.vm.VirtualMachineProfileImpl;
 import com.cloud.vm.VmDetailConstants;
@@ -89,8 +96,12 @@ import java.util.Calendar;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedList;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.TreeMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.Timer;
@@ -118,10 +129,27 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
     HostDao hostDao;
 
     @Inject
+    HostDetailsDao hostDetailsDao;
+
+    @Inject
+    OutOfBandManagementService outOfBandManagementService;
+
+    @Inject
     EventDao eventDao;
+
+    protected static final String DRS_POWER_STATE_DETAIL = "drs.power.state";
+    protected static final String DRS_POWER_STATE_OFF = "off";
+    protected static final String DRS_POWER_STATE_DRAINING = "draining";
+
+    protected final Map<Long, LinkedList<Double>> clusterUtilizationHistory = new ConcurrentHashMap<>();
+
+    protected final Map<Long, Integer> drainingVmCountByHost = new ConcurrentHashMap<>();
 
     @Inject
     HostJoinDao hostJoinDao;
+
+    @Inject
+    AgentManager agentManager;
 
     @Inject
     VMInstanceDao vmInstanceDao;
@@ -199,6 +227,7 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
                     processPlans();
                     generateDrsPlanForAllClusters();
                     processPlans();
+                    managePowerForAllClusters();
                 } finally {
                     lock.unlock();
                 }
@@ -851,11 +880,471 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
         return ClusterDrsService.class.getSimpleName();
     }
 
+    protected void managePowerForAllClusters() {
+        for (ClusterVO cluster : clusterDao.listAll()) {
+            try {
+                managePowerForCluster(cluster);
+            } catch (Exception e) {
+                logger.warn("DRS power management skipped cluster [{}] due to [{}].", cluster.getId(), e.getMessage(), e);
+            }
+        }
+    }
+
+    protected void managePowerForCluster(ClusterVO cluster) {
+        if (cluster.getAllocationState() == Disabled
+                || Boolean.FALSE.equals(ClusterDrsEnabled.valueIn(cluster.getId()))
+                || Boolean.FALSE.equals(ClusterDrsPowerManagementEnabled.valueIn(cluster.getId()))) {
+            return;
+        }
+        if (hasInFlightDrsPlan(cluster.getId())) {
+            logger.debug("DRS power management: skipping cluster [{}] while a DRS migration plan is in flight.", cluster.getId());
+            return;
+        }
+
+        final float lowThreshold = ClusterDrsPowerManagementLowThreshold.valueIn(cluster.getId());
+        final float highThreshold = ClusterDrsPowerManagementHighThreshold.valueIn(cluster.getId());
+        final boolean useCpu = "cpu".equals(getClusterDrsMetric(cluster.getId()));
+
+        List<HostVO> routingHosts = hostDao.findByClusterId(cluster.getId(), Host.Type.Routing);
+        List<HostVO> upHosts = new ArrayList<>();
+        List<HostVO> poweredOffByDrs = new ArrayList<>();
+        List<HostVO> drainingHosts = new ArrayList<>();
+        for (HostVO host : routingHosts) {
+            if (isDrainingByDrs(host)) {
+                if (host.getStatus() == Status.Up) {
+                    drainingHosts.add(host);
+                } else {
+                    abandonDrain(host, "host is no longer up");
+                }
+                continue;
+            }
+            if (host.getStatus() == Status.Up) {
+                if (isPoweredOffByDrs(host)) {
+                    if (host.getResourceState() == ResourceState.Disabled) {
+                        hostDao.updateResourceState(ResourceState.Disabled, ResourceState.Event.Enable, ResourceState.Enabled, host);
+                    }
+                    clearStalePowerMarker(host);
+                    upHosts.add(host);
+                } else if (host.getResourceState() == ResourceState.Enabled) {
+                    upHosts.add(host);
+                }
+            } else if (isPoweredOffByDrs(host)) {
+                poweredOffByDrs.add(host);
+            }
+        }
+        if (upHosts.isEmpty() && poweredOffByDrs.isEmpty() && drainingHosts.isEmpty()) {
+            return;
+        }
+
+        List<HostVO> loadHosts = new ArrayList<>(upHosts);
+        loadHosts.addAll(drainingHosts);
+        Map<Long, Ternary<Long, Long, Long>> capacityMap = getHostCapacityMap(loadHosts, useCpu);
+        double clusterUsed = 0d;
+        double clusterTotal = 0d;
+        for (Ternary<Long, Long, Long> capacity : capacityMap.values()) {
+            clusterUsed += capacity.first() + capacity.second();
+            clusterTotal += capacity.third();
+        }
+
+        double effectiveUsed = clusterUsed;
+        double instantaneousRatio = clusterTotal > 0d ? clusterUsed / clusterTotal : 0d;
+        if (Boolean.TRUE.equals(ClusterDrsPredictiveEnabled.valueIn(cluster.getId()))) {
+            int window = ClusterDrsPredictiveWindow.valueIn(cluster.getId());
+            double forecastRatio = forecastUtilization(recordAndGetUtilizationHistory(cluster.getId(), instantaneousRatio, window));
+            effectiveUsed = Math.max(instantaneousRatio, forecastRatio) * clusterTotal;
+        }
+
+        if (clusterNeedsWakeup(effectiveUsed, clusterTotal, highThreshold, poweredOffByDrs.size())) {
+            for (HostVO poweredOff : poweredOffByDrs) {
+                if (isPowerManageable(poweredOff)) {
+                    powerOnHost(poweredOff, cluster);
+                    return;
+                }
+            }
+        }
+
+        for (HostVO host : upHosts) {
+            Ternary<Long, Long, Long> capacity = capacityMap.get(host.getId());
+            if (capacity == null) {
+                continue;
+            }
+            if (hostHasNoRunningVms(host) && isPowerManageable(host) && !isPoweredOffByDrs(host)
+                    && clusterCanReleaseHost(effectiveUsed, clusterTotal, capacity.third(), upHosts.size(), lowThreshold, highThreshold)) {
+                powerOffHost(host, cluster);
+                return;
+            }
+        }
+
+        if (!drainingHosts.isEmpty()) {
+            drainHostBatch(cluster, drainingHosts.get(0), upHosts, capacityMap, effectiveUsed, clusterTotal, lowThreshold, highThreshold, useCpu);
+        } else if (Boolean.TRUE.equals(ClusterDrsPowerManagementEvacuate.valueIn(cluster.getId()))) {
+            HostVO candidate = selectDrainCandidate(upHosts, capacityMap, effectiveUsed, clusterTotal, lowThreshold, highThreshold);
+            if (candidate != null) {
+                drainHostBatch(cluster, candidate, upHosts, capacityMap, effectiveUsed, clusterTotal, lowThreshold, highThreshold, useCpu);
+            }
+        }
+    }
+
+    protected boolean isDrainingByDrs(HostVO host) {
+        DetailVO detail = hostDetailsDao.findDetail(host.getId(), DRS_POWER_STATE_DETAIL);
+        return detail != null && DRS_POWER_STATE_DRAINING.equals(detail.getValue());
+    }
+
+    protected boolean hasMigratingVm(long hostId) {
+        List<VMInstanceVO> vms = vmInstanceDao.listByHostId(hostId);
+        if (vms == null) {
+            return false;
+        }
+        for (VMInstanceVO vm : vms) {
+            if (vm.getState() == VirtualMachine.State.Migrating) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    protected void setPowerMarker(long hostId, String value) {
+        DetailVO existing = hostDetailsDao.findDetail(hostId, DRS_POWER_STATE_DETAIL);
+        if (existing != null) {
+            hostDetailsDao.remove(existing.getId());
+        }
+        hostDetailsDao.persist(new DetailVO(hostId, DRS_POWER_STATE_DETAIL, value));
+    }
+
+    protected void abandonDrain(HostVO host, String reason) {
+        logger.info("DRS power management: abandoning drain of host [{}]: {}", host.getId(), reason);
+        if (host.getResourceState() == ResourceState.Disabled) {
+            hostDao.updateResourceState(ResourceState.Disabled, ResourceState.Event.Enable, ResourceState.Enabled, host);
+        }
+        clearStalePowerMarker(host);
+        drainingVmCountByHost.remove(host.getId());
+    }
+
+    /**
+     * The least-loaded host the cluster can give up: powerable, holding only running user VMs, and such that the
+     * remaining hosts can still carry the load. Null if no host qualifies.
+     */
+    protected HostVO selectDrainCandidate(List<HostVO> upHosts, Map<Long, Ternary<Long, Long, Long>> capacityMap,
+            double effectiveUsed, double clusterTotal, float lowThreshold, float highThreshold) {
+        HostVO candidate = null;
+        double candidateUsed = Double.MAX_VALUE;
+        for (HostVO host : upHosts) {
+            Ternary<Long, Long, Long> cap = capacityMap.get(host.getId());
+            if (cap == null || hostHasNoRunningVms(host) || !isPowerManageable(host) || !hostEvacuatable(host)
+                    || !clusterCanReleaseHost(effectiveUsed, clusterTotal, cap.third(), upHosts.size(), lowThreshold, highThreshold)) {
+                continue;
+            }
+            if (cap.first() < candidateUsed) {
+                candidate = host;
+                candidateUsed = cap.first();
+            }
+        }
+        return candidate;
+    }
+
+    /**
+     * Migrates up to ClusterDrsMaxMigrations of the candidate's VMs per poll and abandons the drain when the
+     * previous batch made no progress. The host is powered off once it is empty.
+     */
+    protected void drainHostBatch(ClusterVO cluster, HostVO candidate, List<HostVO> upHosts,
+            Map<Long, Ternary<Long, Long, Long>> capacityMap, double effectiveUsed, double clusterTotal,
+            float lowThreshold, float highThreshold, boolean useCpu) {
+        List<VMInstanceVO> vms = vmInstanceDao.listByHostId(candidate.getId());
+        if (vms == null || vms.isEmpty()) {
+            Ternary<Long, Long, Long> cap = capacityMap.get(candidate.getId());
+            if (isPowerManageable(candidate) && cap != null
+                    && clusterCanReleaseHost(effectiveUsed, clusterTotal, cap.third(), upHosts.size() + 1, lowThreshold, highThreshold)) {
+                powerOffHost(candidate, cluster);
+            } else {
+                abandonDrain(candidate, "host is drained but can no longer be powered off; returning it to service");
+            }
+            return;
+        }
+        if (hasMigratingVm(candidate.getId())) {
+            return;
+        }
+        int current = vms.size();
+        Integer previous = drainingVmCountByHost.get(candidate.getId());
+        if (previous != null && current >= previous) {
+            abandonDrain(candidate, "no progress since the last batch; remaining VMs cannot be migrated off");
+            return;
+        }
+
+        Map<Long, Double> vmNeeds = new HashMap<>();
+        for (VMInstanceVO vm : vms) {
+            vmNeeds.put(vm.getId(), vmResourceNeed(vm, useCpu));
+        }
+        Map<Long, Double> hostFree = new HashMap<>();
+        for (HostVO host : upHosts) {
+            if (host.getId() == candidate.getId()) {
+                continue;
+            }
+            Ternary<Long, Long, Long> cap = capacityMap.get(host.getId());
+            if (cap != null) {
+                double placeable = (double) highThreshold * cap.third() - (cap.first() + cap.second());
+                hostFree.put(host.getId(), Math.max(0d, placeable));
+            }
+        }
+
+        Map<Long, Long> plan = planHostEvacuation(vmNeeds, hostFree);
+        if (plan.isEmpty()) {
+            if (previous != null) {
+                abandonDrain(candidate, "remaining VMs no longer fit on the other hosts");
+            } else {
+                logger.debug("DRS power management: host [{}] in cluster [{}] cannot be evacuated; not all VMs fit on the remaining hosts.",
+                        candidate.getId(), cluster.getId());
+            }
+            return;
+        }
+
+        int maxMigrations = ClusterDrsMaxMigrations.valueIn(cluster.getId());
+        Map<VirtualMachine, HostVO> batch = new LinkedHashMap<>();
+        for (Map.Entry<Long, Long> entry : plan.entrySet()) {
+            if (batch.size() >= maxMigrations) {
+                break;
+            }
+            VirtualMachine vm = vmInstanceDao.findById(entry.getKey());
+            HostVO destination = hostDao.findById(entry.getValue());
+            if (vm != null && destination != null) {
+                batch.put(vm, destination);
+            }
+        }
+        if (batch.isEmpty()) {
+            return;
+        }
+        if (previous == null) {
+            setPowerMarker(candidate.getId(), DRS_POWER_STATE_DRAINING);
+            if (candidate.getResourceState() == ResourceState.Enabled
+                    && !hostDao.updateResourceState(ResourceState.Enabled, ResourceState.Event.Disable, ResourceState.Disabled, candidate)) {
+                logger.warn("DRS power management: could not disable host [{}] to begin draining it; skipping.", candidate.getId());
+                clearStalePowerMarker(candidate);
+                return;
+            }
+        }
+        logger.info("DRS power management: cluster [{}] is under-utilized; draining host [{}] ({} VMs left, {} this poll) to power it off.",
+                cluster.getId(), candidate.getId(), plan.size(), batch.size());
+        long eventId = ActionEventUtils.onStartedActionEvent(User.UID_SYSTEM, Account.ACCOUNT_ID_SYSTEM,
+                EventTypes.EVENT_VM_MIGRATE,
+                String.format("DRS power management draining host %d in cluster %s", candidate.getId(), cluster.getUuid()),
+                candidate.getId(), ApiCommandResourceType.Host.toString(), true, 0);
+        for (Map.Entry<VirtualMachine, HostVO> migration : batch.entrySet()) {
+            createMigrateVMAsyncJob(migration.getKey(), migration.getValue(), eventId);
+        }
+        drainingVmCountByHost.put(candidate.getId(), current);
+    }
+
+    protected double vmResourceNeed(VMInstanceVO vm, boolean useCpu) {
+        ServiceOffering offering = serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId());
+        if (offering == null) {
+            return 0d;
+        }
+        if (useCpu) {
+            return (double) offering.getCpu() * offering.getSpeed();
+        }
+        return (double) offering.getRamSize() * 1024L * 1024L;
+    }
+
+    /**
+     * First-fit-decreasing placement of VMs (id to need) onto hosts (id to free capacity). Returns an empty map
+     * when a VM does not fit. Only capacity is considered; the migration job still validates each placement.
+     */
+    protected Map<Long, Long> planHostEvacuation(Map<Long, Double> vmNeeds, Map<Long, Double> hostFreeCapacity) {
+        Map<Long, Long> assignment = new HashMap<>();
+        Map<Long, Double> remaining = new TreeMap<>(hostFreeCapacity);
+        List<Map.Entry<Long, Double>> vms = new ArrayList<>(vmNeeds.entrySet());
+        vms.sort((a, b) -> b.getValue().equals(a.getValue()) ? Long.compare(a.getKey(), b.getKey()) : Double.compare(b.getValue(), a.getValue()));
+        for (Map.Entry<Long, Double> vm : vms) {
+            Long target = null;
+            for (Map.Entry<Long, Double> host : remaining.entrySet()) {
+                if (host.getValue() >= vm.getValue()) {
+                    target = host.getKey();
+                    break;
+                }
+            }
+            if (target == null) {
+                return Collections.emptyMap();
+            }
+            assignment.put(vm.getKey(), target);
+            remaining.put(target, remaining.get(target) - vm.getValue());
+        }
+        return assignment;
+    }
+
+    /**
+     * Appends the latest cluster utilization ratio to the cluster's rolling history (trimmed to {@code window}
+     * samples) and returns a snapshot of it, newest last.
+     */
+    protected List<Double> recordAndGetUtilizationHistory(long clusterId, double ratio, int window) {
+        int cap = Math.max(1, window);
+        LinkedList<Double> history = clusterUtilizationHistory.computeIfAbsent(clusterId, k -> new LinkedList<>());
+        synchronized (history) {
+            history.addLast(ratio);
+            while (history.size() > cap) {
+                history.removeFirst();
+            }
+            return new ArrayList<>(history);
+        }
+    }
+
+    /**
+     * Projects one poll interval ahead from the recent utilization samples using the least-squares trend, clamped
+     * to [0, 1]. With fewer than two samples it returns the latest sample (no trend to project).
+     */
+    protected double forecastUtilization(List<Double> history) {
+        if (history == null || history.isEmpty()) {
+            return 0d;
+        }
+        int n = history.size();
+        if (n == 1) {
+            return history.get(0);
+        }
+        double sumX = 0d;
+        double sumY = 0d;
+        double sumXY = 0d;
+        double sumXX = 0d;
+        for (int i = 0; i < n; i++) {
+            double y = history.get(i);
+            sumX += i;
+            sumY += y;
+            sumXY += i * y;
+            sumXX += (double) i * i;
+        }
+        double denominator = n * sumXX - sumX * sumX;
+        double slope = (n * sumXY - sumX * sumY) / denominator;
+        double forecast = history.get(n - 1) + slope;
+        return Math.max(0d, Math.min(1d, forecast));
+    }
+
+    protected Map<Long, Ternary<Long, Long, Long>> getHostCapacityMap(List<HostVO> hosts, boolean useCpu) {
+        List<HostJoinVO> joins = hostJoinDao.searchByIds(hosts.stream().map(HostVO::getId).toArray(Long[]::new));
+        Map<Long, Ternary<Long, Long, Long>> map = new HashMap<>();
+        for (HostJoinVO join : joins) {
+            if (useCpu) {
+                Integer cpus = join.getCpus();
+                Long speed = join.getSpeed();
+                long cpuTotal = (cpus == null || speed == null) ? 0L : (long) cpus * speed;
+                map.put(join.getId(), new Ternary<>(join.getCpuUsedCapacity(), join.getCpuReservedCapacity(), cpuTotal));
+            } else {
+                map.put(join.getId(), new Ternary<>(join.getMemUsedCapacity(), join.getMemReservedCapacity(), join.getTotalMemory()));
+            }
+        }
+        return map;
+    }
+
+    /**
+     * True when the cluster can give up the candidate host: the cluster is below the low utilization threshold,
+     * there is more than one host up, and the remaining hosts can carry the current load without crossing the
+     * high threshold.
+     */
+    protected boolean clusterCanReleaseHost(double clusterUsed, double clusterTotal, double candidateHostTotal,
+            int upHostCount, float lowThreshold, float highThreshold) {
+        if (upHostCount <= 1 || clusterTotal <= 0d) {
+            return false;
+        }
+        if ((clusterUsed / clusterTotal) >= lowThreshold) {
+            return false;
+        }
+        double remainingTotal = clusterTotal - candidateHostTotal;
+        if (remainingTotal <= 0d) {
+            return false;
+        }
+        return (clusterUsed / remainingTotal) <= highThreshold;
+    }
+
+    /**
+     * True when the cluster is above the high utilization threshold and there is a host that DRS powered off
+     * earlier which can be powered back on.
+     */
+    protected boolean clusterNeedsWakeup(double clusterUsed, double clusterTotal, float highThreshold, int poweredOffHostCount) {
+        if (poweredOffHostCount <= 0 || clusterTotal <= 0d) {
+            return false;
+        }
+        return (clusterUsed / clusterTotal) > highThreshold;
+    }
+
+    protected boolean hostHasNoRunningVms(HostVO host) {
+        List<VMInstanceVO> vms = vmInstanceDao.listByHostId(host.getId());
+        return vms == null || vms.isEmpty();
+    }
+
+    protected boolean isPowerManageable(HostVO host) {
+        try {
+            return outOfBandManagementService.isOutOfBandManagementEnabled(host);
+        } catch (Exception e) {
+            logger.debug("Could not determine out-of-band management status for host [{}]: {}", host.getId(), e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Only a host whose VMs are all running user VMs can be drained.
+     */
+    protected boolean hostEvacuatable(HostVO host) {
+        List<VMInstanceVO> vms = vmInstanceDao.listByHostId(host.getId());
+        if (vms == null || vms.isEmpty()) {
+            return false;
+        }
+        for (VMInstanceVO vm : vms) {
+            if (vm.getType().isUsedBySystem() || vm.getState() != VirtualMachine.State.Running) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    protected boolean isPoweredOffByDrs(HostVO host) {
+        DetailVO detail = hostDetailsDao.findDetail(host.getId(), DRS_POWER_STATE_DETAIL);
+        return detail != null && DRS_POWER_STATE_OFF.equals(detail.getValue());
+    }
+
+    protected void clearStalePowerMarker(HostVO host) {
+        DetailVO detail = hostDetailsDao.findDetail(host.getId(), DRS_POWER_STATE_DETAIL);
+        if (detail != null) {
+            hostDetailsDao.remove(detail.getId());
+        }
+    }
+
+    protected boolean hasInFlightDrsPlan(long clusterId) {
+        return !drsPlanDao.listByClusterIdAndStatus(clusterId, ClusterDrsPlan.Status.UNDER_REVIEW).isEmpty()
+                || !drsPlanDao.listByClusterIdAndStatus(clusterId, ClusterDrsPlan.Status.READY).isEmpty()
+                || !drsPlanDao.listByClusterIdAndStatus(clusterId, ClusterDrsPlan.Status.IN_PROGRESS).isEmpty();
+    }
+
+    protected void powerOffHost(HostVO host, ClusterVO cluster) {
+        logger.info("DRS power management: cluster [{}] is under-utilized; disabling and powering off empty host [{}].", cluster.getId(), host.getId());
+        if (host.getResourceState() == ResourceState.Enabled
+                && !hostDao.updateResourceState(ResourceState.Enabled, ResourceState.Event.Disable, ResourceState.Disabled, host)) {
+            logger.warn("DRS power management: could not disable host [{}]; skipping power-off.", host.getId());
+            return;
+        }
+        DetailVO existing = hostDetailsDao.findDetail(host.getId(), DRS_POWER_STATE_DETAIL);
+        if (existing != null) {
+            hostDetailsDao.remove(existing.getId());
+        }
+        DetailVO marker = new DetailVO(host.getId(), DRS_POWER_STATE_DETAIL, DRS_POWER_STATE_OFF);
+        hostDetailsDao.persist(marker);
+        try {
+            agentManager.disconnectWithoutInvestigation(host.getId(), Status.Event.ShutdownRequested);
+            outOfBandManagementService.executePowerOperation(host, OutOfBandManagement.PowerOperation.OFF, null);
+        } catch (Exception e) {
+            logger.warn("DRS power management: power-off command for host [{}] failed; leaving it disabled and marked for reconciliation on the next poll.",
+                    host.getId(), e);
+        }
+        drainingVmCountByHost.remove(host.getId());
+    }
+
+    protected void powerOnHost(HostVO host, ClusterVO cluster) {
+        logger.info("DRS power management: cluster [{}] is over-utilized; powering on host [{}].", cluster.getId(), host.getId());
+        outOfBandManagementService.executePowerOperation(host, OutOfBandManagement.PowerOperation.ON, null);
+    }
+
     @Override
     public ConfigKey<?>[] getConfigKeys() {
         return new ConfigKey<?>[]{ClusterDrsPlanExpireInterval, ClusterDrsEnabled, ClusterDrsInterval, ClusterDrsMaxMigrations,
                 ClusterDrsAlgorithm, ClusterDrsImbalanceThreshold, ClusterDrsMetric, ClusterDrsMetricType, ClusterDrsMetricUseRatio,
-                ClusterDrsImbalanceSkipThreshold};
+                ClusterDrsImbalanceSkipThreshold, ClusterDrsPowerManagementEnabled, ClusterDrsPowerManagementLowThreshold,
+                ClusterDrsPowerManagementHighThreshold, ClusterDrsPredictiveEnabled, ClusterDrsPredictiveWindow,
+                ClusterDrsPowerManagementEvacuate};
     }
 
     @Override
