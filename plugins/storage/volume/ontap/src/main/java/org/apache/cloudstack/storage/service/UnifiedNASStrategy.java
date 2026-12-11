@@ -40,6 +40,7 @@ import org.apache.cloudstack.engine.subsystem.api.storage.DataObject;
 import org.apache.cloudstack.engine.subsystem.api.storage.EndPoint;
 import org.apache.cloudstack.engine.subsystem.api.storage.EndPointSelector;
 import org.apache.cloudstack.engine.subsystem.api.storage.TemplateInfo;
+import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
 import org.apache.cloudstack.storage.command.CreateObjectCommand;
 import org.apache.cloudstack.storage.command.DeleteCommand;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
@@ -55,6 +56,7 @@ import org.apache.cloudstack.storage.feign.model.Nas;
 import org.apache.cloudstack.storage.feign.model.OntapStorage;
 import org.apache.cloudstack.storage.feign.model.Svm;
 import org.apache.cloudstack.storage.feign.model.Volume;
+import org.apache.cloudstack.storage.feign.model.VolumeQosPolicy;
 import org.apache.cloudstack.storage.feign.model.response.JobResponse;
 import org.apache.cloudstack.storage.feign.model.response.OntapResponse;
 import org.apache.cloudstack.storage.service.model.AccessGroup;
@@ -67,6 +69,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import com.cloud.storage.ResizeVolumePayload;
 public class UnifiedNASStrategy extends NASStrategy {
     private static final Logger logger = LogManager.getLogger(UnifiedNASStrategy.class);
     @Inject private VolumeDao volumeDao;
@@ -95,8 +98,28 @@ public class UnifiedNASStrategy extends NASStrategy {
                 logger.error("createCloudStackVolume: " + errMsg);
                 throw new CloudRuntimeException(errMsg);
             }
+            if (cloudstackVolume.getFile() != null && cloudstackVolume.getFile().getQosPolicy() != null) {
+                try {
+                    updateCloudStackVolume(cloudstackVolume);
+                } catch (RuntimeException qosError) {
+                    logger.error("createCloudStackVolume: QoS attach failed; deleting leftover NFS volume file", qosError);
+                    try {
+                        Answer cleanup = deleteVolumeOnKVMHost(cloudstackVolume.getVolumeInfo());
+                        if (cleanup == null || !cleanup.getResult()) {
+                            logger.error("createCloudStackVolume: leftover NFS file may remain after QoS attach failure: {}",
+                                    cleanup != null ? cleanup.getDetails() : "null answer");
+                        }
+                    } catch (Exception cleanupError) {
+                        logger.error("createCloudStackVolume: failed to delete leftover NFS volume file after QoS attach failure",
+                                cleanupError);
+                    }
+                    throw qosError;
+                }
+            }
             return cloudstackVolume;
-        }catch (Exception e) {
+        } catch (CloudRuntimeException e) {
+            throw e;
+        } catch (Exception e) {
             logger.error("createCloudStackVolume: error occured " + e);
             throw new CloudRuntimeException(e);
         }
@@ -117,8 +140,27 @@ public class UnifiedNASStrategy extends NASStrategy {
     }
 
     @Override
-    CloudStackVolume updateCloudStackVolume(CloudStackVolume cloudstackVolume) {
-        return null;
+    public CloudStackVolume updateCloudStackVolume(CloudStackVolume cloudstackVolume) {
+        if (cloudstackVolume == null || cloudstackVolume.getVolumeInfo() == null
+                || cloudstackVolume.getFlexVolumeUuid() == null || cloudstackVolume.getFile() == null) {
+            throw new CloudRuntimeException("Invalid NFS volume request");
+        }
+        VolumeQosPolicy qosPolicy = cloudstackVolume.getFile().getQosPolicy();
+        if (qosPolicy == null) {
+            return cloudstackVolume;
+        }
+        FileInfo fileInfo = new FileInfo();
+        fileInfo.setQosPolicy(qosPolicy);
+        String filePath = cloudstackVolume.getVolumeInfo().getUuid();
+        try {
+            nasFeignClient.updateFile(getAuthHeader(), cloudstackVolume.getFlexVolumeUuid(), filePath, fileInfo);
+        } catch (FeignException e) {
+            throw new CloudRuntimeException("Failed to update NFS volume file: " + e.getMessage(), e);
+        } catch (Exception e) {
+            throw new CloudRuntimeException("Failed to update NFS volume file: " + e.getMessage(), e);
+        }
+        logger.info("Updated NFS volume file [{}] with QoS policy [{}]", filePath, qosPolicy.getName());
+        return cloudstackVolume;
     }
 
     @Override
@@ -168,7 +210,8 @@ public class UnifiedNASStrategy extends NASStrategy {
         String sourcePath = cloudstackVolume.getFile().getPath();
         String destinationPath = cloudstackVolume.getDestinationPath();
 
-        logger.info("cloneCloudStackVolume: Cloning file [{}] to [{}] in FlexVol [{}]", sourcePath, destinationPath, flexVolName);
+        logger.info("cloneCloudStackVolume: Cloning file [{}] to [{}] in FlexVol [{}]",
+                sourcePath, destinationPath, flexVolName);
         try {
             FileCloneRequest request = new FileCloneRequest(flexVolUuid, flexVolName, sourcePath, destinationPath);
             JobResponse jobResponse = nasFeignClient.cloneFile(getAuthHeader(), request);
@@ -194,6 +237,12 @@ public class UnifiedNASStrategy extends NASStrategy {
         }
     }
 
+    @Override
+    public CloudStackVolume copyCloudStackVolume(VolumeInfo srcVolumeInfo, VolumeInfo destVolumeInfo,
+            StoragePoolVO destStoragePool, Map<String, String> destDetails, int timeoutSeconds) {
+        throw new UnsupportedOperationException("ONTAP NFS3 volume copy is not supported yet");
+    }
+
     /**
      * Grows the cloned qcow2 to the requested size via a host-side {@code qemu-img resize}.
      */
@@ -214,6 +263,9 @@ public class UnifiedNASStrategy extends NASStrategy {
             logger.error("resizeCloudStackVolume: " + errMsg);
             throw new CloudRuntimeException(errMsg);
         }
+        if (cloudstackVolume.getFile() != null && cloudstackVolume.getFile().getQosPolicy() != null) {
+            updateCloudStackVolume(cloudstackVolume);
+        }
         logger.info("resizeCloudStackVolume: Resized volume [{}] to {} bytes", volumeInfo.getUuid(), sizeInBytes);
     }
 
@@ -229,8 +281,15 @@ public class UnifiedNASStrategy extends NASStrategy {
             throw new CloudRuntimeException("Storage Pool not found for id: " + volume.getPoolId());
         }
 
-        ResizeVolumeCommand cmd = new ResizeVolumeCommand(volume.getPath(), new StorageFilerTO(storagePool),
-                volume.getSize(), sizeInBytes, false, null);
+        // instanceName is set by VolumeApiServiceImpl.orchestrateResizeVolume() before calling the
+        // driver — it is the VM instance name when attached, or "none" when the volume is detached.
+        ResizeVolumePayload resizePayload = volumeObject.getpayload() instanceof ResizeVolumePayload
+        ? (ResizeVolumePayload) volumeObject.getpayload()
+        : null;
+       String instanceName = resizePayload != null ? resizePayload.instanceName : "none";
+       ResizeVolumeCommand cmd = new ResizeVolumeCommand(volume.getPath(), new StorageFilerTO(storagePool),
+        volume.getSize(), sizeInBytes, false, instanceName);
+
         EndPoint ep = epSelector.select(volumeInfo);
         if (ep == null) {
             String errMsg = "No remote endpoint to send ResizeVolumeCommand, check if host is up";

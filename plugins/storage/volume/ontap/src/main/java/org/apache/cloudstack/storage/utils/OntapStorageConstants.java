@@ -64,6 +64,8 @@ public class OntapStorageConstants {
     // Query params
     public static final String NAME = "name";
     public static final String FIELDS = "fields";
+    /** ONTAP volume field: bytes consumed, {@code space.used}. */
+    public static final String SPACE_USED = "space.used";
     public static final String CLUSTER_NODE_ASUP_FIELDS = "model,is_all_flash_optimized,is_capacity_optimized,is_perf_optimized";
     public  static final String INITIATORS = "initiators";
     public static final String AGGREGATES = "aggregates";
@@ -95,6 +97,12 @@ public class OntapStorageConstants {
 
     public static final String VOLUME_PATH_PREFIX = "/vol/";
 
+    /**
+     * Path segment inserted after the FlexVol name when identifying a LUN inside a FlexVol snapshot
+     * for {@code POST /api/storage/luns} clone ({@code /vol/&lt;fv&gt;/.snapshot/&lt;snap&gt;/&lt;lun&gt;}).
+     */
+    public static final String SNAPSHOT_PATH_SEGMENT = "/.snapshot/";
+
     public static final String ONTAP_NAME_REGEX = "^[a-zA-Z][a-zA-Z0-9_]*$";
     public static final String KVM = "KVM";
 
@@ -103,7 +111,18 @@ public class OntapStorageConstants {
     public static final String LUN_DOT_NAME = "lun.name";
     public static final String IQN = "iqn";
     public static final String LUN_DOT_UUID = "lun.uuid";
+    /** Volume detail set on an offline migration destination while the strategy holds host access to it. */
+    public static final String MIGRATION_DESTINATION = "ontap.migration.destination";
     public static final String LUN_DOT_SERIAL_NUMBER = "lun.serial_number";
+    public static final String QOS_POLICY_UUID = "qosPolicyUuid";
+    public static final String IS_AFF = "isAFF";
+    public static final String MIN_IOPS_NOT_SUPPORTED_ON_FAS = "Minimum IOPS must be 0 for FAS. Only a Maximum IOPS limit is supported";
+    public static final String QOS_POLICY_NONE = "none";
+    public static final String QOS_POLICY_NAME_PREFIX = "cs_";
+    public static final String QOS_POLICY_NAME_TO = "to_";
+    public static final String QOS_POLICY_NAME_IOPS = "iops_";
+    public static final String UUID = "uuid";
+    public static final String QOS_POLICY_OBJECT_COUNT_FIELDS = "uuid,name,object_count";
     public static final String LOGICAL_UNIT_NUMBER = "logical_unit_number";
     public static final String IGROUP_DOT_NAME = "igroup.name";
     public static final String IGROUP_DOT_UUID = "igroup.uuid";
@@ -117,6 +136,13 @@ public class OntapStorageConstants {
     public static final String VOLUME_PATH = "volume_path";
     public static final String PRIMARY_POOL_ID = "primary_pool_id";
     public static final String ONTAP_SNAP_SIZE = "ontap_snap_size";
+    /**
+     * Optional {@code snapshot_details} keys: min/max IOPS from the source volume at take-snapshot
+     * time. Persisted only when the volume has configured values; applied to volumes created from
+     * the snapshot in a later change (see TODO on create-from-snapshot).
+     */
+    public static final String MIN_IOPS = "min_iops";
+    public static final String MAX_IOPS = "max_iops";
     public static final String FILE_PATH = "file_path";
     public static final int MAX_SNAPSHOT_NAME_LENGTH = 255;
     public static final String ONTAP_TEMP_CG_PREFIX = "cs-temp-cg-";
@@ -165,6 +191,26 @@ public class OntapStorageConstants {
      * bytes of the LUN serial, hex-encoded), yielding 32 hex chars / 128 bits.</p>
      */
     public static final String NETAPP_NAA_PREFIX = NAA_IEEE_REG_EXT + NETAPP_OUI + "0";
+
+    /**
+     * Key of the {@code volume_details} row that {@code StorageSystemDataMotionStrategy} writes
+     * immediately before {@code createAsync} when a volume is to be created from a CloudStack
+     * snapshot already present on this pool. The value is the CloudStack snapshot id. The literal
+     * must stay in sync with the string used by the orchestrator.
+     */
+    public static final String CLONE_OF_SNAPSHOT = "cloneOfSnapshot";
+
+    /**
+     * Driver capability read by {@code StorageSystemDataMotionStrategy} when copying a snapshot to
+     * secondary storage. The literal must stay in sync with the string used by the orchestrator.
+     */
+    public static final String CAN_DIRECT_ATTACH_SNAPSHOT = "CAN_DIRECT_ATTACH_SNAPSHOT";
+
+    /**
+     * Name prefix of the temporary volume a snapshot is cloned into for createTemplate(snapshotid),
+     * suffixed with the CloudStack snapshot id and volume id.
+     */
+    public static final String TEMP_SNAPSHOT_COPY_NAME_PREFIX = "cs_tmp_snap_";
 
     // ASUP (AutoSupport) / EMS telemetry
     public static final String ADVANCED_CONFIG_KEY_CATEGORY = "Advanced";
