@@ -253,6 +253,12 @@
                   v-model:value="form.netmask"
                 ></a-input>
               </a-form-item>
+              <a-form-item  ref="description" name="description">
+                <template #label>
+                  <tooltip-label :title="$t('label.description')" :tooltip="gatewayParams.description?.description"/>
+                </template>
+                <a-input v-model:value="form.description" />
+              </a-form-item>
               <a-form-item ref="nat" name="nat">
                 <template #label>
                   <tooltip-label :title="$t('label.sourcenat')" :tooltip="gatewayParams.sourcenatsupported?.description"/>
@@ -556,6 +562,10 @@ export default {
         {
           title: this.$t('label.vlan'),
           dataIndex: 'vlan'
+        },
+        {
+          title: this.$t('label.description'),
+          dataIndex: 'description'
         }
       ],
       vpnConnectionsColumns: [
@@ -887,6 +897,9 @@ export default {
         }
         if (data.associatednetworkid) {
           params.associatednetworkid = data.associatednetworkid
+        }
+        if (data.description) {
+          params.description = data.description
         }
 
         postAPI('createPrivateGateway', params).then(response => {

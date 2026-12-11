@@ -112,6 +112,11 @@ public class PrivateGatewayProfile implements PrivateGateway {
     }
 
     @Override
+    public String getDescription() {
+        return vpcGateway.getDescription();
+    }
+
+    @Override
     public Class<?> getEntityType() {
         return VpcGateway.class;
     }

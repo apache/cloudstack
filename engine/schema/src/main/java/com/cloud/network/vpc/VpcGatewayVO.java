@@ -90,6 +90,9 @@ public class VpcGatewayVO implements VpcGateway {
     @Column(name = "network_acl_id")
     long networkACLId;
 
+    @Column(name = "description")
+    private String description;
+
     protected VpcGatewayVO() {
         uuid = UUID.randomUUID().toString();
     }
@@ -215,6 +218,15 @@ public class VpcGatewayVO implements VpcGateway {
     @Override
     public long getNetworkACLId() {
         return networkACLId;
+    }
+
+    @Override
+    public String getDescription() {
+        return description;
+    }
+
+    public void setDescription(String description) {
+        this.description = description;
     }
 
     @Override
