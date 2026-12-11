@@ -725,6 +725,10 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
         }
 
         final Command[] cmds = checkForCommandsAndTag(commands);
+        // No agent.out span for a send without waiting, but the agent still continues the caller's trace. Set here
+        // rather than in AgentAttache.send(Request, Listener): ClusteredAgentAttache overrides that to forward to the
+        // peer management server.
+        AgentAttache.setTraceContext(cmds);
 
         final Request req = new Request(hostId, agent.getName(), _nodeId, cmds, commands.stopOnError(), true);
         req.setSequence(agent.getNextSequence());

@@ -45,6 +45,7 @@ import io.opentelemetry.context.Scope;
 import org.apache.cloudstack.agent.lb.SetupMSListCommand;
 import org.apache.cloudstack.command.ReconcileAnswer;
 import org.apache.cloudstack.managed.context.ManagedContextRunnable;
+import org.apache.cloudstack.trace.TraceContextCarrier;
 import org.apache.cloudstack.trace.TracingLabels;
 import org.apache.cloudstack.utils.reflectiontostringbuilderutils.ReflectionToStringBuilderUtils;
 import org.apache.logging.log4j.Logger;
@@ -424,9 +425,11 @@ public abstract class AgentAttache {
     public Answer[] send(final Request req, final int wait) throws AgentUnavailableException, OperationTimedoutException {
         final Span span = startSpan(GlobalOpenTelemetry.getTracer(TRACER_NAME), req, _id);
         if (span == null) {
+            setTraceContext(req.getCommands());
             return sendAndWait(req, wait);
         }
         try (Scope ignored = span.makeCurrent()) {
+            setTraceContext(req.getCommands());
             return sendAndWait(req, wait);
         } catch (AgentUnavailableException | OperationTimedoutException | RuntimeException e) {
             span.recordException(e);
@@ -434,6 +437,21 @@ public abstract class AgentAttache {
             throw e;
         } finally {
             span.end();
+        }
+    }
+
+    /**
+     * Writes the current trace context into each command's context map (like the logid), replacing any earlier one,
+     * so the agent continues the trace. Callers must not share one command object between concurrent sends.
+     */
+    static void setTraceContext(final Command[] cmds) {
+        if (cmds == null) {
+            return;
+        }
+        for (final Command cmd : cmds) {
+            if (cmd != null) {
+                TraceContextCarrier.injectCurrent(cmd.getContextMap());
+            }
         }
     }
 
