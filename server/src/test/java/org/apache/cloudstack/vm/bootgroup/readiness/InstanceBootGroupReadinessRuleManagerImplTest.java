@@ -739,7 +739,9 @@ public class InstanceBootGroupReadinessRuleManagerImplTest {
         UserVmVO vm56538 = mockVm(vmId, state, HypervisorType.KVM);
         when(userVmDao.findById(vmId)).thenReturn(vm56538);
         when(instanceBootGroupReadinessRuleDao.listEnabledByItem(BOOT_GROUP_ID, MemberType.VirtualMachine, vmId)).thenReturn(Collections.emptyList());
-        when(instanceGroupVMMapDao.listByInstanceId(vmId)).thenReturn(Collections.emptyList());
+        // Only consulted by callers that resolve a VM's inherited rules via a live membership lookup
+        // (no pinned InstanceGroup id in hand); a caller using the pinned path never reaches it.
+        Mockito.lenient().when(instanceGroupVMMapDao.listByInstanceId(vmId)).thenReturn(Collections.emptyList());
     }
 
     @Test
@@ -1030,5 +1032,37 @@ public class InstanceBootGroupReadinessRuleManagerImplTest {
         assertEquals("second poll: the frozen snapshot is unaffected by live membership having since shrunk", Status.NotReady, second);
 
         verify(instanceGroupVMMapDao, never()).listByGroupId(GROUP_ID);
+    }
+
+    /**
+     * A member VM's inherited (PortCheck) rule must keep gating MemberQuorum even after the VM is
+     * moved out of its InstanceGroup mid-evaluation — {@code evaluateInstanceGroupReadiness} already
+     * knows which InstanceGroup it's evaluating, so quorum must resolve each member's inherited
+     * rules against that pinned group instead of re-deriving it from the VM's live
+     * {@code instanceGroupVMMapDao} membership, which the move has just emptied out.
+     */
+    @Test
+    public void testEvaluateInstanceGroupReadinessPinsInheritedRulesToTheGroupBeingEvaluated() {
+        long portCheckRuleId = RULE_ID + 1;
+        InstanceBootGroupReadinessRuleVO quorumRule = ruleVO(RULE_ID, BOOT_GROUP_ID, MemberType.InstanceGroup, GROUP_ID, RuleType.MemberQuorum, true);
+        InstanceBootGroupReadinessRuleVO portCheckRule = ruleVO(portCheckRuleId, BOOT_GROUP_ID, MemberType.InstanceGroup, GROUP_ID, RuleType.PortCheck, true);
+        when(instanceBootGroupReadinessRuleDao.listEnabledByItem(BOOT_GROUP_ID, MemberType.InstanceGroup, GROUP_ID))
+                .thenReturn(Arrays.asList(quorumRule, portCheckRule));
+        when(instanceBootGroupReadinessRuleDetailsDao.getDetails(RULE_ID)).thenReturn(thresholdDetails("COUNT", "1"));
+        stubGroupDirectMember(GROUP_ID);
+
+        stubNoRuleVm(VM_ID, VirtualMachine.State.Running);
+        // The VM has since left the InstanceGroup live, but a correctly pinned fix never consults
+        // that live lookup -- the cached PortCheck result below is what must still be counted.
+        when(instanceBootGroupReadinessCheckResultDao.findByRuleAndVm(portCheckRuleId, VM_ID))
+                .thenReturn(new InstanceBootGroupReadinessCheckResultVO(portCheckRuleId, VM_ID, Status.NotReady, "port closed", new Date()));
+
+        List<InstanceGroupVMMapVO> members = Collections.singletonList(new InstanceGroupVMMapVO(GROUP_ID, VM_ID));
+        when(instanceGroupVMMapDao.listByGroupId(GROUP_ID)).thenReturn(members);
+
+        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet(), null);
+
+        assertEquals("quorum must still see the member as NotReady via its pinned inherited rule, not Ready via live (now-empty) membership",
+                Status.NotReady, status);
     }
 }

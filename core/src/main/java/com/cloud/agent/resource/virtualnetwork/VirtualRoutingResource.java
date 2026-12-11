@@ -511,8 +511,8 @@ public class VirtualRoutingResource {
     }
 
     private Answer execute(DiagnosticsCommand cmd) {
-        _eachTimeout = Duration.standardSeconds(NumbersUtil.parseInt("60", 60));
-        final ExecutionResult result = _vrDeployer.executeInVR(cmd.getRouterAccessIp(), VRScripts.DIAGNOSTICS, cmd.getSrciptArguments(), _eachTimeout);
+        final Duration timeout = Duration.standardSeconds(NumbersUtil.parseInt("60", 60));
+        final ExecutionResult result = _vrDeployer.executeInVR(cmd.getRouterAccessIp(), VRScripts.DIAGNOSTICS, cmd.getSrciptArguments(), timeout);
         if (!result.isSuccess()) {
             return new DiagnosticsAnswer(cmd, false, result.getDetails());
         }
@@ -520,18 +520,22 @@ public class VirtualRoutingResource {
     }
 
     private Answer execute(InstanceReadinessCheckCommand cmd) {
-        _eachTimeout = Duration.standardSeconds(Math.max(cmd.getWait(), 1));
+        // Local, not _eachTimeout: this and the other query handlers below now run lock-free
+        // (see executeQueryRequest) and can overlap each other and the aggregation path, which also
+        // reads _eachTimeout -- mutating the shared field here would let concurrent queries race on
+        // each other's timeouts.
+        final Duration timeout = Duration.standardSeconds(Math.max(cmd.getWait(), 1));
         String args = cmd.getPort() == null ?
                 String.format("%s %s", cmd.getCheckType(), cmd.getIpAddress()) :
                 String.format("%s %s %s", cmd.getCheckType(), cmd.getIpAddress(), cmd.getPort());
-        final ExecutionResult result = _vrDeployer.executeInVR(cmd.getRouterAccessIp(), VRScripts.INSTANCE_READINESS_CHECK, args, _eachTimeout);
+        final ExecutionResult result = _vrDeployer.executeInVR(cmd.getRouterAccessIp(), VRScripts.INSTANCE_READINESS_CHECK, args, timeout);
         return new InstanceReadinessCheckAnswer(cmd, result.isSuccess(), result.getDetails());
     }
 
     private Answer execute(PrepareFilesCommand cmd) {
         String fileList = String.join(" ", cmd.getFilesToRetrieveList());
-        _eachTimeout = Duration.standardSeconds(cmd.getTimeout());
-        final ExecutionResult result = _vrDeployer.executeInVR(cmd.getRouterAccessIp(), VRScripts.RETRIEVE_DIAGNOSTICS, fileList, _eachTimeout);
+        final Duration timeout = Duration.standardSeconds(cmd.getTimeout());
+        final ExecutionResult result = _vrDeployer.executeInVR(cmd.getRouterAccessIp(), VRScripts.RETRIEVE_DIAGNOSTICS, fileList, timeout);
         if (result.isSuccess()) {
             return new PrepareFilesAnswer(cmd, true, result.getDetails());
         }

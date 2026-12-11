@@ -34,11 +34,17 @@ public class InstanceBootGroupMemberDaoImpl extends GenericDaoBase<InstanceBootG
     private final SearchBuilder<InstanceBootGroupMemberVO> bootGroupSearch;
     private final SearchBuilder<InstanceBootGroupMemberVO> bootGroupTypeSearch;
     private final SearchBuilder<InstanceBootGroupMemberVO> memberSearch;
+    private final SearchBuilder<InstanceBootGroupMemberVO> bootGroupOrderSearch;
 
     public InstanceBootGroupMemberDaoImpl() {
         bootGroupSearch = createSearchBuilder();
         bootGroupSearch.and("bootGroupId", bootGroupSearch.entity().getBootGroupId(), SearchCriteria.Op.EQ);
         bootGroupSearch.done();
+
+        bootGroupOrderSearch = createSearchBuilder();
+        bootGroupOrderSearch.and("bootGroupId", bootGroupOrderSearch.entity().getBootGroupId(), SearchCriteria.Op.EQ);
+        bootGroupOrderSearch.and("bootOrder", bootGroupOrderSearch.entity().getBootOrder(), SearchCriteria.Op.EQ);
+        bootGroupOrderSearch.done();
 
         bootGroupTypeSearch = createSearchBuilder();
         bootGroupTypeSearch.and("bootGroupId", bootGroupTypeSearch.entity().getBootGroupId(), SearchCriteria.Op.EQ);
@@ -71,6 +77,14 @@ public class InstanceBootGroupMemberDaoImpl extends GenericDaoBase<InstanceBootG
         bootGroupOrderSearch.and("bootGroupId", bootGroupOrderSearch.entity().getBootGroupId(), SearchCriteria.Op.EQ);
         bootGroupOrderSearch.and("bootOrder", bootGroupOrderSearch.entity().getBootOrder(), SearchCriteria.Op.GT);
         bootGroupOrderSearch.done();
+        SearchCriteria<InstanceBootGroupMemberVO> sc = bootGroupOrderSearch.create();
+        sc.setParameters("bootGroupId", bootGroupId);
+        sc.setParameters("bootOrder", order);
+        return listBy(sc, null);
+    }
+
+    @Override
+    public List<InstanceBootGroupMemberVO> listByBootGroupIdAndOrder(long bootGroupId, int order) {
         SearchCriteria<InstanceBootGroupMemberVO> sc = bootGroupOrderSearch.create();
         sc.setParameters("bootGroupId", bootGroupId);
         sc.setParameters("bootOrder", order);

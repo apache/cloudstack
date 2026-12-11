@@ -111,7 +111,8 @@ public class VrPingChecker implements ReadinessChecker {
                 .findFirst()
                 .orElse(null);
         if (router == null || router.getHostId() == null) {
-            return logAndReturn(rule, vm, new Result(InstanceBootGroupReadinessRule.Status.Error, "No running VR found for the VM's default network"));
+            return logAndReturn(rule, vm, new Result(InstanceBootGroupReadinessRule.Status.Error,
+                    "No running VR found for the VM's default network (" + describeRoutersForErrorMessage(routers) + ")"));
         }
 
         InstanceReadinessCheckCommand command = new InstanceReadinessCheckCommand(nic.getIPv4Address(),
@@ -136,7 +137,7 @@ public class VrPingChecker implements ReadinessChecker {
             return logAndReturn(rule, vm, new Result(InstanceBootGroupReadinessRule.Status.Error, "Failed to dispatch ping via VR: " + e.getMessage()));
         }
         if (answer == null) {
-            return logAndReturn(rule, vm, new Result(InstanceBootGroupReadinessRule.Status.Error, "No answer from the VR's host"));
+            return logAndReturn(rule, vm, new Result(InstanceBootGroupReadinessRule.Status.Error, "No answer from " + router + "'s host"));
         }
 
         if (!(answer instanceof InstanceReadinessCheckAnswer)) {
@@ -149,5 +150,21 @@ public class VrPingChecker implements ReadinessChecker {
             return logAndReturn(rule, vm, new Result(InstanceBootGroupReadinessRule.Status.Ready, "ping succeeded"));
         }
         return logAndReturn(rule, vm, new Result(InstanceBootGroupReadinessRule.Status.Error, "ping failed: " + executionDetails.get(InstanceReadinessCheckAnswer.STDERR)));
+    }
+
+    /** Names the network's router(s) and state for a "no running VR" error, instead of leaving the
+     *  operator to go find out which router(s) this network even has. */
+    static String describeRoutersForErrorMessage(List<VirtualRouter> routers) {
+        if (routers.isEmpty()) {
+            return "no VR provisioned for this network";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (VirtualRouter r : routers) {
+            if (sb.length() > 0) {
+                sb.append(", ");
+            }
+            sb.append(r).append(" [").append(r.getState()).append(']');
+        }
+        return sb.toString();
     }
 }

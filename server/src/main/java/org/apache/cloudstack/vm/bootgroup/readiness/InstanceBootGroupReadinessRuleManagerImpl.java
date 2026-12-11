@@ -206,7 +206,12 @@ public class InstanceBootGroupReadinessRuleManagerImpl extends ManagerBase imple
 
     @Override
     public InstanceBootGroupReadinessRule.Status evaluateVmReadiness(long bootGroupId, long vmId, long remainingMs, String attemptLabel) {
-        return resolveVmReadiness(bootGroupId, vmId, true, remainingMs, attemptLabel);
+        return resolveVmReadiness(bootGroupId, vmId, true, remainingMs, attemptLabel, null);
+    }
+
+    @Override
+    public InstanceBootGroupReadinessRule.Status evaluateVmReadiness(long bootGroupId, long vmId, long remainingMs, String attemptLabel, Long pinnedInstanceGroupId) {
+        return resolveVmReadiness(bootGroupId, vmId, true, remainingMs, attemptLabel, pinnedInstanceGroupId);
     }
 
     /**
@@ -214,8 +219,8 @@ public class InstanceBootGroupReadinessRuleManagerImpl extends ManagerBase imple
      * instead of dispatching a fresh check — for callers that run after the per-VM loop has already
      * dispatched this poll, so a live re-check would just repeat the same remote command.
      */
-    private InstanceBootGroupReadinessRule.Status getCachedVmReadiness(long bootGroupId, long vmId) {
-        return resolveVmReadiness(bootGroupId, vmId, false, Long.MAX_VALUE, null);
+    private InstanceBootGroupReadinessRule.Status getCachedVmReadiness(long bootGroupId, long vmId, Long pinnedInstanceGroupId) {
+        return resolveVmReadiness(bootGroupId, vmId, false, Long.MAX_VALUE, null, pinnedInstanceGroupId);
     }
 
     /**
@@ -223,8 +228,9 @@ public class InstanceBootGroupReadinessRuleManagerImpl extends ManagerBase imple
      * of any cached rule result. Direct rules cache at vmId 0, inherited group rules per member vmId;
      * when dispatching, the remaining budget shrinks across a VM's rules so N slow rules can't each burn
      * the full per-attempt timeout.
+     * @param pinnedInstanceGroupId see {@link InstanceBootGroupReadinessRuleService#evaluateVmReadiness(long, long, long, String, Long)}.
      */
-    private InstanceBootGroupReadinessRule.Status resolveVmReadiness(long bootGroupId, long vmId, boolean dispatch, long remainingMs, String attemptLabel) {
+    private InstanceBootGroupReadinessRule.Status resolveVmReadiness(long bootGroupId, long vmId, boolean dispatch, long remainingMs, String attemptLabel, Long pinnedInstanceGroupId) {
         UserVmVO vm = userVmDao.findById(vmId);
         if (vm == null) {
             logger.debug("VM id {} not found while evaluating readiness for boot group id {}; treating as NotReady", vmId, bootGroupId);
@@ -235,7 +241,7 @@ public class InstanceBootGroupReadinessRuleManagerImpl extends ManagerBase imple
             return InstanceBootGroupReadinessRule.Status.NotReady;
         }
         List<InstanceBootGroupReadinessRuleVO> directRules = instanceBootGroupReadinessRuleDao.listEnabledByItem(bootGroupId, InstanceBootGroupMember.MemberType.VirtualMachine, vmId);
-        List<InstanceBootGroupReadinessRuleVO> inheritedRules = findInheritedGroupRuleVOs(bootGroupId, vmId);
+        List<InstanceBootGroupReadinessRuleVO> inheritedRules = findInheritedGroupRuleVOs(bootGroupId, vmId, pinnedInstanceGroupId);
 
         if (directRules.isEmpty() && inheritedRules.isEmpty()) {
             logger.debug("{} has no readiness rules for boot group id {}; derived readiness Ready from its current state ({})", vm, bootGroupId, vm.getState());
@@ -315,7 +321,7 @@ public class InstanceBootGroupReadinessRuleManagerImpl extends ManagerBase imple
 
     @Override
     public List<InstanceBootGroupReadinessRule> findInheritedGroupRules(long bootGroupId, long vmId) {
-        return new ArrayList<>(findInheritedGroupRuleVOs(bootGroupId, vmId));
+        return new ArrayList<>(findInheritedGroupRuleVOs(bootGroupId, vmId, null));
     }
 
     /**
@@ -351,10 +357,23 @@ public class InstanceBootGroupReadinessRuleManagerImpl extends ManagerBase imple
 
     /**
      * A VM inherits its owning InstanceGroup's Ping/PortCheck/GuestAgentLiveness rules (not
-     * MemberQuorum/CustomScript, which only ever make sense at group scope) — resolved by finding
-     * the InstanceGroup, among any this VM belongs to, that is itself a member of this boot group.
+     * MemberQuorum/CustomScript, which only ever make sense at group scope).
+     * @param pinnedInstanceGroupId when given (a boot-group wait already resolved it at tier/evaluation
+     *        start), used directly instead of re-deriving it from {@code vmId}'s current live
+     *        InstanceGroup membership — otherwise a VM moved out of its group mid-wait would silently
+     *        lose the very rule it was being waited on for. {@code null} falls back to a live lookup,
+     *        for callers with no such snapshot (e.g. a one-off status read).
      */
-    private List<InstanceBootGroupReadinessRuleVO> findInheritedGroupRuleVOs(long bootGroupId, long vmId) {
+    private List<InstanceBootGroupReadinessRuleVO> findInheritedGroupRuleVOs(long bootGroupId, long vmId, Long pinnedInstanceGroupId) {
+        if (pinnedInstanceGroupId != null) {
+            InstanceBootGroupMemberVO groupMember = instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.InstanceGroup, pinnedInstanceGroupId);
+            if (groupMember == null || groupMember.getBootGroupId() != bootGroupId) {
+                return Collections.emptyList();
+            }
+            return instanceBootGroupReadinessRuleDao.listEnabledByItem(bootGroupId, InstanceBootGroupMember.MemberType.InstanceGroup, pinnedInstanceGroupId).stream()
+                    .filter(rule -> rule.getRuleType().isMemberTargeted())
+                    .collect(Collectors.toList());
+        }
         for (InstanceGroupVMMapVO mapping : instanceGroupVMMapDao.listByInstanceId(vmId)) {
             InstanceBootGroupMemberVO groupMember = instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.InstanceGroup, mapping.getGroupId());
             if (groupMember != null && groupMember.getBootGroupId() == bootGroupId) {
@@ -387,7 +406,7 @@ public class InstanceBootGroupReadinessRuleManagerImpl extends ManagerBase imple
         boolean anyNotReady = false;
 
         for (InstanceGroupVMMapVO member : members) {
-            InstanceBootGroupReadinessRule.Status vmStatus = getCachedVmReadiness(bootGroupId, member.getInstanceId());
+            InstanceBootGroupReadinessRule.Status vmStatus = getCachedVmReadiness(bootGroupId, member.getInstanceId(), instanceGroupId);
             if (hasMemberQuorumRule || vmStatus == InstanceBootGroupReadinessRule.Status.Ready) {
                 continue;
             }
@@ -404,7 +423,7 @@ public class InstanceBootGroupReadinessRuleManagerImpl extends ManagerBase imple
             if (rule.getRuleType() == InstanceBootGroupReadinessRule.RuleType.MemberQuorum) {
                 logger.debug("Evaluating group-scoped rule {} for instance group id {} via member quorum", rule, instanceGroupId);
                 Map<String, String> details = instanceBootGroupReadinessRuleDetailsDao.getDetails(rule.getId());
-                result = evaluateInstanceQuorum(bootGroupId, members, details, permanentlyFailedVmIds);
+                result = evaluateInstanceQuorum(bootGroupId, instanceGroupId, members, details, permanentlyFailedVmIds);
             } else if (memberTargeted) {
                 logger.debug("Evaluating group-scoped rule {} for instance group id {} by aggregating its {} member(s)' own cached results", rule, instanceGroupId, members.size());
                 result = aggregateMemberTargetedGroupRule(rule, members);
@@ -480,14 +499,14 @@ public class InstanceBootGroupReadinessRuleManagerImpl extends ManagerBase imple
      * @param permanentlyFailedVmIds excluded from "achievable" so a hopeless quorum reports Error
      *        instead of NotReady once it can never be met, even with every remaining member succeeding.
      */
-    private ReadinessChecker.Result evaluateInstanceQuorum(long bootGroupId, List<InstanceGroupVMMapVO> members, Map<String, String> details, Set<Long> permanentlyFailedVmIds) {
+    private ReadinessChecker.Result evaluateInstanceQuorum(long bootGroupId, long instanceGroupId, List<InstanceGroupVMMapVO> members, Map<String, String> details, Set<Long> permanentlyFailedVmIds) {
         int total = members.size();
         if (total == 0) {
             return new ReadinessChecker.Result(InstanceBootGroupReadinessRule.Status.NotReady, "Instance group has no members");
         }
 
         long readyCount = members.stream()
-                .filter(member -> getCachedVmReadiness(bootGroupId, member.getInstanceId()) == InstanceBootGroupReadinessRule.Status.Ready)
+                .filter(member -> getCachedVmReadiness(bootGroupId, member.getInstanceId(), instanceGroupId) == InstanceBootGroupReadinessRule.Status.Ready)
                 .count();
         long permanentlyFailedCount = members.stream()
                 .filter(member -> permanentlyFailedVmIds.contains(member.getInstanceId()))

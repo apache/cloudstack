@@ -75,6 +75,7 @@ import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
 import com.cloud.utils.db.Transaction;
 import com.cloud.utils.db.TransactionCallback;
+import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.InstanceGroupVMMapVO;
 import com.cloud.vm.InstanceGroupVO;
 import com.cloud.vm.UserVmVO;
@@ -221,16 +222,26 @@ public class InstanceBootGroupApiServiceImpl implements InstanceBootGroupService
     }
 
     private boolean deleteBootGroupCascade(InstanceBootGroupVO group) {
-        return Transaction.execute((TransactionCallback<Boolean>) status -> {
-            List<InstanceBootGroupReadinessRuleVO> rules = instanceBootGroupReadinessRuleDao.searchAndCountByBootGroupId(
-                    group.getId(), null, null, null, null, null, null, null).first();
-            for (InstanceBootGroupReadinessRuleVO rule : rules) {
-                cascadeDeleteReadinessRule(rule);
-            }
-            instanceBootGroupMemberDao.deleteByBootGroupId(group.getId());
-            instanceBootGroupDao.remove(group.getId());
-            return true;
-        });
+        // Shares the start/stop/reboot lock so a delete racing an in-progress start is refused
+        // instead of e.g. removing member rows out from under it.
+        InstanceBootGroupVO locked = instanceBootGroupDao.acquireInLockTable(group.getId(), InstanceBootGroupManagerImpl.BOOT_GROUP_LOCK_WAIT_SECONDS);
+        if (locked == null) {
+            throw new CloudRuntimeException(group + " is busy with a start/stop/reboot operation; refusing this delete — try again once it completes");
+        }
+        try {
+            return Transaction.execute((TransactionCallback<Boolean>) status -> {
+                List<InstanceBootGroupReadinessRuleVO> rules = instanceBootGroupReadinessRuleDao.searchAndCountByBootGroupId(
+                        group.getId(), null, null, null, null, null, null, null).first();
+                for (InstanceBootGroupReadinessRuleVO rule : rules) {
+                    cascadeDeleteReadinessRule(rule);
+                }
+                instanceBootGroupMemberDao.deleteByBootGroupId(group.getId());
+                instanceBootGroupDao.remove(group.getId());
+                return true;
+            });
+        } finally {
+            instanceBootGroupDao.releaseFromLockTable(group.getId());
+        }
     }
 
     /**
@@ -464,6 +475,17 @@ public class InstanceBootGroupApiServiceImpl implements InstanceBootGroupService
                 member.getBootGroupId(), member.getMemberType(), member.getMemberId())) {
             cascadeDeleteReadinessRule(rule);
         }
+        if (member.getMemberType() == InstanceBootGroupMember.MemberType.InstanceGroup) {
+            // The group's rules are gone above, but a child VM can also carry its own direct
+            // VM-targeted rule (legitimate per validateItemBelongsToBootGroup) -- without this, that
+            // rule would be orphaned, invisible to any future listing, yet never cleaned up.
+            for (InstanceGroupVMMapVO mapping : instanceGroupVMMapDao.listByGroupId(member.getMemberId())) {
+                for (InstanceBootGroupReadinessRuleVO rule : instanceBootGroupReadinessRuleDao.listByItem(
+                        member.getBootGroupId(), InstanceBootGroupMember.MemberType.VirtualMachine, mapping.getInstanceId())) {
+                    cascadeDeleteReadinessRule(rule);
+                }
+            }
+        }
         instanceBootGroupMemberDao.expunge(member.getId());
         return true;
     }
@@ -500,6 +522,14 @@ public class InstanceBootGroupApiServiceImpl implements InstanceBootGroupService
      * already there.
      */
     private void shiftSiblingOrders(InstanceBootGroupMemberVO member, int oldOrder, int newOrder) {
+        boolean oldOrderStillOccupiedByOthers = instanceBootGroupMemberDao.listByBootGroupIdAndOrder(member.getBootGroupId(), oldOrder)
+                .stream().anyMatch(m -> m.getId() != member.getId());
+        if (oldOrderStillOccupiedByOthers) {
+            // member shared oldOrder with another member, who stays there -- the move leaves no gap
+            // to close, so shifting an unrelated tier onto oldOrder would wrongly merge it with that
+            // sibling instead of leaving every other tier boundary where it was.
+            return;
+        }
         int low = Math.min(oldOrder, newOrder);
         int high = Math.max(oldOrder, newOrder);
         int delta = newOrder > oldOrder ? -1 : 1;
