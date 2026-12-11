@@ -113,6 +113,7 @@ import com.cloud.network.dao.NsxProviderDao;
 import com.cloud.network.dao.PhysicalNetworkDao;
 import com.cloud.network.dao.PhysicalNetworkVO;
 import com.cloud.network.dao.PublicIpQuarantineDao;
+import com.cloud.network.guru.NetworkGuru;
 import com.cloud.network.nsx.NsxService;
 import com.cloud.network.router.CommandSetupHelper;
 import com.cloud.network.router.NetworkHelper;
@@ -2595,5 +2596,23 @@ public class NetworkServiceImplTest {
         assertAsyncActionEvent("associateNetworkToNic", AssociateNetworkToNicCmd.class, EventTypes.EVENT_NIC_NETWORK_ASSOCIATE);
         assertAsyncActionEvent("disassociateNetworkFromNic", DisassociateNetworkFromNicCmd.class, EventTypes.EVENT_NIC_NETWORK_DISASSOCIATE);
         assertAsyncActionEvent("changeNicPrimaryNetwork", ChangeNicPrimaryNetworkCmd.class, EventTypes.EVENT_NIC_PRIMARY_NETWORK_CHANGE);
+    }
+
+    @Test
+    public void updateLetsTheGuruRefuseAnOfferingChangeOrIpReservation() {
+        NetworkGuru guru = Mockito.mock(NetworkGuru.class);
+        Mockito.when(guru.getName()).thenReturn("TestGuru");
+        ReflectionTestUtils.setField(service, "_networkGurus", List.of(guru));
+        Network network = Mockito.mock(Network.class);
+        Mockito.when(network.getGuruName()).thenReturn("TestGuru");
+        NetworkOffering offering = Mockito.mock(NetworkOffering.class);
+
+        UpdateNetworkCmd refused = Mockito.mock(UpdateNetworkCmd.class);
+        Mockito.doThrow(new InvalidParameterValueException("no")).when(guru).validateNetworkUpdate(network, null, refused);
+        Assert.assertThrows(InvalidParameterValueException.class, () -> service.validateUpdateWithGuru(network, null, refused));
+
+        UpdateNetworkCmd accepted = Mockito.mock(UpdateNetworkCmd.class);
+        service.validateUpdateWithGuru(network, offering, accepted);
+        Mockito.verify(guru).validateNetworkUpdate(network, offering, accepted);
     }
 }
