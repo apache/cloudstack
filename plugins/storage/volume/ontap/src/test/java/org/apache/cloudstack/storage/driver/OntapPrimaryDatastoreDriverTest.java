@@ -1308,7 +1308,7 @@ class OntapPrimaryDatastoreDriverTest {
         // getId is only used after snapshot_details validation succeeds; lenient for early-fail tests.
         lenient().when(storagePool.getId()).thenReturn(1L);
         lenient().when(storagePool.getName()).thenReturn("vol1");
-        lenient().when(storagePool.getPoolType()).thenReturn(Storage.StoragePoolType.Iscsi);
+        lenient().when(storagePool.getPoolType()).thenReturn(Storage.StoragePoolType.OntapiSCSI);
         lenient().when(storagePool.getHypervisor()).thenReturn(Hypervisor.HypervisorType.KVM);
         when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(storagePoolDetails);
 
@@ -1952,7 +1952,7 @@ class OntapPrimaryDatastoreDriverTest {
         SnapshotInfo snapshotInfo = stubSnapshotToVolumeCopy(dbVolume);
         when(volumeInfo.getVolume()).thenReturn(inMemoryVolume);
         stubSnapshotCloneSource(ProtocolType.ISCSI.name());
-        when(storagePool.getPoolType()).thenReturn(Storage.StoragePoolType.Iscsi);
+        when(storagePool.getPoolType()).thenReturn(Storage.StoragePoolType.OntapiSCSI);
 
         Lun clonedLun = new Lun();
         clonedLun.setName("/vol/vol1/cs_tmp_snap_200_100");
@@ -2082,7 +2082,7 @@ class OntapPrimaryDatastoreDriverTest {
 
     @Test
     void testGrantAccess_TemporarySnapshotCopy_SyncsIscsiPathOnInMemoryVolume() {
-        String iscsiPath = "/iqn.1992-08.com.netapp:sn.123456/0";
+        String iscsiPath = "/iqn.1992-08.com.netapp:sn.123456/600a098078304d2d383f2f6b45734a54";
         VolumeVO dbVolume = mock(VolumeVO.class);
         when(dbVolume.getId()).thenReturn(100L);
         when(dbVolume.getState()).thenReturn(Volume.State.Allocated);
@@ -2099,7 +2099,7 @@ class OntapPrimaryDatastoreDriverTest {
         when(storagePool.getId()).thenReturn(1L);
         when(storagePool.getScope()).thenReturn(ScopeType.CLUSTER);
         when(storagePool.getPath()).thenReturn("iqn.1992-08.com.netapp:sn.123456");
-        when(storagePool.getPoolType()).thenReturn(Storage.StoragePoolType.Iscsi);
+        when(storagePool.getPoolType()).thenReturn(Storage.StoragePoolType.OntapiSCSI);
         when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(storagePoolDetails);
         when(volumeDao.findById(100L)).thenReturn(dbVolume);
         when(host.getUuid()).thenReturn("host-uuid-1");
@@ -2116,6 +2116,7 @@ class OntapPrimaryDatastoreDriverTest {
             utilityMock.when(() -> OntapStorageUtils.getIgroupName(anyString(), anyString())).thenReturn("igroup1");
             when(sanStrategy.getAccessGroup(any())).thenReturn(existingAccessGroup);
             when(sanStrategy.ensureLunMapped(anyString(), anyString(), anyString())).thenReturn("0");
+            when(sanStrategy.getLunSerialNumber(anyString(), anyString())).thenReturn(LUN_SERIAL_NUMBER);
 
             assertTrue(driver.grantAccess(volumeInfo, host, dataStore));
 

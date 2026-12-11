@@ -107,7 +107,6 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
     @Inject private VolumeDao volumeDao;
     @Inject private VolumeDetailsDao volumeDetailsDao;
     @Inject private SnapshotDetailsDao snapshotDetailsDao;
-    @Inject private SnapshotDao snapshotDao;
     @Inject private VMTemplatePoolDao vmTemplatePoolDao;
     @Inject private SnapshotDao snapshotDao;
 
@@ -1933,6 +1932,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
      * @param storagePoolId     Primary storage pool ID
      * @param protocol          Storage protocol (NFS3 or ISCSI)
      * @param lunUuid           LUN UUID (only for iSCSI, null for NFS)
+     */
     private void updateSnapshotDetails(long csSnapshotId, long csVolumeId, String flexVolUuid,
                                         String ontapSnapshotUuid, String snapshotName,
                                         String volumePath, long storagePoolId, String protocol,
@@ -2005,40 +2005,6 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         snapshotDetailsDao.persist(new SnapshotDetailsVO(csSnapshotId, detailName, value, false));
     }
 
-    /**
-     * Only ISCSI and NFS3 pools can be provisioned. Any other protocol would fall through
-     * create and copy without producing a backend object.
-     */
-    private void validateProtocol(Map<String, String> details, DataStore dataStore) {
-        String protocol = details == null ? null : details.get(OntapStorageConstants.PROTOCOL);
-        boolean supported = protocol != null && Arrays.stream(ProtocolType.values())
-                .anyMatch(type -> type.name().equalsIgnoreCase(protocol));
-        if (!supported) {
-            throw new CloudRuntimeException("Unsupported protocol [" + protocol + "] on storage pool ["
-                    + dataStore.getName() + "]; supported protocols are " + Arrays.toString(ProtocolType.values()));
-        }
-    }
-
-    /**
-     * Image format stored on the CloudStack volume. This branch's iSCSI pools use
-     * {@link Storage.StoragePoolType#Iscsi}; NFS pools use {@link Storage.StoragePoolType#NetworkFilesystem}.
-     */
-    private Storage.ImageFormat getImageFormat(StoragePoolVO storagePool) {
-        HypervisorType hypervisorType = storagePool.getHypervisor();
-        if (!HypervisorType.KVM.equals(hypervisorType)) {
-            throw new CloudRuntimeException("Unsupported hypervisor [" + hypervisorType + "] for ONTAP image format resolution");
-        }
-        Storage.StoragePoolType spType = storagePool.getPoolType();
-        switch (spType) {
-            case Iscsi:
-            case IscsiLUN:
-                return Storage.ImageFormat.RAW;
-            case NetworkFilesystem:
-                return Storage.ImageFormat.QCOW2;
-            default:
-                throw new CloudRuntimeException("Unsupported pool type [" + spType + "] for ONTAP image format resolution");
-        }
-    }
     /**
      * Builds the volume path the KVM agent expects for managed iSCSI: {@code /<targetIQN>/<lunWwid>}.
      */

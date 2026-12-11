@@ -19,7 +19,6 @@
 
 package org.apache.cloudstack.storage.utils;
 
-import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.utils.StringUtils;
 import com.cloud.utils.exception.CloudRuntimeException;
 import java.nio.charset.StandardCharsets;

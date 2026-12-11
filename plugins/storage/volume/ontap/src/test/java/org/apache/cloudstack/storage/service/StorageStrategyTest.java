@@ -830,7 +830,7 @@ public class StorageStrategyTest {
     }
 
     @Test
->    public void testPollJobIfPresent_noJobSkipsPolling() {
+    public void testPollJobIfPresent_noJobSkipsPolling() {
         TestableStorageStrategy spyStrategy = spy(storageStrategy);
 
         spyStrategy.pollJobIfPresent(new JobResponse(), "clone file");
