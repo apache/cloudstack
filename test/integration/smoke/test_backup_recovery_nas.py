@@ -353,7 +353,7 @@ class TestNASBackupAndRecovery(cloudstackTestCase):
             return
         self.destZone = zones[1]
 
-        template = get_template(self.api_client, self.destZone.id, self.services["ostype"])
+        template = get_template(self.api_client, self.destZone.id)
 
         list_isolated_network_offerings_response = NetworkOffering.list(
             self.apiclient,
