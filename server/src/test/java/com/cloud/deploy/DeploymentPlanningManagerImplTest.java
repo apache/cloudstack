@@ -104,7 +104,10 @@ import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.StoragePoolAllocator;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
+import org.apache.cloudstack.framework.jobs.AsyncJobManager;
+import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
 import org.apache.cloudstack.framework.messagebus.MessageBus;
+import org.apache.cloudstack.jobs.JobInfo;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.test.utils.SpringUtils;
@@ -221,6 +224,9 @@ public class DeploymentPlanningManagerImplTest {
     ClusterDetailsDao clusterDetailsDao;
 
     @Inject
+    AsyncJobManager asyncJobManager;
+
+    @Inject
     PrimaryDataStoreDao primaryDataStoreDao;
 
     @Mock
@@ -276,6 +282,8 @@ public class DeploymentPlanningManagerImplTest {
         closeable = MockitoAnnotations.openMocks(this);
 
         ComponentContext.initComponentsLifeCycle();
+        Mockito.reset(asyncJobManager);
+        Mockito.when(clusterDetailsDao.findDetails(ClusterDetailsDao.VM_PLACEMENT_PAUSE_JOB_ID)).thenReturn(Collections.emptyList());
 
         PlannerHostReservationVO reservationVO = new PlannerHostReservationVO(hostId, dataCenterId, podId, clusterId, PlannerResourceUsage.Shared);
         Mockito.when(_plannerHostReserveDao.persist(ArgumentMatchers.any(PlannerHostReservationVO.class))).thenReturn(reservationVO);
@@ -653,6 +661,64 @@ public class DeploymentPlanningManagerImplTest {
         assertAvoidIsEmpty(avoids, true, true, false, true);
         Assert.assertTrue(avoids.getClustersToAvoid().size() == 1);
         Assert.assertTrue(avoids.getClustersToAvoid().contains(expectedClusterId));
+    }
+
+    @Test
+    public void newVmPlacementSkipsPausedClusterEvenWhenItWasTheLastHost() {
+        stubVmPlacementPause(clusterId, 17L, JobInfo.Status.IN_PROGRESS);
+        VirtualMachine vm = vmProfile.getVirtualMachine();
+        Mockito.when(vm.getLastHostId()).thenReturn(hostId);
+        ExcludeList placementExcludes = new ExcludeList();
+
+        _dpm.avoidClustersPausedForVmPlacement(vm, new DataCenterDeployment(dataCenterId), placementExcludes);
+
+        Assert.assertEquals(Set.of(clusterId), placementExcludes.getClustersToAvoid());
+    }
+
+    @Test
+    public void migrationKeepsItsPausedSourceClusterEligibleAndSkipsOtherPausedClusters() {
+        long otherClusterId = clusterId + 1;
+        ClusterDetailsVO sourcePause = stubVmPlacementPause(clusterId, 17L, JobInfo.Status.IN_PROGRESS);
+        ClusterDetailsVO otherPause = stubVmPlacementPause(otherClusterId, 18L, JobInfo.Status.IN_PROGRESS);
+        Mockito.when(clusterDetailsDao.findDetails(ClusterDetailsDao.VM_PLACEMENT_PAUSE_JOB_ID))
+                .thenReturn(List.of(sourcePause, otherPause));
+        VirtualMachine vm = vmProfile.getVirtualMachine();
+        long sourceHostId = 19L;
+        HostVO sourceHost = Mockito.mock(HostVO.class);
+        Mockito.when(vm.getHostId()).thenReturn(sourceHostId);
+        Mockito.when(sourceHost.getClusterId()).thenReturn(clusterId);
+        Mockito.when(_hostDao.findById(sourceHostId)).thenReturn(sourceHost);
+        DataCenterDeployment plan = new DataCenterDeployment(dataCenterId);
+        plan.setMigrationPlan(true);
+        ExcludeList placementExcludes = new ExcludeList();
+
+        _dpm.avoidClustersPausedForVmPlacement(vm, plan, placementExcludes);
+
+        Assert.assertEquals(Set.of(otherClusterId), placementExcludes.getClustersToAvoid());
+        Mockito.verify(asyncJobManager, Mockito.never()).getAsyncJob(17L);
+    }
+
+    @Test
+    public void failedMaintenanceJobDoesNotLeavePlacementPaused() {
+        ClusterDetailsVO pause = stubVmPlacementPause(clusterId, 17L, JobInfo.Status.FAILED);
+        Mockito.when(clusterDetailsDao.findDetail(clusterId, ClusterDetailsDao.VM_PLACEMENT_PAUSE_JOB_ID)).thenReturn(pause);
+        ExcludeList placementExcludes = new ExcludeList();
+
+        Set<Long> pausedClusters = _dpm.avoidClustersPausedForVmPlacement(vmProfile.getVirtualMachine(),
+                new DataCenterDeployment(dataCenterId), placementExcludes);
+
+        assertTrue(pausedClusters.isEmpty());
+        assertFalse(_dpm.isClusterPausedForNewVmPlacements(clusterId));
+    }
+
+    private ClusterDetailsVO stubVmPlacementPause(long pausedClusterId, long jobId, JobInfo.Status status) {
+        String key = ClusterDetailsDao.VM_PLACEMENT_PAUSE_JOB_ID;
+        ClusterDetailsVO pause = new ClusterDetailsVO(pausedClusterId, key, Long.toString(jobId));
+        AsyncJobVO job = Mockito.mock(AsyncJobVO.class);
+        Mockito.when(job.getStatus()).thenReturn(status);
+        Mockito.when(asyncJobManager.getAsyncJob(jobId)).thenReturn(job);
+        Mockito.when(clusterDetailsDao.findDetails(key)).thenReturn(List.of(pause));
+        return pause;
     }
 
     @Test
@@ -1590,6 +1656,11 @@ public class DeploymentPlanningManagerImplTest {
         @Bean
         public ClusterDetailsDao clusterDetailsDao() {
             return Mockito.mock(ClusterDetailsDao.class);
+        }
+
+        @Bean
+        public AsyncJobManager asyncJobManager() {
+            return Mockito.mock(AsyncJobManager.class);
         }
 
         @Bean

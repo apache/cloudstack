@@ -1985,6 +1985,34 @@ public class VirtualMachineManagerImplTest {
 
 
     @Test
+    public void testMigrateRejectsExplicitDestinationInPausedCluster() {
+        Host destinationHost = mock(Host.class);
+        DeployDestination destination = mock(DeployDestination.class);
+        long destinationClusterId = clusterMockId + 1;
+        when(hostDaoMock.findById(hostMockId)).thenReturn(hostMock);
+        when(hostMock.getClusterId()).thenReturn(clusterMockId);
+        when(destination.getHost()).thenReturn(destinationHost);
+        when(destinationHost.getClusterId()).thenReturn(destinationClusterId);
+        when(_dpMgr.isClusterPausedForNewVmPlacements(destinationClusterId)).thenReturn(true);
+
+        CloudRuntimeException exception = assertThrows(CloudRuntimeException.class,
+                () -> virtualMachineManagerImpl.migrate(vmInstanceMock, hostMockId, destination));
+
+        assertEquals("Cluster " + destinationClusterId + " is temporarily paused for new VM placements.", exception.getMessage());
+    }
+
+    @Test
+    public void testMigrationWithinOneClusterDoesNotCheckPlacementPause() {
+        Host destinationHost = mock(Host.class);
+        when(hostMock.getClusterId()).thenReturn(clusterMockId);
+        when(destinationHost.getClusterId()).thenReturn(clusterMockId);
+
+        virtualMachineManagerImpl.checkIncomingMigrationPlacement(hostMock, destinationHost);
+
+        verify(_dpMgr, never()).isClusterPausedForNewVmPlacements(clusterMockId);
+    }
+
+    @Test
     public void testPersistDomainForKvmForStoppedVmNoHost() {
         when(vmInstanceMock.getState()).thenReturn(VirtualMachine.State.Stopped);
         VirtualMachineTO vmTO = new VirtualMachineTO() {};

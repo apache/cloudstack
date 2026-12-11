@@ -23,6 +23,8 @@ import com.cloud.utils.db.GenericDao;
 import org.apache.cloudstack.resourcedetail.ResourceDetailsDao;
 
 public interface ClusterDetailsDao extends GenericDao<ClusterDetailsVO, Long>, ResourceDetailsDao<ClusterDetailsVO> {
+    String VM_PLACEMENT_PAUSE_JOB_ID = "vm.placement.pause.job.id";
+
     Map<String, String> findDetails(long clusterId);
 
     void persist(long clusterId, Map<String, String> details);

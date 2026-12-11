@@ -31,11 +31,12 @@ import javax.naming.ConfigurationException;
 
 import org.apache.cloudstack.affinity.AffinityGroupProcessor;
 import org.apache.cloudstack.api.ApiCommandResourceType;
-import org.apache.cloudstack.api.command.admin.cluster.UpdateClusterCmd;
 import org.apache.cloudstack.api.command.admin.host.PrepareForHostMaintenanceCmd;
 import org.apache.cloudstack.api.command.admin.resource.StartRollingMaintenanceCmd;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.framework.config.ConfigKey;
+import org.apache.cloudstack.framework.jobs.AsyncJob;
+import org.apache.cloudstack.framework.jobs.AsyncJobExecutionContext;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.ObjectUtils;
 
@@ -48,10 +49,10 @@ import com.cloud.capacity.CapacityManager;
 import com.cloud.dc.ClusterDetailsDao;
 import com.cloud.dc.ClusterDetailsVO;
 import com.cloud.deploy.DeployDestination;
+import com.cloud.deploy.DeploymentPlanningManager;
 import com.cloud.event.ActionEventUtils;
 import com.cloud.event.EventVO;
 import com.cloud.exception.AgentUnavailableException;
-import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.OperationTimedoutException;
 import com.cloud.host.Host;
 import com.cloud.host.HostTagVO;
@@ -61,13 +62,13 @@ import com.cloud.host.dao.HostDao;
 import com.cloud.host.dao.HostTagsDao;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.org.Cluster;
-import com.cloud.org.Grouping;
 import com.cloud.service.ServiceOfferingVO;
 import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.utils.Pair;
 import com.cloud.utils.StringUtils;
 import com.cloud.utils.Ternary;
 import com.cloud.utils.component.ManagerBase;
+import com.cloud.utils.db.GlobalLock;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.VMInstanceDetailVO;
 import com.cloud.vm.VMInstanceVO;
@@ -96,6 +97,8 @@ public class RollingMaintenanceManagerImpl extends ManagerBase implements Rollin
     @Inject
     private ClusterDetailsDao clusterDetailsDao;
     @Inject
+    private DeploymentPlanningManager deploymentPlanningManager;
+    @Inject
     private HostTagsDao hostTagsDao;
     @Inject
     private AlertManager alertManager;
@@ -122,17 +125,6 @@ public class RollingMaintenanceManagerImpl extends ManagerBase implements Rollin
     @Override
     public boolean configure(String name, Map<String, Object> params) throws ConfigurationException {
         return true;
-    }
-
-    private void updateCluster(long clusterId, String allocationState) {
-        Cluster cluster = resourceManager.getCluster(clusterId);
-        if (cluster == null) {
-            throw new InvalidParameterValueException("Unable to find the cluster by id=" + clusterId);
-        }
-        UpdateClusterCmd updateClusterCmd = new UpdateClusterCmd();
-        updateClusterCmd.setId(clusterId);
-        updateClusterCmd.setAllocationState(allocationState);
-        resourceManager.updateCluster(updateClusterCmd);
     }
 
     private void generateReportAndFinishingEvent(StartRollingMaintenanceCmd cmd, boolean success, String details,
@@ -169,7 +161,6 @@ public class RollingMaintenanceManagerImpl extends ManagerBase implements Rollin
         String payload = cmd.getPayload();
         Boolean forced = cmd.getForced();
 
-        Set<Long> disabledClusters = new HashSet<>();
         Map<Long, String> hostsToAvoidMaintenance = new HashMap<>();
 
         boolean success = false;
@@ -184,6 +175,7 @@ public class RollingMaintenanceManagerImpl extends ManagerBase implements Rollin
 
         try {
             Map<Long, List<Host>> hostsByCluster = getHostsByClusterForRollingMaintenance(type, ids);
+            String placementPauseJobId = getPlacementPauseJobId();
 
             for (Long clusterId : hostsByCluster.keySet()) {
                 Cluster cluster = resourceManager.getCluster(clusterId);
@@ -197,28 +189,30 @@ public class RollingMaintenanceManagerImpl extends ManagerBase implements Rollin
                     details = "VMs in invalid states in cluster: " + cluster.getUuid();
                     return new Ternary<>(success, details, new Pair<>(hostsUpdated, hostsSkipped));
                 }
-                disableClusterIfEnabled(cluster, disabledClusters);
+                pauseClusterVmPlacements(clusterId, placementPauseJobId);
+                try {
+                    logger.debug("State checks on the hosts in the cluster");
+                    performStateChecks(cluster, hosts, forced, hostsSkipped);
+                    logger.debug("Checking hosts capacity before attempting rolling maintenance");
+                    performCapacityChecks(cluster, hosts, forced);
+                    logger.debug("Attempting pre-flight stages on each host before starting rolling maintenance");
+                    performPreFlightChecks(hosts, timeout, payload, forced, hostsToAvoidMaintenance);
 
-                logger.debug("State checks on the hosts in the cluster");
-                performStateChecks(cluster, hosts, forced, hostsSkipped);
-                logger.debug("Checking hosts capacity before attempting rolling maintenance");
-                performCapacityChecks(cluster, hosts, forced);
-                logger.debug("Attempting pre-flight stages on each host before starting rolling maintenance");
-                performPreFlightChecks(hosts, timeout, payload, forced, hostsToAvoidMaintenance);
-
-                for (Host host: hosts) {
-                    Ternary<Boolean, Boolean, String> hostResult = startRollingMaintenanceHostInCluster(cluster, host,
-                            timeout, payload, forced, hostsToAvoidMaintenance, hostsUpdated, hostsSkipped);
-                    if (hostResult.second()) {
-                        continue;
+                    for (Host host: hosts) {
+                        Ternary<Boolean, Boolean, String> hostResult = startRollingMaintenanceHostInCluster(cluster, host,
+                                timeout, payload, forced, hostsToAvoidMaintenance, hostsUpdated, hostsSkipped);
+                        if (hostResult.second()) {
+                            continue;
+                        }
+                        if (hostResult.first()) {
+                            success = false;
+                            details = hostResult.third();
+                            return new Ternary<>(success, details, new Pair<>(hostsUpdated, hostsSkipped));
+                        }
                     }
-                    if (hostResult.first()) {
-                        success = false;
-                        details = hostResult.third();
-                        return new Ternary<>(success, details, new Pair<>(hostsUpdated, hostsSkipped));
-                    }
+                } finally {
+                    clusterDetailsDao.removeDetail(clusterId, ClusterDetailsDao.VM_PLACEMENT_PAUSE_JOB_ID, placementPauseJobId);
                 }
-                enableClusterIfDisabled(cluster, disabledClusters);
             }
         } catch (AgentUnavailableException | InterruptedException | CloudRuntimeException e) {
             String err = "Error starting rolling maintenance: " + e.getMessage();
@@ -227,18 +221,42 @@ public class RollingMaintenanceManagerImpl extends ManagerBase implements Rollin
             details = err;
             return new Ternary<>(success, details, new Pair<>(hostsUpdated, hostsSkipped));
         } finally {
-            // Enable back disabled clusters
-            for (Long clusterId : disabledClusters) {
-                Cluster cluster = resourceManager.getCluster(clusterId);
-                if (cluster.getAllocationState() == Grouping.AllocationState.Disabled) {
-                    updateCluster(clusterId, "Enabled");
-                }
-            }
             generateReportAndFinishingEvent(cmd, success, details, hostsUpdated, hostsSkipped);
         }
         success = true;
         details = "OK";
         return new Ternary<>(success, details, new Pair<>(hostsUpdated, hostsSkipped));
+    }
+
+    private String getPlacementPauseJobId() {
+        AsyncJobExecutionContext context = AsyncJobExecutionContext.getCurrent();
+        AsyncJob job = context == null ? null : context.getJob();
+        if (job == null || job.getId() <= 0) {
+            throw new CloudRuntimeException("Rolling maintenance requires an asynchronous job to track VM placement pauses.");
+        }
+        return Long.toString(job.getId());
+    }
+
+    /**
+     * Claims the cluster's placement pause under a lock shared by management servers.
+     */
+    private void pauseClusterVmPlacements(long clusterId, String jobId) {
+        GlobalLock lock = GlobalLock.getInternLock("rolling-maintenance-placement-pause-" + clusterId);
+        try {
+            if (!lock.lock(5)) {
+                throw new CloudRuntimeException("Unable to acquire the rolling maintenance lock for cluster " + clusterId);
+            }
+            try {
+                if (deploymentPlanningManager.isClusterPausedForNewVmPlacements(clusterId)) {
+                    throw new CloudRuntimeException("Rolling maintenance is already running for cluster " + clusterId);
+                }
+                clusterDetailsDao.persist(clusterId, ClusterDetailsDao.VM_PLACEMENT_PAUSE_JOB_ID, jobId);
+            } finally {
+                lock.unlock();
+            }
+        } finally {
+            lock.releaseRef();
+        }
     }
 
     /**
@@ -412,17 +430,6 @@ public class RollingMaintenanceManagerImpl extends ManagerBase implements Rollin
     }
 
     /**
-     * Enable back disabled cluster
-     * @param cluster cluster to enable if it has been disabled
-     * @param disabledClusters set of disabled clusters
-     */
-    private void enableClusterIfDisabled(Cluster cluster, Set<Long> disabledClusters) {
-        if (cluster.getAllocationState() == Grouping.AllocationState.Disabled && disabledClusters.contains(cluster.getId())) {
-            updateCluster(cluster.getId(), "Enabled");
-        }
-    }
-
-    /**
      * Re-check capacity to ensure the host can transit into maintenance state
      * @return tuple: (FAIL, SKIP, DETAILS), where:
      *                  - FAIL: True if rolling maintenance must fail
@@ -481,18 +488,6 @@ public class RollingMaintenanceManagerImpl extends ManagerBase implements Rollin
             hostsToAvoidMaintenance.put(host.getId(), "Pre-maintenance stage set to avoid maintenance");
         }
         return new Ternary<>(false, false, result.second());
-    }
-
-    /**
-     * Disable cluster (if hasn't been disabled yet)
-     * @param cluster cluster to disable
-     * @param disabledClusters set of disabled cluster ids. cluster is added if it is disabled
-     */
-    private void disableClusterIfEnabled(Cluster cluster, Set<Long> disabledClusters) {
-        if (cluster.getAllocationState() == Grouping.AllocationState.Enabled && !disabledClusters.contains(cluster.getId())) {
-            updateCluster(cluster.getId(), "Disabled");
-            disabledClusters.add(cluster.getId());
-        }
     }
 
     private boolean isMaintenanceScriptDefinedOnHost(Host host, List<HostSkipped> hostsSkipped) {
