@@ -17,6 +17,7 @@
 package com.cloud.hypervisor.kvm.storage;
 
 import static com.cloud.utils.NumbersUtil.toHumanReadableSize;
+import static com.cloud.utils.StringUtils.maskCephKey;
 
 import java.io.File;
 import java.io.IOException;
@@ -1761,7 +1762,7 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
                 r.ioCtxDestroy(io);
             } catch (QemuImgException | LibvirtException e) {
                 String srcFilename = srcFile != null ? srcFile.getFileName() : null;
-                String destFilename = destFile != null ? destFile.getFileName() : null;
+                String destFilename = destFile != null ? maskCephKey(destFile.getFileName()) : null;
                 logger.error(String.format("Failed to convert from %s to %s the error was: %s", srcFilename, destFilename, e.getMessage()));
                 newDisk = null;
             } catch (RadosException e) {
@@ -1788,7 +1789,7 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
             try {
                 qemu.convert(srcFile, destFile);
             } catch (QemuImgException | LibvirtException e) {
-                logger.error("Failed to convert " + srcFile.getFileName() + " to " + destFile.getFileName() + " the error was: " + e.getMessage());
+                logger.error("Failed to convert " + maskCephKey(srcFile.getFileName()) + " to " + maskCephKey(destFile.getFileName()) + " the error was: " + e.getMessage());
                 newDisk = null;
             }
         }
