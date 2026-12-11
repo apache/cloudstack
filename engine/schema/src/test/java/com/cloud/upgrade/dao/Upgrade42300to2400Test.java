@@ -19,6 +19,9 @@ package com.cloud.upgrade.dao;
 import java.io.IOException;
 import java.io.InputStream;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -29,6 +32,7 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import com.cloud.upgrade.NetworkRateBackfill;
+import com.cloud.utils.crypt.DBEncryptionUtil;
 import com.cloud.utils.exception.CloudRuntimeException;
 
 public class Upgrade42300to2400Test {
@@ -64,7 +68,7 @@ public class Upgrade42300to2400Test {
 
     @Test
     public void dataMigrationBackfillsNetworkRatesOnTheUpgradeConnection() {
-        final Connection conn = Mockito.mock(Connection.class);
+        final Connection conn = Mockito.mock(Connection.class, Mockito.RETURNS_DEEP_STUBS);
 
         final List<Object> constructorArgs = new ArrayList<>();
         try (MockedStatic<DbUpgradeUtils> ignored = Mockito.mockStatic(DbUpgradeUtils.class);
@@ -75,6 +79,46 @@ public class Upgrade42300to2400Test {
             Assert.assertEquals(1, backfills.constructed().size());
             Assert.assertEquals(List.of(conn), constructorArgs);
             Mockito.verify(backfills.constructed().get(0)).backfillNetworkRates();
+        }
+    }
+
+    @Test
+    public void dataMigrationEncryptsUserDataInAllTables() throws SQLException {
+        final Connection conn = Mockito.mock(Connection.class);
+        final PreparedStatement select = Mockito.mock(PreparedStatement.class);
+        final PreparedStatement update = Mockito.mock(PreparedStatement.class);
+        final ResultSet rows = Mockito.mock(ResultSet.class);
+        Mockito.when(conn.prepareStatement(Mockito.startsWith("SELECT"))).thenReturn(select);
+        Mockito.when(conn.prepareStatement(Mockito.startsWith("UPDATE"))).thenReturn(update);
+        Mockito.when(select.executeQuery()).thenReturn(rows);
+        Mockito.when(rows.next()).thenReturn(true, false);
+        Mockito.when(rows.getLong(1)).thenReturn(42L);
+        Mockito.when(rows.getString(2)).thenReturn("plain");
+
+        try (MockedStatic<DbUpgradeUtils> ignored = Mockito.mockStatic(DbUpgradeUtils.class);
+             MockedConstruction<NetworkRateBackfill> ignoredBackfill = Mockito.mockConstruction(NetworkRateBackfill.class);
+             MockedStatic<DBEncryptionUtil> encryption = Mockito.mockStatic(DBEncryptionUtil.class)) {
+            encryption.when(() -> DBEncryptionUtil.encrypt("plain")).thenReturn("cipher");
+
+            upgrade.performDataMigration(conn);
+        }
+
+        for (String table : List.of("user_vm", "user_data", "autoscale_vmprofiles")) {
+            Mockito.verify(conn).prepareStatement(Mockito.contains("UPDATE `cloud`.`" + table + "`"));
+        }
+        Mockito.verify(update, Mockito.times(1)).setString(1, "cipher");
+        Mockito.verify(update, Mockito.times(1)).setLong(2, 42L);
+        Mockito.verify(update, Mockito.times(3)).executeBatch();
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void dataMigrationFailsWhenUserDataCannotBeRead() throws SQLException {
+        final Connection conn = Mockito.mock(Connection.class);
+        Mockito.when(conn.prepareStatement(Mockito.anyString())).thenThrow(new SQLException("boom"));
+
+        try (MockedStatic<DbUpgradeUtils> ignored = Mockito.mockStatic(DbUpgradeUtils.class);
+             MockedConstruction<NetworkRateBackfill> ignoredBackfill = Mockito.mockConstruction(NetworkRateBackfill.class)) {
+            upgrade.performDataMigration(conn);
         }
     }
 }
