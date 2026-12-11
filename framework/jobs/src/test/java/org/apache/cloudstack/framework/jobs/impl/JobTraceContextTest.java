@@ -38,11 +38,13 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import com.google.gson.Gson;
 
 import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.metrics.MeterProvider;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.StatusCode;
@@ -73,6 +75,7 @@ public class JobTraceContextTest {
     @After
     public void tearDown() {
         LogContext.unregister();
+        JobTraceContext.takeErrorClassHint();
     }
 
     private static Scope activate(String traceId, String spanId, TraceFlags flags) {
@@ -323,36 +326,164 @@ public class JobTraceContextTest {
         assertEquals("restart", cancelled.getAttributes().get(AttributeKey.stringKey("cloudstack.job.cancel_reason")));
     }
 
-    @Test
-    public void endJobSpanRecordsAFailureAndAlwaysEndsTheSpan() {
-        Span span = Mockito.mock(Span.class);
-        Mockito.when(span.isRecording()).thenReturn(true);
+    private static final AsyncJobMetrics NO_METRICS = new AsyncJobMetrics(MeterProvider.noop());
+
+    private static AsyncJobVO failedJob(int resultCode) {
         AsyncJobVO failed = new AsyncJobVO();
         failed.setStatus(JobInfo.Status.FAILED);
-        failed.setResultCode(530);
+        failed.setResultCode(resultCode);
+        return failed;
+    }
 
-        JobTraceContext.endJobSpan(span, () -> failed);
-        Mockito.verify(span).setAttribute("cloudstack.job.status", "FAILED");
-        Mockito.verify(span).setAttribute("cloudstack.job.result_code", 530L);
-        Mockito.verify(span).setStatus(StatusCode.ERROR, "job failed, result code 530");
-        Mockito.verify(span).end();
-
-        Span broken = Mockito.mock(Span.class);
-        Mockito.when(broken.isRecording()).thenReturn(true);
-        JobTraceContext.endJobSpan(broken, () -> {
-            throw new RuntimeException("db down");
-        });
-        Mockito.verify(broken).end();
+    private static Span recordingSpan() {
+        Span span = Mockito.mock(Span.class);
+        Mockito.when(span.isRecording()).thenReturn(true);
+        return span;
     }
 
     @Test
-    public void endJobSpanDoesNotReadTheJobForASpanThatIsNotRecording() {
+    public void jobFinishedRecordsAFailureWithItsErrorClass() {
+        Span span = recordingSpan();
+        JobTraceContext.jobFinished(span, job(null), () -> failedJob(530), System.nanoTime(), NO_METRICS);
+        Mockito.verify(span).setAttribute("cloudstack.job.status", "FAILED");
+        Mockito.verify(span).setAttribute("cloudstack.job.result_code", 530L);
+        Mockito.verify(span).setAttribute(AsyncJobMetrics.JOB_ERROR_CLASS, JobTraceContext.SERVER);
+        Mockito.verify(span).setStatus(StatusCode.ERROR, "job failed, result code 530");
+        Mockito.verify(span, Mockito.never()).end();
+    }
+
+    @Test
+    public void aSucceededJobHasNoErrorClass() {
+        Span span = recordingSpan();
+        AsyncJobVO succeeded = new AsyncJobVO();
+        succeeded.setStatus(JobInfo.Status.SUCCEEDED);
+
+        JobTraceContext.jobFinished(span, job(null), () -> succeeded, System.nanoTime(), NO_METRICS);
+        Mockito.verify(span).setAttribute("cloudstack.job.status", "SUCCEEDED");
+        Mockito.verify(span, Mockito.never()).setAttribute(Mockito.eq(AsyncJobMetrics.JOB_ERROR_CLASS), Mockito.any());
+        Mockito.verify(span, Mockito.never()).setStatus(Mockito.any(), Mockito.anyString());
+    }
+
+    @Test
+    public void aJobThatCannotBeReadAgainDoesNotFailTheRun() {
+        JobTraceContext.jobFinished(recordingSpan(), job(null), () -> {
+            throw new RuntimeException("db down");
+        }, System.nanoTime(), NO_METRICS);
+    }
+
+    @Test
+    public void jobFinishedDoesNotReadTheJobWhenNeitherTracingNorMetricsNeedIt() {
         AtomicReference<Boolean> read = new AtomicReference<>(false);
-        JobTraceContext.endJobSpan(Span.getInvalid(), () -> {
+        JobTraceContext.jobFinished(Span.getInvalid(), job(null), () -> {
             read.set(true);
             return null;
-        });
+        }, System.nanoTime(), NO_METRICS);
         assertFalse(read.get());
+    }
+
+    @Test
+    public void jobFinishedRecordsTheDurationForAJobThatIsNotTraced() {
+        AsyncJobMetrics metrics = Mockito.mock(AsyncJobMetrics.class);
+        Mockito.when(metrics.isEnabled()).thenReturn(true);
+        AsyncJobVO failed = failedJob(431);
+        long start = System.nanoTime() - TimeUnit.SECONDS.toNanos(2);
+
+        JobTraceContext.jobFinished(Span.getInvalid(), job(null), () -> failed, start, metrics);
+
+        ArgumentCaptor<Long> nanos = ArgumentCaptor.forClass(Long.class);
+        Mockito.verify(metrics).recordDuration(Mockito.any(), Mockito.same(failed), Mockito.eq(JobTraceContext.CLIENT), nanos.capture());
+        assertTrue(nanos.getValue() >= TimeUnit.SECONDS.toNanos(2));
+    }
+
+    @Test
+    public void jobStartedRecordsTheQueueWaitOnlyWithMetricsEnabled() {
+        AsyncJobMetrics metrics = Mockito.mock(AsyncJobMetrics.class);
+        AsyncJobVO job = job("{\"queuedms\":\"" + (System.currentTimeMillis() - 3_000) + "\"}");
+
+        JobTraceContext.jobStarted(job, metrics);
+        Mockito.verify(metrics, Mockito.never()).recordQueueWait(Mockito.any(), Mockito.anyLong());
+
+        Mockito.when(metrics.isEnabled()).thenReturn(true);
+        JobTraceContext.jobStarted(job, metrics);
+        ArgumentCaptor<Long> waitMs = ArgumentCaptor.forClass(Long.class);
+        Mockito.verify(metrics).recordQueueWait(Mockito.same(job), waitMs.capture());
+        assertTrue(waitMs.getValue() >= 3_000);
+    }
+
+    @Test
+    public void queueWaitIsUnknownForWakeupRunsMissingOrFutureSubmitTimes() {
+        assertEquals(2_000L, JobTraceContext.queueWaitMs(job("{\"queuedms\":\"1000\"}"), 3_000L));
+        assertEquals(-1L, JobTraceContext.queueWaitMs(job("{\"queuedms\":\"5000\"}"), 3_000L));
+        assertEquals(-1L, JobTraceContext.queueWaitMs(job(null), 3_000L));
+        AsyncJobVO wakeup = job("{\"queuedms\":\"1000\"}");
+        wakeup.setPendingSignals(AsyncJob.Constants.SIGNAL_MASK_WAKEUP);
+        assertEquals(-1L, JobTraceContext.queueWaitMs(wakeup, 3_000L));
+    }
+
+    @Test
+    public void errorClassFollowsTheApiErrorCode() {
+        for (int code : new int[] {400, 401, 405, 429, 430, 431, 432, 511, 531, 532, 536, 537}) {
+            assertEquals("code " + code, JobTraceContext.CLIENT, JobTraceContext.errorClass(code));
+        }
+        for (int code : new int[] {0, 500, 503, 530, 533, 534, 535}) {
+            assertEquals("code " + code, JobTraceContext.SERVER, JobTraceContext.errorClass(code));
+        }
+    }
+
+    @Test
+    public void aCallerErrorHintTurnsAGenericInternalErrorIntoAClientError() {
+        Span span = recordingSpan();
+        long start = JobTraceContext.jobStarted(job(null), NO_METRICS);
+        JobTraceContext.hintErrorClass(JobTraceContext.CLIENT);
+
+        JobTraceContext.jobFinished(span, job(null), () -> failedJob(530), start, NO_METRICS);
+
+        Mockito.verify(span).setAttribute(AsyncJobMetrics.JOB_ERROR_CLASS, JobTraceContext.CLIENT);
+        assertNull("the hint is cleared at the end of the run", JobTraceContext.takeErrorClassHint());
+    }
+
+    @Test
+    public void theHintOfAPreviousJobOnThePooledThreadIsIgnored() {
+        JobTraceContext.hintErrorClass(JobTraceContext.CLIENT);
+        Span span = recordingSpan();
+
+        long start = JobTraceContext.jobStarted(job(null), NO_METRICS);
+        JobTraceContext.jobFinished(span, job(null), () -> failedJob(530), start, NO_METRICS);
+
+        Mockito.verify(span).setAttribute(AsyncJobMetrics.JOB_ERROR_CLASS, JobTraceContext.SERVER);
+    }
+
+    @Test
+    public void theHintIsClearedOnEveryPathOfTheEndOfARun() {
+        JobTraceContext.hintErrorClass(JobTraceContext.CLIENT);
+        JobTraceContext.jobFinished(Span.getInvalid(), job(null), () -> failedJob(530), System.nanoTime(), NO_METRICS);
+        assertNull("untraced and without metrics", JobTraceContext.takeErrorClassHint());
+
+        Span span = recordingSpan();
+        JobTraceContext.hintErrorClass(JobTraceContext.CLIENT);
+        JobTraceContext.jobFinished(span, job(null), () -> {
+            throw new RuntimeException("db down");
+        }, System.nanoTime(), NO_METRICS);
+        assertNull("the job cannot be read again", JobTraceContext.takeErrorClassHint());
+
+        JobTraceContext.hintErrorClass(JobTraceContext.CLIENT);
+        AsyncJobVO succeeded = new AsyncJobVO();
+        succeeded.setStatus(JobInfo.Status.SUCCEEDED);
+        JobTraceContext.jobFinished(span, job(null), () -> succeeded, System.nanoTime(), NO_METRICS);
+        assertNull("the job succeeded", JobTraceContext.takeErrorClassHint());
+        Mockito.verify(span, Mockito.never()).setAttribute(Mockito.eq(AsyncJobMetrics.JOB_ERROR_CLASS), Mockito.any());
+    }
+
+    @Test
+    public void aHintNeverTurnsACallerErrorIntoAServerError() {
+        JobTraceContext.hintErrorClass(JobTraceContext.SERVER);
+        assertNull("only the client hint is kept", JobTraceContext.takeErrorClassHint());
+        JobTraceContext.hintErrorClass("anything");
+        assertNull(JobTraceContext.takeErrorClassHint());
+        assertEquals(JobTraceContext.CLIENT, JobTraceContext.errorClass(531, JobTraceContext.SERVER));
+        assertEquals(JobTraceContext.CLIENT, JobTraceContext.errorClass(530, JobTraceContext.CLIENT));
+        assertEquals(JobTraceContext.SERVER, JobTraceContext.errorClass(530, null));
+        assertEquals(JobTraceContext.SERVER, JobTraceContext.errorClass(533, null));
     }
 
     @Test

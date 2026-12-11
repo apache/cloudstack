@@ -659,15 +659,22 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
                 }
                 ThreadContext.put("logcontextid", logContext);
                 Span jobSpan = JobTraceContext.startJobSpanSafely(job, JobTraceMode::value);
+                AsyncJobMetrics metrics = AsyncJobMetrics.global();
                 try (Scope ignored = JobTraceContext.makeCurrentIfRecording(jobSpan)) {
-                    super.run();
+                    // inside the job span's scope, so that the metrics carry the job's trace as exemplar
+                    long startNanos = JobTraceContext.jobStarted(job, metrics);
+                    try {
+                        super.run();
+                    } finally {
+                        JobTraceContext.jobFinished(jobSpan, job, () -> _jobDao.findByIdIncludingRemoved(job.getId()), startNanos, metrics);
+                    }
                 } catch (RuntimeException | Error e) {
                     jobSpan.recordException(e);
                     jobSpan.setStatus(StatusCode.ERROR);
                     throw e;
                 } finally {
                     try {
-                        JobTraceContext.endJobSpan(jobSpan, () -> _jobDao.findByIdIncludingRemoved(job.getId()));
+                        jobSpan.end();
                     } finally {
                         ThreadContext.pop();
                     }
@@ -1539,6 +1546,7 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
     @Override
     public boolean start() {
         cleanupLeftOverJobs(getMsid());
+        AsyncJobMetrics.global().registerRunningGauge(_jobMonitor::getActivePoolThreads, _jobMonitor::getActiveInplaceThread);
 
         _heartbeatScheduler.scheduleAtFixedRate(getHeartbeatTask(), HEARTBEAT_INTERVAL, HEARTBEAT_INTERVAL, TimeUnit.MILLISECONDS);
         _heartbeatScheduler.scheduleAtFixedRate(getGCTask(), GC_INTERVAL, GC_INTERVAL, TimeUnit.MILLISECONDS);

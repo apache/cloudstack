@@ -60,6 +60,13 @@ public final class JobTraceContext {
     /** {@code async.job.trace.mode}: the job span starts a new trace, with a span link to the submitter. */
     static final String MODE_LINK = "link";
 
+    /** Error class of a failed job caused by the caller. */
+    public static final String CLIENT = "client";
+    /** Error class of every other failed job. */
+    public static final String SERVER = "server";
+
+    private static final ThreadLocal<String> ERROR_CLASS_HINT = new ThreadLocal<>();
+
     /** Submit time in epoch milliseconds; {@code async_job.created} only has second resolution. */
     static final String SUBMIT_TIME_MS = "queuedms";
 
@@ -229,30 +236,103 @@ public final class JobTraceContext {
     }
 
     /**
-     * Records the job's final status as stored after the run (the job is read again only for a recording
-     * span) and ends the span. Never throws; the span is always ended.
+     * On the job thread, with the job span current, before the job runs: records the queue wait metric (so that it
+     * carries the job's trace as exemplar). Returns the start of the execution, for {@link #jobFinished}.
      */
-    static void endJobSpan(Span span, Supplier<AsyncJob> jobAfterRun) {
-        try {
-            if (span.isRecording()) {
-                setFinalStatus(span, jobAfterRun.get());
-            }
-        } catch (RuntimeException e) {
-            LOGGER.debug("Unable to record the final status of a job span: {}", e.toString());
-        } finally {
-            span.end();
+    static long jobStarted(AsyncJob job, AsyncJobMetrics metrics) {
+        // executor threads are pooled: never inherit the hint of a job that ran on this thread before
+        ERROR_CLASS_HINT.remove();
+        if (metrics.isEnabled()) {
+            metrics.recordQueueWait(job, queueWaitMs(job, System.currentTimeMillis()));
         }
+        return System.nanoTime();
     }
 
-    private static void setFinalStatus(Span span, AsyncJob job) {
+    /** Milliseconds from submit to {@code nowMs}, or -1 for a wakeup run, an unknown or a future submit time. */
+    static long queueWaitMs(AsyncJob job, long nowMs) {
+        long submittedMs = isWakeupRun(job) ? -1 : submittedAtMs(job);
+        return submittedMs > 0 && submittedMs <= nowMs ? nowMs - submittedMs : -1;
+    }
+
+    /**
+     * On the job thread when the executor returned, with the job span still current: records the job's final status
+     * as stored after the run, with its error class, on the span and the duration metric. The job is read again only
+     * if the span records or metrics are enabled; a failure to read it never fails the job. Does not end the span.
+     */
+    static void jobFinished(Span span, AsyncJob job, Supplier<AsyncJob> jobAfterRun, long startNanos, AsyncJobMetrics metrics) {
+        long nanos = System.nanoTime() - startNanos;
+        String hint = takeErrorClassHint();
+        boolean recording = span.isRecording();
+        if (!recording && !metrics.isEnabled()) {
+            return;
+        }
+        AsyncJob after;
+        try {
+            after = jobAfterRun.get();
+        } catch (RuntimeException e) {
+            LOGGER.debug("Unable to read job {} after its run: {}", job.getId(), e.toString());
+            after = null;
+        }
+        String errorClass = after == null ? null : errorClass(after.getResultCode(), hint);
+        if (recording) {
+            setFinalStatus(span, after, errorClass);
+        }
+        metrics.recordDuration(job, after, errorClass, nanos);
+    }
+
+    private static void setFinalStatus(Span span, AsyncJob job, String errorClass) {
         if (job == null || job.getStatus() == null) {
             return;
         }
         span.setAttribute("cloudstack.job.status", job.getStatus().name());
         span.setAttribute("cloudstack.job.result_code", job.getResultCode());
         if (job.getStatus() == JobInfo.Status.FAILED) {
+            span.setAttribute(AsyncJobMetrics.JOB_ERROR_CLASS, errorClass);
             span.setStatus(StatusCode.ERROR, "job failed, result code " + job.getResultCode());
         }
+    }
+
+    /**
+     * Whether an API error code reports a caller error: request, authentication and authorization errors (4xx, 511),
+     * account, limit, in use and rule conflict errors (531, 532, 536, 537). The rest (530 internal, 533 capacity,
+     * 534 and 535 resource, 503) are server errors.
+     */
+    public static boolean isCallerError(int resultCode) {
+        return resultCode >= 400 && resultCode < 500 || resultCode == 511 || resultCode == 531 || resultCode == 532
+                || resultCode == 536 || resultCode == 537;
+    }
+
+    /** Who caused a failed job, from its API error code: {@link #CLIENT} or {@link #SERVER}. */
+    static String errorClass(int resultCode) {
+        return isCallerError(resultCode) ? CLIENT : SERVER;
+    }
+
+    /**
+     * Like {@link #errorClass(int)}, but a {@link #CLIENT} hint given by the job's dispatcher turns a {@link #SERVER}
+     * code (a generic 530) into {@link #CLIENT}. A hint never turns a caller error into a server error.
+     */
+    static String errorClass(int resultCode, String hint) {
+        String byCode = errorClass(resultCode);
+        return SERVER.equals(byCode) && CLIENT.equals(hint) ? CLIENT : byCode;
+    }
+
+    /**
+     * For job dispatchers, on the job thread: the job about to be completed as failed with a generic error code was
+     * caused by the caller (e.g. an InvalidParameterValueException wrapped in a CloudRuntimeException, reported as
+     * 530). Only changes {@code cloudstack.job.error_class}; the API response is unchanged. Only {@link #CLIENT} has
+     * an effect; the hint is cleared when the job run starts and ends.
+     */
+    public static void hintErrorClass(String errorClass) {
+        if (CLIENT.equals(errorClass)) {
+            ERROR_CLASS_HINT.set(CLIENT);
+        }
+    }
+
+    /** Returns and clears the error class hint of the current thread. */
+    static String takeErrorClassHint() {
+        String hint = ERROR_CLASS_HINT.get();
+        ERROR_CLASS_HINT.remove();
+        return hint;
     }
 
     /** A job cancelled without running (left over after a management server restart) shows up in the submitter's trace. */
