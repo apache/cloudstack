@@ -424,3 +424,20 @@ CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.network_offerings', 'private_multiqu
 -- Add 'public_multiqueue_number' and 'private_gateway_multiqueue_number' columns to the 'cloud.vpc_offerings' table
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'public_multiqueue_number', 'INT DEFAULT NULL');
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'private_gateway_multiqueue_number', 'INT DEFAULT NULL');
+
+-- Generic OIDC OAuth2 provider: a type to select the implementation, and the issuer URL for discovery
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.oauth_provider', 'type', 'VARCHAR(40) DEFAULT NULL COMMENT ''Provider implementation serving this registration, for example oidc; NULL means the provider name selects the implementation'' AFTER `token_url` ');
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.oauth_provider', 'issuer_url', 'VARCHAR(255) DEFAULT NULL COMMENT ''Issuer URL of the OpenID Connect provider, used to read its discovery document'' AFTER `type` ');
+
+-- OAuth codes verified by verifyOAuthCodeAndGetUser and consumed once by the login, shared by all management servers
+CREATE TABLE IF NOT EXISTS `cloud`.`oauth_verified_code` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `code_hash` varchar(64) NOT NULL COMMENT 'SHA-256 of the provider registration UUID and the authorization code',
+  `provider_id` bigint unsigned NOT NULL COMMENT 'oauth_provider registration that verified the code',
+  `email` varchar(255) NOT NULL COMMENT 'email address verified from the id_token',
+  `created` datetime NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_oauth_verified_code__code_hash` (`code_hash`),
+  KEY `i_oauth_verified_code__created` (`created`),
+  CONSTRAINT `fk_oauth_verified_code__provider_id` FOREIGN KEY (`provider_id`) REFERENCES `oauth_provider`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
