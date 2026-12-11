@@ -429,4 +429,5 @@ CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.network_offerings', 'private_multiqu
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'public_multiqueue_number', 'INT DEFAULT NULL');
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'private_gateway_multiqueue_number', 'INT DEFAULT NULL');
 
-ALTER TABLE `cloud`.`async_job` ADD COLUMN context TEXT;
+-- Add 'context' column to the 'cloud.async_job' table: log and trace context of the submitting request
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'context', 'TEXT');
