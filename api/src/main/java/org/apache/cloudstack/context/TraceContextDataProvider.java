@@ -29,8 +29,7 @@ import io.opentelemetry.api.trace.SpanContext;
  * Publishes the active OpenTelemetry span's ids to every log event, so management-server
  * log lines can be correlated with the traces they belong to. Loaded by Log4j2 through
  * {@code META-INF/services/org.apache.logging.log4j.core.util.ContextDataProvider}; the
- * key names come from {@link LogContext#TRACE_ID_KEY} and {@link LogContext#SPAN_ID_KEY},
- * which are read from server.properties.
+ * key names are {@link LogContext#TRACE_ID_KEY} and {@link LogContext#SPAN_ID_KEY}.
  *
  * This is a Log4j2 ContextDataProvider rather than a ContextStorage wrapper on purpose.
  * A wrapper has to be installed before the first OpenTelemetry context is used, which is
