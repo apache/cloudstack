@@ -26,6 +26,7 @@ import org.apache.cloudstack.api.response.DnsServerResponse;
 import org.apache.cloudstack.api.response.ListResponse;
 import org.apache.cloudstack.dns.DnsProviderType;
 import org.apache.cloudstack.dns.DnsServer;
+import org.apache.commons.lang3.StringUtils;
 
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.utils.EnumUtils;
@@ -48,7 +49,7 @@ public class ListDnsServersCmd  extends BaseListAccountResourcesCmd {
     private Long id;
 
     @Parameter(name = ApiConstants.PROVIDER_TYPE, type = CommandType.STRING,
-            description = "filter by provider type (e.g. PowerDNS, Cloudflare)")
+            description = "filter by provider type (e.g. PowerDNS, BunnyDNS), all provider types are listed when omitted")
     private String providerType;
 
     /////////////////////////////////////////////////////
@@ -60,7 +61,10 @@ public class ListDnsServersCmd  extends BaseListAccountResourcesCmd {
     }
 
     public DnsProviderType getProviderType() {
-        DnsProviderType dnsProviderType = EnumUtils.getEnumIgnoreCase(DnsProviderType.class, providerType, DnsProviderType.PowerDNS);
+        if (StringUtils.isBlank(providerType)) {
+            return null;
+        }
+        DnsProviderType dnsProviderType = EnumUtils.getEnumIgnoreCase(DnsProviderType.class, providerType);
         if (dnsProviderType == null) {
             throw new InvalidParameterValueException(String.format("Invalid value passed for provider type, valid values are: %s",
                     EnumUtils.listValues(DnsProviderType.values())));
