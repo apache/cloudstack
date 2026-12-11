@@ -111,6 +111,12 @@ public class CondensedTest {
         hostMemoryFreeMap.put(2L, new Ternary<>(2048L * 1024L * 1024L, 0L, 8192L * 1024L * 1024L));
     }
 
+    @Test
+    public void combineBothMetricsTakesTheLower() {
+        assertEquals(0.2, condensed.combineBothMetrics(0.2, 0.7), 0.0);
+        assertEquals(0.3, condensed.combineBothMetrics(0.9, 0.3), 0.0);
+    }
+
     private void overrideDefaultConfigValue(final ConfigKey configKey,
             final String name,
             final Object o) throws IllegalAccessException, NoSuchFieldException {
@@ -261,5 +267,16 @@ public class CondensedTest {
         assertEquals(-0.4, result.first(), 0.01);
         assertEquals(0, result.second(), 0.0);
         assertEquals(1, result.third(), 0.0);
+    }
+
+    @Test
+    public void getMetricsComputesThePreImbalanceWhenNoneIsGiven() throws NoSuchFieldException, IllegalAccessException, ConfigurationException {
+        overrideDefaultConfigValue(ClusterDrsMetric, "_defaultValue", "memory");
+        Ternary<Double, double[], Map<Long, Integer>> metricsData = prepareMetricsData();
+
+        Ternary<Double, Double, Double> result = condensed.getMetrics(cluster, vm3, serviceOffering, destHost,
+                hostCpuFreeMap, hostMemoryFreeMap, false, null, metricsData.second(), metricsData.third());
+
+        assertEquals(-0.4, result.first(), 0.01);
     }
 }
