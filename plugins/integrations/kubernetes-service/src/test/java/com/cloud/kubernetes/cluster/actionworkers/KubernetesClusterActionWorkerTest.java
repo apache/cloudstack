@@ -16,6 +16,10 @@
 // under the License.
 package com.cloud.kubernetes.cluster.actionworkers;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.List;
 import java.util.UUID;
 
 import org.apache.cloudstack.api.ApiConstants;
@@ -129,5 +133,46 @@ public class KubernetesClusterActionWorkerTest {
         Mockito.when(ipAddressDao.findByUuid(uuid)).thenReturn(address);
         IpAddress result = actionWorker.getVpcTierKubernetesPublicIp(mockNetworkForGetVpcTierKubernetesPublicIpTest());
         Assert.assertNotNull(result);
+    }
+
+    private static final String REGISTRY_URL = "https://registry.example.com:5000/p'$(x)&y";
+    private static final String REGISTRY_USERNAME = "fake\"user";
+    private static final String REGISTRY_PASSWORD = "fake{{pass}}{% if %}'\"\\: $(x)\nline";
+
+    private String renderWithRegistry(String template) throws IOException {
+        Mockito.when(kubernetesClusterDetailsDao.listDetails(DEFAULT_ID)).thenReturn(List.of(
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_URL, REGISTRY_URL, true),
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_USER_NAME, REGISTRY_USERNAME, true),
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_PASSWORD, REGISTRY_PASSWORD, false)));
+        return actionWorker.updateKubeConfigWithRegistryDetails(actionWorker.readResourceFile("conf/" + template));
+    }
+
+    private static String encode(String value) {
+        return Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void testUpdateKubeConfigWithRegistryDetailsSpecialCharacters() throws IOException {
+        for (String template : new String[] {"k8s-node.yml", "k8s-control-node.yml", "k8s-control-node-add.yml"}) {
+            String config = renderWithRegistry(template);
+            Assert.assertFalse(template, config.contains(REGISTRY_URL));
+            Assert.assertFalse(template, config.contains(REGISTRY_USERNAME));
+            Assert.assertFalse(template, config.contains(REGISTRY_PASSWORD));
+            Assert.assertFalse(template, config.contains("{{pass}}"));
+            Assert.assertFalse(template, config.contains("{{registry."));
+            Assert.assertTrue(template, config.contains("url=$(echo '" + encode(REGISTRY_URL) + "' | base64 -d)"));
+            Assert.assertTrue(template, config.contains("host=$(echo '" + encode("registry.example.com:5000/p'$(x)&y") + "' | base64 -d)"));
+            Assert.assertTrue(template, config.contains("auth = \\\"" + encode(REGISTRY_USERNAME + ":" + REGISTRY_PASSWORD) + "\\\""));
+        }
+    }
+
+    @Test
+    public void testUpdateKubeConfigWithRegistryDetailsDoesNotTraceSetupScript() throws IOException {
+        for (String template : new String[] {"k8s-node.yml", "k8s-control-node.yml", "k8s-control-node-add.yml"}) {
+            String config = renderWithRegistry(template);
+            Assert.assertTrue(template, config.contains("\n  - bash /opt/bin/setup-containerd\n"));
+            Assert.assertFalse(template, config.contains("bash -x"));
+            Assert.assertTrue(template, config.contains("  - path: /opt/bin/setup-containerd\n    permissions: '0700'\n"));
+        }
     }
 }
