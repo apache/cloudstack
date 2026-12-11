@@ -140,9 +140,10 @@ const user = {
       vueProps.$localStorage.set(USE_BROWSER_TIMEZONE, bool)
       state.usebrowsertimezone = bool
     },
-    SET_PROJECT: (state, project = {}) => {
-      vueProps.$localStorage.set(CURRENT_PROJECT, project)
-      state.project = project
+    SET_PROJECT: (state, project) => {
+      const currentProject = project?.id ? project : {}
+      vueProps.$localStorage.set(CURRENT_PROJECT, currentProject)
+      state.project = currentProject
     },
     SET_NAME: (state, name) => {
       state.name = name
