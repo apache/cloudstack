@@ -62,6 +62,10 @@ public class VpcOfferingResponse extends BaseResponse {
     @Param(description = "Indicates if the VPC offering supports distributed router for one-hop forwarding", since = "4.4")
     private Boolean supportsDistributedRouter;
 
+    @SerializedName(ApiConstants.REDUNDANT_ROUTER)
+    @Param(description = "Indicates if the VPC offering supports redundant routers")
+    private Boolean redundantRouter;
+
     @SerializedName((ApiConstants.SUPPORTS_REGION_LEVEL_VPC))
     @Param(description = "Indicated if the offering can support region level VPC", since = "4.4")
     private Boolean supportsRegionLevelVpc;
@@ -105,6 +109,18 @@ public class VpcOfferingResponse extends BaseResponse {
     @SerializedName(ApiConstants.CONSERVE_MODE)
     @Param(description = "True if the VPC offering is IP conserve mode enabled, allowing public IP services to be used across multiple VPC tiers.", since = "4.23.0")
     private Boolean conserveMode;
+
+    @SerializedName(ApiConstants.PUBLIC_NETWORK_RATE)
+    @Param(description = "Data transfer rate in megabits per second allowed for a VPC's public gateway (internet-facing network), created with this offering; -1 if unlimited. Not returned if no rate is set on the offering, in which case VPCs created with it use the zone level setting vpc.public.network.throttling.rate", since = "24.0.0")
+    private Integer publicNetworkRate;
+
+    @SerializedName(ApiConstants.PUBLIC_MULTIQUEUE_NUMBER)
+    @Param(description = "Multiqueue number for the public NIC of VRs belonging to VPCs.", since = "24.0")
+    private Integer publicMultiqueueNumber;
+
+    @SerializedName(ApiConstants.PRIVATE_GATEWAY_MULTIQUEUE_NUMBER)
+    @Param(description = "Multiqueue number for the private gateway NIC of VRs belonging to VPCs.", since = "24.0")
+    private Integer privateGatewayMultiqueueNumber;
 
     public void setId(String id) {
         this.id = id;
@@ -212,5 +228,21 @@ public class VpcOfferingResponse extends BaseResponse {
 
     public void setConserveMode(Boolean conserveMode) {
         this.conserveMode = conserveMode;
+    }
+
+    public void setPublicNetworkRate(Integer publicNetworkRate) {
+        this.publicNetworkRate = publicNetworkRate;
+    }
+
+    public void setRedundantRouter(Boolean redundantRouter) {
+        this.redundantRouter = redundantRouter;
+    }
+
+    public void setPublicMultiqueueNumber(Integer publicMultiqueueNumber) {
+        this.publicMultiqueueNumber = publicMultiqueueNumber;
+    }
+
+    public void setPrivateGatewayMultiqueueNumber(Integer privateGatewayMultiqueueNumber) {
+        this.privateGatewayMultiqueueNumber = privateGatewayMultiqueueNumber;
     }
 }

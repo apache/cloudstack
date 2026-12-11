@@ -19,6 +19,7 @@ package com.cloud.hypervisor.kvm.resource.wrapper;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -42,10 +43,12 @@ import javax.xml.transform.TransformerException;
 import com.cloud.agent.api.VgpuTypesInfo;
 import com.cloud.agent.api.to.DataTO;
 import com.cloud.agent.api.to.GPUDeviceTO;
+import com.cloud.hypervisor.kvm.resource.BridgeVifDriver;
 import com.cloud.hypervisor.kvm.resource.LibvirtGpuDef;
 import com.cloud.hypervisor.kvm.resource.LibvirtXMLParser;
 import com.cloud.resource.CommandWrapper;
 import com.cloud.resource.ResourceWrapper;
+import com.cloud.storage.StoragePoolInformation;
 import com.cloud.storage.Storage;
 import com.cloud.utils.Ternary;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -76,6 +79,8 @@ import com.cloud.agent.api.MigrateCommand;
 import com.cloud.agent.api.MigrateCommand.MigrateDiskInfo;
 import com.cloud.agent.api.to.DiskTO;
 import com.cloud.agent.api.to.DpdkTO;
+import com.cloud.agent.api.to.NetworkTO;
+import com.cloud.agent.api.to.NicTO;
 import com.cloud.agent.api.to.VirtualMachineTO;
 import com.cloud.agent.properties.AgentProperties;
 import com.cloud.agent.properties.AgentPropertiesFileHandler;
@@ -86,6 +91,7 @@ import com.cloud.hypervisor.kvm.resource.LibvirtVMDef.DiskDef;
 import com.cloud.hypervisor.kvm.resource.LibvirtVMDef.InterfaceDef;
 import com.cloud.hypervisor.kvm.resource.MigrateKVMAsync;
 import com.cloud.hypervisor.kvm.resource.VifDriver;
+import com.cloud.network.Networks;
 
 @ResourceWrapper(handles =  MigrateCommand.class)
 public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCommand, Answer, LibvirtComputingResource> {
@@ -228,6 +234,8 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                     logger.debug("Changed VM {} XML configuration of DPDK interfaces. New XML configuration is {}.", vmName, maskSensitiveInfoInXML(xmlDesc));
                 }
             }
+
+            xmlDesc = replaceVlanTrunkInterfaces(xmlDesc, command, libvirtComputingResource);
 
             xmlDesc = updateVmSharesIfNeeded(command, xmlDesc, libvirtComputingResource);
 
@@ -688,6 +696,166 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
         return LibvirtXMLParser.getXml(doc);
     }
 
+    // Rewrites Vlan-broadcast nics' bridge/trunk XML for the destination's capability; fails closed if that capability is unknown.
+    protected String replaceVlanTrunkInterfaces(String xmlDesc, MigrateCommand command, LibvirtComputingResource libvirtComputingResource)
+            throws ParserConfigurationException, IOException, SAXException, TransformerException {
+        NicTO[] nics = command.getVirtualMachine().getNics();
+        boolean sourceVlanFilteringEnabled = libvirtComputingResource.hostSupportsVlanFiltering();
+        // destination-shared-bridge is also a rewrite trigger: a legacy-source nic's bridge name (breth1-<vid>)
+        // doesn't exist on a shared-bridge destination, needs rewriting to cloudbr1 just as much as the reverse
+        boolean destVlanFilteringEnabled = Boolean.TRUE.equals(command.getDestVlanFilteringEnabled());
+        boolean anyNicNeedsHandling = false;
+        for (NicTO nic : nics) {
+            if (nic.getBroadcastType() == Networks.BroadcastDomainType.Vlan && (sourceVlanFilteringEnabled || destVlanFilteringEnabled || nic.isTrunkVlan())) {
+                failIfBroadcastUriMissing(nic);
+                anyNicNeedsHandling = true;
+            }
+        }
+        if (!anyNicNeedsHandling) {
+            return xmlDesc;
+        }
+
+        InputStream in = IOUtils.toInputStream(xmlDesc);
+        DocumentBuilderFactory docFactory = ParserUtils.getSaferDocumentBuilderFactory();
+        DocumentBuilder docBuilder = docFactory.newDocumentBuilder();
+        Document doc = docBuilder.parse(in);
+
+        Node domainNode = doc.getFirstChild();
+        NodeList domainChildNodes = domainNode.getChildNodes();
+        for (int i = 0; i < domainChildNodes.getLength(); i++) {
+            Node domainChildNode = domainChildNodes.item(i);
+            if (!"devices".equals(domainChildNode.getNodeName())) {
+                continue;
+            }
+            NodeList devicesChildNodes = domainChildNode.getChildNodes();
+            for (int x = 0; x < devicesChildNodes.getLength(); x++) {
+                Node deviceChildNode = devicesChildNodes.item(x);
+                if (!"interface".equals(deviceChildNode.getNodeName()) || !(deviceChildNode instanceof Element)) {
+                    continue;
+                }
+                Element interfaceElement = (Element) deviceChildNode;
+                String mac = findInterfaceMacAddress(interfaceElement);
+                NicTO nic = mac == null ? null : findNicByMac(nics, mac);
+                if (nic == null || nic.getBroadcastType() != Networks.BroadcastDomainType.Vlan
+                        || !(sourceVlanFilteringEnabled || destVlanFilteringEnabled || nic.isTrunkVlan())) {
+                    continue;
+                }
+                replaceVlanTrunkInterface(doc, interfaceElement, nic, command);
+            }
+        }
+
+        return LibvirtXMLParser.getXml(doc);
+    }
+
+    // A VLAN nic (or associated network) without a broadcast URI would be migrated onto the destination with no VLAN membership.
+    private void failIfBroadcastUriMissing(NicTO nic) {
+        boolean missing = nic.getBroadcastUri() == null;
+        if (nic.getAssociatedNetworks() != null) {
+            for (NetworkTO associatedNetwork : nic.getAssociatedNetworks()) {
+                missing = missing || associatedNetwork.getBroadcastUri() == null;
+            }
+        }
+        if (missing) {
+            throw new CloudRuntimeException(String.format("Refusing to migrate nic %s: the broadcast URI of its primary or an associated network is not set (reboot the router or stop/start the VM to restore it)", nic.getMac()));
+        }
+    }
+
+    private NicTO findNicByMac(NicTO[] nics, String mac) {
+        for (NicTO nic : nics) {
+            if (mac.equalsIgnoreCase(nic.getMac())) {
+                return nic;
+            }
+        }
+        return null;
+    }
+
+    private String findInterfaceMacAddress(Element interfaceElement) {
+        NodeList children = interfaceElement.getChildNodes();
+        for (int i = 0; i < children.getLength(); i++) {
+            Node child = children.item(i);
+            if ("mac".equals(child.getNodeName()) && child.getAttributes() != null) {
+                Node addressAttr = child.getAttributes().getNamedItem("address");
+                if (addressAttr != null) {
+                    return addressAttr.getNodeValue();
+                }
+            }
+        }
+        return null;
+    }
+
+    private void replaceVlanTrunkInterface(Document doc, Element interfaceElement, NicTO nic, MigrateCommand command) {
+        String destBridge = command.getNicBridgeMapping().get(nic.getMac());
+        Boolean destVlanFilteringEnabled = command.getDestVlanFilteringEnabled();
+        Boolean destVlanTrunkXmlSupported = command.getDestVlanTrunkXmlSupported();
+        if (StringUtils.isBlank(destBridge) || destVlanFilteringEnabled == null || destVlanTrunkXmlSupported == null) {
+            throw new CloudRuntimeException(String.format(
+                    "Refusing to migrate nic %s: destination host's multi-VLAN capability is unknown to this migration command", nic.getMac()));
+        }
+
+        NodeList children = interfaceElement.getChildNodes();
+        for (int i = 0; i < children.getLength(); i++) {
+            Node child = children.item(i);
+            if ("source".equals(child.getNodeName()) && child.getAttributes() != null) {
+                Node bridgeAttr = child.getAttributes().getNamedItem("bridge");
+                if (bridgeAttr != null) {
+                    bridgeAttr.setNodeValue(destBridge);
+                }
+            }
+        }
+
+        Node existingVlanNode = null;
+        for (int i = 0; i < children.getLength(); i++) {
+            if ("vlan".equals(children.item(i).getNodeName())) {
+                existingVlanNode = children.item(i);
+                break;
+            }
+        }
+        if (existingVlanNode != null) {
+            interfaceElement.removeChild(existingVlanNode);
+        }
+
+        boolean untaggedOrdinaryNic = BridgeVifDriver.isUntaggedBroadcast(nic) && !nic.isTrunkVlan();
+        if (destVlanTrunkXmlSupported && !untaggedOrdinaryNic) {
+            interfaceElement.appendChild(buildVlanTrunkElement(doc, nic));
+        }
+        // else: membership is applied manually on the destination tap instead (ensureVlanTrunkMembership)
+    }
+
+    private Element buildVlanTrunkElement(Document doc, NicTO nic) {
+        Element vlanElement = doc.createElement("vlan");
+        vlanElement.setAttribute("trunk", "yes");
+
+        Integer primaryTag = parseVlanTag(nic.getBroadcastUri());
+        appendVlanTagElement(doc, vlanElement, primaryTag, true);
+        if (nic.getAssociatedNetworks() != null) {
+            for (NetworkTO associatedNetwork : nic.getAssociatedNetworks()) {
+                appendVlanTagElement(doc, vlanElement, parseVlanTag(associatedNetwork.getBroadcastUri()), false);
+            }
+        }
+        return vlanElement;
+    }
+
+    private void appendVlanTagElement(Document doc, Element vlanElement, Integer tag, boolean nativeUntagged) {
+        Element tagElement = doc.createElement("tag");
+        tagElement.setAttribute("id", String.valueOf(tag));
+        if (nativeUntagged) {
+            tagElement.setAttribute("nativeMode", "untagged");
+        }
+        vlanElement.appendChild(tagElement);
+    }
+
+    private Integer parseVlanTag(URI broadcastUri) {
+        String vlanValue = broadcastUri == null ? null : Networks.BroadcastDomainType.getValue(broadcastUri);
+        if (StringUtils.isBlank(vlanValue)) {
+            throw new CloudRuntimeException("Cannot determine VLAN from broadcast URI " + broadcastUri + " while preparing migration XML");
+        }
+        try {
+            return Integer.valueOf(vlanValue);
+        } catch (NumberFormatException e) {
+            throw new CloudRuntimeException("Invalid VLAN value '" + vlanValue + "' in broadcast URI " + broadcastUri);
+        }
+    }
+
     /**
      * In case of a local file, it deletes the file on the source host/storage pool. Otherwise (for instance iScsi) it disconnects the disk on the source storage pool. </br>
      * This method must be executed after a successful migration to a target storage pool, cleaning up the source storage.
@@ -807,6 +975,11 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
 
                             diskNodeAttribute.setTextContent(migrateDiskInfo.getDiskType().toString());
 
+                            boolean networkDestination = MigrateCommand.MigrateDiskInfo.DiskType.NETWORK.equals(migrateDiskInfo.getDiskType());
+                            if (networkDestination) {
+                                replaceDiskSourceWithRbd(doc, diskNode, migrateDiskInfo);
+                            }
+
                             NodeList diskChildNodes = diskNode.getChildNodes();
 
                             for (int z = 0; z < diskChildNodes.getLength(); z++) {
@@ -822,7 +995,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                                     Node driverNodeAttribute = driverNodeAttributes.getNamedItem("type");
 
                                     driverNodeAttribute.setTextContent(migrateDiskInfo.getDriverType().toString());
-                                } else if ("source".equals(diskChildNode.getNodeName())) {
+                                } else if (!networkDestination && "source".equals(diskChildNode.getNodeName())) {
                                     diskNode.removeChild(diskChildNode);
 
                                     Element newChildSourceNode = doc.createElement("source");
@@ -830,7 +1003,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                                     newChildSourceNode.setAttribute(migrateDiskInfo.getSource().toString(), migrateDiskInfo.getSourceText());
 
                                     diskNode.appendChild(newChildSourceNode);
-                                } else if (migrateStorageManaged && "auth".equals(diskChildNode.getNodeName())) {
+                                } else if ((migrateStorageManaged || !networkDestination) && "auth".equals(diskChildNode.getNodeName())) {
                                     diskNode.removeChild(diskChildNode);
                                 } else if ("backingStore".equals(diskChildNode.getNodeName()) && migrateDiskInfo.getBackingStoreText() != null) {
                                     for (int b = 0; b < diskChildNode.getChildNodes().getLength(); b++) {
@@ -842,7 +1015,19 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                                             diskChildNode.appendChild(newChildBackingElement);
                                         }
                                     }
-                                } else if ("encryption".equals(diskChildNode.getNodeName())) {
+                                } else if ("encryption".equals(diskChildNode.getNodeName()) && diskChildNode instanceof Element) {
+                                    // librbd encrypts an RBD image natively (LUKS2); a file or block pool is encrypted by
+                                    // qemu's own, generic LUKS (version 1) reader instead. Left at its source value, a
+                                    // volume migrating onto RBD keeps whichever of the two the source pool needed, and
+                                    // qemu's generic reader may not support every KDF a librbd-written LUKS2 header can use.
+                                    Element encryptionElement = (Element) diskChildNode;
+                                    if (Storage.StoragePoolType.RBD.equals(migrateDiskInfo.getDestPoolType())) {
+                                        encryptionElement.setAttribute("format", "luks2");
+                                        encryptionElement.setAttribute("engine", "librbd");
+                                    } else {
+                                        encryptionElement.setAttribute("format", "luks");
+                                        encryptionElement.removeAttribute("engine");
+                                    }
                                     for (int s = 0; s < diskChildNode.getChildNodes().getLength(); s++) {
                                         Node encryptionChild = diskChildNode.getChildNodes().item(s);
                                         if ("secret".equals(encryptionChild.getNodeName())) {
@@ -862,6 +1047,48 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
         }
 
         return LibvirtXMLParser.getXml(doc);
+    }
+
+    /**
+     * Points the disk at an image on a Ceph RBD pool: the source is "pool/image" with the monitors of the destination pool,
+     * and the Ceph authentication of the source pool is replaced by the one of the destination pool (the secret is
+     * defined on the destination host, which is where the Instance will open the image).
+     */
+    protected void replaceDiskSourceWithRbd(Document doc, Node diskNode, MigrateCommand.MigrateDiskInfo migrateDiskInfo) {
+        List<Node> toRemove = new ArrayList<>();
+        NodeList diskChildNodes = diskNode.getChildNodes();
+        for (int i = 0; i < diskChildNodes.getLength(); i++) {
+            Node child = diskChildNodes.item(i);
+            // a backing chain of the source (a qcow2 volume cloned from a template) is flattened into the raw image
+            if ("source".equals(child.getNodeName()) || "auth".equals(child.getNodeName()) || "backingStore".equals(child.getNodeName())) {
+                toRemove.add(child);
+            }
+        }
+        toRemove.forEach(diskNode::removeChild);
+
+        StoragePoolInformation destPool = migrateDiskInfo.getDestPoolInformation();
+        Element sourceNode = doc.createElement("source");
+        sourceNode.setAttribute("protocol", "rbd");
+        sourceNode.setAttribute("name", migrateDiskInfo.getSourceText());
+        for (String monitorHost : StringUtils.split(destPool.getHost(), ',')) {
+            Element hostNode = doc.createElement("host");
+            hostNode.setAttribute("name", monitorHost.trim());
+            if (destPool.getPort() > 0) {
+                hostNode.setAttribute("port", String.valueOf(destPool.getPort()));
+            }
+            sourceNode.appendChild(hostNode);
+        }
+        diskNode.appendChild(sourceNode);
+
+        if (StringUtils.isNotBlank(destPool.getUserInfo())) {
+            Element authNode = doc.createElement("auth");
+            authNode.setAttribute("username", destPool.getUserInfo());
+            Element secretNode = doc.createElement("secret");
+            secretNode.setAttribute("type", "ceph");
+            secretNode.setAttribute("uuid", destPool.getName());
+            authNode.appendChild(secretNode);
+            diskNode.appendChild(authNode);
+        }
     }
 
     private  String getOldVolumePath(List<DiskDef> disks, String vmName) {
@@ -1138,7 +1365,11 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
         boolean destIsClvm = Storage.StoragePoolType.CLVM == migrateDiskInfo.getDestPoolType() ||
                 Storage.StoragePoolType.CLVM_NG == migrateDiskInfo.getDestPoolType();
 
+        // an RBD image is raw, whereas a volume on a file based pool is qcow2
+        boolean isRbdRelatedMigration = Storage.StoragePoolType.RBD == migrateDiskInfo.getSourcePoolType() ||
+                Storage.StoragePoolType.RBD == migrateDiskInfo.getDestPoolType();
+
         boolean isClvmRelatedMigration = sourceIsClvm || destIsClvm;
-        return migrateStorageManaged || isClvmRelatedMigration;
+        return migrateStorageManaged || isClvmRelatedMigration || isRbdRelatedMigration;
     }
 }

@@ -20,6 +20,7 @@ import static com.cloud.utils.NumbersUtil.toHumanReadableSize;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -30,6 +31,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.Timer;
 import java.util.TreeSet;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import javax.inject.Inject;
@@ -72,6 +75,7 @@ import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.Command;
 import com.cloud.agent.api.StartupCommand;
 import com.cloud.agent.api.StartupRoutingCommand;
+import com.cloud.agent.api.VlanTrunkMigrationHelper;
 import com.cloud.agent.manager.allocator.HostAllocator;
 import com.cloud.capacity.CapacityManager;
 import com.cloud.capacity.dao.CapacityDao;
@@ -92,6 +96,7 @@ import com.cloud.dc.dao.HostPodDao;
 import com.cloud.deploy.DeploymentPlanner.ExcludeList;
 import com.cloud.deploy.DeploymentPlanner.PlannerResourceUsage;
 import com.cloud.deploy.dao.PlannerHostReservationDao;
+import com.cloud.domain.dao.DomainDao;
 import com.cloud.exception.AffinityConflictException;
 import com.cloud.exception.ConnectionException;
 import com.cloud.exception.InsufficientServerCapacityException;
@@ -111,6 +116,7 @@ import com.cloud.service.dao.ServiceOfferingDetailsDao;
 import com.cloud.storage.DiskOfferingVO;
 import com.cloud.storage.GuestOSVO;
 import com.cloud.storage.ScopeType;
+import com.cloud.storage.Storage;
 import com.cloud.storage.StorageManager;
 import com.cloud.storage.StoragePool;
 import com.cloud.storage.StoragePoolHostVO;
@@ -149,6 +155,9 @@ import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachine.Event;
 import com.cloud.vm.VirtualMachine.State;
 import com.cloud.vm.VirtualMachineProfile;
+import com.cloud.network.dao.NetworkDao;
+import com.cloud.vm.NicVO;
+import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.UserVmDao;
 import com.cloud.vm.dao.VMInstanceDao;
 
@@ -170,6 +179,8 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
     @Inject
     protected AffinityGroupDomainMapDao _affinityGroupDomainMapDao;
     @Inject
+    protected DomainDao _domainDao;
+    @Inject
     AffinityGroupService _affinityGroupService;
     @Inject
     DataCenterDao _dcDao;
@@ -186,9 +197,14 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
     HostDetailsDao _hostDetailsDao;
     @Inject
     private VMTemplateDao templateDao;
+    @Inject
+    protected NicDao _nicDao;
+    @Inject
+    protected NetworkDao _networkDao;
 
     private static final long ADMIN_ACCOUNT_ROLE_ID = 1l;
     private static final long INITIAL_RESERVATION_RELEASE_CHECKER_DELAY = 30L * 1000L; // thirty seconds expressed in milliseconds
+    private static final String EXPLICIT_DEDICATION_AFFINITY_GROUP_TYPE = "ExplicitDedication";
     protected long _nodeId = -1;
     protected static final List<HypervisorType> DEPLOYMENT_PLANNING_SKIP_HYPERVISORS = Arrays.asList(
             HypervisorType.BareMetal, HypervisorType.External);
@@ -334,6 +350,7 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
 
         avoidDisabledResources(vmProfile, dc, avoids);
         avoidDifferentArchResources(vmProfile, dc, avoids);
+        avoidHostsNotReadyForMultiNetworkNics(vmProfile, dc, avoids);
 
         String haVmTag = (String)vmProfile.getParameter(VirtualMachineProfile.Param.HaTag);
         String uefiFlag = (String)vmProfile.getParameter(VirtualMachineProfile.Param.UefiFlag);
@@ -428,7 +445,7 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
                         long hostId = dest.getHost().getId();
                         avoids.addHost(dest.getHost().getId());
 
-                        if (volumesRequireEncryption && !Boolean.parseBoolean(_hostDetailsDao.findDetail(hostId, Host.HOST_VOLUME_ENCRYPTION).getValue())) {
+                        if (volumesRequireEncryption && !hostMeetsVolumeEncryptionRequirements(hostId, _volsDao.findByInstance(vm.getId()), null)) {
                             logger.warn("VM's volumes require encryption support, and the planner-provided host {} can't handle it", dest.getHost());
                             continue;
                         } else {
@@ -465,6 +482,39 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
                 List<Long> clusterIds = avoidClusters.stream().map(x -> x.getId()).collect(Collectors.toList());
                 avoids.addClusterList(clusterIds);
             }
+        }
+    }
+
+    /**
+     * A multi-VLAN trunk nic can only be plugged on a host with VLAN filtering enabled on its guest bridge - this is
+     * a hard capability requirement, not a preference. Excluding every not-ready host up front, in one pass, avoids
+     * burning retries in the caller's exclude-and-retry loop (VirtualMachineManagerImpl#orchestrateStart) on hosts
+     * that were never going to work - which matters once a zone has more not-ready hosts than the start.retry budget.
+     * No-op, and the candidate set is untouched, for a VM with no multi-VLAN trunk nic - the common case.
+     */
+    @Override
+    public void avoidHostsNotReadyForMultiNetworkNics(VirtualMachineProfile vmProfile, DataCenter dc, ExcludeList avoids) {
+        List<NicVO> nics = _nicDao.listByVmId(vmProfile.getId());
+        boolean needsFilteringHost = VlanTrunkMigrationHelper.hasTrunkNic(nics);
+        boolean needsLegacyHost = !needsFilteringHost && VlanTrunkMigrationHelper.hasNativeVlanGuestNic(nics, _networkDao);
+        if (!needsFilteringHost && !needsLegacyHost) {
+            return;
+        }
+        Set<Long> filteringHostIds = _hostDetailsDao.findHostIdsWithVlanFilteringEnabled();
+        // without VLAN-filtering hosts a VLAN 1 nic is placeable anywhere
+        if (needsLegacyHost && filteringHostIds.isEmpty()) {
+            return;
+        }
+        List<Long> candidateHostIds = _hostDao.listEnabledIdsByDataCenterId(dc.getId());
+        if (CollectionUtils.isEmpty(candidateHostIds)) {
+            return;
+        }
+        List<Long> unsuitableHostIds = candidateHostIds.stream()
+                .filter(hostId -> filteringHostIds.contains(hostId) ? needsLegacyHost : needsFilteringHost)
+                .collect(Collectors.toList());
+        if (!unsuitableHostIds.isEmpty()) {
+            logger.debug("Excluding {} host(s) unsuitable for the multi-VLAN trunk or VLAN 1 nics of VM [{}]", unsuitableHostIds.size(), vmProfile);
+            avoids.addHostList(unsuitableHostIds);
         }
     }
 
@@ -599,8 +649,8 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
             return false;
         }
 
-        if (volumesRequireEncryption && !Boolean.parseBoolean(host.getDetail(Host.HOST_VOLUME_ENCRYPTION))) {
-            logger.warn("The last host of this VM {} does not support volume encryption, which is required by this VM.", host);
+        if (volumesRequireEncryption && !hostMeetsVolumeEncryptionRequirements(host.getId(), _volsDao.findByInstance(vm.getId()), null)) {
+            logger.warn("The last host of this VM {} does not support the volume encryption required by this VM.", host);
             return false;
         }
         return true;
@@ -687,6 +737,51 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
             }
         }
         return false;
+    }
+
+    private boolean hostHasEncryptionDetail(long hostId, String detailName) {
+        DetailVO detail = _hostDetailsDao.findDetail(hostId, detailName);
+        return detail != null && Boolean.parseBoolean(detail.getValue());
+    }
+
+    /**
+     * Checks that the host advertises the encryption mechanism each encrypted volume needs:
+     * {@link Host#HOST_RBD_VOLUME_ENCRYPTION} (librbd) for volumes on RBD pools,
+     * {@link Host#HOST_VOLUME_ENCRYPTION} (qemu-native LUKS) for volumes on any other pool type.
+     * The pool of a volume is taken from {@code proposedPools} when present (pools being allocated
+     * along with the host), falling back to the volume's persisted pool. For an encrypted volume
+     * with no pool yet (initial deployment without a proposed pool), either mechanism is accepted;
+     * the storage pool allocator selects a pool the host can serve.
+     */
+    protected boolean hostMeetsVolumeEncryptionRequirements(long hostId, Collection<? extends Volume> volumes, Map<Volume, StoragePool> proposedPools) {
+        for (Volume volume : volumes) {
+            if (volume.getPassphraseId() == null && volume.getKmsKeyId() == null) {
+                continue;
+            }
+            Storage.StoragePoolType poolType = null;
+            StoragePool proposedPool = proposedPools != null ? proposedPools.get(volume) : null;
+            if (proposedPool != null) {
+                poolType = proposedPool.getPoolType();
+            } else if (volume.getPoolId() != null) {
+                StoragePoolVO pool = _storagePoolDao.findById(volume.getPoolId());
+                poolType = pool != null ? pool.getPoolType() : null;
+            }
+            boolean hostMeets;
+            if (poolType == Storage.StoragePoolType.RBD) {
+                hostMeets = hostHasEncryptionDetail(hostId, Host.HOST_RBD_VOLUME_ENCRYPTION);
+            } else if (poolType != null) {
+                hostMeets = hostHasEncryptionDetail(hostId, Host.HOST_VOLUME_ENCRYPTION);
+            } else {
+                hostMeets = hostHasEncryptionDetail(hostId, Host.HOST_VOLUME_ENCRYPTION)
+                        || hostHasEncryptionDetail(hostId, Host.HOST_RBD_VOLUME_ENCRYPTION);
+            }
+            if (!hostMeets) {
+                logger.debug("Host [{}] does not support the encryption mechanism required by volume [{}] (pool type [{}])",
+                        hostId, volume, poolType);
+                return false;
+            }
+        }
+        return true;
     }
 
     private boolean isDeployAsIs(VirtualMachine vm) {
@@ -888,7 +983,7 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
 
         // check affinity group of type Explicit dedication exists. If No put
         // dedicated pod/cluster/host in avoid list
-        List<AffinityGroupVMMapVO> vmGroupMappings = _affinityGroupVMMapDao.findByVmIdType(vm.getId(), "ExplicitDedication");
+        List<AffinityGroupVMMapVO> vmGroupMappings = _affinityGroupVMMapDao.findByVmIdType(vm.getId(), EXPLICIT_DEDICATION_AFFINITY_GROUP_TYPE);
 
         if (vmGroupMappings != null && !vmGroupMappings.isEmpty()) {
             isExplicit = true;
@@ -994,11 +1089,83 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
     }
 
     private void findAvoidSetForNonExplicitUserVM(ExcludeList avoids, VirtualMachine vm, List<Long> allPodsInDc, List<Long> allClustersInDc, List<Long> allHostsInDc) {
+        if (allPodsInDc.isEmpty() && allClustersInDc.isEmpty() && allHostsInDc.isEmpty()) {
+            // Nothing in this DC is dedicated to anyone, so there is nothing to avoid or to check dedication for.
+            return;
+        }
+
+        long vmAccountId = vm.getAccountId();
+        long vmDomainId = vm.getDomainId();
+
+        // Domains whose domain-level dedications the VM owner may use: its own domain and the ancestors
+        // whose ExplicitDedication group grants subdomain access.
+        Set<Long> accessibleDedicationDomainIds = findDomainsWithAccessibleExplicitDedication(vmDomainId);
+
+        // Sort by id ascending, no pagination — retrieve all dedicated resources for this domain/account
+        Filter filter = new Filter(DedicatedResourceVO.class, "id", true);
+
+        // Only query the resource types that have dedicated entries in this DC.
+        removeDedicatedIdsAccessibleToVm(allPodsInDc, vmDomainId, vmAccountId, accessibleDedicationDomainIds,
+                (domainId, accountId) -> _dedicatedDao.searchDedicatedPods(null, domainId, accountId, null, filter),
+                DedicatedResourceVO::getPodId);
+        removeDedicatedIdsAccessibleToVm(allClustersInDc, vmDomainId, vmAccountId, accessibleDedicationDomainIds,
+                (domainId, accountId) -> _dedicatedDao.searchDedicatedClusters(null, domainId, accountId, null, filter),
+                DedicatedResourceVO::getClusterId);
+        removeDedicatedIdsAccessibleToVm(allHostsInDc, vmDomainId, vmAccountId, accessibleDedicationDomainIds,
+                (domainId, accountId) -> _dedicatedDao.searchDedicatedHosts(null, domainId, accountId, null, filter),
+                DedicatedResourceVO::getHostId);
+
         logger.debug(() -> LogUtils.logGsonWithoutException("Adding pods [%s], clusters [%s] and hosts [%s] to the avoid list in the deploy process of user VM [%s], "
-                        + "because this VM is not explicitly dedicated to these components.", allPodsInDc, allClustersInDc, allHostsInDc, vm));
+                        + "because this VM is not dedicated to these components.", allPodsInDc, allClustersInDc, allHostsInDc, vm));
         avoids.addPodList(allPodsInDc);
         avoids.addClusterList(allClustersInDc);
         avoids.addHostList(allHostsInDc);
+    }
+
+    /**
+     * Returns the domains whose domain-level dedications are available to a VM owned in {@code vmDomainId}: the
+     * VM's own domain if it has an ExplicitDedication domain-level affinity group, and each ancestor domain whose
+     * ExplicitDedication group grants subdomain access (as in {@code AffinityGroupService.isAffinityGroupAvailableInDomain}).
+     */
+    protected Set<Long> findDomainsWithAccessibleExplicitDedication(long vmDomainId) {
+        Set<Long> accessibleDomainIds = new HashSet<>();
+        for (Long domainId : _domainDao.getDomainParentIds(vmDomainId)) {
+            AffinityGroupVO group = _affinityGroupDao.findDomainLevelGroupByType(domainId, EXPLICIT_DEDICATION_AFFINITY_GROUP_TYPE);
+            if (group == null) {
+                continue;
+            }
+            if (domainId == vmDomainId) {
+                accessibleDomainIds.add(domainId);
+                continue;
+            }
+            AffinityGroupDomainMapVO domainMap = _affinityGroupDomainMapDao.findByAffinityGroup(group.getId());
+            if (domainMap != null && Boolean.TRUE.equals(domainMap.isSubdomainAccess())) {
+                accessibleDomainIds.add(domainId);
+            }
+        }
+        return accessibleDomainIds;
+    }
+
+    /**
+     * Removes from {@code dedicatedIdsInDc} the ids of the resources the VM owner may use: those dedicated to the
+     * owner's account and those dedicated (without an account) to any of {@code accessibleDedicationDomainIds}.
+     * Resources dedicated to other accounts, in the VM's domain or an ancestor, stay in the list.
+     */
+    private void removeDedicatedIdsAccessibleToVm(List<Long> dedicatedIdsInDc, long vmDomainId, long vmAccountId, Set<Long> accessibleDedicationDomainIds,
+            BiFunction<Long, Long, Pair<List<DedicatedResourceVO>, Integer>> searchDedicated, Function<DedicatedResourceVO, Long> idGetter) {
+        if (dedicatedIdsInDc.isEmpty()) {
+            return;
+        }
+        Set<Long> allowedIds = new HashSet<>();
+        for (DedicatedResourceVO vo : searchDedicated.apply(vmDomainId, vmAccountId).first()) {
+            allowedIds.add(idGetter.apply(vo));
+        }
+        for (Long domainId : accessibleDedicationDomainIds) {
+            for (DedicatedResourceVO vo : searchDedicated.apply(domainId, null).first()) {
+                allowedIds.add(idGetter.apply(vo));
+            }
+        }
+        dedicatedIdsInDc.removeAll(allowedIds);
     }
 
     private void resetAvoidSet(ExcludeList avoidSet, ExcludeList removeSet) {
@@ -1648,11 +1815,7 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
                 }
             }
 
-            HostVO potentialHostVO = _hostDao.findById(potentialHost.getId());
-            _hostDao.loadDetails(potentialHostVO);
-
-            boolean hostHasEncryption = Boolean.parseBoolean(potentialHostVO.getDetail(Host.HOST_VOLUME_ENCRYPTION));
-            boolean hostMeetsEncryptionRequirements = !anyVolumeRequiresEncryption(new ArrayList<>(volumesOrderBySizeDesc)) || hostHasEncryption;
+            boolean hostMeetsEncryptionRequirements = hostMeetsVolumeEncryptionRequirements(potentialHost.getId(), volumesOrderBySizeDesc, storage);
             boolean hostFitsPlannerUsage = checkIfHostFitsPlannerUsage(potentialHost, resourceUsageRequired);
 
             if (hostCanAccessPool && haveEnoughSpace && hostAffinityCheck && hostMeetsEncryptionRequirements && hostFitsPlannerUsage) {

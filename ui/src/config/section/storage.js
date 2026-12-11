@@ -19,6 +19,8 @@ import { shallowRef, defineAsyncComponent } from 'vue'
 import store from '@/store'
 import { isZoneCreated } from '@/utils/zone'
 import { isAdmin } from '@/role'
+import { i18n } from '@/locales'
+import { escapeHtml } from '@/utils/util'
 
 export default {
   name: 'storage',
@@ -54,8 +56,10 @@ export default {
         if (store.getters.userInfo.roletype === 'Admin') {
           fields.push('storage')
           fields.push('account')
+          fields.push('domain')
         } else if (store.getters.userInfo.roletype === 'DomainAdmin') {
           fields.push('account')
+          fields.push('domain')
         }
         if (store.getters.listAllProjects) {
           fields.push('project')
@@ -80,6 +84,12 @@ export default {
           resourceType: 'Volume',
           component: shallowRef(defineAsyncComponent(() => import('@/components/view/StatsTab.vue'))),
           show: (record) => { return store.getters.features.instancesdisksstatsretentionenabled }
+        },
+        {
+          name: 'resourcealerts',
+          resourceType: 'Volume',
+          component: shallowRef(defineAsyncComponent(() => import('@/components/view/ResourceAlertsTab.vue'))),
+          show: () => { return 'listResourceAlerts' in store.getters.apis }
         },
         {
           name: 'events',
@@ -495,10 +505,7 @@ export default {
       params: { listvmdetails: 'true' },
       columns: ['name', 'status', 'compressionstatus', 'validationstatus', 'size', 'virtualsize', 'virtualmachinename', 'backupofferingname', 'intervaltype', 'type', 'created', 'account', 'domain', 'zone'],
       details: ['name', 'description', 'virtualmachinename', 'id', 'intervaltype', 'type', 'externalid', 'size', 'virtualsize', 'volumes', 'backupofferingname', 'zone', 'account', 'domain', 'created'],
-      searchFilters: () => {
-        var filters = ['name', 'zoneid', 'domainid', 'account', 'backupofferingid', 'status']
-        return filters
-      },
+      searchFilters: ['name', 'zoneid', 'domainid', 'account', 'backupofferingid', 'status', 'type', 'virtualmachineid'],
       tabs: [
         {
           name: 'details',
@@ -510,6 +517,32 @@ export default {
         }
       ],
       actions: [
+        {
+          api: 'downloadValidationScreenshot',
+          icon: 'picture-outlined',
+          label: 'label.action.download.screenshot',
+          message: 'message.action.download.screenshot',
+          dataView: true,
+          showSuccessMessage: false,
+          show: (record) => {
+            return record.status === 'BackedUp' && ['Valid', 'NotValid'].includes(record.validationstatus)
+          },
+          args: ['backupid'],
+          mapping: {
+            backupid: {
+              value: (record) => { return record.id }
+            }
+          },
+          response: (result) => {
+            const state = result?.downloadvalidationscreenshotresponse?.state
+            const url = result?.downloadvalidationscreenshotresponse?.url
+            if (state !== 'DOWNLOAD_URL_CREATED' || !url) {
+              return i18n.global.t('message.download.screenshot.failed')
+            }
+            const escapedUrl = escapeHtml(url)
+            return i18n.global.t('message.download.screenshot', { url: `<a href="${escapedUrl}" target="_blank">${escapedUrl}</a>` })
+          }
+        },
         {
           api: 'restoreBackup',
           icon: 'sync-outlined',
@@ -628,7 +661,18 @@ export default {
       title: 'label.buckets',
       icon: 'funnel-plot-outlined',
       permission: ['listBuckets'],
-      columns: ['name', 'state', 'objectstore', 'size', 'account'],
+      columns: () => {
+        var fields = ['name', 'state', 'objectstore', 'size', 'account']
+        if (['Admin', 'DomainAdmin'].includes(store.getters.userInfo.roletype)) {
+          if (store.getters.listAllProjects) {
+            fields.push('project')
+          }
+          fields.push('domain')
+        } else if (store.getters.listAllProjects) {
+          fields.push('project')
+        }
+        return fields
+      },
       details: ['id', 'name', 'state', 'objectstore', 'size', 'url', 'accesskey', 'usersecretkey', 'account', 'domain', 'created', 'quota', 'encryption', 'versioning', 'objectlocking', 'policy'],
       tabs: [
         {
@@ -698,8 +742,10 @@ export default {
         if (store.getters.userInfo.roletype === 'Admin') {
           fields.push('storage')
           fields.push('account')
+          fields.push('domain')
         } else if (store.getters.userInfo.roletype === 'DomainAdmin') {
           fields.push('account')
+          fields.push('domain')
         }
         if (store.getters.listAllProjects) {
           fields.push('project')

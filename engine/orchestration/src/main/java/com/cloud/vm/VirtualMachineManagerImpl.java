@@ -159,6 +159,7 @@ import com.cloud.agent.api.UnmanageInstanceCommand;
 import com.cloud.agent.api.UnregisterVMCommand;
 import com.cloud.agent.api.UpdateVmNicAnswer;
 import com.cloud.agent.api.UpdateVmNicCommand;
+import com.cloud.agent.api.VlanTrunkMigrationHelper;
 import com.cloud.agent.api.VmDiskStatsEntry;
 import com.cloud.agent.api.VmNetworkStatsEntry;
 import com.cloud.agent.api.VmStatsEntry;
@@ -1494,6 +1495,14 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     }
                 }
 
+                String vlanFilteringUnsuitableReason = getVlanFilteringUnsuitableReason(vm, dest.getHost());
+                if (vlanFilteringUnsuitableReason != null) {
+                    logger.warn("Excluding host {} for {} and retrying: {}", dest.getHost(), vm, vlanFilteringUnsuitableReason);
+                    lastKnownError = new CloudRuntimeException(String.format("Host %s is unsuitable: %s", dest.getHost().getUuid(), vlanFilteringUnsuitableReason));
+                    avoids.addHost(dest.getHost().getId());
+                    continue;
+                }
+
                 avoids.addHost(dest.getHost().getId());
                 if (!template.isDeployAsIs()) {
                     journal.record("Deployment found - Attempt #" + (StartRetry.value() - retry), vmProfile, dest);
@@ -1520,6 +1529,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     processPrepareExternalProvisioning(firstStart, dest.getHost(), vmProfile, dest.getDataCenter());
 
                     _networkMgr.prepare(vmProfile, dest, ctx);
+                    failIfHostUnsuitableForPreparedNics(vm, dest.getHost());
                     if (vm.getHypervisorType() != HypervisorType.BareMetal && vm.getHypervisorType() != HypervisorType.External) {
                         checkAndAttemptMigrateVmAcrossCluster(vm, clusterId, dest.getStorageForDisks());
                         volumeMgr.prepare(vmProfile, dest);
@@ -1653,9 +1663,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                             }
 
                             if (answer == null || !answer.getResult()) {
-                                logger.warn("Unable to stop {} dut to {}", vm, (answer != null ? answer.getDetails() : "no answers"));
+                                String errorDetails = (answer != null ? answer.getDetails() : "no answers");
+                                logger.warn("Unable to stop {} dut to {}", vm, errorDetails);
                                 _haMgr.scheduleStop(vm, destHostId, WorkType.ForceStop);
-                                throw new ExecutionException("Unable to stop this VM, " + vm.getUuid() + " so we are unable to retry the start operation");
+                                throw new ExecutionException("Unable to stop this VM, " + vm.getUuid() + " so we are unable to retry the start operation due to " + errorDetails);
                             }
                             throw new ExecutionException("Unable to start  VM:" + vm.getUuid() + " due to error in finalizeStart, not retrying");
                         }
@@ -1755,6 +1766,18 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
     private boolean canExposeError(Account account) {
         return (account != null && account.getType() == Account.Type.ADMIN) || Boolean.TRUE.equals(EXPOSE_ERRORS_TO_USER.value());
+    }
+
+    // prepare is what implements a network and so assigns its VLAN, which the pre-deployment host check could not see yet
+    private void failIfHostUnsuitableForPreparedNics(VMInstanceVO vm, Host host) throws ResourceUnavailableException {
+        String reason = getVlanFilteringUnsuitableReason(vm, host);
+        if (reason != null) {
+            throw new ResourceUnavailableException(String.format("Host %s is unsuitable: %s", host.getUuid(), reason), Host.class, host.getId());
+        }
+    }
+
+    private String getVlanFilteringUnsuitableReason(VMInstanceVO vm, Host host) {
+        return VlanTrunkMigrationHelper.getVlanFilteringUnsuitableReason(vm.getId(), host.getId(), _nicsDao, _networkDao, hostDetailsDao);
     }
 
     protected void updateStartCommandWithExternalDetails(Host host, VirtualMachineTO vmTO, StartCommand command) {
@@ -2052,7 +2075,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         } catch (final OperationTimedoutException e) {
             throw new AgentUnavailableException(String.format("Unable to stop vm [%s] because the operation to stop timed out", vmUuid), e.getAgentId(), e);
         } catch (final ConcurrentOperationException e) {
-            throw new CloudRuntimeException(String.format("Unable to stop vm because of a concurrent operation", vmUuid), e);
+            throw new CloudRuntimeException(String.format("Unable to stop vm [%s] because of a concurrent operation", vmUuid), e);
         }
 
     }
@@ -2237,7 +2260,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         return volumesToDisconnect;
     }
 
-    protected boolean sendStop(final VirtualMachineGuru guru, final VirtualMachineProfile profile, final boolean force, final boolean checkBeforeCleanup) {
+    protected Pair<Boolean, String> sendStop(final VirtualMachineGuru guru, final VirtualMachineProfile profile, final boolean force, final boolean checkBeforeCleanup) {
         final VirtualMachine vm = profile.getVirtualMachine();
         Map<String, Boolean> vlanToPersistenceMap = getVlanToPersistenceMapForVM(vm.getId());
         StopCommand stpCmd = new StopCommand(vm, getExecuteInSequence(vm.getHypervisorType()), checkBeforeCleanup);
@@ -2270,7 +2293,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 if (!answer.getResult()) {
                     final String details = answer.getDetails();
                     logger.debug("Unable to stop VM due to {}", details);
-                    return false;
+                    return new Pair<>(false, details);
                 }
 
                 guru.finalizeStop(profile, answer);
@@ -2283,21 +2306,23 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     }
                 }
             } else {
-                logger.error("Invalid answer received in response to a StopCommand for {}", vm.getInstanceName());
-                return false;
+                String errorMsg = String.format("Invalid answer received in response to a StopCommand for %s", vm.getInstanceName());
+                logger.error(errorMsg);
+                return new Pair<>(false, errorMsg);
             }
 
         } catch (final AgentUnavailableException | OperationTimedoutException e) {
-            logger.warn("Unable to stop {} due to [{}].", vm.toString(), e.getMessage(), e);
+            String errorMsg = String.format("Unable to stop %s due to [%s].", vm.toString(), e.getMessage());
+            logger.warn(errorMsg, e);
             if (!force) {
-                return false;
+                return new Pair<>(false, errorMsg);
             }
         }
 
-        return true;
+        return new Pair<>(true, null);
     }
 
-    protected boolean cleanup(final VirtualMachineGuru guru, final VirtualMachineProfile profile, final ItWorkVO work, final Event event, final boolean cleanUpEvenIfUnableToStop) {
+    protected Pair<Boolean, String> cleanup(final VirtualMachineGuru guru, final VirtualMachineProfile profile, final ItWorkVO work, final Event event, final boolean cleanUpEvenIfUnableToStop) {
         final VirtualMachine vm = profile.getVirtualMachine();
         final State state = vm.getState();
         logger.debug("Cleaning up resources for the vm {} in {} state", vm, state);
@@ -2306,57 +2331,63 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 if (work != null) {
                     final Step step = work.getStep();
                     if (step == Step.Starting && !cleanUpEvenIfUnableToStop) {
-                        logger.warn("Unable to cleanup vm {}; work state is incorrect: {}", vm, step);
-                        return false;
+                        String errorMsg = String.format("Unable to cleanup vm %s; work state is incorrect: %s", vm, step);
+                        logger.warn(errorMsg);
+                        return new Pair<>(false, errorMsg);
                     }
 
                     if (step == Step.Started || step == Step.Starting || step == Step.Release) {
                         if (vm.getHostId() != null) {
-                            if (!sendStop(guru, profile, cleanUpEvenIfUnableToStop, false)) {
+                            Pair<Boolean, String> result = sendStop(guru, profile, cleanUpEvenIfUnableToStop, false);
+                            if (!result.first()) {
                                 logger.warn("Failed to stop vm {} in {} state as a part of cleanup process", vm, State.Starting);
-                                return false;
+                                return result;
                             }
                         }
                     }
 
                     if (step != Step.Release && step != Step.Prepare && step != Step.Started && step != Step.Starting) {
                         logger.debug("Cleanup is not needed for vm {}; work state is incorrect: {}", vm, step);
-                        return true;
+                        return new Pair<>(true, null);
                     }
                 } else {
                     if (vm.getHostId() != null) {
-                        if (!sendStop(guru, profile, cleanUpEvenIfUnableToStop, false)) {
+                        Pair<Boolean, String> result = sendStop(guru, profile, cleanUpEvenIfUnableToStop, false);
+                        if (!result.first()) {
                             logger.warn("Failed to stop vm {} in {} state as a part of cleanup process", vm, State.Starting);
-                            return false;
+                            return result;
                         }
                     }
                 }
 
             } else if (state == State.Stopping) {
                 if (vm.getHostId() != null) {
-                    if (!sendStop(guru, profile, cleanUpEvenIfUnableToStop, false)) {
+                    Pair<Boolean, String> result = sendStop(guru, profile, cleanUpEvenIfUnableToStop, false);
+                    if (!result.first()) {
                         logger.warn("Failed to stop vm {} in {} state as a part of cleanup process", vm, State.Stopping);
-                        return false;
+                        return result;
                     }
                 }
             } else if (state == State.Migrating) {
                 if (vm.getHostId() != null || vm.getLastHostId() != null) {
-                    if (!sendStop(guru, profile, cleanUpEvenIfUnableToStop, false)) {
+                    Pair<Boolean, String> result = sendStop(guru, profile, cleanUpEvenIfUnableToStop, false);
+                    if (!result.first()) {
                         logger.warn("Failed to stop vm {} in {} state as a part of cleanup process", vm, State.Migrating);
-                        return false;
+                        return result;
                     }
                 }
             } else if (state == State.Running) {
-                if (!sendStop(guru, profile, cleanUpEvenIfUnableToStop, false)) {
+                Pair<Boolean, String> result = sendStop(guru, profile, cleanUpEvenIfUnableToStop, false);
+                if (!result.first()) {
                     logger.warn("Failed to stop vm {} in {} state as a part of cleanup process", vm, State.Running);
-                    return false;
+                    return result;
                 }
             }
         } finally {
             releaseVmResources(profile, cleanUpEvenIfUnableToStop);
         }
 
-        return true;
+        return new Pair<>(true, null);
     }
 
     protected void releaseVmResources(final VirtualMachineProfile profile, final boolean forced) {
@@ -2538,7 +2569,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             logger.warn("Unable to transition the state but we're moving on because it's forced stop", e1);
 
             if (doCleanup) {
-                if (cleanup(vmGuru, new VirtualMachineProfileImpl(vm), work, Event.StopRequested, cleanUpEvenIfUnableToStop)) {
+                Pair<Boolean, String> cleanupResult = cleanup(vmGuru, new VirtualMachineProfileImpl(vm), work, Event.StopRequested, cleanUpEvenIfUnableToStop);
+                if (cleanupResult.first()) {
                     try {
                         if (work != null) {
                             logger.debug("Updating work item to Done, id: {}", work.getId());
@@ -2553,7 +2585,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     }
                 } else {
                     logger.debug("Failed to cleanup VM: {}", vm);
-                    throw new CloudRuntimeException("Failed to cleanup " + vm + " , current state " + vm.getState());
+                    String errorDetails = cleanupResult.second() != null ? " due to " + cleanupResult.second() : "";
+                    throw new CloudRuntimeException("Failed to cleanup " + vm + " , current state " + vm.getState() + errorDetails);
                 }
             }
         }
@@ -2574,6 +2607,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
         boolean stopped = false;
         Answer answer = null;
+        String agentExceptionDetail = null;
         try {
             answer = _agentMgr.send(vm.getHostId(), stop);
             if (answer != null) {
@@ -2601,6 +2635,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             }
 
         } catch (AgentUnavailableException | OperationTimedoutException e) {
+            agentExceptionDetail = e.getMessage();
             logger.warn("Unable to stop {} due to [{}].", profile.toString(), e.toString(), e);
         } finally {
             if (!stopped) {
@@ -2611,7 +2646,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     } catch (final NoTransitionException e) {
                         logger.warn("Unable to transition the state " + vm, e);
                     }
-                    throw new CloudRuntimeException("Unable to stop " + vm);
+                    String errorDetail = (answer != null && answer.getDetails() != null) ? answer.getDetails() : agentExceptionDetail;
+                    String errorDetails = errorDetail != null ? " due to " + errorDetail : "";
+                    throw new CloudRuntimeException("Unable to stop " + vm + errorDetails);
                 } else {
                     logger.warn("Unable to actually stop {} but continue with release because it's a force stop", vm);
                     vmGuru.finalizeStop(profile, answer);
@@ -3293,8 +3330,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     } catch (final AgentUnavailableException e) {
                         logger.error("AgentUnavailableException while cleanup on source host: {}", fromHost, e);
                     }
-                    cleanup(vmGuru, new VirtualMachineProfileImpl(vm), work, Event.AgentReportStopped, true);
-                    throw new CloudRuntimeException("Unable to complete migration for " + vm);
+                    Pair<Boolean, String> cleanupResult = cleanup(vmGuru, new VirtualMachineProfileImpl(vm), work, Event.AgentReportStopped, true);
+                    String errorDetails = (cleanupResult.second() != null) ? " due to " + cleanupResult.second() : "";
+                    throw new CloudRuntimeException("Unable to complete migration for " + vm + errorDetails);
                 }
             } catch (final OperationTimedoutException e) {
                 logger.warn("Error while checking the vm {} on host {}", vm, dest.getHost(), e);
@@ -3341,7 +3379,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     }
 
     private void executePostMigrationCommand(VMInstanceVO vm, VirtualMachineTO to, long dstHostId) {
-        if (!(vm.getHypervisorType() == HypervisorType.KVM && hasClvmVolumes(vm.getId()))) {
+        if (vm.getHypervisorType() != HypervisorType.KVM
+                || !(hasClvmVolumes(vm.getId()) || vmNeedsPostMigrationVlanTrunkMembership(vm, dstHostId))) {
             return;
         }
         final String dstHostUuid = _hostDao.findById(dstHostId).getUuid();
@@ -3354,14 +3393,28 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 final String details = postMigrationAnswer != null ? postMigrationAnswer.getDetails() : "null answer returned";
                 logger.warn("Post-migration tasks failed for VM {} on destination host {}: {}. Migration completed but some cleanup may be needed.",
                         vm.getInstanceName(), dstHostUuid, details);
+                alertPostMigrationFailure(vm, dstHostUuid, details);
             } else {
                 logger.info("Successfully completed post-migration tasks for VM {} on destination host {}", vm.getInstanceName(), dstHostUuid);
             }
         } catch (Exception e) {
             logger.warn("Exception during post-migration tasks for VM {} on destination host {}: {}. Migration completed but some cleanup may be needed.",
                     vm.getInstanceName(), dstHostUuid, e.getMessage(), e);
+            alertPostMigrationFailure(vm, dstHostUuid, e.getMessage());
         }
         updateClvmLockHostForVmVolumes(vm.getId(), dstHostId);
+    }
+
+    private void alertPostMigrationFailure(VMInstanceVO vm, String dstHostUuid, String details) {
+        AlertManager.AlertType alertType = AlertManager.AlertType.ALERT_TYPE_USERVM_MIGRATE;
+        if (VirtualMachine.Type.DomainRouter.equals(vm.getType())) {
+            alertType = AlertManager.AlertType.ALERT_TYPE_DOMAIN_ROUTER_MIGRATE;
+        } else if (VirtualMachine.Type.ConsoleProxy.equals(vm.getType())) {
+            alertType = AlertManager.AlertType.ALERT_TYPE_CONSOLE_PROXY_MIGRATE;
+        }
+        _alertMgr.sendAlert(alertType, vm.getDataCenterId(), vm.getPodIdToDeployIn(),
+                String.format("Post-migration tasks failed for VM %s on destination host %s.", vm.getInstanceName(), dstHostUuid),
+                String.format("Post-migration tasks failed: %s. VM network/storage configuration on the destination may be incomplete.", details));
     }
 
     /**
@@ -3398,6 +3451,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             logger.debug("Setting CPU shares to [{}] as part of migrate command for VM [{}].", newVmCpuShares, virtualMachineTO);
             migrateCommand.setNewVmCpuShares(newVmCpuShares);
         }
+
+        VlanTrunkMigrationHelper.populateVlanTrunkMigrationDetails(migrateCommand, prepareForMigrationAnswer, hostDetailsDao, destination.getHost().getId());
 
         return migrateCommand;
     }
@@ -3797,8 +3852,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     } catch (final AgentUnavailableException e) {
                         logger.error("AgentUnavailableException while cleanup on source host: {}", srcHost, e);
                     }
-                    cleanup(vmGuru, new VirtualMachineProfileImpl(vm), work, Event.AgentReportStopped, true);
-                    throw new CloudRuntimeException("VM not found on destination host. Unable to complete migration for " + vm);
+                    Pair<Boolean, String> cleanupResult = cleanup(vmGuru, new VirtualMachineProfileImpl(vm), work, Event.AgentReportStopped, true);
+                    String errorDetails = (cleanupResult.second() != null) ? " due to " + cleanupResult.second() : "";
+                    throw new CloudRuntimeException("VM not found on destination host. Unable to complete migration for " + vm + errorDetails);
                 }
             } catch (final OperationTimedoutException e) {
                 logger.error("Error while checking the vm {} is on host {}", vm, destHost, e);
@@ -4024,6 +4080,11 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             logger.debug("Found destination {} for migrating to.", dest);
 
             excludes.addHost(dest.getHost().getId());
+            String vlanFilteringUnsuitableReason = getVlanFilteringUnsuitableReason(vm, dest.getHost());
+            if (vlanFilteringUnsuitableReason != null) {
+                logger.warn("Skipping destination {} for migrating {}: {}", dest.getHost(), vm, vlanFilteringUnsuitableReason);
+                continue;
+            }
             try {
                 migrate(vm, srcHostId, dest);
                 return;
@@ -4672,8 +4733,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     final long isDefault = nic.isDefaultNic() ? 1 : 0;
 
                     if(VirtualMachine.Type.User.equals(vmVO.getType())) {
-                        UsageEventUtils.publishUsageEvent(EventTypes.EVENT_NETWORK_OFFERING_ASSIGN, vmVO.getAccountId(), vmVO.getDataCenterId(), vmVO.getId(),
-                                Long.toString(nic.getId()), network.getNetworkOfferingId(), null, isDefault, VirtualMachine.class.getName(), vmVO.getUuid(), vm.isDisplay());
+                        NicVO nicVO = _nicsDao.findById(nic.getId());
+                        UsageEventUtils.publishNicNetworkOfferingUsageEvents(EventTypes.EVENT_NETWORK_OFFERING_ASSIGN, vmVO.getAccountId(), vmVO.getDataCenterId(),
+                                vmVO.getId(), VirtualMachine.class.getName(), vmVO.getUuid(), nicVO, isDefault, vm.isDisplay());
                     }
                     return nic;
                 } else {
@@ -4759,8 +4821,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 _userVmMgr.setupVmForPvlan(false, vm.getHostId(), nicProfile);
                 logger.debug("NIC is unplugged successfully for Instance {} in Network {}.", vm, network);
                 final long isDefault = nic.isDefaultNic() ? 1 : 0;
-                UsageEventUtils.publishUsageEvent(EventTypes.EVENT_NETWORK_OFFERING_REMOVE, vm.getAccountId(), vm.getDataCenterId(), vm.getId(),
-                        Long.toString(nic.getId()), network.getNetworkOfferingId(), null, isDefault, VirtualMachine.class.getName(), vm.getUuid(), vm.isDisplay());
+                UsageEventUtils.publishNicNetworkOfferingUsageEvents(EventTypes.EVENT_NETWORK_OFFERING_REMOVE, vm.getAccountId(), vm.getDataCenterId(), vm.getId(),
+                        VirtualMachine.class.getName(), vm.getUuid(), nic, isDefault, vm.isDisplay());
             } else {
                 logger.warn("Failed to unplug NIC for the Instance {} from Network {}.", vm, network);
                 return false;
@@ -5070,8 +5132,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     } catch (final AgentUnavailableException e) {
                         logger.error("Unable to cleanup source host [{}] due to [{}].", fromHost, e.getMessage(), e);
                     }
-                    cleanup(vmGuru, new VirtualMachineProfileImpl(vm), work, Event.AgentReportStopped, true);
-                    throw new CloudRuntimeException("Unable to complete migration for " + vm);
+                    Pair<Boolean, String> cleanupResult = cleanup(vmGuru, new VirtualMachineProfileImpl(vm), work, Event.AgentReportStopped, true);
+                    String errorDetails = (cleanupResult.second() != null) ? " due to " + cleanupResult.second() : "";
+                    throw new CloudRuntimeException("Unable to complete migration for " + vm + errorDetails);
                 }
             } catch (final OperationTimedoutException e) {
                 logger.debug("Error while checking the {} on {}", vm, dstHost, e);
@@ -5143,8 +5206,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     ResourceUnavailableException, InsufficientCapacityException {
         boolean result = true;
 
-        final VMInstanceVO router = _vmDao.findById(vm.getId());
-        if (router.getState() == State.Running) {
+        final VMInstanceVO targetVm = _vmDao.findById(vm.getId());
+        if (targetVm.getState() == State.Running) {
             try {
                 NetworkDetailVO pvlanTypeDetail = networkDetailsDao.findDetail(network.getId(), ApiConstants.ISOLATED_PVLAN_TYPE);
                 if (pvlanTypeDetail != null) {
@@ -5153,7 +5216,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     nicDetails.putIfAbsent(NetworkOffering.Detail.pvlanType, pvlanTypeDetail.getValue());
                     nic.setDetails(nicDetails);
                 }
-                final PlugNicCommand plugNicCmd = new PlugNicCommand(nic, vm.getName(), vm.getType(), vm.getDetails());
+                final PlugNicCommand plugNicCmd = new PlugNicCommand(nic, vm.getName(), vm.getType(), vm.getCpus(), vm.getDetails());
                 final Commands cmds = new Commands(Command.OnError.Stop);
                 cmds.addCommand("plugnic", plugNicCmd);
                 _agentMgr.send(dest.getHost().getId(), cmds);
@@ -5166,11 +5229,11 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 throw new AgentUnavailableException("Unable to plug nic for router " + vm.getName() + " in network " + network, dest.getHost().getId(), e);
             }
         } else {
-            String message = String.format("Unable to apply PlugNic, VM [%s] is not in the right state (\"Running\"). VM state [%s].", router.toString(), router.getState());
+            String message = String.format("Unable to plug NIC to VM [%s], as it is not in the right state (\"Running\"). VM state [%s].", targetVm, targetVm.getState());
             logger.warn(message);
 
             throw new ResourceUnavailableException(message, DataCenter.class,
-                    router.getDataCenterId());
+                    targetVm.getDataCenterId());
         }
 
         return result;
@@ -5381,7 +5444,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 VmOpLockStateRetry, VmOpWaitInterval, ExecuteInSequence, VmJobCheckInterval, VmJobTimeout, VmJobStateReportInterval,
                 VmConfigDriveLabel, VmConfigDriveOnPrimaryPool, VmConfigDriveForceHostCacheUse, VmConfigDriveUseHostCacheOnUnsupportedPool,
                 HaVmRestartHostUp, ResourceCountRunningVMsonly, AllowExposeHypervisorHostname, AllowExposeHypervisorHostnameAccountLevel, SystemVmRootDiskSize,
-                AllowExposeDomainInMetadata, MetadataCustomCloudName, VmMetadataManufacturer, VmMetadataProductName,
+                AllowExposeDomainInMetadata, AllowExposeNicVlanMapping, MetadataCustomCloudName, VmMetadataManufacturer, VmMetadataProductName,
                 VmSyncPowerStateTransitioning, SystemVmEnableUserData
         };
     }
@@ -5544,7 +5607,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             if (PowerState.PowerOff.equals(vm.getPowerState())) {
                 final VirtualMachineGuru vmGuru = getVmGuru(vm);
                 final VirtualMachineProfile profile = new VirtualMachineProfileImpl(vm);
-                if (!sendStop(vmGuru, profile, true, true)) {
+                Pair<Boolean, String> result = sendStop(vmGuru, profile, true, true);
+                if (!result.first()) {
                     return;
                 } else {
                     // Release resources on StopCommand success
@@ -5998,7 +6062,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         // save work context info as there might be some duplicates
         final VmWorkAddVmToNetwork workInfo = new VmWorkAddVmToNetwork(user.getId(), account.getId(), vm.getId(),
                 VirtualMachineManagerImpl.VM_WORK_JOB_HANDLER, network.getId(), requested);
-        workJob.setCmdInfo(VmWorkSerializer.serialize(workInfo));
+        workJob.updateCmdInfoWithEncryptionIfNeeded(VmWorkSerializer.serialize(workInfo));
 
         try {
             _jobMgr.submitAsyncJob(workJob, VmWorkConstants.VM_WORK_QUEUE, vm.getId());
@@ -6017,14 +6081,25 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             final VirtualMachine vm, final Nic nic) {
         Long vmId = vm.getId();
         String commandName = VmWorkRemoveNicFromVm.class.getName();
-        Pair<VmWorkJobVO, Long> pendingWorkJob = retrievePendingWorkJob(vmId, commandName);
 
-        VmWorkJobVO workJob = pendingWorkJob.first();
+        // The nic uuid must be part of the pending-job lookup key. Without it, a concurrent request
+        // to remove a different nic from the same vm matches this still-pending job and joins it
+        // instead of submitting its own, so only one nic is removed while both callers wait on the
+        // single job and both receive its success. Mirrors the symmetric addVmToNetworkThroughJobQueue.
+        final List<VmWorkJobVO> pendingWorkJobs = _workJobDao.listPendingWorkJobs(
+                VirtualMachine.Type.Instance, vmId, commandName, nic.getUuid());
 
-        if (workJob == null) {
+        VmWorkJobVO workJob;
+        if (pendingWorkJobs != null && pendingWorkJobs.size() > 0) {
+            if (pendingWorkJobs.size() > 1) {
+                throw new CloudRuntimeException(String.format("The number of jobs to remove nic %s from vm %s are %d", nic.getUuid(), vm.getInstanceName(), pendingWorkJobs.size()));
+            }
+            workJob = pendingWorkJobs.get(0);
+        } else {
             Pair<VmWorkJobVO, VmWork> newVmWorkJobAndInfo = createWorkJobAndWorkInfo(commandName, vmId);
 
             workJob = newVmWorkJobAndInfo.first();
+            workJob.setSecondaryObjectIdentifier(nic.getUuid());
             VmWorkRemoveNicFromVm workInfo = new VmWorkRemoveNicFromVm(newVmWorkJobAndInfo.second(), nic.getId());
 
             setCmdInfoAndSubmitAsyncJob(workJob, workInfo, vmId);
@@ -6221,7 +6296,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
         workJob.setDispatcher(VmWorkConstants.VM_WORK_JOB_PLACEHOLDER);
         workJob.setCmd("");
-        workJob.setCmdInfo("");
+        workJob.updateCmdInfoWithEncryptionIfNeeded("");
 
         workJob.setAccountId(0);
         workJob.setUserId(0);
@@ -6521,6 +6596,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             .anyMatch(pool -> pool != null && ClvmPoolManager.isClvmPoolType(pool.getPoolType()));
     }
 
+    boolean vmNeedsPostMigrationVlanTrunkMembership(VMInstanceVO vm, long dstHostId) {
+        return VlanTrunkMigrationHelper.vmNeedsPostMigrationVlanTrunkMembership(vm.getId(), dstHostId, _nicsDao, hostDetailsDao);
+    }
+
     private void executePreMigrationCommand(VMInstanceVO vm, VirtualMachineTO to, long srcHostId) {
         if (!(vm.getHypervisorType() == HypervisorType.KVM && hasClvmVolumes(vm.getId()))) {
             return;
@@ -6663,7 +6742,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     }
 
     protected void setCmdInfoAndSubmitAsyncJob(VmWorkJobVO workJob, VmWork workInfo, Long vmId) {
-        workJob.setCmdInfo(VmWorkSerializer.serialize(workInfo));
+        workJob.updateCmdInfoWithEncryptionIfNeeded(VmWorkSerializer.serialize(workInfo));
         _jobMgr.submitAsyncJob(workJob, VmWorkConstants.VM_WORK_QUEUE, vmId);
     }
 
@@ -6817,6 +6896,13 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             throw new InsufficientServerCapacityException(String.format("Unable to create a deployment for %s",
                     vmProfile), DataCenter.class, plan.getDataCenterId(), areAffinityGroupsAssociated(vmProfile));
         }
+    }
+
+    @Override
+    public void cleanupAllocatedResources(VirtualMachine vm) {
+        logger.debug("Cleaning up the volumes and NICs allocated for {}", vm);
+        volumeMgr.cleanupVolumes(vm.getId());
+        _networkMgr.cleanupNics(new VirtualMachineProfileImpl(vm));
     }
 
     @Override

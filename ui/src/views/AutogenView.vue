@@ -339,9 +339,9 @@
                   <a-select-option
                     v-for="(opt, optIndex) in currentAction.mapping[field.name].options"
                     :key="optIndex"
-                    :label="opt"
+                    :label="opt.description ? $t(opt.description) : opt"
                   >
-                    {{ opt }}
+                    {{ opt.description ? $t(opt.description) : opt }}
                   </a-select-option>
                 </a-select>
                 <a-select
@@ -1011,7 +1011,7 @@ export default {
       this.projectView = Boolean(store.getters.project && store.getters.project.id)
       this.hasProjectId = ['vm', 'vmgroup', 'ssh', 'affinitygroup', 'userdata', 'volume', 'snapshot', 'buckets', 'vmsnapshot', 'guestnetwork',
         'vpc', 'securitygroups', 'publicip', 'vpncustomergateway', 'template', 'iso', 'event', 'kubernetes', 'sharedfs',
-        'autoscalevmgroup', 'vnfapp', 'webhook', 'kmskey', 'hsmprofile'].includes(this.$route.name)
+        'autoscalevmgroup', 'vnfapp', 'webhook', 'kmskey', 'hsmprofile', 'resourcealerts'].includes(this.$route.name)
 
       if (this.dataView && !refreshed) {
         this.resource = {}
@@ -1200,6 +1200,10 @@ export default {
         'listAlerts', 'listNetworkOfferings', 'listVPCOfferings',
         'listASNumbers'].includes(this.apiName)) {
         delete params.listall
+      }
+
+      if (!['Admin', 'DomainAdmin'].includes(this.$store.getters.userInfo.roletype) && ['computeoffering'].includes(this.routeName)) {
+        delete params.state
       }
 
       callAPI(this.apiName, params).then(json => {
@@ -1619,6 +1623,7 @@ export default {
           title: this.$t(action.label),
           description: resourceName,
           name: resourceName,
+          showSuccessMessage: action.showSuccessMessage !== false,
           successMethod: result => {
             if (this.selectedItems.length > 0) {
               eventBus.emit('update-resource-state', { selectedItems: this.selectedItems, resource, state: 'success' })
@@ -1882,7 +1887,8 @@ export default {
               break
             }
             if (action.mapping && key in action.mapping && action.mapping[key].options) {
-              params[key] = action.mapping[key].options[input]
+              const mappedOption = action.mapping[key].options[input]
+              params[key] = (mappedOption && typeof mappedOption === 'object') ? mappedOption.id : mappedOption
               if (['createAffinityGroup'].includes(action.api) && key === 'type') {
                 if (params[key] === 'host anti-affinity (Strict)') {
                   params[key] = 'host anti-affinity'
