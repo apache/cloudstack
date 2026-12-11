@@ -18,6 +18,7 @@
 package org.apache.cloudstack.framework.jobs.impl;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -39,7 +40,9 @@ import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationSe
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
 import org.apache.cloudstack.framework.config.ConfigKey;
+import org.apache.cloudstack.framework.jobs.AsyncJob;
 import org.apache.cloudstack.framework.jobs.dao.AsyncJobDao;
+import org.apache.cloudstack.managed.context.ManagedContextRunnable;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -363,5 +366,15 @@ public class AsyncJobManagerImplTest {
         loadedField.setAccessible(true);
         propsField.set(null, props);
         loadedField.set(null, loaded);
+    }
+
+    @Test
+    public void jobRunnablesAreTracedAsJobsNotSampledAsBackgroundTasks() throws Exception {
+        Method factory = AsyncJobManagerImpl.class.getDeclaredMethod("getExecutorRunnable", AsyncJob.class);
+        factory.setAccessible(true);
+        Object runnable = factory.invoke(asyncJobManager, new AsyncJobVO());
+        Method isBackgroundTask = ManagedContextRunnable.class.getDeclaredMethod("isBackgroundTask");
+        isBackgroundTask.setAccessible(true);
+        Assert.assertFalse((Boolean) isBackgroundTask.invoke(runnable));
     }
 }

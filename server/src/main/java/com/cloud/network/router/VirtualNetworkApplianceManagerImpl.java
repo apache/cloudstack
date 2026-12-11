@@ -1026,6 +1026,12 @@ Configurable, StateListener<VirtualMachine.State, VirtualMachine.Event, VirtualM
             }
         }
 
+        /** Takes networks from the update queue until shutdown: never sampled as one background task run. */
+        @Override
+        protected boolean isLongRunning() {
+            return true;
+        }
+
         @Override
         protected void runInContext() {
             while (true) {

@@ -630,6 +630,12 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
     private Runnable getExecutorRunnable(final AsyncJob job) {
         return new ManagedContextRunnable() {
 
+            /** A job is traced as a job (see JobTraceContext), never sampled as a background task. */
+            @Override
+            protected boolean isBackgroundTask() {
+                return false;
+            }
+
             @Override
             public void run() {
                 // register place-holder context to avoid installing system account call context
