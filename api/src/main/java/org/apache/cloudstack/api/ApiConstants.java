@@ -42,6 +42,7 @@ public class ApiConstants {
     public static final String ANNOTATION = "annotation";
     public static final String API_KEY = "apikey";
     public static final String API_KEY_ACCESS = "apikeyaccess";
+    public static final String API_SERVER_SANS = "apiserversans";
     public static final String ARCHIVED = "archived";
     public static final String ARCH = "arch";
     public static final String AS_NUMBER = "asnumber";
