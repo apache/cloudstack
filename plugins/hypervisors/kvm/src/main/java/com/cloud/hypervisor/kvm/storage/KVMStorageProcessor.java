@@ -2984,7 +2984,10 @@ public class KVMStorageProcessor implements StorageProcessor {
                     return new Answer(null);
                 }
             }
-            pool.deletePhysicalDisk(vol.getPath(), vol.getFormat());
+            boolean deleted = pool.deletePhysicalDisk(vol.getPath(), vol.getFormat());
+            if (!deleted && (pool.getType() == StoragePoolType.CLVM || pool.getType() == StoragePoolType.CLVM_NG)) {
+                return new Answer(null, false, String.format("Failed to delete CLVM volume %s", vol.getPath()));
+            }
             if (vol.getChainInfo() != null && poolTypesToDeleteChainInfo.contains(pool.getType()) && vol.getFormat() == ImageFormat.QCOW2 && cmd.isDeleteChain()) {
                 logger.debug("Deleting leftover backup delta at [{}].", vol.getChainInfo());
                 pool.deletePhysicalDisk(vol.getChainInfo(), vol.getFormat());

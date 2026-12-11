@@ -460,7 +460,7 @@ public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
         return getPhysicalDiskViaDirectBlockDevice(volumeUuid, pool);
     }
 
-    private String getVgName(String sourceDir) {
+    static String getVgName(String sourceDir) {
         String vgName = sourceDir;
         if (vgName.startsWith("/")) {
             String[] parts = vgName.split("/");
@@ -1009,8 +1009,12 @@ public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
             String checkResult = checkLvs.execute();
 
             if (checkResult != null) {
-                logger.info("CLVM volume {} does not exist in LVM (check returned: {}), considering it as already deleted", uuid, checkResult);
-                return true;
+                if (isLvNotFound(checkResult)) {
+                    logger.info("CLVM volume {} does not exist in LVM (check returned: {}), considering it as already deleted", uuid, checkResult);
+                    return true;
+                }
+                logger.warn("Cannot check CLVM volume {}: {}", uuid, checkResult);
+                return false;
             }
 
             logger.info("Volume {} exists, proceeding with cleanup", uuid);
@@ -1019,7 +1023,10 @@ public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
 
             if (secureZeroFillEnabled) {
                 logger.info("Step 1: Zero-filling volume {} for security", uuid);
-                secureZeroFillVolume(lvPath, uuid);
+                if (!prepareLvForZeroFill(lvPath, uuid) || !secureZeroFillVolume(lvPath, uuid)) {
+                    logger.error("Secure zero-fill of CLVM volume {} failed, not removing it so the extents are not released unwiped", uuid);
+                    return false;
+                }
             } else {
                 logger.info("Secure zero-fill is disabled, skipping zero-filling for volume {}", uuid);
             }
@@ -1037,7 +1044,7 @@ public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
                 return true;
             } else {
                 logger.warn("Command 'lvremove -f {}' returned error: {}", lvPath, removeResult);
-                if (removeResult.contains("not found") || removeResult.contains("Failed to find")) {
+                if (isLvNotFound(removeResult)) {
                     logger.info("CLVM volume {} not found during cleanup, considering it as already deleted", uuid);
                     return true;
                 }
@@ -1045,8 +1052,36 @@ public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
             }
         } catch (Exception ex) {
             logger.error("Exception during CLVM volume cleanup for {}: {}", uuid, ex.getMessage(), ex);
-            return true;
+            return false;
         }
+    }
+
+    /** Takes the exclusive lock first (a no-op when already held here), so an LV still active on other hosts is never wiped. */
+    private boolean prepareLvForZeroFill(String lvPath, String uuid) {
+        Script activateLv = new Script("lvchange", 30000, logger);
+        activateLv.add("-aey");
+        activateLv.add(lvPath);
+        String result = activateLv.execute();
+        if (result != null) {
+            logger.error("Failed to exclusively activate CLVM volume {} for zero-fill: {}", uuid, result);
+            return false;
+        }
+        if (!isBlockDevice(lvPath)) {
+            logger.error("CLVM volume {} at {} is not a block device, cannot zero-fill it", uuid, lvPath);
+            return false;
+        }
+        return true;
+    }
+
+    private boolean isBlockDevice(String path) {
+        Script test = new Script("test", 10000, logger);
+        test.add("-b");
+        test.add(path);
+        return test.execute() == null;
+    }
+
+    private boolean isLvNotFound(String lvmError) {
+        return lvmError.contains("not found") || lvmError.contains("Failed to find");
     }
 
     private boolean shouldSecureZeroFill(KVMStoragePool pool) {
@@ -1059,10 +1094,8 @@ public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
      * Securely zero-fill a volume before deletion to prevent data leakage.
      * Uses blkdiscard (fast TRIM) as primary method, with dd zero-fill as fallback.
      */
-    private void secureZeroFillVolume(String lvPath, String volumeUuid) {
+    private boolean secureZeroFillVolume(String lvPath, String volumeUuid) {
         logger.info("Starting secure zero-fill for CLVM volume: {} at path: {}", volumeUuid, lvPath);
-
-        boolean blkdiscardSuccess = false;
 
         try {
             Script blkdiscard = new Script("blkdiscard", 300000, logger);
@@ -1072,7 +1105,7 @@ public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
             String result = blkdiscard.execute();
             if (result == null) {
                 logger.info("Successfully zero-filled CLVM volume {} using blkdiscard (TRIM)", volumeUuid);
-                blkdiscardSuccess = true;
+                return true;
             } else {
                 if (result.contains("Operation not supported") || result.contains("BLKDISCARD ioctl failed")) {
                     logger.info("blkdiscard not supported for volume {} (device doesn't support TRIM/DISCARD), using dd fallback", volumeUuid);
@@ -1084,35 +1117,32 @@ public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
             logger.warn("Exception during blkdiscard for volume {}: {}, will try dd fallback", volumeUuid, e.getMessage());
         }
 
-        if (!blkdiscardSuccess) {
-            logger.info("Attempting zero-fill using dd for CLVM volume: {}", volumeUuid);
-            try {
-                String command = String.format(
-                    "nice -n 19 ionice -c 2 -n 7 dd if=/dev/zero of=%s bs=1M oflag=direct 2>&1 || true",
-                    lvPath
-                );
+        logger.info("Attempting zero-fill using dd for CLVM volume: {}", volumeUuid);
+        try {
+            String command = String.format(
+                "LC_ALL=C nice -n 19 ionice -c 2 -n 7 dd if=/dev/zero of=%s bs=1M oflag=direct 2>&1",
+                lvPath
+            );
 
-                Script ddZeroFill = new Script("/bin/bash", 3600000, logger);
-                ddZeroFill.add("-c");
-                ddZeroFill.add(command);
+            Script ddZeroFill = new Script("/bin/bash", 3600000, logger);
+            ddZeroFill.add("-c");
+            ddZeroFill.add(command);
 
-                OutputInterpreter.AllLinesParser parser = new OutputInterpreter.AllLinesParser();
-                String ddResult = ddZeroFill.execute(parser);
-                String output = parser.getLines();
+            OutputInterpreter.AllLinesParser parser = new OutputInterpreter.AllLinesParser();
+            String ddResult = ddZeroFill.execute(parser);
+            String output = parser.getLines();
 
-                if (output != null && (output.contains("copied") || output.contains("records in") ||
-                    output.contains("No space left on device"))) {
-                    logger.info("Successfully zero-filled CLVM volume {} using dd", volumeUuid);
-                } else if (ddResult == null) {
-                    logger.info("Zero-fill completed for CLVM volume {}", volumeUuid);
-                } else {
-                    logger.warn("dd zero-fill for volume {} completed with output: {}", volumeUuid,
-                        output != null ? output : ddResult);
-                }
-            } catch (Exception e) {
-                logger.warn("Failed to zero-fill CLVM volume {} before deletion: {}. Proceeding with deletion anyway.",
-                        volumeUuid, e.getMessage());
+            // dd ends with a non-zero exit when it fills the LV, which is the expected end of the wipe
+            if (ddResult == null || (output != null && output.contains("No space left on device"))) {
+                logger.info("Successfully zero-filled CLVM volume {} using dd", volumeUuid);
+                return true;
             }
+            logger.warn("dd zero-fill for volume {} completed with output: {}", volumeUuid,
+                    output != null ? output : ddResult);
+            return false;
+        } catch (Exception e) {
+            logger.warn("Failed to zero-fill CLVM volume {} before deletion: {}", volumeUuid, e.getMessage());
+            return false;
         }
     }
 }
