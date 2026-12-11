@@ -121,6 +121,7 @@ public interface VmDetailConstants {
     // CPU mode and model, ADMIN only
     String GUEST_CPU_MODE = "guest.cpu.mode";
     String GUEST_CPU_MODEL = "guest.cpu.model";
+    String GUEST_CPU_MODEL_FALLBACK = "guest.cpu.model.fallback";
 
     // Lease related
     String INSTANCE_LEASE_EXPIRY_DATE = "leaseexpirydate";
