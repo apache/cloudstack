@@ -2512,6 +2512,7 @@
 "label.vmname": "Instance name",
 "label.vms": "Instances",
 "label.vmscheduleactions": "Actions",
+"label.vmsnapshotenabled": "Instance Snapshots enabled",
 "label.vmstate": "Instance state",
 "label.vmtotal": "Total of Instances",
 "label.vmware": "VMware",
