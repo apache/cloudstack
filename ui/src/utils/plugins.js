@@ -177,6 +177,51 @@ export const pollJobPlugin = {
             eventBus.emit('async-job-complete', action)
           }
           errorMethod(result)
+        } else if (result.jobstatus === 3) {
+          // cancelled: settle the caller like a failure, with the cancel reason; the Cancel action itself polls the job it cancelled
+          let cancelDesc = result.jobresult && result.jobresult.errortext ? result.jobresult.errortext : i18n.global.t('label.cancelled')
+          if (name) {
+            cancelDesc = `(${name}) ${cancelDesc}`
+          }
+          if (action && action.api === 'cancelAsyncJob') {
+            message.success({
+              content: i18n.global.t('message.cancel.job.success'),
+              key: jobId,
+              duration: 2
+            })
+            store.dispatch('AddHeaderNotice', {
+              key: jobId,
+              title,
+              description: cancelDesc,
+              status: 'done',
+              duration: 2,
+              timestamp: new Date()
+            })
+          } else {
+            message.destroy(jobId)
+            notification.warning({
+              top: '65px',
+              message: action && action.label ? i18n.global.t(action.label) + ' - ' + i18n.global.t('label.cancelled') : i18n.global.t('label.cancelled'),
+              description: cancelDesc,
+              key: jobId,
+              duration: 0
+            })
+            store.dispatch('AddHeaderNotice', {
+              key: jobId,
+              title,
+              description: cancelDesc,
+              status: 'failed',
+              duration: 2,
+              timestamp: new Date()
+            })
+          }
+          eventBus.emit('update-job-details', { jobId, resourceId })
+          const currentPage = this.$router.currentRoute.value.path
+          const samePage = options.originalPage === currentPage || options.originalPage.startsWith(currentPage + '/')
+          if (samePage && (!action || !('isFetchData' in action) || (action.isFetchData))) {
+            eventBus.emit('async-job-complete', action)
+          }
+          errorMethod(result)
         } else if (result.jobstatus === 0) {
           if (showLoading) {
             message.loading({
