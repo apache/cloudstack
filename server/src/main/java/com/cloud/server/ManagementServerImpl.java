@@ -1787,20 +1787,56 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
     }
 
     @Override
-    public String getGuestBridgeStpMigrationCaution(final Host host) {
-        // a legacy host's guest nics use per-VLAN dynamic bridges instead, so stp on the shared bridge is irrelevant there
-        final DetailVO vlanFilteringDetail = _detailsDao.findDetail(host.getId(), Host.HOST_VLAN_FILTERING_ENABLED);
-        final boolean vlanFilteringEnabled = vlanFilteringDetail != null && Boolean.parseBoolean(vlanFilteringDetail.getValue());
-        if (!vlanFilteringEnabled) {
+    public String getGuestBridgeStpMigrationCaution(final VirtualMachine vm, final Host host) {
+        final List<NicVO> nics = nicDao.listByVmId(vm.getId());
+        final String stpCaution = getStpMigrationCaution(nics, host);
+        if (stpCaution != null) {
+            return stpCaution;
+        }
+        return getVlanTrunkXmlMigrationCaution(nics, host);
+    }
+
+    // Checked per nic against its own network's physical network, not once for the whole host - a host can have
+    // STP enabled on one Guest physical network's bridge and not another, and STP only matters for a nic that
+    // actually rides that bridge (a trunk nic, or an ordinary nic whose bridge has vlan_filtering enabled).
+    private String getStpMigrationCaution(final List<NicVO> nics, final Host host) {
+        for (final NicVO nic : nics) {
+            if (nic.getBroadcastUri() == null || Networks.BroadcastDomainType.getSchemeValue(nic.getBroadcastUri()) != Networks.BroadcastDomainType.Vlan) {
+                continue;
+            }
+            final NetworkVO network = networkDao.findById(nic.getNetworkId());
+            final Long physicalNetworkId = network == null ? null : network.getPhysicalNetworkId();
+            if (physicalNetworkId == null) {
+                continue;
+            }
+            final DetailVO vlanFilteringDetail = _detailsDao.findDetail(host.getId(), Host.HOST_VLAN_FILTERING_ENABLED_PREFIX + physicalNetworkId);
+            final boolean vlanFilteringEnabled = vlanFilteringDetail != null && Boolean.parseBoolean(vlanFilteringDetail.getValue());
+            if (!(nic.getMultiNetwork() || vlanFilteringEnabled)) {
+                continue;
+            }
+            final DetailVO stpDetail = _detailsDao.findDetail(host.getId(), Host.HOST_GUEST_BRIDGE_STP_ENABLED_PREFIX + physicalNetworkId);
+            final boolean stpEnabled = stpDetail != null && Boolean.parseBoolean(stpDetail.getValue());
+            if (stpEnabled) {
+                return "This host's guest bridge has STP enabled; a new NIC here (from this migration, a nic plug, or a VM start) "
+                        + "will be unreachable for about the bridge's forward delay x2 while STP's listening/learning states run";
+            }
+        }
+        return null;
+    }
+
+    // Host-wide, not per-bridge: native VLAN trunk XML support depends on the host's libvirt version, not on
+    // which bridge a nic rides.
+    private String getVlanTrunkXmlMigrationCaution(final List<NicVO> nics, final Host host) {
+        if (!VlanTrunkMigrationHelper.hasTrunkNic(nics)) {
             return null;
         }
-        final DetailVO stpDetail = _detailsDao.findDetail(host.getId(), Host.HOST_GUEST_BRIDGE_STP_ENABLED);
-        final boolean stpEnabled = stpDetail != null && Boolean.parseBoolean(stpDetail.getValue());
-        if (!stpEnabled) {
+        final DetailVO trunkXmlDetail = _detailsDao.findDetail(host.getId(), Host.HOST_VLAN_TRUNK_XML_SUPPORTED);
+        final boolean trunkXmlSupported = trunkXmlDetail != null && Boolean.parseBoolean(trunkXmlDetail.getValue());
+        if (trunkXmlSupported) {
             return null;
         }
-        return "This host's guest bridge has STP enabled; a new NIC here (from this migration, a nic plug, or a VM start) "
-                + "will be unreachable for about the bridge's forward delay x2 while STP's listening/learning states run";
+        return "This host's libvirt version does not support native VLAN trunk XML; the multi-VLAN trunk NIC's "
+                + "VLAN membership will be applied manually after migration instead";
     }
 
     private void validateVgpuProfileForVmMigration(final VirtualMachineProfile vmProfile) {

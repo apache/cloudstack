@@ -33,6 +33,11 @@ public class PrepareForMigrationAnswer extends Answer {
     // destination bridge name per nic MAC, computed by the destination's own local capability
     private Map<String, String> nicBridgeMapping = new HashMap<>();
 
+    // whether vlan_filtering is enabled on the destination bridge resolved for each nic MAC above -
+    // read live off the destination host's own bridge, not a single cached host-wide flag, since a
+    // host can have vlan_filtering enabled on one Guest physical network's bridge and not another
+    private Map<String, Boolean> nicVlanFilteringMapping = new HashMap<>();
+
     protected PrepareForMigrationAnswer() {
     }
 
@@ -70,5 +75,13 @@ public class PrepareForMigrationAnswer extends Answer {
 
     public void setNicBridgeMapping(Map<String, String> nicBridgeMapping) {
         this.nicBridgeMapping = nicBridgeMapping;
+    }
+
+    public Map<String, Boolean> getNicVlanFilteringMapping() {
+        return nicVlanFilteringMapping;
+    }
+
+    public void setNicVlanFilteringMapping(Map<String, Boolean> nicVlanFilteringMapping) {
+        this.nicVlanFilteringMapping = nicVlanFilteringMapping;
     }
 }

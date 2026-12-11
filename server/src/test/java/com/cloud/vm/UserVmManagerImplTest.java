@@ -873,10 +873,14 @@ public class UserVmManagerImplTest {
     public void isHostReadyForMultiNetworkNicsRejectsATrunkNicVmOnAHostWithoutVlanFiltering() {
         VMInstanceVO vm = mockVmWithId(1L);
         NicVO trunkNic = mockNicWithMultiNetwork(true);
+        Mockito.when(trunkNic.getNetworkId()).thenReturn(50L);
+        NetworkVO network = Mockito.mock(NetworkVO.class);
+        Mockito.when(network.getPhysicalNetworkId()).thenReturn(99L);
+        Mockito.when(_networkDao.findById(50L)).thenReturn(network);
         Mockito.when(nicDao.listByVmId(1L)).thenReturn(Collections.singletonList(trunkNic));
         Host host = Mockito.mock(Host.class);
         Mockito.when(host.getId()).thenReturn(2L);
-        Mockito.when(hostDetailsDao.findDetail(2L, Host.HOST_VLAN_FILTERING_ENABLED)).thenReturn(null);
+        Mockito.when(hostDetailsDao.findDetail(2L, Host.HOST_VLAN_FILTERING_ENABLED_PREFIX + 99L)).thenReturn(null);
 
         Assert.assertFalse(userVmManagerImpl.isHostReadyForMultiNetworkNics(vm, host));
     }
@@ -885,12 +889,16 @@ public class UserVmManagerImplTest {
     public void isHostReadyForMultiNetworkNicsAcceptsATrunkNicVmOnAHostWithVlanFiltering() {
         VMInstanceVO vm = mockVmWithId(1L);
         NicVO trunkNic = mockNicWithMultiNetwork(true);
+        Mockito.when(trunkNic.getNetworkId()).thenReturn(50L);
+        NetworkVO network = Mockito.mock(NetworkVO.class);
+        Mockito.when(network.getPhysicalNetworkId()).thenReturn(99L);
+        Mockito.when(_networkDao.findById(50L)).thenReturn(network);
         Mockito.when(nicDao.listByVmId(1L)).thenReturn(Collections.singletonList(trunkNic));
         Host host = Mockito.mock(Host.class);
         Mockito.when(host.getId()).thenReturn(2L);
         DetailVO detail = Mockito.mock(DetailVO.class);
         Mockito.when(detail.getValue()).thenReturn("true");
-        Mockito.when(hostDetailsDao.findDetail(2L, Host.HOST_VLAN_FILTERING_ENABLED)).thenReturn(detail);
+        Mockito.when(hostDetailsDao.findDetail(2L, Host.HOST_VLAN_FILTERING_ENABLED_PREFIX + 99L)).thenReturn(detail);
 
         Assert.assertTrue(userVmManagerImpl.isHostReadyForMultiNetworkNics(vm, host));
     }

@@ -49,9 +49,12 @@ public class MigrateCommand extends Command {
     Map<String, Boolean> vlanToPersistenceMap = new HashMap<>();
 
     // null means unknown capability, not false
-    private Boolean destVlanFilteringEnabled;
     private Boolean destVlanTrunkXmlSupported;
     private Map<String, String> nicBridgeMapping = new HashMap<>();
+    // whether vlan_filtering is enabled on the destination bridge resolved for each nic MAC - read live
+    // off the destination host's own bridge (PrepareForMigrationAnswer), not a single cached host-wide
+    // flag, since a host can have vlan_filtering enabled on one Guest physical network's bridge and not another
+    private Map<String, Boolean> nicVlanFilteringMapping = new HashMap<>();
 
     public Map<String, DpdkTO> getDpdkInterfaceMapping() {
         return dpdkInterfaceMapping;
@@ -165,12 +168,12 @@ public class MigrateCommand extends Command {
         this.clvmCrossPoolMigration = clvmCrossPoolMigration;
     }
 
-    public Boolean getDestVlanFilteringEnabled() {
-        return destVlanFilteringEnabled;
+    public Map<String, Boolean> getNicVlanFilteringMapping() {
+        return nicVlanFilteringMapping;
     }
 
-    public void setDestVlanFilteringEnabled(Boolean destVlanFilteringEnabled) {
-        this.destVlanFilteringEnabled = destVlanFilteringEnabled;
+    public void setNicVlanFilteringMapping(Map<String, Boolean> nicVlanFilteringMapping) {
+        this.nicVlanFilteringMapping = nicVlanFilteringMapping;
     }
 
     public Boolean getDestVlanTrunkXmlSupported() {

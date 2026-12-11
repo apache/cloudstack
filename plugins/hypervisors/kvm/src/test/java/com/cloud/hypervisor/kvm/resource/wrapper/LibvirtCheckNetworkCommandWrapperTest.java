@@ -17,12 +17,16 @@
 
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
-import static org.mockito.Mockito.verify;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -30,11 +34,13 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.CheckNetworkAnswer;
 import com.cloud.agent.api.CheckNetworkCommand;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.network.PhysicalNetworkSetupInfo;
 
-// Covers the guest traffic label tracking that getEffectiveGuestBridgeName() relies on
+// Covers reporting vlan_filtering/STP per Guest physical network, not once for the whole host - a host can
+// have filtering enabled on one physical network's bridge and not another.
 @RunWith(MockitoJUnitRunner.class)
 public class LibvirtCheckNetworkCommandWrapperTest {
 
@@ -43,56 +49,55 @@ public class LibvirtCheckNetworkCommandWrapperTest {
 
     private final LibvirtCheckNetworkCommandWrapper wrapper = new LibvirtCheckNetworkCommandWrapper();
 
-    private PhysicalNetworkSetupInfo infoWithGuestLabel(String guestLabel) {
+    private PhysicalNetworkSetupInfo physicalNetworkInfo(Long physicalNetworkId, String guestLabel) {
         PhysicalNetworkSetupInfo info = new PhysicalNetworkSetupInfo();
+        info.setPhysicalNetworkId(physicalNetworkId);
         info.setGuestNetworkName(guestLabel);
         return info;
     }
 
     @Test
-    public void setsGuestTrafficLabelWhenPhysicalNetworkCarriesOne() {
-        when(libvirtComputingResource.checkNetwork(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any())).thenReturn(true);
-        List<PhysicalNetworkSetupInfo> phyNics = Collections.singletonList(infoWithGuestLabel("cloudbr1"));
+    public void reportsVlanFilteringAndStpPerPhysicalNetwork() {
+        when(libvirtComputingResource.checkNetwork(any(), any())).thenReturn(true);
+        when(libvirtComputingResource.isBridgeVlanFilteringEnabled("cloudbr1")).thenReturn(false);
+        when(libvirtComputingResource.isBridgeVlanFilteringEnabled("cloudbr2")).thenReturn(true);
+        when(libvirtComputingResource.isBridgeStpEnabled("cloudbr1")).thenReturn(true);
+        when(libvirtComputingResource.isBridgeStpEnabled("cloudbr2")).thenReturn(false);
+        List<PhysicalNetworkSetupInfo> phyNics = Arrays.asList(physicalNetworkInfo(201L, "cloudbr1"), physicalNetworkInfo(205L, "cloudbr2"));
         CheckNetworkCommand command = new CheckNetworkCommand(phyNics);
 
         Answer answer = wrapper.execute(command, libvirtComputingResource);
 
         assertTrue(answer.getResult());
-        verify(libvirtComputingResource).setGuestTrafficLabel("cloudbr1");
+        CheckNetworkAnswer checkNetworkAnswer = (CheckNetworkAnswer) answer;
+        Map<Long, Boolean> vlanFiltering = checkNetworkAnswer.getVlanFilteringEnabledByPhysicalNetwork();
+        assertEquals(false, vlanFiltering.get(201L));
+        assertEquals(true, vlanFiltering.get(205L));
+        Map<Long, Boolean> stp = checkNetworkAnswer.getStpEnabledByPhysicalNetwork();
+        assertEquals(true, stp.get(201L));
+        assertEquals(false, stp.get(205L));
     }
 
     @Test
-    public void clearsGuestTrafficLabelWhenNoPhysicalNetworkCarriesOne() {
-        when(libvirtComputingResource.checkNetwork(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any())).thenReturn(true);
-        List<PhysicalNetworkSetupInfo> phyNics = Collections.singletonList(infoWithGuestLabel(null));
+    public void skipsPhysicalNetworksWithNoGuestLabelOrNoPhysicalNetworkId() {
+        when(libvirtComputingResource.checkNetwork(any(), any())).thenReturn(true);
+        List<PhysicalNetworkSetupInfo> phyNics = Arrays.asList(physicalNetworkInfo(null, "cloudbr1"), physicalNetworkInfo(205L, null));
         CheckNetworkCommand command = new CheckNetworkCommand(phyNics);
 
         Answer answer = wrapper.execute(command, libvirtComputingResource);
 
-        assertTrue(answer.getResult());
-        verify(libvirtComputingResource).setGuestTrafficLabel(null);
+        CheckNetworkAnswer checkNetworkAnswer = (CheckNetworkAnswer) answer;
+        assertTrue(checkNetworkAnswer.getVlanFilteringEnabledByPhysicalNetwork().isEmpty());
+        assertTrue(checkNetworkAnswer.getStpEnabledByPhysicalNetwork().isEmpty());
     }
 
     @Test
-    public void revertsGuestTrafficLabelOnceOperatorRemovesIt() {
-        when(libvirtComputingResource.checkNetwork(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any())).thenReturn(true);
+    public void doesNotReportCapabilitiesWhenANetworkIsMissing() {
+        when(libvirtComputingResource.checkNetwork(any(), any())).thenReturn(false);
+        CheckNetworkCommand command = new CheckNetworkCommand(Collections.singletonList(physicalNetworkInfo(201L, "cloudbr1")));
 
-        wrapper.execute(new CheckNetworkCommand(Collections.singletonList(infoWithGuestLabel("cloudbr1"))), libvirtComputingResource);
-        verify(libvirtComputingResource).setGuestTrafficLabel("cloudbr1");
+        Answer answer = wrapper.execute(command, libvirtComputingResource);
 
-        // Operator removes the label on a later connect/reconnect - the resource must be told, not left stale.
-        wrapper.execute(new CheckNetworkCommand(Collections.singletonList(infoWithGuestLabel(null))), libvirtComputingResource);
-        verify(libvirtComputingResource).setGuestTrafficLabel(null);
-    }
-
-    @Test
-    public void blankGuestNetworkNameDoesNotOverrideAnEarlierRealLabelInTheSameConnect() {
-        when(libvirtComputingResource.checkNetwork(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any())).thenReturn(true);
-        List<PhysicalNetworkSetupInfo> phyNics = java.util.Arrays.asList(infoWithGuestLabel("cloudbr1"), infoWithGuestLabel(""));
-        CheckNetworkCommand command = new CheckNetworkCommand(phyNics);
-
-        wrapper.execute(command, libvirtComputingResource);
-
-        verify(libvirtComputingResource).setGuestTrafficLabel("cloudbr1");
+        assertFalse(answer.getResult());
     }
 }

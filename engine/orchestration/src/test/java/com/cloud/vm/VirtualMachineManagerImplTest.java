@@ -1352,17 +1352,22 @@ public class VirtualMachineManagerImplTest {
 
         NicVO trunkNic = mock(NicVO.class);
         when(trunkNic.getMultiNetwork()).thenReturn(true);
+        when(trunkNic.getNetworkId()).thenReturn(5L);
         when(_nicsDao.listByVmId(vmInstance.getId())).thenReturn(java.util.Collections.singletonList(trunkNic));
+
+        NetworkVO trunkNicNetwork = mock(NetworkVO.class);
+        when(trunkNicNetwork.getPhysicalNetworkId()).thenReturn(10L);
+        when(networkDao.findById(5L)).thenReturn(trunkNicNetwork);
 
         Host notReadyHost = mock(Host.class);
         when(notReadyHost.getId()).thenReturn(1L);
-        when(hostDetailsDao.findDetail(1L, Host.HOST_VLAN_FILTERING_ENABLED)).thenReturn(null);
+        when(hostDetailsDao.findDetail(1L, Host.HOST_VLAN_FILTERING_ENABLED_PREFIX + 10L)).thenReturn(null);
 
         Host readyHost = mock(Host.class);
         when(readyHost.getId()).thenReturn(2L);
         DetailVO readyDetail = mock(DetailVO.class);
         when(readyDetail.getValue()).thenReturn("true");
-        when(hostDetailsDao.findDetail(2L, Host.HOST_VLAN_FILTERING_ENABLED)).thenReturn(readyDetail);
+        when(hostDetailsDao.findDetail(2L, Host.HOST_VLAN_FILTERING_ENABLED_PREFIX + 10L)).thenReturn(readyDetail);
 
         Pod destPod = mock(Pod.class);
         when(destPod.getId()).thenReturn(2L);
@@ -1413,7 +1418,7 @@ public class VirtualMachineManagerImplTest {
         // other orchestrateStart tests confirms execution got past the readiness check this time)
         verify(_dpMgr, Mockito.times(2)).planDeployment(any(VirtualMachineProfileImpl.class), any(DataCenterDeployment.class), any(ExcludeList.class), any(DeploymentPlanner.class));
         verify(_stateMachine, Mockito.never()).transitTo(vmInstance, VirtualMachine.Event.OperationRetry, new Pair(vmInstance.getHostId(), 1L), vmInstanceDaoMock);
-        verify(hostDetailsDao, Mockito.atLeastOnce()).findDetail(2L, Host.HOST_VLAN_FILTERING_ENABLED);
+        verify(hostDetailsDao, Mockito.atLeastOnce()).findDetail(2L, Host.HOST_VLAN_FILTERING_ENABLED_PREFIX + 10L);
         verify(_stateMachine, Mockito.atLeastOnce()).transitTo(vmInstance, VirtualMachine.Event.OperationRetry, new Pair(vmInstance.getHostId(), 2L), vmInstanceDaoMock);
         assertEquals(vmInstance.getPodIdToDeployIn(), (Long) destPod.getId());
     }
@@ -1444,7 +1449,6 @@ public class VirtualMachineManagerImplTest {
     @Test
     public void vmNeedsPostMigrationVlanTrunkMembershipTrueForTrunkNicOnNonTrunkXmlDest() {
         when(hostDetailsDao.findDetail(2L, Host.HOST_VLAN_TRUNK_XML_SUPPORTED)).thenReturn(null);
-        when(hostDetailsDao.findDetail(2L, Host.HOST_VLAN_FILTERING_ENABLED)).thenReturn(null);
         NicVO trunkNic = mockVlanNic(100, true);
         when(_nicsDao.listByVmId(1L)).thenReturn(java.util.Collections.singletonList(trunkNic));
 
@@ -1454,8 +1458,12 @@ public class VirtualMachineManagerImplTest {
     @Test
     public void vmNeedsPostMigrationVlanTrunkMembershipFalseForOrdinaryNicWithoutVlanFilteringDest() {
         when(hostDetailsDao.findDetail(2L, Host.HOST_VLAN_TRUNK_XML_SUPPORTED)).thenReturn(null);
-        when(hostDetailsDao.findDetail(2L, Host.HOST_VLAN_FILTERING_ENABLED)).thenReturn(null);
         NicVO ordinaryNic = mockVlanNic(100, false);
+        when(ordinaryNic.getNetworkId()).thenReturn(5L);
+        NetworkVO network = mock(NetworkVO.class);
+        when(network.getPhysicalNetworkId()).thenReturn(10L);
+        when(networkDao.findById(5L)).thenReturn(network);
+        when(hostDetailsDao.findDetail(2L, Host.HOST_VLAN_FILTERING_ENABLED_PREFIX + 10L)).thenReturn(null);
         when(_nicsDao.listByVmId(1L)).thenReturn(java.util.Collections.singletonList(ordinaryNic));
 
         Assert.assertFalse(virtualMachineManagerImpl.vmNeedsPostMigrationVlanTrunkMembership(mockVmWithId(1L), 2L));
