@@ -57,7 +57,6 @@ public interface DeploymentClusterPlanner extends DeploymentPlanner {
             "Enable/Disable cluster thresholds. If disabled, an instance can start in a cluster even though the threshold may be crossed.",
             false,
             ConfigKey.Scope.Global);
-    // Reserve spare cluster capacity for HA failover.
     static final ConfigKey<Float> ClusterHAFailoverReserveThreshold =
         new ConfigKey<>(
             Float.class,

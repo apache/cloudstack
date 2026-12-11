@@ -390,7 +390,6 @@ public class FirstFitPlanner extends AdapterBase implements DeploymentClusterPla
             }
 
             excludeClustersCrossingHAReserve(capacity, cpu_requested, ram_requested, plan, avoid, clusterListForVmAllocation);
-
         }
     }
 
