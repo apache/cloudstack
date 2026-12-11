@@ -435,6 +435,33 @@ public class LibvirtComputingResourceTest {
     }
 
     @Test
+    public void testCreateVMFromSpecPinsTheGuestCpuModelWithTheRequestedFallback() {
+        VirtualMachineTO to = createDefaultVM(false);
+        Map<String, String> details = new HashMap<>();
+        details.put(VmDetailConstants.GUEST_CPU_MODE, "custom");
+        details.put(VmDetailConstants.GUEST_CPU_MODEL, "Haswell-noTSX");
+        details.put(VmDetailConstants.GUEST_CPU_MODEL_FALLBACK, "forbid");
+        to.setDetails(details);
+
+        LibvirtVMDef vm = libvirtComputingResourceSpy.createVMFromSpec(to);
+
+        assertTrue(vm.toString().contains("<cpu mode='custom' match='exact'><model fallback='forbid'>Haswell-noTSX</model>"));
+    }
+
+    @Test
+    public void testCreateVMFromSpecKeepsTheAllowFallbackWhenNoneIsRequested() {
+        VirtualMachineTO to = createDefaultVM(false);
+        Map<String, String> details = new HashMap<>();
+        details.put(VmDetailConstants.GUEST_CPU_MODE, "custom");
+        details.put(VmDetailConstants.GUEST_CPU_MODEL, "Haswell-noTSX");
+        to.setDetails(details);
+
+        LibvirtVMDef vm = libvirtComputingResourceSpy.createVMFromSpec(to);
+
+        assertTrue(vm.toString().contains("<cpu mode='custom' match='exact'><model fallback='allow'>Haswell-noTSX</model>"));
+    }
+
+    @Test
     public void testCreateGuestFromSpecWithoutCustomParam() {
         VirtualMachineTO to = createDefaultVM(false);
         LibvirtVMDef vm = new LibvirtVMDef();
@@ -5976,6 +6003,43 @@ public class LibvirtComputingResourceTest {
                    .thenReturn("111111");
 
             libvirtComputingResourceSpy.configureLocalStorage();
+        }
+    }
+
+    @Test
+    public void resolveMigrationNetworkIpTestReturnsNullForBlankLabel() {
+        Assert.assertNull(libvirtComputingResourceSpy.resolveMigrationNetworkIp(null));
+        Assert.assertNull(libvirtComputingResourceSpy.resolveMigrationNetworkIp("  "));
+    }
+
+    @Test
+    public void resolveMigrationNetworkIpTestResolvesTheLabelToItsIp() {
+        NetworkInterface migrateNic = Mockito.mock(NetworkInterface.class);
+        try (MockedStatic<NetUtils> netUtilsMockedStatic = Mockito.mockStatic(NetUtils.class)) {
+            netUtilsMockedStatic.when(() -> NetUtils.getNetworkInterface("cloudbr5")).thenReturn(migrateNic);
+            netUtilsMockedStatic.when(() -> NetUtils.getNetworkParams(migrateNic)).thenReturn(new String[] {"10.2.3.4", "aa:bb:cc:dd:ee:ff", "255.255.255.0"});
+
+            Assert.assertEquals("10.2.3.4", libvirtComputingResourceSpy.resolveMigrationNetworkIp("cloudbr5"));
+        }
+    }
+
+    @Test
+    public void resolveMigrationNetworkIpTestReturnsNullWhenLabelHasNoIp() {
+        NetworkInterface migrateNic = Mockito.mock(NetworkInterface.class);
+        try (MockedStatic<NetUtils> netUtilsMockedStatic = Mockito.mockStatic(NetUtils.class)) {
+            netUtilsMockedStatic.when(() -> NetUtils.getNetworkInterface("cloudbr5")).thenReturn(migrateNic);
+            netUtilsMockedStatic.when(() -> NetUtils.getNetworkParams(migrateNic)).thenReturn(new String[] {"", "aa:bb:cc:dd:ee:ff", ""});
+
+            Assert.assertNull(libvirtComputingResourceSpy.resolveMigrationNetworkIp("cloudbr5"));
+        }
+    }
+
+    @Test
+    public void resolveMigrationNetworkIpTestReturnsNullWhenLabelNotFound() {
+        try (MockedStatic<NetUtils> netUtilsMockedStatic = Mockito.mockStatic(NetUtils.class)) {
+            netUtilsMockedStatic.when(() -> NetUtils.getNetworkInterface("cloudbr5")).thenReturn(null);
+
+            Assert.assertNull(libvirtComputingResourceSpy.resolveMigrationNetworkIp("cloudbr5"));
         }
     }
 

@@ -32,6 +32,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -47,7 +49,13 @@ import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.libvirt.Connect;
+import org.libvirt.Domain;
+import org.libvirt.DomainInfo;
+import org.libvirt.DomainJobInfo;
+import org.libvirt.LibvirtException;
 import org.libvirt.StorageVol;
+import org.libvirt.TypedParameter;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -59,6 +67,7 @@ import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.xml.sax.SAXException;
 
+import com.cloud.agent.api.MigrateAnswer;
 import com.cloud.agent.api.MigrateCommand;
 import com.cloud.agent.api.MigrateCommand.MigrateDiskInfo;
 import com.cloud.storage.StoragePoolInformation;
@@ -67,6 +76,9 @@ import com.cloud.agent.api.MigrateCommand.MigrateDiskInfo.DiskType;
 import com.cloud.agent.api.MigrateCommand.MigrateDiskInfo.DriverType;
 import com.cloud.agent.api.MigrateCommand.MigrateDiskInfo.Source;
 import com.cloud.agent.api.VgpuTypesInfo;
+import com.cloud.agent.properties.AgentProperties;
+import com.cloud.agent.properties.AgentPropertiesFileHandler;
+import com.cloud.agent.api.to.DiskTO;
 import com.cloud.agent.api.to.DpdkTO;
 import com.cloud.agent.api.to.GPUDeviceTO;
 import com.cloud.agent.api.to.NetworkTO;
@@ -76,7 +88,10 @@ import com.cloud.network.Networks;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.hypervisor.kvm.resource.LibvirtConnection;
 import com.cloud.hypervisor.kvm.resource.LibvirtVMDef.DiskDef;
+import com.cloud.hypervisor.kvm.resource.LibvirtVMDef.InterfaceDef;
+import com.cloud.hypervisor.kvm.resource.VifDriver;
 import com.cloud.utils.exception.CloudRuntimeException;
+import com.cloud.utils.script.Script;
 import org.apache.cloudstack.gpu.GpuDevice;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -1549,5 +1564,306 @@ public class LibvirtMigrateCommandWrapperTest {
         devices.addAll(createTestMdevGpuDevice());
 
         return devices;
+    }
+
+    @Test
+    public void extractCpuElementReturnsPairedCpuAndExcludesCputune() {
+        final LibvirtMigrateCommandWrapper wrapper = new LibvirtMigrateCommandWrapper();
+        final String xml = "<domain><cputune><shares>1024</shares></cputune><cpu mode='custom'><model>Haswell</model></cpu></domain>";
+        final String cpu = wrapper.extractCpuElement(xml);
+        Assert.assertNotNull(cpu);
+        Assert.assertTrue("must extract the <cpu> element, got: " + cpu,
+                cpu.startsWith("<cpu") && cpu.contains("Haswell") && cpu.endsWith("</cpu>"));
+        Assert.assertFalse("must not capture <cputune>", cpu.contains("cputune"));
+    }
+
+    @Test
+    public void extractCpuElementHandlesSelfClosingAndAbsent() {
+        final LibvirtMigrateCommandWrapper wrapper = new LibvirtMigrateCommandWrapper();
+        Assert.assertEquals("<cpu mode='host-passthrough'/>",
+                wrapper.extractCpuElement("<domain><cpu mode='host-passthrough'/></domain>"));
+        Assert.assertNull("no <cpu> -> null (any host can run it)",
+                wrapper.extractCpuElement("<domain><os>hvm</os></domain>"));
+    }
+
+    @Test
+    public void cpuCompareOutputVerdictAndFailOpen() {
+        final LibvirtMigrateCommandWrapper wrapper = new LibvirtMigrateCommandWrapper();
+        Assert.assertFalse(wrapper.isCpuCompareOutputCompatible("Host CPU is not a superset of CPU described in cpu.xml"));
+        Assert.assertFalse(wrapper.isCpuCompareOutputCompatible("CPU described in cpu.xml is incompatible with host CPU"));
+        Assert.assertTrue(wrapper.isCpuCompareOutputCompatible("Host CPU is a superset of CPU described in cpu.xml"));
+        Assert.assertTrue(wrapper.isCpuCompareOutputCompatible("CPUs are identical"));
+        Assert.assertTrue("fail-open on blank output", wrapper.isCpuCompareOutputCompatible(""));
+        Assert.assertTrue("fail-open on null output", wrapper.isCpuCompareOutputCompatible(null));
+    }
+
+    @Test
+    public void encryptionPolicyPrecedence() {
+        final LibvirtMigrateCommandWrapper wrapper = new LibvirtMigrateCommandWrapper();
+        Assert.assertTrue("MS Required wins", wrapper.resolveEncryptMigration("Required", "Disabled"));
+        Assert.assertTrue("MS Disabled must defer to host Required", wrapper.resolveEncryptMigration("Disabled", "Required"));
+        Assert.assertTrue("blank MS defers to host Required", wrapper.resolveEncryptMigration(null, "Required"));
+        Assert.assertFalse("both Disabled -> no encryption", wrapper.resolveEncryptMigration("Disabled", "Disabled"));
+        Assert.assertFalse("MS Disabled + host null -> no encryption", wrapper.resolveEncryptMigration("Disabled", null));
+        Assert.assertFalse("unrecognised value stays plaintext", wrapper.resolveEncryptMigration("Enabled", "Disabled"));
+        Assert.assertFalse("typo stays plaintext", wrapper.resolveEncryptMigration("Requied", "Disabled"));
+    }
+
+    @Test
+    public void migrationProgressPercentComputation() {
+        final LibvirtMigrateCommandWrapper wrapper = new LibvirtMigrateCommandWrapper();
+        Assert.assertEquals(-1, wrapper.computeMigrationProgressPercent(0, 0));
+        Assert.assertEquals(0, wrapper.computeMigrationProgressPercent(0, 100));
+        Assert.assertEquals(50, wrapper.computeMigrationProgressPercent(50, 50));
+        Assert.assertEquals(90, wrapper.computeMigrationProgressPercent(900, 100));
+        Assert.assertEquals(100, wrapper.computeMigrationProgressPercent(100, 0));
+    }
+
+    @Test
+    public void resumeDomainIfPausedReturnsReasonWhenGuestStaysPaused() throws Exception {
+        final LibvirtMigrateCommandWrapper wrapper = new LibvirtMigrateCommandWrapper();
+        final Domain destDomain = Mockito.mock(Domain.class);
+        final DomainInfo paused = new DomainInfo();
+        paused.state = DomainInfo.DomainState.VIR_DOMAIN_PAUSED;
+        Mockito.when(destDomain.getInfo()).thenReturn(paused);
+        Mockito.doThrow(new RuntimeException("resume failed")).when(destDomain).resume();
+
+        final String result = wrapper.resumeDomainIfPaused(destDomain, "vm-paused");
+
+        Assert.assertNotNull("a domain left paused on the destination must return a non-null reason", result);
+        Assert.assertTrue("reason must state the guest is not running, got: " + result, result.contains("not running"));
+    }
+
+    @Test
+    public void resumeDomainIfPausedReturnsNullWhenGuestBecomesRunning() throws Exception {
+        final LibvirtMigrateCommandWrapper wrapper = new LibvirtMigrateCommandWrapper();
+        final Domain destDomain = Mockito.mock(Domain.class);
+        final DomainInfo paused = new DomainInfo();
+        paused.state = DomainInfo.DomainState.VIR_DOMAIN_PAUSED;
+        final DomainInfo running = new DomainInfo();
+        running.state = DomainInfo.DomainState.VIR_DOMAIN_RUNNING;
+        Mockito.when(destDomain.getInfo()).thenReturn(paused, running);
+
+        final String result = wrapper.resumeDomainIfPaused(destDomain, "vm-ok");
+
+        Assert.assertNull("a successfully-resumed domain must not be reported as a failure", result);
+        Mockito.verify(destDomain).resume();
+    }
+
+    @Test(expected = IOException.class)
+    public void runDestinationCpuCompareRejectsUnsafeUri() throws IOException {
+        new LibvirtMigrateCommandWrapper().runDestinationCpuCompare("<cpu mode='custom'/>", "qemu+tcp://1.2.3.4/system; rm -rf /");
+    }
+
+    @Test(expected = IOException.class)
+    public void runDestinationCpuCompareRejectsNonMigrationUri() throws IOException {
+        new LibvirtMigrateCommandWrapper().runDestinationCpuCompare("<cpu mode='custom'/>", "http://evil/");
+    }
+
+    @Test
+    public void cleanupSourceNetworkingSwallowsExceptionsToKeepMigrationSuccessful() {
+        final LibvirtMigrateCommandWrapper wrapper = new LibvirtMigrateCommandWrapper();
+        final LibvirtComputingResource res = Mockito.mock(LibvirtComputingResource.class);
+        Mockito.doThrow(new RuntimeException("source teardown failed"))
+                .when(res).destroyNetworkRulesForVM(Mockito.any(), Mockito.anyString());
+
+        wrapper.cleanupSourceNetworkingAfterMigration(Mockito.mock(Connect.class), "vm-x",
+                Collections.emptyList(), new HashMap<>(), res);
+
+        Mockito.verify(res).destroyNetworkRulesForVM(Mockito.any(), Mockito.anyString());
+    }
+
+    @Test
+    public void cleanupSourceNetworkingUnplugsEveryInterfaceFromAllVifDrivers() {
+        final LibvirtComputingResource res = Mockito.mock(LibvirtComputingResource.class);
+        final InterfaceDef iface = Mockito.mock(InterfaceDef.class);
+        Mockito.when(iface.getBrName()).thenReturn("breth1-100");
+        Mockito.when(res.getVlanIdFromBridgeName("breth1-100")).thenReturn("100");
+        final Map<String, Boolean> vlanToPersistenceMap = new HashMap<>();
+        Mockito.when(res.shouldDeleteBridge(vlanToPersistenceMap, "100")).thenReturn(true);
+        final VifDriver vifDriver = Mockito.mock(VifDriver.class);
+        Mockito.when(res.getAllVifDrivers()).thenReturn(Collections.singletonList(vifDriver));
+
+        new LibvirtMigrateCommandWrapper().cleanupSourceNetworkingAfterMigration(Mockito.mock(Connect.class), "vm-x",
+                Collections.singletonList(iface), vlanToPersistenceMap, res);
+
+        Mockito.verify(vifDriver).unplug(iface, true);
+    }
+
+    @Test
+    public void resumeDomainIfPausedLeavesARunningGuestAlone() throws Exception {
+        final Domain destDomain = Mockito.mock(Domain.class);
+        final DomainInfo running = new DomainInfo();
+        running.state = DomainInfo.DomainState.VIR_DOMAIN_RUNNING;
+        Mockito.when(destDomain.getInfo()).thenReturn(running);
+
+        Assert.assertNull(new LibvirtMigrateCommandWrapper().resumeDomainIfPaused(destDomain, "vm-running"));
+        Mockito.verify(destDomain, Mockito.never()).resume();
+    }
+
+    private static final String PRECHECK_VM = "i-2-3-VM";
+    private static final String PRECHECK_URI = "qemu+tcp://10.1.1.5/system";
+
+    private void mockDomainXml(final long libvirtVersion, final int xmlFlag, final String domainXml) throws LibvirtException {
+        final LibvirtUtilitiesHelper helper = Mockito.mock(LibvirtUtilitiesHelper.class);
+        final Connect conn = Mockito.mock(Connect.class);
+        final Domain dm = Mockito.mock(Domain.class);
+        Mockito.when(libvirtComputingResourceMock.getLibvirtUtilitiesHelper()).thenReturn(helper);
+        Mockito.when(helper.getConnectionByVmName(PRECHECK_VM)).thenReturn(conn);
+        Mockito.when(conn.domainLookupByName(PRECHECK_VM)).thenReturn(dm);
+        Mockito.when(conn.getLibVirVersion()).thenReturn(libvirtVersion);
+        Mockito.when(dm.getXMLDesc(xmlFlag)).thenReturn(domainXml);
+    }
+
+    @Test
+    public void precheckDestinationCpuRejectsAnIncompatibleDestination() throws Exception {
+        mockDomainXml(6000000L, 8, "<domain><cputune><shares>100</shares></cputune><cpu mode='custom'><model>Haswell</model></cpu></domain>");
+        try (MockedStatic<Script> script = Mockito.mockStatic(Script.class)) {
+            final ArgumentCaptor<String> virsh = ArgumentCaptor.forClass(String.class);
+            script.when(() -> Script.runSimpleBashScriptWithFullResult(virsh.capture(), Mockito.anyInt()))
+                    .thenReturn("CPU described in cpu.xml is incompatible with host CPU\n");
+
+            final String error = libvirtMigrateCmdWrapper.precheckDestinationCpu(PRECHECK_VM, PRECHECK_URI, libvirtComputingResourceMock);
+
+            Assert.assertNotNull(error);
+            Assert.assertTrue(error.contains("(virsh cpu-compare: CPU described in cpu.xml is incompatible with host CPU)"));
+            Assert.assertTrue(virsh.getValue().contains("virsh -c " + PRECHECK_URI + " cpu-compare "));
+        }
+    }
+
+    @Test
+    public void precheckDestinationCpuAllowsACompatibleDestinationOnOldLibvirt() throws Exception {
+        mockDomainXml(900000L, 1, "<domain><cpu mode='custom'><model>Haswell</model></cpu></domain>");
+        try (MockedStatic<Script> script = Mockito.mockStatic(Script.class)) {
+            script.when(() -> Script.runSimpleBashScriptWithFullResult(Mockito.anyString(), Mockito.anyInt()))
+                    .thenReturn("Host CPU is a superset of CPU described in cpu.xml");
+
+            Assert.assertNull(libvirtMigrateCmdWrapper.precheckDestinationCpu(PRECHECK_VM, PRECHECK_URI, libvirtComputingResourceMock));
+        }
+    }
+
+    @Test
+    public void precheckDestinationCpuSkipsAVmWithoutACpuDefinition() throws Exception {
+        mockDomainXml(6000000L, 8, "<domain><os><type>hvm</type></os></domain>");
+        try (MockedStatic<Script> script = Mockito.mockStatic(Script.class)) {
+            Assert.assertNull(libvirtMigrateCmdWrapper.precheckDestinationCpu(PRECHECK_VM, PRECHECK_URI, libvirtComputingResourceMock));
+            script.verify(() -> Script.runSimpleBashScriptWithFullResult(Mockito.anyString(), Mockito.anyInt()), Mockito.never());
+        }
+    }
+
+    @Test
+    public void precheckDestinationCpuFailsOpenWhenTheCheckCannotRun() throws Exception {
+        final LibvirtUtilitiesHelper helper = Mockito.mock(LibvirtUtilitiesHelper.class);
+        Mockito.when(libvirtComputingResourceMock.getLibvirtUtilitiesHelper()).thenReturn(helper);
+        Mockito.when(helper.getConnectionByVmName(PRECHECK_VM)).thenThrow(LibvirtException.class);
+
+        Assert.assertNull(libvirtMigrateCmdWrapper.precheckDestinationCpu(PRECHECK_VM, PRECHECK_URI, libvirtComputingResourceMock));
+    }
+
+    @Test
+    public void executeFailsFastWithoutTouchingTheVmWhenTheCpuPrecheckRejectsTheDestination() {
+        Mockito.when(migrateCommandMock.getVmName()).thenReturn(PRECHECK_VM);
+        Mockito.when(migrateCommandMock.getDestinationIp()).thenReturn("10.1.1.5");
+        Mockito.doReturn("destination CPU is not compatible").when(libvirtMigrateCmdWrapper)
+                .precheckDestinationCpu(PRECHECK_VM, PRECHECK_URI, libvirtComputingResourceMock);
+        try (MockedStatic<AgentPropertiesFileHandler> properties = Mockito.mockStatic(AgentPropertiesFileHandler.class, Mockito.CALLS_REAL_METHODS)) {
+            properties.when(() -> AgentPropertiesFileHandler.getPropertyValue(AgentProperties.MIGRATE_CPU_PRECHECK_ENABLED)).thenReturn(true);
+
+            final MigrateAnswer answer = (MigrateAnswer) libvirtMigrateCmdWrapper.execute(migrateCommandMock, libvirtComputingResourceMock);
+
+            Assert.assertFalse(answer.getResult());
+            Assert.assertEquals("destination CPU is not compatible", answer.getDetails());
+            Mockito.verify(libvirtComputingResourceMock, Mockito.never()).getLibvirtUtilitiesHelper();
+        }
+    }
+
+    private MigrateCommand migrateCommandOnMockedLibvirt(final Domain dm, final Connect dconn, final String migrateIp) throws LibvirtException {
+        final LibvirtUtilitiesHelper helper = Mockito.mock(LibvirtUtilitiesHelper.class);
+        final Connect conn = Mockito.mock(Connect.class);
+        final VirtualMachineTO vmTO = Mockito.mock(VirtualMachineTO.class);
+        Mockito.when(vmTO.getDisks()).thenReturn(new DiskTO[] {});
+        Mockito.when(vmTO.getNics()).thenReturn(new NicTO[] {});
+        Mockito.when(libvirtComputingResourceMock.getLibvirtUtilitiesHelper()).thenReturn(helper);
+        Mockito.when(helper.getConnectionByVmName(PRECHECK_VM)).thenReturn(conn);
+        Mockito.when(helper.retrieveQemuConnection(PRECHECK_URI)).thenReturn(dconn);
+        Mockito.when(conn.domainLookupByName(PRECHECK_VM)).thenReturn(dm);
+        Mockito.when(dm.getXMLDesc(1)).thenReturn("<domain type='kvm' id='3'><devices><graphics type='vnc' port='5900' autoport='yes' listen='10.10.10.1'>"
+                + "<listen type='address' address='10.10.10.1'/></graphics></devices></domain>");
+        final MigrateCommand command = new MigrateCommand(PRECHECK_VM, "10.1.1.5", false, vmTO, false);
+        command.setMigrateIp(migrateIp);
+        return command;
+    }
+
+    @Test
+    public void executeLeavesARunningDestinationGuestAloneAfterMigration() throws Exception {
+        final Domain dm = Mockito.mock(Domain.class);
+        final Connect dconn = Mockito.mock(Connect.class);
+        final Domain destDomain = Mockito.mock(Domain.class);
+        final MigrateCommand command = migrateCommandOnMockedLibvirt(dm, dconn, null);
+        Mockito.when(dm.migrate(Mockito.eq(dconn), Mockito.any(TypedParameter[].class), Mockito.anyLong())).thenReturn(destDomain);
+        final DomainInfo running = new DomainInfo();
+        running.state = DomainInfo.DomainState.VIR_DOMAIN_RUNNING;
+        Mockito.when(destDomain.getInfo()).thenReturn(running);
+
+        final MigrateAnswer answer = (MigrateAnswer) libvirtMigrateCmdWrapper.execute(command, libvirtComputingResourceMock);
+
+        Assert.assertTrue(answer.getResult());
+        Mockito.verify(destDomain, Mockito.never()).resume();
+        Mockito.verify(destDomain).free();
+    }
+
+    @Test
+    public void executeStreamsOverTheMigrationIpAndStaysSuccessfulWhenAbortFailsAndTheGuestStaysPaused() throws Exception {
+        final Connect dconn = Mockito.mock(Connect.class);
+        final Domain dm = Mockito.mock(Domain.class);
+        final Domain destDomain = Mockito.mock(Domain.class);
+        final MigrateCommand command = migrateCommandOnMockedLibvirt(dm, dconn, "192.0.2.17");
+        Mockito.when(libvirtComputingResourceMock.getMigrateWait()).thenReturn(1);
+        Mockito.doReturn(null).when(libvirtMigrateCmdWrapper).precheckDestinationCpu(PRECHECK_VM, PRECHECK_URI, libvirtComputingResourceMock);
+
+        final DomainInfo running = new DomainInfo();
+        running.state = DomainInfo.DomainState.VIR_DOMAIN_RUNNING;
+        Mockito.when(dm.getInfo()).thenReturn(running);
+        final DomainJobInfo job = Mockito.mock(DomainJobInfo.class);
+        Mockito.when(job.getDataProcessed()).thenReturn(768L);
+        Mockito.when(job.getDataRemaining()).thenReturn(256L);
+        final CountDownLatch jobInfoReadsUntilSecondProgressLog = new CountDownLatch(10);
+        Mockito.when(dm.getJobInfo()).thenThrow(LibvirtException.class).thenAnswer(invocation -> {
+            jobInfoReadsUntilSecondProgressLog.countDown();
+            return job;
+        });
+        Mockito.doThrow(LibvirtException.class).when(dm).abortJob();
+        final List<TypedParameter[]> migrateParams = new ArrayList<>();
+        Mockito.when(dm.migrate(Mockito.eq(dconn), Mockito.any(TypedParameter[].class), Mockito.anyLong())).thenAnswer(invocation -> {
+            migrateParams.add(invocation.getArgument(1));
+            jobInfoReadsUntilSecondProgressLog.await(30, TimeUnit.SECONDS);
+            return destDomain;
+        });
+        final DomainInfo paused = new DomainInfo();
+        paused.state = DomainInfo.DomainState.VIR_DOMAIN_PAUSED;
+        Mockito.when(destDomain.getInfo()).thenReturn(paused);
+
+        final MigrateAnswer answer;
+        try (MockedStatic<AgentPropertiesFileHandler> properties = Mockito.mockStatic(AgentPropertiesFileHandler.class, Mockito.CALLS_REAL_METHODS)) {
+            properties.when(() -> AgentPropertiesFileHandler.getPropertyValue(AgentProperties.MIGRATE_CPU_PRECHECK_ENABLED)).thenReturn(true);
+            answer = (MigrateAnswer) libvirtMigrateCmdWrapper.execute(command, libvirtComputingResourceMock);
+        }
+
+        Assert.assertTrue(answer.getResult());
+        Assert.assertEquals(0, jobInfoReadsUntilSecondProgressLog.getCount());
+        Mockito.verify(dm, Mockito.atLeastOnce()).abortJob();
+        Mockito.verify(destDomain).resume();
+        Assert.assertEquals("tcp:192.0.2.17", migrateParams.get(0)[2].getValueAsString());
+        Assert.assertEquals("192.0.2.17", migrateParams.get(0)[4].getValueAsString());
+    }
+
+    @Test
+    public void extractCpuElementReturnsNullWithoutDomainXml() {
+        Assert.assertNull(new LibvirtMigrateCommandWrapper().extractCpuElement(null));
+    }
+
+    @Test(expected = IOException.class)
+    public void runDestinationCpuCompareRejectsAMissingUri() throws IOException {
+        new LibvirtMigrateCommandWrapper().runDestinationCpuCompare("<cpu mode='custom'/>", null);
     }
 }

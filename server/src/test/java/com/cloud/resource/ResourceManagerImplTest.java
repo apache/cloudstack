@@ -18,6 +18,7 @@
 package com.cloud.resource;
 
 import com.cloud.agent.AgentManager;
+import com.cloud.alert.AlertManager;
 import com.cloud.agent.api.StartupCommand;
 import com.cloud.agent.api.GetVncPortAnswer;
 import com.cloud.agent.api.GetVncPortCommand;
@@ -36,6 +37,7 @@ import com.cloud.host.HostVO;
 import com.cloud.host.Status;
 import com.cloud.host.dao.HostDao;
 import com.cloud.hypervisor.Hypervisor;
+import com.cloud.hypervisor.kvm.discoverer.KvmDummyResourceBase;
 import com.cloud.storage.ScopeType;
 import com.cloud.storage.StorageManager;
 import com.cloud.storage.StoragePoolHostVO;
@@ -44,6 +46,7 @@ import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.StoragePoolAndAccessGroupMapDao;
 import com.cloud.storage.dao.StoragePoolHostDao;
 import com.cloud.storage.dao.VolumeDao;
+import com.cloud.user.AccountManager;
 import com.cloud.utils.Ternary;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.fsm.NoTransitionException;
@@ -51,11 +54,15 @@ import com.cloud.utils.ssh.SSHCmdHelper;
 import com.cloud.utils.ssh.SshException;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
+import com.cloud.vm.VirtualMachineManager;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.cloud.vm.dao.VMInstanceDao;
 import com.trilead.ssh2.Connection;
+import org.apache.cloudstack.alert.AlertService;
+import org.apache.cloudstack.api.command.admin.host.AddHostCmd;
 import org.apache.cloudstack.api.command.admin.host.CancelHostAsDegradedCmd;
 import org.apache.cloudstack.api.command.admin.host.DeclareHostAsDegradedCmd;
+import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreInfo;
 import org.apache.cloudstack.framework.config.ConfigKey;
@@ -76,12 +83,16 @@ import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.lang.reflect.Field;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static com.cloud.resource.ResourceState.Event.ErrorsCorrected;
@@ -1394,5 +1405,147 @@ public class ResourceManagerImplTest {
         Mockito.verify(hostDao).findByDataCenterId(zoneId);
         Mockito.verify(hostDao).findByClusterId(clusterId, Host.Type.Routing);
         Mockito.verify(hostDao).findByPodId(podId, Host.Type.Routing);
+    }
+
+    private VirtualMachineManager vmManagerWithBaseline(String baseline, List<String> incompatibleHosts) {
+        VirtualMachineManager vmManager = Mockito.mock(VirtualMachineManager.class);
+        when(vmManager.getClusterCpuBaselineModel(3L)).thenReturn(baseline);
+        Mockito.lenient().when(vmManager.findHostsIncompatibleWithCpuModel(3L, baseline)).thenReturn(incompatibleHosts);
+        ReflectionTestUtils.setField(resourceManager, "_vmMgr", vmManager);
+        return vmManager;
+    }
+
+    private AlertManager mockAlertManager() {
+        AlertManager alertManager = Mockito.mock(AlertManager.class);
+        ReflectionTestUtils.setField(resourceManager, "alertManager", alertManager);
+        return alertManager;
+    }
+
+    private HostVO newHost(String name) {
+        HostVO newHost = Mockito.mock(HostVO.class);
+        when(newHost.getName()).thenReturn(name);
+        Mockito.lenient().when(newHost.getDataCenterId()).thenReturn(1L);
+        Mockito.lenient().when(newHost.getPodId()).thenReturn(2L);
+        return newHost;
+    }
+
+    @Test
+    public void warnIfHostsBreakClusterCpuBaselineAlertsOnlyForIncompatibleNewHosts() {
+        vmManagerWithBaseline("Haswell-noTSX", Arrays.asList("host-b", "old-host"));
+        AlertManager alertManager = mockAlertManager();
+
+        resourceManager.warnIfHostsBreakClusterCpuBaseline(Arrays.asList(newHost("host-a"), newHost("host-b")), 3L);
+
+        verify(alertManager, times(1)).sendAlert(eq(AlertService.AlertType.ALERT_TYPE_HOST), eq(1L), eq(2L),
+                eq("Host incompatible with cluster CPU baseline"), Mockito.contains("host-b"));
+        verify(alertManager, never()).sendAlert(any(), anyLong(), any(), anyString(), Mockito.contains("host-a"));
+    }
+
+    @Test
+    public void warnIfHostsBreakClusterCpuBaselineSkipsClustersWithoutBaseline() {
+        VirtualMachineManager vmManager = vmManagerWithBaseline("", Collections.emptyList());
+        AlertManager alertManager = mockAlertManager();
+
+        resourceManager.warnIfHostsBreakClusterCpuBaseline(Collections.singletonList(Mockito.mock(HostVO.class)), 3L);
+
+        verify(vmManager, never()).findHostsIncompatibleWithCpuModel(anyLong(), anyString());
+        Mockito.verifyNoInteractions(alertManager);
+    }
+
+    @Test
+    public void warnIfHostsBreakClusterCpuBaselineIgnoresMissingClusterOrHosts() {
+        VirtualMachineManager vmManager = Mockito.mock(VirtualMachineManager.class);
+        ReflectionTestUtils.setField(resourceManager, "_vmMgr", vmManager);
+
+        resourceManager.warnIfHostsBreakClusterCpuBaseline(Collections.singletonList(Mockito.mock(HostVO.class)), null);
+        resourceManager.warnIfHostsBreakClusterCpuBaseline(null, 3L);
+        resourceManager.warnIfHostsBreakClusterCpuBaseline(Collections.emptyList(), 3L);
+
+        Mockito.verifyNoInteractions(vmManager);
+    }
+
+    @Test
+    public void warnIfHostsBreakClusterCpuBaselineNeverFailsTheHostAdd() {
+        VirtualMachineManager vmManager = Mockito.mock(VirtualMachineManager.class);
+        when(vmManager.getClusterCpuBaselineModel(3L)).thenThrow(new CloudRuntimeException("config lookup failed"));
+        ReflectionTestUtils.setField(resourceManager, "_vmMgr", vmManager);
+        AlertManager alertManager = mockAlertManager();
+
+        resourceManager.warnIfHostsBreakClusterCpuBaseline(Collections.singletonList(Mockito.mock(HostVO.class)), 3L);
+
+        Mockito.verifyNoInteractions(alertManager);
+    }
+
+    private AddHostCmd kvmAddHostCmd() {
+        AddHostCmd cmd = Mockito.mock(AddHostCmd.class);
+        when(cmd.getZoneId()).thenReturn(1L);
+        when(cmd.getPodId()).thenReturn(2L);
+        when(cmd.getClusterId()).thenReturn(3L);
+        when(cmd.getUrl()).thenReturn("http://192.0.2.50");
+        when(cmd.getUsername()).thenReturn("root");
+        when(cmd.getPassword()).thenReturn("password");
+        when(cmd.getHostTags()).thenReturn(null);
+        when(cmd.getHypervisor()).thenReturn("KVM");
+        return cmd;
+    }
+
+    private Discoverer kvmDiscovererFinding(Map<? extends ServerResource, Map<String, String>> resources) throws Exception {
+        AccountManager accountManager = Mockito.mock(AccountManager.class);
+        when(accountManager.checkAccessAndSpecifyAuthority(any(), eq(1L))).thenReturn(1L);
+        ReflectionTestUtils.setField(resourceManager, "_accountMgr", accountManager);
+        ClusterVO cluster = Mockito.mock(ClusterVO.class);
+        when(cluster.getGuid()).thenReturn("cluster-guid");
+        when(clusterDao.findById(3L)).thenReturn(cluster);
+        when(dcDao.findById(1L)).thenReturn(Mockito.mock(DataCenterVO.class));
+        HostPodVO pod = Mockito.mock(HostPodVO.class);
+        when(pod.getDataCenterId()).thenReturn(1L);
+        when(podDao.findById(2L)).thenReturn(pod);
+
+        Discoverer discoverer = Mockito.mock(Discoverer.class);
+        when(discoverer.matchHypervisor("KVM")).thenReturn(true);
+        Mockito.doReturn(resources).when(discoverer).find(eq(1L), eq(2L), eq(3L), any(URI.class), eq("root"), eq("password"), any());
+        ReflectionTestUtils.setField(resourceManager, "_discoverers", Collections.singletonList(discoverer));
+        return discoverer;
+    }
+
+    private List<? extends Host> discoverHosts(AddHostCmd cmd) throws Exception {
+        CallContext callContext = Mockito.mock(CallContext.class);
+        try (MockedStatic<CallContext> callContextMocked = Mockito.mockStatic(CallContext.class)) {
+            callContextMocked.when(CallContext::current).thenReturn(callContext);
+            return resourceManager.discoverHosts(cmd);
+        }
+    }
+
+    @Test
+    public void discoverHostsAlertsWhenAConnectedKvmHostBreaksTheClusterCpuBaseline() throws Exception {
+        Map<String, String> details = new HashMap<>();
+        details.put("guid", "guid-new");
+        kvmDiscovererFinding(Collections.singletonMap(Mockito.mock(KvmDummyResourceBase.class), details));
+        HostVO connected = newHost("host-new");
+        when(connected.getGuid()).thenReturn("guid-new");
+        Mockito.doReturn(Collections.singletonList(connected)).when(resourceManager).listAllUpAndEnabledHosts(Host.Type.Routing, 3L, 2L, 1L);
+        vmManagerWithBaseline("Haswell-noTSX", Collections.singletonList("host-new"));
+        AlertManager alertManager = mockAlertManager();
+
+        List<? extends Host> hosts = discoverHosts(kvmAddHostCmd());
+
+        Assert.assertEquals(Collections.singletonList(connected), hosts);
+        verify(alertManager).sendAlert(eq(AlertService.AlertType.ALERT_TYPE_HOST), eq(1L), eq(2L),
+                eq("Host incompatible with cluster CPU baseline"), Mockito.contains("host-new"));
+    }
+
+    @Test
+    public void discoverHostsChecksTheClusterCpuBaselineAfterDiscovery() throws Exception {
+        ServerResource resource = Mockito.mock(ServerResource.class);
+        Mockito.doReturn(null).when(resource).initialize(false);
+        Map<ServerResource, Map<String, String>> resources = new HashMap<>();
+        resources.put(resource, null);
+        Discoverer discoverer = kvmDiscovererFinding(resources);
+
+        List<? extends Host> hosts = discoverHosts(kvmAddHostCmd());
+
+        Assert.assertTrue(hosts.isEmpty());
+        verify(discoverer).postDiscovery(eq(Collections.emptyList()), anyLong());
+        verify(resourceManager).warnIfHostsBreakClusterCpuBaseline(Collections.emptyList(), 3L);
     }
 }

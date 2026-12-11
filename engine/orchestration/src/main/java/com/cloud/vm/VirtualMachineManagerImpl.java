@@ -44,6 +44,8 @@ import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import javax.inject.Inject;
@@ -116,6 +118,10 @@ import com.cloud.agent.Listener;
 import com.cloud.agent.api.AgentControlAnswer;
 import com.cloud.agent.api.AgentControlCommand;
 import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.BaselineCpuCommand;
+import com.cloud.agent.api.CheckCpuCompatibilityCommand;
+import com.cloud.agent.api.GetHostCpuModelCommand;
+import com.cloud.agent.api.UnsupportedAnswer;
 import com.cloud.agent.api.AttachOrDettachConfigDriveCommand;
 import com.cloud.agent.api.CheckVirtualMachineAnswer;
 import com.cloud.agent.api.CheckVirtualMachineCommand;
@@ -218,6 +224,7 @@ import com.cloud.exception.StorageAccessException;
 import com.cloud.exception.StorageUnavailableException;
 import com.cloud.ha.HighAvailabilityManager;
 import com.cloud.ha.HighAvailabilityManager.WorkType;
+import com.cloud.host.DetailVO;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
 import com.cloud.host.Status;
@@ -516,6 +523,15 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     static final ConfigKey<Long> SystemVmRootDiskSize = new ConfigKey<Long>("Advanced",
             Long.class, "systemvm.root.disk.size", "-1",
             "Size of root volume (in GB) of system VMs and virtual routers", true);
+
+    public static final ConfigKey<String> ClusterCpuBaselineModel = new ConfigKey<String>("Advanced",
+            String.class, CLUSTER_CPU_BASELINE_MODEL_KEY, "",
+            "Named CPU model (e.g. Haswell-noTSX, Skylake-Server) that user KVM instances in this cluster are pinned to when started, " +
+                    "so they stay live-migratable across hosts with different CPU generations. Empty keeps the per-host guest.cpu.mode. " +
+                    "Set to 'auto' to compute the common-denominator model of the cluster's current hosts and store that; the computed " +
+                    "model is persisted (it does not re-compute as hosts change). Every host in the cluster must support the model; a " +
+                    "host that does not is rejected by the CPU compatibility check.",
+            true, ConfigKey.Scope.Cluster);
 
     private boolean syncTransitioningVmPowerState;
 
@@ -1564,6 +1580,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
                     handlePath(vmTO.getDisks(), vm.getHypervisorType());
                     setVmNetworkDetails(vm, vmTO);
+                    applyClusterCpuBaseline(vmTO, vm, dest);
 
                     Commands cmds = new Commands(Command.OnError.Stop);
                     final Map<String, String> sshAccessDetails = _networkMgr.getSystemVMAccessDetails(vm);
@@ -3434,7 +3451,16 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
         logger.debug("Setting auto convergence to: {}", StorageManager.KvmAutoConvergence.value());
         migrateCommand.setAutoConvergence(StorageManager.KvmAutoConvergence.value());
+        migrateCommand.setMigrationEncryptionPolicy(VmMigrationEncryptionPolicy.valueIn(vmInstance.getDataCenterId()));
         migrateCommand.setHostGuid(destination.getHost().getGuid());
+
+        String migrationIp = resolveMigrationIp(vmInstance, destination.getHost());
+        if (org.apache.commons.lang3.StringUtils.isNotBlank(migrationIp)) {
+            logger.debug("Live migration of VM [{}] will use the dedicated migration IP [{}] on destination host [{}] for the data stream.",
+                    vmInstance, migrationIp, destination.getHost());
+            migrateCommand.setMigrateIp(migrationIp);
+        }
+        preflightMigrationNetwork(vmInstance, destination.getHost(), migrationIp);
 
         PrepareForMigrationAnswer prepareForMigrationAnswer = (PrepareForMigrationAnswer) answer;
 
@@ -3455,6 +3481,163 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         VlanTrunkMigrationHelper.populateVlanTrunkMigrationDetails(migrateCommand, prepareForMigrationAnswer, hostDetailsDao, destination.getHost().getId());
 
         return migrateCommand;
+    }
+
+    /**
+     * Returns the destination host's migration network IP for a KVM migration, or null to use its management IP.
+     */
+    protected String resolveMigrationIp(VMInstanceVO vmInstance, Host destinationHost) {
+        if (!HypervisorType.KVM.equals(vmInstance.getHypervisorType()) || vmInstance.getHostId() == null) {
+            return null;
+        }
+        if (org.apache.commons.lang3.StringUtils.isBlank(hostMigrationIp(vmInstance.getHostId()))) {
+            return null;
+        }
+        return org.apache.commons.lang3.StringUtils.trimToNull(hostMigrationIp(destinationHost.getId()));
+    }
+
+    private String hostMigrationIp(long hostId) {
+        DetailVO detail = hostDetailsDao.findDetail(hostId, Host.HOST_MIGRATION_IP);
+        return detail == null ? null : detail.getValue();
+    }
+
+    /**
+     * Warns when the source host has a migration network and the destination host does not, as the migration
+     * then goes over the management network.
+     */
+    protected void preflightMigrationNetwork(VMInstanceVO vmInstance, Host destinationHost, String resolvedMigrationIp) {
+        if (!HypervisorType.KVM.equals(vmInstance.getHypervisorType()) || vmInstance.getHostId() == null
+                || org.apache.commons.lang3.StringUtils.isNotBlank(resolvedMigrationIp)) {
+            return;
+        }
+        DetailVO sourceDetail = hostDetailsDao.findDetail(vmInstance.getHostId(), Host.HOST_MIGRATION_IP);
+        boolean sourceUsesMigrationNetwork = sourceDetail != null && org.apache.commons.lang3.StringUtils.isNotBlank(sourceDetail.getValue());
+        if (sourceUsesMigrationNetwork) {
+            logger.warn("Live migration of VM [{}] has a dedicated migration network on source host [{}] but destination host [{}] has none configured; " +
+                    "the data stream will fall back to the management network. Designate the Migration traffic type on the destination's zone physical network to keep it off the management NIC.",
+                    vmInstance, vmInstance.getHostId(), destinationHost);
+        }
+    }
+
+    /**
+     * Pins a KVM user instance to the cluster CPU baseline model at start, unless the instance sets its own CPU model.
+     */
+    protected void applyClusterCpuBaseline(VirtualMachineTO vmTO, VMInstanceVO vm, DeployDestination dest) {
+        if (!VirtualMachine.Type.User.equals(vm.getType())) {
+            return;
+        }
+        if (!HypervisorType.KVM.equals(vm.getHypervisorType()) || dest == null || dest.getHost() == null || dest.getHost().getClusterId() == null) {
+            return;
+        }
+        String baselineModel = getClusterCpuBaselineModel(dest.getHost().getClusterId());
+        if (org.apache.commons.lang3.StringUtils.isBlank(baselineModel)) {
+            return;
+        }
+        Map<String, String> details = vmTO.getDetails();
+        if (details != null && (org.apache.commons.lang3.StringUtils.isNotBlank(details.get(VmDetailConstants.GUEST_CPU_MODEL))
+                || org.apache.commons.lang3.StringUtils.isNotBlank(details.get(VmDetailConstants.GUEST_CPU_MODE)))) {
+            logger.debug("VM [{}] already has an explicit CPU mode/model; leaving the cluster CPU baseline [{}] unapplied.", vm, baselineModel);
+            return;
+        }
+        Map<String, String> newDetails = details == null ? new HashMap<>() : new HashMap<>(details);
+        newDetails.put(VmDetailConstants.GUEST_CPU_MODE, "custom");
+        newDetails.put(VmDetailConstants.GUEST_CPU_MODEL, baselineModel);
+        newDetails.put(VmDetailConstants.GUEST_CPU_MODEL_FALLBACK, "forbid");
+        vmTO.setDetails(newDetails);
+        logger.debug("Pinning VM [{}] to cluster [{}] CPU baseline model [{}] for live-migration compatibility.",
+                vm, dest.getHost().getClusterId(), baselineModel);
+    }
+
+    @Override
+    public String getClusterCpuBaselineModel(long clusterId) {
+        return ClusterCpuBaselineModel.valueIn(clusterId);
+    }
+
+    protected String buildCpuModelXml(String cpuModel) {
+        return String.format("<cpu mode='custom' match='exact'><model fallback='forbid'>%s</model></cpu>", cpuModel);
+    }
+
+    @Override
+    public List<String> findHostsIncompatibleWithCpuModel(long clusterId, String cpuModel) {
+        List<String> incompatible = new ArrayList<>();
+        if (org.apache.commons.lang3.StringUtils.isBlank(cpuModel)) {
+            return incompatible;
+        }
+        String cpuXml = buildCpuModelXml(cpuModel);
+        for (HostVO host : _hostDao.findByClusterId(clusterId, Host.Type.Routing)) {
+            if (host.getStatus() != Status.Up || !HypervisorType.KVM.equals(host.getHypervisorType())) {
+                continue;
+            }
+            try {
+                Answer answer = _agentMgr.send(host.getId(), new CheckCpuCompatibilityCommand("cpu-baseline-check", cpuXml));
+                if (answer instanceof UnsupportedAnswer) {
+                    logger.warn("Host [{}] could not run the CPU compatibility check; skipping it for baseline validation.", host);
+                    continue;
+                }
+                String details = answer == null ? null : org.apache.commons.lang3.StringUtils.lowerCase(answer.getDetails());
+                boolean unknownModel = details != null && details.contains("unknown");
+                if (answer != null && (!answer.getResult() || unknownModel)) {
+                    incompatible.add(host.getName());
+                }
+            } catch (AgentUnavailableException | OperationTimedoutException e) {
+                logger.warn("Could not verify host [{}] against the cluster CPU baseline [{}]; skipping it: {}", host, cpuModel, e.getMessage());
+            }
+        }
+        return incompatible;
+    }
+
+    @Override
+    public String computeClusterCpuBaseline(long clusterId) {
+        List<String> hostCpuXmls = new ArrayList<>();
+        Long computeHostId = null;
+        for (HostVO host : _hostDao.findByClusterId(clusterId, Host.Type.Routing)) {
+            if (host.getStatus() != Status.Up || !HypervisorType.KVM.equals(host.getHypervisorType())) {
+                continue;
+            }
+            try {
+                Answer answer = _agentMgr.send(host.getId(), new GetHostCpuModelCommand());
+                if (answer instanceof UnsupportedAnswer) {
+                    logger.warn("Host [{}] could not report its CPU model; skipping it for baseline computation.", host);
+                    continue;
+                }
+                if (answer != null && answer.getResult() && org.apache.commons.lang3.StringUtils.isNotBlank(answer.getDetails())) {
+                    hostCpuXmls.add(answer.getDetails());
+                    if (computeHostId == null) {
+                        computeHostId = host.getId();
+                    }
+                }
+            } catch (AgentUnavailableException | OperationTimedoutException e) {
+                logger.warn("Could not read the CPU model of host [{}] for baseline computation; skipping it: {}", host, e.getMessage());
+            }
+        }
+        if (computeHostId == null) {
+            logger.warn("Could not compute a CPU baseline for cluster [{}]: no reachable KVM host returned a CPU definition.", clusterId);
+            return null;
+        }
+        try {
+            Answer answer = _agentMgr.send(computeHostId, new BaselineCpuCommand(hostCpuXmls));
+            if (answer == null || !answer.getResult()) {
+                logger.warn("cpu-baseline computation failed for cluster [{}]: {}", clusterId, answer == null ? "no answer" : answer.getDetails());
+                return null;
+            }
+            String model = parseModelFromCpuXml(answer.getDetails());
+            logger.debug("Computed CPU baseline model [{}] for cluster [{}] from {} host(s).", model, clusterId, hostCpuXmls.size());
+            return model;
+        } catch (AgentUnavailableException | OperationTimedoutException e) {
+            logger.warn("Could not compute the CPU baseline for cluster [{}]: {}", clusterId, e.getMessage());
+            return null;
+        }
+    }
+
+    protected String parseModelFromCpuXml(String cpuXml) {
+        if (org.apache.commons.lang3.StringUtils.isBlank(cpuXml)) {
+            return null;
+        }
+        Matcher matcher = Pattern.compile("<model[^>]*>([^<]+)</model>").matcher(cpuXml);
+        if (matcher.find()) {
+            return matcher.group(1).trim();
+        }
+        return null;
     }
 
     private void updateVmPod(VMInstanceVO vm, long dstHostId) {
@@ -5445,7 +5628,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 VmConfigDriveLabel, VmConfigDriveOnPrimaryPool, VmConfigDriveForceHostCacheUse, VmConfigDriveUseHostCacheOnUnsupportedPool,
                 HaVmRestartHostUp, ResourceCountRunningVMsonly, AllowExposeHypervisorHostname, AllowExposeHypervisorHostnameAccountLevel, SystemVmRootDiskSize,
                 AllowExposeDomainInMetadata, AllowExposeNicVlanMapping, MetadataCustomCloudName, VmMetadataManufacturer, VmMetadataProductName,
-                VmSyncPowerStateTransitioning, SystemVmEnableUserData
+                VmSyncPowerStateTransitioning, SystemVmEnableUserData, VmMigrationEncryptionPolicy, ClusterCpuBaselineModel
         };
     }
 

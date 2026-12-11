@@ -36,11 +36,18 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.CheckNetworkAnswer;
+import com.cloud.agent.api.CheckNetworkCommand;
+import com.cloud.agent.api.StartupRoutingCommand;
 import com.cloud.configuration.ConfigurationManager;
 import com.cloud.dc.DataCenter;
 import com.cloud.dc.DataCenterVO;
 import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.exception.InsufficientVirtualNetworkCapacityException;
+import com.cloud.host.DetailVO;
+import com.cloud.host.Host;
+import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.network.IpAddressManager;
 import com.cloud.utils.Pair;
 import org.apache.cloudstack.api.ApiConstants;
@@ -53,6 +60,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -81,6 +89,8 @@ import com.cloud.network.dao.NetworkDao;
 import com.cloud.network.dao.NetworkDetailsDao;
 import com.cloud.network.dao.NetworkServiceMapDao;
 import com.cloud.network.dao.NetworkVO;
+import com.cloud.network.dao.PhysicalNetworkDao;
+import com.cloud.network.dao.PhysicalNetworkTrafficTypeDao;
 import com.cloud.network.dao.PhysicalNetworkVO;
 import com.cloud.network.dao.RouterNetworkDao;
 import com.cloud.network.element.DhcpServiceProvider;
@@ -1326,5 +1336,116 @@ public class NetworkOrchestratorTest extends TestCase {
         testOrchestrator.ensureRouterForLazilyImplementedAssociation(network, mock(DeployDestination.class), mock(ReservationContext.class));
 
         verify(testOrchestrator, never()).implementNetworkElementsAndResources(any(), any(), any(), any());
+    }
+
+    @Test
+    public void testPersistMigrationIpStoresResolvedIp() {
+        testOrchestrator._hostDetailsDao = mock(HostDetailsDao.class);
+        Host host = mock(Host.class);
+        when(host.getId()).thenReturn(42L);
+        when(testOrchestrator._hostDetailsDao.findDetail(42L, Host.HOST_MIGRATION_IP)).thenReturn(null);
+
+        testOrchestrator.persistMigrationIp(host, "10.9.9.9");
+
+        verify(testOrchestrator._hostDetailsDao, times(1)).persist(42L, Collections.singletonMap(Host.HOST_MIGRATION_IP, "10.9.9.9"));
+    }
+
+    @Test
+    public void testPersistMigrationIpSkipsWhenUnchanged() {
+        testOrchestrator._hostDetailsDao = mock(HostDetailsDao.class);
+        Host host = mock(Host.class);
+        when(host.getId()).thenReturn(42L);
+        DetailVO existing = mock(DetailVO.class);
+        when(existing.getValue()).thenReturn("10.9.9.9");
+        when(testOrchestrator._hostDetailsDao.findDetail(42L, Host.HOST_MIGRATION_IP)).thenReturn(existing);
+
+        testOrchestrator.persistMigrationIp(host, "10.9.9.9");
+
+        verify(testOrchestrator._hostDetailsDao, never()).persist(ArgumentMatchers.anyLong(), any());
+    }
+
+    @Test
+    public void testPersistMigrationIpClearsWhenBlank() {
+        testOrchestrator._hostDetailsDao = mock(HostDetailsDao.class);
+        Host host = mock(Host.class);
+        when(host.getId()).thenReturn(42L);
+        DetailVO existing = mock(DetailVO.class);
+        when(existing.getId()).thenReturn(7L);
+        when(testOrchestrator._hostDetailsDao.findDetail(42L, Host.HOST_MIGRATION_IP)).thenReturn(existing);
+
+        testOrchestrator.persistMigrationIp(host, null);
+
+        verify(testOrchestrator._hostDetailsDao, times(1)).remove(7L);
+    }
+
+    @Test
+    public void testPersistMigrationIpUpdatesWhenChanged() {
+        testOrchestrator._hostDetailsDao = mock(HostDetailsDao.class);
+        Host host = mock(Host.class);
+        when(host.getId()).thenReturn(42L);
+        DetailVO existing = mock(DetailVO.class);
+        when(existing.getValue()).thenReturn("10.1.1.1");
+        when(testOrchestrator._hostDetailsDao.findDetail(42L, Host.HOST_MIGRATION_IP)).thenReturn(existing);
+
+        testOrchestrator.persistMigrationIp(host, "10.2.2.2");
+
+        verify(testOrchestrator._hostDetailsDao, times(1)).persist(42L, Collections.singletonMap(Host.HOST_MIGRATION_IP, "10.2.2.2"));
+    }
+
+    @Test
+    public void testPersistMigrationIpSwallowsPersistErrors() {
+        testOrchestrator._hostDetailsDao = mock(HostDetailsDao.class);
+        Host host = mock(Host.class);
+        when(host.getId()).thenReturn(42L);
+        when(testOrchestrator._hostDetailsDao.findDetail(42L, Host.HOST_MIGRATION_IP)).thenReturn(null);
+        Mockito.doThrow(new RuntimeException("db down")).when(testOrchestrator._hostDetailsDao)
+                .persist(ArgumentMatchers.anyLong(), ArgumentMatchers.any());
+
+        testOrchestrator.persistMigrationIp(host, "10.9.9.9");
+    }
+
+    @Test
+    public void testPersistMigrationIpDoesNothingWhenBlankAndNoneRecorded() {
+        testOrchestrator._hostDetailsDao = mock(HostDetailsDao.class);
+        Host host = mock(Host.class);
+        when(host.getId()).thenReturn(42L);
+        when(testOrchestrator._hostDetailsDao.findDetail(42L, Host.HOST_MIGRATION_IP)).thenReturn(null);
+
+        testOrchestrator.persistMigrationIp(host, "  ");
+
+        verify(testOrchestrator._hostDetailsDao, never()).persist(ArgumentMatchers.anyLong(), any());
+        verify(testOrchestrator._hostDetailsDao, never()).remove(ArgumentMatchers.anyLong());
+    }
+
+    @Test
+    public void testProcessConnectSendsMigrationLabelAndRecordsResolvedMigrationIp() throws Exception {
+        testOrchestrator._hostDetailsDao = mock(HostDetailsDao.class);
+        testOrchestrator._dcDao = mock(DataCenterDao.class);
+        testOrchestrator._physicalNetworkDao = mock(PhysicalNetworkDao.class);
+        testOrchestrator._pNTrafficTypeDao = mock(PhysicalNetworkTrafficTypeDao.class);
+        testOrchestrator._agentMgr = mock(AgentManager.class);
+
+        Host host = mock(Host.class);
+        when(host.getId()).thenReturn(42L);
+        StartupRoutingCommand startup = mock(StartupRoutingCommand.class);
+        when(startup.getDataCenter()).thenReturn("zone1");
+        when(startup.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
+        DataCenterVO zone = mock(DataCenterVO.class);
+        when(zone.getId()).thenReturn(1L);
+        when(testOrchestrator._dcDao.findByName("zone1")).thenReturn(zone);
+        PhysicalNetworkVO physicalNetwork = mock(PhysicalNetworkVO.class);
+        when(physicalNetwork.getId()).thenReturn(200L);
+        when(testOrchestrator._physicalNetworkDao.listByZone(1L)).thenReturn(List.of(physicalNetwork));
+        when(testOrchestrator._pNTrafficTypeDao.getNetworkTag(200L, TrafficType.Migration, Hypervisor.HypervisorType.KVM)).thenReturn("cloudbr5");
+
+        CheckNetworkAnswer answer = new CheckNetworkAnswer(null, true, null);
+        answer.setMigrationIp("10.5.5.5");
+        ArgumentCaptor<CheckNetworkCommand> sent = ArgumentCaptor.forClass(CheckNetworkCommand.class);
+        when(testOrchestrator._agentMgr.easySend(eq(42L), sent.capture())).thenReturn(answer);
+
+        testOrchestrator.processConnect(host, startup, false);
+
+        Assert.assertEquals("cloudbr5", sent.getValue().getPhysicalNetworkInfoList().get(0).getMigrationNetworkName());
+        verify(testOrchestrator._hostDetailsDao).persist(42L, Collections.singletonMap(Host.HOST_MIGRATION_IP, "10.5.5.5"));
     }
 }

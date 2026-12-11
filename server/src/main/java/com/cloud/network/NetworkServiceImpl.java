@@ -6315,7 +6315,8 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
         // traffictype already present
         // If yes, we can't add these traffics to one more physical network in the zone.
 
-        if (TrafficType.isSystemNetwork(trafficType) || TrafficType.Public.equals(trafficType) || TrafficType.Storage.equals(trafficType)) {
+        if (TrafficType.isSystemNetwork(trafficType) || TrafficType.Public.equals(trafficType) || TrafficType.Storage.equals(trafficType)
+                || TrafficType.Migration.equals(trafficType)) {
             if (!_physicalNetworkDao.listByZoneAndTrafficType(network.getDataCenterId(), trafficType).isEmpty()) {
                 throw new CloudRuntimeException("Fail to add the traffic type to physical network because Zone already has a physical network with this traffic type: " + trafficType);
             }
@@ -6392,6 +6393,7 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
         case Control:
             xenLabel = "cloud_link_local_network";
             break;
+        case Migration:
         case Vpn:
         case None:
             break;
@@ -6470,8 +6472,26 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
             if (_stnwMgr.isAnyStorageIpInUseInZone(pn.getDataCenterId())) {
                 throw new CloudRuntimeException("The Traffic Type is not deletable because there are still some storage network IP addresses in use:" + trafficType.getTrafficType());
             }
+        } else if (TrafficType.Migration.equals(trafficType.getTrafficType())) {
+            clearMigrationIpDetails(trafficType.getPhysicalNetworkId());
         }
         return _pNTrafficTypeDao.remove(id);
+    }
+
+    /**
+     * Clears {@link Host#HOST_MIGRATION_IP} from the zone's KVM hosts when the Migration traffic type is removed.
+     */
+    protected void clearMigrationIpDetails(long physicalNetworkId) {
+        PhysicalNetworkVO physicalNetwork = _physicalNetworkDao.findById(physicalNetworkId);
+        if (physicalNetwork == null) {
+            return;
+        }
+        for (HostVO host : _hostDao.listByDataCenterIdAndHypervisorType(physicalNetwork.getDataCenterId(), Hypervisor.HypervisorType.KVM)) {
+            DetailVO detail = _hostDetailsDao.findDetail(host.getId(), Host.HOST_MIGRATION_IP);
+            if (detail != null) {
+                _hostDetailsDao.remove(detail.getId());
+            }
+        }
     }
 
     @Override
