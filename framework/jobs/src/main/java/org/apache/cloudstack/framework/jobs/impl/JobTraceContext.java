@@ -35,6 +35,7 @@ import com.google.gson.reflect.TypeToken;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanBuilder;
+import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
@@ -210,5 +211,23 @@ public final class JobTraceContext {
         if (job.getStatus() == JobInfo.Status.FAILED) {
             span.setStatus(StatusCode.ERROR, "job failed, result code " + job.getResultCode());
         }
+    }
+
+    private static String traceIdOf(String contextJson) {
+        Context ctx = extract(contextJson);
+        if (ctx == null) {
+            return null;
+        }
+        SpanContext sc = Span.fromContext(ctx).getSpanContext();
+        return sc.isValid() ? sc.getTraceId() : null;
+    }
+
+    /**
+     * Id to return to API callers for a job: the stored W3C trace id, else the log context {@code traceid}
+     * of the submitting request, else {@code null}.
+     */
+    public static String responseTraceIdOf(String contextJson) {
+        String w3c = traceIdOf(contextJson);
+        return w3c != null ? w3c : parse(contextJson).get(LogContext.TRACEID_KEY);
     }
 }

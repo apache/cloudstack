@@ -238,4 +238,11 @@ public class JobTraceContextTest {
             assertTrue(Span.current() == recording);
         }
     }
+
+    @Test
+    public void responseTraceIdIsTheStoredW3cTraceIdElseTheLogTraceId() {
+        assertEquals(TRACE_ID, JobTraceContext.responseTraceIdOf(storedContext(TRACE_ID, SPAN_ID)));
+        assertEquals("request-trace", JobTraceContext.responseTraceIdOf("{\"traceid\":\"request-trace\"}"));
+        assertNull(JobTraceContext.responseTraceIdOf(null));
+    }
 }

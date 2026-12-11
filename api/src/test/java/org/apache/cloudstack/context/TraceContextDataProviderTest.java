@@ -54,6 +54,15 @@ public class TraceContextDataProviderTest {
     }
 
     @Test
+    public void suppliesNothingForASpanThatIsNotSampled() {
+        try (Scope ignored = Context.root()
+                .with(Span.wrap(SpanContext.create(TRACE_ID, SPAN_ID, TraceFlags.getDefault(), TraceState.getDefault())))
+                .makeCurrent()) {
+            Assert.assertTrue("ids of spans that are not exported must not be logged", provider.supplyContextData().isEmpty());
+        }
+    }
+
+    @Test
     public void suppliesNothingWhenNoSpanIsActive() {
         Assert.assertTrue(provider.supplyContextData().isEmpty());
     }

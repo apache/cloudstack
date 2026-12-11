@@ -46,7 +46,8 @@ public class TraceContextDataProvider implements ContextDataProvider {
     @Override
     public Map<String, String> supplyContextData() {
         SpanContext spanContext = Span.current().getSpanContext();
-        if (!spanContext.isValid()) {
+        // ids of spans that are not sampled are never exported: a log line must not point to a missing trace
+        if (!spanContext.isValid() || !spanContext.isSampled()) {
             return Collections.emptyMap();
         }
         Map<String, String> contextData = new HashMap<>(2);

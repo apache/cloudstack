@@ -18,6 +18,7 @@
 package com.cloud.api.query;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -28,6 +29,7 @@ import static org.mockito.Mockito.when;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -50,6 +52,7 @@ import org.apache.cloudstack.api.response.DetailOptionsResponse;
 import org.apache.cloudstack.api.response.EventResponse;
 import org.apache.cloudstack.api.response.HostResponse;
 import org.apache.cloudstack.api.response.HostTagResponse;
+import org.apache.cloudstack.api.response.AsyncJobResponse;
 import org.apache.cloudstack.api.response.ListResponse;
 import org.apache.cloudstack.api.response.ObjectStoreResponse;
 import org.apache.cloudstack.api.response.UserResponse;
@@ -61,6 +64,8 @@ import org.apache.cloudstack.storage.datastore.db.ObjectStoreDao;
 import org.apache.cloudstack.storage.datastore.db.ObjectStoreVO;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
+import org.apache.cloudstack.framework.jobs.dao.AsyncJobDao;
+import org.apache.cloudstack.framework.jobs.impl.JobTraceContext;
 import org.apache.commons.collections.CollectionUtils;
 import org.junit.Assert;
 import org.junit.Before;
@@ -78,6 +83,7 @@ import com.cloud.api.ApiDBUtils;
 import com.cloud.api.query.dao.TemplateJoinDao;
 import com.cloud.api.query.dao.UserAccountJoinDao;
 import com.cloud.api.query.dao.UserVmJoinDao;
+import com.cloud.api.query.vo.AsyncJobJoinVO;
 import com.cloud.api.query.vo.EventJoinVO;
 import com.cloud.api.query.vo.TemplateJoinVO;
 import com.cloud.api.query.vo.UserAccountJoinVO;
@@ -206,6 +212,9 @@ public class QueryManagerImplTest {
 
     @Mock
     DomainManager domainManager;
+
+    @Mock
+    AsyncJobDao asyncJobDao;
 
     private AccountVO account;
     private UserVO user;
@@ -943,5 +952,36 @@ public class QueryManagerImplTest {
         queryManagerImplSpy.createNicSearchBuilder(1L, false);
 
         verify(nicSearch).join(Mockito.eq("vpc"), Mockito.eq(networkSearch), Mockito.<Object>any(), Mockito.<Object>any(), Mockito.<JoinBuilder.JoinType>any());
+    }
+
+    @Test
+    public void setTraceIdsReadsOnlyTheStoredContextOfEachJob() {
+        AsyncJobJoinVO traced = mock(AsyncJobJoinVO.class);
+        when(traced.getId()).thenReturn(1L);
+        AsyncJobJoinVO untraced = mock(AsyncJobJoinVO.class);
+        when(untraced.getId()).thenReturn(2L);
+        AsyncJobJoinVO noContext = mock(AsyncJobJoinVO.class);
+        when(noContext.getId()).thenReturn(3L);
+        Map<Long, String> contexts = new HashMap<>();
+        contexts.put(1L, "{\"traceparent\":\"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\"}");
+        contexts.put(2L, "{\"traceid\":\"request-trace\"}");
+        when(asyncJobDao.getContextJsonsByIds(Arrays.asList(1L, 2L, 3L))).thenReturn(contexts);
+        List<AsyncJobResponse> responses = Arrays.asList(new AsyncJobResponse(), new AsyncJobResponse(), new AsyncJobResponse());
+
+        queryManagerImplSpy.setTraceIds(Arrays.asList(traced, untraced, noContext), responses);
+
+        assertEquals("4bf92f3577b34da6a3ce929d0e0e4736", responses.get(0).getTraceId());
+        assertEquals(JobTraceContext.responseTraceIdOf(contexts.get(1L)), responses.get(0).getTraceId());
+        assertEquals("request-trace", responses.get(1).getTraceId());
+        assertNull(responses.get(2).getTraceId());
+        Mockito.verify(asyncJobDao, Mockito.times(1)).getContextJsonsByIds(Mockito.anyCollection());
+        Mockito.verify(asyncJobDao, Mockito.never()).findById(Mockito.anyLong());
+    }
+
+    @Test
+    public void setTraceIdsDoesNotQueryForAnEmptyPage() {
+        queryManagerImplSpy.setTraceIds(new ArrayList<>(), new ArrayList<>());
+
+        Mockito.verifyNoInteractions(asyncJobDao);
     }
 }

@@ -28,11 +28,15 @@ import java.util.Map;
 import java.util.UUID;
 import javax.servlet.FilterConfig;
 import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletResponse;
 import javax.servlet.Filter;
 import javax.servlet.FilterChain;
 import javax.servlet.ServletException;
 import javax.servlet.ServletRequest;
 import javax.servlet.ServletResponse;
+
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
 
 public class ApiTraceFilter implements Filter {
 
@@ -40,6 +44,8 @@ public class ApiTraceFilter implements Filter {
     private static final int MAX_TRACE_ID_LENGTH = 128;
     /** MDC key of the log context id (LogContext's, which keeps it private). */
     static final String LOG_CONTEXT_ID = "logcontextid";
+    /** W3C Trace Context Level 2 response header: version-traceid-spanid-flags of the request's span. */
+    static final String TRACERESPONSE_HEADER = "traceresponse";
 
     @Override
     public void init(FilterConfig filterConfig) throws ServletException {
@@ -60,11 +66,23 @@ public class ApiTraceFilter implements Filter {
         try {
             HttpServletRequest httpReq = (HttpServletRequest) request;
             String traceId = sanitizeTraceId(httpReq.getHeader(LogContext.TRACEID_KEY));
+            // Without a caller-supplied id, use the OpenTelemetry trace id of the request (when the Java agent
+            // is attached), so the log lines, async_job.context and the trace backend share one id.
+            SpanContext span = Span.current().getSpanContext();
             if (StringUtils.isBlank(traceId)) {
-                traceId = UUID.randomUUID().toString();
+                traceId = span.isSampled() ? span.getTraceId() : UUID.randomUUID().toString();
             }
 
             logContext.putContextParameter(LogContext.TRACEID_KEY, traceId);
+            // set before the chain runs: once the response is committed headers can no longer be added
+            if (response instanceof HttpServletResponse) {
+                HttpServletResponse httpResp = (HttpServletResponse) response;
+                httpResp.setHeader(LogContext.TRACEID_KEY, traceId);
+                if (span.isValid()) {
+                    httpResp.setHeader(TRACERESPONSE_HEADER,
+                            "00-" + span.getTraceId() + "-" + span.getSpanId() + "-" + span.getTraceFlags().asHex());
+                }
+            }
             chain.doFilter(request, response);
         } finally {
             logContext.removeContextParameter(LogContext.TRACEID_KEY);

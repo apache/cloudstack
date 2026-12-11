@@ -34,6 +34,13 @@ import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mockito;
 
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
+import io.opentelemetry.api.trace.TraceFlags;
+import io.opentelemetry.api.trace.TraceState;
+import io.opentelemetry.context.Context;
+import io.opentelemetry.context.Scope;
+
 /**
  * The filter runs on pooled Jetty threads: whatever it leaves in the log context is seen by the next request
  * on that thread (and, with the inheritable MDC, by any thread that one spawns).
@@ -129,5 +136,72 @@ public class ApiTraceFilterTest {
         filter.doFilter(request, response, (req, res) -> seen.set(ThreadContext.get(LogContext.TRACEID_KEY)));
         Assert.assertNotNull(seen.get());
         Assert.assertFalse(seen.get().contains("\n"));
+    }
+
+    private static final String OTEL_TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
+    private static final String OTEL_SPAN_ID = "00f067aa0ba902b7";
+
+    /** The request span the OpenTelemetry Java agent's servlet instrumentation makes current. */
+    private static Scope requestSpan(TraceFlags flags) {
+        return Context.root()
+                .with(Span.wrap(SpanContext.create(OTEL_TRACE_ID, OTEL_SPAN_ID, flags, TraceState.getDefault())))
+                .makeCurrent();
+    }
+
+    @Test
+    public void withoutCallerTraceIdTheOpenTelemetryTraceIdIsUsedAndReturned() throws Exception {
+        AtomicReference<String> seen = new AtomicReference<>();
+        try (Scope ignored = requestSpan(TraceFlags.getSampled())) {
+            filter.doFilter(request, response, (req, res) -> seen.set(ThreadContext.get(LogContext.TRACEID_KEY)));
+        }
+        Assert.assertEquals(OTEL_TRACE_ID, seen.get());
+        Mockito.verify(response).setHeader(LogContext.TRACEID_KEY, OTEL_TRACE_ID);
+        Mockito.verify(response).setHeader(ApiTraceFilter.TRACERESPONSE_HEADER, "00-" + OTEL_TRACE_ID + "-" + OTEL_SPAN_ID + "-01");
+        Assert.assertEquals(new HashMap<>(), mdc());
+    }
+
+    @Test
+    public void callerTraceIdIsKeptAndTheTraceResponseStillPointsToTheTrace() throws Exception {
+        Mockito.when(request.getHeader(LogContext.TRACEID_KEY)).thenReturn("caller-trace-1");
+        try (Scope ignored = requestSpan(TraceFlags.getDefault())) {
+            filter.doFilter(request, response, (req, res) -> { });
+        }
+        Mockito.verify(response).setHeader(LogContext.TRACEID_KEY, "caller-trace-1");
+        Mockito.verify(response).setHeader(ApiTraceFilter.TRACERESPONSE_HEADER, "00-" + OTEL_TRACE_ID + "-" + OTEL_SPAN_ID + "-00");
+    }
+
+    @Test
+    public void notSampledRequestGetsARandomTraceIdBecauseItsTraceIsNeverExported() throws Exception {
+        AtomicReference<String> seen = new AtomicReference<>();
+        try (Scope ignored = requestSpan(TraceFlags.getDefault())) {
+            filter.doFilter(request, response, (req, res) -> seen.set(ThreadContext.get(LogContext.TRACEID_KEY)));
+        }
+        Assert.assertNotNull(seen.get());
+        Assert.assertNotEquals(OTEL_TRACE_ID, seen.get());
+        Mockito.verify(response).setHeader(ApiTraceFilter.TRACERESPONSE_HEADER, "00-" + OTEL_TRACE_ID + "-" + OTEL_SPAN_ID + "-00");
+    }
+
+    @Test
+    public void withoutAnActiveSpanARandomTraceIdIsReturnedAndNoTraceResponse() throws Exception {
+        AtomicReference<String> seen = new AtomicReference<>();
+        filter.doFilter(request, response, (req, res) -> seen.set(ThreadContext.get(LogContext.TRACEID_KEY)));
+        Assert.assertNotNull(seen.get());
+        Assert.assertNotEquals(OTEL_TRACE_ID, seen.get());
+        Mockito.verify(response).setHeader(LogContext.TRACEID_KEY, seen.get());
+        Mockito.verify(response, Mockito.never()).setHeader(Mockito.eq(ApiTraceFilter.TRACERESPONSE_HEADER), Mockito.anyString());
+    }
+
+    @Test
+    public void headersAreSetBeforeTheChainCommitsTheResponse() throws Exception {
+        AtomicReference<Boolean> setBeforeChain = new AtomicReference<>(false);
+        filter.doFilter(request, response, (req, res) -> {
+            try {
+                Mockito.verify(response).setHeader(Mockito.eq(LogContext.TRACEID_KEY), Mockito.anyString());
+                setBeforeChain.set(true);
+            } catch (AssertionError e) {
+                setBeforeChain.set(false);
+            }
+        });
+        Assert.assertTrue(setBeforeChain.get());
     }
 }
