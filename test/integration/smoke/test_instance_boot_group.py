@@ -28,10 +28,12 @@ from marvin.lib.common import (get_domain,
                                get_zone,
                                get_template)
 from marvin.lib.utils import (random_gen)
+from marvin.lib.decoratorGenerators import skipTestIf
 from marvin.cloudstackException import CloudstackAPIException
 from marvin.codes import FAILED
 from nose.plugins.attrib import attr
 import logging
+import threading
 import time
 
 _multiprocess_shared_ = True
@@ -50,6 +52,11 @@ class TestInstanceBootGroup(cloudstackTestCase):
         cls.domain = get_domain(cls.apiclient)
         cls.zone = get_zone(cls.apiclient, testClient.getZoneForTests())
         cls.hypervisor = testClient.getHypervisorInfo()
+        # Ping/PortCheck rules dispatch a script-execution command to the VR's host agent; the
+        # simulator hypervisor has no handler for it and always answers "unsupported", which the
+        # readiness checker correctly treats as NotReady rather than erroring out -- so these
+        # rules can never become Ready on the simulator, not even when everything is healthy.
+        cls.hypervisorIsSimulator = cls.hypervisor.lower() == 'simulator'
 
         cls.template = get_template(
             cls.apiclient,
@@ -247,6 +254,7 @@ class TestInstanceBootGroup(cloudstackTestCase):
         self.assertEqual(vm2.state, 'Stopped', "Check tier1 VM is Stopped after boot group stop")
 
     @attr(tags=["advanced", "advancedns"], required_hardware="false")
+    @skipTestIf("hypervisorIsSimulator")
     def test_04_readiness_cache_invalidated_on_out_of_band_restart(self):
         """Regression test for InstanceBootGroupVmStateListener: once a member is Ready,
         restarting its VM directly (outside boot group orchestration) must invalidate the
@@ -308,3 +316,275 @@ class TestInstanceBootGroup(cloudstackTestCase):
 
         with self.assertRaises(CloudstackAPIException):
             boot_group2.addMember(self.apiclient, order=0, virtualmachineid=vm.id)
+
+    @attr(tags=["advanced", "advancedns"], required_hardware="false")
+    @skipTestIf("hypervisorIsSimulator")
+    def test_06_boot_group_readiness_gates_the_next_tier(self):
+        """A tier with a readiness rule attached must report Ready before the next tier is
+        started; the later tier's VM is observed still Stopped at least once while the
+        earlier tier is not yet Ready, then both end up Running"""
+
+        if self.zone.networktype.lower() != 'advanced':
+            self.skipTest("Ping readiness rule requires an advanced zone with a virtual router")
+
+        vm1 = self.deployTestVm("smoke-boot-gate-tier0")
+        vm2 = self.deployTestVm("smoke-boot-gate-tier1")
+        boot_group = self.createTestBootGroup("smoke-boot-gate-group")
+        boot_group.addMember(self.apiclient, order=0, virtualmachineid=vm1.id)
+        boot_group.addMember(self.apiclient, order=1, virtualmachineid=vm2.id)
+        InstanceBootGroupReadinessRule.create(
+            self.apiclient,
+            bootgroupid=boot_group.id,
+            ruletype="Ping",
+            virtualmachineid=vm1.id
+        )
+
+        vm1.stop(self.apiclient, forced=True)
+        vm2.stop(self.apiclient, forced=True)
+
+        # startInstanceBootGroup blocks its caller until the entire multi-tier sequence
+        # finishes, so the only way to observe tier1 still held back mid-sequence is to poll
+        # concurrently from another thread while it runs.
+        start_result = {"error": None}
+
+        def _start():
+            try:
+                boot_group.start(self.apiclient)
+            except Exception as e:
+                start_result["error"] = e
+
+        start_thread = threading.Thread(target=_start)
+        start_thread.start()
+
+        observed_tier1_stopped_before_ready = False
+        waited = 0
+        timeout = 180
+        interval = 3
+        while start_thread.is_alive() and waited <= timeout:
+            members = InstanceBootGroup.listMembers(self.apiclient, bootgroupid=boot_group.id, details=["readiness"])
+            tier0_member = next((m for m in members if m.memberid == vm1.id), None)
+            vm2_current = VirtualMachine.list(self.apiclient, id=vm2.id)[0]
+            if tier0_member is not None and tier0_member.readinessstatus != "Ready" and vm2_current.state == 'Stopped':
+                observed_tier1_stopped_before_ready = True
+            time.sleep(interval)
+            waited += interval
+        start_thread.join(timeout=60)
+
+        self.assertFalse(start_thread.is_alive(), "Check the boot group start completed within the timeout")
+        self.assertIsNone(start_result["error"], "Check the boot group start did not fail: %s" % start_result["error"])
+        self.assertTrue(
+            observed_tier1_stopped_before_ready,
+            "Check tier1 VM was observed Stopped while tier0 was not yet Ready"
+        )
+        vm1 = VirtualMachine.list(self.apiclient, id=vm1.id)[0]
+        vm2 = VirtualMachine.list(self.apiclient, id=vm2.id)[0]
+        self.assertEqual(vm1.state, 'Running', "Check tier0 VM is Running")
+        self.assertEqual(vm2.state, 'Running', "Check tier1 VM eventually started once tier0 was Ready")
+
+    @attr(tags=["advanced", "advancedns"], required_hardware="false")
+    @skipTestIf("hypervisorIsSimulator")
+    def test_07_failing_readiness_check_halts_tier_and_skips_later_tiers(self):
+        """A readiness check that never passes must halt the group once its retry budget is
+        exhausted (not instantly, not forever), and a later tier must never start"""
+
+        if self.zone.networktype.lower() != 'advanced':
+            self.skipTest("PortCheck readiness rule requires an advanced zone with a virtual router")
+
+        vm1 = self.deployTestVm("smoke-boot-fail-tier0")
+        vm2 = self.deployTestVm("smoke-boot-fail-tier1")
+        boot_group = InstanceBootGroup.create(
+            self.apiclient,
+            name="-".join(["smoke-boot-fail-group", random_gen()]),
+            description="smoke test boot group",
+            account=self.account.name,
+            domainid=self.account.domainid,
+            readinessattempttimeoutseconds=60,
+            readinessmaxretryattempts=1,
+            readinessinitialdelayseconds=5
+        )
+        self.cleanup.append(boot_group)
+        boot_group.addMember(self.apiclient, order=0, virtualmachineid=vm1.id)
+        boot_group.addMember(self.apiclient, order=1, virtualmachineid=vm2.id)
+        InstanceBootGroupReadinessRule.create(
+            self.apiclient,
+            bootgroupid=boot_group.id,
+            ruletype="PortCheck",
+            virtualmachineid=vm1.id,
+            details={"port": "1"}
+        )
+
+        vm1.stop(self.apiclient, forced=True)
+        vm2.stop(self.apiclient, forced=True)
+
+        # A direct VM member that exhausts its readiness retries halts the whole tier wait and
+        # fails the startInstanceBootGroup job itself (it doesn't just leave the member sitting
+        # in a queryable NotReady state forever) -- so the job is expected to fail here, not
+        # merely "not become Ready". Marvin surfaces a failed async job as a plain Exception
+        # whose message is "Job failed: <job result>" (see test_extension_custom_action_lifecycle.py
+        # for the same pattern), not marvin.codes.FAILED and not CloudstackAPIException.
+        try:
+            boot_group.start(self.apiclient)
+            self.fail("Check the boot group start job failed instead of completing normally")
+        except Exception as e:
+            msg = str(e)
+            self.assertTrue(msg.startswith("Job failed"), "Check the failure was the async job itself, not something else: %s" % msg)
+            # With maxRetryAttempts=1 the per-VM exhaustion check and the tier's own overall
+            # maxWaitMs deadline land on the exact same instant (no spare retry leaves any slack
+            # between them), so either message is a legitimate, race-dependent way for this to
+            # surface -- both mean the same thing: the job failed once the retry/timeout budget
+            # was exhausted, not instantly and not forever.
+            self.assertTrue(
+                "failed readiness after" in msg or "did not become ready within the maximum wait" in msg,
+                "Check the job failed for the expected reason (exhausted readiness retries): %s" % msg
+            )
+
+        vm1 = VirtualMachine.list(self.apiclient, id=vm1.id)[0]
+        self.assertEqual(vm1.state, 'Running', "Check tier0 VM did start; only its readiness check kept failing")
+
+        members = InstanceBootGroup.listMembers(self.apiclient, bootgroupid=boot_group.id, details=["readiness"])
+        tier0_member = next((m for m in members if m.memberid == vm1.id), None)
+        self.assertIsNotNone(tier0_member, "Check tier0 member is listed")
+        self.assertNotEqual(tier0_member.readinessstatus, "Ready", "Check tier0 member's PortCheck rule is still failing")
+
+        vm2 = VirtualMachine.list(self.apiclient, id=vm2.id)[0]
+        self.assertEqual(vm2.state, 'Stopped', "Check tier1 VM was never started since the tier0 wait halted")
+
+    @attr(tags=["advanced", "advancedns", "smoke", "basic"], required_hardware="false")
+    def test_08_quorum_threshold_pass_and_fail(self):
+        """A MemberQuorum rule must let the group proceed once its threshold is met, and must
+        report Error (not hang forever) once the threshold can no longer possibly be met"""
+
+        vm1 = self.deployTestVm("smoke-boot-quorum-a")
+        vm2 = self.deployTestVm("smoke-boot-quorum-b")
+        group = InstanceGroup.create(
+            self.apiclient,
+            name="smoke-boot-quorum-grp",
+            account=self.account.name,
+            domainid=self.account.domainid
+        )
+        self.cleanup.append(group)
+        vm1.update(self.apiclient, group=group.name)
+        vm2.update(self.apiclient, group=group.name)
+
+        boot_group = self.createTestBootGroup("smoke-boot-quorum-group")
+        boot_group.addMember(self.apiclient, order=0, instancegroupid=group.id)
+        rule = InstanceBootGroupReadinessRule.create(
+            self.apiclient,
+            bootgroupid=boot_group.id,
+            ruletype="MemberQuorum",
+            instancegroupid=group.id,
+            details={"threshold_type": "COUNT", "threshold_value": "1"}
+        )
+
+        vm1.stop(self.apiclient, forced=True)
+        vm2.stop(self.apiclient, forced=True)
+        boot_group.start(self.apiclient)
+
+        members = self.waitForMemberReadinessStatus(boot_group, "Ready", timeout=180, interval=5)
+        group_member = next((m for m in members if m.memberid == group.id), None)
+        self.assertIsNotNone(group_member, "Check instance group member is listed")
+        self.assertEqual(group_member.readinessstatus, "Ready", "Check quorum (COUNT=1 of 2) was met")
+
+        rule.update(self.apiclient, details={"threshold_type": "COUNT", "threshold_value": "3"})
+        vm1.stop(self.apiclient, forced=True)
+        vm2.stop(self.apiclient, forced=True)
+
+        # An InstanceGroup member whose quorum is mathematically unreachable (COUNT=3 of only 2
+        # members) halts the tier wait and fails the start job, the same as the direct-VM halt
+        # case in test_07, instead of leaving it to hang in NotReady forever.
+        try:
+            boot_group.start(self.apiclient)
+            self.fail("Check the boot group start job failed instead of completing normally")
+        except Exception as e:
+            msg = str(e)
+            self.assertTrue(msg.startswith("Job failed"), "Check the failure was the async job itself, not something else: %s" % msg)
+            self.assertIn("failed its own readiness rules", msg, "Check the job failed for the expected reason (unreachable quorum)")
+
+        members = InstanceBootGroup.listMembers(self.apiclient, bootgroupid=boot_group.id, details=["readiness"])
+        group_member = next((m for m in members if m.memberid == group.id), None)
+        self.assertIsNotNone(group_member, "Check instance group member is listed")
+        self.assertEqual(
+            group_member.readinessstatus, "Error",
+            "Check an unreachable quorum (COUNT=3 of 2 members) is reported as Error, not an endless NotReady"
+        )
+
+    @attr(tags=["advanced", "advancedns", "smoke", "basic"], required_hardware="false")
+    def test_09_member_and_rule_cleanup_cascades_on_delete(self):
+        """Removing a member, and deleting the whole boot group, must also delete that
+        member's readiness rule(s) -- no orphaned rules left behind"""
+
+        vm = self.deployTestVm("smoke-boot-cleanup-vm")
+        group = InstanceGroup.create(
+            self.apiclient,
+            name="smoke-boot-cleanup-grp",
+            account=self.account.name,
+            domainid=self.account.domainid
+        )
+        self.cleanup.append(group)
+
+        boot_group = self.createTestBootGroup("smoke-boot-cleanup-group")
+        boot_group.addMember(self.apiclient, order=0, virtualmachineid=vm.id)
+        group_member = boot_group.addMember(self.apiclient, order=1, instancegroupid=group.id)
+
+        InstanceBootGroupReadinessRule.create(
+            self.apiclient, bootgroupid=boot_group.id, ruletype="Ping", virtualmachineid=vm.id
+        )
+        InstanceBootGroupReadinessRule.create(
+            self.apiclient, bootgroupid=boot_group.id, ruletype="MemberQuorum", instancegroupid=group.id,
+            details={"threshold_type": "COUNT", "threshold_value": "1"}
+        )
+
+        group_member.delete(self.apiclient)
+        rules = InstanceBootGroupReadinessRule.list(self.apiclient, bootgroupid=boot_group.id, instancegroupid=group.id)
+        self.assertTrue(
+            rules is None or len(rules) == 0,
+            "Check the instance group member's readiness rule was deleted along with the membership"
+        )
+        rules = InstanceBootGroupReadinessRule.list(self.apiclient, bootgroupid=boot_group.id, virtualmachineid=vm.id)
+        self.assertEqual(len(rules), 1, "Check the VM member's readiness rule is untouched")
+
+        boot_group_id = boot_group.id
+        boot_group.delete(self.apiclient)
+        self.cleanup.remove(boot_group)
+        with self.assertRaises(CloudstackAPIException):
+            InstanceBootGroupReadinessRule.list(self.apiclient, bootgroupid=boot_group_id, virtualmachineid=vm.id)
+
+    @attr(tags=["advanced", "advancedns", "smoke", "basic"], required_hardware="false")
+    def test_10_boot_group_is_isolated_between_accounts(self):
+        """Another account in the same domain cannot see, modify, start/stop, or attach
+        readiness rules to a boot group (or its members) that it does not own"""
+
+        vm = self.deployTestVm("smoke-boot-isolation-vm")
+        boot_group = self.createTestBootGroup("smoke-boot-isolation-group")
+        member = boot_group.addMember(self.apiclient, order=0, virtualmachineid=vm.id)
+
+        other_account = Account.create(
+            self.apiclient,
+            self.services["account"],
+            domainid=self.domain.id
+        )
+        self.cleanup.append(other_account)
+        other_apiclient = self.testClient.getUserApiClient(
+            UserName=other_account.name,
+            DomainName=self.domain.name
+        )
+
+        other_groups = InstanceBootGroup.list(other_apiclient, listall=True)
+        other_group_ids = [g.id for g in other_groups] if other_groups else []
+        self.assertNotIn(boot_group.id, other_group_ids, "Check the other account cannot list this boot group")
+
+        with self.assertRaises(CloudstackAPIException):
+            boot_group.addMember(other_apiclient, order=1, virtualmachineid=vm.id)
+        with self.assertRaises(CloudstackAPIException):
+            boot_group.start(other_apiclient)
+        with self.assertRaises(CloudstackAPIException):
+            boot_group.stop(other_apiclient)
+        with self.assertRaises(CloudstackAPIException):
+            boot_group.delete(other_apiclient)
+        with self.assertRaises(CloudstackAPIException):
+            InstanceBootGroupReadinessRule.create(
+                other_apiclient,
+                bootgroupid=boot_group.id,
+                ruletype="Ping",
+                virtualmachineid=member.memberid
+            )

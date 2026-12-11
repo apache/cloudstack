@@ -33,7 +33,9 @@ import com.cloud.vm.InstanceGroupVMMapVO;
 import com.cloud.vm.UserVmManager;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.dao.InstanceBootGroupMemberDao;
+import com.cloud.vm.dao.InstanceBootGroupReadinessCheckResultDao;
 import com.cloud.vm.dao.InstanceBootGroupReadinessRuleDao;
+import com.cloud.vm.dao.InstanceBootGroupReadinessRuleDetailsDao;
 import com.cloud.vm.dao.InstanceGroupVMMapDao;
 import com.cloud.vm.dao.UserVmDao;
 
@@ -65,6 +67,12 @@ public class InstanceBootGroupMembershipGuard {
 
     @Inject
     private InstanceBootGroupReadinessRuleDao instanceBootGroupReadinessRuleDao;
+
+    @Inject
+    private InstanceBootGroupReadinessRuleDetailsDao instanceBootGroupReadinessRuleDetailsDao;
+
+    @Inject
+    private InstanceBootGroupReadinessCheckResultDao instanceBootGroupReadinessCheckResultDao;
 
     /**
      * Rejects a VM that is a VNF appliance, currently in any AutoScale VM group, or already an
@@ -179,7 +187,27 @@ public class InstanceBootGroupMembershipGuard {
     public void removeInstanceGroupBootGroupMembershipIfPresent(long instanceGroupId) {
         InstanceBootGroupMemberVO member = instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.InstanceGroup, instanceGroupId);
         if (member != null) {
+            for (InstanceBootGroupReadinessRuleVO rule : instanceBootGroupReadinessRuleDao.listByItem(
+                    member.getBootGroupId(), InstanceBootGroupMember.MemberType.InstanceGroup, instanceGroupId)) {
+                cascadeDeleteReadinessRule(rule);
+            }
+            // A child VM can also carry its own direct VM-targeted rule (legitimate per
+            // validateItemBelongsToBootGroup); without this it would be orphaned, since the loop
+            // above only covers rules attached to the InstanceGroup item itself. Caller must resolve
+            // these members before expunging the group_vm_map rows this id depends on.
+            for (InstanceGroupVMMapVO mapping : instanceGroupVMMapDao.listByGroupId(instanceGroupId)) {
+                for (InstanceBootGroupReadinessRuleVO rule : instanceBootGroupReadinessRuleDao.listByItem(
+                        member.getBootGroupId(), InstanceBootGroupMember.MemberType.VirtualMachine, mapping.getInstanceId())) {
+                    cascadeDeleteReadinessRule(rule);
+                }
+            }
             instanceBootGroupMemberDao.expunge(member.getId());
         }
+    }
+
+    private void cascadeDeleteReadinessRule(InstanceBootGroupReadinessRuleVO rule) {
+        instanceBootGroupReadinessRuleDetailsDao.removeDetails(rule.getId());
+        instanceBootGroupReadinessCheckResultDao.deleteByRuleId(rule.getId());
+        instanceBootGroupReadinessRuleDao.remove(rule.getId());
     }
 }

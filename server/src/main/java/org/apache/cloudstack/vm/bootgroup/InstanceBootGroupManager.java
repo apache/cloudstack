@@ -17,6 +17,8 @@
 
 package org.apache.cloudstack.vm.bootgroup;
 
+import java.util.List;
+
 import com.cloud.utils.component.Manager;
 
 /**
@@ -29,7 +31,12 @@ public interface InstanceBootGroupManager extends Manager {
 
     void startInstanceBootGroup(InstanceBootGroupVO group);
 
-    void stopInstanceBootGroup(InstanceBootGroupVO group, boolean forced);
+    /**
+     * @return a failure message for every member that could not actually be stopped (e.g. host
+     *         unreachable); empty if every member stopped cleanly. Stop still continues through
+     *         every tier regardless, per its own documented contract — this is informational.
+     */
+    List<String> stopInstanceBootGroup(InstanceBootGroupVO group, boolean forced);
 
     void rebootInstanceBootGroup(InstanceBootGroupVO group, boolean forced);
 }

@@ -17,6 +17,8 @@
 
 package org.apache.cloudstack.vm.bootgroup;
 
+import java.util.List;
+
 import org.apache.cloudstack.api.command.user.bootgroup.AddMemberToInstanceBootGroupCmd;
 import org.apache.cloudstack.api.command.user.bootgroup.CreateInstanceBootGroupCmd;
 import org.apache.cloudstack.api.command.user.bootgroup.CreateInstanceBootGroupReadinessRuleCmd;
@@ -38,6 +40,8 @@ import org.apache.cloudstack.api.response.InstanceBootGroupResponse;
 import org.apache.cloudstack.api.response.ListResponse;
 import org.apache.cloudstack.vm.bootgroup.readiness.InstanceBootGroupReadinessRule;
 
+import com.cloud.utils.Pair;
+
 public interface InstanceBootGroupService {
 
     InstanceBootGroup createInstanceBootGroup(CreateInstanceBootGroupCmd cmd);
@@ -58,11 +62,23 @@ public interface InstanceBootGroupService {
 
     InstanceBootGroup startInstanceBootGroup(StartInstanceBootGroupCmd cmd);
 
-    InstanceBootGroup stopInstanceBootGroup(StopInstanceBootGroupCmd cmd);
+    /**
+     * @return the stopped group, paired with a failure message for every member that could not
+     *         actually be stopped (e.g. host unreachable); the list is empty when every member
+     *         stopped cleanly.
+     */
+    Pair<InstanceBootGroup, List<String>> stopInstanceBootGroup(StopInstanceBootGroupCmd cmd);
 
     InstanceBootGroup rebootInstanceBootGroup(RebootInstanceBootGroupCmd cmd);
 
     InstanceBootGroupResponse createInstanceBootGroupResponse(long id);
+
+    /**
+     * Same as {@link #createInstanceBootGroupResponse(long)}, additionally populating the
+     * response's failed-members list (e.g. from a {@link #stopInstanceBootGroup} result); pass an
+     * empty list when there's nothing to report.
+     */
+    InstanceBootGroupResponse createInstanceBootGroupResponse(long id, List<String> failedMembers);
 
     InstanceBootGroupMemberResponse createInstanceBootGroupMemberResponse(InstanceBootGroupMember member);
 
@@ -77,5 +93,14 @@ public interface InstanceBootGroupService {
     InstanceBootGroupReadinessRuleResponse createInstanceBootGroupReadinessRuleResponse(InstanceBootGroupReadinessRule rule);
 
     Long getInstanceBootGroupIdForMember(long memberId);
+
+    InstanceBootGroup findInstanceBootGroup(long id);
+
+    /**
+     * Deletes every instance boot group owned directly by this account (with the same cascade as
+     * {@link #deleteInstanceBootGroup}), called as part of account cleanup. Returns false if any
+     * group could not be fully cleaned up.
+     */
+    boolean deleteInstanceBootGroupsByAccount(long accountId);
 
 }

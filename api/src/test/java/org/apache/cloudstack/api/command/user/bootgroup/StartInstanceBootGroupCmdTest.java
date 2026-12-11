@@ -22,6 +22,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.lang.reflect.Field;
+
+import org.apache.cloudstack.api.ACL;
 import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.ServerApiException;
@@ -31,6 +34,7 @@ import org.apache.cloudstack.vm.bootgroup.InstanceBootGroup;
 import org.junit.Test;
 
 import com.cloud.event.EventTypes;
+import com.cloud.user.Account;
 import com.cloud.utils.exception.CloudRuntimeException;
 
 public class StartInstanceBootGroupCmdTest extends BaseBootGroupCmdTest {
@@ -51,7 +55,19 @@ public class StartInstanceBootGroupCmdTest extends BaseBootGroupCmdTest {
     @Test
     public void testGetEntityOwnerId() throws Exception {
         StartInstanceBootGroupCmd cmd = createCmd();
-        assertEquals(ACCOUNT_ID, cmd.getEntityOwnerId());
+        InstanceBootGroup group = mock(InstanceBootGroup.class);
+        when(group.getAccountId()).thenReturn(ACCOUNT_ID + 1);
+        when(instanceBootGroupService.findInstanceBootGroup(ENTITY_ID)).thenReturn(group);
+
+        assertEquals(ACCOUNT_ID + 1, cmd.getEntityOwnerId());
+    }
+
+    @Test
+    public void testGetEntityOwnerIdFallsBackToSystemWhenGroupNotFound() throws Exception {
+        StartInstanceBootGroupCmd cmd = createCmd();
+        when(instanceBootGroupService.findInstanceBootGroup(ENTITY_ID)).thenReturn(null);
+
+        assertEquals(Account.ACCOUNT_ID_SYSTEM, cmd.getEntityOwnerId());
     }
 
     @Test
@@ -59,6 +75,17 @@ public class StartInstanceBootGroupCmdTest extends BaseBootGroupCmdTest {
         StartInstanceBootGroupCmd cmd = createCmd();
         assertEquals(ApiCommandResourceType.InstanceBootGroup, cmd.getApiResourceType());
         assertEquals(Long.valueOf(ENTITY_ID), cmd.getApiResourceId());
+    }
+
+    /**
+     * Without a sync object, a start and a stop (or two starts) queued for the same boot group are
+     * never serialized against each other by the framework's job sync-queue.
+     */
+    @Test
+    public void testGetSyncObjIsKeyedOnTheBootGroupId() throws Exception {
+        StartInstanceBootGroupCmd cmd = createCmd();
+        assertNotNull(cmd.getSyncObjType());
+        assertEquals(Long.valueOf(ENTITY_ID), cmd.getSyncObjId());
     }
 
     @Test
@@ -114,5 +141,20 @@ public class StartInstanceBootGroupCmdTest extends BaseBootGroupCmdTest {
         StartInstanceBootGroupCmd cmd = createCmd();
         when(instanceBootGroupService.startInstanceBootGroup(cmd)).thenThrow(new CloudRuntimeException("cannot start"));
         cmd.execute();
+    }
+
+    /**
+     * Without an {@code @ACL} annotation on the {@code id} parameter, the framework's synchronous
+     * pre-queue ownership check never runs for this command — a caller can queue a start against
+     * ANY account's boot group id, and the real check only happens later, inside the async job.
+     * Fails now; should pass once {@code @ACL(accessType = AccessType.OperateEntry)} is added to
+     * the field.
+     */
+    @Test
+    public void testIdParameterHasAclAnnotation() throws Exception {
+        Field idField = StartInstanceBootGroupCmd.class.getDeclaredField("id");
+        assertNotNull("the 'id' parameter must be annotated with @ACL so the framework checks " +
+                "ownership of the target boot group before the start is queued, not just the caller's own account",
+                idField.getAnnotation(ACL.class));
     }
 }

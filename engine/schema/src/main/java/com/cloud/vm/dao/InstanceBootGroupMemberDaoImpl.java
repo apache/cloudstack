@@ -34,11 +34,17 @@ public class InstanceBootGroupMemberDaoImpl extends GenericDaoBase<InstanceBootG
     private final SearchBuilder<InstanceBootGroupMemberVO> bootGroupSearch;
     private final SearchBuilder<InstanceBootGroupMemberVO> bootGroupTypeSearch;
     private final SearchBuilder<InstanceBootGroupMemberVO> memberSearch;
+    private final SearchBuilder<InstanceBootGroupMemberVO> bootGroupOrderSearch;
 
     public InstanceBootGroupMemberDaoImpl() {
         bootGroupSearch = createSearchBuilder();
         bootGroupSearch.and("bootGroupId", bootGroupSearch.entity().getBootGroupId(), SearchCriteria.Op.EQ);
         bootGroupSearch.done();
+
+        bootGroupOrderSearch = createSearchBuilder();
+        bootGroupOrderSearch.and("bootGroupId", bootGroupOrderSearch.entity().getBootGroupId(), SearchCriteria.Op.EQ);
+        bootGroupOrderSearch.and("bootOrder", bootGroupOrderSearch.entity().getBootOrder(), SearchCriteria.Op.EQ);
+        bootGroupOrderSearch.done();
 
         bootGroupTypeSearch = createSearchBuilder();
         bootGroupTypeSearch.and("bootGroupId", bootGroupTypeSearch.entity().getBootGroupId(), SearchCriteria.Op.EQ);
@@ -66,10 +72,10 @@ public class InstanceBootGroupMemberDaoImpl extends GenericDaoBase<InstanceBootG
     }
 
     @Override
-    public List<InstanceBootGroupMemberVO> listByBootGroupIdAndEqualOrHigherOrder(long bootGroupId, int order) {
+    public List<InstanceBootGroupMemberVO> listByBootGroupIdAndHigherOrder(long bootGroupId, int order) {
         SearchBuilder<InstanceBootGroupMemberVO> bootGroupOrderSearch = createSearchBuilder();
         bootGroupOrderSearch.and("bootGroupId", bootGroupOrderSearch.entity().getBootGroupId(), SearchCriteria.Op.EQ);
-        bootGroupOrderSearch.and("bootOrder", bootGroupOrderSearch.entity().getBootOrder(), SearchCriteria.Op.GTEQ);
+        bootGroupOrderSearch.and("bootOrder", bootGroupOrderSearch.entity().getBootOrder(), SearchCriteria.Op.GT);
         bootGroupOrderSearch.done();
         SearchCriteria<InstanceBootGroupMemberVO> sc = bootGroupOrderSearch.create();
         sc.setParameters("bootGroupId", bootGroupId);
@@ -78,11 +84,22 @@ public class InstanceBootGroupMemberDaoImpl extends GenericDaoBase<InstanceBootG
     }
 
     @Override
+    public List<InstanceBootGroupMemberVO> listByBootGroupIdAndOrder(long bootGroupId, int order) {
+        SearchCriteria<InstanceBootGroupMemberVO> sc = bootGroupOrderSearch.create();
+        sc.setParameters("bootGroupId", bootGroupId);
+        sc.setParameters("bootOrder", order);
+        return listBy(sc, null);
+    }
+
+    @Override
     public List<InstanceBootGroupMemberVO> listByBootGroupIdAndOrderRange(long bootGroupId, int low, int high) {
+        // Exclusive at both ends: a sibling sitting exactly at either boundary order is sharing a
+        // tier with the member being inserted/moved there, not occupying a slot that needs to be
+        // vacated for it.
         SearchBuilder<InstanceBootGroupMemberVO> bootGroupOrderSearch = createSearchBuilder();
         bootGroupOrderSearch.and("bootGroupId", bootGroupOrderSearch.entity().getBootGroupId(), SearchCriteria.Op.EQ);
-        bootGroupOrderSearch.and("low", bootGroupOrderSearch.entity().getBootOrder(), SearchCriteria.Op.GTEQ);
-        bootGroupOrderSearch.and("high", bootGroupOrderSearch.entity().getBootOrder(), SearchCriteria.Op.LTEQ);
+        bootGroupOrderSearch.and("low", bootGroupOrderSearch.entity().getBootOrder(), SearchCriteria.Op.GT);
+        bootGroupOrderSearch.and("high", bootGroupOrderSearch.entity().getBootOrder(), SearchCriteria.Op.LT);
         bootGroupOrderSearch.done();
         SearchCriteria<InstanceBootGroupMemberVO> sc = bootGroupOrderSearch.create();
         sc.setParameters("bootGroupId", bootGroupId);

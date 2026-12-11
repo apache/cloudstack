@@ -3950,6 +3950,10 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     public boolean deleteVmGroup(long groupId) {
         InstanceGroupVO group = _vmGroupDao.findById(groupId);
         annotationDao.removeByEntityType(AnnotationService.EntityType.INSTANCE_GROUP.name(), group.getUuid());
+        // Don't leave a stale instance boot group member pointing at a group that no longer exists.
+        // Must run before the group_vm_map expunge below -- it still needs those rows to find this
+        // group's child VMs and cascade-delete their own direct readiness rules too.
+        instanceBootGroupMembershipGuard.removeInstanceGroupBootGroupMembershipIfPresent(groupId);
         // delete all the mappings from group_vm_map table
         List<InstanceGroupVMMapVO> groupVmMaps = _groupVMMapDao.listByGroupId(groupId);
         for (InstanceGroupVMMapVO groupMap : groupVmMaps) {
@@ -3957,8 +3961,6 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             sc.addAnd("instanceId", SearchCriteria.Op.EQ, groupMap.getInstanceId());
             _groupVMMapDao.expunge(sc);
         }
-        // don't leave a stale instance boot group member pointing at a group that no longer exists
-        instanceBootGroupMembershipGuard.removeInstanceGroupBootGroupMembershipIfPresent(groupId);
 
         if (_vmGroupDao.remove(groupId)) {
             return true;

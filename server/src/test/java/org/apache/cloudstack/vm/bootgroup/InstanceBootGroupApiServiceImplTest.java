@@ -82,6 +82,7 @@ import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
 import com.cloud.utils.db.Transaction;
 import com.cloud.utils.db.TransactionCallback;
+import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.InstanceGroupVMMapVO;
 import com.cloud.vm.InstanceGroupVO;
 import com.cloud.vm.UserVmVO;
@@ -156,6 +157,8 @@ public class InstanceBootGroupApiServiceImplTest {
         Mockito.lenient().when(callerMock.getDomainId()).thenReturn(DOMAIN_ID);
 
         doNothing().when(accountManager).checkAccess(any(Account.class), any(), eq(true), any());
+        // Default to lock always acquired -- tests exercising the "busy" rejection override this.
+        Mockito.lenient().when(instanceBootGroupDao.acquireInLockTable(anyLong(), anyInt())).thenReturn(mock(InstanceBootGroupVO.class));
     }
 
     @After
@@ -240,6 +243,36 @@ public class InstanceBootGroupApiServiceImplTest {
         verify(instanceBootGroupDetailsDao, never()).setDetail(eq(GROUP_ID), eq(InstanceBootGroupManagerImpl.ReadinessInitialDelaySeconds.key()), any());
     }
 
+    /**
+     * An attempt-timeout value below any usable floor (here 10s, well below a sane 60s minimum)
+     * must be rejected — today {@code setOrClearOverride} only rejects negative values, so any
+     * value >= 0 is accepted and persisted with no floor check. Fails now (10L is silently
+     * accepted) and should pass once a floor check is added for this key.
+     */
+    @Test(expected = InvalidParameterValueException.class)
+    public void testCreateInstanceBootGroupRejectsAttemptTimeoutBelowTheFloor() {
+        CreateInstanceBootGroupCmd cmd = mock(CreateInstanceBootGroupCmd.class);
+        when(cmd.getName()).thenReturn("group1");
+        when(cmd.getDescription()).thenReturn("desc");
+        when(cmd.getAccountName()).thenReturn("acct");
+        when(cmd.getDomainId()).thenReturn(DOMAIN_ID);
+        when(cmd.getProjectId()).thenReturn(null);
+        when(cmd.getReadinessAttemptTimeoutSeconds()).thenReturn(10L);
+
+        Account owner = mock(Account.class);
+        when(owner.getId()).thenReturn(ACCOUNT_ID);
+        when(owner.getDomainId()).thenReturn(DOMAIN_ID);
+        when(accountManager.finalizeOwner(callerMock, "acct", DOMAIN_ID, null)).thenReturn(owner);
+        when(instanceBootGroupDao.isNameInUse(ACCOUNT_ID, "group1")).thenReturn(false);
+        when(instanceBootGroupDao.persist(any(InstanceBootGroupVO.class))).thenAnswer(inv -> {
+            InstanceBootGroupVO vo = inv.getArgument(0);
+            ReflectionTestUtils.setField(vo, "id", GROUP_ID);
+            return vo;
+        });
+
+        service.createInstanceBootGroup(cmd);
+    }
+
     @Test(expected = InvalidParameterValueException.class)
     public void testCreateInstanceBootGroupNameInUseThrows() {
         CreateInstanceBootGroupCmd cmd = mock(CreateInstanceBootGroupCmd.class);
@@ -260,6 +293,8 @@ public class InstanceBootGroupApiServiceImplTest {
         when(cmd.getId()).thenReturn(GROUP_ID);
         InstanceBootGroupVO group = newGroup(GROUP_ID, "group1", ACCOUNT_ID);
         when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(group);
+        when(instanceBootGroupReadinessRuleDao.searchAndCountByBootGroupId(eq(GROUP_ID), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new com.cloud.utils.Pair<>(new ArrayList<>(), 0));
 
         try (MockedStatic<Transaction> transactionMock = Mockito.mockStatic(Transaction.class)) {
             transactionMock.when(() -> Transaction.execute(any(TransactionCallback.class))).thenAnswer(invocation -> {
@@ -275,6 +310,51 @@ public class InstanceBootGroupApiServiceImplTest {
         }
     }
 
+    /**
+     * Deleting a boot group must also delete any readiness rule(s) registered within it (on its
+     * members or on the group itself) — today only the member rows and the group row are removed,
+     * leaving rule rows dangling, pointing at a boot group that no longer exists. This fails now
+     * and should pass once the cascade is added.
+     */
+    @Test
+    public void testDeleteInstanceBootGroupAlsoDeletesTheGroupsReadinessRules() {
+        DeleteInstanceBootGroupCmd cmd = mock(DeleteInstanceBootGroupCmd.class);
+        when(cmd.getId()).thenReturn(GROUP_ID);
+        InstanceBootGroupVO group = newGroup(GROUP_ID, "group1", ACCOUNT_ID);
+        when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(group);
+        InstanceBootGroupReadinessRuleVO rule = newRule(RULE_ID, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, VM_ID,
+                InstanceBootGroupReadinessRule.RuleType.Ping, true, "rule1");
+        when(instanceBootGroupReadinessRuleDao.searchAndCountByBootGroupId(eq(GROUP_ID), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new com.cloud.utils.Pair<>(Collections.singletonList(rule), 1));
+
+        try (MockedStatic<Transaction> transactionMock = Mockito.mockStatic(Transaction.class)) {
+            transactionMock.when(() -> Transaction.execute(any(TransactionCallback.class))).thenAnswer(invocation -> {
+                TransactionCallback<Boolean> callback = invocation.getArgument(0);
+                return callback.doInTransaction(null);
+            });
+
+            service.deleteInstanceBootGroup(cmd);
+
+            verify(instanceBootGroupReadinessRuleDao).remove(RULE_ID);
+        }
+    }
+
+    /**
+     * A delete racing an in-progress start/stop/reboot on the same boot group must be refused, not
+     * silently proceed to remove rows out from under it -- it shares the same lock those operations
+     * hold for their duration.
+     */
+    @Test(expected = CloudRuntimeException.class)
+    public void testDeleteInstanceBootGroupRefusedWhileGroupIsLocked() {
+        DeleteInstanceBootGroupCmd cmd = mock(DeleteInstanceBootGroupCmd.class);
+        when(cmd.getId()).thenReturn(GROUP_ID);
+        InstanceBootGroupVO group = newGroup(GROUP_ID, "group1", ACCOUNT_ID);
+        when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(group);
+        when(instanceBootGroupDao.acquireInLockTable(eq(GROUP_ID), anyInt())).thenReturn(null);
+
+        service.deleteInstanceBootGroup(cmd);
+    }
+
     @Test(expected = InvalidParameterValueException.class)
     public void testDeleteInstanceBootGroupNotFound() {
         DeleteInstanceBootGroupCmd cmd = mock(DeleteInstanceBootGroupCmd.class);
@@ -282,6 +362,42 @@ public class InstanceBootGroupApiServiceImplTest {
         when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(null);
 
         service.deleteInstanceBootGroup(cmd);
+    }
+
+    @Test
+    public void testDeleteInstanceBootGroupsByAccountDeletesEveryGroupOwnedByTheAccount() {
+        InstanceBootGroupVO groupOne = newGroup(GROUP_ID, "group1", ACCOUNT_ID);
+        InstanceBootGroupVO groupTwo = newGroup(GROUP_ID + 1, "group2", ACCOUNT_ID);
+        when(instanceBootGroupDao.listByAccountId(ACCOUNT_ID)).thenReturn(Arrays.asList(groupOne, groupTwo));
+        when(instanceBootGroupReadinessRuleDao.searchAndCountByBootGroupId(eq(GROUP_ID), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new com.cloud.utils.Pair<>(new ArrayList<>(), 0));
+        when(instanceBootGroupReadinessRuleDao.searchAndCountByBootGroupId(eq(GROUP_ID + 1), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new com.cloud.utils.Pair<>(new ArrayList<>(), 0));
+
+        try (MockedStatic<Transaction> transactionMock = Mockito.mockStatic(Transaction.class)) {
+            transactionMock.when(() -> Transaction.execute(any(TransactionCallback.class))).thenAnswer(invocation -> {
+                TransactionCallback<Boolean> callback = invocation.getArgument(0);
+                return callback.doInTransaction(null);
+            });
+
+            boolean result = service.deleteInstanceBootGroupsByAccount(ACCOUNT_ID);
+
+            assertTrue(result);
+            verify(instanceBootGroupMemberDao).deleteByBootGroupId(GROUP_ID);
+            verify(instanceBootGroupDao).remove(GROUP_ID);
+            verify(instanceBootGroupMemberDao).deleteByBootGroupId(GROUP_ID + 1);
+            verify(instanceBootGroupDao).remove(GROUP_ID + 1);
+        }
+    }
+
+    @Test
+    public void testDeleteInstanceBootGroupsByAccountNoOpWhenAccountHasNoGroups() {
+        when(instanceBootGroupDao.listByAccountId(ACCOUNT_ID)).thenReturn(new ArrayList<>());
+
+        boolean result = service.deleteInstanceBootGroupsByAccount(ACCOUNT_ID);
+
+        assertTrue(result);
+        verify(instanceBootGroupDao, never()).remove(anyLong());
     }
 
     // ---------------------------------------------------------------- updateInstanceBootGroup
@@ -317,6 +433,7 @@ public class InstanceBootGroupApiServiceImplTest {
         UpdateInstanceBootGroupCmd cmd = mock(UpdateInstanceBootGroupCmd.class);
         when(cmd.getId()).thenReturn(GROUP_ID);
         when(cmd.getName()).thenReturn("samename");
+        when(cmd.getReadinessAttemptTimeoutSeconds()).thenReturn(null);
         InstanceBootGroupVO group = newGroup(GROUP_ID, "samename", ACCOUNT_ID);
         when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(group);
 
@@ -463,7 +580,7 @@ public class InstanceBootGroupApiServiceImplTest {
         when(userVmDao.findById(VM_ID)).thenReturn(vm);
         when(instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.VirtualMachine, VM_ID)).thenReturn(null);
         when(instanceBootGroupMemberDao.countByBootGroupId(GROUP_ID)).thenReturn(0);
-        when(instanceBootGroupMemberDao.listByBootGroupIdAndEqualOrHigherOrder(GROUP_ID, 0)).thenReturn(new ArrayList<>());
+        when(instanceBootGroupMemberDao.listByBootGroupIdAndHigherOrder(GROUP_ID, 0)).thenReturn(new ArrayList<>());
         when(instanceBootGroupMemberDao.persist(any(InstanceBootGroupMemberVO.class))).thenAnswer(inv -> inv.getArgument(0));
 
         InstanceBootGroupMember result = service.addMemberToInstanceBootGroup(cmd);
@@ -507,7 +624,7 @@ public class InstanceBootGroupApiServiceImplTest {
         when(instanceGroupDao.findById(INSTANCE_GROUP_ID)).thenReturn(instanceGroup);
         when(instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.InstanceGroup, INSTANCE_GROUP_ID)).thenReturn(null);
         when(instanceBootGroupMemberDao.countByBootGroupId(GROUP_ID)).thenReturn(0);
-        when(instanceBootGroupMemberDao.listByBootGroupIdAndEqualOrHigherOrder(GROUP_ID, 0)).thenReturn(new ArrayList<>());
+        when(instanceBootGroupMemberDao.listByBootGroupIdAndHigherOrder(GROUP_ID, 0)).thenReturn(new ArrayList<>());
         when(instanceBootGroupMemberDao.persist(any(InstanceBootGroupMemberVO.class))).thenAnswer(inv -> inv.getArgument(0));
 
         InstanceBootGroupMember result = service.addMemberToInstanceBootGroup(cmd);
@@ -621,7 +738,7 @@ public class InstanceBootGroupApiServiceImplTest {
     }
 
     @Test
-    public void testAddMemberToInstanceBootGroupShiftsCollidingSiblingsUp() {
+    public void testAddMemberToInstanceBootGroupShiftsOnlySiblingsAboveTheTargetOrder() {
         AddMemberToInstanceBootGroupCmd cmd = mock(AddMemberToInstanceBootGroupCmd.class);
         when(cmd.getId()).thenReturn(GROUP_ID);
         when(cmd.getOrder()).thenReturn(2);
@@ -637,17 +754,41 @@ public class InstanceBootGroupApiServiceImplTest {
         InstanceBootGroupMemberVO siblingAtOrder = newMember(2L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 12L, 2);
         InstanceBootGroupMemberVO siblingAbove = newMember(3L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 13L, 5);
         when(instanceBootGroupMemberDao.countByBootGroupId(GROUP_ID)).thenReturn(3);
-        when(instanceBootGroupMemberDao.listByBootGroupIdAndEqualOrHigherOrder(GROUP_ID, 2)).thenReturn(Arrays.asList(siblingAtOrder, siblingAbove));
+        when(instanceBootGroupMemberDao.listByBootGroupIdAndHigherOrder(GROUP_ID, 2)).thenReturn(Arrays.asList(siblingAbove));
         when(instanceBootGroupMemberDao.persist(any(InstanceBootGroupMemberVO.class))).thenAnswer(inv -> inv.getArgument(0));
 
         service.addMemberToInstanceBootGroup(cmd);
 
         verify(instanceBootGroupMemberDao, never()).update(eq(1L), any());
+        verify(instanceBootGroupMemberDao, never()).update(eq(2L), any());
         ArgumentCaptor<InstanceBootGroupMemberVO> captor = ArgumentCaptor.forClass(InstanceBootGroupMemberVO.class);
-        verify(instanceBootGroupMemberDao).update(eq(2L), captor.capture());
-        assertEquals(3, captor.getValue().getBootOrder());
         verify(instanceBootGroupMemberDao).update(eq(3L), captor.capture());
         assertEquals(6, captor.getValue().getBootOrder());
+        assertEquals("sibling already at the target order coexists instead of being bumped", 2, siblingAtOrder.getBootOrder());
+    }
+
+    @Test
+    public void testAddMemberToInstanceBootGroupCoexistsWithExistingMemberAtTheSameOrder() {
+        AddMemberToInstanceBootGroupCmd cmd = mock(AddMemberToInstanceBootGroupCmd.class);
+        when(cmd.getId()).thenReturn(GROUP_ID);
+        when(cmd.getOrder()).thenReturn(0);
+        when(cmd.getVirtualMachineId()).thenReturn(VM_ID);
+        when(cmd.getInstanceGroupId()).thenReturn(null);
+        InstanceBootGroupVO group = newGroup(GROUP_ID, "group1", ACCOUNT_ID);
+        when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(group);
+        UserVmVO vm = newVm(VM_ID, "vm1", "vm1host", ACCOUNT_ID, VirtualMachine.State.Running);
+        when(userVmDao.findById(VM_ID)).thenReturn(vm);
+        when(instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.VirtualMachine, VM_ID)).thenReturn(null);
+
+        InstanceBootGroupMemberVO existingSiblingAtSameOrder = newMember(1L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 11L, 0);
+        when(instanceBootGroupMemberDao.countByBootGroupId(GROUP_ID)).thenReturn(1);
+        when(instanceBootGroupMemberDao.listByBootGroupIdAndHigherOrder(GROUP_ID, 0)).thenReturn(new ArrayList<>());
+        when(instanceBootGroupMemberDao.persist(any(InstanceBootGroupMemberVO.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        service.addMemberToInstanceBootGroup(cmd);
+
+        verify(instanceBootGroupMemberDao, never()).update(eq(1L), any());
+        assertEquals("the existing sibling at the same order must not be displaced", 0, existingSiblingAtSameOrder.getBootOrder());
     }
 
     // ---------------------------------------------------------------- removeInstanceBootGroupMember
@@ -667,6 +808,31 @@ public class InstanceBootGroupApiServiceImplTest {
         verify(instanceBootGroupMemberDao).expunge(MEMBER_ID);
     }
 
+    /**
+     * Removing a boot-group member must also delete any readiness rule(s) registered directly on
+     * it — today only the member row itself is expunged, leaving the rule (and its
+     * details/results) dangling, pointing at a member that no longer exists. This fails now
+     * and should pass once the cascade is added, mirroring {@code deleteReadinessRule}'s own
+     * correct cascade in {@code InstanceBootGroupReadinessRuleManagerImpl}.
+     */
+    @Test
+    public void testRemoveInstanceBootGroupMemberAlsoDeletesTheMembersReadinessRules() {
+        RemoveInstanceBootGroupMemberCmd cmd = mock(RemoveInstanceBootGroupMemberCmd.class);
+        when(cmd.getId()).thenReturn(MEMBER_ID);
+        InstanceBootGroupMemberVO member = newMember(MEMBER_ID, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, VM_ID, 0);
+        when(instanceBootGroupMemberDao.findById(MEMBER_ID)).thenReturn(member);
+        InstanceBootGroupVO group = newGroup(GROUP_ID, "group1", ACCOUNT_ID);
+        when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(group);
+        InstanceBootGroupReadinessRuleVO rule = newRule(RULE_ID, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, VM_ID,
+                InstanceBootGroupReadinessRule.RuleType.Ping, true, "rule1");
+        when(instanceBootGroupReadinessRuleDao.listByItem(GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, VM_ID))
+                .thenReturn(Collections.singletonList(rule));
+
+        service.removeInstanceBootGroupMember(cmd);
+
+        verify(instanceBootGroupReadinessRuleDao).remove(RULE_ID);
+    }
+
     @Test(expected = InvalidParameterValueException.class)
     public void testRemoveInstanceBootGroupMemberNotFoundThrows() {
         RemoveInstanceBootGroupMemberCmd cmd = mock(RemoveInstanceBootGroupMemberCmd.class);
@@ -674,6 +840,30 @@ public class InstanceBootGroupApiServiceImplTest {
         when(instanceBootGroupMemberDao.findById(MEMBER_ID)).thenReturn(null);
 
         service.removeInstanceBootGroupMember(cmd);
+    }
+
+    /**
+     * Removing an InstanceGroup boot-group member must also delete any readiness rule(s) a child VM
+     * carries directly (legitimate per validateItemBelongsToBootGroup) -- otherwise that rule is
+     * orphaned: invisible to any future listing, yet never cleaned up.
+     */
+    @Test
+    public void testRemoveInstanceBootGroupMemberAlsoDeletesAChildVmsOwnReadinessRule() {
+        RemoveInstanceBootGroupMemberCmd cmd = mock(RemoveInstanceBootGroupMemberCmd.class);
+        when(cmd.getId()).thenReturn(MEMBER_ID);
+        InstanceBootGroupMemberVO member = newMember(MEMBER_ID, GROUP_ID, InstanceBootGroupMember.MemberType.InstanceGroup, INSTANCE_GROUP_ID, 0);
+        when(instanceBootGroupMemberDao.findById(MEMBER_ID)).thenReturn(member);
+        InstanceBootGroupVO group = newGroup(GROUP_ID, "group1", ACCOUNT_ID);
+        when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(group);
+        when(instanceGroupVMMapDao.listByGroupId(INSTANCE_GROUP_ID)).thenReturn(Collections.singletonList(new InstanceGroupVMMapVO(INSTANCE_GROUP_ID, VM_ID)));
+        InstanceBootGroupReadinessRuleVO childVmRule = newRule(RULE_ID, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, VM_ID,
+                InstanceBootGroupReadinessRule.RuleType.Ping, true, "rule1");
+        when(instanceBootGroupReadinessRuleDao.listByItem(GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, VM_ID))
+                .thenReturn(Collections.singletonList(childVmRule));
+
+        service.removeInstanceBootGroupMember(cmd);
+
+        verify(instanceBootGroupReadinessRuleDao).remove(RULE_ID);
     }
 
     // ---------------------------------------------------------------- updateInstanceBootGroupMember (reorder)
@@ -719,7 +909,7 @@ public class InstanceBootGroupApiServiceImplTest {
     }
 
     @Test
-    public void testUpdateInstanceBootGroupMemberMoveDownShiftsBetweenSiblingsDown() {
+    public void testUpdateInstanceBootGroupMemberMoveDownShiftsOnlyStrictlyBetweenSiblingsDown() {
         UpdateInstanceBootGroupMemberCmd cmd = mock(UpdateInstanceBootGroupMemberCmd.class);
         when(cmd.getId()).thenReturn(MEMBER_ID);
         when(cmd.getOrder()).thenReturn(3);
@@ -729,27 +919,28 @@ public class InstanceBootGroupApiServiceImplTest {
         when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(group);
 
         InstanceBootGroupMemberVO siblingUnaffectedLow = newMember(11L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 1L, 0);
-        InstanceBootGroupMemberVO siblingB = newMember(12L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 2L, 2);
-        InstanceBootGroupMemberVO siblingC = newMember(13L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 3L, 3);
+        InstanceBootGroupMemberVO siblingBetween = newMember(12L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 2L, 2);
+        InstanceBootGroupMemberVO siblingAtDestination = newMember(13L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 3L, 3);
         InstanceBootGroupMemberVO siblingUnaffectedHigh = newMember(14L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 4L, 5);
         when(instanceBootGroupMemberDao.listByBootGroupIdAndOrderRange(GROUP_ID, 1, 3))
-                .thenReturn(Arrays.asList(member, siblingB, siblingC));
+                .thenReturn(Arrays.asList(siblingBetween));
 
         service.updateInstanceBootGroupMember(cmd);
 
         verify(instanceBootGroupMemberDao, never()).update(eq(11L), any());
+        verify(instanceBootGroupMemberDao, never()).update(eq(13L), any());
         verify(instanceBootGroupMemberDao, never()).update(eq(14L), any());
         ArgumentCaptor<InstanceBootGroupMemberVO> captor = ArgumentCaptor.forClass(InstanceBootGroupMemberVO.class);
         verify(instanceBootGroupMemberDao).update(eq(12L), captor.capture());
         assertEquals(1, captor.getValue().getBootOrder());
-        verify(instanceBootGroupMemberDao).update(eq(13L), captor.capture());
-        assertEquals(2, captor.getValue().getBootOrder());
         verify(instanceBootGroupMemberDao).update(eq(MEMBER_ID), captor.capture());
         assertEquals(3, captor.getValue().getBootOrder());
+        assertEquals("sibling already at the destination order coexists instead of being bumped",
+                3, siblingAtDestination.getBootOrder());
     }
 
     @Test
-    public void testUpdateInstanceBootGroupMemberMoveUpShiftsBetweenSiblingsUp() {
+    public void testUpdateInstanceBootGroupMemberMoveUpShiftsOnlyStrictlyBetweenSiblingsUp() {
         UpdateInstanceBootGroupMemberCmd cmd = mock(UpdateInstanceBootGroupMemberCmd.class);
         when(cmd.getId()).thenReturn(MEMBER_ID);
         when(cmd.getOrder()).thenReturn(1);
@@ -759,23 +950,56 @@ public class InstanceBootGroupApiServiceImplTest {
         when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(group);
 
         InstanceBootGroupMemberVO siblingUnaffectedLow = newMember(11L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 1L, 0);
-        InstanceBootGroupMemberVO siblingB = newMember(12L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 2L, 1);
-        InstanceBootGroupMemberVO siblingC = newMember(13L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 3L, 2);
+        InstanceBootGroupMemberVO siblingAtDestination = newMember(12L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 2L, 1);
+        InstanceBootGroupMemberVO siblingBetween = newMember(13L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 3L, 2);
         InstanceBootGroupMemberVO siblingUnaffectedHigh = newMember(14L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 4L, 4);
         when(instanceBootGroupMemberDao.listByBootGroupIdAndOrderRange(GROUP_ID, 1, 3))
-                .thenReturn(Arrays.asList(member, siblingB, siblingC));
+                .thenReturn(Arrays.asList(siblingBetween));
 
         service.updateInstanceBootGroupMember(cmd);
 
         verify(instanceBootGroupMemberDao, never()).update(eq(11L), any());
+        verify(instanceBootGroupMemberDao, never()).update(eq(12L), any());
         verify(instanceBootGroupMemberDao, never()).update(eq(14L), any());
         ArgumentCaptor<InstanceBootGroupMemberVO> captor = ArgumentCaptor.forClass(InstanceBootGroupMemberVO.class);
-        verify(instanceBootGroupMemberDao).update(eq(12L), captor.capture());
-        assertEquals(2, captor.getValue().getBootOrder());
         verify(instanceBootGroupMemberDao).update(eq(13L), captor.capture());
         assertEquals(3, captor.getValue().getBootOrder());
         verify(instanceBootGroupMemberDao).update(eq(MEMBER_ID), captor.capture());
         assertEquals(1, captor.getValue().getBootOrder());
+        assertEquals("sibling already at the destination order coexists instead of being bumped",
+                1, siblingAtDestination.getBootOrder());
+    }
+
+    @Test
+    public void testUpdateInstanceBootGroupMemberDoesNotShiftSiblingsWhenOldOrderIsStillSharedWithAnother() {
+        // A and B share order 0, C is alone at order 1, D is alone at order 2. Moving A to order 2
+        // must not pull C down onto B's order 0: A shares oldOrder with B, so A's departure leaves
+        // no gap to close, and B/C must stay exactly where they were.
+        UpdateInstanceBootGroupMemberCmd cmd = mock(UpdateInstanceBootGroupMemberCmd.class);
+        when(cmd.getId()).thenReturn(MEMBER_ID);
+        when(cmd.getOrder()).thenReturn(2);
+        InstanceBootGroupMemberVO memberA = newMember(MEMBER_ID, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, VM_ID, 0);
+        when(instanceBootGroupMemberDao.findById(MEMBER_ID)).thenReturn(memberA);
+        InstanceBootGroupVO group = newGroup(GROUP_ID, "group1", ACCOUNT_ID);
+        when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(group);
+
+        InstanceBootGroupMemberVO memberB = newMember(11L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 1L, 0);
+        InstanceBootGroupMemberVO memberC = newMember(12L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 2L, 1);
+        InstanceBootGroupMemberVO memberD = newMember(13L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 3L, 2);
+        when(instanceBootGroupMemberDao.listByBootGroupIdAndOrder(GROUP_ID, 0)).thenReturn(Arrays.asList(memberA, memberB));
+
+        service.updateInstanceBootGroupMember(cmd);
+
+        verify(instanceBootGroupMemberDao, never()).update(eq(11L), any());
+        verify(instanceBootGroupMemberDao, never()).update(eq(12L), any());
+        verify(instanceBootGroupMemberDao, never()).update(eq(13L), any());
+        verify(instanceBootGroupMemberDao, never()).listByBootGroupIdAndOrderRange(anyLong(), anyInt(), anyInt());
+        ArgumentCaptor<InstanceBootGroupMemberVO> captor = ArgumentCaptor.forClass(InstanceBootGroupMemberVO.class);
+        verify(instanceBootGroupMemberDao).update(eq(MEMBER_ID), captor.capture());
+        assertEquals(2, captor.getValue().getBootOrder());
+        assertEquals("B stays at order 0", 0, memberB.getBootOrder());
+        assertEquals("C is not pulled down onto B's order", 1, memberC.getBootOrder());
+        assertEquals("D is untouched", 2, memberD.getBootOrder());
     }
 
     // ---------------------------------------------------------------- listInstanceBootGroupMembers / readiness
@@ -810,6 +1034,41 @@ public class InstanceBootGroupApiServiceImplTest {
         assertEquals(2, response.getResponses().size());
         assertEquals("uuid-low-order", field(response.getResponses().get(0), "id"));
         assertEquals("uuid-high-order", field(response.getResponses().get(1), "id"));
+    }
+
+    /**
+     * {@code listInstanceBootGroupMembers} must honor paging — today it calls
+     * {@code searchAndCountByBootGroupId(groupId)} with no {@code Filter} at all (unlike
+     * {@code listInstanceBootGroups}, which builds one from {@code cmd.getStartIndex()}/
+     * {@code getPageSizeVal()}), so every page returns every member regardless of pagesize. This
+     * test asserts the OBSERVABLE contract (the response respects pagesize) rather than a specific
+     * DAO method signature, since {@code InstanceBootGroupMemberDao} has no Filter-accepting
+     * overload of {@code searchAndCountByBootGroupId}/{@code searchAndCountByBootGroupIdAndType} yet
+     * — the real fix needs to add one (mirroring the join-DAO's Filter usage for
+     * {@code listInstanceBootGroups}) and pass it through here. Fails now (returns all 3 members
+     * regardless of pagesize=1) and should pass once paging is wired through.
+     */
+    @Test
+    public void testListInstanceBootGroupMembersHonorsPaging() {
+        ListInstanceBootGroupMembersCmd cmd = baseListMembersCmd(false, false, false);
+        when(cmd.getStartIndex()).thenReturn(0L);
+        when(cmd.getPageSizeVal()).thenReturn(1L);
+        InstanceBootGroupVO group = newGroup(GROUP_ID, "group1", ACCOUNT_ID);
+        when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(group);
+
+        InstanceBootGroupMemberVO member1 = newMember(1L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, VM_ID, 0);
+        InstanceBootGroupMemberVO member2 = newMember(2L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, VM2_ID, 1);
+        InstanceBootGroupMemberVO member3 = newMember(3L, GROUP_ID, InstanceBootGroupMember.MemberType.VirtualMachine, 999L, 2);
+        when(instanceBootGroupMemberDao.searchAndCountByBootGroupId(GROUP_ID))
+                .thenReturn(new com.cloud.utils.Pair<>(new ArrayList<>(Arrays.asList(member1, member2, member3)), 3));
+        when(userVmDao.findById(VM_ID)).thenReturn(newVm(VM_ID, "vm1", "vm1host", ACCOUNT_ID, VirtualMachine.State.Running));
+
+        ListResponse<InstanceBootGroupMemberResponse> response = service.listInstanceBootGroupMembers(cmd);
+
+        assertEquals("pagesize=1 must return exactly 1 member, not every member in the group",
+                1, response.getResponses().size());
+        assertEquals("the total count must still reflect every member, not just the current page",
+                3, response.getCount().intValue());
     }
 
     @Test
@@ -1011,7 +1270,7 @@ public class InstanceBootGroupApiServiceImplTest {
 
         service.listInstanceBootGroupMembers(cmd);
 
-        verify(instanceBootGroupReadinessRuleService).evaluateInstanceGroupReadiness(GROUP_ID, INSTANCE_GROUP_ID, Collections.emptySet());
+        verify(instanceBootGroupReadinessRuleService).evaluateInstanceGroupReadiness(GROUP_ID, INSTANCE_GROUP_ID, Collections.emptySet(), null);
     }
 
     @Test
@@ -1035,7 +1294,7 @@ public class InstanceBootGroupApiServiceImplTest {
 
         service.listInstanceBootGroupMembers(cmd);
 
-        verify(instanceBootGroupReadinessRuleService, never()).evaluateInstanceGroupReadiness(anyLong(), anyLong(), any());
+        verify(instanceBootGroupReadinessRuleService, never()).evaluateInstanceGroupReadiness(anyLong(), anyLong(), any(), any());
     }
 
     @Test
@@ -1102,10 +1361,12 @@ public class InstanceBootGroupApiServiceImplTest {
         when(cmd.getId()).thenReturn(GROUP_ID);
         InstanceBootGroupVO group = newGroup(GROUP_ID, "group1", ACCOUNT_ID);
         when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(group);
+        when(instanceBootGroupManager.stopInstanceBootGroup(group, false)).thenReturn(Collections.emptyList());
 
-        InstanceBootGroup result = service.stopInstanceBootGroup(cmd);
+        com.cloud.utils.Pair<InstanceBootGroup, List<String>> result = service.stopInstanceBootGroup(cmd);
 
-        assertEquals(group, result);
+        assertEquals(group, result.first());
+        assertTrue(result.second().isEmpty());
         verify(instanceBootGroupManager).stopInstanceBootGroup(group, false);
     }
 
@@ -1116,6 +1377,7 @@ public class InstanceBootGroupApiServiceImplTest {
         when(cmd.isForced()).thenReturn(true);
         InstanceBootGroupVO group = newGroup(GROUP_ID, "group1", ACCOUNT_ID);
         when(instanceBootGroupDao.findById(GROUP_ID)).thenReturn(group);
+        when(instanceBootGroupManager.stopInstanceBootGroup(group, true)).thenReturn(Collections.emptyList());
 
         service.stopInstanceBootGroup(cmd);
 

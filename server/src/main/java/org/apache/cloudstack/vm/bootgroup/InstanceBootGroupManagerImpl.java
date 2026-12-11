@@ -19,6 +19,7 @@ package org.apache.cloudstack.vm.bootgroup;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -31,6 +32,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import javax.inject.Inject;
@@ -40,11 +42,14 @@ import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.Configurable;
+import org.apache.cloudstack.framework.jobs.AsyncJobExecutionContext;
 import org.apache.cloudstack.managed.context.ManagedContextRunnable;
 import org.apache.cloudstack.vm.bootgroup.readiness.InstanceBootGroupReadinessRule;
 import org.apache.cloudstack.vm.bootgroup.readiness.InstanceBootGroupReadinessRuleService;
 import org.springframework.stereotype.Component;
 
+import com.cloud.exception.ResourceUnavailableException;
+import com.cloud.uservm.UserVm;
 import com.cloud.utils.component.ManagerBase;
 import com.cloud.utils.concurrency.NamedThreadFactory;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -53,6 +58,7 @@ import com.cloud.vm.UserVmService;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachineManager;
+import com.cloud.vm.dao.InstanceBootGroupDao;
 import com.cloud.vm.dao.InstanceBootGroupDetailsDao;
 import com.cloud.vm.dao.InstanceBootGroupMemberDao;
 import com.cloud.vm.dao.InstanceGroupDao;
@@ -98,9 +104,21 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
             "instance.boot.group.readiness.check.concurrency", "10",
             "Maximum number of instances within a single boot-order tier whose readiness is checked concurrently during boot group orchestration, so one slow check cannot delay every other instance's check in the same poll. Global only, not overridable per boot group.", true);
 
+    public static final ConfigKey<Long> ActionDispatchConcurrency = new ConfigKey<>("Advanced", Long.class,
+            "instance.boot.group.action.dispatch.concurrency", "10",
+            "Maximum number of instances within a single boot-order tier whose start/stop/reboot action is dispatched concurrently during boot group orchestration, so one slow hypervisor call cannot delay every other instance's action in the same tier. Global only, not overridable per boot group.", true);
+
     public static final ConfigKey<Long> MaxMembersPerBootGroup = new ConfigKey<>("Advanced", Long.class,
             "instance.boot.group.max.members", "10",
             "Maximum number of members that can be added to a single instance boot group.", true, ConfigKey.Scope.Domain);
+
+    /** How long a start/stop/reboot/delete waits to acquire a boot group's exclusive lock before
+     *  giving up and reporting it busy — short on purpose, since a second concurrent operation on
+     *  the same boot group is refused outright rather than queued. */
+    public static final int BOOT_GROUP_LOCK_WAIT_SECONDS = 2;
+
+    @Inject
+    private InstanceBootGroupDao instanceBootGroupDao;
 
     @Inject
     private InstanceBootGroupMemberDao instanceBootGroupMemberDao;
@@ -140,7 +158,7 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
     @Override
     public ConfigKey<?>[] getConfigKeys() {
         return new ConfigKey<?>[]{ReadinessAttemptTimeoutSeconds, ReadinessMaxRetryAttempts, ReadinessPollIntervalSeconds, ReadinessInitialDelaySeconds, ReadinessRebootOnRetry, ReadinessCheckConcurrency,
-                MaxMembersPerBootGroup};
+                ActionDispatchConcurrency, MaxMembersPerBootGroup};
     }
 
     /** In-memory-only per-VM progress for a single start attempt — never persisted. Package-visible
@@ -157,6 +175,10 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
         protected int retryAttempts;
         /** Anchor for the per-attempt timeout window; reset on every retry, rebooted or not. */
         private long enteredWaitAtMs;
+        /** Whether {@code enteredWaitAtMs} has been anchored for the attempt currently in progress —
+         *  false right after a (re)boot, so the first poll past the initial-delay gate anchors it
+         *  fresh instead of inheriting a stale value left over from before that gate was cleared. */
+        private boolean attemptWindowAnchored;
         /** Anchor for the initial-delay grace period; only reset on the initial start and on an
          *  actual reboot — a no-op retry (reboot-on-retry disabled) leaves this alone, since there's
          *  no fresh boot to wait out. */
@@ -174,6 +196,30 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
 
     @Override
     public void startInstanceBootGroup(InstanceBootGroupVO group) {
+        withBootGroupLock(group, "start", () -> {
+            doStartInstanceBootGroup(group);
+            return null;
+        });
+    }
+
+    /**
+     * Acquires {@code group}'s exclusive lock for the duration of {@code operation}, refusing
+     * immediately (rather than queueing) if another start/stop/reboot/delete already holds it — the
+     * user-facing contract for Row 6/16's "a second operation is refused" requirement.
+     */
+    private <T> T withBootGroupLock(InstanceBootGroupVO group, String operationName, Supplier<T> operation) {
+        InstanceBootGroupVO locked = instanceBootGroupDao.acquireInLockTable(group.getId(), BOOT_GROUP_LOCK_WAIT_SECONDS);
+        if (locked == null) {
+            throw new CloudRuntimeException(group + " is busy with another start/stop/reboot/delete operation; refusing this " + operationName + " — try again once it completes");
+        }
+        try {
+            return operation.get();
+        } finally {
+            instanceBootGroupDao.releaseFromLockTable(group.getId());
+        }
+    }
+
+    private void doStartInstanceBootGroup(InstanceBootGroupVO group) {
         List<InstanceBootGroupMemberVO> members = instanceBootGroupMemberDao.listByBootGroupId(group.getId());
         Map<Integer, List<InstanceBootGroupMemberVO>> tiers = groupByOrder(members);
         logger.info("Starting {}: {} tier(s), {} member(s) total", group, tiers.size(), members.size());
@@ -184,7 +230,9 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
             List<InstanceBootGroupMemberVO> tierMembers = tierEntry.getValue();
 
             Map<Long, VmProgress> progressByVmId = new LinkedHashMap<>();
+            Map<Long, InstanceBootGroupMemberVO> memberById = new HashMap<>();
             for (InstanceBootGroupMemberVO member : tierMembers) {
+                memberById.put(member.getId(), member);
                 for (Long vmId : resolveVmIds(List.of(member))) {
                     progressByVmId.put(vmId, new VmProgress(vmId, member.getId()));
                 }
@@ -195,12 +243,18 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
 
             try {
                 runTierConcurrently(tierVmIds, group, "start", vmId -> {
+                    VmProgress progress = progressByVmId.get(vmId);
                     UserVmVO vm = userVmDao.findById(vmId);
                     boolean alreadyRunning = vm != null && VirtualMachine.State.Running.equals(vm.getState());
                     if (vm != null && !alreadyRunning) {
-                        userVmService.startVirtualMachine(vm, null);
+                        try {
+                            startVirtualMachineWithTransientRetry(vm);
+                        } catch (Exception e) {
+                            recordStartFailure(group, memberById.get(progress.bootGroupMemberId), progress, vm, e);
+                            return;
+                        }
                     }
-                    anchorInitialDelay(group, progressByVmId.get(vmId), vm, alreadyRunning);
+                    anchorInitialDelay(group, progress, vm, alreadyRunning);
                 }, true);
             } catch (CloudRuntimeException e) {
                 halt(group, "Failed to start a VM in tier " + tierOrder + ": " + e.getMessage());
@@ -214,6 +268,65 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
         logger.info("{} start completed ({}ms)", group, System.currentTimeMillis() - groupStartedAtMs);
     }
 
+    // Bounded to comfortably outlast a host agent restart (~2 minutes): backoff doubles from 2s up
+    // to a 30s cap, so 8 gaps across 9 attempts sum to 150s.
+    private static final int START_TRANSIENT_RETRY_ATTEMPTS = 9;
+    private static final long START_TRANSIENT_RETRY_BASE_BACKOFF_MS = 2000L;
+    private static final long START_TRANSIENT_RETRY_MAX_BACKOFF_MS = 30000L;
+
+    /**
+     * A VM start can fail with {@link ResourceUnavailableException} for reasons that are typically
+     * brief (e.g. the destination host's agent restarting) rather than permanent — retry a bounded
+     * number of times with exponential backoff before letting the failure escalate to a tier/group
+     * abort. Any other exception (e.g. insufficient capacity) is not retried here.
+     */
+    private void startVirtualMachineWithTransientRetry(UserVmVO vm) throws ResourceUnavailableException {
+        ResourceUnavailableException lastFailure;
+        int attempt = 1;
+        while (true) {
+            try {
+                userVmService.startVirtualMachine(vm, null);
+                return;
+            } catch (ResourceUnavailableException e) {
+                lastFailure = e;
+            } catch (Exception e) {
+                ResourceUnavailableException unwrapped = findResourceUnavailableCause(e);
+                if (unwrapped == null) {
+                    throw new CloudRuntimeException("Failed to start " + vm, e);
+                }
+                lastFailure = unwrapped;
+            }
+            if (attempt >= START_TRANSIENT_RETRY_ATTEMPTS) {
+                throw lastFailure;
+            }
+            long backoffMs = Math.min(START_TRANSIENT_RETRY_BASE_BACKOFF_MS << (attempt - 1), START_TRANSIENT_RETRY_MAX_BACKOFF_MS);
+            logger.warn("Transient failure starting {} (attempt {}/{}): {} — retrying after {}ms",
+                    vm, attempt, START_TRANSIENT_RETRY_ATTEMPTS, lastFailure.getMessage(), backoffMs);
+            try {
+                Thread.sleep(backoffMs);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw lastFailure;
+            }
+            attempt++;
+        }
+    }
+
+    /**
+     * {@code VirtualMachineManagerImpl.retrieveVmFromJobOutcome} wraps a work-job's
+     * {@link ResourceUnavailableException} in a generic unchecked {@code RuntimeException}, losing
+     * its type — unwrap it here so a host whose agent is merely restarting still gets retried
+     * instead of aborting the tier/group on the very first attempt.
+     */
+    private static ResourceUnavailableException findResourceUnavailableCause(Throwable t) {
+        for (Throwable cause = t; cause != null; cause = cause.getCause()) {
+            if (cause instanceof ResourceUnavailableException) {
+                return (ResourceUnavailableException) cause;
+            }
+        }
+        return null;
+    }
+
     /**
      * If the VM was already running, anchors the initial-delay grace period to when CloudStack last
      * confirmed its power state rather than to "now" — so it waits out only what's left of the
@@ -221,7 +334,10 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
      */
     private void anchorInitialDelay(InstanceBootGroupVO group, VmProgress progress, UserVmVO vm, boolean alreadyRunning) {
         long now = System.currentTimeMillis();
+        // Provisional only — checkVmReadiness re-anchors this once the initial-delay gate actually
+        // clears for this attempt, so a long delay doesn't eat into the attempt's own timeout budget.
         progress.enteredWaitAtMs = now;
+        progress.attemptWindowAnchored = false;
         if (alreadyRunning && vm.getPowerStateUpdateTime() != null) {
             progress.lastBootedAtMs = vm.getPowerStateUpdateTime().getTime();
             logger.debug("{} was already running (power state last confirmed {}); readiness checks begin after any remaining portion of the {}s initial delay",
@@ -230,6 +346,24 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
             progress.lastBootedAtMs = now;
             logger.debug("{} start action completed; readiness checks begin after the {}s initial delay", vm, effectiveInitialDelaySeconds(group));
         }
+    }
+
+    /**
+     * A VM that could never be started (e.g. insufficient capacity) is handled exactly like a VM
+     * that exhausted its readiness retries: a direct VirtualMachine member still halts the whole
+     * group, but an InstanceGroup member's own quorum/retry logic in {@code waitForTierReady} gets
+     * the final say instead of this one VM's start failure aborting the tier immediately.
+     */
+    private void recordStartFailure(InstanceBootGroupVO group, InstanceBootGroupMemberVO member, VmProgress progress, UserVmVO vm, Exception cause) {
+        progress.gaveUp = true;
+        if (member != null && InstanceBootGroupMember.MemberType.InstanceGroup.equals(member.getMemberType())) {
+            logger.warn("{} failed to start; giving up on it and deferring to {}'s own readiness rule: {}", vm, member, cause.getMessage());
+            return;
+        }
+        String reason = String.format("Instance '%s' failed to start: %s", vm != null ? vm.getName() : progress.vmId, cause.getMessage());
+        logger.warn("{} failed to start; halting {}: {}", vm, group, cause.getMessage());
+        halt(group, reason);
+        throw new CloudRuntimeException(reason, cause);
     }
 
     /**
@@ -252,14 +386,21 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
         int concurrency = (int) Math.max(1, Math.min(progressByVmId.size(), effectiveReadinessCheckConcurrency()));
         // Bound the polling loop: initial delay + maxAttempts full timeout windows + inter-poll sleeps between them.
         // At least one timeout window is always budgeted so a single check is never starved out, even if
-        // maxAttempts is configured to 0.
+        // maxAttempts is configured to 0. When reboot-on-retry is on, every retry attempt after the first
+        // re-incurs its own initial delay too (checkVmReadiness re-anchors it on reboot) -- without this
+        // extra term, a long initial delay can make the tier give up before a later attempt's window
+        // even has a chance to finish.
+        long extraInitialDelaysForRebootMs = effectiveRebootOnRetry
+                ? effectiveInitialDelaySeconds(group) * Math.max(0, effectiveMaxRetryAttempts - 1) * 1000L : 0L;
         long maxWaitMs = (effectiveInitialDelaySeconds(group) + Math.max(1, effectiveMaxRetryAttempts) * effectiveTimeoutSeconds
-                + Math.max(0, effectiveMaxRetryAttempts - 1) * effectivePollIntervalSeconds) * 1000L;
+                + Math.max(0, effectiveMaxRetryAttempts - 1) * effectivePollIntervalSeconds) * 1000L + extraInitialDelaysForRebootMs;
         long deadline = System.currentTimeMillis() + maxWaitMs;
         logger.debug("Waiting for tier {} of {} to become ready: {} VM(s) tracked, timeout={}s, pollInterval={}s, checkConcurrency={}, maxWait={}ms",
                 tierOrder, group, progressByVmId.size(), effectiveTimeoutSeconds, effectivePollIntervalSeconds, concurrency, maxWaitMs);
 
         CallContext callerContext = CallContext.current();
+        // See runTierConcurrently's own callerJobContext for why this is carried into each task.
+        AsyncJobExecutionContext callerJobContext = AsyncJobExecutionContext.getCurrent();
         ExecutorService readinessExecutor = Executors.newFixedThreadPool(concurrency, new NamedThreadFactory("InstanceBootGroup-readiness-" + tierOrder));
         try {
             while (System.currentTimeMillis() < deadline) {
@@ -270,10 +411,16 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
                     }
                     futures.add(readinessExecutor.submit(() -> {
                         CallContext.register(callerContext, ApiCommandResourceType.VirtualMachine);
+                        if (callerJobContext != null) {
+                            AsyncJobExecutionContext.setCurrentExecutionContext(callerJobContext);
+                        }
                         try {
                             checkVmReadiness(group, progress, memberById, membersReadyStatus,
                                     effectiveMaxRetryAttempts, effectiveTimeoutSeconds, effectiveRebootOnRetry);
                         } finally {
+                            if (callerJobContext != null) {
+                                AsyncJobExecutionContext.unregister();
+                            }
                             CallContext.unregister();
                         }
                         return null;
@@ -323,43 +470,73 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
             Map<Long, Boolean> membersReadyStatus, long effectiveMaxRetryAttempts, long effectiveTimeoutSeconds,
             boolean effectiveRebootOnRetry) {
         UserVmVO vm = userVmDao.findById(progress.vmId);
-        long elapsedMs = System.currentTimeMillis() - progress.enteredWaitAtMs;
-        long elapsedSinceBootMs = System.currentTimeMillis() - progress.lastBootedAtMs;
+        long now = System.currentTimeMillis();
+        long elapsedSinceBootMs = now - progress.lastBootedAtMs;
         long initialDelayMs = effectiveInitialDelaySeconds(group) * 1000L;
         if (elapsedSinceBootMs < initialDelayMs) {
             logger.debug("{} still within the initial delay window ({}ms elapsed of {}ms since last boot) — skipping readiness check this poll. Attempt: {}",
                     vm, elapsedSinceBootMs, initialDelayMs, progress.getAttemptsLog(effectiveMaxRetryAttempts));
             return;
         }
+        // The attempt's timeout window starts counting from the first real check past the initial
+        // delay, not from whenever it was provisionally anchored (e.g. VM-start time) — otherwise a
+        // long initial delay eats into, or even exceeds, the attempt's own budget.
+        if (!progress.attemptWindowAnchored) {
+            progress.enteredWaitAtMs = now;
+            progress.attemptWindowAnchored = true;
+        }
 
+        long elapsedMs = now - progress.enteredWaitAtMs;
         long remainingMs = Math.max(0, effectiveTimeoutSeconds * 1000L - elapsedMs);
         String attemptLabel = progress.getAttemptsLog(effectiveMaxRetryAttempts);
         logger.debug("Evaluating readiness of {} for {} ({}ms since this attempt started, {}ms remaining budget). Attempt: {}",
                 vm, group, elapsedMs, remainingMs, attemptLabel);
-        InstanceBootGroupReadinessRule.Status readiness = instanceBootGroupReadinessRuleService.evaluateVmReadiness(group.getId(), progress.vmId, remainingMs, attemptLabel);
+        InstanceBootGroupMemberVO member = memberById.get(progress.bootGroupMemberId);
+        // Pin this VM's inherited rules to the InstanceGroup member it's actually being orchestrated
+        // under, frozen for this tier, rather than letting a live re-lookup silently drop them if the
+        // VM is moved out of that group mid-wait.
+        Long pinnedInstanceGroupId = member != null && InstanceBootGroupMember.MemberType.InstanceGroup.equals(member.getMemberType())
+                ? member.getMemberId() : null;
+        InstanceBootGroupReadinessRule.Status readiness = instanceBootGroupReadinessRuleService.evaluateVmReadiness(group.getId(), progress.vmId, remainingMs, attemptLabel, pinnedInstanceGroupId);
         if (readiness == InstanceBootGroupReadinessRule.Status.Ready) {
             progress.ready = true;
             logger.debug("{} is ready for {}", vm, group);
-            InstanceBootGroupMemberVO member = memberById.get(progress.bootGroupMemberId);
             if (member != null && InstanceBootGroupMember.MemberType.VirtualMachine.equals(member.getMemberType())) {
                 membersReadyStatus.put(progress.bootGroupMemberId, true);
             }
             return;
         }
 
+        // Not ready yet, but this attempt's timeout window hasn't actually elapsed — keep polling
+        // within it instead of consuming a retry on every poll.
+        if (elapsedMs < effectiveTimeoutSeconds * 1000L) {
+            logger.debug("{} not yet ready ({}ms elapsed of {}ms attempt window) — polling again before counting this as a failed attempt. Attempt: {}",
+                    vm, elapsedMs, effectiveTimeoutSeconds * 1000L, attemptLabel);
+            return;
+        }
+
         if (progress.retryAttempts < effectiveMaxRetryAttempts - 1) {
-            long now = System.currentTimeMillis();
             if (effectiveRebootOnRetry) {
-                rebootVm(progress.vmId);
-                progress.lastBootedAtMs = now;
+                try {
+                    rebootVm(progress.vmId);
+                    progress.lastBootedAtMs = now;
+                    progress.attemptWindowAnchored = false;
+                } catch (CloudRuntimeException e) {
+                    // The reboot itself failing (e.g. the VM's domain is already gone) doesn't make
+                    // this VM unrecoverable — treat it the same as a failed attempt and let HA or a
+                    // later retry deal with it, instead of aborting the whole boot group over it.
+                    logger.warn("{} reboot failed during a boot group readiness retry attempt; treating as a failed attempt instead of a fatal abort: {}",
+                            vm, e.getMessage());
+                    progress.enteredWaitAtMs = now;
+                }
+            } else {
+                progress.enteredWaitAtMs = now;
             }
             logger.debug("{} readiness retry attempt {} of {} with a reboot={}",
                     vm, progress.getAttemptsLog(effectiveMaxRetryAttempts), group, effectiveRebootOnRetry);
             progress.retryAttempts++;
-            progress.enteredWaitAtMs = now;
         } else {
             progress.gaveUp = true;
-            InstanceBootGroupMemberVO member = memberById.get(progress.bootGroupMemberId);
             if (member != null && InstanceBootGroupMember.MemberType.InstanceGroup.equals(member.getMemberType())) {
                 logger.warn("{} failed readiness after {} retry attempts; giving up on it and deferring to {}'s own readiness rule",
                         vm, progress.getAttemptsLog(effectiveMaxRetryAttempts), member);
@@ -398,16 +575,18 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
                     .filter(p -> p.gaveUp)
                     .map(p -> p.vmId)
                     .collect(Collectors.toSet());
+            // Frozen at this tier's start (progressByVmId is built once before the wait loop begins),
+            // so a member evaluation never drifts mid-wait if the live InstanceGroup's membership changes.
+            Set<Long> memberVmIdSnapshot = memberProgresses.stream().map(p -> p.vmId).collect(Collectors.toSet());
             InstanceBootGroupReadinessRule.Status groupStatus =
-                    instanceBootGroupReadinessRuleService.evaluateInstanceGroupReadiness(group.getId(), member.getMemberId(), permanentlyFailedVmIds);
+                    instanceBootGroupReadinessRuleService.evaluateInstanceGroupReadiness(group.getId(), member.getMemberId(), permanentlyFailedVmIds, memberVmIdSnapshot);
             if (groupStatus == InstanceBootGroupReadinessRule.Status.Ready) {
                 membersReadyStatus.put(member.getId(), true);
                 logger.info("{} part of {} reached readiness state Ready", instanceGroup, group);
                 continue;
             }
-            if (InstanceBootGroupReadinessRule.Status.Error.equals(groupStatus) ||
-                    (InstanceBootGroupReadinessRule.Status.NotReady.equals(groupStatus) &&
-                            memberProgresses.stream().allMatch(p -> p.ready || p.gaveUp))) {
+            if ((InstanceBootGroupReadinessRule.Status.Error.equals(groupStatus) || InstanceBootGroupReadinessRule.Status.NotReady.equals(groupStatus)) &&
+                    memberProgresses.stream().allMatch(p -> p.ready || p.gaveUp)) {
                 String reason = String.format("Instance group '%s' failed its own readiness rules", instanceGroup.getName());
                 logger.error("{} failed its own readiness rules; halting {}", instanceGroup, group);
                 halt(group, reason);
@@ -476,30 +655,47 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
     }
 
     @Override
-    public void stopInstanceBootGroup(InstanceBootGroupVO group, boolean forced) {
+    public List<String> stopInstanceBootGroup(InstanceBootGroupVO group, boolean forced) {
+        return withBootGroupLock(group, "stop", () -> doStopInstanceBootGroup(group, forced));
+    }
+
+    private List<String> doStopInstanceBootGroup(InstanceBootGroupVO group, boolean forced) {
         List<InstanceBootGroupMemberVO> members = instanceBootGroupMemberDao.listByBootGroupId(group.getId());
         Map<Integer, List<InstanceBootGroupMemberVO>> tiers = groupByOrderDescending(members);
         logger.info("Stopping {}: {} tier(s), {} member(s) total, forced={}", group, tiers.size(), members.size(), forced);
         long groupStoppedAtMs = System.currentTimeMillis();
+        List<String> failures = new ArrayList<>();
 
         for (Map.Entry<Integer, List<InstanceBootGroupMemberVO>> tier : tiers.entrySet()) {
             List<Long> vmIds = resolveVmIds(tier.getValue());
-            runTierConcurrently(vmIds, group, "stop", vmId -> {
+            failures.addAll(runTierConcurrently(vmIds, group, "stop", vmId -> {
                 UserVmVO vm = userVmDao.findById(vmId);
                 if (vm != null && vm.getState() != com.cloud.vm.VirtualMachine.State.Stopped) {
-                    userVmService.stopVirtualMachine(vmId, forced);
+                    // stopVirtualMachine can return null/false without throwing (e.g. host
+                    // unreachable) -- treat that the same as a thrown failure instead of silently
+                    // reporting success.
+                    UserVm result = userVmService.stopVirtualMachine(vmId, forced);
+                    if (result == null) {
+                        throw new CloudRuntimeException("stopVirtualMachine returned no result for VM " + vmId);
+                    }
                 }
-            }, false);
+            }, false));
         }
 
-        logger.info("{} stop completed ({}ms)", group, System.currentTimeMillis() - groupStoppedAtMs);
+        logger.info("{} stop completed ({}ms), {} failure(s)", group, System.currentTimeMillis() - groupStoppedAtMs, failures.size());
+        return failures;
     }
 
     @Override
     public void rebootInstanceBootGroup(InstanceBootGroupVO group, boolean forced) {
         logger.info("Rebooting {}: stopping, then starting", group);
-        stopInstanceBootGroup(group, forced);
-        startInstanceBootGroup(group);
+        // One lock held across both halves -- taking it twice (once per call) would leave an
+        // unlocked gap between the stop and the start where a second operation could slip in.
+        withBootGroupLock(group, "reboot", () -> {
+            doStopInstanceBootGroup(group, forced);
+            doStartInstanceBootGroup(group);
+            return null;
+        });
     }
 
     /**
@@ -511,18 +707,24 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
      *                      caller can halt the whole boot group; when false (stop, which continues
      *                      through every tier regardless per its own documented contract), every
      *                      VM's action is still attempted and failures are logged, not thrown.
+     * @return a failure message for every VM {@code action} failed on; empty if every VM succeeded.
+     *         Always empty when {@code haltOnFailure} is true, since the first failure throws instead.
      */
-    private void runTierConcurrently(List<Long> vmIds, InstanceBootGroupVO group,
+    private List<String> runTierConcurrently(List<Long> vmIds, InstanceBootGroupVO group,
                                      String actionName, VmAction action, boolean haltOnFailure) {
         if (vmIds.isEmpty()) {
-            return;
+            return Collections.emptyList();
         }
 
         logger.debug("Running '{}' action for a tier of {}: {} VM id(s) {}",
                 actionName, group, vmIds.size(), vmIds);
         long actionStartedAtMs = System.currentTimeMillis();
         CallContext callerContext = CallContext.current();
-        int threadCount = Math.max(1, Math.min(vmIds.size(), ReadinessCheckConcurrency.value().intValue()));
+        // Carried into each submitted task below so a VM lifecycle action dispatched from this pool
+        // is linked to the caller's async job, instead of each pooled thread silently fabricating its
+        // own throwaway "pseudo job" the framework only ever expunges on a management-server restart.
+        AsyncJobExecutionContext callerJobContext = AsyncJobExecutionContext.getCurrent();
+        int threadCount = Math.max(1, Math.min(vmIds.size(), ActionDispatchConcurrency.value().intValue()));
         ExecutorService executor = Executors.newFixedThreadPool(
                 threadCount, new NamedThreadFactory("InstanceBootGroup-" + actionName));
 
@@ -535,11 +737,17 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
                     protected void runInContext() {
                         CallContext.register(callerContext, ApiCommandResourceType.VirtualMachine);
                         CallContext.current().setEventResourceId(vmId);
+                        if (callerJobContext != null) {
+                            AsyncJobExecutionContext.setCurrentExecutionContext(callerJobContext);
+                        }
                         try {
                             action.run(vmId);
                         } catch (Exception e) {
                             throw new CloudRuntimeException(String.format("Failed to %s VM %d", actionName, vmId), e);
                         } finally {
+                            if (callerJobContext != null) {
+                                AsyncJobExecutionContext.unregister();
+                            }
                             CallContext.unregister();
                         }
                     }
@@ -574,13 +782,12 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
                 logger.warn("'{}' action for a tier of {} completed with {} failure(s) out of {} VM(s)",
                         actionName, group, failures.size(), vmIds.size());
             }
+            logger.debug("'{}' action for a tier of {} completed for {} VM(s) in {}ms",
+                    actionName, group, vmIds.size(), System.currentTimeMillis() - actionStartedAtMs);
+            return failures;
         } finally {
             executor.shutdown();
         }
-
-        logger.debug(
-                "'{}' action for a tier of {} completed for {} VM(s) in {}ms",
-                actionName, group, vmIds.size(), System.currentTimeMillis() - actionStartedAtMs);
     }
 
     private Map<Integer, List<InstanceBootGroupMemberVO>> groupByOrder(List<InstanceBootGroupMemberVO> members) {

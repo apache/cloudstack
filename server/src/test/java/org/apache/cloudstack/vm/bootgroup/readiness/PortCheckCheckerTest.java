@@ -238,6 +238,23 @@ public class PortCheckCheckerTest {
         assertTrue(result.getMessage().contains("connection refused"));
     }
 
+    /**
+     * If the agent/transport returns some other Answer subtype instead of
+     * {@link InstanceReadinessCheckAnswer}, the current unguarded cast throws an uncaught
+     * ClassCastException rather than reporting Error. Fails now; should pass once an instanceof
+     * guard is added before the cast.
+     */
+    @Test
+    public void testCheckHandlesUnexpectedAnswerTypeGracefully() {
+        InstanceReadinessCheckCommand cmd = new InstanceReadinessCheckCommand(IP, 80, false);
+        com.cloud.agent.api.Answer wrongTypeAnswer = new com.cloud.agent.api.Answer(cmd, false, "unexpected");
+        when(agentManager.easySend(eq(HOST_ID), any())).thenReturn(wrongTypeAnswer);
+
+        ReadinessChecker.Result result = checker.check(rule(), details, VM_ID, 60000);
+
+        assertEquals(InstanceBootGroupReadinessRule.Status.Error, result.getStatus());
+    }
+
     private InstanceReadinessCheckAnswer readinessAnswer(boolean result, String rawDetails) {
         InstanceReadinessCheckCommand cmd = new InstanceReadinessCheckCommand(IP, 80, false);
         return new InstanceReadinessCheckAnswer(cmd, result, rawDetails);
