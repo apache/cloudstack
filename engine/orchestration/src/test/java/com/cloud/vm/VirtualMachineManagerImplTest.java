@@ -2909,4 +2909,3 @@ public class VirtualMachineManagerImplTest {
         verify(virtualMachineManagerImpl, times(2)).checkVmOnHost(vmInstanceMock, 2L);
     }
 }
-}

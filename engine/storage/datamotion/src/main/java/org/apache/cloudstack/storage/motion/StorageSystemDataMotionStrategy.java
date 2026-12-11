@@ -2314,7 +2314,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
             try {
                 if (destVolumeVO.getState() != Volume.State.Destroy) {
                     destVolumeInfo.processEvent(Event.OperationFailed);
-                    destVolumeInfo.processEvent(Event.DestroyRequested);
+                    destroyMigrationCopy(destVolumeInfo);
                 }
                 _volumeService.expungeVolumeAsync(destVolumeInfo);
             } catch (Exception e) {

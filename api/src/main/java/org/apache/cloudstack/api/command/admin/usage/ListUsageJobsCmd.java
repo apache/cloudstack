@@ -18,6 +18,7 @@ package org.apache.cloudstack.api.command.admin.usage;
 
 import java.util.Date;
 
+import org.apache.cloudstack.acl.RoleType;
 import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.BaseListCmd;
@@ -26,23 +27,23 @@ import org.apache.cloudstack.api.response.ListResponse;
 import org.apache.cloudstack.api.response.UsageJobResponse;
 
 @APICommand(name = "listUsageJobs", description = "Lists the usage jobs.", responseObject = UsageJobResponse.class,
-        requestHasSensitiveInfo = false, responseHasSensitiveInfo = false, since = "24.0")
+        requestHasSensitiveInfo = false, responseHasSensitiveInfo = false, authorized = {RoleType.Admin}, since = "24.0")
 public class ListUsageJobsCmd extends BaseListCmd {
 
     /////////////////////////////////////////////////////
     //////////////// API parameters /////////////////////
     /////////////////////////////////////////////////////
 
-    @Parameter(name = ApiConstants.START_DATE, type = CommandType.DATE, description = "The start date from which the usage jobs should be listed. Only jobs started on or after this date will be included. (use format \"yyyy-MM-dd'T'HH:mm:ss'+'SSSS\")")
+    @Parameter(name = ApiConstants.START_DATE, type = CommandType.DATE, description = "Lists the usage jobs whose usage period starts on or after this date (use format \"yyyy-MM-dd'T'HH:mm:ss'+'SSSS\")")
     private Date startDate;
 
-    @Parameter(name = ApiConstants.END_DATE, type = CommandType.DATE, description = "The end date up to which the usage jobs should be listed. Only jobs started on or before this date will be included. (use format \"yyyy-MM-dd'T'HH:mm:ss'+'SSSS\")")
+    @Parameter(name = ApiConstants.END_DATE, type = CommandType.DATE, description = "Lists the usage jobs whose usage period starts on or before this date (use format \"yyyy-MM-dd'T'HH:mm:ss'+'SSSS\")")
     private Date endDate;
 
     @Parameter(name = ApiConstants.USAGE_SERVER, type = CommandType.STRING, description = "The usage server host name or ip")
     private String usageServer;
 
-    @Parameter(name = ApiConstants.DURATION, type = CommandType.INTEGER, description = "the duration in hours to list the usage jobs started or completed within that period up to now.")
+    @Parameter(name = ApiConstants.DURATION, type = CommandType.INTEGER, description = "Lists the usage jobs that ran, or are still open, within this many hours up to now")
     private Integer duration;
 
     /////////////////////////////////////////////////////
