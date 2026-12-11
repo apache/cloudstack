@@ -76,12 +76,15 @@ import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.storage.to.PrimaryDataStoreTO;
 import org.apache.cloudstack.storage.to.VolumeObjectTO;
+import org.apache.cloudstack.storage.volume.VolumeOnStorageTO;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
 
 import com.cloud.agent.AgentManager;
 import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.GetVolumesOnStorageAnswer;
+import com.cloud.agent.api.GetVolumesOnStorageCommand;
 import com.cloud.agent.api.MigrateAnswer;
 import com.cloud.agent.api.MigrateCommand;
 import com.cloud.agent.api.MigrateCommand.MigrateDiskInfo;
@@ -96,6 +99,7 @@ import com.cloud.agent.api.to.DataStoreTO;
 import com.cloud.agent.api.to.DataTO;
 import com.cloud.agent.api.to.DiskTO;
 import com.cloud.agent.api.to.NfsTO;
+import com.cloud.agent.api.to.StorageFilerTO;
 import com.cloud.agent.api.to.VirtualMachineTO;
 import com.cloud.configuration.Config;
 import com.cloud.dc.dao.ClusterDao;
@@ -2056,7 +2060,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                     continue;
                 }
 
-                MigrationOptions.Type migrationType = decideMigrationTypeAndCopyTemplateIfNeeded(destHost, vmInstance, srcVolumeInfo, sourceStoragePool, destStoragePool, destDataStore);
+                MigrationOptions.Type migrationType = decideMigrationTypeAndCopyTemplateIfNeeded(srcHost, destHost, vmInstance, srcVolumeInfo, sourceStoragePool, destStoragePool, destDataStore);
                 migrateNonSharedInc = migrateNonSharedInc || MigrationOptions.Type.LinkedClone.equals(migrationType);
 
                 VolumeVO destVolume = duplicateVolumeOnAnotherStorage(srcVolume, destStoragePool);
@@ -2211,13 +2215,14 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
         }
     }
 
-    private MigrationOptions.Type decideMigrationTypeAndCopyTemplateIfNeeded(Host destHost, VMInstanceVO vmInstance, VolumeInfo srcVolumeInfo, StoragePoolVO sourceStoragePool, StoragePoolVO destStoragePool, DataStore destDataStore) {
+    private MigrationOptions.Type decideMigrationTypeAndCopyTemplateIfNeeded(Host srcHost, Host destHost, VMInstanceVO vmInstance, VolumeInfo srcVolumeInfo, StoragePoolVO sourceStoragePool, StoragePoolVO destStoragePool, DataStore destDataStore) {
         VMTemplateVO vmTemplate = _vmTemplateDao.findById(vmInstance.getTemplateId());
         String srcVolumeBackingFile = getVolumeBackingFile(srcVolumeInfo);
         if (StringUtils.isNotBlank(srcVolumeBackingFile) && supportStoragePoolType(destStoragePool.getPoolType(), StoragePoolType.Filesystem) &&
                 srcVolumeInfo.getTemplateId() != null &&
                 Objects.nonNull(vmTemplate) &&
-                !Arrays.asList(KVM_VM_IMPORT_DEFAULT_TEMPLATE_NAME, VM_IMPORT_DEFAULT_TEMPLATE_NAME).contains(vmTemplate.getName())) {
+                !Arrays.asList(KVM_VM_IMPORT_DEFAULT_TEMPLATE_NAME, VM_IMPORT_DEFAULT_TEMPLATE_NAME).contains(vmTemplate.getName()) &&
+                hasBackingFileOnSourceHost(srcHost, srcVolumeInfo, sourceStoragePool)) {
             logger.debug(String.format("Copying template [%s] of volume [%s] from source storage pool [%s] to target storage pool [%s].", srcVolumeInfo.getTemplateId(), srcVolumeInfo.getId(), sourceStoragePool.getId(), destStoragePool.getId()));
             copyTemplateToTargetFilesystemStorageIfNeeded(srcVolumeInfo, sourceStoragePool, destDataStore, destStoragePool, destHost);
             return MigrationOptions.Type.LinkedClone;
@@ -2225,6 +2230,34 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
         logger.debug(String.format("Skipping copy template from source storage pool [%s] to target storage pool [%s] before migration due to volume [%s] does not have a " +
                 "template or we are doing full clone migration.", sourceStoragePool.getId(), destStoragePool.getId(), srcVolumeInfo.getId()));
         return MigrationOptions.Type.FullClone;
+    }
+
+    /**
+     * Checks on the source host if the file of the volume has a backing file. The template reference of the storage pool only tells that the template is cached there; it
+     * does not tell that the volume still depends on it. A volume that was flattened (for instance, by an offline migration to another storage pool) or that was created as
+     * a full clone has no backing file, and migrating it as a linked clone would make the template data show through every region that is not allocated in the volume file.
+     * Returns true without asking the host if the source storage pool does not keep volumes as files.
+     */
+    protected boolean hasBackingFileOnSourceHost(Host srcHost, VolumeInfo srcVolumeInfo, StoragePoolVO sourceStoragePool) {
+        if (!supportStoragePoolType(sourceStoragePool.getPoolType(), StoragePoolType.Filesystem)) {
+            return true;
+        }
+
+        GetVolumesOnStorageCommand command = new GetVolumesOnStorageCommand(new StorageFilerTO(sourceStoragePool), srcVolumeInfo.getPath(), null);
+        Answer answer = agentManager.easySend(srcHost.getId(), command);
+        if (!(answer instanceof GetVolumesOnStorageAnswer) || !answer.getResult() || CollectionUtils.isEmpty(((GetVolumesOnStorageAnswer) answer).getVolumes())) {
+            String reason = answer != null ? answer.getDetails() : "no answer from the host";
+            throw new CloudRuntimeException(String.format("Unable to check on host [%s] if volume [%s] has a backing file, which is required to migrate it safely: %s",
+                    srcHost.getUuid(), srcVolumeInfo.getUuid(), reason));
+        }
+
+        Map<VolumeOnStorageTO.Detail, String> details = ((GetVolumesOnStorageAnswer) answer).getVolumes().get(0).getDetails();
+        boolean hasBackingFile = details != null && StringUtils.isNotBlank(details.get(VolumeOnStorageTO.Detail.BACKING_FILE));
+        if (!hasBackingFile) {
+            logger.info("Volume [{}] has template [{}] cached on storage pool [{}], but its file has no backing file on host [{}]; it will be migrated as a full clone.",
+                    srcVolumeInfo.getUuid(), srcVolumeInfo.getTemplateId(), sourceStoragePool.getUuid(), srcHost.getUuid());
+        }
+        return hasBackingFile;
     }
 
     protected String formatMigrationElementsAsJsonToDisplayOnLog(String objectName, Object object, Object from, Object to){
