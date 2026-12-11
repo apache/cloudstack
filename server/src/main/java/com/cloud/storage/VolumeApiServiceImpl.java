@@ -3571,9 +3571,44 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         return orchestrateDetachVolumeFromVM(vmId, volumeId);
     }
 
+    /**
+     * A queued detach can run after the volume was already detached and attached elsewhere.
+     * In that case the detach must be skipped, so the newer attachment is left alone.
+     *
+     * @return true if the volume is no longer attached to the given VM
+     */
+    protected boolean shouldDetachBeSkipped(Volume volume, VMInstanceVO vm) {
+        if (volume.getInstanceId() == null || volume.getInstanceId() != vm.getId()) {
+            logger.warn("Volume {} is no longer attached to VM {}, skipping detach", volume, vm);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Marks the volume as detached, only if it is still attached to the given VM.
+     * The host has already been told to unplug the disk by this point, so when the volume moved to another VM the
+     * rest of the detach is skipped: revoking access or publishing a detach event would no longer be true.
+     *
+     * @return false if the volume is no longer attached to the given VM and was left unchanged
+     */
+    protected boolean markVolumeDetachedIfStillAttached(Volume volume, VMInstanceVO vm) {
+        if (_volsDao.detachVolume(volume.getId(), vm.getId())) {
+            return true;
+        }
+        Volume current = _volsDao.findById(volume.getId());
+        logger.warn("Volume {} is no longer attached to VM {} (its attachment now points at VM id {}); leaving it unchanged",
+                volume, vm, current == null ? null : current.getInstanceId());
+        return false;
+    }
+
     private Volume orchestrateDetachVolumeFromVM(long vmId, long volumeId) {
         Volume volume = _volsDao.findById(volumeId);
         VMInstanceVO vm = _vmInstanceDao.findById(vmId);
+
+        if (shouldDetachBeSkipped(volume, vm)) {
+            return volume;
+        }
 
         String errorMsg = "Failed to detach volume " + volume.getName() + " from VM " + vm.getHostName();
         boolean sendCommand = vm.getState() == State.Running;
@@ -3624,8 +3659,9 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         }
 
         if (!sendCommand || (answer != null && answer.getResult())) {
-            // Mark the volume as detached
-            _volsDao.detachVolume(volume.getId());
+            if (!markVolumeDetachedIfStillAttached(volume, vm)) {
+                return _volsDao.findById(volumeId);
+            }
 
             if (answer != null) {
                 String datastoreName = answer.getContextParam("datastoreName");
