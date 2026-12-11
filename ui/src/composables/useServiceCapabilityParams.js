@@ -84,7 +84,7 @@ export function buildServiceCapabilityParams (params, values, selectedServicePro
     if ('vmautoscalingcapability' in values) {
       params[`servicecapabilitylist[${serviceCapabilityIndex}].service`] = 'lb'
       params[`servicecapabilitylist[${serviceCapabilityIndex}].capabilitytype`] = 'VmAutoScaling'
-      params['servicecapabilitylist[' + serviceCapabilityIndex + '].capabilityvalue'] = this.selectedServiceProviderMap.Lb === 'Netris' ? true : values.vmautoscalingcapability
+      params['servicecapabilitylist[' + serviceCapabilityIndex + '].capabilityvalue'] = selectedServiceProviderMap.Lb === 'Netris' ? true : values.vmautoscalingcapability
       serviceCapabilityIndex++
     }
     if (values.elasticlb === true) {
