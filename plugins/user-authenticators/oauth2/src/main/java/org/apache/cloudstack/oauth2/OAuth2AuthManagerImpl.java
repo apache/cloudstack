@@ -137,15 +137,21 @@ public class OAuth2AuthManagerImpl extends ManagerBase implements OAuth2AuthMana
         if (StringUtils.isEmpty(providerName)) {
             throw new CloudRuntimeException("OAuth2 authentication provider name is empty");
         }
-        if (!userOAuth2AuthenticationProvidersMap.containsKey(providerName.toLowerCase()) || !isProviderAllowed(providerName)) {
+        if (!userOAuth2AuthenticationProvidersMap.containsKey(providerName.toLowerCase())) {
             throw new CloudRuntimeException(String.format("Failed to find OAuth2 authentication provider by the name: %s.", providerName));
+        }
+        if (!isProviderAllowed(providerName)) {
+            throw new CloudRuntimeException(String.format("OAuth2 provider %s is not enabled in %s.", providerName, OAuth2AuthManager.OAuth2Plugins.key()));
         }
         return userOAuth2AuthenticationProvidersMap.get(providerName.toLowerCase());
     }
 
     // oauth2.plugins is an allow-list: a provider must be named in it to be usable at all.
     protected boolean isProviderAllowed(String providerName) {
-        String allowedPlugins = OAuth2AuthManager.OAuth2Plugins.value();
+        return isProviderInPluginsList(providerName, OAuth2AuthManager.OAuth2Plugins.value());
+    }
+
+    protected static boolean isProviderInPluginsList(String providerName, String allowedPlugins) {
         if (StringUtils.isEmpty(allowedPlugins)) {
             return true;
         }

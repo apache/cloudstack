@@ -37,8 +37,8 @@ public interface OAuth2AuthManager extends PluggableAPIAuthenticator, PluggableS
     public static ConfigKey<Boolean> OAuth2IsPluginEnabled = new ConfigKey<Boolean>("Advanced", Boolean.class, "oauth2.enabled", "false",
             "Indicates whether OAuth plugin is enabled or not. This can be configured at domain level.", true, ConfigKey.Scope.Domain)
             .withStrictScope();
-    public static final ConfigKey<String> OAuth2Plugins = new ConfigKey<String>("Advanced", String.class, "oauth2.plugins", "google,github",
-            "List of OAuth plugins", true);
+    public static final ConfigKey<String> OAuth2Plugins = new ConfigKey<String>("Advanced", String.class, "oauth2.plugins", "google,github,keycloak",
+            "Comma separated allow-list of OAuth2 providers that can be used for login. Providers not in this list are not shown and cannot be used. Leave empty to allow all providers.", true);
     public static final ConfigKey<String> OAuth2PluginsExclude = new ConfigKey<String>("Advanced", String.class, "oauth2.plugins.exclude", "",
             "List of OAuth plugins which are excluded", true);
 

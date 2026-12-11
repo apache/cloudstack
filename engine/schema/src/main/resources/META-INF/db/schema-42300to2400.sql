@@ -378,3 +378,7 @@ CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.network_offerings', 'private_multiqu
 -- Add 'public_multiqueue_number' and 'private_gateway_multiqueue_number' columns to the 'cloud.vpc_offerings' table
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'public_multiqueue_number', 'INT DEFAULT NULL');
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'private_gateway_multiqueue_number', 'INT DEFAULT NULL');
+
+-- oauth2.plugins is now an allow-list and keycloak is part of the default.
+-- Add keycloak only where the value is still the old default, so values set by admins are kept.
+UPDATE `cloud`.`configuration` SET `value` = 'google,github,keycloak' WHERE `name` = 'oauth2.plugins' AND `value` = 'google,github';

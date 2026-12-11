@@ -546,7 +546,7 @@ public class OAuth2AuthManagerImplTest {
             _authManager.getUserOAuth2AuthenticationProvider("nonexistent");
             Assert.fail("Expected CloudRuntimeException was not thrown");
         } catch (CloudRuntimeException e) {
-            assertTrue(e.getMessage().contains("nonexistent"));
+            assertEquals("Failed to find OAuth2 authentication provider by the name: nonexistent.", e.getMessage());
         }
     }
 
@@ -561,7 +561,7 @@ public class OAuth2AuthManagerImplTest {
                 _authManager.getUserOAuth2AuthenticationProvider("google");
                 Assert.fail("Expected CloudRuntimeException was not thrown");
             } catch (CloudRuntimeException e) {
-                assertTrue(e.getMessage().contains("google"));
+                assertEquals("OAuth2 provider google is not enabled in oauth2.plugins.", e.getMessage());
             }
         } finally {
             OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.remove("google");
@@ -586,12 +586,39 @@ public class OAuth2AuthManagerImplTest {
     }
 
     @Test
-    public void testIsProviderAllowedMatchesConfiguredPluginsListCaseInsensitively() {
+    public void testGetUserOAuth2AuthenticationProviderReturnsAllowedProvider() {
+        UserOAuth2Authenticator googleAuthenticator = Mockito.mock(UserOAuth2Authenticator.class);
+        OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.put("google", googleAuthenticator);
+        try {
+            Mockito.doReturn(true).when(_authManager).isProviderAllowed("Google");
+            assertEquals(googleAuthenticator, _authManager.getUserOAuth2AuthenticationProvider("Google"));
+        } finally {
+            OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.remove("google");
+        }
+    }
+
+    @Test
+    public void testIsProviderAllowedWithDefaultPluginsList() {
         // no ConfigDepot is wired in this unit test, so OAuth2Plugins.value() falls back to
-        // its default of "google,github"
+        // its default of "google,github,keycloak"
         assertTrue(_authManager.isProviderAllowed("google"));
         assertTrue(_authManager.isProviderAllowed("Google"));
-        assertFalse(_authManager.isProviderAllowed("keycloak"));
+        assertTrue(_authManager.isProviderAllowed("github"));
+        assertTrue(_authManager.isProviderAllowed("keycloak"));
+        assertFalse(_authManager.isProviderAllowed("unknown"));
+    }
+
+    @Test
+    public void testIsProviderInPluginsListMatchesCaseInsensitivelyAndIgnoresSpaces() {
+        assertTrue(OAuth2AuthManagerImpl.isProviderInPluginsList("Keycloak", " google , keycloak "));
+        assertTrue(OAuth2AuthManagerImpl.isProviderInPluginsList("GOOGLE", "google,github"));
+        assertFalse(OAuth2AuthManagerImpl.isProviderInPluginsList("keycloak", "google,github"));
+    }
+
+    @Test
+    public void testIsProviderInPluginsListAllowsAllWhenListIsEmpty() {
+        assertTrue(OAuth2AuthManagerImpl.isProviderInPluginsList("keycloak", ""));
+        assertTrue(OAuth2AuthManagerImpl.isProviderInPluginsList("keycloak", null));
     }
 
     //  Multiple-domain OAuth tests
