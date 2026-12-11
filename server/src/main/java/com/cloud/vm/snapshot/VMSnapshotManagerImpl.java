@@ -450,10 +450,10 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
             vmSnapshotType = VMSnapshot.Type.Disk;
         }
 
-        // CLVM_NG: Block VM snapshots until Phase 2 implementation is complete
-        if (rootVolumePool.getPoolType() == Storage.StoragePoolType.CLVM_NG) {
-            throw new InvalidParameterValueException("VM snapshots are not yet supported on CLVM_NG storage pools. " +
-                    "This feature will be available in a future release.");
+        if (rootVolumePool.getPoolType() == Storage.StoragePoolType.CLVM_NG && vmSnapshotType == VMSnapshot.Type.DiskAndMemory
+                && !VMSnapshotClvmNgMemoryEnabled.valueIn(userVmVo.getDataCenterId())) {
+            throw new InvalidParameterValueException(String.format("Instance snapshots with memory on CLVM_NG storage are experimental and disabled; enable the zone setting [%s] to use them.",
+                    VMSnapshotClvmNgMemoryEnabled.key()));
         }
 
         try {
@@ -1478,6 +1478,6 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
 
     @Override
     public ConfigKey<?>[] getConfigKeys() {
-        return new ConfigKey<?>[] {VMSnapshotExpireInterval, VMSnapshotMax};
+        return new ConfigKey<?>[] {VMSnapshotExpireInterval, VMSnapshotMax, VMSnapshotClvmNgMemoryEnabled};
     }
 }

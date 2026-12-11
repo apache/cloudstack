@@ -29,6 +29,7 @@ public class DeleteDiskOnlyVmSnapshotCommand extends Command {
     private final List<DataTO> snapshots;
     private final String nvramSnapshotPath;
     private final PrimaryDataStoreTO primaryDataStore;
+    private final String memorySnapshotPath;
 
     public DeleteDiskOnlyVmSnapshotCommand(List<DataTO> snapshots) {
         this(snapshots, null);
@@ -39,9 +40,14 @@ public class DeleteDiskOnlyVmSnapshotCommand extends Command {
     }
 
     public DeleteDiskOnlyVmSnapshotCommand(List<DataTO> snapshots, String nvramSnapshotPath, PrimaryDataStoreTO primaryDataStore) {
+        this(snapshots, nvramSnapshotPath, primaryDataStore, null);
+    }
+
+    public DeleteDiskOnlyVmSnapshotCommand(List<DataTO> snapshots, String nvramSnapshotPath, PrimaryDataStoreTO primaryDataStore, String memorySnapshotPath) {
         this.snapshots = snapshots;
         this.nvramSnapshotPath = nvramSnapshotPath;
         this.primaryDataStore = primaryDataStore;
+        this.memorySnapshotPath = memorySnapshotPath;
     }
 
     public List<DataTO> getSnapshots() {
@@ -50,6 +56,10 @@ public class DeleteDiskOnlyVmSnapshotCommand extends Command {
 
     public String getNvramSnapshotPath() {
         return nvramSnapshotPath;
+    }
+
+    public String getMemorySnapshotPath() {
+        return memorySnapshotPath;
     }
 
     public PrimaryDataStoreTO getPrimaryDataStore() {
