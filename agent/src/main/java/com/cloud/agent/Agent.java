@@ -28,6 +28,7 @@ import java.nio.channels.ClosedChannelException;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -644,7 +645,7 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
         if (org.apache.commons.lang3.StringUtils.isBlank(host)) {
             host = shell.getNextHost();
         }
-        List<String> avoidMSHostList = shell.getAvoidHosts();
+        List<String> avoidMSHostList = getAvoidMsHostsForReconnect();
         do {
             if (CollectionUtils.isEmpty(avoidMSHostList) || !avoidMSHostList.contains(host)) {
                 connection = new NioClient(getAgentName(), host, shell.getPort(), shell.getWorkers(), shell.getSslHandshakeTimeout(), this);
@@ -655,12 +656,31 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
                     logger.info("Attempted to re-connect to the server, but received an unexpected exception, trying again...", e);
                     stopAndCleanupConnection(false);
                 }
+            } else {
+                logger.info("Not reconnecting to host: {}, it is in the avoid list {}", host, avoidMSHostList);
             }
             shell.getBackoffAlgorithm().waitBeforeRetry();
             host = shell.getNextHost();
         } while (!connection.isStartup());
         shell.updateConnectedHost(((NioClient)connection).getHost());
         logger.info("Connected to the host: {}", shell.getConnectedHost());
+    }
+
+    /**
+     * The management servers to skip while reconnecting. When every configured management server is in the
+     * avoid list, skipping them would mean never trying any of them again, so the avoid list is not used then.
+     */
+    protected List<String> getAvoidMsHostsForReconnect() {
+        List<String> avoidMSHostList = shell.getAvoidHosts();
+        if (CollectionUtils.isEmpty(avoidMSHostList)) {
+            return avoidMSHostList;
+        }
+        List<String> configuredHosts = Arrays.asList(shell.getHosts());
+        if (avoidMSHostList.containsAll(configuredHosts)) {
+            logger.warn("All configured management servers {} are in the avoid list {}, ignoring the avoid list to reconnect", configuredHosts, avoidMSHostList);
+            return Collections.emptyList();
+        }
+        return avoidMSHostList;
     }
 
     protected void closeAndTerminateLink(final Link link) {
