@@ -21,7 +21,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.TimeZone;
 
 
@@ -35,7 +38,6 @@ import com.cloud.utils.DateUtil;
 import com.cloud.utils.db.DB;
 import com.cloud.utils.db.Filter;
 import com.cloud.utils.db.GenericDaoBase;
-import com.cloud.utils.db.GenericSearchBuilder;
 import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
 import com.cloud.utils.db.TransactionLegacy;
@@ -43,11 +45,15 @@ import com.cloud.utils.exception.CloudRuntimeException;
 
 public class ManagementServerHostDaoImpl extends GenericDaoBase<ManagementServerHostVO, Long> implements ManagementServerHostDao {
 
+    static final String REMOVE_STALE_DUPLICATES = "UPDATE mshost SET removed = ?, runid = 0 "
+            + "WHERE service_ip = ? AND msid <> ? AND state = 'Down' AND removed IS NULL "
+            + "AND last_update < ? AND NOT EXISTS (SELECT 1 FROM mshost_peer p "
+            + "WHERE p.peer_mshost = mshost.id AND p.peer_state = 'Up' AND p.last_update >= ?)";
+
     private final SearchBuilder<ManagementServerHostVO> MsIdSearch;
     private final SearchBuilder<ManagementServerHostVO> ActiveSearch;
     private final SearchBuilder<ManagementServerHostVO> InactiveSearch;
     private final SearchBuilder<ManagementServerHostVO> StateSearch;
-    protected GenericSearchBuilder<ManagementServerHostVO, String> NonUpStateMsSearch;
 
     @Override
     public void invalidateRunSession(long id, long runid) {
@@ -229,11 +235,6 @@ public class ManagementServerHostDaoImpl extends GenericDaoBase<ManagementServer
         StateSearch.and("state", StateSearch.entity().getState(), SearchCriteria.Op.IN);
         StateSearch.and("runid", StateSearch.entity().getRunid(), SearchCriteria.Op.GT);
         StateSearch.done();
-
-        NonUpStateMsSearch = createSearchBuilder(String.class);
-        NonUpStateMsSearch.selectFields(NonUpStateMsSearch.entity().getServiceIP());
-        NonUpStateMsSearch.and("state", NonUpStateMsSearch.entity().getState(), SearchCriteria.Op.NLIKE);
-        NonUpStateMsSearch.done();
     }
 
     @Override
@@ -268,10 +269,39 @@ public class ManagementServerHostDaoImpl extends GenericDaoBase<ManagementServer
     }
 
     @Override
+    @DB
+    public int removeStaleDuplicates(long currentMsid, String serviceIp, Date cutTime) {
+        TransactionLegacy transaction = TransactionLegacy.currentTxn();
+        try (PreparedStatement statement = transaction.prepareStatement(REMOVE_STALE_DUPLICATES)) {
+            String cutoff = DateUtil.getDateDisplayString(TimeZone.getTimeZone("GMT"), cutTime);
+            statement.setString(1, DateUtil.getDateDisplayString(TimeZone.getTimeZone("GMT"), DateUtil.currentGMTTime()));
+            statement.setString(2, serviceIp);
+            statement.setLong(3, currentMsid);
+            statement.setString(4, cutoff);
+            statement.setString(5, cutoff);
+            return statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new CloudRuntimeException("Unable to retire stale management server records for " + serviceIp, e);
+        }
+    }
+
+    /**
+     * Returns addresses that agents should skip. An Up record keeps its address usable
+     * even when an older record for that address is still present
+     */
+    @Override
     public List<String> listNonUpStateMsIPs() {
-        SearchCriteria<String> sc = NonUpStateMsSearch.create();
-        sc.addAnd("state", SearchCriteria.Op.NLIKE, State.Up);
-        return customSearch(sc, null);
+        Set<String> upIPs = new HashSet<>();
+        Set<String> nonUpIPs = new LinkedHashSet<>();
+        for (ManagementServerHostVO host : listAll()) {
+            if (State.Up.equals(host.getState())) {
+                upIPs.add(host.getServiceIP());
+            } else {
+                nonUpIPs.add(host.getServiceIP());
+            }
+        }
+        nonUpIPs.removeAll(upIPs);
+        return new ArrayList<>(nonUpIPs);
     }
 
     @Override
