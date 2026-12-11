@@ -22,6 +22,12 @@ import com.cloud.storage.Storage;
 public class IsoUploadParams extends UploadParamsBase {
 
     public IsoUploadParams(long userId, String name, String displayText, Boolean isPublic, Boolean isFeatured,
+                           Boolean isExtractable, Long osTypeId, Long zoneId, Boolean bootable, long ownerId, String checksum) {
+        this(userId, name, displayText, isPublic, isFeatured, isExtractable, osTypeId, zoneId, bootable, ownerId);
+        setChecksum(checksum);
+    }
+
+    public IsoUploadParams(long userId, String name, String displayText, Boolean isPublic, Boolean isFeatured,
                            Boolean isExtractable, Long osTypeId, Long zoneId, Boolean bootable, long ownerId) {
         super(userId, name, displayText, isPublic, isFeatured, isExtractable, osTypeId, zoneId, bootable, ownerId);
         setIso(true);
