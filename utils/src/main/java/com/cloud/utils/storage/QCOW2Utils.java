@@ -26,7 +26,6 @@ import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 
 import org.apache.commons.compress.compressors.CompressorException;
 import org.apache.commons.compress.compressors.CompressorStreamFactory;
@@ -43,6 +42,7 @@ public final class QCOW2Utils {
     private static final int VIRTUALSIZE_HEADER_LOCATION = 24;
     private static final int VIRTUALSIZE_HEADER_LENGTH = 8;
     private static final int MAGIC_HEADER_LENGTH = 4;
+    private static final byte[] QCOW2_MAGIC = {'Q', 'F', 'I', (byte) 0xfb};
 
     /**
      * Private constructor ->  This utility class cannot be instantiated.
@@ -64,17 +64,28 @@ public final class QCOW2Utils {
         if (isCompressed) {
             return getVirtualSizeFromInputStream(inputStream);
         }
-        byte[] bytes = new byte[VIRTUALSIZE_HEADER_LENGTH];
-
-        if (inputStream.skip(VIRTUALSIZE_HEADER_LOCATION) != VIRTUALSIZE_HEADER_LOCATION) {
-            throw new IOException("Unable to skip to the virtual size header");
+        try (BufferedInputStream in = new BufferedInputStream(inputStream)) {
+            byte[] header = in.readNBytes(VIRTUALSIZE_HEADER_LOCATION + VIRTUALSIZE_HEADER_LENGTH);
+            if (header.length < VIRTUALSIZE_HEADER_LOCATION + VIRTUALSIZE_HEADER_LENGTH) {
+                throw new IOException("Unable to read the qcow2 header");
+            }
+            if (!isQcow2Magic(header)) {
+                throw new IOException("Invalid qcow2 magic header, the file is not a qcow2 image");
+            }
+            byte[] bytes = new byte[VIRTUALSIZE_HEADER_LENGTH];
+            System.arraycopy(header, VIRTUALSIZE_HEADER_LOCATION, bytes, 0, VIRTUALSIZE_HEADER_LENGTH);
+            return NumbersUtil.bytesToLong(bytes);
         }
+    }
 
-        if (inputStream.read(bytes) != VIRTUALSIZE_HEADER_LENGTH) {
-            throw new IOException("Unable to properly read the size");
+    private static boolean isQcow2Magic(byte[] header) {
+        if (header == null || header.length < MAGIC_HEADER_LENGTH) {
+            return false;
         }
-
-        return NumbersUtil.bytesToLong(bytes);
+        return header[0] == QCOW2_MAGIC[0]
+                && header[1] == QCOW2_MAGIC[1]
+                && header[2] == QCOW2_MAGIC[2]
+                && header[3] == QCOW2_MAGIC[3];
     }
 
     private static long getVirtualSizeFromInputStream(InputStream inputStream) throws IOException {
@@ -88,22 +99,14 @@ public final class QCOW2Utils {
 
             byte[] inputBytes = inputStream.readNBytes(VIRTUALSIZE_HEADER_LOCATION + VIRTUALSIZE_HEADER_LENGTH);
 
-            ByteBuffer inputMagicBytes = ByteBuffer.allocate(MAGIC_HEADER_LENGTH);
-            inputMagicBytes.put(inputBytes, 0, MAGIC_HEADER_LENGTH);
-
-            ByteBuffer qcow2MagicBytes = ByteBuffer.allocate(MAGIC_HEADER_LENGTH);
-            qcow2MagicBytes.put("QFI".getBytes(StandardCharsets.UTF_8));
-            qcow2MagicBytes.put((byte)0xfb);
-
-            long virtualSize = 0L;
             // Validate the header magic bytes
-            if (qcow2MagicBytes.compareTo(inputMagicBytes) == 0) {
-                ByteBuffer virtualSizeBytes = ByteBuffer.allocate(VIRTUALSIZE_HEADER_LENGTH);
-                virtualSizeBytes.put(inputBytes, VIRTUALSIZE_HEADER_LOCATION, VIRTUALSIZE_HEADER_LENGTH);
-                virtualSize = virtualSizeBytes.getLong(0);
+            if (!isQcow2Magic(inputBytes)) {
+                return 0L;
             }
 
-            return virtualSize;
+            ByteBuffer virtualSizeBytes = ByteBuffer.allocate(VIRTUALSIZE_HEADER_LENGTH);
+            virtualSizeBytes.put(inputBytes, VIRTUALSIZE_HEADER_LOCATION, VIRTUALSIZE_HEADER_LENGTH);
+            return virtualSizeBytes.getLong(0);
         } finally {
             if (inputStream != null) {
                 try {
@@ -128,7 +131,7 @@ public final class QCOW2Utils {
             throw new IllegalArgumentException("Invalid URL: " + urlStr);
         }  catch (IOException e) {
             LOGGER.warn("Failed to validate for qcow2, error: " + e.getMessage());
-            throw new IllegalArgumentException("Failed to connect URL: " + urlStr);
+            throw new IllegalArgumentException("Failed to obtain the qcow2 virtual size of URL " + urlStr + ": " + e.getMessage());
         } finally {
             if (httpConn != null) {
                 httpConn.disconnect();

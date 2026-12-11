@@ -185,8 +185,11 @@ public class MetalinkDirectTemplateDownloader extends DirectTemplateDownloaderIm
     @Override
     public Long getRemoteFileSize(String metalinkUrl, String format) {
         List<String> urls = downloader.getMetalinkUrls(metalinkUrl);
+        if (urls == null) {
+            return null;
+        }
         for (String url : urls) {
-            if (url.endsWith("torrent")) {
+            if (url.endsWith(".torrent")) {
                 continue;
             }
             try {
@@ -195,8 +198,14 @@ public class MetalinkDirectTemplateDownloader extends DirectTemplateDownloaderIm
                 logger.warn(String.format("Skipping metalink inner URL that failed SSRF validation in getRemoteFileSize: %s - %s ", url, e.getMessage()));
                 continue;
             }
-            if (downloader.checkUrl(url)) {
-                return downloader.getRemoteFileSize(url, format);
+            try {
+                DirectTemplateDownloader urlDownloader = createDownloaderForMetalinks(url, null, null, null, headers, connectTimeout, soTimeout, null, null);
+                if (urlDownloader == null || !urlDownloader.checkUrl(url)) {
+                    continue;
+                }
+                return urlDownloader.getRemoteFileSize(url, format);
+            } catch (Exception e) {
+                logger.warn(String.format("Skipping metalink inner URL %s in getRemoteFileSize due to: %s", url, e.getMessage()));
             }
         }
         return null;
