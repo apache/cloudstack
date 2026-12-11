@@ -96,6 +96,8 @@ public interface Network extends ControlledEntity, StateObject<Network.State>, I
 
     String updatingInSequence = "updatingInSequence";
     String hideIpAddressUsage = "hideIpAddressUsage";
+    String dhcpStartIp = "dhcpStartIp";
+    String dhcpEndIp = "dhcpEndIp";
 
     class Service {
         private static List<Service> supportedServices = new ArrayList<Service>();
