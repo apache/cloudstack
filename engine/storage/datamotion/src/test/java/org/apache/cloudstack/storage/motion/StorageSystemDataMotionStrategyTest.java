@@ -28,6 +28,7 @@ import static org.mockito.MockitoAnnotations.initMocks;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.apache.cloudstack.engine.subsystem.api.storage.ObjectInDataStoreStateMachine;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataObject;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore;
@@ -44,9 +45,11 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InjectMocks;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import com.cloud.storage.Volume;
+import com.cloud.agent.api.to.VirtualMachineTO;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.event.UsageEventUtils;
@@ -63,6 +66,7 @@ import com.cloud.storage.ScopeType;
 import com.cloud.storage.Storage;
 import com.cloud.storage.Storage.StoragePoolType;
 import java.util.AbstractMap;
+import java.util.Collections;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
@@ -691,5 +695,38 @@ public class StorageSystemDataMotionStrategyTest {
             Mockito.verify(volumeService).destroyVolume(15L);
             usage.verify(() -> UsageEventUtils.publishUsageEvent(EventTypes.EVENT_VOLUME_DELETE, 2L, 1L, 15L, "ROOT-5", Volume.class.getName(), "copy-uuid"));
         }
+    }
+
+    @Test
+    public void testCleaningUpAFailedMigrationDestroysTheCopiesTheWayPostMigrationDoes() {
+        VolumeInfo copy = mock(VolumeInfo.class);
+        Mockito.when(copy.getId()).thenReturn(17L);
+        VolumeVO copyVO = mock(VolumeVO.class);
+        Mockito.when(copyVO.getState()).thenReturn(Volume.State.Migrating);
+        Mockito.doReturn(copyVO).when(volumeDao).findById(17L);
+        Mockito.doNothing().when(strategy).destroyMigrationCopy(copy);
+        VirtualMachineTO vmTO = mock(VirtualMachineTO.class);
+
+        strategy.cleanUpDestVolumesOfFailedMigration(Collections.singletonList(copy), vmTO);
+
+        InOrder inOrder = Mockito.inOrder(copy, strategy, volumeService);
+        inOrder.verify(copy).processEvent(ObjectInDataStoreStateMachine.Event.OperationFailed);
+        inOrder.verify(strategy).destroyMigrationCopy(copy);
+        inOrder.verify(volumeService).expungeVolumeAsync(copy);
+    }
+
+    @Test
+    public void testCleaningUpAFailedMigrationLeavesACopyAlreadyInDestroyToTheExpunge() {
+        VolumeInfo copy = mock(VolumeInfo.class);
+        Mockito.when(copy.getId()).thenReturn(18L);
+        VolumeVO copyVO = mock(VolumeVO.class);
+        Mockito.when(copyVO.getState()).thenReturn(Volume.State.Destroy);
+        Mockito.doReturn(copyVO).when(volumeDao).findById(18L);
+
+        strategy.cleanUpDestVolumesOfFailedMigration(Collections.singletonList(copy), mock(VirtualMachineTO.class));
+
+        Mockito.verify(strategy, Mockito.never()).destroyMigrationCopy(copy);
+        Mockito.verify(copy, Mockito.never()).processEvent(Mockito.any());
+        Mockito.verify(volumeService).expungeVolumeAsync(copy);
     }
 }

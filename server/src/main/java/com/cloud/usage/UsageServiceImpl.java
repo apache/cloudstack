@@ -511,7 +511,13 @@ public class UsageServiceImpl extends ManagerBase implements UsageService, Manag
         SearchCriteria<UsageJobVO> sc = _usageJobDao.createSearchCriteria();
 
         if (StringUtils.isNotBlank(cmd.getUsageServer())) {
-            sc.addAnd("host", SearchCriteria.Op.EQ, cmd.getUsageServer().trim());
+            // the usage server records itself as "hostname/ip"
+            String usageServer = cmd.getUsageServer().trim();
+            SearchCriteria<UsageJobVO> hostSc = _usageJobDao.createSearchCriteria();
+            hostSc.addOr("host", SearchCriteria.Op.EQ, usageServer);
+            hostSc.addOr("host", SearchCriteria.Op.LIKE, usageServer + "/%");
+            hostSc.addOr("host", SearchCriteria.Op.LIKE, "%/" + usageServer);
+            sc.addAnd("host", SearchCriteria.Op.SC, hostSc);
         }
 
         Object startDate = cmd.getStartDate();
@@ -525,13 +531,10 @@ public class UsageServiceImpl extends ManagerBase implements UsageService, Manag
         }
 
         if (cmd.getDuration() != null) {
-            // usage job timestamps are GMT
+            // start_date/end_date are the usage period a job aggregated, not when it ran; the heartbeat is refreshed
+            // while a job is open and running, so it is the last time the job was alive (usage job timestamps are GMT)
             Date lastDate = new Date(DateUtil.currentGMTTime().getTime() - TimeUnit.HOURS.toMillis(cmd.getDuration()));
-
-            SearchCriteria<UsageJobVO> scc = _usageJobDao.createSearchCriteria();
-            scc.addOr("startDate", SearchCriteria.Op.GTEQ, lastDate);
-            scc.addOr("endDate", SearchCriteria.Op.GTEQ, lastDate);
-            sc.addAnd("startDate", SearchCriteria.Op.SC, scc);
+            sc.addAnd("heartbeat", SearchCriteria.Op.GTEQ, lastDate);
         }
 
         Pair<List<UsageJobVO>, Integer> usageJobs = null;
