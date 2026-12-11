@@ -18,6 +18,7 @@
 //
 package org.apache.cloudstack.oauth2;
 
+import com.cloud.exception.CloudAuthenticationException;
 import com.cloud.user.UserAccount;
 import com.cloud.user.UserVO;
 import com.cloud.user.dao.UserAccountDao;
@@ -28,8 +29,10 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentMatchers;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
@@ -92,8 +95,8 @@ public class OAuth2UserAuthenticatorTest {
 
         when(userAccountDao.getUserAccount(username, domainId)).thenReturn(userAccount);
         when(userDao.getUser(userAccount.getId())).thenReturn(user);
-        when(userOAuth2mgr.getUserOAuth2AuthenticationProvider(provider[0])).thenReturn(userOAuth2Authenticator);
-        when(userOAuth2Authenticator.verifyUser(email[0], secretCode[0], domainId)).thenReturn(true);
+        when(userOAuth2mgr.getUserOAuth2AuthenticationProvider(provider[0], domainId)).thenReturn(userOAuth2Authenticator);
+        when(userOAuth2Authenticator.verifyUser(email[0], secretCode[0], domainId, provider[0])).thenReturn(true);
 
         Map<String, Object[]> requestParameters = new HashMap<>();
         requestParameters.put("provider", provider);
@@ -107,8 +110,8 @@ public class OAuth2UserAuthenticatorTest {
 
         verify(userAccountDao).getUserAccount(username, domainId);
         verify(userDao).getUser(userAccount.getId());
-        verify(userOAuth2mgr).getUserOAuth2AuthenticationProvider(provider[0]);
-        verify(userOAuth2Authenticator).verifyUser(email[0], secretCode[0], domainId);
+        verify(userOAuth2mgr).getUserOAuth2AuthenticationProvider(provider[0], domainId);
+        verify(userOAuth2Authenticator).verifyUser(email[0], secretCode[0], domainId, provider[0]);
     }
 
     @Test
@@ -125,8 +128,8 @@ public class OAuth2UserAuthenticatorTest {
 
         when(userAccountDao.getUserAccount(username, domainId)).thenReturn(userAccount);
         when(userDao.getUser(userAccount.getId())).thenReturn(user);
-        when(userOAuth2mgr.getUserOAuth2AuthenticationProvider(provider[0])).thenReturn(userOAuth2Authenticator);
-        when(userOAuth2Authenticator.verifyUser(email[0], secretCode[0], domainId)).thenReturn(false);
+        when(userOAuth2mgr.getUserOAuth2AuthenticationProvider(provider[0], domainId)).thenReturn(userOAuth2Authenticator);
+        when(userOAuth2Authenticator.verifyUser(email[0], secretCode[0], domainId, provider[0])).thenReturn(false);
 
         Map<String, Object[]> requestParameters = new HashMap<>();
         requestParameters.put("provider", provider);
@@ -140,8 +143,8 @@ public class OAuth2UserAuthenticatorTest {
 
         verify(userAccountDao).getUserAccount(username, domainId);
         verify(userDao).getUser(userAccount.getId());
-        verify(userOAuth2mgr).getUserOAuth2AuthenticationProvider(provider[0]);
-        verify(userOAuth2Authenticator).verifyUser(email[0], secretCode[0], domainId);
+        verify(userOAuth2mgr).getUserOAuth2AuthenticationProvider(provider[0], domainId);
+        verify(userOAuth2Authenticator).verifyUser(email[0], secretCode[0], domainId, provider[0]);
     }
 
     @Test
@@ -166,7 +169,7 @@ public class OAuth2UserAuthenticatorTest {
 
         verify(userAccountDao).getUserAccount(username, domainId);
         verify(userDao, never()).getUser(anyLong());
-        verify(userOAuth2mgr, never()).getUserOAuth2AuthenticationProvider(anyString());
+        verify(userOAuth2mgr, never()).getUserOAuth2AuthenticationProvider(anyString(), anyLong());
     }
 
     @Test
@@ -210,6 +213,27 @@ public class OAuth2UserAuthenticatorTest {
 
         assertFalse(result.first());
         assertNull(result.second());
-        verify(userOAuth2mgr, never()).getUserOAuth2AuthenticationProvider(anyString());
+        verify(userOAuth2mgr, never()).getUserOAuth2AuthenticationProvider(anyString(), anyLong());
+    }
+
+    @Test
+    public void testAuthenticateRefusesADisabledProviderWithoutRedeemingTheCode() {
+        String username = "testuser";
+        Long domainId = 1L;
+        UserAccount userAccount = mock(UserAccount.class);
+        when(userAccountDao.getUserAccount(username, domainId)).thenReturn(userAccount);
+        when(userDao.getUser(userAccount.getId())).thenReturn(mock(UserVO.class));
+        Mockito.doThrow(new CloudAuthenticationException("corp-idp provider is disabled"))
+                .when(userOAuth2mgr).assertRegistrationEnabled("corp-idp", domainId);
+
+        Map<String, Object[]> requestParameters = new HashMap<>();
+        requestParameters.put("provider", new String[]{"corp-idp"});
+        requestParameters.put("email", new String[]{"user@example.com"});
+        requestParameters.put("secretcode", new String[]{"code"});
+
+        Pair<Boolean, OAuth2UserAuthenticator.ActionOnFailedAuthentication> result = authenticator.authenticate(username, null, domainId, requestParameters);
+
+        assertFalse(result.first());
+        verify(userOAuth2mgr, Mockito.never()).getUserOAuth2AuthenticationProvider(ArgumentMatchers.anyString(), ArgumentMatchers.any());
     }
 }

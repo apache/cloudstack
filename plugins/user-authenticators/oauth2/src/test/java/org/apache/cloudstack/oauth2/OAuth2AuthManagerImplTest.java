@@ -21,9 +21,12 @@ package org.apache.cloudstack.oauth2;
 
 import com.cloud.domain.Domain;
 import com.cloud.domain.DomainVO;
+import com.cloud.exception.CloudAuthenticationException;
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.user.DomainService;
 import com.cloud.utils.exception.CloudRuntimeException;
 import org.apache.cloudstack.api.ApiConstants;
+import org.apache.cloudstack.auth.UserOAuth2Authenticator;
 import org.apache.cloudstack.framework.messagebus.MessageBus;
 import org.apache.cloudstack.framework.messagebus.MessageSubscriber;
 import org.apache.cloudstack.oauth2.api.command.DeleteOAuthProviderCmd;
@@ -35,6 +38,7 @@ import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
@@ -142,6 +146,40 @@ public class OAuth2AuthManagerImplTest {
         OauthProviderVO result = _authManager.registerOauthProvider(cmd);
 
         assertFalse(result.isEnabled());
+    }
+
+    @Test
+    public void testRegisterRejectsBuiltinNameWithType() {
+        OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.put("oidc", Mockito.mock(UserOAuth2Authenticator.class));
+        OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.put("google", Mockito.mock(UserOAuth2Authenticator.class));
+        when(_authManager.isOAuthPluginEnabled(Mockito.nullable(Long.class))).thenReturn(true);
+        RegisterOAuthProviderCmd cmd = Mockito.mock(RegisterOAuthProviderCmd.class);
+        when(cmd.getProvider()).thenReturn("google");
+        when(cmd.getType()).thenReturn("oidc");
+        when(cmd.getDomainId()).thenReturn(null);
+        try {
+            _authManager.registerOauthProvider(cmd);
+            Assert.fail("Expected CloudRuntimeException was not thrown");
+        } catch (CloudRuntimeException e) {
+            assertTrue(e.getMessage().contains("reserved by a built-in"));
+        }
+    }
+
+    @Test
+    public void testRegisterNormalizesTypeCasing() {
+        OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.put("oidc", Mockito.mock(UserOAuth2Authenticator.class));
+        when(_authManager.isOAuthPluginEnabled(Mockito.nullable(Long.class))).thenReturn(true);
+        RegisterOAuthProviderCmd cmd = Mockito.mock(RegisterOAuthProviderCmd.class);
+        when(cmd.getProvider()).thenReturn("corp-idp");
+        when(cmd.getType()).thenReturn("OIDC");
+        when(cmd.getDomainId()).thenReturn(null);
+        when(_authManager._oauthProviderDao.findByProviderAndDomain(Mockito.anyString(), Mockito.isNull())).thenReturn(null);
+        ArgumentCaptor<OauthProviderVO> captor = ArgumentCaptor.forClass(OauthProviderVO.class);
+        when(_authManager._oauthProviderDao.persist(captor.capture())).thenReturn(new OauthProviderVO());
+
+        _authManager.registerOauthProvider(cmd);
+
+        assertEquals("oidc", captor.getValue().getType());
     }
 
     @Test
@@ -549,6 +587,67 @@ public class OAuth2AuthManagerImplTest {
         }
     }
 
+    @Test
+    public void testGetUserOAuth2AuthenticationProviderResolvesRegistrationByType() {
+        UserOAuth2Authenticator oidcProvider =
+                Mockito.mock(UserOAuth2Authenticator.class);
+        OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.put("oidc", oidcProvider);
+        try {
+            OauthProviderVO registration = new OauthProviderVO();
+            registration.setProvider("corp-idp");
+            registration.setType("oidc");
+            when(_oauthProviderDao.findByProviderAndDomainWithGlobalFallback("corp-idp", 5L)).thenReturn(registration);
+
+            assertEquals(oidcProvider, _authManager.getUserOAuth2AuthenticationProvider("corp-idp", 5L));
+        } finally {
+            OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.remove("oidc");
+        }
+    }
+
+    @Test
+    public void testGetUserOAuth2AuthenticationProviderRejectsRegistrationWithoutType() {
+        OauthProviderVO registration = new OauthProviderVO();
+        registration.setProvider("corp-idp");
+        when(_oauthProviderDao.findByProviderAndDomainWithGlobalFallback("corp-idp", null)).thenReturn(registration);
+
+        try {
+            _authManager.getUserOAuth2AuthenticationProvider("corp-idp", null);
+            Assert.fail("Expected CloudRuntimeException was not thrown");
+        } catch (CloudRuntimeException e) {
+            assertTrue(e.getMessage().contains("corp-idp"));
+        }
+    }
+
+    @Test
+    public void testGetUserOAuth2AuthenticationProviderPrefersRegisteredPluginName() {
+        UserOAuth2Authenticator githubProvider =
+                Mockito.mock(UserOAuth2Authenticator.class);
+        OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.put("github", githubProvider);
+        try {
+            assertEquals(githubProvider, _authManager.getUserOAuth2AuthenticationProvider("github", 5L));
+            Mockito.verify(_oauthProviderDao, Mockito.never())
+                    .findByProviderAndDomainWithGlobalFallback(Mockito.anyString(), Mockito.anyLong());
+        } finally {
+            OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.remove("github");
+        }
+    }
+
+    @Test
+    public void testRegisterOauthProviderRejectsUnknownType() {
+        when(_authManager.isOAuthPluginEnabled(Mockito.nullable(Long.class))).thenReturn(true);
+        RegisterOAuthProviderCmd cmd = Mockito.mock(RegisterOAuthProviderCmd.class);
+        when(cmd.getProvider()).thenReturn("corp-idp");
+        when(cmd.getType()).thenReturn("saml");
+
+        try {
+            _authManager.registerOauthProvider(cmd);
+            Assert.fail("Expected CloudRuntimeException was not thrown");
+        } catch (CloudRuntimeException e) {
+            assertTrue(e.getMessage().contains("saml"));
+        }
+        Mockito.verify(_oauthProviderDao, Mockito.never()).persist(Mockito.any(OauthProviderVO.class));
+    }
+
     //  Multiple-domain OAuth tests
 
     @Test
@@ -700,4 +799,192 @@ public class OAuth2AuthManagerImplTest {
         verify(_oauthProviderDao, Mockito.times(2)).expunge(Mockito.anyLong());
     }
 
+    @Test
+    public void testListOauthProvidersReturnsEmptyWhenUuidMatchesNothing() {
+        when(_oauthProviderDao.findByUuid("missing")).thenReturn(null);
+
+        List<OauthProviderVO> result = _authManager.listOauthProviders(null, "missing", null);
+
+        Assert.assertNotNull(result);
+        Assert.assertTrue(result.isEmpty());
+    }
+
+    @Test
+    public void testListOauthProvidersReturnsEmptyWhenProviderMatchesNothing() {
+        when(_oauthProviderDao.findByProviderAndDomain("missing", null)).thenReturn(null);
+
+        List<OauthProviderVO> result = _authManager.listOauthProviders("missing", null, null);
+
+        Assert.assertNotNull(result);
+        Assert.assertTrue(result.isEmpty());
+    }
+
+    private OauthProviderVO registeredProvider(String name, Long domainId, boolean enabled) {
+        OauthProviderVO registration = new OauthProviderVO();
+        registration.setProvider(name);
+        registration.setEnabled(enabled);
+        when(_oauthProviderDao.findByProviderAndDomainWithGlobalFallback(name, domainId)).thenReturn(registration);
+        return registration;
+    }
+
+    @Test
+    public void testVerifySecretCodeAndFetchEmailPassesTheNonceToTheProvider() {
+        registeredProvider("corp-idp", 5L, true);
+        UserOAuth2Authenticator authenticator = Mockito.mock(UserOAuth2Authenticator.class);
+        Mockito.doReturn(authenticator).when(_authManager).getUserOAuth2AuthenticationProvider("corp-idp", 5L);
+        when(authenticator.verifySecretCodeAndFetchEmail("code", 5L, "corp-idp", "nonce-1")).thenReturn("user@example.com");
+
+        assertEquals("user@example.com", _authManager.verifySecretCodeAndFetchEmail("code", "corp-idp", 5L, "nonce-1"));
+    }
+
+    @Test
+    public void testVerifySecretCodeAndFetchEmailWithoutANonce() {
+        registeredProvider("corp-idp", 5L, true);
+        UserOAuth2Authenticator authenticator = Mockito.mock(UserOAuth2Authenticator.class);
+        Mockito.doReturn(authenticator).when(_authManager).getUserOAuth2AuthenticationProvider("corp-idp", 5L);
+        when(authenticator.verifySecretCodeAndFetchEmail("code", 5L, "corp-idp", null)).thenReturn("user@example.com");
+
+        assertEquals("user@example.com", _authManager.verifySecretCodeAndFetchEmail("code", "corp-idp", 5L));
+    }
+
+    private OauthProviderVO registerOidcProvider(UserOAuth2Authenticator authenticator, String authorizeUrl) {
+        OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.put("oidc", authenticator);
+        try {
+            when(_authManager.isOAuthPluginEnabled(Mockito.nullable(Long.class))).thenReturn(true);
+            RegisterOAuthProviderCmd cmd = Mockito.mock(RegisterOAuthProviderCmd.class);
+            when(cmd.getProvider()).thenReturn("corp-idp");
+            when(cmd.getType()).thenReturn("oidc");
+            when(cmd.getIssuerUrl()).thenReturn("https://idp.example.com");
+            when(cmd.getAuthorizeUrl()).thenReturn(authorizeUrl);
+            when(_oauthProviderDao.findByProviderAndDomain(Mockito.anyString(), Mockito.isNull())).thenReturn(null);
+            ArgumentCaptor<OauthProviderVO> captor = ArgumentCaptor.forClass(OauthProviderVO.class);
+            when(_oauthProviderDao.persist(captor.capture())).thenReturn(new OauthProviderVO());
+
+            _authManager.registerOauthProvider(cmd);
+            return captor.getValue();
+        } finally {
+            OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.remove("oidc");
+        }
+    }
+
+    @Test
+    public void testRegisterDiscoversTheAuthorizeEndpointFromTheIssuer() {
+        UserOAuth2Authenticator authenticator = Mockito.mock(UserOAuth2Authenticator.class);
+        when(authenticator.discoverAuthorizeEndpoint("https://idp.example.com")).thenReturn("https://idp.example.com/authorize");
+
+        OauthProviderVO saved = registerOidcProvider(authenticator, null);
+
+        assertEquals("https://idp.example.com/authorize", saved.getAuthorizeUrl());
+    }
+
+    @Test
+    public void testRegisterKeepsAGivenAuthorizeUrl() {
+        UserOAuth2Authenticator authenticator = Mockito.mock(UserOAuth2Authenticator.class);
+
+        OauthProviderVO saved = registerOidcProvider(authenticator, "https://idp.example.com/custom-authorize");
+
+        assertEquals("https://idp.example.com/custom-authorize", saved.getAuthorizeUrl());
+        verify(authenticator, Mockito.never()).discoverAuthorizeEndpoint(Mockito.anyString());
+    }
+
+    @Test(expected = CloudAuthenticationException.class)
+    public void testVerifySecretCodeAndFetchEmailRefusesADisabledProvider() {
+        registeredProvider("corp-idp", 5L, false);
+
+        try {
+            _authManager.verifySecretCodeAndFetchEmail("code", "corp-idp", 5L, "nonce-1");
+        } finally {
+            verify(_authManager, Mockito.never()).getUserOAuth2AuthenticationProvider(Mockito.anyString(), Mockito.any());
+        }
+    }
+
+    @Test(expected = CloudAuthenticationException.class)
+    public void testVerifySecretCodeAndFetchEmailRefusesAnUnregisteredProvider() {
+        _authManager.verifySecretCodeAndFetchEmail("code", "nosuch", 5L, "nonce-1");
+    }
+
+    @Test
+    public void testAssertRegistrationEnabledAcceptsAnEnabledProvider() {
+        registeredProvider("google", null, true);
+
+        _authManager.assertRegistrationEnabled("google", null);
+    }
+
+    @Test
+    public void testRegisterRefusesATypeOtherThanOidc() {
+        when(_authManager.isOAuthPluginEnabled(Mockito.nullable(Long.class))).thenReturn(true);
+        RegisterOAuthProviderCmd cmd = Mockito.mock(RegisterOAuthProviderCmd.class);
+        when(cmd.getProvider()).thenReturn("corp");
+        when(cmd.getType()).thenReturn("google");
+
+        try {
+            _authManager.registerOauthProvider(cmd);
+            Assert.fail("only the oidc type may be registered");
+        } catch (InvalidParameterValueException e) {
+            Assert.assertTrue(e.getMessage().contains("the only supported type is oidc"));
+        }
+        verify(_oauthProviderDao, Mockito.never()).persist(Mockito.any(OauthProviderVO.class));
+    }
+
+    @Test
+    public void testRegisterFailsWhenTheIssuerCannotBeValidated() {
+        UserOAuth2Authenticator authenticator = Mockito.mock(UserOAuth2Authenticator.class);
+        Mockito.doThrow(new CloudRuntimeException("The discovery document at https://idp.example.com names a different issuer: https://other.example.com"))
+                .when(authenticator).validateIssuer("https://idp.example.com");
+
+        try {
+            registerOidcProvider(authenticator, null);
+            Assert.fail("an issuer that fails validation must not be registered");
+        } catch (InvalidParameterValueException e) {
+            Assert.assertTrue(e.getMessage().contains("names a different issuer"));
+        }
+        verify(_oauthProviderDao, Mockito.never()).persist(Mockito.any(OauthProviderVO.class));
+    }
+
+    @Test
+    public void testUpdateValidatesANewIssuerAndRediscoversTheAuthorizeUrl() {
+        UserOAuth2Authenticator authenticator = Mockito.mock(UserOAuth2Authenticator.class);
+        when(authenticator.discoverAuthorizeEndpoint("https://new.example.com")).thenReturn("https://new.example.com/authorize");
+        OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.put("oidc", authenticator);
+        try {
+            OauthProviderVO registration = new OauthProviderVO();
+            registration.setProvider("corp-idp");
+            registration.setType("oidc");
+            registration.setIssuerUrl("https://old.example.com");
+            when(_oauthProviderDao.findById(7L)).thenReturn(registration);
+            UpdateOAuthProviderCmd cmd = Mockito.mock(UpdateOAuthProviderCmd.class);
+            when(cmd.getId()).thenReturn(7L);
+            when(cmd.getIssuerUrl()).thenReturn("https://new.example.com");
+
+            _authManager.updateOauthProvider(cmd);
+
+            verify(authenticator).validateIssuer("https://new.example.com");
+            assertEquals("https://new.example.com", registration.getIssuerUrl());
+            assertEquals("https://new.example.com/authorize", registration.getAuthorizeUrl());
+        } finally {
+            OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.remove("oidc");
+        }
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testUpdateRefusesAnIssuerThatCannotBeValidated() {
+        UserOAuth2Authenticator authenticator = Mockito.mock(UserOAuth2Authenticator.class);
+        Mockito.doThrow(new CloudRuntimeException("The issuer URL must use https: http://new.example.com"))
+                .when(authenticator).validateIssuer("http://new.example.com");
+        OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.put("oidc", authenticator);
+        try {
+            OauthProviderVO registration = new OauthProviderVO();
+            registration.setProvider("corp-idp");
+            registration.setType("oidc");
+            when(_oauthProviderDao.findById(7L)).thenReturn(registration);
+            UpdateOAuthProviderCmd cmd = Mockito.mock(UpdateOAuthProviderCmd.class);
+            when(cmd.getId()).thenReturn(7L);
+            when(cmd.getIssuerUrl()).thenReturn("http://new.example.com");
+
+            _authManager.updateOauthProvider(cmd);
+        } finally {
+            verify(_oauthProviderDao, Mockito.never()).update(Mockito.anyLong(), Mockito.any(OauthProviderVO.class));
+            OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.remove("oidc");
+        }
+    }
 }
