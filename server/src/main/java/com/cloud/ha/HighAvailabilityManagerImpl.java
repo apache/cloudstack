@@ -46,6 +46,8 @@ import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreDriver;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreProvider;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreProviderManager;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreDriver;
+import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.Configurable;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
@@ -86,7 +88,6 @@ import com.cloud.network.VpcVirtualNetworkApplianceService;
 import com.cloud.resource.ResourceManager;
 import com.cloud.server.ManagementServer;
 import com.cloud.service.dao.ServiceOfferingDao;
-import com.cloud.storage.Storage.StoragePoolType;
 import com.cloud.storage.StorageManager;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.GuestOSCategoryDao;
@@ -173,6 +174,8 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
     VolumeDao volumeDao;
     @Inject
     DataStoreProviderManager dataStoreProviderMgr;
+    @Inject
+    PrimaryDataStoreDao storagePoolDao;
     @Inject
     VpcVirtualNetworkApplianceService routerService;
     @Inject
@@ -804,15 +807,8 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
                 if (HypervisorType.KVM == host.getHypervisorType()) {
                     List<VolumeVO> volumes = volumeDao.findByInstance(vmId);
                     for (VolumeVO volumeVO : volumes) {
-                        //detach the volumes from all clusters before starting the VM on another host.
-                        if (volumeVO.getPoolType() == StoragePoolType.StorPool) {
-                            DataStoreProvider storeProvider = dataStoreProviderMgr.getDataStoreProvider(volumeVO.getPoolType().name());
-                            DataStoreDriver storeDriver = storeProvider.getDataStoreDriver();
-                            if (storeDriver instanceof PrimaryDataStoreDriver) {
-                                PrimaryDataStoreDriver primaryStoreDriver = (PrimaryDataStoreDriver)storeDriver;
-                                primaryStoreDriver.detachVolumeFromAllStorageNodes(volumeVO);
-                            }
-                        }
+                        //detach the volumes from all storage nodes before starting the VM on another host.
+                        detachVolumeFromAllStorageNodesForHA(volumeVO);
                     }
                 }
                 // First try starting the vm with its original planner, if it doesn't succeed send HAPlanner as its an emergency.
@@ -855,6 +851,30 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
         work.setUpdateTime(vm.getUpdated());
         work.setPreviousState(vm.getState());
         return (System.currentTimeMillis() >> 10) + _restartRetryInterval;
+    }
+
+    /**
+     * Storage fence for host-exclusive managed block storage during HA restart. For a driver that opts in via
+     * {@link PrimaryDataStoreDriver#requiresDetachVolumeFromAllStorageNodesForHA()} (e.g. StorPool, Pure
+     * FlashArray/FiberChannel), detach the volume from every storage node before the VM is started on another
+     * host, so the failed host can no longer write the LUN. The driver is resolved from the pool's actual
+     * storage provider, not the pool type, because managed providers (e.g. "Flash Array") do not share a name
+     * with their pool type (FiberChannel).
+     */
+    protected void detachVolumeFromAllStorageNodesForHA(VolumeVO volumeVO) {
+        StoragePoolVO pool = storagePoolDao.findById(volumeVO.getPoolId());
+        if (pool == null) {
+            return;
+        }
+        DataStoreProvider storeProvider = dataStoreProviderMgr.getDataStoreProvider(pool.getStorageProviderName());
+        DataStoreDriver storeDriver = storeProvider != null ? storeProvider.getDataStoreDriver() : null;
+        if (storeDriver instanceof PrimaryDataStoreDriver) {
+            PrimaryDataStoreDriver primaryStoreDriver = (PrimaryDataStoreDriver) storeDriver;
+            if (primaryStoreDriver.requiresDetachVolumeFromAllStorageNodesForHA()) {
+                logger.debug("Detaching volume {} from all storage nodes before HA restart.", volumeVO);
+                primaryStoreDriver.detachVolumeFromAllStorageNodes(volumeVO);
+            }
+        }
     }
 
     protected boolean checkAndCancelWorkIfNeeded(final HaWorkVO work) {

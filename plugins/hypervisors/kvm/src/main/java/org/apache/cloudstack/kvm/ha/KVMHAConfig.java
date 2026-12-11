@@ -30,6 +30,11 @@ public interface KVMHAConfig {
     ConfigKey<Long> KvmHAActivityCheckInterval = new ConfigKey<>("Advanced", Long.class, "kvm.ha.activity.check.interval", "60",
             "The interval, in seconds, between activity checks.", true, ConfigKey.Scope.Cluster);
 
+    ConfigKey<Long> KvmHAStorageActivityCheckInterval = new ConfigKey<>("Advanced", Long.class, "kvm.ha.storage.activity.check.interval", "360",
+            "The look-back window, in seconds, used when HA investigates a host on managed block storage (e.g. Pure FlashArray/FiberChannel) by asking the storage array whether the host is still writing to its volumes. "
+                    + "The host is treated as alive if any write activity is seen within this window, so a longer value is more conservative (less likely to fence a host that may still be alive) at the cost of slower detection.",
+            true, ConfigKey.Scope.Cluster);
+
     ConfigKey<Long> KvmHAActivityCheckMaxAttempts = new ConfigKey<>("Advanced", Long.class, "kvm.ha.activity.check.max.attempts", "10",
             "The maximum number of activity check attempts to perform before deciding to recover or degrade a resource.", true, ConfigKey.Scope.Cluster);
 
