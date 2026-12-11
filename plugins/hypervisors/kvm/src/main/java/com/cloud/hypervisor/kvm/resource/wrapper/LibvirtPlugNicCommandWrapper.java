@@ -90,7 +90,6 @@ public final class LibvirtPlugNicCommandWrapper extends CommandWrapper<PlugNicCo
                 logger.debug("Assigning PCI slot 0x" + String.format("%02x", nextSlot) + " to hot-plugged NIC");
             }
 
-            // keep the link down until the tap has its VLANs, else it sits on the bridge's default VLAN 1
             final boolean linkDownUntilVlansApplied = nic.getBroadcastType() == BroadcastDomainType.Vlan && vifDriver.needsManualVlanMembership(nic);
             if (linkDownUntilVlansApplied) {
                 interfaceDef.setLinkStateUp(false);

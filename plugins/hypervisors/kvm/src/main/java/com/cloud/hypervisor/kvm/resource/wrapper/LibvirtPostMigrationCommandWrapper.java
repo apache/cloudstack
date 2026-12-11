@@ -100,7 +100,6 @@ public final class LibvirtPostMigrationCommandWrapper extends CommandWrapper<Pos
             try {
                 applyVlanMembershipOrFailClosed(conn, vmName, nic, libvirtComputingResource);
             } catch (Exception e) {
-                // keep going so every other nic of the VM is also applied or cut off, not left on VLAN 1
                 logger.error("Failed to set up the VLAN membership of nic {} of VM {}: {}", nic.getMac(), vmName, e.getMessage(), e);
                 firstFailure = firstFailure == null ? e : firstFailure;
             }
@@ -123,7 +122,9 @@ public final class LibvirtPostMigrationCommandWrapper extends CommandWrapper<Pos
         restoreLinkIfCutOff(conn, vmName, nic, liveInterface, libvirtComputingResource);
     }
 
-    // Without its VLANs the tap sits on the bridge's default VLAN 1, so cut the nic off rather than leave it there
+    /**
+     * Without its VLANs the tap sits on the bridge's default VLAN 1, so cut the nic off rather than leave it there
+     */
     private void failClosed(Connect conn, String vmName, NicTO nic, LibvirtComputingResource libvirtComputingResource) {
         if (!nic.isEnabled()) {
             return;
@@ -138,7 +139,9 @@ public final class LibvirtPostMigrationCommandWrapper extends CommandWrapper<Pos
         }
     }
 
-    // The link follows the nic's enabled state, so an enabled nic found down was cut off by an earlier failed attempt, possibly on another host
+    /**
+     * The link follows the nic's enabled state, so an enabled nic found down was cut off by an earlier failed attempt, possibly on another host
+     */
     private void restoreLinkIfCutOff(Connect conn, String vmName, NicTO nic, LibvirtVMDef.InterfaceDef liveInterface,
             LibvirtComputingResource libvirtComputingResource) throws LibvirtException {
         if (nic.isEnabled() && !liveInterface.isLinkStateUp()) {

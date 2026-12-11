@@ -117,7 +117,9 @@ public final class LibvirtReplugNicCommandWrapper extends CommandWrapper<ReplugN
         }
     }
 
-    // libvirt may name the re-attached tap differently from the detached one, so look the live nic up by mac
+    /**
+     * libvirt may name the re-attached tap differently from the detached one, so look the live nic up by mac
+     */
     private InterfaceDef findLiveNic(LibvirtComputingResource libvirtComputingResource, Connect conn, String vmName, NicTO nic) throws InternalErrorException {
         try {
             return libvirtComputingResource.getInterface(conn, vmName, nic.getMac());

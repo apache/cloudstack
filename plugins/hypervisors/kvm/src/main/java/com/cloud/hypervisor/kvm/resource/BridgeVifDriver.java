@@ -212,14 +212,18 @@ public class BridgeVifDriver extends VifDriverBase {
         return nic.getBroadcastUri() != null && "untagged".equalsIgnoreCase(Networks.BroadcastDomainType.getValue(nic.getBroadcastUri()));
     }
 
-    // the nic's own guest traffic label, else the default guest bridge
+    /**
+     * the nic's own guest traffic label, else the default guest bridge
+     */
     protected String resolveGuestBridgeName(final NicTO nic) {
         String trafficLabel = nic.getName();
         return StringUtils.isNotEmpty(trafficLabel) ? trafficLabel : _bridges.get("guest");
     }
 
-    // Opt-in via the zone setting (carried on the nic) and decided per the nic's own bridge: a host can carry several
-    // guest bridges, only some with vlan_filtering on. Without the setting, vlan_filtering alone never changes the topology.
+    /**
+     * Opt-in via the zone setting (carried on the nic) and decided per the nic's own bridge: a host can carry several
+     * guest bridges, only some with vlan_filtering on. Without the setting, vlan_filtering alone never changes the topology.
+     */
     protected boolean usesSharedVlanAwareBridge(final NicTO nic) {
         if (!nic.isSharedVlanBridgeEnabled() || nic.getBroadcastType() != Networks.BroadcastDomainType.Vlan || isUntaggedBroadcast(nic)) {
             return false;

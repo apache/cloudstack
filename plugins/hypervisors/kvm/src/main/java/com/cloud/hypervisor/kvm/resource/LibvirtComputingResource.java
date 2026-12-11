@@ -6383,8 +6383,10 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         }
     }
 
-    // A plain VLAN nic plugged while multi.network.nic.enabled was on stays on the shared VLAN-aware bridge after the setting is turned off,
-    // but its VLAN membership is then no longer managed.
+    /**
+     * A plain VLAN nic plugged while multi.network.nic.enabled was on stays on the shared VLAN-aware bridge after the setting is turned off,
+     * but its VLAN membership is then no longer managed.
+     */
     public void warnIfNicOnVlanAwareBridgeDespiteOptOut(InterfaceDef liveInterface, NicTO nic, String vmName) {
         if (nic.getBroadcastType() != BroadcastDomainType.Vlan || nic.isTrunkVlan() || nic.isSharedVlanBridgeEnabled()
                 || StringUtils.isBlank(liveInterface.getBrName()) || !isBridgeVlanFilteringEnabled(liveInterface.getBrName())) {

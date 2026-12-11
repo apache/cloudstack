@@ -1283,8 +1283,10 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
                 VirtualMachine.class.getName(), vm.getUuid(), nic.getId(), network, 0L, vm.isDisplay());
     }
 
-    // The association is already committed and billed by now, so an unreachable router must not fail the call;
-    // the entry is re-synced on the Instance's next start (UserVmManagerImpl.finalizeStart).
+    /**
+     * The association is already committed and billed by now, so an unreachable router must not fail the call;
+     * the entry is re-synced on the Instance's next start (UserVmManagerImpl.finalizeStart).
+     */
     private void pushDhcpEntryForAssociationBestEffort(VirtualMachine vm, NicVO nic, NetworkVO network) {
         try {
             pushDhcpEntryForAssociation(vm, nic, network);

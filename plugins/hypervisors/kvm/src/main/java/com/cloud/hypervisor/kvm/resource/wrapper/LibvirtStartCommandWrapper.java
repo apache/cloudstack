@@ -58,7 +58,6 @@ import com.cloud.vm.VirtualMachine;
 @ResourceWrapper(handles =  StartCommand.class)
 public final class LibvirtStartCommandWrapper extends CommandWrapper<StartCommand, Answer, LibvirtComputingResource> {
 
-    // libvirt VIR_DOMAIN_START_PAUSED
     private static final int VIR_DOMAIN_START_PAUSED = 1;
 
 
@@ -109,7 +108,7 @@ public final class LibvirtStartCommandWrapper extends CommandWrapper<StartComman
             }
             if (startPaused) {
                 applyManualVlanTrunkMembership(conn, vmName, nics, libvirtComputingResource);
-                resumeDomain(conn, vmName);
+                resumeAndFreeDomain(conn, vmName);
                 logger.debug("Resumed {} after applying its VLAN membership", vmName);
             }
             performAgentStartHook(vmName, libvirtComputingResource);
@@ -196,7 +195,9 @@ public final class LibvirtStartCommandWrapper extends CommandWrapper<StartComman
         }
     }
 
-    // The guest must not run until its tap has the right VLANs, else it sits on the bridge's default VLAN 1
+    /**
+     * The guest must not run until its tap has the right VLANs, else it sits on the bridge's default VLAN 1
+     */
     private boolean anyNicNeedsManualVlanMembership(NicTO[] nics, LibvirtComputingResource libvirtComputingResource) {
         for (NicTO nic : nics) {
             if (nic.getBroadcastType() == BroadcastDomainType.Vlan
@@ -207,7 +208,7 @@ public final class LibvirtStartCommandWrapper extends CommandWrapper<StartComman
         return false;
     }
 
-    private void resumeDomain(Connect conn, String vmName) throws LibvirtException {
+    private void resumeAndFreeDomain(Connect conn, String vmName) throws LibvirtException {
         Domain domain = conn.domainLookupByName(vmName);
         try {
             domain.resume();

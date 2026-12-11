@@ -38,7 +38,9 @@ public class NicTO extends NetworkTO {
     String networkSegmentName;
 
     boolean trunkVlan;
-    // Zone setting multi.network.nic.enabled, resolved by the management server per operation; false keeps per-VLAN bridges
+    /**
+     * Zone setting multi.network.nic.enabled, resolved by the management server per operation; false keeps per-VLAN bridges
+     */
     boolean sharedVlanBridgeEnabled;
     List<NetworkTO> associatedNetworks;
 

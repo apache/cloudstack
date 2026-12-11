@@ -22,7 +22,6 @@ import java.util.List;
 import java.util.Map;
 
 import org.apache.commons.collections.MapUtils;
-import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 
 import com.cloud.agent.api.to.VirtualMachineTO;
@@ -35,6 +34,7 @@ import com.cloud.network.Network;
 import com.cloud.network.Networks;
 import com.cloud.network.dao.NetworkDao;
 import com.cloud.network.dao.NetworkVO;
+import com.cloud.utils.StringUtils;
 import com.cloud.vm.NicVO;
 import com.cloud.vm.dao.NicDao;
 
@@ -78,8 +78,10 @@ public class VlanTrunkMigrationHelper {
         return nicDao.listByVmId(vmId).stream().anyMatch(nic -> nicNeedsManualVlanMembership(nic, destVlanFilteringEnabled));
     }
 
-    // A multi-VLAN trunk nic needs a VLAN-filtering host; a Guest VLAN 1 nic needs a legacy host, as the shared bridge's PVID is VLAN 1.
-    // The shared bridge is only used when the zone setting is on, so a VLAN 1 nic is placeable anywhere without it. Null when the host fits.
+    /**
+     * A multi-VLAN trunk nic needs a VLAN-filtering host; a Guest VLAN 1 nic needs a legacy host, as the shared bridge's PVID is VLAN 1.
+     * The shared bridge is only used when the zone setting is on, so a VLAN 1 nic is placeable anywhere without it. Null when the host fits.
+     */
     public static String getVlanFilteringUnsuitableReason(long vmId, long hostId, NicDao nicDao, NetworkDao networkDao, HostDetailsDao hostDetailsDao,
             boolean sharedVlanBridgeEnabled) {
         List<NicVO> nics = nicDao.listByVmId(vmId);
@@ -142,7 +144,9 @@ public class VlanTrunkMigrationHelper {
                 && "1".equals(Networks.BroadcastDomainType.getValue(broadcastUri));
     }
 
-    // A plain VLAN nic only rides the shared bridge, and so needs manual membership, when the zone opt-in is on; a trunk nic always does.
+    /**
+     * A plain VLAN nic only rides the shared bridge, and so needs manual membership, when the zone opt-in is on; a trunk nic always does.
+     */
     public static boolean nicNeedsManualVlanMembership(NicVO nic, boolean vlanFilteringEnabled, boolean sharedVlanBridgeEnabled) {
         return nicNeedsManualVlanMembership(nic, vlanFilteringEnabled && (nic.getMultiNetwork() || sharedVlanBridgeEnabled));
     }
@@ -152,7 +156,9 @@ public class VlanTrunkMigrationHelper {
                 && (nic.getMultiNetwork() || vlanFilteringEnabled);
     }
 
-    // returns null when nothing was needed or the tasks completed, else the last failure so the caller can alert
+    /**
+     * returns null when nothing was needed or the tasks completed, else the last failure so the caller can alert
+     */
     public static String sendPostMigrationVlanTrunkMembershipIfNeeded(VirtualMachineTO vmTO, long dstHostId,
             NicDao nicDao, HostDetailsDao hostDetailsDao, CommandSender commandSender, Logger logger) {
         return sendPostMigrationVlanTrunkMembershipIfNeeded(vmTO, dstHostId, nicDao, hostDetailsDao, commandSender, logger, POST_MIGRATION_RETRY_DELAY_MS);
@@ -172,7 +178,7 @@ public class VlanTrunkMigrationHelper {
         return failure;
     }
 
-    // returns null once an attempt succeeds, else the last failure after all attempts
+    /** returns null once an attempt succeeds, else the last failure after all attempts */
     public static String sendPostMigrationCommandWithRetry(VirtualMachineTO vmTO, long dstHostId, CommandSender commandSender, Logger logger) {
         return sendPostMigrationCommandWithRetry(vmTO, dstHostId, commandSender, logger, POST_MIGRATION_RETRY_DELAY_MS);
     }
@@ -193,7 +199,7 @@ public class VlanTrunkMigrationHelper {
         return failure;
     }
 
-    // returns null on success, else the reason
+    /** returns null on success, else the reason */
     private static String sendPostMigrationCommand(VirtualMachineTO vmTO, long dstHostId, CommandSender commandSender) {
         try {
             Answer postMigrationAnswer = commandSender.send(dstHostId, new PostMigrationCommand(vmTO, vmTO.getName()));

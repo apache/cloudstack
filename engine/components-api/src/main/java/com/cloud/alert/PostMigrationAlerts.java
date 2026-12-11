@@ -16,6 +16,8 @@
 // under the License.
 package com.cloud.alert;
 
+import org.apache.cloudstack.alert.AlertService;
+
 import com.cloud.vm.VirtualMachine;
 
 public final class PostMigrationAlerts {
@@ -24,11 +26,11 @@ public final class PostMigrationAlerts {
     }
 
     public static void sendFailureAlert(AlertManager alertMgr, VirtualMachine.Type vmType, long zoneId, Long podId, String vmName, String destHostUuid, String details) {
-        AlertManager.AlertType alertType = AlertManager.AlertType.ALERT_TYPE_USERVM_MIGRATE;
+        AlertService.AlertType alertType = AlertService.AlertType.ALERT_TYPE_USERVM_MIGRATE;
         if (VirtualMachine.Type.DomainRouter.equals(vmType)) {
-            alertType = AlertManager.AlertType.ALERT_TYPE_DOMAIN_ROUTER_MIGRATE;
+            alertType = AlertService.AlertType.ALERT_TYPE_DOMAIN_ROUTER_MIGRATE;
         } else if (VirtualMachine.Type.ConsoleProxy.equals(vmType)) {
-            alertType = AlertManager.AlertType.ALERT_TYPE_CONSOLE_PROXY_MIGRATE;
+            alertType = AlertService.AlertType.ALERT_TYPE_CONSOLE_PROXY_MIGRATE;
         }
         alertMgr.sendAlert(alertType, zoneId, podId,
                 String.format("Post-migration tasks failed for VM %s on destination host %s.", vmName, destHostUuid),

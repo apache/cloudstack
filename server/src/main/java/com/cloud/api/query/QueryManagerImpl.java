@@ -1324,7 +1324,6 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
         }
         nicSearch.and("removed", nicSearch.entity().getRemoved(), Op.NULL);
         if (vpcId != null && hasVpcAssociatedNics) {
-            // a trunk nic is in the VPC through its primary network or through one of its associated networks
             nicSearch.and().op("vpcNetworkIdIN", nicSearch.entity().getNetworkId(), Op.IN);
             nicSearch.or("vpcAssociatedNicIdIN", nicSearch.entity().getId(), Op.IN);
             nicSearch.cp();
