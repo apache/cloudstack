@@ -36,9 +36,12 @@ import com.cloud.agent.api.CleanupPersistentNetworkResourceCommand;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
+import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanKind;
-import io.opentelemetry.instrumentation.annotations.WithSpan;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.context.Scope;
 import org.apache.cloudstack.agent.lb.SetupMSListCommand;
 import org.apache.cloudstack.command.ReconcileAnswer;
 import org.apache.cloudstack.managed.context.ManagedContextRunnable;
@@ -118,6 +121,7 @@ public abstract class AgentAttache {
         }
     };
 
+    static final String TRACER_NAME = "org.apache.cloudstack.agent";
     protected static String LOG_SEQ_FORMATTED_STRING;
 
     protected final long _id;
@@ -413,9 +417,45 @@ public abstract class AgentAttache {
         }
     }
 
-    @WithSpan(kind = SpanKind.CLIENT)
+    /**
+     * Sends the request and waits for the answers. Inside a trace (API call, async job) the call is an
+     * {@code agent.out.<Command>} client span; outside one (stats collectors, pings) it gets no span.
+     */
     public Answer[] send(final Request req, final int wait) throws AgentUnavailableException, OperationTimedoutException {
-        setSpanAttributes(req);
+        final Span span = startSpan(GlobalOpenTelemetry.getTracer(TRACER_NAME), req, _id);
+        if (span == null) {
+            return sendAndWait(req, wait);
+        }
+        try (Scope ignored = span.makeCurrent()) {
+            return sendAndWait(req, wait);
+        } catch (AgentUnavailableException | OperationTimedoutException | RuntimeException e) {
+            span.recordException(e);
+            span.setStatus(StatusCode.ERROR);
+            throw e;
+        } finally {
+            span.end();
+        }
+    }
+
+    /** The client span of an agent call, or {@code null} when there is no trace to add it to. */
+    static Span startSpan(final Tracer tracer, final Request req, final long hostId) {
+        if (!Span.current().getSpanContext().isValid()) {
+            return null;
+        }
+        final Command[] spanCmds = req.getCommands();
+        final String commandName = (spanCmds != null && spanCmds.length > 0 && spanCmds[0] != null)
+                ? spanCmds[0].getClass().getSimpleName()
+                : "UNKNOWN";
+        return tracer.spanBuilder("agent.out." + commandName)
+                .setSpanKind(SpanKind.CLIENT)
+                .setAttribute(TracingLabels.TRAFFIC, TracingLabels.TRAFFIC_HYPERVISOR)
+                .setAttribute(TracingLabels.AGENT_COMMAND, commandName)
+                .setAttribute(TracingLabels.HOST_ID, hostId)
+                .setAttribute(TracingLabels.AGENT_CALL, true)
+                .startSpan();
+    }
+
+    private Answer[] sendAndWait(final Request req, final int wait) throws AgentUnavailableException, OperationTimedoutException {
         SynchronousListener sl = new SynchronousListener(null);
 
         long seq = req.getSequence();
@@ -481,20 +521,6 @@ public abstract class AgentAttache {
         } finally {
             unregisterListener(seq);
         }
-    }
-
-    private void setSpanAttributes(final Request req) {
-        final Command[] spanCmds = req.getCommands();
-        final String commandName = (spanCmds != null && spanCmds.length > 0 && spanCmds[0] != null)
-                ? spanCmds[0].getClass().getSimpleName()
-                : "UNKNOWN";
-
-        final Span span = Span.current();
-        span.updateName("agent.out." + commandName);
-        span.setAttribute(TracingLabels.TRAFFIC, TracingLabels.TRAFFIC_HYPERVISOR);
-        span.setAttribute(TracingLabels.AGENT_COMMAND, commandName);
-        span.setAttribute(TracingLabels.HOST_ID, _id);
-        span.setAttribute(TracingLabels.AGENT_CALL, true);
     }
 
     private Answer[] waitForAnswerOfReconcileCommand(SynchronousListener sl, final long seq, final Command command, final int wait) {
