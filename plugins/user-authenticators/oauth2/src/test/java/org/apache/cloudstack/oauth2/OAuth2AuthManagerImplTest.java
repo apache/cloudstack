@@ -24,6 +24,7 @@ import com.cloud.domain.DomainVO;
 import com.cloud.user.DomainService;
 import com.cloud.utils.exception.CloudRuntimeException;
 import org.apache.cloudstack.api.ApiConstants;
+import org.apache.cloudstack.auth.UserOAuth2Authenticator;
 import org.apache.cloudstack.framework.messagebus.MessageBus;
 import org.apache.cloudstack.framework.messagebus.MessageSubscriber;
 import org.apache.cloudstack.oauth2.api.command.DeleteOAuthProviderCmd;
@@ -545,8 +546,79 @@ public class OAuth2AuthManagerImplTest {
             _authManager.getUserOAuth2AuthenticationProvider("nonexistent");
             Assert.fail("Expected CloudRuntimeException was not thrown");
         } catch (CloudRuntimeException e) {
-            assertTrue(e.getMessage().contains("nonexistent"));
+            assertEquals("Failed to find OAuth2 authentication provider by the name: nonexistent.", e.getMessage());
         }
+    }
+
+    @Test
+    public void testGetUserOAuth2AuthenticationProviderRejectsProviderNotInPluginsList() {
+        UserOAuth2Authenticator googleAuthenticator = Mockito.mock(UserOAuth2Authenticator.class);
+        OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.put("google", googleAuthenticator);
+        try {
+            Mockito.doReturn(false).when(_authManager).isProviderAllowed("google");
+
+            try {
+                _authManager.getUserOAuth2AuthenticationProvider("google");
+                Assert.fail("Expected CloudRuntimeException was not thrown");
+            } catch (CloudRuntimeException e) {
+                assertEquals("OAuth2 provider google is not enabled in oauth2.plugins.", e.getMessage());
+            }
+        } finally {
+            OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.remove("google");
+        }
+    }
+
+    @Test
+    public void testListUserOAuth2AuthenticationProvidersFiltersOutDisallowedPlugins() {
+        UserOAuth2Authenticator googleAuthenticator = Mockito.mock(UserOAuth2Authenticator.class);
+        when(googleAuthenticator.getName()).thenReturn("google");
+        UserOAuth2Authenticator keycloakAuthenticator = Mockito.mock(UserOAuth2Authenticator.class);
+        when(keycloakAuthenticator.getName()).thenReturn("keycloak");
+        _authManager.setUserOAuth2AuthenticationProviders(Arrays.asList(googleAuthenticator, keycloakAuthenticator));
+
+        Mockito.doReturn(true).when(_authManager).isProviderAllowed("google");
+        Mockito.doReturn(false).when(_authManager).isProviderAllowed("keycloak");
+
+        List<UserOAuth2Authenticator> result = _authManager.listUserOAuth2AuthenticationProviders();
+
+        assertEquals(1, result.size());
+        assertEquals("google", result.get(0).getName());
+    }
+
+    @Test
+    public void testGetUserOAuth2AuthenticationProviderReturnsAllowedProvider() {
+        UserOAuth2Authenticator googleAuthenticator = Mockito.mock(UserOAuth2Authenticator.class);
+        OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.put("google", googleAuthenticator);
+        try {
+            Mockito.doReturn(true).when(_authManager).isProviderAllowed("Google");
+            assertEquals(googleAuthenticator, _authManager.getUserOAuth2AuthenticationProvider("Google"));
+        } finally {
+            OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.remove("google");
+        }
+    }
+
+    @Test
+    public void testIsProviderAllowedWithDefaultPluginsList() {
+        // no ConfigDepot is wired in this unit test, so OAuth2Plugins.value() falls back to
+        // its default of "google,github,keycloak"
+        assertTrue(_authManager.isProviderAllowed("google"));
+        assertTrue(_authManager.isProviderAllowed("Google"));
+        assertTrue(_authManager.isProviderAllowed("github"));
+        assertTrue(_authManager.isProviderAllowed("keycloak"));
+        assertFalse(_authManager.isProviderAllowed("unknown"));
+    }
+
+    @Test
+    public void testIsProviderInPluginsListMatchesCaseInsensitivelyAndIgnoresSpaces() {
+        assertTrue(OAuth2AuthManagerImpl.isProviderInPluginsList("Keycloak", " google , keycloak "));
+        assertTrue(OAuth2AuthManagerImpl.isProviderInPluginsList("GOOGLE", "google,github"));
+        assertFalse(OAuth2AuthManagerImpl.isProviderInPluginsList("keycloak", "google,github"));
+    }
+
+    @Test
+    public void testIsProviderInPluginsListAllowsAllWhenListIsEmpty() {
+        assertTrue(OAuth2AuthManagerImpl.isProviderInPluginsList("keycloak", ""));
+        assertTrue(OAuth2AuthManagerImpl.isProviderInPluginsList("keycloak", null));
     }
 
     //  Multiple-domain OAuth tests
