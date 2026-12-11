@@ -99,7 +99,7 @@ public class HttpNfcLeaseMO extends BaseMO {
         return aborted;
     }
 
-    public void completeLease() throws Exception {
+    public synchronized void completeLease() throws Exception {
         try {
             if (aborted) {
                 logger.debug("Lease " + _mor.getValue() + " was aborted, not completing it");
@@ -111,16 +111,14 @@ public class HttpNfcLeaseMO extends BaseMO {
         }
     }
 
-    public void abortLease() throws Exception {
-        try {
-            if (aborted) {
-                return;
-            }
-            aborted = true;
-            _context.getService().httpNfcLeaseAbort(_mor, null);
-        } finally {
-            VmwareTaskRegistry.leaseFinished(this);
+    /** The lease counts as aborted only once vCenter accepted the abort: a failed one leaves the transfer running and the lease registered, so the cancel can be retried. */
+    public synchronized void abortLease() throws Exception {
+        if (aborted) {
+            return;
         }
+        _context.getService().httpNfcLeaseAbort(_mor, null);
+        aborted = true;
+        VmwareTaskRegistry.leaseFinished(this);
     }
 
     public void updateLeaseProgress(int percent) throws Exception {

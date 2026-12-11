@@ -35,6 +35,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -1886,7 +1887,7 @@ public class VirtualMachineMO extends BaseMO {
                         }
                         OvfFile[] ovfFiles = new OvfFile[deviceUrlsCount];
                         List<CompletableFuture<Long>> futures = new ArrayList<>();
-                        ExecutorService executor = null;
+                        ExecutorService executor = parallelDownload ? Executors.newFixedThreadPool(Math.min(threadsCountToExportOvf, deviceUrlsCount)) : null;
                         for (int i = 0; i < deviceUrlsCount; i++) {
                             String deviceId = deviceUrls.get(i).getKey();
                             Long diskFileSize = deviceUrls.get(i).getFileSize();
@@ -1923,14 +1924,12 @@ public class VirtualMachineMO extends BaseMO {
                                 ovfFiles[i] = ovfFile;
                             } else {
                                 String diskUrl = diskUrlStr;
-                                executor = Executors.newFixedThreadPool(Math.min(threadsCountToExportOvf, deviceUrlsCount));
                                 if (logger.isInfoEnabled()) {
                                     logger.info("Download VMDK file for export url: " + deviceUrlStr + ", size: " + diskFileSize);
                                 }
                                 CompletableFuture<Long> future = CompletableFuture.supplyAsync(() -> {
-                                    long lengthOfDiskFile = 0;
                                     try {
-                                        lengthOfDiskFile = _context.downloadVmdkFile(diskUrl, diskLocalPath, totalBytesDownloaded, new ActionDelegate<Long>() {
+                                        return _context.downloadVmdkFile(diskUrl, diskLocalPath, totalBytesDownloaded, new ActionDelegate<Long>() {
                                             @Override
                                             public void action(Long param) {
                                                 if (logger.isTraceEnabled()) {
@@ -1943,9 +1942,8 @@ public class VirtualMachineMO extends BaseMO {
                                             }
                                         });
                                     } catch (Exception e) {
-                                        logger.error("Error on downloading VMDK file for export url: " + diskUrl, e);
+                                        throw new CompletionException("Error on downloading VMDK file for export url: " + diskUrl, e);
                                     }
-                                    return lengthOfDiskFile;
                                 }, executor);
                                 futures.add(future);
 
@@ -1958,12 +1956,16 @@ public class VirtualMachineMO extends BaseMO {
                         }
 
                         if (parallelDownload) {
-                            CompletableFuture<Void> allFutures = CompletableFuture.allOf(futures.toArray(new CompletableFuture[futures.size()]));
-                            List<Long> diskFileLengths = allFutures.exceptionally(e -> {
-                                        logger.error("Error on downloading VMDK files: " + e.getMessage());
-                                        return null;
-                                    }).thenApply(v -> futures.stream().map(CompletableFuture::join).collect(Collectors.toList())).join();
-                            executor.shutdown();
+                            List<Long> diskFileLengths;
+                            try {
+                                // allOf settles only once every download ended, so no file is still being written when a failure is reported
+                                CompletableFuture.allOf(futures.toArray(new CompletableFuture[futures.size()])).join();
+                                diskFileLengths = futures.stream().map(CompletableFuture::join).collect(Collectors.toList());
+                            } catch (CompletionException e) {
+                                throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
+                            } finally {
+                                executor.shutdownNow();
+                            }
 
                             if (CollectionUtils.isNotEmpty(diskFileLengths)) {
                                 int i = 0;

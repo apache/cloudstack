@@ -54,6 +54,26 @@ public class HttpNfcLeaseMOTest {
     }
 
     @Test
+    public void testFailedAbortLeavesTheLeaseInUse() throws Exception {
+        final VimPortType service = Mockito.mock(VimPortType.class);
+        Mockito.doThrow(new RuntimeException("vCenter did not answer")).when(service).httpNfcLeaseAbort(Mockito.any(), Mockito.any());
+        final HttpNfcLeaseMO lease = lease(service);
+
+        try {
+            lease.abortLease();
+            Assert.fail("The failed abort was not reported");
+        } catch (RuntimeException expected) {
+        }
+
+        Assert.assertFalse(lease.isAborted());
+        lease.updateLeaseProgress(50);
+        lease.completeLease();
+
+        Mockito.verify(service).httpNfcLeaseProgress(Mockito.any(), Mockito.eq(50));
+        Mockito.verify(service).httpNfcLeaseComplete(Mockito.any());
+    }
+
+    @Test
     public void testLeaseThatWasNotAbortedCompletesAsBefore() throws Exception {
         final VimPortType service = Mockito.mock(VimPortType.class);
         final HttpNfcLeaseMO lease = lease(service);
