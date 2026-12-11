@@ -1206,7 +1206,7 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
             if (instanceId != null) {
                 userVmVO = _vmDao.findById(instanceId);
             }
-            if (template != null && template.getTemplateType() == Storage.TemplateType.SYSTEM && (userVmVO == null || !UserVmManager.CKS_NODE.equals(userVmVO.getUserVmType()) || !UserVmManager.SHAREDFSVM.equals(userVmVO.getUserVmType()))) {
+            if (template != null && template.getTemplateType() == Storage.TemplateType.SYSTEM && (userVmVO == null || (!UserVmManager.CKS_NODE.equals(userVmVO.getUserVmType()) && !UserVmManager.SHAREDFSVM.equals(userVmVO.getUserVmType())))) {
                 throw new InvalidParameterValueException(String.format("Volume: %s is for System VM , Creating snapshot against System VM volumes is not supported", volume));
             }
         }
