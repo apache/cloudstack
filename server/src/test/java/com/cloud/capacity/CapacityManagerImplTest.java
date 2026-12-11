@@ -23,6 +23,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -32,6 +33,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.utils.bytescale.ByteScaleUtils;
 import org.junit.Before;
 import org.junit.Test;
@@ -46,6 +48,9 @@ import com.cloud.host.Host;
 import com.cloud.offering.ServiceOffering;
 import com.cloud.service.ServiceOfferingVO;
 import com.cloud.service.dao.ServiceOfferingDao;
+import com.cloud.storage.VMTemplateVO;
+import com.cloud.storage.dao.VMTemplatePoolDao;
+import com.cloud.storage.dao.VolumeDao;
 import com.cloud.utils.Pair;
 import com.cloud.vm.VmDetailConstants;
 
@@ -55,6 +60,10 @@ public class CapacityManagerImplTest {
     ClusterDetailsDao clusterDetailsDao;
     @Mock
     ServiceOfferingDao serviceOfferingDao;
+    @Mock
+    VMTemplatePoolDao templatePoolDao;
+    @Mock
+    VolumeDao volumeDao;
 
     @Spy
     @InjectMocks
@@ -158,6 +167,22 @@ public class CapacityManagerImplTest {
         verify(capacityManager).checkIfHostHasCapacity(eq(host), eq(OFFERING_CPU * OFFERING_CPU_SPEED),
                 eq(ByteScaleUtils.mebibytesToBytes(OFFERING_MEMORY)),
                 eq(false), eq(cpuOvercommit), eq(memoryOvercommit), eq(false));
+    }
+
+    @Test
+    public void testGetAllocatedPoolCapacityManagedPool() {
+        long poolUsedBytes = 10L * 1024 * 1024 * 1024;
+        StoragePoolVO pool = mock(StoragePoolVO.class);
+        VMTemplateVO template = mock(VMTemplateVO.class);
+        when(pool.isManaged()).thenReturn(true);
+        doReturn(poolUsedBytes).when(capacityManager).getUsedBytes(pool);
+        lenient().when(template.getSize()).thenReturn(5L * 1024 * 1024 * 1024);
+
+        long result = capacityManager.getAllocatedPoolCapacity(pool, template);
+
+        // For managed pools the driver's used bytes is returned as-is, the template size is accounted by the caller.
+        assertEquals(poolUsedBytes, result);
+        verify(capacityManager).getUsedBytes(pool);
     }
 
     @Test

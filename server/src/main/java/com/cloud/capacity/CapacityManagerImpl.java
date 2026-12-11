@@ -573,28 +573,21 @@ public class CapacityManagerImpl extends ManagerBase implements CapacityManager,
         throw new CloudRuntimeException("Storage driver in CapacityManagerImpl.getUsedIops(StoragePoolVO) is not a PrimaryDataStoreDriver.");
     }
 
-    //Managed pool, return value contains used size of the pool.
-    //Unmanaged pool, return value contains used pool size and template size.
     @Override
     public long getAllocatedPoolCapacity(StoragePoolVO pool, VMTemplateVO templateForVmCreation) {
         long totalAllocatedSize;
 
-        // if the storage pool is managed, the used bytes can be larger than the sum of the sizes of all of the non-destroyed volumes
-        // in this case, call getUsedBytes(StoragePoolVO)
         if (pool.isManaged()) {
             return getUsedBytes(pool);
         } else {
-            // Get size for all the non-destroyed volumes.
             Pair<Long, Long> sizes = _volumeDao.getNonDestroyedCountAndTotalByPool(pool.getId());
 
             totalAllocatedSize = sizes.second() + sizes.first() * _extraBytesPerVolume;
         }
 
-        // Get size for VM Snapshots.
         totalAllocatedSize += _volumeDao.getVMSnapshotSizeByPool(pool.getId());
 
         boolean tmpInstalled = false;
-        // Iterate through all templates on this storage pool.
         List<VMTemplateStoragePoolVO> templatePoolVOs = _templatePoolDao.listByPoolId(pool.getId());
 
         for (VMTemplateStoragePoolVO templatePoolVO : templatePoolVOs) {
