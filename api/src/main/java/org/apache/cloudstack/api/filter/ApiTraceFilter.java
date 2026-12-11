@@ -20,8 +20,11 @@ package org.apache.cloudstack.api.filter;
 
 import org.apache.cloudstack.context.LogContext;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.logging.log4j.ThreadContext;
 
 import java.io.IOException;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 import javax.servlet.FilterConfig;
 import javax.servlet.http.HttpServletRequest;
@@ -35,6 +38,8 @@ public class ApiTraceFilter implements Filter {
 
     // Cap the accepted trace id length to avoid log/DB bloat from a crafted header.
     private static final int MAX_TRACE_ID_LENGTH = 128;
+    /** MDC key of the log context id (LogContext's, which keeps it private). */
+    static final String LOG_CONTEXT_ID = "logcontextid";
 
     @Override
     public void init(FilterConfig filterConfig) throws ServletException {
@@ -43,6 +48,15 @@ public class ApiTraceFilter implements Filter {
     @Override
     public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
             throws IOException, ServletException {
+        // Jetty threads are pooled: leave the logging context exactly as it was before this request,
+        // whether the request completes, fails or the servlet has already torn its context down.
+        final Map<String, String> mdcBefore = new HashMap<>(ThreadContext.getImmutableContext());
+        // traceid and logcontextid belong to the request only: a Jetty thread may have inherited the ids of
+        // a request that was running when it started (inheritable MDC), so they are not restored.
+        mdcBefore.remove(LogContext.TRACEID_KEY);
+        mdcBefore.remove(LOG_CONTEXT_ID);
+        final boolean hadLogContext = LogContext.currentIfPresent() != null;
+        final LogContext logContext = LogContext.current();
         try {
             HttpServletRequest httpReq = (HttpServletRequest) request;
             String traceId = sanitizeTraceId(httpReq.getHeader(LogContext.TRACEID_KEY));
@@ -50,10 +64,16 @@ public class ApiTraceFilter implements Filter {
                 traceId = UUID.randomUUID().toString();
             }
 
-            LogContext.current().putContextParameter(LogContext.TRACEID_KEY, traceId);
+            logContext.putContextParameter(LogContext.TRACEID_KEY, traceId);
             chain.doFilter(request, response);
         } finally {
-            LogContext.current().removeContextParameter(LogContext.TRACEID_KEY);
+            logContext.removeContextParameter(LogContext.TRACEID_KEY);
+            if (!hadLogContext && LogContext.currentIfPresent() == logContext) {
+                // registered by this filter, not by the servlet: do not leave it on the pooled thread
+                LogContext.unregister();
+            }
+            ThreadContext.clearMap();
+            ThreadContext.putAll(mdcBefore);
         }
     }
 

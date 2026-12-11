@@ -169,6 +169,14 @@ public class LogContext {
         return account;
     }
 
+    /**
+     * @return the log context registered on this thread, or {@code null}; unlike {@link #current()} this never
+     * registers a new (system) context
+     */
+    public static LogContext currentIfPresent() {
+        return s_currentContext.get();
+    }
+
     public static LogContext current() {
         LogContext context = s_currentContext.get();
         if (context == null) {
