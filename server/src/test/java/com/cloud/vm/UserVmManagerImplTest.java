@@ -129,6 +129,7 @@ import com.cloud.domain.dao.DomainDao;
 import com.cloud.event.ActionEventUtils;
 import com.cloud.event.UsageEventUtils;
 import com.cloud.event.dao.UsageEventDao;
+import com.cloud.exception.ConcurrentOperationException;
 import com.cloud.exception.InsufficientAddressCapacityException;
 import com.cloud.exception.InsufficientCapacityException;
 import com.cloud.exception.InsufficientServerCapacityException;
@@ -3860,7 +3861,7 @@ public class UserVmManagerImplTest {
             when(vm.getState()).thenReturn(VirtualMachine.State.Running);
             when(vm.getUuid()).thenReturn("vm-uuid");
             when(vm.getUserVmType()).thenReturn("User");
-            when(userVmDao.findById(vmId)).thenReturn(vm);
+            when(userVmDao.findByIdIncludingRemoved(vmId)).thenReturn(vm);
 
             VolumeVO vol = Mockito.mock(VolumeVO.class);
             when(vol.getInstanceId()).thenReturn(vmId);
@@ -3887,6 +3888,134 @@ public class UserVmManagerImplTest {
                 Mockito.verify(backupManager).checkAndRemoveBackupOfferingBeforeExpunge(vm);
             }
         }
+    }
+
+    private CallContext mockDestroyCallContext(Account callingAccount) {
+        CallContext callContext = mock(CallContext.class);
+        when(callingAccount.getId()).thenReturn(5L);
+        when(callContext.getCallingAccount()).thenReturn(callingAccount);
+        when(accountManager.isAdmin(5L)).thenReturn(true);
+        return callContext;
+    }
+
+    private DestroyVMCmd mockDestroyVmCmd(List<Long> volumeIds) {
+        DestroyVMCmd cmd = mock(DestroyVMCmd.class);
+        when(cmd.getId()).thenReturn(vmId);
+        when(cmd.getExpunge()).thenReturn(true);
+        when(cmd.getVolumeIds()).thenReturn(volumeIds);
+        return cmd;
+    }
+
+    @Test
+    public void testDestroyVmReturnsAlreadyExpungedVm() throws ResourceUnavailableException, ConcurrentOperationException {
+        Account callingAccount = mock(Account.class);
+        CallContext callContext = mockDestroyCallContext(callingAccount);
+        try (MockedStatic<CallContext> mockedCallContext = mockStatic(CallContext.class)) {
+            mockedCallContext.when(CallContext::current).thenReturn(callContext);
+            DestroyVMCmd cmd = mock(DestroyVMCmd.class);
+            when(cmd.getId()).thenReturn(vmId);
+            when(cmd.getExpunge()).thenReturn(true);
+
+            UserVmVO vm = mock(UserVmVO.class);
+            when(vm.getUserVmType()).thenReturn("User");
+            when(vm.getRemoved()).thenReturn(new Date());
+            when(userVmDao.findByIdIncludingRemoved(vmId)).thenReturn(vm);
+
+            UserVm result = userVmManagerImpl.destroyVm(cmd);
+
+            assertEquals(vm, result);
+            verify(accountManager).checkAccess(callingAccount, SecurityChecker.AccessType.OperateEntry, true, vm);
+            verify(userVmManagerImpl, never()).stopVirtualMachine(anyLong(), anyBoolean());
+            verify(userVmManagerImpl, never()).destroyVm(anyLong(), anyBoolean());
+        }
+    }
+
+    @Test
+    public void testDestroyVmReturnsVmExpungedConcurrently() throws ResourceUnavailableException, ConcurrentOperationException {
+        Long dataVolumeId = 4L;
+        Account callingAccount = mock(Account.class);
+        CallContext callContext = mockDestroyCallContext(callingAccount);
+        try (MockedStatic<CallContext> mockedCallContext = mockStatic(CallContext.class)) {
+            mockedCallContext.when(CallContext::current).thenReturn(callContext);
+            mockedCallContext.when(() -> CallContext.register(callContext, ApiCommandResourceType.Volume)).thenReturn(callContext);
+            DestroyVMCmd cmd = mockDestroyVmCmd(List.of(dataVolumeId));
+
+            UserVmVO vm = mock(UserVmVO.class);
+            when(vm.getId()).thenReturn(vmId);
+            when(vm.getState()).thenReturn(VirtualMachine.State.Error);
+            when(vm.getUserVmType()).thenReturn("User");
+            UserVmVO expungedVm = mock(UserVmVO.class);
+            when(expungedVm.getRemoved()).thenReturn(new Date());
+            when(userVmDao.findByIdIncludingRemoved(vmId)).thenReturn(vm, expungedVm);
+
+            VolumeVO vol = mock(VolumeVO.class);
+            when(vol.getInstanceId()).thenReturn(vmId);
+            when(vol.getId()).thenReturn(dataVolumeId);
+            when(vol.getVolumeType()).thenReturn(Volume.Type.DATADISK);
+            when(volumeDaoMock.findById(dataVolumeId)).thenReturn(vol);
+            when(volumeApiService.destroyVolume(dataVolumeId, callingAccount, true, false)).thenReturn(vol);
+
+            doThrow(new CloudRuntimeException("Failed to destroy vm with specified vmId"))
+                    .when(userVmManagerImpl).stopDestroyAndExpungeVm(vm, true);
+
+            UserVm result = userVmManagerImpl.destroyVm(cmd);
+
+            assertEquals(expungedVm, result);
+            verify(volumeApiService).destroyVolume(dataVolumeId, callingAccount, true, false);
+        }
+    }
+
+    @Test
+    public void testDestroyVmRethrowsFailureWhenVmIsNotExpunged() throws ResourceUnavailableException, ConcurrentOperationException {
+        Account callingAccount = mock(Account.class);
+        CallContext callContext = mockDestroyCallContext(callingAccount);
+        try (MockedStatic<CallContext> mockedCallContext = mockStatic(CallContext.class)) {
+            mockedCallContext.when(CallContext::current).thenReturn(callContext);
+            DestroyVMCmd cmd = mockDestroyVmCmd(null);
+
+            UserVmVO vm = mock(UserVmVO.class);
+            when(vm.getId()).thenReturn(vmId);
+            when(vm.getState()).thenReturn(VirtualMachine.State.Running);
+            when(vm.getUserVmType()).thenReturn("User");
+            when(userVmDao.findByIdIncludingRemoved(vmId)).thenReturn(vm);
+
+            CloudRuntimeException failure = new CloudRuntimeException("Failed to destroy vm with specified vmId");
+            doThrow(failure).when(userVmManagerImpl).stopDestroyAndExpungeVm(vm, true);
+
+            CloudRuntimeException thrown = assertThrows(CloudRuntimeException.class, () -> userVmManagerImpl.destroyVm(cmd));
+
+            assertEquals(failure, thrown);
+            verify(volumeApiService, never()).destroyVolume(anyLong(), any(), anyBoolean(), anyBoolean());
+        }
+    }
+
+    @Test
+    public void testFindVmExpungedConcurrentlyReturnsNullWhenVmIsNotRemoved() {
+        UserVmVO vm = mock(UserVmVO.class);
+        when(vm.getId()).thenReturn(vmId);
+        when(userVmDao.findByIdIncludingRemoved(vmId)).thenReturn(vm);
+
+        Assert.assertNull(userVmManagerImpl.findVmExpungedConcurrently(vm, new CloudRuntimeException("failure")));
+    }
+
+    @Test
+    public void testFindVmExpungedConcurrentlyReturnsNullWhenVmIsNotFound() {
+        UserVmVO vm = mock(UserVmVO.class);
+        when(vm.getId()).thenReturn(vmId);
+        when(userVmDao.findByIdIncludingRemoved(vmId)).thenReturn(null);
+
+        Assert.assertNull(userVmManagerImpl.findVmExpungedConcurrently(vm, new CloudRuntimeException("failure")));
+    }
+
+    @Test
+    public void testFindVmExpungedConcurrentlyReturnsRemovedVm() {
+        UserVmVO vm = mock(UserVmVO.class);
+        when(vm.getId()).thenReturn(vmId);
+        UserVmVO expungedVm = mock(UserVmVO.class);
+        when(expungedVm.getRemoved()).thenReturn(new Date());
+        when(userVmDao.findByIdIncludingRemoved(vmId)).thenReturn(expungedVm);
+
+        assertEquals(expungedVm, userVmManagerImpl.findVmExpungedConcurrently(vm, new CloudRuntimeException("failure")));
     }
 
     @Test(expected = InvalidParameterValueException.class)
