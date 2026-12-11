@@ -21,9 +21,11 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 import javax.inject.Inject;
@@ -31,6 +33,7 @@ import javax.inject.Inject;
 import com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClusterNodeType;
 import com.cloud.service.ServiceOfferingVO;
 import com.cloud.storage.VMTemplateVO;
+import org.apache.cloudstack.alert.AlertService;
 import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.InternalIdentity;
@@ -39,7 +42,10 @@ import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
 
+import com.cloud.alert.AlertManager;
 import com.cloud.dc.DataCenter;
+import com.cloud.event.ActionEventUtils;
+import com.cloud.event.EventVO;
 import com.cloud.exception.InsufficientCapacityException;
 import com.cloud.exception.ManagementServerException;
 import com.cloud.exception.NetworkRuleConflictException;
@@ -47,6 +53,7 @@ import com.cloud.exception.ResourceUnavailableException;
 import com.cloud.exception.VirtualMachineMigrationException;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.kubernetes.cluster.KubernetesCluster;
+import com.cloud.kubernetes.cluster.KubernetesClusterEventTypes;
 import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
 import com.cloud.kubernetes.cluster.KubernetesClusterService;
 import com.cloud.kubernetes.cluster.KubernetesClusterVO;
@@ -57,6 +64,7 @@ import com.cloud.network.Network;
 import com.cloud.network.rules.FirewallRule;
 import com.cloud.offering.ServiceOffering;
 import com.cloud.storage.LaunchPermissionVO;
+import com.cloud.user.User;
 import com.cloud.uservm.UserVm;
 import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -76,6 +84,8 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
 
     @Inject
     protected VMInstanceDao vmInstanceDao;
+    @Inject
+    protected AlertManager alertManager;
 
     private Map<String, ServiceOffering> serviceOfferingNodeTypeMap;
     private Long clusterSize;
@@ -87,7 +97,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
     private Boolean isAutoscalingEnabled;
     private long scaleTimeoutTime;
 
-    protected KubernetesClusterScaleWorker(final KubernetesCluster kubernetesCluster, final KubernetesClusterManagerImpl clusterManager) {
+    public KubernetesClusterScaleWorker(final KubernetesCluster kubernetesCluster, final KubernetesClusterManagerImpl clusterManager) {
         super(kubernetesCluster, clusterManager);
     }
 
@@ -120,8 +130,8 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
     }
 
     private void logTransitStateToFailedIfNeededAndThrow(final Level logLevel, final String message, final Exception e) throws CloudRuntimeException {
-        KubernetesCluster cluster = kubernetesClusterDao.findById(kubernetesCluster.getId());
-        if (cluster != null && KubernetesCluster.State.Scaling.equals(cluster.getState())) {
+        // only fail the scaling this worker started: before it moved the cluster, a scaling state belongs to another one
+        if (isScalingStateEntered()) {
             logTransitStateAndThrow(logLevel, message, kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed, e);
         } else {
             logAndThrow(logLevel, message, e);
@@ -201,7 +211,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
      * @param clusterVMIds
      * @throws ManagementServerException
      */
-    private void scaleKubernetesClusterNetworkRules(final List<Long> clusterVMIds) throws ManagementServerException {
+    protected void scaleKubernetesClusterNetworkRules(final List<Long> clusterVMIds) throws ManagementServerException {
         if (manager.isDirectAccess(network)) {
             if (logger.isDebugEnabled())
                 logger.debug("Network: {} for Kubernetes cluster: {} is not an isolated network " +
@@ -381,10 +391,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
     private void scaleKubernetesClusterOffering(KubernetesClusterNodeType nodeType, ServiceOffering serviceOffering,
                                                 boolean updateNodeOffering, boolean updateClusterOffering) throws CloudRuntimeException {
         validateKubernetesClusterScaleOfferingParameters();
-        List<KubernetesCluster.State> scalingStates = List.of(KubernetesCluster.State.Scaling, KubernetesCluster.State.ScalingStoppedCluster);
-        if (!scalingStates.contains(kubernetesCluster.getState())) {
-            stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.ScaleUpRequested);
-        }
+        enterScalingState(KubernetesCluster.Event.ScaleUpRequested);
         if (KubernetesCluster.State.Created.equals(originalState)) {
             kubernetesCluster = updateKubernetesClusterEntryForNodeType(null, nodeType, serviceOffering, updateNodeOffering, updateClusterOffering);
             return;
@@ -457,9 +464,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
     }
 
     private void scaleDownKubernetesClusterSize() throws CloudRuntimeException {
-        if (!kubernetesCluster.getState().equals(KubernetesCluster.State.Scaling)) {
-            stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.ScaleDownRequested);
-        }
+        enterScalingState(KubernetesCluster.Event.ScaleDownRequested);
         List<KubernetesClusterVmMapVO> vmList;
         if (this.nodeIds != null) {
             vmList = getKubernetesClusterVMMapsForNodes(this.nodeIds).stream().filter(vm -> !vm.isExternalNode()).collect(Collectors.toList());
@@ -488,10 +493,254 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         return new ArrayList<>(workerVMsMap.subList(startIndex, totalWorkerNodes));
     }
 
-    private void scaleUpKubernetesClusterSize(final long newVmCount) throws CloudRuntimeException {
-        if (!kubernetesCluster.getState().equals(KubernetesCluster.State.Scaling)) {
-            stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.ScaleUpRequested);
+    /**
+     * How long after its last state change a worker VM of an interrupted scale-up is given to settle: to finish
+     * starting, to join Kubernetes and to become Ready, as the scale-up would have waited for it.
+     */
+    protected static final long INTERRUPTED_SCALE_UP_VM_WAIT_MS = 10 * 60 * 1000L;
+
+    /**
+     * The outcome of {@link #removeWorkersOfInterruptedScaleUp()}.
+     */
+    public enum InterruptedScaleUpCleanup {
+        /** The cluster's VMs match its size. */
+        DONE,
+        /** A worker VM is still settling. Nothing was changed. */
+        WAIT,
+        /** The cluster needs attention, which was reported: VMs beyond its size are left, or a node is not Ready. */
+        LEFT_OVER
+    }
+
+    /**
+     * Finishes a scale-up that ended without completing, for example because the management server running it stopped.
+     * A scale-up adds its worker VMs to the cluster before it stores the new size, so the VMs beyond the stored counts
+     * are its newest workers. Once each has had time to settle, a worker with no Kubernetes node is removed, as the
+     * scale-up does on failure, and a worker that is a node is counted in the cluster's size, as it does on success.
+     * Nothing is changed while the nodes cannot be listed.
+     */
+    public InterruptedScaleUpCleanup removeWorkersOfInterruptedScaleUp() {
+        network = networkDao.findById(kubernetesCluster.getNetworkId());
+        owner = accountDao.findById(kubernetesCluster.getAccountId());
+        sshKeyFile = getManagementServerSshPublicKeyFile();
+        List<KubernetesClusterVmMapVO> vmMaps = getKubernetesClusterVMMaps();
+        // compared by count, not by type: external nodes are in the node count, and the maps of old clusters do not
+        // all mark their control nodes
+        int extra = vmMaps.size() - (int) kubernetesCluster.getTotalNodeCount();
+        if (extra <= 0) {
+            return InterruptedScaleUpCleanup.DONE;
         }
+        List<KubernetesClusterVmMapVO> workers = vmMaps.stream()
+                .filter(vm -> !vm.isExternalNode() && !vm.isControlNode() && !vm.isEtcdNode())
+                .sorted(Comparator.comparingLong(KubernetesClusterVmMapVO::getId))
+                .collect(Collectors.toList());
+        List<Pair<KubernetesClusterVmMapVO, UserVmVO>> added = workers.subList(Math.max(0, workers.size() - extra), workers.size()).stream()
+                .map(vmMap -> new Pair<>(vmMap, userVmDao.findById(vmMap.getVmId()))).collect(Collectors.toList());
+        if (added.isEmpty()) {
+            reportInterruptedScaleUp(String.format("Kubernetes cluster %s has %d VMs beyond its node counts, none of them a worker, so none of " +
+                    "them was removed", kubernetesCluster.getName(), extra));
+            return InterruptedScaleUpCleanup.LEFT_OVER;
+        }
+        boolean settling = added.stream().anyMatch(vm -> isSettling(vm.second()));
+        Map<String, Boolean> nodes = getKubernetesNodes();
+        if (nodes == null) {
+            if (settling) {
+                return InterruptedScaleUpCleanup.WAIT;
+            }
+            reportInterruptedScaleUp(String.format("Kubernetes cluster %s has worker VMs beyond its size of %d, added by a scale-up that ended " +
+                    "without completing, for example because the management server running it stopped: %s. Its Kubernetes nodes could not be listed, " +
+                    "so none of them was removed", kubernetesCluster.getName(), kubernetesCluster.getNodeCount(),
+                    getVmNames(added.stream().map(Pair::second).collect(Collectors.toList()))));
+            return InterruptedScaleUpCleanup.LEFT_OVER;
+        }
+        for (Pair<KubernetesClusterVmMapVO, UserVmVO> vm : added) {
+            if (isSettling(vm.second()) && !Boolean.TRUE.equals(getNodeReadiness(nodes, vm.second()))) {
+                logger.info("Not finishing the interrupted scale-up of Kubernetes cluster {} while VM {} is settling", kubernetesCluster, vm.second());
+                return InterruptedScaleUpCleanup.WAIT;
+            }
+        }
+        List<UserVmVO> removed = new ArrayList<>();
+        List<UserVm> adopted = new ArrayList<>();
+        List<UserVmVO> notReady = new ArrayList<>();
+        List<UserVmVO> kept = new ArrayList<>();
+        int mapsDropped = 0;
+        boolean counted = false;
+        try {
+            for (Pair<KubernetesClusterVmMapVO, UserVmVO> vm : added) {
+                UserVmVO userVm = vm.second();
+                if (userVm != null) {
+                    Boolean ready = getNodeReadiness(nodes, userVm);
+                    if (ready != null) {
+                        adopted.add(userVm);
+                        if (!ready) {
+                            notReady.add(userVm);
+                        }
+                        continue;
+                    }
+                    if (userVm.getState().isTransitional() || !destroyAndExpungeVm(userVm)) {
+                        kept.add(userVm);
+                        continue;
+                    }
+                    removed.add(userVm);
+                }
+                kubernetesClusterVmMapDao.expunge(vm.first().getId());
+                mapsDropped++;
+            }
+            if (!adopted.isEmpty()) {
+                countAdoptedWorkers(adopted.size());
+                counted = true;
+                detachIsoKubernetesVMs(adopted);
+            }
+        } finally {
+            if (mapsDropped > 0 || !adopted.isEmpty()) {
+                try {
+                    // in the order a scale-up gives them, with external nodes last, so their SSH ports stay the same
+                    List<KubernetesClusterVmMapVO> vmMapsLeft = getKubernetesClusterVMMaps();
+                    List<Long> vmIds = vmMapsLeft.stream().filter(vm -> !vm.isExternalNode() && !vm.isEtcdNode())
+                            .map(KubernetesClusterVmMapVO::getVmId).collect(Collectors.toList());
+                    vmIds.addAll(vmMapsLeft.stream().filter(KubernetesClusterVmMapVO::isExternalNode)
+                            .map(KubernetesClusterVmMapVO::getVmId).collect(Collectors.toList()));
+                    scaleKubernetesClusterNetworkRules(vmIds);
+                } catch (Exception e) {
+                    logger.warn("Unable to update the network rules of Kubernetes cluster {} after finishing an interrupted scale-up", kubernetesCluster, e);
+                }
+            }
+            reportInterruptedScaleUp(removed, mapsDropped - removed.size(), adopted, counted, notReady, kept);
+        }
+        if (added.size() < extra) {
+            reportInterruptedScaleUp(String.format("Kubernetes cluster %s still has %d VMs beyond its node counts that are not workers",
+                    kubernetesCluster.getName(), extra - added.size()));
+            return InterruptedScaleUpCleanup.LEFT_OVER;
+        }
+        return notReady.isEmpty() && kept.isEmpty() ? InterruptedScaleUpCleanup.DONE : InterruptedScaleUpCleanup.LEFT_OVER;
+    }
+
+    /**
+     * Whether the VM changed state recently, within the time the scale-up itself would have waited for it.
+     */
+    private boolean isSettling(UserVmVO vm) {
+        long now = System.currentTimeMillis();
+        return vm != null && vm.getUpdateTime() != null && now - vm.getUpdateTime().getTime() < INTERRUPTED_SCALE_UP_VM_WAIT_MS
+                && vm.getCreated() != null && now - vm.getCreated().getTime() < KubernetesClusterService.KubernetesClusterScaleTimeout.value() * 1000;
+    }
+
+    /**
+     * @return whether the VM's Kubernetes node is Ready, or null when it has none. A node registered under the VM's
+     * name in a domain counts as its node.
+     */
+    private Boolean getNodeReadiness(Map<String, Boolean> nodes, UserVmVO vm) {
+        if (vm == null) {
+            return null;
+        }
+        String name = StringUtils.lowerCase(vm.getHostName());
+        if (nodes.containsKey(name)) {
+            return nodes.get(name);
+        }
+        return nodes.entrySet().stream().filter(node -> node.getKey().startsWith(name + ".")).map(Map.Entry::getValue).findFirst().orElse(null);
+    }
+
+    private void countAdoptedWorkers(int count) {
+        long size = kubernetesCluster.getNodeCount() + count;
+        ServiceOffering offering = getServiceOfferingForNodeTypeOnCluster(WORKER, kubernetesCluster);
+        Pair<Long, Long> capacity = calculateNewClusterCountAndCapacity(size, WORKER, offering);
+        KubernetesClusterVO updated = updateKubernetesClusterEntry(capacity.first(), capacity.second(), size, null,
+                kubernetesCluster.getAutoscalingEnabled(), kubernetesCluster.getMinSize(), kubernetesCluster.getMaxSize(), WORKER, false, false);
+        if (updated == null) {
+            throw new CloudRuntimeException(String.format("Unable to update the size of Kubernetes cluster %s", kubernetesCluster.getName()));
+        }
+        kubernetesCluster = updated;
+    }
+
+    private void reportInterruptedScaleUp(List<UserVmVO> removed, int vmsGone, List<UserVm> adopted, boolean counted, List<UserVmVO> notReady,
+                                          List<UserVmVO> kept) {
+        if (removed.isEmpty() && vmsGone == 0 && adopted.isEmpty() && kept.isEmpty()) {
+            return;
+        }
+        StringBuilder description = new StringBuilder(String.format("A scale-up of Kubernetes cluster %s ended without completing, for example " +
+                "because the management server running it stopped.", kubernetesCluster.getName()));
+        if (!removed.isEmpty()) {
+            description.append(String.format(" Removed worker VMs %s, which never joined Kubernetes.", getVmNames(removed)));
+        }
+        if (vmsGone > 0) {
+            description.append(String.format(" Dropped %d worker entries whose VMs were already removed.", vmsGone));
+        }
+        if (!adopted.isEmpty()) {
+            String names = adopted.stream().map(UserVm::getHostName).collect(Collectors.joining(", "));
+            description.append(counted ? String.format(" Counted worker VMs %s, which are Kubernetes nodes, in its size, now %d.", names,
+                    kubernetesCluster.getNodeCount()) : String.format(" Worker VMs %s are Kubernetes nodes, but could not be counted in its size.", names));
+        }
+        if (!notReady.isEmpty()) {
+            description.append(String.format(" Nodes %s are not Ready.", getVmNames(notReady)));
+        }
+        if (!kept.isEmpty()) {
+            description.append(String.format(" Worker VMs %s could not be removed and are left beyond its size.", getVmNames(kept)));
+        }
+        reportInterruptedScaleUp(description.toString());
+    }
+
+    /**
+     * @return whether each Kubernetes node of the cluster, by name, is Ready, or null when the nodes could not be listed
+     */
+    protected Map<String, Boolean> getKubernetesNodes() {
+        Pair<String, Integer> ipSshPort = getKubernetesClusterServerIpSshPort(null);
+        if (StringUtils.isEmpty(ipSshPort.first())) {
+            return null;
+        }
+        try {
+            Pair<Boolean, String> result = SshHelper.sshExecute(ipSshPort.first(), ipSshPort.second(), getControlNodeLoginUser(), sshKeyFile, null,
+                    "sudo /opt/bin/kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{\" \"}{.status.conditions[?(@.type==\"Ready\")].status}{\"\\n\"}{end}' 2>/dev/null",
+                    10000, 10000, 60000);
+            if (!result.first()) {
+                logger.warn("Unable to list the Kubernetes nodes of cluster {}: {}", kubernetesCluster, result.second());
+                return null;
+            }
+            Map<String, Boolean> nodes = new HashMap<>();
+            for (String line : StringUtils.defaultString(result.second()).split("\n")) {
+                String[] fields = line.trim().split(" ");
+                if (!fields[0].isEmpty()) {
+                    nodes.put(fields[0], fields.length > 1 && "True".equals(fields[1]));
+                }
+            }
+            // a cluster always lists its control nodes
+            return nodes.isEmpty() ? null : nodes;
+        } catch (Exception e) {
+            logger.warn("Unable to list the Kubernetes nodes of cluster {}", kubernetesCluster, e);
+            return null;
+        }
+    }
+
+    protected boolean destroyAndExpungeVm(UserVmVO vm) {
+        CallContext vmContext = CallContext.register(CallContext.current(), ApiCommandResourceType.VirtualMachine);
+        vmContext.setEventResourceId(vm.getId());
+        try {
+            userVmService.destroyVm(vm.getId(), true);
+            return userVmManager.expunge(vm);
+        } catch (Exception e) {
+            logger.warn("Unable to remove VM {} of Kubernetes cluster {}", vm, kubernetesCluster, e);
+            return false;
+        } finally {
+            CallContext.unregister();
+        }
+    }
+
+    private String getVmNames(List<UserVmVO> vms) {
+        return vms.stream().filter(Objects::nonNull).map(UserVmVO::getHostName).collect(Collectors.joining(", "));
+    }
+
+    protected void reportInterruptedScaleUp(String description) {
+        logger.warn(description);
+        try {
+            ActionEventUtils.onCompletedActionEvent(User.UID_SYSTEM, kubernetesCluster.getAccountId(), EventVO.LEVEL_WARN,
+                    KubernetesClusterEventTypes.EVENT_KUBERNETES_CLUSTER_SCALE, description, kubernetesCluster.getId(),
+                    ApiCommandResourceType.KubernetesCluster.toString(), 0);
+            alertManager.sendAlert(AlertService.AlertType.ALERT_TYPE_USERVM, kubernetesCluster.getZoneId(), null,
+                    String.format("Interrupted scale-up of Kubernetes cluster %s", kubernetesCluster.getName()), description);
+        } catch (Exception e) {
+            logger.warn("Unable to report \"{}\"", description, e);
+        }
+    }
+
+    private void scaleUpKubernetesClusterSize(final long newVmCount) throws CloudRuntimeException {
+        enterScalingState(KubernetesCluster.Event.ScaleUpRequested);
         List<UserVm> clusterVMs = new ArrayList<>();
         if (isDefaultTemplateUsed()) {
             LaunchPermissionVO launchPermission = new LaunchPermissionVO(clusterTemplate.getId(), owner.getId());
@@ -528,9 +777,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         final long originalClusterSize = kubernetesCluster.getNodeCount();
         final long newVmRequiredCount = clusterSize - originalClusterSize;
         if (KubernetesCluster.State.Created.equals(originalState)) {
-            if (!kubernetesCluster.getState().equals(KubernetesCluster.State.Scaling)) {
-                stateTransitTo(kubernetesCluster.getId(), newVmRequiredCount > 0 ? KubernetesCluster.Event.ScaleUpRequested : KubernetesCluster.Event.ScaleDownRequested);
-            }
+            enterScalingState(newVmRequiredCount > 0 ? KubernetesCluster.Event.ScaleUpRequested : KubernetesCluster.Event.ScaleDownRequested);
             kubernetesCluster = updateKubernetesClusterEntryForNodeType(null, nodeType, serviceOfferingNodeTypeMap.get(nodeType.name()), false, false);
             return;
         }
@@ -606,7 +853,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
                 if (autoScaled && isNodeOfferingScalingNeeded) {
                     scaleKubernetesClusterOffering(nodeType, scalingServiceOffering, updateNodeOffering, updateClusterOffering);
                 }
-                stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationSucceeded);
+                completeScaling();
                 return autoScaled;
             }
             final boolean clusterSizeScalingNeeded = isWorkerNode && clusterSize != null && clusterSize != originalClusterSize;
@@ -625,8 +872,15 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
             }
         }
 
-        stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationSucceeded);
+        completeScaling();
         return true;
+    }
+
+    private void completeScaling() {
+        // a cluster this worker did not move, such as one never started, may now be held by another operation
+        if (isScalingStateEntered()) {
+            stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationSucceeded);
+        }
     }
 
     private ServiceOffering getExistingServiceOfferingForNodeType(KubernetesClusterNodeType nodeType, KubernetesCluster kubernetesCluster) {
