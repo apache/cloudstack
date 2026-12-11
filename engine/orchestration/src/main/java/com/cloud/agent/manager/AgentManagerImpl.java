@@ -52,6 +52,7 @@ import org.apache.cloudstack.command.ReconcileCommandService;
 import org.apache.cloudstack.command.ReconcileCommandUtils;
 import org.apache.cloudstack.command.ReconcileCommandVO;
 import org.apache.cloudstack.command.dao.ReconcileCommandDao;
+import org.apache.cloudstack.context.LogContext;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.Configurable;
@@ -548,6 +549,13 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
         String logcontextid = ThreadContext.get("logcontextid");
         if (StringUtils.isNotEmpty(logcontextid)) {
             cmd.setContextParam("logid", logcontextid);
+        }
+        String traceId = ThreadContext.get(LogContext.TRACEID_KEY);
+        if (StringUtils.isNotEmpty(traceId)) {
+            cmd.setContextParam(LogContext.TRACEID_KEY, traceId);
+        } else {
+            // a reused command must not keep the trace id of an earlier send
+            cmd.getContextMap().remove(LogContext.TRACEID_KEY);
         }
     }
 
@@ -1737,18 +1745,32 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
 
         @WithSpan(kind = SpanKind.SERVER)
         protected void processRequest(final Link link, final Request request) {
-            final AgentAttache attache = (AgentAttache)link.attachment();
             final Command[] cmds = request.getCommands();
             if (cmds == null || cmds.length == 0) {
                 logger.warn("Received request with no commands: {}", request);
                 return;
             }
+            // This runs on a pooled handler thread: restore its log context afterwards so the
+            // request's logid does not show up on unrelated requests handled by the same thread.
+            final String previousLogId = ThreadContext.get("logcontextid");
+            if (cmds[0] != null && cmds[0].getContextParam("logid") != null) {
+                ThreadContext.put("logcontextid", cmds[0].getContextParam("logid"));
+            }
+            try {
+                processCommands(link, request, cmds);
+            } finally {
+                if (previousLogId == null) {
+                    ThreadContext.remove("logcontextid");
+                } else {
+                    ThreadContext.put("logcontextid", previousLogId);
+                }
+            }
+        }
+
+        private void processCommands(final Link link, final Request request, final Command[] cmds) {
+            final AgentAttache attache = (AgentAttache)link.attachment();
             Command cmd = cmds[0];
             boolean logD = true;
-
-            if (cmd != null && cmd.getContextParam("logid") != null) {
-                ThreadContext.put("logcontextid", cmd.getContextParam("logid"));
-            }
 
             setSpanAttributes(cmd, attache);
 
