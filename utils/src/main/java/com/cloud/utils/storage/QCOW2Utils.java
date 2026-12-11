@@ -20,6 +20,7 @@
 package com.cloud.utils.storage;
 
 import java.io.BufferedInputStream;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -27,6 +28,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 
 import org.apache.commons.compress.compressors.CompressorException;
 import org.apache.commons.compress.compressors.CompressorStreamFactory;
@@ -43,6 +45,7 @@ public final class QCOW2Utils {
     private static final int VIRTUALSIZE_HEADER_LOCATION = 24;
     private static final int VIRTUALSIZE_HEADER_LENGTH = 8;
     private static final int MAGIC_HEADER_LENGTH = 4;
+    private static final byte[] QCOW2_MAGIC = {'Q', 'F', 'I', (byte) 0xfb};
 
     /**
      * Private constructor ->  This utility class cannot be instantiated.
@@ -54,6 +57,20 @@ public final class QCOW2Utils {
      */
     public static int getVirtualSizeHeaderLocation() {
         return VIRTUALSIZE_HEADER_LOCATION;
+    }
+
+    /**
+     * @param path Path to a local file.
+     * @return true if the file starts with the QCOW2 magic header, false otherwise or if it cannot be read.
+     */
+    public static boolean isQcow2(String path) {
+        byte[] magic = new byte[MAGIC_HEADER_LENGTH];
+        try (FileInputStream in = new FileInputStream(path)) {
+            return in.read(magic) == MAGIC_HEADER_LENGTH && Arrays.equals(magic, QCOW2_MAGIC);
+        } catch (IOException e) {
+            LOGGER.debug("Unable to read the header of " + path + ": " + e.getMessage());
+            return false;
+        }
     }
 
     /**
