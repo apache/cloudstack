@@ -57,6 +57,7 @@ from marvin.cloudstackAPI import (listOsTypes,
                                   listZones)
 import time
 import pprint
+import math
 import random
 import subprocess
 from storpool import spapi
@@ -194,6 +195,11 @@ class TestStoragePool(cloudstackTestCase):
             assert False, "get_template() failed to return template\
                     with description %s" % cls.services["ostype"]
 
+        cls.root_disk_size = int(math.ceil(template.size / (1024 ** 3)))
+        # The tests switch it, so the value is restored for the tests that run after them
+        cls.snapshot_backup_to_secondary = Configurations.list(cls.apiclient,
+            name="snapshot.backup.to.secondary")[0].value
+
         cls.services["domainid"] = cls.domain.id
         cls.services["small"]["zoneid"] = cls.zone.id
         cls.services["templates"]["ostypeid"] = template.ostypeid
@@ -250,7 +256,7 @@ class TestStoragePool(cloudstackTestCase):
             templateid=template.id,
             serviceofferingid=cls.service_offering.id,
             hypervisor=cls.hypervisor,
-            rootdisksize=10
+            rootdisksize=cls.root_disk_size
         )
 
         cls.virtual_machine2 = VirtualMachine.create(
@@ -262,7 +268,7 @@ class TestStoragePool(cloudstackTestCase):
             templateid=template.id,
             serviceofferingid=cls.service_offering.id,
             hypervisor=cls.hypervisor,
-            rootdisksize=10
+            rootdisksize=cls.root_disk_size
         )
 
         cls.vm_migrate = VirtualMachine.create(
@@ -274,7 +280,7 @@ class TestStoragePool(cloudstackTestCase):
             templateid=template.id,
             serviceofferingid=cls.service_offering.id,
             hypervisor=cls.hypervisor,
-            rootdisksize=10
+            rootdisksize=cls.root_disk_size
         )
 
         cls.template = template
@@ -314,6 +320,9 @@ class TestStoragePool(cloudstackTestCase):
 
     @classmethod
     def tearDownClass(cls):
+        Configurations.update(cls.apiclient,
+            name="snapshot.backup.to.secondary",
+            value=cls.snapshot_backup_to_secondary)
         cls.cleanUpCloudStack()
 
     @classmethod
@@ -342,6 +351,9 @@ class TestStoragePool(cloudstackTestCase):
     def test_01_snapshot_to_template(self):
         ''' Create template from snapshot without bypass secondary storage
         '''
+        Configurations.update(self.apiclient,
+            name="snapshot.backup.to.secondary",
+            value="true")
         volume = Volume.list(
             self.apiclient,
             virtualmachineid = self.virtual_machine.id,
@@ -349,9 +361,6 @@ class TestStoragePool(cloudstackTestCase):
             listall = True,
             )
 
-        backup_config = Configurations.update(self.apiclient,
-            name = "sp.bypass.secondary.storage",
-            value = "false")
         snapshot = Snapshot.create(
            self.apiclient,
             volume_id = volume[0].id,
@@ -374,7 +383,7 @@ class TestStoragePool(cloudstackTestCase):
             templateid=template.id,
             serviceofferingid=self.service_offering.id,
             hypervisor=self.hypervisor,
-            rootdisksize=10
+            rootdisksize=self.root_disk_size
             )
         ssh_client = virtual_machine.get_ssh_client()
 
@@ -388,6 +397,9 @@ class TestStoragePool(cloudstackTestCase):
     def test_02_snapshot_to_template_bypass_secondary(self):
         ''' Test Create Template from snapshot bypassing secondary storage
         '''
+        Configurations.update(self.apiclient,
+            name="snapshot.backup.to.secondary",
+            value="false")
         ##cls.virtual_machine
         volume = list_volumes(
                         self.apiclient,
@@ -402,9 +414,6 @@ class TestStoragePool(cloudstackTestCase):
             raise Exception(err)
 
 
-        backup_config = Configurations.update(self.apiclient,
-            name = "sp.bypass.secondary.storage",
-            value = "true")
 
         snapshot = Snapshot.create(
            self.apiclient,
@@ -458,7 +467,7 @@ class TestStoragePool(cloudstackTestCase):
             templateid=template.id,
             serviceofferingid=self.service_offering.id,
             hypervisor=self.hypervisor,
-            rootdisksize=10
+            rootdisksize=self.root_disk_size
             )
         ssh_client = virtual_machine.get_ssh_client()
         self.assertIsNotNone(template, "Template is None")
@@ -472,9 +481,9 @@ class TestStoragePool(cloudstackTestCase):
         '''
             Test Create snapshot and backup to secondary
         '''
-        backup_config = Configurations.update(self.apiclient,
-            name = "sp.bypass.secondary.storage",
-            value = "false")
+        Configurations.update(self.apiclient,
+            name="snapshot.backup.to.secondary",
+            value="true")
         volume = list_volumes(
                         self.apiclient,
                         virtualmachineid = self.virtual_machine.id,
@@ -508,9 +517,9 @@ class TestStoragePool(cloudstackTestCase):
         '''
             Test snapshot bypassing secondary
         '''
-        backup_config = Configurations.update(self.apiclient,
-            name = "sp.bypass.secondary.storage",
-            value = "true")
+        Configurations.update(self.apiclient,
+            name="snapshot.backup.to.secondary",
+            value="false")
         volume = list_volumes(
                         self.apiclient,
                         virtualmachineid = self.virtual_machine.id,
@@ -543,6 +552,9 @@ class TestStoragePool(cloudstackTestCase):
     def test_05_delete_template_bypassed_secondary(self):
         ''' Test delete template from snapshot bypassed secondary storage
         '''
+        Configurations.update(self.apiclient,
+            name="snapshot.backup.to.secondary",
+            value="false")
         volume = list_volumes(
                         self.apiclient,
                         virtualmachineid = self.virtual_machine.id,
@@ -555,9 +567,6 @@ class TestStoragePool(cloudstackTestCase):
         except spapi.ApiError as err:
             raise Exception(err)
 
-        backup_config = Configurations.update(self.apiclient,
-            name = "sp.bypass.secondary.storage",
-            value = "true")
 
         snapshot = Snapshot.create(
            self.apiclient,
@@ -623,6 +632,9 @@ class TestStoragePool(cloudstackTestCase):
     def test_06_template_from_snapshot(self):
         ''' Test create template bypassing secondary from snapshot which is backed up on secondary storage
         '''
+        Configurations.update(self.apiclient,
+            name="snapshot.backup.to.secondary",
+            value="true")
         ##cls.virtual_machine
         volume = list_volumes(
                         self.apiclient,
@@ -636,9 +648,6 @@ class TestStoragePool(cloudstackTestCase):
         except spapi.ApiError as err:
             raise Exception(err)
 
-        backup_config = Configurations.update(self.apiclient,
-            name = "sp.bypass.secondary.storage",
-            value = "false")
 
         snapshot = Snapshot.create(
            self.apiclient,
@@ -665,9 +674,9 @@ class TestStoragePool(cloudstackTestCase):
         self.assertIsNotNone(snapshot, "Could not create snapshot")
         self.assertIsInstance(snapshot, Snapshot, "Snapshot is not an instance of Snapshot")
 
-        backup_config = Configurations.update(self.apiclient,
-            name = "sp.bypass.secondary.storage",
-            value = "true")
+        Configurations.update(self.apiclient,
+            name="snapshot.backup.to.secondary",
+            value="false")
 
         template = self.create_template_from_snapshot(
             self.apiclient,
@@ -725,10 +734,10 @@ class TestStoragePool(cloudstackTestCase):
     def test_07_delete_snapshot_of_deleted_volume(self):
         ''' Delete snapshot and template if volume is already deleted, not bypassing secondary
         '''
+        Configurations.update(self.apiclient,
+            name="snapshot.backup.to.secondary",
+            value="true")
 
-        backup_config = Configurations.update(self.apiclient,
-        name = "sp.bypass.secondary.storage",
-        value = "false")
 
         volume = Volume.create(
             self.apiclient,
@@ -817,10 +826,10 @@ class TestStoragePool(cloudstackTestCase):
     def test_08_delete_snapshot_of_deleted_volume(self):
         ''' Delete snapshot and template if volume is already deleted, bypassing secondary
         '''
+        Configurations.update(self.apiclient,
+            name="snapshot.backup.to.secondary",
+            value="false")
 
-        backup_config = Configurations.update(self.apiclient,
-        name = "sp.bypass.secondary.storage",
-        value = "true")
 
         volume = Volume.create(
             self.apiclient,
@@ -904,8 +913,11 @@ class TestStoragePool(cloudstackTestCase):
 
     @attr(tags=["advanced", "advancedns", "smoke"], required_hardware="true")
     def test_09_vm_from_bypassed_template(self):
-        '''Create virtual machine with sp.bypass.secondary.storage=false
-        from template created on StorPool and Secondary Storage'''
+        '''Create virtual machine from template created from a snapshot
+        which is kept only on StorPool'''
+        Configurations.update(self.apiclient,
+            name="snapshot.backup.to.secondary",
+            value="false")
 
         volume = list_volumes(
                         self.apiclient,
@@ -920,9 +932,6 @@ class TestStoragePool(cloudstackTestCase):
         except spapi.ApiError as err:
            raise Exception(err)
 
-        backup_config = Configurations.update(self.apiclient,
-            name = "sp.bypass.secondary.storage",
-            value = "true")
 
         snapshot = Snapshot.create(
            self.apiclient,
@@ -978,9 +987,10 @@ class TestStoragePool(cloudstackTestCase):
         self.assertIsNotNone(template, "Template is None")
         self.assertIsInstance(template, Template, "Template is instance of template")
 
-        backup_config = Configurations.update(self.apiclient,
-            name = "sp.bypass.secondary.storage",
-            value = "false")
+
+        Configurations.update(self.apiclient,
+            name="snapshot.backup.to.secondary",
+            value="true")
 
         vm = VirtualMachine.create(
             self.apiclient,
@@ -991,7 +1001,7 @@ class TestStoragePool(cloudstackTestCase):
             templateid = template.id,
             serviceofferingid=self.service_offering.id,
             hypervisor=self.hypervisor,
-            rootdisksize=10,
+            rootdisksize=self.root_disk_size,
             )
 
         ssh_client = vm.get_ssh_client(reconnect=True)
@@ -1772,7 +1782,7 @@ class TestStoragePool(cloudstackTestCase):
             templateid = self.template.id,
             serviceofferingid = self.service_offering.id,
             hypervisor = self.hypervisor,
-            rootdisksize = 10
+            rootdisksize = self.root_disk_size
             )
         list_volumes_of_vm = list_volumes(
             self.apiclient,
@@ -1837,7 +1847,7 @@ class TestStoragePool(cloudstackTestCase):
             templateid=template.id,
             serviceofferingid=self.service_offering.id,
             hypervisor=self.hypervisor,
-            rootdisksize=10
+            rootdisksize=self.root_disk_size
             )
         ssh_client = virtual_machine.get_ssh_client()
         self.assertIsNotNone(template, "Template is None")
@@ -1902,7 +1912,7 @@ class TestStoragePool(cloudstackTestCase):
             templateid=self.template.id,
             serviceofferingid=self.service_offering2.id,
             hypervisor=self.hypervisor,
-            rootdisksize=10
+            rootdisksize=self.root_disk_size
             )
         self.assertIsNotNone(virtual_machine, "Could not create virtual machine on another Storpool primary storage")
         virtual_machine.stop(self.apiclient, forced=True)
@@ -1921,7 +1931,7 @@ class TestStoragePool(cloudstackTestCase):
             templateid=self.template.id,
             serviceofferingid=self.service_offering.id,
             hypervisor=self.hypervisor,
-            rootdisksize=10
+            rootdisksize=self.root_disk_size
             )
         volume1 = list_volumes(
             self.apiclient,
@@ -1991,7 +2001,7 @@ class TestStoragePool(cloudstackTestCase):
             templateid=template.id,
             serviceofferingid=self.service_offering.id,
             hypervisor=self.hypervisor,
-            rootdisksize=10
+            rootdisksize=self.root_disk_size
             )
         ssh_client = virtual_machine.get_ssh_client(reconnect= True)
         name = 'ssd-' + template.id
@@ -2027,7 +2037,7 @@ class TestStoragePool(cloudstackTestCase):
             templateid=template.id,
             serviceofferingid=self.service_offering.id,
             hypervisor=self.hypervisor,
-            rootdisksize=10
+            rootdisksize=self.root_disk_size
             )
 
         ssh_client = virtual_machine2.get_ssh_client(reconnect= True)

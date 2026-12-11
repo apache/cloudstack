@@ -17,6 +17,7 @@
 
 # Import Local Modules
 import pprint
+import math
 import random
 import subprocess
 import time
@@ -171,6 +172,8 @@ class TestStoragePool(cloudstackTestCase):
             assert False, "get_template() failed to return template\
                     with description %s" % cls.services["ostype"]
 
+        cls.root_disk_size = int(math.ceil(template.size / (1024 ** 3)))
+
         cls.services["domainid"] = cls.domain.id
         cls.services["small"]["zoneid"] = cls.zone.id
         cls.services["templates"]["ostypeid"] = template.ostypeid
@@ -210,7 +213,7 @@ class TestStoragePool(cloudstackTestCase):
             domainid=cls.account.domainid,
             serviceofferingid=cls.service_offering.id,
             hypervisor=cls.hypervisor,
-            rootdisksize=10
+            rootdisksize=cls.root_disk_size
         )
         cls.virtual_machine2= VirtualMachine.create(
             cls.apiclient,
@@ -221,7 +224,7 @@ class TestStoragePool(cloudstackTestCase):
             domainid=cls.account.domainid,
             serviceofferingid=cls.service_offering.id,
             hypervisor=cls.hypervisor,
-            rootdisksize=10
+            rootdisksize=cls.root_disk_size
         )
         cls.virtual_machine3 = VirtualMachine.create(
             cls.apiclient,
@@ -234,7 +237,7 @@ class TestStoragePool(cloudstackTestCase):
             hypervisor=cls.hypervisor,
             diskofferingid=cls.disk_offerings.id,
             size=2,
-            rootdisksize=10
+            rootdisksize=cls.root_disk_size
         )
         cls.template = template
         cls.random_data_0 = random_gen(size=100)
@@ -619,7 +622,7 @@ class TestStoragePool(cloudstackTestCase):
             hypervisor=self.hypervisor,
             diskofferingid=self.disk_offerings.id,
             size=2,
-            rootdisksize=10
+            rootdisksize=self.root_disk_size
         )
         volumes = list_volumes(
             self.apiclient,
