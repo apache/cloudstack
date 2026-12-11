@@ -132,7 +132,10 @@ public class InstanceReadinessCheckExecutionTest {
      * lock — it is read-only and should be dispatched on a lock-free path instead. Simulates a slow
      * config push on the same router by holding that router's lock on another thread first.
      */
-    @Test
+    // Bounded so a regression back to lock-contended dispatch fails this test instead of hanging
+    // the whole run -- the lock is only released, in the finally block below, after executeRequest
+    // returns.
+    @Test(timeout = 10000)
     @SuppressWarnings("unchecked")
     public void doesNotBlockOnAnotherCommandsRouterLock() throws Exception {
         String routerName = "r-under-test";

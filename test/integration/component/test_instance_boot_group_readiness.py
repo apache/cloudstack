@@ -36,7 +36,9 @@ from marvin.lib.base import (Account,
                               InstanceBootGroup,
                               InstanceBootGroupReadinessRule,
                               SSHKeyPair,
-                              Template)
+                              Template,
+                              Host,
+                              Resources)
 from marvin.lib.common import (get_domain,
                                 get_zone,
                                 get_template)
@@ -378,12 +380,28 @@ class TestInstanceBootGroupReadinessDetailed(cloudstackTestCase):
         # some deployment-planner configurations (confirmed live: a VM on a no-such-host-tag
         # offering started normally here). An impossible memory requirement is: no real host can
         # ever satisfy it, so capacity planning rejects it unconditionally -- but it must stay
-        # under the account's own resource-limit quota (default 40960MB) or changeServiceOffering
-        # itself rejects it outright with a resource-limit error instead of letting the VM start
-        # attempt fail at deploy time.
+        # under the account's own resource-limit quota or changeServiceOffering itself rejects it
+        # outright with a resource-limit error instead of letting the VM start attempt fail at
+        # deploy time. A fixed value (e.g. 20000MB) is flaky: it only forces the failure on hosts
+        # with less RAM than that. Instead, size it just above the largest Routing host actually
+        # in this environment.
+        hosts = Host.list(self.apiclient, type="Routing")
+        self.assertTrue(hosts, "Check at least one Routing host exists")
+        max_host_memory_mb = max(int(host.memorytotal) for host in hosts) // (1024 * 1024)
+        doomed_memory_mb = max_host_memory_mb + 1024
+
+        limits = Resources.list(self.apiclient, account=self.account.name,
+                                 domainid=self.account.domainid, resourcetype=9)
+        memory_limit_mb = int(limits[0].max) if limits and int(limits[0].max) >= 0 else None
+        if memory_limit_mb is not None and doomed_memory_mb >= memory_limit_mb:
+            self.skipTest(
+                "Every host's memory (%dMB) is too close to this account's memory limit "
+                "(%dMB) to build an offering that is both unschedulable and within quota" %
+                (max_host_memory_mb, memory_limit_mb))
+
         doomed_offering = ServiceOffering.create(
             self.apiclient,
-            dict(self.services["service_offerings"]["tiny"], memory=20000)
+            dict(self.services["service_offerings"]["tiny"], memory=doomed_memory_mb)
         )
         self.cleanup.append(doomed_offering)
 
