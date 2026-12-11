@@ -16,14 +16,13 @@
 // under the License.
 package org.apache.cloudstack.threadcontext;
 
-import com.google.gson.Gson;
-import com.google.gson.reflect.TypeToken;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.ThreadContext;
 
-import java.lang.reflect.Type;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -93,22 +92,38 @@ public class ThreadContextUtil {
     /**
      * Extract UUID from JSON cmdInfo string and set it in MDC if UUID is not already present.
      * This is specifically used for async job processing.
+     * cmdInfo is not always flat JSON (VM work jobs store a serialized work order): that is not
+     * an error, and the payload is never logged because it can hold command parameters.
      *
      * @param cmdInfo the JSON string containing command info
      */
     public static void extractAndSetUuidFromCmdInfo(String cmdInfo) {
-        if (StringUtils.isBlank((String) ThreadContext.get(MDC_UUID_KEY)) && StringUtils.isNotBlank(cmdInfo)) {
-            try {
-                Type mapType = new TypeToken<Map<String, String>>() {}.getType();
-                Gson gson = new Gson();
-                Map<String, String> params = gson.fromJson(cmdInfo, mapType);
-                String entityUuid = params.get(MDC_UUID_KEY);
-                if (StringUtils.isNotBlank(entityUuid)) {
-                    ThreadContext.put(MDC_UUID_KEY, entityUuid);
-                }
-            } catch (Exception e) {
-                logger.warn("Failed to extract UUID from cmdInfo: {}", cmdInfo, e);
+        if (StringUtils.isBlank((String) ThreadContext.get(MDC_UUID_KEY))) {
+            String entityUuid = uuidFromCmdInfo(cmdInfo);
+            if (StringUtils.isNotBlank(entityUuid)) {
+                ThreadContext.put(MDC_UUID_KEY, entityUuid);
             }
+        }
+    }
+
+    /**
+     * @return the top-level string {@code uuid} of a JSON object, or {@code null} if cmdInfo is
+     * blank, not a JSON object, or has no such string field
+     */
+    static String uuidFromCmdInfo(String cmdInfo) {
+        if (StringUtils.isBlank(cmdInfo) || !cmdInfo.trim().startsWith("{")) {
+            return null;
+        }
+        try {
+            JsonElement root = JsonParser.parseString(cmdInfo);
+            if (!root.isJsonObject()) {
+                return null;
+            }
+            JsonElement uuid = root.getAsJsonObject().get(MDC_UUID_KEY);
+            return uuid != null && uuid.isJsonPrimitive() && uuid.getAsJsonPrimitive().isString() ? uuid.getAsString() : null;
+        } catch (RuntimeException e) {
+            logger.debug("cmdInfo is not parseable JSON, no uuid for the log context: {}", e.getClass().getSimpleName());
+            return null;
         }
     }
 }
