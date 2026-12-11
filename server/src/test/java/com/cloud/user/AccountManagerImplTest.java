@@ -2268,6 +2268,42 @@ public class AccountManagerImplTest extends AccountManagentImplTestBase {
     }
 
     @Test
+    public void testCheckApiAccessForUserPassesTheUserToTheCheckers() {
+        APIChecker checker = Mockito.mock(APIChecker.class);
+        Mockito.when(checker.isEnabled()).thenReturn(true);
+        accountManagerImpl.setApiAccessCheckers(Arrays.asList(checker));
+        User user = Mockito.mock(User.class);
+
+        accountManagerImpl.checkApiAccess(user, "scaleKubernetesCluster", null);
+
+        Mockito.verify(checker).checkAccess(user, "scaleKubernetesCluster", null);
+        Mockito.verify(checker, Mockito.never()).checkAccess(Mockito.any(Account.class), Mockito.anyString(), Mockito.any());
+    }
+
+    @Test(expected = PermissionDeniedException.class)
+    public void testCheckApiAccessForUserRefusesAnApiKeyOfAnotherUser() {
+        User user = Mockito.mock(User.class);
+        Mockito.when(user.getId()).thenReturn(1L);
+        User keyOwner = Mockito.mock(User.class);
+        Mockito.when(keyOwner.getId()).thenReturn(2L);
+        Mockito.doReturn(new Ternary<>(keyOwner, Mockito.mock(Account.class), Mockito.mock(ApiKeyPair.class)))
+                .when(accountManagerImpl).findUserByApiKey("other-key");
+
+        accountManagerImpl.checkApiAccess(user, "scaleKubernetesCluster", "other-key");
+    }
+
+    @Test(expected = PermissionDeniedException.class)
+    public void testCheckApiAccessForUserThrowsWhenACheckerDenies() {
+        APIChecker checker = Mockito.mock(APIChecker.class);
+        Mockito.when(checker.isEnabled()).thenReturn(true);
+        accountManagerImpl.setApiAccessCheckers(Arrays.asList(checker));
+        User user = Mockito.mock(User.class);
+        Mockito.when(checker.checkAccess(user, "scaleKubernetesCluster", null)).thenThrow(PermissionDeniedException.class);
+
+        accountManagerImpl.checkApiAccess(user, "scaleKubernetesCluster", null);
+    }
+
+    @Test
     public void testCheckRoleEscalationSamePermissionsShouldPass() throws Exception {
         APIChecker checker = Mockito.mock(APIChecker.class);
         List<String> apis = Arrays.asList("api1", "api2", "api3");
