@@ -105,6 +105,7 @@ import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.Spy;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.w3c.dom.Document;
 import org.xml.sax.SAXException;
@@ -7293,6 +7294,52 @@ public class LibvirtComputingResourceTest {
         Assert.assertEquals("mce", cpuFeatures.get(1));
         Assert.assertEquals("-mmx", cpuFeatures.get(2));
         Assert.assertEquals("hle", cpuFeatures.get(3));
+    }
+
+    @Test
+    public void vddkSupportChecksDoNotSearchTheFilesystemWithoutAConfiguredLibDir() {
+        Mockito.doReturn(true).when(libvirtComputingResourceSpy).hostSupportsInstanceConversion();
+        try (MockedStatic<Script> script = Mockito.mockStatic(Script.class)) {
+            Assert.assertNull(libvirtComputingResourceSpy.resolveVddkLibDir(null));
+            Assert.assertFalse(libvirtComputingResourceSpy.hostSupportsVddk());
+            Assert.assertNull(libvirtComputingResourceSpy.detectVddkVersion());
+            script.verify(() -> Script.runSimpleBashScript(Mockito.contains("find ")), Mockito.never());
+        }
+    }
+
+    @Test
+    public void selectVddkLibDirUsesTheConfiguredDirEvenWithoutTheLibrary() {
+        Assert.assertEquals("/srv/empty", libvirtComputingResourceSpy.selectVddkLibDir(" /srv/empty "));
+    }
+
+    @Test
+    public void selectVddkLibDirFallsBackToTheDocumentedDirOnlyWhenTheLibraryIsThere() {
+        Mockito.doReturn(false).when(libvirtComputingResourceSpy).isVddkLibDirValid(LibvirtComputingResource.VDDK_DEFAULT_LIB_DIR);
+        Assert.assertNull(libvirtComputingResourceSpy.selectVddkLibDir(null));
+        Mockito.doReturn(true).when(libvirtComputingResourceSpy).isVddkLibDirValid(LibvirtComputingResource.VDDK_DEFAULT_LIB_DIR);
+        Assert.assertEquals(LibvirtComputingResource.VDDK_DEFAULT_LIB_DIR, libvirtComputingResourceSpy.selectVddkLibDir(""));
+    }
+
+    @Test
+    public void aConfiguredDirWithoutTheLibraryGivesNoVddkSupportAndNoSearch() throws IOException {
+        java.nio.file.Path empty = java.nio.file.Files.createTempDirectory("vddk-empty");
+        ReflectionTestUtils.setField(libvirtComputingResourceSpy, "vddkLibDir", empty.toString());
+        Mockito.doReturn(true).when(libvirtComputingResourceSpy).hostSupportsInstanceConversion();
+        try (MockedStatic<Script> script = Mockito.mockStatic(Script.class)) {
+            Assert.assertFalse(libvirtComputingResourceSpy.hostSupportsVddk());
+            Assert.assertNull(libvirtComputingResourceSpy.detectVddkVersion());
+            script.verify(() -> Script.runSimpleBashScript(Mockito.contains("find ")), Mockito.never());
+        }
+        java.nio.file.Files.createDirectories(empty.resolve("lib64"));
+        java.nio.file.Files.createFile(empty.resolve("lib64").resolve("libvixDiskLib.so.8"));
+        Assert.assertTrue("library installed later is seen without a restart", libvirtComputingResourceSpy.isVddkLibDirValid(libvirtComputingResourceSpy.resolveVddkLibDir(null)));
+    }
+
+    @Test
+    public void resolveVddkLibDirPrefersTheOverrideThenTheConfiguredDir() {
+        ReflectionTestUtils.setField(libvirtComputingResourceSpy, "vddkLibDir", "/opt/vmware-vix-disklib-distrib");
+        Assert.assertEquals("/opt/vmware-vix-disklib-distrib", libvirtComputingResourceSpy.resolveVddkLibDir(null));
+        Assert.assertEquals("/srv/vddk", libvirtComputingResourceSpy.resolveVddkLibDir(" /srv/vddk "));
     }
 
     @Test
