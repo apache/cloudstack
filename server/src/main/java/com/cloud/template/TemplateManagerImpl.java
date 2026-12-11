@@ -1544,6 +1544,16 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
         return accountNames;
     }
 
+    /**
+     * Only admins can mark a template or ISO as featured, the same as when registering one or creating one from a volume or snapshot.
+     * Anyone allowed to update the permissions can un-feature it.
+     */
+    protected void checkCallerCanFeature(boolean isFeatured, boolean isAdmin, String mediaType) {
+        if (isFeatured && !isAdmin) {
+            throw new InvalidParameterValueException("Only admins are allowed to mark a " + mediaType + " as featured.");
+        }
+    }
+
     @DB
     @Override
     public boolean updateTemplateOrIsoPermissions(BaseUpdateTemplateOrIsoPermissionsCmd cmd) {
@@ -1652,6 +1662,7 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
         }
 
         if (isFeatured != null) {
+            checkCallerCanFeature(isFeatured, isAdmin, mediaType);
             updatedTemplate.setFeatured(isFeatured.booleanValue());
         }
 
