@@ -870,6 +870,15 @@ export default {
           component: shallowRef(defineAsyncComponent(() => import('@/views/compute/KubernetesRemoveNodes.vue')))
         },
         {
+          api: 'rotateKubernetesClusterKeys',
+          icon: 'key-outlined',
+          label: 'label.kubernetes.cluster.rotate.keys',
+          message: 'message.kubernetes.cluster.rotate.keys',
+          dataView: true,
+          show: (record) => { return record.state === 'Running' && record.clustertype === 'CloudManaged' },
+          popup: true
+        },
+        {
           api: 'deleteKubernetesCluster',
           icon: 'delete-outlined',
           label: 'label.kubernetes.cluster.delete',

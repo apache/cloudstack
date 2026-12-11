@@ -43,6 +43,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import javax.inject.Inject;
 import javax.naming.ConfigurationException;
@@ -57,6 +58,8 @@ import org.apache.cloudstack.acl.RoleService;
 import org.apache.cloudstack.acl.RoleType;
 import org.apache.cloudstack.acl.Rule;
 import org.apache.cloudstack.acl.SecurityChecker;
+import org.apache.cloudstack.acl.dao.ApiKeyPairDao;
+import org.apache.cloudstack.acl.apikeypair.ApiKeyPair;
 import org.apache.cloudstack.affinity.AffinityGroupVO;
 import org.apache.cloudstack.affinity.AffinityProcessorBase;
 import org.apache.cloudstack.affinity.dao.AffinityGroupDao;
@@ -70,13 +73,14 @@ import org.apache.cloudstack.api.ApiErrorCode;
 import org.apache.cloudstack.api.BaseCmd;
 import org.apache.cloudstack.api.ResponseObject.ResponseView;
 import org.apache.cloudstack.api.ServerApiException;
+import org.apache.cloudstack.api.command.admin.user.RegisterUserKeysCmd;
 import org.apache.cloudstack.api.command.user.address.AssociateIPAddrCmd;
 import org.apache.cloudstack.api.command.user.address.DisassociateIPAddrCmd;
 import org.apache.cloudstack.api.command.user.address.ListPublicIpAddressesCmd;
+import org.apache.cloudstack.api.command.user.config.ListCapabilitiesCmd;
 import org.apache.cloudstack.api.command.user.firewall.CreateFirewallRuleCmd;
 import org.apache.cloudstack.api.command.user.firewall.DeleteFirewallRuleCmd;
 import org.apache.cloudstack.api.command.user.firewall.ListFirewallRulesCmd;
-import org.apache.cloudstack.api.command.user.firewall.UpdateFirewallRuleCmd;
 import org.apache.cloudstack.api.command.user.job.QueryAsyncJobResultCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.AddNodesToKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.AddVirtualMachinesToKubernetesClusterCmd;
@@ -86,22 +90,28 @@ import org.apache.cloudstack.api.command.user.kubernetes.cluster.GetKubernetesCl
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.ListKubernetesClustersCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.RemoveNodesFromKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.RemoveVirtualMachinesFromKubernetesClusterCmd;
+import org.apache.cloudstack.api.command.user.kubernetes.cluster.RotateKubernetesClusterKeysCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.ScaleKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.StartKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.StopKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.UpdateKubernetesClusterAffinityGroupCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.UpgradeKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.AssignToLoadBalancerRuleCmd;
+import org.apache.cloudstack.api.command.user.loadbalancer.CreateLBStickinessPolicyCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.CreateLoadBalancerRuleCmd;
+import org.apache.cloudstack.api.command.user.loadbalancer.DeleteLBStickinessPolicyCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.DeleteLoadBalancerRuleCmd;
+import org.apache.cloudstack.api.command.user.loadbalancer.ListLBStickinessPoliciesCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.ListLoadBalancerRuleInstancesCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.ListLoadBalancerRulesCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.RemoveFromLoadBalancerRuleCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.UpdateLoadBalancerRuleCmd;
 import org.apache.cloudstack.api.command.user.network.CreateNetworkACLCmd;
 import org.apache.cloudstack.api.command.user.network.DeleteNetworkACLCmd;
+import org.apache.cloudstack.api.command.user.network.ListNetworkACLListsCmd;
 import org.apache.cloudstack.api.command.user.network.ListNetworkACLsCmd;
 import org.apache.cloudstack.api.command.user.network.ListNetworksCmd;
+import org.apache.cloudstack.api.command.user.network.UpdateNetworkACLItemCmd;
 import org.apache.cloudstack.api.command.user.snapshot.CreateSnapshotCmd;
 import org.apache.cloudstack.api.command.user.snapshot.DeleteSnapshotCmd;
 import org.apache.cloudstack.api.command.user.snapshot.ListSnapshotsCmd;
@@ -112,6 +122,7 @@ import org.apache.cloudstack.api.command.user.volume.DeleteVolumeCmd;
 import org.apache.cloudstack.api.command.user.volume.DetachVolumeCmd;
 import org.apache.cloudstack.api.command.user.volume.ListVolumesCmd;
 import org.apache.cloudstack.api.command.user.volume.ResizeVolumeCmd;
+import org.apache.cloudstack.api.command.user.zone.ListZonesCmd;
 import org.apache.cloudstack.api.response.KubernetesClusterConfigResponse;
 import org.apache.cloudstack.api.response.KubernetesClusterResponse;
 import org.apache.cloudstack.api.response.KubernetesUserVmResponse;
@@ -265,19 +276,12 @@ import com.cloud.vm.dao.VMInstanceDao;
 public class KubernetesClusterManagerImpl extends ManagerBase implements KubernetesClusterService {
 
     private static final String DEFAULT_NETWORK_OFFERING_FOR_KUBERNETES_SERVICE_NAME = "DefaultNetworkOfferingforKubernetesService";
-    private static final List<Class<?>> PROJECT_KUBERNETES_ACCOUNT_ROLE_ALLOWED_APIS = Arrays.asList(
+    // APIs called by the CloudStack Kubernetes provider (cloud controller manager) and the cluster autoscaler
+    protected static final List<Class<?>> CLUSTER_KEY_PAIR_ALLOWED_APIS = Arrays.asList(
             QueryAsyncJobResultCmd.class,
+            ListCapabilitiesCmd.class,
             ListVMsCmd.class,
-            ListVolumesCmd.class,
-            CreateVolumeCmd.class,
-            DeleteVolumeCmd.class,
-            AttachVolumeCmd.class,
-            DetachVolumeCmd.class,
-            ResizeVolumeCmd.class,
             ListNetworksCmd.class,
-            CreateSnapshotCmd.class,
-            ListSnapshotsCmd.class,
-            DeleteSnapshotCmd.class,
             ListPublicIpAddressesCmd.class,
             AssociateIPAddrCmd.class,
             DisassociateIPAddrCmd.class,
@@ -288,16 +292,36 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             AssignToLoadBalancerRuleCmd.class,
             RemoveFromLoadBalancerRuleCmd.class,
             ListLoadBalancerRuleInstancesCmd.class,
+            ListLBStickinessPoliciesCmd.class,
+            CreateLBStickinessPolicyCmd.class,
+            DeleteLBStickinessPolicyCmd.class,
             ListFirewallRulesCmd.class,
             CreateFirewallRuleCmd.class,
-            UpdateFirewallRuleCmd.class,
             DeleteFirewallRuleCmd.class,
+            ListNetworkACLListsCmd.class,
             ListNetworkACLsCmd.class,
             CreateNetworkACLCmd.class,
+            UpdateNetworkACLItemCmd.class,
             DeleteNetworkACLCmd.class,
             ListKubernetesClustersCmd.class,
             ScaleKubernetesClusterCmd.class
     );
+    // APIs called by the CloudStack CSI driver
+    protected static final List<Class<?>> CSI_KEY_PAIR_ALLOWED_APIS = Arrays.asList(
+            ListZonesCmd.class,
+            ListVolumesCmd.class,
+            CreateVolumeCmd.class,
+            DeleteVolumeCmd.class,
+            AttachVolumeCmd.class,
+            DetachVolumeCmd.class,
+            ResizeVolumeCmd.class,
+            ListSnapshotsCmd.class,
+            CreateSnapshotCmd.class,
+            DeleteSnapshotCmd.class
+    );
+    private static final List<Class<?>> PROJECT_KUBERNETES_ACCOUNT_ROLE_ALLOWED_APIS =
+            Stream.concat(CLUSTER_KEY_PAIR_ALLOWED_APIS.stream(), CSI_KEY_PAIR_ALLOWED_APIS.stream()).collect(Collectors.toList());
+    protected static final String KEY_PAIR_ID_DETAIL = "apiKeyPairId";
     private static final String PROJECT_KUBERNETES_ACCOUNT_FIRST_NAME = "Kubernetes";
     private static final String PROJECT_KUBERNETES_ACCOUNT_LAST_NAME = "Service User";
     private static final String DEFAULT_NETWORK_OFFERING_FOR_KUBERNETES_SERVICE_DISPLAY_TEXT = "Network Offering used for CloudStack Kubernetes service";
@@ -357,6 +381,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     protected AccountManager accountManager;
     @Inject
     protected UserDao userDao;
+    @Inject
+    protected ApiKeyPairDao apiKeyPairDao;
     @Inject
     protected VMInstanceDao vmInstanceDao;
     @Inject
@@ -1079,7 +1105,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                         BaseCmd.getCommandNameByClass(StopKubernetesClusterCmd.class),
                         BaseCmd.getCommandNameByClass(UpgradeKubernetesClusterCmd.class),
                         BaseCmd.getCommandNameByClass(AddNodesToKubernetesClusterCmd.class),
-                        BaseCmd.getCommandNameByClass(RemoveNodesFromKubernetesClusterCmd.class)
+                        BaseCmd.getCommandNameByClass(RemoveNodesFromKubernetesClusterCmd.class),
+                        BaseCmd.getCommandNameByClass(RotateKubernetesClusterKeysCmd.class)
                 ).contains(cmdName);
             case ExternalManaged:
                 return Arrays.asList(
@@ -1971,8 +1998,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         startWorker = ComponentContext.inject(startWorker);
         if (onCreate) {
             // Start for Kubernetes cluster in 'Created' state
-            String[] keys = getServiceUserKeys(kubernetesCluster);
-            startWorker.setKeys(keys);
+            startWorker.setKeys(createKubernetesClusterKeys(kubernetesCluster));
             return startWorker.startKubernetesClusterOnCreate(domainId, accountId, asNumber);
         } else {
             // Start for Kubernetes cluster in 'Stopped' state. Resources are already provisioned, just need to be started
@@ -1980,36 +2006,178 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
     }
 
-    protected String[] createUserApiKeyAndSecretKey(long userId) {
+    protected long getServiceUserId(Account serviceAccount, boolean project) {
+        // A project's service account has a single user of the same name. An account whose name starts as the
+        // project service accounts' do is not one.
+        String username = project ? serviceAccount.getAccountName() : serviceAccount.getAccountName() + "-" + KUBEADMIN_ACCOUNT_NAME;
+        UserAccount kubeadmin = accountService.getActiveUserAccount(username, serviceAccount.getDomainId());
+        if (kubeadmin == null) {
+            return userDao.persist(new UserVO(serviceAccount.getAccountId(), username, UUID.randomUUID().toString(), serviceAccount.getAccountName(),
+                    KUBEADMIN_ACCOUNT_NAME, "kubeadmin", null, UUID.randomUUID().toString(), User.Source.UNKNOWN)).getId();
+        }
+        if (kubeadmin.getAccountId() != serviceAccount.getId()) {
+            throw new CloudRuntimeException(String.format("User %s of the Kubernetes service account %s belongs to another account",
+                    username, serviceAccount.getAccountName()));
+        }
+        return kubeadmin.getId();
+    }
+
+    /**
+     * Creates an API key pair for the cluster's service user. Its rules allow only the APIs that the CloudStack
+     * components in the cluster call, and that the service account's role grants.
+     */
+    protected ApiKeyPair createKubernetesClusterKeyPair(KubernetesCluster kubernetesCluster) {
+        Account owner = accountService.getActiveAccountById(kubernetesCluster.getAccountId());
+        if (owner == null) {
+            owner = CallContext.current().getCallingAccount();
+        }
+        boolean project = owner.getType() == Account.Type.PROJECT;
+        Account serviceAccount = project ? getProjectKubernetesAccount(owner) : owner;
+        Map<String, Map<String, String>> rules = new HashMap<>();
+        for (String api : getKeyPairAllowedApis(kubernetesCluster, serviceAccount)) {
+            rules.put(String.valueOf(rules.size()), new HashMap<>(Map.of(ApiConstants.RULE, api,
+                    ApiConstants.PERMISSION, RolePermissionEntity.Permission.ALLOW.toString())));
+        }
+        RegisterUserKeysCmd cmd = new RegisterUserKeysCmd();
+        cmd.roleService = roleService;
+        cmd.setUserId(getServiceUserId(serviceAccount, project));
+        cmd.setName(getKeyPairName(kubernetesCluster));
+        cmd.setDescription(String.format("CloudStack components of Kubernetes cluster %s", kubernetesCluster.getName()));
+        cmd.setRules(rules);
         CallContext.register(User.UID_SYSTEM, Account.ACCOUNT_ID_SYSTEM);
         try {
-            return accountService.createApiKeyAndSecretKey(userId);
+            return accountService.createApiKeyAndSecretKey(cmd);
         } finally {
             CallContext.unregister();
         }
     }
 
-    protected String[] getServiceUserKeys(Account owner) {
-        String username = owner.getAccountName();
-        if (!username.startsWith(KUBEADMIN_ACCOUNT_NAME + "-")) {
-            username += "-" + KUBEADMIN_ACCOUNT_NAME;
+    protected List<String> getKeyPairAllowedApis(KubernetesCluster kubernetesCluster, Account serviceAccount) {
+        List<Class<?>> apis = new ArrayList<>(CLUSTER_KEY_PAIR_ALLOWED_APIS);
+        if (kubernetesCluster.isCsiEnabled()) {
+            apis.addAll(CSI_KEY_PAIR_ALLOWED_APIS);
         }
-        UserAccount kubeadmin = accountService.getActiveUserAccount(username, owner.getDomainId());
-        String[] keys;
-        if (kubeadmin == null) {
-            User kube = userDao.persist(new UserVO(owner.getAccountId(), username, UUID.randomUUID().toString(), owner.getAccountName(),
-                    KUBEADMIN_ACCOUNT_NAME, "kubeadmin", null, UUID.randomUUID().toString(), User.Source.UNKNOWN));
-            keys = createUserApiKeyAndSecretKey(kube.getId());
-        } else {
-            ApiKeyPairVO latestKeypair = ApiDBUtils.searchForLatestUserKeyPair(kubeadmin.getId());
-
-            if (latestKeypair == null) {
-                keys = createUserApiKeyAndSecretKey(kubeadmin.getId());
+        Map<String, RolePermissionEntity> rolePermissions = roleService.getRoleRulesAndPermissions(
+                roleService.findAllRolePermissionsEntityBy(serviceAccount.getRoleId(), true));
+        List<String> allowed = new ArrayList<>();
+        List<String> notGranted = new ArrayList<>();
+        for (Class<?> api : apis) {
+            String apiName = BaseCmd.getCommandNameByClass(api);
+            RolePermissionEntity permission = rolePermissions.get(apiName);
+            if (permission != null && permission.getPermission() == RolePermissionEntity.Permission.ALLOW) {
+                allowed.add(apiName);
             } else {
-                keys = new String[]{latestKeypair.getApiKey(), latestKeypair.getSecretKey()};
+                notGranted.add(apiName);
             }
         }
-        return keys;
+        if (!notGranted.isEmpty()) {
+            logger.warn("The role of {} does not allow {}, so the API key pair of Kubernetes cluster {} does not allow them either",
+                    serviceAccount, notGranted, kubernetesCluster);
+        }
+        // A key pair without rules has every permission of its account
+        if (allowed.isEmpty()) {
+            throw new CloudRuntimeException(String.format("The role of %s allows none of the APIs needed by Kubernetes cluster %s",
+                    serviceAccount, kubernetesCluster.getName()));
+        }
+        return allowed;
+    }
+
+    private static String getKeyPairName(KubernetesCluster kubernetesCluster) {
+        return String.format("cks-%s", kubernetesCluster.getUuid());
+    }
+
+    protected String[] createKubernetesClusterKeys(KubernetesCluster kubernetesCluster) {
+        // An earlier start of the cluster may have failed after creating its key pair
+        ApiKeyPair keyPair = getKubernetesClusterKeyPair(kubernetesCluster);
+        if (keyPair != null) {
+            return toKeys(keyPair);
+        }
+        keyPair = createKubernetesClusterKeyPair(kubernetesCluster);
+        kubernetesClusterDetailsDao.addDetail(kubernetesCluster.getId(), KEY_PAIR_ID_DETAIL, String.valueOf(keyPair.getId()), false);
+        return toKeys(keyPair);
+    }
+
+    private static String[] toKeys(ApiKeyPair keyPair) {
+        return new String[]{keyPair.getApiKey(), keyPair.getSecretKey()};
+    }
+
+    protected ApiKeyPair getKubernetesClusterKeyPair(KubernetesCluster kubernetesCluster) {
+        KubernetesClusterDetailsVO detail = kubernetesClusterDetailsDao.findDetail(kubernetesCluster.getId(), KEY_PAIR_ID_DETAIL);
+        return detail == null ? null : accountService.getKeyPairById(Long.parseLong(detail.getValue()));
+    }
+
+    /**
+     * Returns null for a cluster created before clusters had key pairs of their own: its cloudstack-secret
+     * holds the key pair it shares with the other clusters of its account until it is rotated.
+     */
+    private String[] getKubernetesClusterKeys(KubernetesCluster kubernetesCluster) {
+        ApiKeyPair keyPair = getKubernetesClusterKeyPair(kubernetesCluster);
+        return keyPair == null ? null : toKeys(keyPair);
+    }
+
+    /**
+     * Deletes the key pairs of the cluster other than keep, found by name, as a rotation that did not complete
+     * leaves the key pairs that may still be in use. A key pair shared with other clusters stays.
+     */
+    public void deleteKubernetesClusterKeyPairs(KubernetesCluster kubernetesCluster, ApiKeyPair keep) {
+        for (ApiKeyPairVO keyPair : apiKeyPairDao.listByName(getKeyPairName(kubernetesCluster))) {
+            if (keep == null || keyPair.getId() != keep.getId()) {
+                accountService.deleteApiKey(keyPair);
+            }
+        }
+    }
+
+    @Override
+    @ActionEvent(eventType = KubernetesClusterEventTypes.EVENT_KUBERNETES_CLUSTER_KEYS_ROTATE,
+            eventDescription = "rotating Kubernetes cluster API keys", async = true)
+    public void rotateKubernetesClusterKeys(RotateKubernetesClusterKeysCmd cmd) throws CloudRuntimeException {
+        if (!KubernetesServiceEnabled.value()) {
+            logAndThrow(Level.ERROR, "Kubernetes Service plugin is disabled");
+        }
+        KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(cmd.getId());
+        if (kubernetesCluster == null) {
+            throw new InvalidParameterValueException("Failed to find Kubernetes cluster with given ID");
+        }
+        if (!isCommandSupported(kubernetesCluster, cmd.getActualCommandName())) {
+            throw new InvalidParameterValueException(String.format("Rotating API keys is not supported for an externally managed cluster (%s)",
+                    kubernetesCluster.getName()));
+        }
+        accountManager.checkAccess(CallContext.current().getCallingAccount(), SecurityChecker.AccessType.OperateEntry, false, kubernetesCluster);
+        if (kubernetesCluster.getState() != KubernetesCluster.State.Running) {
+            throw new InvalidParameterValueException(String.format("Kubernetes cluster %s is %s, its API keys can be rotated only while it is Running",
+                    kubernetesCluster.getName(), kubernetesCluster.getState()));
+        }
+        ApiKeyPair newKeyPair = createKubernetesClusterKeyPair(kubernetesCluster);
+        // A deletion of the cluster deletes its key pairs once it is Destroyed, so one that started before the new
+        // key pair was created may have missed it
+        KubernetesClusterVO current = kubernetesClusterDao.findById(kubernetesCluster.getId());
+        if (current == null || current.getState() == KubernetesCluster.State.Destroying || current.getState() == KubernetesCluster.State.Destroyed) {
+            try {
+                accountService.deleteApiKey(newKeyPair);
+            } catch (RuntimeException e) {
+                logger.warn("Failed to delete the new API key pair {} of Kubernetes cluster {}, delete it with deleteUserKeys",
+                        newKeyPair.getUuid(), kubernetesCluster, e);
+            }
+            throw new CloudRuntimeException(String.format("Kubernetes cluster %s is being deleted", kubernetesCluster.getName()));
+        }
+        String output = updateCloudStackSecret(kubernetesCluster, newKeyPair);
+        // The current key pairs stay until a rotation completes or the cluster is deleted. The new one stays too,
+        // as the script may have stored it before it failed.
+        if (output == null) {
+            throw new CloudRuntimeException(String.format("Failed to store the new API keys in Kubernetes cluster %s, its current keys " +
+                    "are kept; rotate them again", kubernetesCluster.getName()));
+        }
+        kubernetesClusterDetailsDao.addDetail(kubernetesCluster.getId(), KEY_PAIR_ID_DETAIL, String.valueOf(newKeyPair.getId()), false);
+        if (!output.contains(KubernetesClusterActionWorker.COMPONENTS_RESTARTED)) {
+            throw new CloudRuntimeException(String.format("Kubernetes cluster %s has its new API keys, but not every CloudStack component " +
+                    "in it restarted, so its previous keys are kept: %s", kubernetesCluster.getName(), output));
+        }
+        deleteKubernetesClusterKeyPairs(kubernetesCluster, newKeyPair);
+    }
+
+    protected String updateCloudStackSecret(KubernetesCluster kubernetesCluster, ApiKeyPair keyPair) {
+        KubernetesClusterActionWorker worker = ComponentContext.inject(new KubernetesClusterActionWorker(kubernetesCluster, this));
+        return worker.updateCloudStackSecret(toKeys(keyPair));
     }
 
     protected Role createProjectKubernetesAccountRole() {
@@ -2069,17 +2237,6 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
 
     protected Account getProjectKubernetesAccount(final Account callerAccount) {
         return getProjectKubernetesAccount(callerAccount, true);
-    }
-
-    private String[] getServiceUserKeys(KubernetesClusterVO kubernetesCluster) {
-        Account owner = accountService.getActiveAccountById(kubernetesCluster.getAccountId());
-        if (owner == null) {
-            owner = CallContext.current().getCallingAccount();
-        }
-        if (owner.getType() == Account.Type.PROJECT) {
-            owner = getProjectKubernetesAccount(owner);
-        }
-        return getServiceUserKeys(owner);
     }
 
     @Override
@@ -2285,7 +2442,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(cmd.getId());
         Map<String, ServiceOffering> nodeToOfferingMap = createNodeTypeToServiceOfferingMap(cmd.getServiceOfferingNodeTypeMap(), cmd.getServiceOfferingId(), kubernetesCluster);
 
-        String[] keys = getServiceUserKeys(kubernetesCluster);
+        String[] keys = getKubernetesClusterKeys(kubernetesCluster);
         KubernetesClusterScaleWorker scaleWorker =
             new KubernetesClusterScaleWorker(kubernetesCluster,
                 nodeToOfferingMap,
@@ -2333,7 +2490,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
 
         validateKubernetesClusterUpgradeParameters(cmd);
         KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(cmd.getId());
-        String[] keys = getServiceUserKeys(kubernetesCluster);
+        String[] keys = getKubernetesClusterKeys(kubernetesCluster);
         KubernetesClusterUpgradeWorker upgradeWorker =
             new KubernetesClusterUpgradeWorker(kubernetesClusterDao.findById(cmd.getId()),
                 kubernetesSupportedVersionDao.findById(cmd.getKubernetesVersionId()), this, keys);
@@ -2775,6 +2932,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         cmdList.add(CreateKubernetesClusterCmd.class);
         cmdList.add(StartKubernetesClusterCmd.class);
         cmdList.add(StopKubernetesClusterCmd.class);
+        cmdList.add(RotateKubernetesClusterKeysCmd.class);
         cmdList.add(DeleteKubernetesClusterCmd.class);
         cmdList.add(ListKubernetesClustersCmd.class);
         cmdList.add(GetKubernetesClusterConfigCmd.class);
