@@ -143,16 +143,23 @@ public class SnapshotServiceImpl implements SnapshotService {
 
     }
 
-    static private class CopySnapshotContext<T> extends AsyncRpcContext<T> {
+    static class CopySnapshotContext<T> extends AsyncRpcContext<T> {
         final SnapshotInfo srcSnapshot;
         final SnapshotInfo destSnapshot;
         final AsyncCallFuture<SnapshotResult> future;
+        final Snapshot.State srcOriginalState;
 
         public CopySnapshotContext(AsyncCompletionCallback<T> callback, SnapshotInfo srcSnapshot, SnapshotInfo destSnapshot, AsyncCallFuture<SnapshotResult> future) {
+            this(callback, srcSnapshot, destSnapshot, future, null);
+        }
+
+        public CopySnapshotContext(AsyncCompletionCallback<T> callback, SnapshotInfo srcSnapshot, SnapshotInfo destSnapshot, AsyncCallFuture<SnapshotResult> future,
+                Snapshot.State srcOriginalState) {
             super(callback);
             this.srcSnapshot = srcSnapshot;
             this.destSnapshot = destSnapshot;
             this.future = future;
+            this.srcOriginalState = srcOriginalState;
         }
 
     }
@@ -448,7 +455,7 @@ public class SnapshotServiceImpl implements SnapshotService {
             SnapshotInfo snapshotOnImageStore = (SnapshotInfo)imageStore.create(snapshot);
 
             snapshotOnImageStore.processEvent(Event.CreateOnlyRequested);
-            CopySnapshotContext<CommandResult> context = new CopySnapshotContext<CommandResult>(null, snapshot, snapshotOnImageStore, future);
+            CopySnapshotContext<CommandResult> context = new CopySnapshotContext<CommandResult>(null, snapshot, snapshotOnImageStore, future, origState);
             AsyncCallbackDispatcher<SnapshotServiceImpl, CopyCommandResult> caller = AsyncCallbackDispatcher.create(this);
             caller.setCallback(caller.getTarget().copySnapshotAsyncCallback(null, null)).setContext(context);
             motionSrv.copyAsync(snapshot, snapshotOnImageStore, caller);
@@ -494,10 +501,14 @@ public class SnapshotServiceImpl implements SnapshotService {
         SnapshotResult snapResult = new SnapshotResult(destSnapshot, result.getAnswer());
         if (result.isFailed()) {
             try {
-                if (BooleanUtils.isTrue(createSnapshotPayload.getAsyncBackup())) {
+                if (createSnapshotPayload != null && BooleanUtils.isTrue(createSnapshotPayload.getAsyncBackup())) {
                     _snapshotDao.remove(srcSnapshot.getId());
                     destSnapshot.processEvent(Event.OperationFailed);
                     throw new SnapshotBackupException(String.format("Failed in creating backup of snapshot %s", srcSnapshot));
+                } else if (Snapshot.State.BackedUp.equals(context.srcOriginalState)) {
+                    // an existing snapshot being copied to secondary stays BackedUp; only the failed copy is dropped
+                    destSnapshot.processEvent(Event.OperationFailed);
+                    srcSnapshot.processEvent(Snapshot.Event.OperationNotPerformed);
                 } else {
                     destSnapshot.processEvent(Event.OperationFailed);
                     //if backup snapshot failed, mark srcSnapshot in snapshot_store_ref as failed also
@@ -505,6 +516,8 @@ public class SnapshotServiceImpl implements SnapshotService {
                 }
             } catch (SnapshotBackupException e) {
                 logger.debug("Failed to create backup: " + e.toString());
+            } catch (NoTransitionException e) {
+                logger.debug("Failed to restore the state of snapshot {} after a failed copy to secondary storage.", srcSnapshot, e);
             }
             snapResult.setResult(result.getResult());
             future.complete(snapResult);
