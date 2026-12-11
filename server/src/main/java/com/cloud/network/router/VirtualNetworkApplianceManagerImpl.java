@@ -373,6 +373,7 @@ Configurable, StateListener<VirtualMachine.State, VirtualMachine.Event, VirtualM
     private ScheduledExecutorService _checkExecutor;
     private ScheduledExecutorService _networkStatsUpdateExecutor;
     private ExecutorService _rvrStatusUpdateExecutor;
+    private ExecutorService controlIpRecoveryExecutor;
 
     private BlockingQueue<Long> _vrUpdateQueue;
 
@@ -538,6 +539,7 @@ Configurable, StateListener<VirtualMachine.State, VirtualMachine.Event, VirtualM
         _executor = Executors.newScheduledThreadPool(1, new NamedThreadFactory("RouterMonitor"));
         _checkExecutor = Executors.newScheduledThreadPool(1, new NamedThreadFactory("RouterStatusMonitor"));
         _networkStatsUpdateExecutor = Executors.newScheduledThreadPool(1, new NamedThreadFactory("NetworkStatsUpdater"));
+        controlIpRecoveryExecutor = Executors.newSingleThreadExecutor(new NamedThreadFactory("RouterControlIpRecovery"));
 
         VirtualMachine.State.getStateMachine().registerListener(this);
 
@@ -3403,8 +3405,67 @@ Configurable, StateListener<VirtualMachine.State, VirtualMachine.Event, VirtualM
                 isOutOfBandMigrated(opaque)) {
             logger.debug("Virtual router " + vo.getInstanceName() + " is powered-on out-of-band");
         }
+        if (status && vo.getType() == VirtualMachine.Type.DomainRouter &&
+                event == VirtualMachine.Event.FollowAgentPowerOnReport &&
+                newState == VirtualMachine.State.Running &&
+                isControlNicWithoutIp(vo)) {
+            scheduleControlIpRecovery(vo);
+        }
 
         return true;
+    }
+
+    /**
+     * Whether the router has a control NIC that has no IPv4 address. That happens when the router was stopped in
+     * the database (for instance a forced stop by HA while its host was unreachable), which releases the control
+     * NIC, and a power-on report then put it back to Running on a host where it kept running.
+     */
+    protected boolean isControlNicWithoutIp(final VirtualMachine router) {
+        for (final NicVO nic : _nicDao.listByVmId(router.getId())) {
+            final NetworkVO network = _networkDao.findById(nic.getNetworkId());
+            if (network != null && network.getTrafficType() == TrafficType.Control) {
+                return nic.getIPv4Address() == null;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A running router whose control NIC lost its IP cannot be reached by the management server anymore, so health
+     * checks and configuration changes fail. The released link-local address cannot be given back to the router
+     * while it runs, so reboot it, which reserves a new control IP and reprograms the router.
+     */
+    protected void scheduleControlIpRecovery(final VirtualMachine router) {
+        logger.warn("Router {} was synced to Running by a power-on report, but its control NIC has no IP address. Scheduling a reboot to restore it.", router);
+        controlIpRecoveryExecutor.execute(new ControlIpRecoveryTask(router.getId()));
+    }
+
+    protected class ControlIpRecoveryTask extends ManagedContextRunnable {
+        private final long routerId;
+
+        public ControlIpRecoveryTask(final long routerId) {
+            this.routerId = routerId;
+        }
+
+        @Override
+        protected void runInContext() {
+            final DomainRouterVO router = _routerDao.findById(routerId);
+            if (router == null || router.getState() != VirtualMachine.State.Running || !isControlNicWithoutIp(router)) {
+                logger.debug("Router with ID {} no longer needs its control IP restored, skipping the reboot.", routerId);
+                return;
+            }
+            final String subject = String.format("Router %s lost its control IP", router.getHostName());
+            _alertMgr.sendAlert(AlertType.ALERT_TYPE_DOMAIN_ROUTER, router.getDataCenterId(), router.getPodIdToDeployIn(), subject,
+                    String.format("Router %s was synced to Running by a power-on report without a control IP address. Rebooting it to restore the control IP.", router.getHostName()));
+            try {
+                rebootRouter(routerId, true, false);
+            } catch (final Exception e) {
+                logger.warn("Failed to reboot router {} to restore its control IP.", router, e);
+                _alertMgr.sendAlert(AlertType.ALERT_TYPE_DOMAIN_ROUTER, router.getDataCenterId(), router.getPodIdToDeployIn(), subject,
+                        String.format("Router %s has no control IP address and the reboot to restore it failed: %s. Reboot the router to restore management access.",
+                                router.getHostName(), e.getMessage()));
+            }
+        }
     }
 
     private boolean isOutOfBandMigrated(final Object opaque) {
