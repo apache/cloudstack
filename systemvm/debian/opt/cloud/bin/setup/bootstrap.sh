@@ -19,6 +19,8 @@ set -x
 PATH="/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin"
 CMDLINE=/var/cache/cloud/cmdline
 PROPERTIES=usr/local/cloud/systemvm/conf/agent.properties
+# Polled by the hypervisor resource before it sets up the agent certificate; on tmpfs so it never survives a reboot
+BOOTSTRAP_DONE=/run/cloud-bootstrap-done
 
 rm -f /var/cache/cloud/enabled_svcs
 rm -f /var/cache/cloud/disabled_svcs
@@ -106,6 +108,7 @@ config_sysctl() {
 
 bootstrap() {
   log_it "Bootstrapping systemvm appliance"
+  rm -f $BOOTSTRAP_DONE
 
   export TYPE=$(grep -Po 'type=\K[a-zA-Z]*' $CMDLINE)
   patch
@@ -118,6 +121,7 @@ bootstrap() {
       /opt/cloud/bin/setup/default.sh
   fi
 
+  touch $BOOTSTRAP_DONE
   log_it "Finished setting up systemvm"
   exit 0
 }
