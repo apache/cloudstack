@@ -224,6 +224,7 @@ import com.cloud.utils.db.UUIDManager;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.fsm.NoTransitionException;
 import com.cloud.utils.fsm.StateMachine2;
+import com.cloud.utils.net.NetUtils;
 import com.cloud.vm.DiskProfile;
 import com.cloud.vm.UserVmManager;
 import com.cloud.vm.UserVmService;
@@ -534,7 +535,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                     GetUploadParamsResponse response = new GetUploadParamsResponse();
 
                     String ssvmUrlDomain = _configDao.getValue(Config.SecStorageSecureCopyCert.key());
-                    String protocol = UseHttpsToUpload.value() ? "https" : "http";
+                    String protocol = UseHttpsToUpload.valueIn(zoneId) ? NetUtils.HTTPS_PROTO : NetUtils.HTTP_PROTO;
 
                     String url = ImageStoreUtil.generatePostUploadUrl(ssvmUrlDomain, ep.getPublicAddr(), vol.getUuid(),  protocol);
                     response.setPostURL(new URL(url));
@@ -1822,10 +1823,10 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
      *
      * A volume can be destroyed if it is not in any of the following states.
      * <ul>
-     *  <li> {code}Volume.State#Destroy{code};
-     *  <li> {code}Volume.State#Expunging{code};
-     *  <li> {code}Volume.State#Expunged{code};
-     *  <li> {code}Volume.State#Allocated{code}.
+     *  <li> {@code Volume.State#Destroy};
+     *  <li> {@code Volume.State#Expunging};
+     *  <li> {@code Volume.State#Expunged};
+     *  <li> {@code Volume.State#Allocated}.
      * </ul>
      *
      * The volume is destroyed via {@link VolumeService#destroyVolume(long)} method.
