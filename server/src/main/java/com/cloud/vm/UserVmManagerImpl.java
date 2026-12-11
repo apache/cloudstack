@@ -2682,35 +2682,37 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     }
 
     private void loadVmDetailsInMapForExternalDhcpIp() {
-        try {
-            Profiler profiler = new Profiler();
-            profiler.start();
+        Profiler profiler = new Profiler();
+        profiler.start();
 
-            Span methodSpan = tracer.spanBuilder("startup.loadVmDetailsForExternalDhcpIp")
-                    .setAttribute("cloudstack.phase", "startup")
-                    .startSpan();
-            // Unlike the bean/module startup spans (never made current — see
-            // CloudStackExtendedLifeCycle.startBeans), we DO make phase=startup baggage
-            // current here so the OTel agent copies it onto the auto-instrumented DB child
-            // spans below (via BaggageSpanProcessor), tying this slow ~35-min scan's queries
-            // to the boot trace. Safe because this method schedules no periodic pollers of
-            // its own, and start()'s executors were scheduled before this scope, so no
-            // background task captured this baggage.
-            try (Scope methodScope = methodSpan.makeCurrent();
-                 Scope phaseScope = Baggage.current().toBuilder()
-                         .put("cloudstack.phase", "startup").build().makeCurrent()) {
-                List<NetworkVO> networks = _networkDao.listByGuestType(Network.GuestType.Shared);
-                networks.addAll(_networkDao.listByGuestType(Network.GuestType.L2));
-                methodSpan.setAttribute("shared.network.count", networks.size());
-                Map<Long, Boolean> offeringWithoutServices = new HashMap<>();
-                int networksScanned = 0;
-                int nicsAdded = 0;
+        Span methodSpan = tracer.spanBuilder("startup.loadVmDetailsForExternalDhcpIp")
+                .setAttribute("cloudstack.phase", "startup")
+                .startSpan();
+        // Unlike the bean/module startup spans (never made current — see
+        // CloudStackExtendedLifeCycle.startBeans), we DO make phase=startup baggage
+        // current here so the OTel agent copies it onto the auto-instrumented DB child
+        // spans below (via BaggageSpanProcessor), tying this slow ~35-min scan's queries
+        // to the boot trace. Safe because this method schedules no periodic pollers of
+        // its own, and start()'s executors were scheduled before this scope, so no
+        // background task captured this baggage.
+        try (Scope methodScope = methodSpan.makeCurrent();
+             Scope phaseScope = Baggage.current().toBuilder()
+                     .put("cloudstack.phase", "startup").build().makeCurrent()) {
+            List<NetworkVO> networks = _networkDao.listByGuestType(Network.GuestType.Shared);
+            networks.addAll(_networkDao.listByGuestType(Network.GuestType.L2));
+            methodSpan.setAttribute("shared.network.count", networks.size());
+            // all networks listed here are Shared or L2, so for a Shared network the
+            // services of its offering are all isSharedNetworkWithoutServices() would check
+            Map<Long, Boolean> offeringWithoutServices = new HashMap<>();
+            int networksScanned = 0;
+            int networksFailed = 0;
+            int nicsAdded = 0;
 
-                for (NetworkVO network: networks) {
+            for (NetworkVO network: networks) {
+                try {
                     boolean withoutServices = GuestType.L2.equals(network.getGuestType())
-                            || _networkModel.isSharedNetworkWithoutServices(network.getId())
                             || offeringWithoutServices.computeIfAbsent(network.getNetworkOfferingId(),
-                            offeringId -> _networkModel.listNetworkOfferingServices(offeringId).isEmpty());
+                            offeringId -> CollectionUtils.isEmpty(_networkModel.listNetworkOfferingServices(offeringId)));
                     if (!withoutServices) {
                         continue;
                     }
@@ -2743,16 +2745,18 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                     } finally {
                         networkSpan.end();
                     }
+                } catch (RuntimeException e) {
+                    networksFailed++;
+                    logger.warn("Unable to load the VMs with NICs without IP address on network [{}] for external DHCP IP retrieval, continuing with the next network",
+                            network.getId(), e);
                 }
-
-                profiler.stop();
-                logger.info("External-DHCP VM-IP map seeded: {} shared-without-service networks, {} nics added, took {} ms",
-                        networksScanned, nicsAdded, profiler.getDurationInMillis());
-            } finally {
-                methodSpan.end();
             }
-        } catch (Exception e) {
-            logger.error("Failed to seed external-DHCP VM-IP retrieval map", e);
+
+            profiler.stop();
+            logger.info("External-DHCP VM-IP map seeded: {} shared-without-service networks, {} failed, {} nics added, took {} ms",
+                    networksScanned, networksFailed, nicsAdded, profiler.getDurationInMillis());
+        } finally {
+            methodSpan.end();
         }
     }
 
