@@ -184,6 +184,10 @@ write_files:
           cp "${BINARIES_DIR}/snapshot-crds.yaml" /opt/csi/snapshot-crds.yaml
           cp "${BINARIES_DIR}/manifest.yaml" /opt/csi/manifest.yaml
         fi
+        if [ -d "${BINARIES_DIR}/ceph-csi" ]; then
+          mkdir -p /opt/ceph-csi
+          cp "${BINARIES_DIR}"/ceph-csi/*.yaml /opt/ceph-csi/
+        fi
 
         PAUSE_IMAGE=`ctr -n k8s.io images ls -q | grep "pause" | sort | tail -n 1`
         echo $PAUSE_IMAGE

@@ -152,6 +152,7 @@ delete_workloads_using_pvc() {
 }
 
 total_pvcs=0
+deleted_pvs=""
 processed_pvcs=0
 
 echo "$(timestamp) - Scanning for PVCs with associated PVs having reclaimPolicy=Delete..."
@@ -167,12 +168,19 @@ while read namespace pvc_name pv_name; do
             delete_workloads_using_pvc "$namespace" "$pvc_name"
             echo "$(timestamp) - Deleting PVC $pvc_name in namespace $namespace"
             /opt/bin/kubectl delete pvc "$pvc_name" -n "$namespace" --ignore-not-found=true
+            deleted_pvs="$deleted_pvs pv/$pv_name"
 
             echo "$(timestamp) - Completed processing PVC $pvc_name"
             echo "---"
         fi
     fi
 done < <(/opt/bin/kubectl get pvc --all-namespaces --no-headers -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,VOLUME:.spec.volumeName)
+
+# The CSI driver deletes the backing volumes only while the cluster runs, so wait before its nodes go
+if [ -n "$deleted_pvs" ]; then
+    echo "$(timestamp) - Waiting for the PVs to be deleted..."
+    /opt/bin/kubectl wait --for=delete $deleted_pvs --timeout=120s || echo "$(timestamp) - Some PVs were not deleted after 120s"
+fi
 
 echo "$(timestamp) - Script completed successfully!"
 echo "$(timestamp) - Summary: Processed $processed_pvcs PVC(s) out of $total_pvcs total PVC(s) found"
