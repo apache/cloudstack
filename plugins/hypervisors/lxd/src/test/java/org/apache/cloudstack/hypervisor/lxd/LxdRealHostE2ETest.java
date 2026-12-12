@@ -208,5 +208,112 @@ public class LxdRealHostE2ETest {
             Assert.assertTrue("SystemVM DestroyCommand failed: " + destroyAns.getDetails(), destroyAns.getResult());
         }
     }
+
+    @Test
+    public void testMultiHostRestMtlsAndZfsLifecycle() throws Exception {
+        Assume.assumeTrue("Skipping multi-host LXD/Incus E2E test (enable with -Dlxd.multihost.e2e=true)",
+                Boolean.getBoolean("lxd.multihost.e2e"));
+
+        String host1Url = System.getProperty("lxd.e2e.host1", "https://10.0.4.101:8443");
+        String host2Url = System.getProperty("lxd.e2e.host2", "https://10.0.4.102:8443");
+        String keyStore = System.getProperty("lxd.e2e.keystore");
+        String trustStore = System.getProperty("lxd.e2e.truststore");
+        String storePass = System.getProperty("lxd.e2e.pass", "changeit");
+
+        LxdResource res1 = configureRemoteResource("host1", "10.0.4.101", host1Url, keyStore, storePass, trustStore);
+        LxdResource res2 = configureRemoteResource("host2", "10.0.4.102", host2Url, keyStore, storePass, trustStore);
+
+        Assert.assertTrue("Host 1 mTLS health check failed", res1.executeRequest(new CheckHealthCommand()).getResult());
+        Assert.assertTrue("Host 2 mTLS health check failed", res2.executeRequest(new CheckHealthCommand()).getResult());
+
+        StartupRoutingCommand s1 = (StartupRoutingCommand) res1.initialize()[0];
+        StartupRoutingCommand s2 = (StartupRoutingCommand) res2.initialize()[0];
+        Assert.assertTrue(s1.getCpus() > 0 && s1.getMemory() > 0);
+        Assert.assertTrue(s2.getCpus() > 0 && s2.getMemory() > 0);
+
+        GetStorageStatsAnswer zfs1 = (GetStorageStatsAnswer) res1.executeRequest(
+                new GetStorageStatsCommand("zfs-pool", Storage.StoragePoolType.Filesystem, "zfs-pool"));
+        GetStorageStatsAnswer zfs2 = (GetStorageStatsAnswer) res2.executeRequest(
+                new GetStorageStatsCommand("zfs-pool", Storage.StoragePoolType.Filesystem, "zfs-pool"));
+        Assert.assertTrue("Host 1 ZFS pool stats failed", zfs1.getResult() && zfs1.getCapacityBytes() > 0);
+        Assert.assertTrue("Host 2 ZFS pool stats failed", zfs2.getResult() && zfs2.getCapacityBytes() > 0);
+
+        org.apache.cloudstack.hypervisor.lxd.client.LxdClient restClient1 =
+                new org.apache.cloudstack.hypervisor.lxd.client.LxdClient(host1Url, keyStore, storePass, trustStore);
+        LxdStorageAdaptor zfsAdaptor1 = new LxdStorageAdaptor("zfs-pool", "zfs", restClient1);
+        String volName = "e2e-zfs-vol-" + System.currentTimeMillis();
+        String vm1Name = "e2e-mh-vm1-" + System.currentTimeMillis();
+        String vm2Name = "e2e-mh-vm2-" + System.currentTimeMillis();
+
+        try {
+            Assert.assertTrue("ZFS REST createVolume failed", zfsAdaptor1.createVolume(volName, 64L * 1024L * 1024L));
+            Assert.assertTrue("ZFS REST createSnapshot failed", zfsAdaptor1.createSnapshot(volName, "snap1"));
+            Assert.assertTrue("ZFS REST deleteSnapshot failed", zfsAdaptor1.deleteSnapshot(volName, "snap1"));
+
+            runRemoteVmLifecycle(res1, vm1Name, "incusbr0", volName);
+            runRemoteVmLifecycle(res2, vm2Name, "incusbr0", null);
+        } finally {
+            zfsAdaptor1.deleteVolume(volName);
+        }
+    }
+
+    private LxdResource configureRemoteResource(String guid, String ip, String url, String keyStore, String pass, String trustStore)
+            throws Exception {
+        LxdResource resource = new LxdResource();
+        Map<String, Object> params = new java.util.HashMap<>();
+        params.put("guid", guid);
+        params.put("ipaddress", ip);
+        params.put("url", url);
+        params.put("keystore.path", keyStore);
+        params.put("keystore.password", pass);
+        params.put("truststore.path", trustStore);
+        params.put("poolName", "zfs-pool");
+        params.put("poolType", "zfs");
+        resource.configure("lxd-" + guid, params);
+        return resource;
+    }
+
+    private void runRemoteVmLifecycle(LxdResource resource, String vmName, String bridge, String volName) {
+        DataTO rootTemplate = Mockito.mock(DataTO.class);
+        Mockito.when(rootTemplate.getPath()).thenReturn("alpine-3.22");
+        DiskTO rootDisk = Mockito.mock(DiskTO.class);
+        Mockito.when(rootDisk.getType()).thenReturn(Volume.Type.ROOT);
+        Mockito.when(rootDisk.getData()).thenReturn(rootTemplate);
+
+        NicTO nic = Mockito.mock(NicTO.class);
+        Mockito.when(nic.getDeviceId()).thenReturn(0);
+        Mockito.when(nic.getName()).thenReturn(bridge);
+        Mockito.when(nic.getMac()).thenReturn("02:00:cc:dd:ee:01");
+
+        VirtualMachineTO vmTO = Mockito.mock(VirtualMachineTO.class);
+        Mockito.when(vmTO.getName()).thenReturn(vmName);
+        Mockito.when(vmTO.getCpus()).thenReturn(1);
+        Mockito.when(vmTO.getMaxRam()).thenReturn(256L * 1024L * 1024L);
+        Mockito.when(vmTO.getDisks()).thenReturn(new DiskTO[] {rootDisk});
+        Mockito.when(vmTO.getNics()).thenReturn(new NicTO[] {nic});
+
+        Host host = Mockito.mock(Host.class);
+        try {
+            Answer startAns = resource.executeRequest(new StartCommand(vmTO, host, false));
+            Assert.assertTrue("Remote StartCommand failed: " + startAns.getDetails(), startAns.getResult());
+            Assert.assertTrue("Remote GetVncPortCommand failed", resource.executeRequest(new GetVncPortCommand(1L, vmName)).getResult());
+
+            if (volName != null) {
+                DiskTO dataDisk = Mockito.mock(DiskTO.class);
+                Mockito.when(dataDisk.getDiskSeq()).thenReturn(1L);
+                Mockito.when(dataDisk.getPath()).thenReturn(volName);
+                Assert.assertTrue("Remote AttachCommand failed", resource.executeRequest(new AttachCommand(dataDisk, vmName)).getResult());
+                Assert.assertTrue("Remote DettachCommand failed", resource.executeRequest(new DettachCommand(dataDisk, vmName)).getResult());
+            }
+
+            Assert.assertTrue("Remote StopCommand failed", resource.executeRequest(new StopCommand(vmName, false, false)).getResult());
+        } finally {
+            StoragePool mockPool = Mockito.mock(StoragePool.class);
+            Mockito.when(mockPool.getPoolType()).thenReturn(Storage.StoragePoolType.Filesystem);
+            Volume mockVol = Mockito.mock(Volume.class);
+            Assert.assertTrue("Remote DestroyCommand failed",
+                    resource.executeRequest(new DestroyCommand(mockPool, mockVol, vmName)).getResult());
+        }
+    }
 }
 

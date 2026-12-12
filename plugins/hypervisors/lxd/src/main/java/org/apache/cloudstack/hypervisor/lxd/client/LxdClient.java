@@ -65,8 +65,8 @@ import java.util.regex.Pattern;
  */
 public class LxdClient {
     private static final Logger s_logger = LogManager.getLogger(LxdClient.class);
-    private static final int DEFAULT_TIMEOUT_MS = 30000;
     private static final int OPERATION_WAIT_SECONDS = 120;
+    private static final int DEFAULT_TIMEOUT_MS = (OPERATION_WAIT_SECONDS + 15) * 1000;
     private static final Pattern SAFE_IDENTIFIER = Pattern.compile("^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$");
 
     private final String endpoint;
@@ -273,7 +273,13 @@ public class LxdClient {
                 if (!trustFile.exists()) {
                     throw new IllegalStateException("Configured LXD truststore does not exist: " + trustStorePath);
                 }
-                sslBuilder.loadTrustMaterial(trustFile);
+                String tsType = trustStorePath.toLowerCase(Locale.ROOT).endsWith(".p12") ? "PKCS12" : KeyStore.getDefaultType();
+                KeyStore ts = KeyStore.getInstance(tsType);
+                char[] tsPwd = keyStorePassword != null ? keyStorePassword.toCharArray() : null;
+                try (FileInputStream fis = new FileInputStream(trustFile)) {
+                    ts.load(fis, tsPwd);
+                }
+                sslBuilder.loadTrustMaterial(ts, null);
             }
             SSLContext sslContext = sslBuilder.build();
             SSLConnectionSocketFactory csf = new SSLConnectionSocketFactory(sslContext, new DefaultHostnameVerifier());
