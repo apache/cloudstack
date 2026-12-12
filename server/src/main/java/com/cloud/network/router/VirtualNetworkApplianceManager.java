@@ -41,6 +41,7 @@ public interface VirtualNetworkApplianceManager extends Manager, VirtualNetworkA
     String RouterTemplateVmwareCK = "router.template.vmware";
     String RouterTemplateHyperVCK = "router.template.hyperv";
     String RouterTemplateLxcCK = "router.template.lxc";
+    String RouterTemplateLxdCK = "router.template.lxd";
     String RouterTemplateOvm3CK = "router.template.ovm3";
     String SetServiceMonitorCK = "network.router.EnableServiceMonitoring";
     String RouterAlertsCheckIntervalCK = "router.alerts.check.interval";
@@ -61,6 +62,8 @@ public interface VirtualNetworkApplianceManager extends Manager, VirtualNetworkA
             "Name of the default router template on Hyperv.", true, ConfigKey.Scope.Zone, null);
     ConfigKey<String> RouterTemplateLxc = new ConfigKey<>(String.class, RouterTemplateLxcCK, "Advanced", "SystemVM Template (LXC)",
             "Name of the default router template on LXC.", true, ConfigKey.Scope.Zone, null);
+    ConfigKey<String> RouterTemplateLxd = new ConfigKey<>(String.class, RouterTemplateLxdCK, "Advanced", "SystemVM Template (LXD)",
+            "Name of the default router template on LXD.", true, ConfigKey.Scope.Zone, null);
     ConfigKey<String> RouterTemplateOvm3 = new ConfigKey<>(String.class, RouterTemplateOvm3CK, "Advanced", "SystemVM Template (Ovm3)",
             "Name of the default router template on Ovm3.", true, ConfigKey.Scope.Zone, null);
 
