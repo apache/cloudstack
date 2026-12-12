@@ -2880,9 +2880,15 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             List<VMSnapshotVO> vmSnapshots = _vmSnapshotDao.findByVm(vm.getId());
             RestoreVMSnapshotCommand command = _vmSnapshotMgr.createRestoreCommand(userVm, vmSnapshots);
             if (command != null) {
-                RestoreVMSnapshotAnswer restoreVMSnapshotAnswer = (RestoreVMSnapshotAnswer) _agentMgr.send(hostId, command);
-                if (restoreVMSnapshotAnswer == null || !restoreVMSnapshotAnswer.getResult()) {
-                    logger.warn("Unable to restore the Instance Snapshot from image file after live migration of Instance with vmsnapshots: {}", restoreVMSnapshotAnswer == null ? "null answer" : restoreVMSnapshotAnswer.getDetails());
+                // The Instance is already running on the destination host: a failure here must not fail the migration,
+                // whose cleanup would stop it there.
+                try {
+                    Answer restoreAnswer = _agentMgr.send(hostId, command);
+                    if (!(restoreAnswer instanceof RestoreVMSnapshotAnswer) || !restoreAnswer.getResult()) {
+                        logger.warn("Unable to restore the Instance Snapshot from image file after live migration of Instance with vmsnapshots: {}", restoreAnswer == null ? "null answer" : restoreAnswer.getDetails());
+                    }
+                } catch (AgentUnavailableException | OperationTimedoutException e) {
+                    logger.warn("Unable to restore the Instance Snapshots of {} on host {} after live migration: {}", vm, hostId, e.getMessage());
                 }
             }
         }

@@ -61,6 +61,11 @@ public final class LibvirtRestoreVMSnapshotCommandWrapper extends CommandWrapper
             List<VMSnapshotTO> snapshots = cmd.getSnapshots();
             Map<Long, VMSnapshotTO> snapshotAndParents = cmd.getSnapshotAndParents();
             for (VMSnapshotTO snapshot: snapshots) {
+                if (snapshot.getCurrent() == null) {
+                    // Only a snapshot whose creation failed has no "current" flag; it is not in the disk image.
+                    logger.debug("Not restoring Instance Snapshot " + snapshot.getSnapshotName() + " on " + vmName + ": it was never created");
+                    continue;
+                }
                 VMSnapshotTO parent = snapshotAndParents.get(snapshot.getId());
                 String vmSnapshotXML = libvirtUtilitiesHelper.generateVMSnapshotXML(snapshot, parent, xmlDesc);
                 logger.debug("Restoring Instance Snapshot " + snapshot.getSnapshotName() + " on " + vmName + " with XML:\n " + vmSnapshotXML);
