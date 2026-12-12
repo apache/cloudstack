@@ -31,9 +31,16 @@ IMAGE_ALIAS="${IMAGE_ALIAS:-systemvm-lxd-${ACS_VERSION}}"
 ROOTFS_SRC="${ROOTFS_SRC:-}"
 
 WORK_DIR="$(mktemp -d)"
-trap 'rm -rf "${WORK_DIR}"' EXIT
-
 ROOTFS_DIR="${WORK_DIR}/rootfs"
+cleanup() {
+  umount -lf "${ROOTFS_DIR}/dev/pts" 2>/dev/null || true
+  umount -lf "${ROOTFS_DIR}/dev" 2>/dev/null || true
+  umount -lf "${ROOTFS_DIR}/proc" 2>/dev/null || true
+  umount -lf "${ROOTFS_DIR}/sys" 2>/dev/null || true
+  rm -rf "${WORK_DIR}"
+}
+trap cleanup EXIT
+
 mkdir -p "${ROOTFS_DIR}" "${OUT_DIR}"
 
 if [[ -n "${ROOTFS_SRC}" ]]; then
@@ -45,8 +52,16 @@ else
     echo "ERROR: debootstrap is required when ROOTFS_SRC is not set." >&2
     exit 1
   }
-  debootstrap --arch="${ARCH}" --include=systemd,systemd-sysv,iproute2,iptables,nftables,dnsmasq,openssh-server,curl,ca-certificates,python3,cloud-init \
+  debootstrap --arch="${ARCH}" --include=systemd,systemd-sysv,iproute2,iptables,nftables,openssh-server,curl,ca-certificates,python3 \
     "${DISTRO}" "${ROOTFS_DIR}" "${MIRROR}"
+  mount --bind /dev "${ROOTFS_DIR}/dev"
+  mount --bind /dev/pts "${ROOTFS_DIR}/dev/pts"
+  mount -t proc proc "${ROOTFS_DIR}/proc"
+  mount -t sysfs sysfs "${ROOTFS_DIR}/sys"
+  DEBIAN_FRONTEND=noninteractive chroot "${ROOTFS_DIR}" apt-get update
+  DEBIAN_FRONTEND=noninteractive chroot "${ROOTFS_DIR}" apt-get install -y --no-install-recommends cloud-init dnsmasq
+  chroot "${ROOTFS_DIR}" apt-get clean
+  umount -lf "${ROOTFS_DIR}/dev/pts" "${ROOTFS_DIR}/dev" "${ROOTFS_DIR}/proc" "${ROOTFS_DIR}/sys"
 fi
 
 echo "[2/4] Configuring CloudStack cmdline (/var/cache/cloud/cmdline)..."
