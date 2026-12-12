@@ -21,6 +21,7 @@ package com.cloud.utils;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.nio.charset.Charset;
@@ -305,6 +306,54 @@ public class StringUtilsTest {
         String query = "command%3DaddImageStore%26name%3Dstore-1"
                 + "%26details%5B1%5D.value%3DSECRET_SENTINEL%26details%5B1%5D.key%3Dsecretkey";
         assertEquals("command%3DaddImageStore%26name%3Dstore-1&", StringUtils.cleanString(query));
+    }
+
+    private static final String CEPH_KEY = "AQBfake+key/ForUnitTests0000000000000000==";
+
+    @Test
+    public void testMaskCephKeyInRbdUri() {
+        String uri = "rbd:cloudstack/vol-1:mon_host=10.0.0.1\\:6789:auth_client_required=cephx:id=cloudstack:key=" + CEPH_KEY
+                + ":rbd_default_format=2:client_mount_timeout=30";
+        assertEquals("rbd:cloudstack/vol-1:mon_host=10.0.0.1\\:6789:auth_client_required=cephx:id=cloudstack:key=******"
+                + ":rbd_default_format=2:client_mount_timeout=30", StringUtils.maskCephKey(uri));
+    }
+
+    @Test
+    public void testMaskCephKeyWithSpaceInMonHosts() {
+        assertEquals("rbd:cloudstack/vol-1:mon_host=10.0.0.1\\; 10.0.0.2:id=cloudstack:key=******:rbd_default_format=2",
+                StringUtils.maskCephKey("rbd:cloudstack/vol-1:mon_host=10.0.0.1\\; 10.0.0.2:id=cloudstack:key=" + CEPH_KEY + ":rbd_default_format=2"));
+    }
+
+    @Test
+    public void testMaskCephKeyInQemuImgError() {
+        String error = "qemu-img: rbd:cloudstack/vol-1:id=cloudstack:key=" + CEPH_KEY + ": error rbd create: Permission denied"
+                + " qemu-img: Could not open 'rbd:cloudstack/vol-2:id=cloudstack:key=" + CEPH_KEY + "': No such file";
+        assertEquals("qemu-img: rbd:cloudstack/vol-1:id=cloudstack:key=******: error rbd create: Permission denied"
+                + " qemu-img: Could not open 'rbd:cloudstack/vol-2:id=cloudstack:key=******': No such file", StringUtils.maskCephKey(error));
+    }
+
+    @Test
+    public void testMaskCephKeyInImageOptsAndRbdCli() {
+        assertEquals("driver=qcow2,file.filename=rbd:cloudstack/vol-1:id=cloudstack:key=******",
+                StringUtils.maskCephKey("driver=qcow2,file.filename=rbd:cloudstack/vol-1:id=cloudstack:key=" + CEPH_KEY));
+        assertEquals("rbd du cloudstack/vol-1@snap --format json --id cloudstack --key ****** 2>/dev/null",
+                StringUtils.maskCephKey("rbd du cloudstack/vol-1@snap --format json --id cloudstack --key " + CEPH_KEY + " 2>/dev/null"));
+        assertEquals("rbd ls --key=******", StringUtils.maskCephKey("rbd ls --key=" + CEPH_KEY));
+    }
+
+    @Test
+    public void testMaskCephKeyLeavesOtherTextAlone() {
+        String text = "qemu-img convert -O raw /mnt/secondary/template.qcow2 /var/lib/libvirt/images/vol-1 --key-file /tmp/k";
+        assertEquals(text, StringUtils.maskCephKey(text));
+        assertNull(StringUtils.maskCephKey(null));
+    }
+
+    @Test
+    public void testMaskCephKeyLeavesKeysOutsideRbdUrisAlone() {
+        String text = "ovs-vsctl set interface t1 options:key=1234 options:remote_ip=10.0.0.2";
+        assertEquals(text, StringUtils.maskCephKey(text));
+        String tunnel = "ovstunnel create_tunnel --bridge br0 --remote_ip 10.0.0.2 --key 1234 failed";
+        assertEquals(tunnel, StringUtils.maskCephKey(tunnel));
     }
 
     @Test
