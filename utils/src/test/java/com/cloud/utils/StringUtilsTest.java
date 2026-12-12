@@ -355,4 +355,11 @@ public class StringUtilsTest {
         String tunnel = "ovstunnel create_tunnel --bridge br0 --remote_ip 10.0.0.2 --key 1234 failed";
         assertEquals(tunnel, StringUtils.maskCephKey(tunnel));
     }
+
+    @Test
+    public void testToNullSafeString() {
+        assertEquals("null", StringUtils.toNullSafeString(null));
+        assertEquals("value", StringUtils.toNullSafeString("value"));
+        assertEquals("", StringUtils.toNullSafeString(""));
+    }
 }
