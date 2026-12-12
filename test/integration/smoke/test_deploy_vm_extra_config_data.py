@@ -35,9 +35,10 @@ from marvin.lib.base import (Account,
                              Host)
 from marvin.lib.common import (get_domain,
                                get_zone,
-                               get_suitable_test_template,
+                               get_template,
                                list_hosts)
 from marvin.lib.utils import *
+from marvin.codes import FAILED
 from nose.plugins.attrib import attr
 
 class TestAddConfigtoDeployVM(cloudstackTestCase):
@@ -155,11 +156,10 @@ class TestAddConfigtoDeployVM(cloudstackTestCase):
         if extra_config is not None:
             cmd.extraconfig = extra_config
 
-        template = get_suitable_test_template(
-            self.apiclient,
-            self.zone.id,
-            hypervisor=hypervisor
-        )
+        # use the built-in Debian 13 template
+        template = get_template(self.apiclient, self.zone.id, hypervisor=hypervisor)
+        if template == FAILED:
+            raise Exception("Built-in template not found in zone %s" % self.zone.id)
         cmd.zoneid = self.zone.id
         cmd.templateid = template.id
         cmd.serviceofferingid = self.service_offering.id
