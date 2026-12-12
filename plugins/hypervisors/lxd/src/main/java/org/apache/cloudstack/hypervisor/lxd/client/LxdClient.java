@@ -611,11 +611,7 @@ public class LxdClient {
         try {
             tmp = java.nio.file.Files.createTempFile("cs-lxd-push-", ".tmp");
             java.nio.file.Files.writeString(tmp, content, StandardCharsets.UTF_8);
-            String parentDir = targetPath.contains("/") ? targetPath.substring(0, targetPath.lastIndexOf('/')) : "";
-            if (StringUtils.isNotBlank(parentDir)) {
-                executeCli("exec", containerName, "--", "mkdir", "-p", parentDir);
-            }
-            return executeCli("file", "push", tmp.toAbsolutePath().toString(), containerName + targetPath);
+            return executeCli("file", "push", "-p", tmp.toAbsolutePath().toString(), containerName + targetPath);
         } catch (Exception e) {
             s_logger.error("Failed to push file '{}' to container '{}': {}", targetPath, containerName, e.getMessage());
             return false;

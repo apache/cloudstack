@@ -34,6 +34,7 @@ import com.cloud.agent.api.StartupRoutingCommand;
 import com.cloud.agent.api.StopCommand;
 import com.cloud.agent.api.UnPlugNicCommand;
 import com.cloud.agent.api.storage.DestroyCommand;
+import com.cloud.agent.api.to.DataTO;
 import com.cloud.agent.api.to.DiskTO;
 import com.cloud.agent.api.to.NicTO;
 import com.cloud.agent.api.to.VirtualMachineTO;
@@ -153,6 +154,58 @@ public class LxdRealHostE2ETest {
             }
         } finally {
             storage.deleteVolume(volName);
+        }
+    }
+
+    @Test
+    public void testRealSystemVmBootAndCmdlineInjection() throws Exception {
+        Assume.assumeTrue("Skipping live LXD E2E test (enable with -Dlxd.e2e=true)", Boolean.getBoolean("lxd.e2e"));
+
+        LxdServerDiscoverer discoverer = new LxdServerDiscoverer();
+        Map<? extends ServerResource, Map<String, String>> discovered = discoverer.find(
+                100L, 10L, 20L, URI.create("https://127.0.0.1:8443"), "root", null, Collections.emptyList());
+        LxdResource resource = (LxdResource) discovered.keySet().iterator().next();
+
+        String sysVmName = "r-e2e-sysvm-" + System.currentTimeMillis();
+        String expectedBootArgs = "template=domP type=router name=" + sysVmName + " eth0ip=10.0.4.200";
+
+        DataTO rootTemplate = Mockito.mock(DataTO.class);
+        Mockito.when(rootTemplate.getPath()).thenReturn("systemvm-lxd-24.0.0.0");
+        DiskTO rootDisk = Mockito.mock(DiskTO.class);
+        Mockito.when(rootDisk.getType()).thenReturn(Volume.Type.ROOT);
+        Mockito.when(rootDisk.getData()).thenReturn(rootTemplate);
+
+        NicTO nic = Mockito.mock(NicTO.class);
+        Mockito.when(nic.getDeviceId()).thenReturn(0);
+        Mockito.when(nic.getName()).thenReturn("lxdbr0");
+        Mockito.when(nic.getMac()).thenReturn("02:00:bb:cc:dd:ee");
+
+        VirtualMachineTO vmTO = Mockito.mock(VirtualMachineTO.class);
+        Mockito.when(vmTO.getName()).thenReturn(sysVmName);
+        Mockito.when(vmTO.getType()).thenReturn(VirtualMachine.Type.DomainRouter);
+        Mockito.when(vmTO.getCpus()).thenReturn(1);
+        Mockito.when(vmTO.getMaxRam()).thenReturn(512L * 1024L * 1024L);
+        Mockito.when(vmTO.getBootArgs()).thenReturn(expectedBootArgs);
+        Mockito.when(vmTO.getDisks()).thenReturn(new DiskTO[] {rootDisk});
+        Mockito.when(vmTO.getNics()).thenReturn(new NicTO[] {nic});
+
+        Host host = Mockito.mock(Host.class);
+        try {
+            Answer startAns = resource.executeRequest(new StartCommand(vmTO, host, false));
+            Assert.assertTrue("SystemVM StartCommand failed: " + startAns.getDetails(), startAns.getResult());
+
+            Process p = new ProcessBuilder("lxc", "exec", sysVmName, "--", "cat", "/var/cache/cloud/cmdline").start();
+            p.getOutputStream().close();
+            String cmdline = new String(p.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).trim();
+            Assert.assertEquals(0, p.waitFor());
+            Assert.assertEquals(expectedBootArgs, cmdline);
+        } finally {
+            StoragePool mockPool = Mockito.mock(StoragePool.class);
+            Mockito.when(mockPool.getPoolType()).thenReturn(Storage.StoragePoolType.Filesystem);
+            Volume mockVol = Mockito.mock(Volume.class);
+            resource.executeRequest(new StopCommand(sysVmName, false, true));
+            Answer destroyAns = resource.executeRequest(new DestroyCommand(mockPool, mockVol, sysVmName));
+            Assert.assertTrue("SystemVM DestroyCommand failed: " + destroyAns.getDetails(), destroyAns.getResult());
         }
     }
 }
