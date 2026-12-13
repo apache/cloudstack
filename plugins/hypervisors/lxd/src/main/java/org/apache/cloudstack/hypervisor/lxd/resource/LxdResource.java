@@ -143,9 +143,12 @@ public class LxdResource extends ServerResourceBase implements ServerResource {
             url = "unix://local";
         }
         if (client == null) {
-            String keyStore = (String) params.get("keystore.path");
-            String keyPass = (String) params.get("keystore.password");
-            String trustStore = (String) params.get("truststore.path");
+            String keyStore = params.get("keystore.path") != null
+                    ? (String) params.get("keystore.path") : System.getProperty("lxd.keystore.path");
+            String keyPass = params.get("keystore.password") != null
+                    ? (String) params.get("keystore.password") : System.getProperty("lxd.keystore.password");
+            String trustStore = params.get("truststore.path") != null
+                    ? (String) params.get("truststore.path") : System.getProperty("lxd.truststore.path");
             client = new LxdClient(url, keyStore, keyPass, trustStore);
         }
         if (storageAdaptor == null) {
