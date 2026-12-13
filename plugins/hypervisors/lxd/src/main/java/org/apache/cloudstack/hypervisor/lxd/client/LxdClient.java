@@ -82,6 +82,15 @@ public class LxdClient {
         private long freeMemoryBytes = 0L;
         private long totalDiskBytes = 0L;
         private long usedDiskBytes = 0L;
+        private String architecture;
+
+        public String getArchitecture() {
+            return architecture;
+        }
+
+        public void setArchitecture(String architecture) {
+            this.architecture = architecture;
+        }
 
         public int getCpus() {
             return cpus;
@@ -487,9 +496,20 @@ public class LxdClient {
                 if (diskTotal > 0) {
                     res.setTotalDiskBytes(diskTotal);
                 }
+                String arch = meta.path("cpu").path("architecture").asText(null);
+                if (StringUtils.isBlank(arch)) {
+                    JsonNode serverInfo = executeRest("GET", "/1.0", null);
+                    if (serverInfo != null && serverInfo.has("metadata")) {
+                        arch = serverInfo.get("metadata").path("environment").path("architecture").asText(null);
+                    }
+                }
+                if (StringUtils.isNotBlank(arch)) {
+                    res.setArchitecture(arch);
+                }
                 return res;
             }
         }
+        res.setArchitecture(System.getProperty("os.arch"));
         int procs = Runtime.getRuntime().availableProcessors();
         if (procs > 0) {
             res.setCpus(procs);

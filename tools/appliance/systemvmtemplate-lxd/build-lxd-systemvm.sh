@@ -23,6 +23,16 @@ set -euo pipefail
 # pre-configured to read /var/cache/cloud/cmdline injected by LxdResource.
 
 ARCH="${ARCH:-amd64}"
+case "${ARCH}" in
+  arm64|aarch64)
+    LXD_ARCH="aarch64"
+    DEB_ARCH="arm64"
+    ;;
+  *)
+    LXD_ARCH="x86_64"
+    DEB_ARCH="amd64"
+    ;;
+esac
 DISTRO="${DISTRO:-trixie}"
 MIRROR="${MIRROR:-http://deb.debian.org/debian}"
 ACS_VERSION="${ACS_VERSION:-24.0.0.0}"
@@ -52,7 +62,7 @@ else
     echo "ERROR: debootstrap is required when ROOTFS_SRC is not set." >&2
     exit 1
   }
-  debootstrap --arch="${ARCH}" --include=systemd,systemd-sysv,iproute2,iptables,nftables,openssh-server,curl,ca-certificates,python3 \
+  debootstrap --arch="${DEB_ARCH}" --include=systemd,systemd-sysv,iproute2,iptables,nftables,openssh-server,curl,ca-certificates,python3 \
     "${DISTRO}" "${ROOTFS_DIR}" "${MIRROR}"
   mount --bind /dev "${ROOTFS_DIR}/dev"
   mount --bind /dev/pts "${ROOTFS_DIR}/dev/pts"
@@ -88,10 +98,10 @@ ln -sf ../cloudstack-lxd-cmdline.service \
 echo "[3/4] Generating LXD/Incus metadata.yaml..."
 CREATION_DATE="$(date +%s)"
 cat > "${WORK_DIR}/metadata.yaml" <<EOF
-architecture: "x86_64"
+architecture: "${LXD_ARCH}"
 creation_date: ${CREATION_DATE}
 properties:
-  architecture: "x86_64"
+  architecture: "${LXD_ARCH}"
   description: "Apache CloudStack SystemVM (${ACS_VERSION}) for LXD/Incus"
   os: "Debian"
   release: "${DISTRO}"

@@ -64,6 +64,7 @@ import com.cloud.agent.api.to.DiskTO;
 import com.cloud.agent.api.to.NicTO;
 import com.cloud.agent.api.to.StorageFilerTO;
 import com.cloud.agent.api.to.VirtualMachineTO;
+import com.cloud.cpu.CPU;
 import com.cloud.host.Host.Type;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.network.Networks;
@@ -185,7 +186,17 @@ public class LxdResource extends ServerResourceBase implements ServerResource {
         cmd.setPrivateMacAddress("02:00:1a:2b:3c:4d");
         String version = LxdResource.class.getPackage().getImplementationVersion();
         cmd.setVersion(StringUtils.isNotBlank(version) ? version : "4.23.0.0");
+        cmd.setCpuArch(resolveCpuArch(res.getArchitecture()));
         return new StartupCommand[] {cmd};
+    }
+
+    static String resolveCpuArch(String rawArch) {
+        String candidate = StringUtils.isNotBlank(rawArch) ? rawArch : System.getProperty("os.arch", "x86_64");
+        String lower = candidate.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("aarch64".equals(lower) || "arm64".equals(lower)) {
+            return CPU.CPUArch.arm64.getType();
+        }
+        return CPU.CPUArch.amd64.getType();
     }
 
     @Override

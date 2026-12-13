@@ -300,4 +300,26 @@ public class LxdResourceTest {
         Assert.assertTrue(storageAns.getResult());
         Assert.assertEquals(100000L, ((GetStorageStatsAnswer) storageAns).getCapacityBytes());
     }
+
+    @Test
+    public void testInitializeReportsCpuArchitectureForArm64AndAmd64() {
+        LxdClient.HostResources armRes = new LxdClient.HostResources();
+        armRes.setCpus(4);
+        armRes.setTotalMemoryBytes(4L * 1024 * 1024 * 1024);
+        armRes.setArchitecture("aarch64");
+        Mockito.when(mockClient.getHostResources()).thenReturn(armRes);
+
+        com.cloud.agent.api.StartupCommand[] armCmds = lxdResource.initialize();
+        Assert.assertEquals(1, armCmds.length);
+        Assert.assertEquals("aarch64", ((com.cloud.agent.api.StartupRoutingCommand) armCmds[0]).getCpuArch());
+
+        LxdClient.HostResources x64Res = new LxdClient.HostResources();
+        x64Res.setCpus(8);
+        x64Res.setTotalMemoryBytes(8L * 1024 * 1024 * 1024);
+        x64Res.setArchitecture("x86_64");
+        Mockito.when(mockClient.getHostResources()).thenReturn(x64Res);
+
+        com.cloud.agent.api.StartupCommand[] x64Cmds = lxdResource.initialize();
+        Assert.assertEquals("x86_64", ((com.cloud.agent.api.StartupRoutingCommand) x64Cmds[0]).getCpuArch());
+    }
 }
