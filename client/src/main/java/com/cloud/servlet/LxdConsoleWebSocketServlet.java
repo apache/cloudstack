@@ -29,6 +29,7 @@ import com.cloud.vm.dao.VMInstanceDao;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import org.apache.cloudstack.consoleproxy.ConsoleAccessManager;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.http.ssl.SSLContextBuilder;
 import org.apache.logging.log4j.LogManager;
@@ -100,6 +101,10 @@ public class LxdConsoleWebSocketServlet extends WebSocketServlet {
     }
 
     private Object authorizeAndCreateSocket(ServletUpgradeRequest req, ServletUpgradeResponse resp) {
+        if (!Boolean.TRUE.equals(ConsoleAccessManager.LxdDirectConsoleEnabled.value())) {
+            sendForbidden(resp, "Direct LXD WebSocket console is disabled by configuration");
+            return null;
+        }
         if (consoleSessionDao == null || vmInstanceDao == null || hostDao == null || hostDetailsDao == null) {
             sendForbidden(resp, "Console service is not ready");
             return null;

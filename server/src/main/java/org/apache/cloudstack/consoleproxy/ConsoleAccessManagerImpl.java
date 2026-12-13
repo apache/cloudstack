@@ -163,7 +163,8 @@ public class ConsoleAccessManagerImpl extends ManagerBase implements ConsoleAcce
         return new ConfigKey[] {
                 ConsoleAccessManager.ConsoleSessionCleanupInterval,
                 ConsoleAccessManager.ConsoleSessionCleanupRetentionHours,
-                ConsoleAccessManager.KvmMultipleConsoleViewersEnabled
+                ConsoleAccessManager.KvmMultipleConsoleViewersEnabled,
+                ConsoleAccessManager.LxdDirectConsoleEnabled
         };
     }
 
@@ -526,7 +527,8 @@ public class ConsoleAccessManagerImpl extends ManagerBase implements ConsoleAcce
 
     protected ConsoleEndpoint composeConsoleAccessEndpoint(String rootUrl, VirtualMachine vm, HostVO hostVo, String addr,
                          String sessionUuid, String extraSecurityToken) {
-        if (Hypervisor.HypervisorType.LXD.equals(hostVo.getHypervisorType())) {
+        if (Hypervisor.HypervisorType.LXD.equals(hostVo.getHypervisorType())
+                && Boolean.TRUE.equals(LxdDirectConsoleEnabled.value())) {
             persistConsoleSession(sessionUuid, vm.getId(), hostVo.getId(), addr);
             return new ConsoleEndpoint(true, "/client/resource/noVNC/vnc_lite.html?token=" + sessionUuid);
         }
