@@ -27,6 +27,7 @@ public class CreateDiskOnlyVmSnapshotAnswer extends Answer {
 
     protected Map<String, Long> mapVolumeToSnapshotSize;
     private String nvramSnapshotPath;
+    private String memorySnapshotPath;
 
     public CreateDiskOnlyVmSnapshotAnswer(Command command, boolean success, String details, Map<String, Long> mapVolumeToSnapshotSize) {
         this(command, success, details, mapVolumeToSnapshotSize, null);
@@ -34,9 +35,15 @@ public class CreateDiskOnlyVmSnapshotAnswer extends Answer {
 
     public CreateDiskOnlyVmSnapshotAnswer(Command command, boolean success, String details, Map<String, Long> mapVolumeToSnapshotSize,
             String nvramSnapshotPath) {
+        this(command, success, details, mapVolumeToSnapshotSize, nvramSnapshotPath, null);
+    }
+
+    public CreateDiskOnlyVmSnapshotAnswer(Command command, boolean success, String details, Map<String, Long> mapVolumeToSnapshotSize,
+            String nvramSnapshotPath, String memorySnapshotPath) {
         super(command, success, details);
         this.mapVolumeToSnapshotSize = mapVolumeToSnapshotSize;
         this.nvramSnapshotPath = nvramSnapshotPath;
+        this.memorySnapshotPath = memorySnapshotPath;
     }
 
     public Map<String, Long> getMapVolumeToSnapshotSize() {
@@ -45,5 +52,9 @@ public class CreateDiskOnlyVmSnapshotAnswer extends Answer {
 
     public String getNvramSnapshotPath() {
         return nvramSnapshotPath;
+    }
+
+    public String getMemorySnapshotPath() {
+        return memorySnapshotPath;
     }
 }

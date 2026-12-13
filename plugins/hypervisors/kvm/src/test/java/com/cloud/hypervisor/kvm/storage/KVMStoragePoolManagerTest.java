@@ -26,6 +26,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
@@ -37,6 +38,8 @@ import static org.mockito.Mockito.withSettings;
 import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Field;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -49,6 +52,7 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 import com.cloud.hypervisor.kvm.resource.KVMHABase;
 import com.cloud.hypervisor.kvm.resource.KVMHAMonitor;
+import com.cloud.storage.Storage;
 import com.cloud.storage.Storage.StoragePoolType;
 import com.cloud.utils.exception.CloudRuntimeException;
 
@@ -229,5 +233,77 @@ public class KVMStoragePoolManagerTest {
         verify(monitor, never()).addStoragePool(any());
         // the pool itself is still usable
         assertNotNull(pool);
+    }
+
+    private KVMStoragePool mockPoolOnDirectory(Path directory, boolean blockDeltas) {
+        KVMStoragePool pool = mock(KVMStoragePool.class);
+        when(pool.getType()).thenReturn(StoragePoolType.CLVM_NG);
+        when(pool.getLocalPathFor(anyString())).thenAnswer(invocation -> directory.resolve((String) invocation.getArgument(0)).toString());
+        when(adaptor.usesBlockVmSnapshotDeltas(pool)).thenReturn(blockDeltas);
+        return pool;
+    }
+
+    @Test
+    public void testCreateVmSnapshotDeltaDelegatesToAdaptorForBlockPools() throws Exception {
+        KVMStoragePool pool = mockPoolOnDirectory(Files.createTempDirectory("pool"), true);
+
+        manager.createVmSnapshotDelta(pool, "delta", "/dev/vg/base");
+
+        verify(adaptor).createVmSnapshotDelta("delta", "/dev/vg/base", pool);
+    }
+
+    @Test
+    public void testDeleteVmSnapshotDeltaRemovesLvForBlockPools() throws Exception {
+        KVMStoragePool pool = mockPoolOnDirectory(Files.createTempDirectory("pool"), true);
+
+        manager.deleteVmSnapshotDelta(pool, "delta");
+
+        verify(adaptor).deletePhysicalDisk("delta", pool, Storage.ImageFormat.QCOW2);
+    }
+
+    @Test
+    public void testDeleteVmSnapshotDeltaRemovesFileForFilePools() throws Exception {
+        Path directory = Files.createTempDirectory("pool");
+        Path delta = Files.createFile(directory.resolve("delta"));
+        KVMStoragePool pool = mockPoolOnDirectory(directory, false);
+
+        manager.deleteVmSnapshotDelta(pool, "delta");
+
+        assertFalse(Files.exists(delta));
+        verify(adaptor, never()).deletePhysicalDisk(anyString(), any(), any());
+    }
+
+    @Test
+    public void testVmSnapshotSidecarRoundTripOnFilePools() throws Exception {
+        Path directory = Files.createTempDirectory("pool");
+        KVMStoragePool pool = mockPoolOnDirectory(directory, false);
+        Path source = Files.writeString(Files.createTempFile("nvram", ".fd"), "nvram-bytes");
+
+        manager.saveVmSnapshotSidecar(pool, "sidecars/1.fd", source);
+        Path stored = manager.getVmSnapshotSidecarPath(pool, "sidecars/1.fd");
+
+        assertEquals("nvram-bytes", Files.readString(stored));
+        manager.releaseVmSnapshotSidecarPath(pool, stored);
+        assertTrue(Files.exists(stored));
+        manager.deleteVmSnapshotSidecar(pool, "sidecars/1.fd");
+        assertFalse(Files.exists(stored));
+    }
+
+    @Test
+    public void testVmSnapshotSidecarDelegatesToAdaptorForBlockPools() throws Exception {
+        KVMStoragePool pool = mockPoolOnDirectory(Files.createTempDirectory("pool"), true);
+        Path source = Files.createTempFile("nvram", ".fd");
+        Path materialized = Files.createTempFile("materialized", ".fd");
+        when(adaptor.materializeVmSnapshotSidecar(pool, "sidecars/1.fd")).thenReturn(materialized);
+
+        manager.saveVmSnapshotSidecar(pool, "sidecars/1.fd", source);
+        Path stored = manager.getVmSnapshotSidecarPath(pool, "sidecars/1.fd");
+        manager.releaseVmSnapshotSidecarPath(pool, stored);
+        manager.deleteVmSnapshotSidecar(pool, "sidecars/1.fd");
+
+        verify(adaptor).saveVmSnapshotSidecar(pool, "sidecars/1.fd", source);
+        verify(adaptor).deleteVmSnapshotSidecar(pool, "sidecars/1.fd");
+        assertEquals(materialized, stored);
+        assertFalse(Files.exists(materialized));
     }
 }

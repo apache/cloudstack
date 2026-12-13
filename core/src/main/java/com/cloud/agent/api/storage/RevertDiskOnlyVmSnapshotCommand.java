@@ -30,18 +30,25 @@ public class RevertDiskOnlyVmSnapshotCommand extends Command {
     private final String vmUuid;
     private final boolean uefiEnabled;
     private final String nvramSnapshotPath;
+    private final String memorySnapshotPath;
 
     public RevertDiskOnlyVmSnapshotCommand(List<SnapshotObjectTO> snapshotObjectTos, String vmName) {
         this(snapshotObjectTos, vmName, null, false, null);
     }
 
     public RevertDiskOnlyVmSnapshotCommand(List<SnapshotObjectTO> snapshotObjectTos, String vmName, String vmUuid, boolean uefiEnabled, String nvramSnapshotPath) {
+        this(snapshotObjectTos, vmName, vmUuid, uefiEnabled, nvramSnapshotPath, null);
+    }
+
+    public RevertDiskOnlyVmSnapshotCommand(List<SnapshotObjectTO> snapshotObjectTos, String vmName, String vmUuid, boolean uefiEnabled, String nvramSnapshotPath,
+            String memorySnapshotPath) {
         super();
         this.snapshotObjectTos = snapshotObjectTos;
         this.vmName = vmName;
         this.vmUuid = vmUuid;
         this.uefiEnabled = uefiEnabled;
         this.nvramSnapshotPath = nvramSnapshotPath;
+        this.memorySnapshotPath = memorySnapshotPath;
     }
 
     public List<SnapshotObjectTO> getSnapshotObjectTos() {
@@ -62,6 +69,10 @@ public class RevertDiskOnlyVmSnapshotCommand extends Command {
 
     public String getNvramSnapshotPath() {
         return nvramSnapshotPath;
+    }
+
+    public String getMemorySnapshotPath() {
+        return memorySnapshotPath;
     }
 
     @Override

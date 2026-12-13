@@ -6923,6 +6923,48 @@ public class LibvirtComputingResourceTest {
         }
     }
 
+    @Test
+    public void ensureDeltaParentIsExclusiveActivatesParentOnBlockPools() {
+        KVMStoragePoolManager storagePoolManager = Mockito.mock(KVMStoragePoolManager.class);
+        KVMStoragePool pool = Mockito.mock(KVMStoragePool.class);
+        Mockito.doReturn(storagePoolManager).when(libvirtComputingResourceSpy).getStoragePoolMgr();
+        Mockito.when(storagePoolManager.usesBlockVmSnapshotDeltas(pool)).thenReturn(true);
+        Mockito.doNothing().when(libvirtComputingResourceSpy).activateExclusively("/dev/vg/parent");
+
+        libvirtComputingResourceSpy.ensureDeltaParentIsExclusive(pool, "/dev/vg/parent");
+
+        Mockito.verify(libvirtComputingResourceSpy).activateExclusively("/dev/vg/parent");
+    }
+
+    @Test
+    public void ensureDeltaParentIsExclusiveFailsWithClearErrorWhenParentIsHeldElsewhere() {
+        KVMStoragePoolManager storagePoolManager = Mockito.mock(KVMStoragePoolManager.class);
+        KVMStoragePool pool = Mockito.mock(KVMStoragePool.class);
+        Mockito.doReturn(storagePoolManager).when(libvirtComputingResourceSpy).getStoragePoolMgr();
+        Mockito.when(storagePoolManager.usesBlockVmSnapshotDeltas(pool)).thenReturn(true);
+        Mockito.doThrow(new CloudRuntimeException("lock held")).when(libvirtComputingResourceSpy).activateExclusively("/dev/vg/parent");
+
+        try {
+            libvirtComputingResourceSpy.ensureDeltaParentIsExclusive(pool, "/dev/vg/parent");
+            Assert.fail("Expected the merge to be refused.");
+        } catch (CloudRuntimeException e) {
+            Assert.assertTrue(e.getMessage().contains("lvchange -an /dev/vg/parent"));
+            Assert.assertTrue(e.getMessage().contains("lock held"));
+        }
+    }
+
+    @Test
+    public void ensureDeltaParentIsExclusiveDoesNothingOnFilePools() {
+        KVMStoragePoolManager storagePoolManager = Mockito.mock(KVMStoragePoolManager.class);
+        KVMStoragePool pool = Mockito.mock(KVMStoragePool.class);
+        Mockito.doReturn(storagePoolManager).when(libvirtComputingResourceSpy).getStoragePoolMgr();
+        Mockito.when(storagePoolManager.usesBlockVmSnapshotDeltas(pool)).thenReturn(false);
+
+        libvirtComputingResourceSpy.ensureDeltaParentIsExclusive(pool, "/dev/vg/parent");
+
+        Mockito.verify(libvirtComputingResourceSpy, Mockito.never()).activateExclusively(Mockito.anyString());
+    }
+
     @Test (expected = CloudRuntimeException.class)
     public void manuallyDeleteUnusedSnapshotFileTestLibvirtDoesNotSupportsFlagDeleteExceptionOnFileDeletionThrowsException() throws IOException {
         try (MockedStatic<Files> filesMockedStatic = Mockito.mockStatic(Files.class)) {

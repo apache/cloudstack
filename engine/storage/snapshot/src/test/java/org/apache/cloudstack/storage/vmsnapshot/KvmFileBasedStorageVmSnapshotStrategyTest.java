@@ -19,6 +19,9 @@
 package org.apache.cloudstack.storage.vmsnapshot;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.fail;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.mockito.ArgumentMatchers.any;
@@ -145,6 +148,94 @@ public class KvmFileBasedStorageVmSnapshotStrategyTest {
         method.invoke(strategy, vmSnapshot, Collections.emptyMap(), answer, userVm, vmSnapshotVO, 0L, null);
 
         verify(vmSnapshotDetailsDao).addDetail(42L, "kvmFileBasedStorageSnapshotNvram", "nvram/42.fd", false);
+    }
+
+    @Test
+    public void testProcessCreateVmSnapshotAnswerPersistsMemoryPath() throws Exception {
+        VMSnapshot vmSnapshot = mock(VMSnapshot.class);
+        CreateDiskOnlyVmSnapshotAnswer answer = mock(CreateDiskOnlyVmSnapshotAnswer.class);
+        UserVm userVm = mock(UserVm.class);
+        VMSnapshotVO vmSnapshotVO = mock(VMSnapshotVO.class);
+
+        when(vmSnapshot.getId()).thenReturn(42L);
+        when(vmSnapshot.getUuid()).thenReturn("vm-snapshot");
+        when(answer.getMapVolumeToSnapshotSize()).thenReturn(Collections.emptyMap());
+        when(answer.getMemorySnapshotPath()).thenReturn("memory/42.img");
+
+        Method method = KvmFileBasedStorageVmSnapshotStrategy.class.getDeclaredMethod("processCreateVmSnapshotAnswer", VMSnapshot.class, java.util.Map.class,
+                CreateDiskOnlyVmSnapshotAnswer.class, UserVm.class, VMSnapshotVO.class, long.class, VMSnapshotVO.class);
+        method.setAccessible(true);
+        method.invoke(strategy, vmSnapshot, Collections.emptyMap(), answer, userVm, vmSnapshotVO, 0L, null);
+
+        verify(vmSnapshotDetailsDao).addDetail(42L, "kvmFileBasedStorageSnapshotMemory", "memory/42.img", false);
+    }
+
+    @Test
+    public void testRevertVMSnapshotWithMemoryFailsForStoppedVm() {
+        UserVmVO userVm = mock(UserVmVO.class);
+        VMSnapshotVO vmSnapshot = mock(VMSnapshotVO.class);
+
+        when(vmSnapshot.getVmId()).thenReturn(10L);
+        when(vmSnapshot.getType()).thenReturn(VMSnapshot.Type.DiskAndMemory);
+        when(userVm.getState()).thenReturn(VirtualMachine.State.Stopped);
+        when(strategy.userVmDao.findById(10L)).thenReturn(userVm);
+
+        try {
+            strategy.revertVMSnapshot(vmSnapshot);
+            fail("Expected the revert to be refused.");
+        } catch (CloudRuntimeException e) {
+            assertEquals("VM must be running to revert a VM snapshot with memory.", e.getMessage());
+        }
+    }
+
+    @Test
+    public void testDeleteSidecarsIfNeededPassesMemoryPathToAgentCommand() {
+        long hostId = 40L;
+
+        VMSnapshotVO vmSnapshot = mock(VMSnapshotVO.class);
+        VMSnapshotDetailsVO memoryDetail = new VMSnapshotDetailsVO(20L, "kvmFileBasedStorageSnapshotMemory", "memory/20.img", false);
+        PrimaryDataStoreTO primaryDataStore = mock(PrimaryDataStoreTO.class);
+
+        when(vmSnapshot.getId()).thenReturn(20L);
+        when(vmSnapshot.getUuid()).thenReturn("vm-snapshot");
+        when(vmSnapshotDetailsDao.findDetail(20L, "kvmFileBasedStorageSnapshotMemory")).thenReturn(memoryDetail);
+        when(agentMgr.easySend(eq(hostId), any())).thenReturn(new Answer(null, true, null));
+
+        strategy.deleteNvramSnapshotIfNeeded(vmSnapshot, hostId, primaryDataStore);
+
+        verify(agentMgr).easySend(eq(hostId), argThat(command -> command instanceof DeleteDiskOnlyVmSnapshotCommand
+                && "memory/20.img".equals(((DeleteDiskOnlyVmSnapshotCommand) command).getMemorySnapshotPath())
+                && ((DeleteDiskOnlyVmSnapshotCommand) command).getNvramSnapshotPath() == null));
+    }
+
+    @Test
+    public void testHasInternalMemorySnapshotIgnoresFileBasedMemorySnapshots() {
+        VMSnapshotVO fileBased = mock(VMSnapshotVO.class);
+        VMSnapshotVO internal = mock(VMSnapshotVO.class);
+        VMSnapshotVO beingCreated = mock(VMSnapshotVO.class);
+        when(fileBased.getId()).thenReturn(1L);
+        when(internal.getId()).thenReturn(2L);
+        when(beingCreated.getId()).thenReturn(3L);
+        when(fileBased.getState()).thenReturn(VMSnapshot.State.Ready);
+        when(internal.getState()).thenReturn(VMSnapshot.State.Ready);
+        when(beingCreated.getState()).thenReturn(VMSnapshot.State.Allocated);
+        when(vmSnapshotDetailsDao.findDetails(3L, "kvmFileBasedStorageSnapshot")).thenReturn(Collections.emptyList());
+        when(vmSnapshotDetailsDao.findDetails(1L, "kvmFileBasedStorageSnapshot")).thenReturn(List.of(new VMSnapshotDetailsVO(1L, "kvmFileBasedStorageSnapshot", "1", true)));
+        when(vmSnapshotDetailsDao.findDetails(2L, "kvmFileBasedStorageSnapshot")).thenReturn(Collections.emptyList());
+
+        when(vmSnapshotDao.findByVmAndByType(10L, VMSnapshot.Type.DiskAndMemory)).thenReturn(List.of(fileBased, beingCreated));
+        assertFalse(strategy.hasInternalMemorySnapshot(10L));
+
+        when(vmSnapshotDao.findByVmAndByType(10L, VMSnapshot.Type.DiskAndMemory)).thenReturn(List.of(fileBased, internal));
+        assertTrue(strategy.hasInternalMemorySnapshot(10L));
+    }
+
+    @Test
+    public void testIsExternalMemorySnapshotSupportedRequiresARunningVmAndTheZoneSetting() {
+        VirtualMachine stopped = mock(VirtualMachine.class);
+        when(stopped.getState()).thenReturn(VirtualMachine.State.Stopped);
+
+        assertFalse(strategy.isExternalMemorySnapshotSupported(stopped));
     }
 
     @Test

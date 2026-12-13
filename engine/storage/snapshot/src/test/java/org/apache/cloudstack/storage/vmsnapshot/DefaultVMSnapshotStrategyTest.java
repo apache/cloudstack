@@ -136,6 +136,28 @@ public class DefaultVMSnapshotStrategyTest {
     }
 
     @Test
+    public void testCanHandleVMOnClvmNgStorageCantHandleInAnyState() {
+        for (State state : List.of(State.Running, State.Stopped)) {
+            Long vmId = 1L;
+            VMSnapshot vmSnapshot = Mockito.mock(VMSnapshot.class);
+            Mockito.when(vmSnapshot.getVmId()).thenReturn(vmId);
+
+            UserVmVO vm = Mockito.mock(UserVmVO.class);
+            Mockito.when(vm.getId()).thenReturn(vmId);
+            Mockito.when(vm.getState()).thenReturn(state);
+            Mockito.when(userVmDao.findById(vmId)).thenReturn(vm);
+            VolumeVO volume = createVolume(vmId, 1L);
+            StoragePoolVO clvmNgPool = createStoragePool("clvm-ng-pool", Storage.StoragePoolType.CLVM_NG);
+            Mockito.when(volumeDao.findByInstance(vmId)).thenReturn(List.of(volume));
+            Mockito.when(primaryDataStoreDao.findById(1L)).thenReturn(clvmNgPool);
+
+            Assert.assertEquals("Internal snapshots must not be taken on CLVM_NG for a " + state + " VM",
+                    StrategyPriority.CANT_HANDLE, defaultVMSnapshotStrategy.canHandle(vmSnapshot));
+            Assert.assertEquals(StrategyPriority.CANT_HANDLE, defaultVMSnapshotStrategy.canHandle(vmId, null, true));
+        }
+    }
+
+    @Test
     public void testCanHandleStoppedVMOnClvmStorageCanHandle() {
         Long vmId = 1L;
         VMSnapshot vmSnapshot = Mockito.mock(VMSnapshot.class);

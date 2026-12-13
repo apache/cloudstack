@@ -28,10 +28,9 @@ import com.cloud.resource.CommandWrapper;
 import com.cloud.resource.ResourceWrapper;
 import org.apache.cloudstack.storage.to.SnapshotObjectTO;
 import org.apache.cloudstack.storage.to.VolumeObjectTO;
-import org.apache.cloudstack.utils.qemu.QemuImg;
 import org.apache.cloudstack.utils.qemu.QemuImgException;
-import org.apache.cloudstack.utils.qemu.QemuImgFile;
 import org.apache.commons.lang3.StringUtils;
+import org.libvirt.Domain;
 import org.libvirt.LibvirtException;
 
 import java.io.IOException;
@@ -42,8 +41,11 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import com.cloud.storage.Volume;
+import com.cloud.utils.script.OutputInterpreter;
+import com.cloud.utils.script.Script;
 
 @ResourceWrapper(handles = RevertDiskOnlyVmSnapshotCommand.class)
 public class LibvirtRevertDiskOnlyVMSnapshotCommandWrapper extends CommandWrapper<RevertDiskOnlyVmSnapshotCommand, Answer, LibvirtComputingResource> {
@@ -66,19 +68,14 @@ public class LibvirtRevertDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
                 KVMStoragePool kvmStoragePool = libvirtUtilitiesHelper.getPrimaryPoolFromDataTo(snapshotObjectTo, storagePoolMgr);
 
                 String deltaPath = libvirtUtilitiesHelper.generateUUIDName();
-                String deltaFullPath = kvmStoragePool.getLocalPathFor(deltaPath);
-                QemuImgFile newDelta = new QemuImgFile(deltaFullPath, QemuImg.PhysicalDiskFormat.QCOW2);
-
                 String snapshotFullPath = kvmStoragePool.getLocalPathFor(snapshotObjectTo.getPath());
-                QemuImgFile currentDelta = new QemuImgFile(snapshotFullPath, QemuImg.PhysicalDiskFormat.QCOW2);
-
-                QemuImg qemuImg = new QemuImg(0);
 
                 logger.debug("Creating new delta for volume [{}] as part of the disk-only VM snapshot revert process for VM [{}].", snapshotObjectTo.getVolume().getUuid(), vmName);
-                qemuImg.create(newDelta, currentDelta);
+                storagePoolMgr.createVmSnapshotDelta(kvmStoragePool, deltaPath, snapshotFullPath);
                 snapshotToNewDeltaPath.put(snapshotObjectTo, deltaPath);
             }
             restoreNvramIfNeeded(cmd, resource, rootVolumeSnapshot, storagePoolMgr);
+            restoreMemoryStateIfNeeded(cmd, resource, snapshotToNewDeltaPath, rootVolumeSnapshot, storagePoolMgr);
         } catch (LibvirtException | QemuImgException | IOException e) {
             logger.error("Exception while reverting disk-only VM snapshot for VM [{}]. Deleting leftover deltas.", vmName, e);
             for (SnapshotObjectTO snapshotObjectTo : snapshotObjectTos) {
@@ -90,7 +87,7 @@ public class LibvirtRevertDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
 
                 KVMStoragePool kvmStoragePool = libvirtUtilitiesHelper.getPrimaryPoolFromDataTo(snapshotObjectTo, storagePoolMgr);
                 try {
-                    Files.deleteIfExists(Path.of(kvmStoragePool.getLocalPathFor(newPath)));
+                    storagePoolMgr.deleteVmSnapshotDelta(kvmStoragePool, newPath);
                 } catch (IOException ex) {
                     logger.warn("Tried to delete leftover snapshot at [{}] failed.", newPath, ex);
                 }
@@ -105,7 +102,7 @@ public class LibvirtRevertDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
             KVMStoragePool kvmStoragePool = libvirtUtilitiesHelper.getPrimaryPoolFromDataTo(snapshotObjectTo, storagePoolMgr);
 
             try {
-                Files.deleteIfExists(Path.of(kvmStoragePool.getLocalPathFor(volumeObjectTo.getPath())));
+                storagePoolMgr.deleteVmSnapshotDelta(kvmStoragePool, volumeObjectTo.getPath());
             } catch (IOException ex) {
                 logger.warn("Got an error while trying to delete old volume delta [{}], there might be trash on storage [{}].", volumeObjectTo.getPath(),
                         kvmStoragePool.getUuid());
@@ -115,6 +112,79 @@ public class LibvirtRevertDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
         }
 
         return new RevertDiskOnlyVmSnapshotAnswer(cmd, volumeObjectTos);
+    }
+
+    /**
+     * Brings a running VM back to the memory snapshot: the domain is stopped and restored from the memory image, with its disks pointed at the new deltas.
+     */
+    protected void restoreMemoryStateIfNeeded(RevertDiskOnlyVmSnapshotCommand cmd, LibvirtComputingResource resource, Map<SnapshotObjectTO, String> snapshotToNewDeltaPath,
+            SnapshotObjectTO rootVolumeSnapshot, KVMStoragePoolManager storagePoolMgr) throws IOException, LibvirtException {
+        if (StringUtils.isBlank(cmd.getMemorySnapshotPath())) {
+            return;
+        }
+
+        KVMStoragePool rootPool = resource.getLibvirtUtilitiesHelper().getPrimaryPoolFromDataTo(rootVolumeSnapshot, storagePoolMgr);
+        String memoryDevicePath = storagePoolMgr.activateVmSnapshotMemoryFile(rootPool, cmd.getMemorySnapshotPath());
+        try {
+            String domainXml = readSavedImageXml(memoryDevicePath);
+            for (Map.Entry<SnapshotObjectTO, String> snapshotAndNewDelta : snapshotToNewDeltaPath.entrySet()) {
+                KVMStoragePool pool = resource.getLibvirtUtilitiesHelper().getPrimaryPoolFromDataTo(snapshotAndNewDelta.getKey(), storagePoolMgr);
+                domainXml = replaceDiskPath(domainXml, pool.getLocalPathFor(snapshotAndNewDelta.getKey().getPath()), pool.getLocalPathFor(snapshotAndNewDelta.getValue()));
+            }
+            Path domainXmlFile = Files.createTempFile("vm-snapshot-restore-", ".xml");
+            try {
+                Files.writeString(domainXmlFile, domainXml);
+                destroyDomainIfRunning(resource, cmd.getVmName());
+                restoreDomain(memoryDevicePath, domainXmlFile);
+            } finally {
+                Files.deleteIfExists(domainXmlFile);
+            }
+        } finally {
+            try {
+                storagePoolMgr.releaseVmSnapshotMemoryFile(rootPool, cmd.getMemorySnapshotPath());
+            } catch (IOException | RuntimeException e) {
+                logger.warn("Could not deactivate the memory image [{}] after restoring VM [{}].", cmd.getMemorySnapshotPath(), cmd.getVmName(), e);
+            }
+        }
+    }
+
+    protected String readSavedImageXml(String memoryDevicePath) throws IOException {
+        Script dumpXml = new Script("virsh", 60000, logger);
+        dumpXml.add("save-image-dumpxml", memoryDevicePath);
+        OutputInterpreter.AllLinesParser parser = new OutputInterpreter.AllLinesParser();
+        String result = dumpXml.execute(parser);
+        if (result != null || StringUtils.isBlank(parser.getLines())) {
+            throw new IOException(String.format("Unable to read the domain definition of the memory image [%s]: %s", memoryDevicePath, result));
+        }
+        return parser.getLines();
+    }
+
+    protected String replaceDiskPath(String domainXml, String snapshotLayerPath, String newDeltaPath) throws IOException {
+        if (!domainXml.contains(snapshotLayerPath)) {
+            throw new IOException(String.format("The memory image does not reference the snapshot layer [%s]; it does not belong to this snapshot.", snapshotLayerPath));
+        }
+        return domainXml.replace(snapshotLayerPath, newDeltaPath);
+    }
+
+    protected void destroyDomainIfRunning(LibvirtComputingResource resource, String vmName) throws LibvirtException {
+        Domain domain = resource.getDomain(resource.getLibvirtUtilitiesHelper().getConnection(), vmName);
+        if (domain == null) {
+            return;
+        }
+        try {
+            domain.destroy();
+        } finally {
+            domain.free();
+        }
+    }
+
+    protected void restoreDomain(String memoryDevicePath, Path domainXmlFile) throws IOException {
+        Script restore = new Script("virsh", 300000, logger);
+        restore.add("restore", memoryDevicePath, "--xml", domainXmlFile.toString());
+        String result = restore.execute();
+        if (result != null) {
+            throw new IOException(String.format("Unable to restore the VM from the memory image [%s]: %s", memoryDevicePath, result));
+        }
     }
 
     protected SnapshotObjectTO getRootVolumeSnapshot(List<SnapshotObjectTO> snapshotObjectTos) {
@@ -161,7 +231,11 @@ public class LibvirtRevertDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
             throw new IOException(String.format("Unable to find the UEFI NVRAM snapshot [%s] for VM [%s].", cmd.getNvramSnapshotPath(), cmd.getVmName()));
         }
 
-        replaceNvramAtomically(snapshotNvramPath, Path.of(activeNvramPath));
+        try {
+            replaceNvramAtomically(snapshotNvramPath, Path.of(activeNvramPath));
+        } finally {
+            storagePoolMgr.releaseVmSnapshotSidecarPath(resource.getLibvirtUtilitiesHelper().getPrimaryPoolFromDataTo(rootVolumeSnapshot, storagePoolMgr), snapshotNvramPath);
+        }
     }
 
     protected void replaceNvramAtomically(Path snapshotNvramPath, Path activeNvramPath) throws IOException {
@@ -198,6 +272,6 @@ public class LibvirtRevertDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
         }
 
         KVMStoragePool storagePool = resource.getLibvirtUtilitiesHelper().getPrimaryPoolFromDataTo(rootVolumeSnapshot, storagePoolMgr);
-        return Path.of(storagePool.getLocalPathFor(nvramSnapshotPath));
+        return storagePoolMgr.getVmSnapshotSidecarPath(storagePool, nvramSnapshotPath);
     }
 }

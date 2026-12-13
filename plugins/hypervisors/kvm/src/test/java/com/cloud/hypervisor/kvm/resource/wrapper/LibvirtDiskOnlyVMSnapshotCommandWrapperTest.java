@@ -25,6 +25,7 @@ import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -35,6 +36,7 @@ import static org.mockito.Mockito.when;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -63,11 +65,30 @@ import com.cloud.vm.VirtualMachine;
 
 public class LibvirtDiskOnlyVMSnapshotCommandWrapperTest {
 
+    private void stubFileSidecars(KVMStoragePoolManager storagePoolManager) throws IOException {
+        when(storagePoolManager.getVmSnapshotSidecarPath(any(), anyString())).thenAnswer(invocation -> sidecarPath(invocation.getArgument(0), invocation.getArgument(1)));
+        doAnswer(invocation -> {
+            Path target = sidecarPath(invocation.getArgument(0), invocation.getArgument(1));
+            Files.createDirectories(target.getParent());
+            Files.copy((Path) invocation.getArgument(2), target, StandardCopyOption.REPLACE_EXISTING);
+            return null;
+        }).when(storagePoolManager).saveVmSnapshotSidecar(any(), anyString(), any());
+        doAnswer(invocation -> {
+            Files.deleteIfExists(sidecarPath(invocation.getArgument(0), invocation.getArgument(1)));
+            return null;
+        }).when(storagePoolManager).deleteVmSnapshotSidecar(any(), anyString());
+    }
+
+    private Path sidecarPath(KVMStoragePool pool, String relativePath) {
+        return Path.of(pool.getLocalPathFor(relativePath));
+    }
+
     @Test
     public void testBackupNvramIfNeededCopiesActiveNvram() throws Exception {
         LibvirtCreateDiskOnlyVMSnapshotCommandWrapper wrapper = new LibvirtCreateDiskOnlyVMSnapshotCommandWrapper();
         LibvirtComputingResource resource = mock(LibvirtComputingResource.class);
         KVMStoragePoolManager storagePoolManager = mock(KVMStoragePoolManager.class);
+        stubFileSidecars(storagePoolManager);
         KVMStoragePool storagePool = mock(KVMStoragePool.class);
         VMSnapshotTO vmSnapshotTO = mock(VMSnapshotTO.class);
         PrimaryDataStoreTO dataStoreTO = mock(PrimaryDataStoreTO.class);
@@ -146,6 +167,7 @@ public class LibvirtDiskOnlyVMSnapshotCommandWrapperTest {
         LibvirtComputingResource resource = mock(LibvirtComputingResource.class);
         LibvirtUtilitiesHelper libvirtUtilitiesHelper = mock(LibvirtUtilitiesHelper.class);
         KVMStoragePoolManager storagePoolManager = mock(KVMStoragePoolManager.class);
+        stubFileSidecars(storagePoolManager);
         KVMStoragePool storagePool = mock(KVMStoragePool.class);
         RevertDiskOnlyVmSnapshotCommand command = mock(RevertDiskOnlyVmSnapshotCommand.class);
         SnapshotObjectTO rootSnapshot = mock(SnapshotObjectTO.class);
@@ -173,6 +195,7 @@ public class LibvirtDiskOnlyVMSnapshotCommandWrapperTest {
         LibvirtComputingResource resource = mock(LibvirtComputingResource.class);
         LibvirtUtilitiesHelper libvirtUtilitiesHelper = mock(LibvirtUtilitiesHelper.class);
         KVMStoragePoolManager storagePoolManager = mock(KVMStoragePoolManager.class);
+        stubFileSidecars(storagePoolManager);
         KVMStoragePool storagePool = mock(KVMStoragePool.class);
         RevertDiskOnlyVmSnapshotCommand command = mock(RevertDiskOnlyVmSnapshotCommand.class);
         SnapshotObjectTO rootSnapshot = mock(SnapshotObjectTO.class);
@@ -203,6 +226,7 @@ public class LibvirtDiskOnlyVMSnapshotCommandWrapperTest {
         LibvirtComputingResource resource = mock(LibvirtComputingResource.class);
         LibvirtUtilitiesHelper libvirtUtilitiesHelper = mock(LibvirtUtilitiesHelper.class);
         KVMStoragePoolManager storagePoolManager = mock(KVMStoragePoolManager.class);
+        stubFileSidecars(storagePoolManager);
         KVMStoragePool storagePool = mock(KVMStoragePool.class);
         RevertDiskOnlyVmSnapshotCommand command = mock(RevertDiskOnlyVmSnapshotCommand.class);
         SnapshotObjectTO rootSnapshot = mock(SnapshotObjectTO.class);
@@ -238,6 +262,7 @@ public class LibvirtDiskOnlyVMSnapshotCommandWrapperTest {
         LibvirtComputingResource resource = mock(LibvirtComputingResource.class);
         LibvirtUtilitiesHelper libvirtUtilitiesHelper = mock(LibvirtUtilitiesHelper.class);
         KVMStoragePoolManager storagePoolManager = mock(KVMStoragePoolManager.class);
+        stubFileSidecars(storagePoolManager);
         KVMStoragePool storagePool = mock(KVMStoragePool.class);
         RevertDiskOnlyVmSnapshotCommand command = mock(RevertDiskOnlyVmSnapshotCommand.class);
         SnapshotObjectTO rootSnapshot = mock(SnapshotObjectTO.class);
@@ -266,11 +291,93 @@ public class LibvirtDiskOnlyVMSnapshotCommandWrapperTest {
     }
 
     @Test
+    public void testGetFlagsToUseForRunningVmSnapshotCreationForMemorySnapshotKeepsMemoryAndIgnoresQuiesce() {
+        LibvirtCreateDiskOnlyVMSnapshotCommandWrapper wrapper = new LibvirtCreateDiskOnlyVMSnapshotCommandWrapper();
+        VMSnapshotTO target = mock(VMSnapshotTO.class);
+        when(target.getQuiescevm()).thenReturn(true);
+
+        int flags = wrapper.getFlagsToUseForRunningVmSnapshotCreation(target, false, true, true);
+
+        assertEquals(0, flags & Domain.SnapshotCreateFlags.DISK_ONLY);
+        assertEquals(0, flags & Domain.SnapshotCreateFlags.QUIESCE);
+        assertTrue((flags & Domain.SnapshotCreateFlags.REUSE_EXT) != 0);
+        assertTrue((flags & Domain.SnapshotCreateFlags.ATOMIC) != 0);
+    }
+
+    @Test
+    public void testMemorySnapshotLeavesPausingAndFreezingToLibvirt() {
+        LibvirtCreateDiskOnlyVMSnapshotCommandWrapper wrapper = new LibvirtCreateDiskOnlyVMSnapshotCommandWrapper();
+        CreateDiskOnlyVmSnapshotCommand command = mock(CreateDiskOnlyVmSnapshotCommand.class);
+        VMSnapshotTO target = mock(VMSnapshotTO.class);
+        when(command.getTarget()).thenReturn(target);
+        when(target.getQuiescevm()).thenReturn(true);
+        when(command.isUefiEnabled()).thenReturn(true);
+        when(command.isSnapshotMemory()).thenReturn(true);
+
+        assertFalse(wrapper.shouldSuspendVmForSnapshot(command));
+        assertFalse(wrapper.shouldFreezeVmFilesystemsForSnapshot(command));
+    }
+
+    @Test
+    public void testGetMemorySnapshotRelativePathIsDistinctFromTheNvramPath() {
+        LibvirtCreateDiskOnlyVMSnapshotCommandWrapper wrapper = new LibvirtCreateDiskOnlyVMSnapshotCommandWrapper();
+
+        assertEquals(".cloudstack-vm-snapshot-memory/7.img", wrapper.getMemorySnapshotRelativePath(7L));
+        assertEquals(".cloudstack-vm-snapshot-nvram/7.fd", wrapper.getNvramSnapshotRelativePath(7L));
+    }
+
+    @Test
+    public void testReplaceDiskPathPointsTheRestoredDomainAtTheNewDelta() throws Exception {
+        LibvirtRevertDiskOnlyVMSnapshotCommandWrapper wrapper = new LibvirtRevertDiskOnlyVMSnapshotCommandWrapper();
+        String xml = "<disk><source dev='/dev/vg/frozen'/></disk>";
+
+        assertEquals("<disk><source dev='/dev/vg/delta'/></disk>", wrapper.replaceDiskPath(xml, "/dev/vg/frozen", "/dev/vg/delta"));
+    }
+
+    @Test(expected = IOException.class)
+    public void testReplaceDiskPathRefusesAMemoryImageThatDoesNotBelongToTheSnapshot() throws Exception {
+        new LibvirtRevertDiskOnlyVMSnapshotCommandWrapper().replaceDiskPath("<disk><source dev='/dev/vg/other'/></disk>", "/dev/vg/frozen", "/dev/vg/delta");
+    }
+
+    @Test
+    public void testRestoreMemoryStateIsSkippedForSnapshotsWithoutMemory() throws Exception {
+        LibvirtRevertDiskOnlyVMSnapshotCommandWrapper wrapper = new LibvirtRevertDiskOnlyVMSnapshotCommandWrapper();
+        RevertDiskOnlyVmSnapshotCommand command = mock(RevertDiskOnlyVmSnapshotCommand.class);
+        KVMStoragePoolManager storagePoolManager = mock(KVMStoragePoolManager.class);
+        when(command.getMemorySnapshotPath()).thenReturn(null);
+
+        wrapper.restoreMemoryStateIfNeeded(command, mock(LibvirtComputingResource.class), new java.util.HashMap<>(), mock(SnapshotObjectTO.class), storagePoolManager);
+
+        org.mockito.Mockito.verifyNoInteractions(storagePoolManager);
+    }
+
+    @Test
+    public void testDeleteMemorySnapshotIfNeededDeletesTheMemoryLv() throws Exception {
+        LibvirtDeleteDiskOnlyVMSnapshotCommandWrapper wrapper = new LibvirtDeleteDiskOnlyVMSnapshotCommandWrapper();
+        LibvirtComputingResource resource = mock(LibvirtComputingResource.class);
+        KVMStoragePoolManager storagePoolManager = mock(KVMStoragePoolManager.class);
+        KVMStoragePool storagePool = mock(KVMStoragePool.class);
+        DeleteDiskOnlyVmSnapshotCommand command = mock(DeleteDiskOnlyVmSnapshotCommand.class);
+        PrimaryDataStoreTO dataStore = mock(PrimaryDataStoreTO.class);
+
+        when(command.getMemorySnapshotPath()).thenReturn(".cloudstack-vm-snapshot-memory/7.img");
+        when(command.getPrimaryDataStore()).thenReturn(dataStore);
+        when(dataStore.getPoolType()).thenReturn(com.cloud.storage.Storage.StoragePoolType.CLVM_NG);
+        when(dataStore.getUuid()).thenReturn("pool-uuid");
+        when(storagePoolManager.getStoragePool(com.cloud.storage.Storage.StoragePoolType.CLVM_NG, "pool-uuid")).thenReturn(storagePool);
+
+        wrapper.deleteMemorySnapshotIfNeeded(command, resource, storagePoolManager, List.<DataTO>of());
+
+        verify(storagePoolManager).deleteVmSnapshotSidecar(storagePool, ".cloudstack-vm-snapshot-memory/7.img");
+    }
+
+    @Test
     public void testDeleteNvramSnapshotIfNeededDeletesSidecar() throws Exception {
         LibvirtDeleteDiskOnlyVMSnapshotCommandWrapper wrapper = new LibvirtDeleteDiskOnlyVMSnapshotCommandWrapper();
         LibvirtComputingResource resource = mock(LibvirtComputingResource.class);
         LibvirtUtilitiesHelper libvirtUtilitiesHelper = mock(LibvirtUtilitiesHelper.class);
         KVMStoragePoolManager storagePoolManager = mock(KVMStoragePoolManager.class);
+        stubFileSidecars(storagePoolManager);
         KVMStoragePool storagePool = mock(KVMStoragePool.class);
         DeleteDiskOnlyVmSnapshotCommand command = mock(DeleteDiskOnlyVmSnapshotCommand.class);
         SnapshotObjectTO rootSnapshot = mock(SnapshotObjectTO.class);
@@ -299,6 +406,7 @@ public class LibvirtDiskOnlyVMSnapshotCommandWrapperTest {
         LibvirtDeleteDiskOnlyVMSnapshotCommandWrapper wrapper = new LibvirtDeleteDiskOnlyVMSnapshotCommandWrapper();
         LibvirtComputingResource resource = mock(LibvirtComputingResource.class);
         KVMStoragePoolManager storagePoolManager = mock(KVMStoragePoolManager.class);
+        stubFileSidecars(storagePoolManager);
         KVMStoragePool storagePool = mock(KVMStoragePool.class);
         DeleteDiskOnlyVmSnapshotCommand command = mock(DeleteDiskOnlyVmSnapshotCommand.class);
         PrimaryDataStoreTO primaryDataStoreTO = mock(PrimaryDataStoreTO.class);
@@ -383,13 +491,22 @@ public class LibvirtDiskOnlyVMSnapshotCommandWrapperTest {
     }
 
     @Test
+    public void testGetFlagsToUseForRunningVmSnapshotCreationReusesExternalFilesForBlockDeltas() {
+        LibvirtCreateDiskOnlyVMSnapshotCommandWrapper wrapper = new LibvirtCreateDiskOnlyVMSnapshotCommandWrapper();
+        VMSnapshotTO target = mock(VMSnapshotTO.class);
+
+        assertTrue((wrapper.getFlagsToUseForRunningVmSnapshotCreation(target, false, true, false) & Domain.SnapshotCreateFlags.REUSE_EXT) != 0);
+        assertEquals(0, wrapper.getFlagsToUseForRunningVmSnapshotCreation(target, false, false, false) & Domain.SnapshotCreateFlags.REUSE_EXT);
+    }
+
+    @Test
     public void testGetFlagsToUseForRunningVmSnapshotCreationOmitsLibvirtQuiesceWhenAlreadyFrozen() {
         LibvirtCreateDiskOnlyVMSnapshotCommandWrapper wrapper = new LibvirtCreateDiskOnlyVMSnapshotCommandWrapper();
         VMSnapshotTO target = mock(VMSnapshotTO.class);
 
         when(target.getQuiescevm()).thenReturn(true);
 
-        int flags = wrapper.getFlagsToUseForRunningVmSnapshotCreation(target, true);
+        int flags = wrapper.getFlagsToUseForRunningVmSnapshotCreation(target, true, false, false);
 
         assertEquals(0, flags & Domain.SnapshotCreateFlags.QUIESCE);
         assertTrue((flags & Domain.SnapshotCreateFlags.DISK_ONLY) != 0);
@@ -638,7 +755,7 @@ public class LibvirtDiskOnlyVMSnapshotCommandWrapperTest {
         when(resource.getDisks(connect, "vm-name")).thenReturn(List.of());
         when(resource.getDomain(connect, "vm-name")).thenReturn(domain);
         doThrow(mock(org.libvirt.LibvirtException.class)).when(domain).snapshotCreateXML(anyString(), anyInt());
-        doReturn(new Pair<>("<domainsnapshot/>", Collections.emptyMap())).when(resource).createSnapshotXmlAndNewVolumePathMap(any(), any(), any());
+        doReturn(new Pair<>("<domainsnapshot/>", Collections.emptyMap())).when(resource).createSnapshotXmlAndNewVolumePathMap(any(), any(), any(), any());
 
         CreateDiskOnlyVmSnapshotAnswer answer = (CreateDiskOnlyVmSnapshotAnswer) wrapper.takeDiskOnlyVmSnapshotOfRunningVm(command, resource);
 
@@ -702,7 +819,7 @@ public class LibvirtDiskOnlyVMSnapshotCommandWrapperTest {
         when(libvirtUtilitiesHelper.getConnection()).thenReturn(connect);
         when(resource.getDisks(connect, "vm-name")).thenReturn(List.of());
         when(resource.getDomain(connect, "vm-name")).thenReturn(domain);
-        doReturn(new Pair<>("<domainsnapshot/>", Collections.emptyMap())).when(resource).createSnapshotXmlAndNewVolumePathMap(any(), any(), any());
+        doReturn(new Pair<>("<domainsnapshot/>", Collections.emptyMap())).when(resource).createSnapshotXmlAndNewVolumePathMap(any(), any(), any(), any());
 
         CreateDiskOnlyVmSnapshotAnswer answer = (CreateDiskOnlyVmSnapshotAnswer) wrapper.takeDiskOnlyVmSnapshotOfRunningVm(command, resource);
 
@@ -763,7 +880,7 @@ public class LibvirtDiskOnlyVMSnapshotCommandWrapperTest {
         when(libvirtUtilitiesHelper.getConnection()).thenReturn(connect);
         when(resource.getDisks(connect, "vm-name")).thenReturn(List.of());
         when(resource.getDomain(connect, "vm-name")).thenReturn(domain);
-        doReturn(new Pair<>("<domainsnapshot/>", Collections.emptyMap())).when(resource).createSnapshotXmlAndNewVolumePathMap(any(), any(), any());
+        doReturn(new Pair<>("<domainsnapshot/>", Collections.emptyMap())).when(resource).createSnapshotXmlAndNewVolumePathMap(any(), any(), any(), any());
 
         CreateDiskOnlyVmSnapshotAnswer answer = (CreateDiskOnlyVmSnapshotAnswer) wrapper.takeDiskOnlyVmSnapshotOfRunningVm(command, resource);
 
