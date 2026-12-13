@@ -77,10 +77,14 @@ import org.apache.cloudstack.hypervisor.lxd.client.LxdClient;
 import org.apache.cloudstack.hypervisor.lxd.storage.LxdStorageAdaptor;
 import org.apache.cloudstack.storage.command.AttachAnswer;
 import org.apache.cloudstack.storage.command.AttachCommand;
+import org.apache.cloudstack.storage.command.CopyCmdAnswer;
+import org.apache.cloudstack.storage.command.CopyCommand;
 import org.apache.cloudstack.storage.command.CreateObjectAnswer;
 import org.apache.cloudstack.storage.command.CreateObjectCommand;
 import org.apache.cloudstack.storage.command.DettachAnswer;
 import org.apache.cloudstack.storage.command.DettachCommand;
+import org.apache.cloudstack.storage.to.TemplateObjectTO;
+import org.apache.cloudstack.storage.to.VolumeObjectTO;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -221,6 +225,8 @@ public class LxdResource extends ServerResourceBase implements ServerResource {
             return execute((DettachCommand) cmd);
         } else if (cmd instanceof CreateObjectCommand) {
             return execute((CreateObjectCommand) cmd);
+        } else if (cmd instanceof CopyCommand) {
+            return execute((CopyCommand) cmd);
         } else if (cmd instanceof GetStorageStatsCommand) {
             return execute((GetStorageStatsCommand) cmd);
         } else if (cmd instanceof CreateStoragePoolCommand) {
@@ -231,6 +237,31 @@ public class LxdResource extends ServerResourceBase implements ServerResource {
             return execute((SecurityGroupRulesCmd) cmd);
         }
         return Answer.createUnsupportedCommandAnswer(cmd);
+    }
+
+    private Answer execute(CopyCommand cmd) {
+        DataTO srcTO = cmd.getSrcTO();
+        DataTO destTO = cmd.getDestTO();
+        s_logger.info("Executing CopyCommand from {} to {}",
+                srcTO != null ? srcTO.getPath() : "null",
+                destTO != null ? destTO.getObjectType() : "null");
+        if (destTO instanceof TemplateObjectTO) {
+            TemplateObjectTO destTemplate = new TemplateObjectTO();
+            destTemplate.setPath(srcTO != null ? srcTO.getPath() : destTO.getPath());
+            destTemplate.setSize(((TemplateObjectTO) destTO).getSize());
+            return new CopyCmdAnswer(destTemplate);
+        }
+        if (destTO instanceof VolumeObjectTO) {
+            VolumeObjectTO srcVol = (VolumeObjectTO) destTO;
+            VolumeObjectTO destVol = new VolumeObjectTO();
+            String volName = (srcTO != null && StringUtils.isNotBlank(srcTO.getPath()))
+                    ? srcTO.getPath()
+                    : (StringUtils.isNotBlank(srcVol.getUuid()) ? srcVol.getUuid() : srcVol.getName());
+            destVol.setPath(volName);
+            destVol.setSize(srcVol.getSize());
+            return new CopyCmdAnswer(destVol);
+        }
+        return new CopyCmdAnswer(destTO);
     }
 
     private Answer execute(GetVncPortCommand cmd) {

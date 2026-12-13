@@ -96,9 +96,30 @@ public class LxdStorageAdaptor {
         }
     }
 
+    public static String normalizePoolName(String rawName) {
+        if (StringUtils.isBlank(rawName)) {
+            return "default";
+        }
+        String trimmed = rawName.trim().replaceAll("/+$", "");
+        int lastSlash = trimmed.lastIndexOf('/');
+        String candidate = lastSlash >= 0 ? trimmed.substring(lastSlash + 1) : trimmed;
+        return StringUtils.isNotBlank(candidate) ? candidate : "default";
+    }
+
+    public static String normalizeDriver(String rawDriver, String fallbackDriver) {
+        if (StringUtils.isBlank(rawDriver)) {
+            return StringUtils.isNotBlank(fallbackDriver) ? fallbackDriver : "dir";
+        }
+        String lower = rawDriver.trim().toLowerCase();
+        if ("sharedmountpoint".equals(lower) || "filesystem".equals(lower) || "networkfilesystem".equals(lower)) {
+            return StringUtils.isNotBlank(fallbackDriver) ? fallbackDriver : "dir";
+        }
+        return lower;
+    }
+
     public boolean createPool(String name, String driver, String source) {
-        String targetPool = StringUtils.isNotBlank(name) ? name : poolName;
-        String targetDriver = StringUtils.isNotBlank(driver) ? driver : poolType;
+        String targetPool = normalizePoolName(StringUtils.isNotBlank(name) ? name : poolName);
+        String targetDriver = normalizeDriver(driver, poolType);
         s_logger.info("Creating LXD storage pool '{}' (driver: {}, source: {})", targetPool, targetDriver, source);
         if (client != null && client.isRemoteRestMode()) {
             return client.createStoragePool(targetPool, targetDriver, source);
@@ -110,7 +131,7 @@ public class LxdStorageAdaptor {
     }
 
     public boolean deletePool(String name) {
-        String targetPool = StringUtils.isNotBlank(name) ? name : poolName;
+        String targetPool = normalizePoolName(StringUtils.isNotBlank(name) ? name : poolName);
         s_logger.info("Deleting LXD storage pool '{}'", targetPool);
         if (client != null && client.isRemoteRestMode()) {
             return client.deleteStoragePool(targetPool);

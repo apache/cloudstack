@@ -877,6 +877,10 @@ public class LxdClient {
                     ? executeCli("storage", "create", poolName, driver, "source=" + source)
                     : executeCli("storage", "create", poolName, driver);
         }
+        if (executeRest("GET", "/1.0/storage-pools/" + poolName, null) != null) {
+            s_logger.info("LXD storage pool '{}' already exists, reusing existing pool", poolName);
+            return true;
+        }
         Map<String, Object> payload = new HashMap<>();
         payload.put("name", poolName);
         payload.put("driver", driver);

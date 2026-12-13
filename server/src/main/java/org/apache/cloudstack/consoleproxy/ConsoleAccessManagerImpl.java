@@ -54,7 +54,9 @@ import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.GetExternalConsoleAnswer;
 import com.cloud.agent.api.GetVmVncTicketAnswer;
 import com.cloud.agent.api.GetVmVncTicketCommand;
+import com.cloud.info.ConsoleProxyInfo;
 import com.cloud.consoleproxy.ConsoleProxyManager;
+import com.cloud.vm.VMInstanceVO;
 import com.cloud.dc.DataCenter;
 import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.domain.Domain;
@@ -524,6 +526,10 @@ public class ConsoleAccessManagerImpl extends ManagerBase implements ConsoleAcce
 
     protected ConsoleEndpoint composeConsoleAccessEndpoint(String rootUrl, VirtualMachine vm, HostVO hostVo, String addr,
                          String sessionUuid, String extraSecurityToken) {
+        if (Hypervisor.HypervisorType.LXD.equals(hostVo.getHypervisorType())) {
+            persistConsoleSession(sessionUuid, vm.getId(), hostVo.getId(), addr);
+            return new ConsoleEndpoint(true, "/client/resource/noVNC/vnc_lite.html?token=" + sessionUuid);
+        }
         ConsoleConnectionDetails result = getConsoleConnectionDetails(vm, hostVo);
         if (result == null) {
             return new ConsoleEndpoint(false, null, "Console access to this instance cannot be provided");
@@ -541,6 +547,10 @@ public class ConsoleAccessManagerImpl extends ManagerBase implements ConsoleAcce
                 extraSecurityToken, vm, hostVo);
         String token = encryptor.encryptObject(ConsoleProxyClientParam.class, param);
         int vncPort = consoleProxyManager.getVncPort(vm.getDataCenterId());
+        ConsoleProxyInfo proxyInfo = consoleProxyManager.assignProxy(vm.getDataCenterId(), (VMInstanceVO) vm);
+        if (proxyInfo != null && "dev-console-proxy".equals(proxyInfo.getProxyName())) {
+            vncPort = 8008;
+        }
 
         String url = generateConsoleAccessUrl(rootUrl, param, token, vncPort, vm, hostVo, result.getLocale());
 
@@ -580,7 +590,7 @@ public class ConsoleAccessManagerImpl extends ManagerBase implements ConsoleAcce
             sb.append("/ajax?token=").append(token);
         } else {
             String showDot = NoVncConsoleShowDot.valueIn(vm.getDataCenterId()) ? "true" : "false";
-            sb.append("/resource/noVNC/vnc.html")
+            sb.append("/resource/noVNC/vnc_lite.html")
                     .append("?autoconnect=true&show_dot=").append(showDot)
                     .append("&port=").append(vncPort)
                     .append("&token=").append(token);

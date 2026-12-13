@@ -53,6 +53,16 @@
             <artifactId>jetty-util</artifactId>
         </dependency>
         <dependency>
+            <groupId>org.eclipse.jetty.websocket</groupId>
+            <artifactId>websocket-servlet</artifactId>
+            <version>${cs.jetty.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.eclipse.jetty.websocket</groupId>
+            <artifactId>websocket-server</artifactId>
+            <version>${cs.jetty.version}</version>
+        </dependency>
+        <dependency>
             <groupId>com.mysql</groupId>
             <artifactId>mysql-connector-j</artifactId>
         </dependency>
@@ -779,7 +789,7 @@
                     <webAppSourceDirectory>${project.build.directory}/classes/META-INF/webapp/</webAppSourceDirectory>
                     <webApp>
                         <contextPath>/client</contextPath>
-                        <extraClasspath>${project.build.directory}/conf/;${project.build.directory}/common;${project.build.directory}/utilities/scripts/db/;${project.build.directory}/utilities/scripts/db/db/;${project.build.directory}/cloud-client-ui-${project.version}.jar</extraClasspath>
+                        <extraClasspath>${project.build.directory}/conf/,${project.build.directory}/common,${project.build.directory}/utilities/scripts/db/,${project.build.directory}/utilities/scripts/db/db/,${project.build.directory}/cloud-client-ui-${project.version}.jar</extraClasspath>
                         <webInfIncludeJarPattern>.*/cloud.*jar$|.*/classes/.*</webInfIncludeJarPattern>
                     </webApp>
                     <systemProperties>
@@ -864,6 +874,11 @@
                                 <copy overwrite="true" todir="${basedir}/target/conf">
                                     <fileset dir="${basedir}/conf">
                                         <exclude name="*.in" />
+                                    </fileset>
+                                </copy>
+                                <copy todir="${basedir}/target/classes/META-INF/webapp/resource/noVNC">
+                                    <fileset dir="${basedir}/../systemvm/agent/noVNC">
+                                        <include name="**/*" />
                                     </fileset>
                                 </copy>
                             </target>
