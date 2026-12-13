@@ -118,7 +118,7 @@ under the License.
                 .replace(/\x1b\[\?2004[hl]/g, '')
                 .replace(/\^\[\[20[01]~/g, '')
                 .replace(/[\r\n]+$/, '');
-            
+
             if (clean && ws.readyState === WebSocket.OPEN) {
                 ws.send(clean);
             }

@@ -54,9 +54,7 @@ import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.GetExternalConsoleAnswer;
 import com.cloud.agent.api.GetVmVncTicketAnswer;
 import com.cloud.agent.api.GetVmVncTicketCommand;
-import com.cloud.info.ConsoleProxyInfo;
 import com.cloud.consoleproxy.ConsoleProxyManager;
-import com.cloud.vm.VMInstanceVO;
 import com.cloud.dc.DataCenter;
 import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.domain.Domain;
@@ -549,10 +547,6 @@ public class ConsoleAccessManagerImpl extends ManagerBase implements ConsoleAcce
                 extraSecurityToken, vm, hostVo);
         String token = encryptor.encryptObject(ConsoleProxyClientParam.class, param);
         int vncPort = consoleProxyManager.getVncPort(vm.getDataCenterId());
-        ConsoleProxyInfo proxyInfo = consoleProxyManager.assignProxy(vm.getDataCenterId(), (VMInstanceVO) vm);
-        if (proxyInfo != null && "dev-console-proxy".equals(proxyInfo.getProxyName())) {
-            vncPort = 8008;
-        }
 
         String url = generateConsoleAccessUrl(rootUrl, param, token, vncPort, vm, hostVo, result.getLocale());
 
