@@ -1133,7 +1133,7 @@ export default {
           id: 'ocfs2',
           description: 'ocfs2'
         })
-      } else if (hypervisor === 'LXC') {
+      } else if (hypervisor === 'LXC' || hypervisor === 'LXD') {
         protocols.push({
           id: 'nfs',
           description: 'nfs'

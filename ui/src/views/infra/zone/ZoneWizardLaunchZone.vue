@@ -303,6 +303,7 @@ export default {
           hypervisorAttr = 'ovmnetworklabel'
           break
         case 'LXC':
+        case 'LXD':
           hypervisorAttr = 'lxcnetworklabel'
           break
         case 'Ovm3':

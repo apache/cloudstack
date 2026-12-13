@@ -89,7 +89,7 @@ export default {
   },
   methods: {
     pushData (hypervisor) {
-      if (['BareMetal', 'LXC'].includes(hypervisor)) {
+      if (['BareMetal', 'LXC', 'LXD'].includes(hypervisor)) {
         this.data[hypervisor].cpusockets = 'N/A'
       }
       if (hypervisor === 'Hyperv') {
