@@ -169,6 +169,9 @@ class TestAddConfigtoDeployVM(cloudstackTestCase):
 
     def list_vm(self):
         cmd = listVirtualMachines.listVirtualMachinesCmd()
+        cmd.account = self.account.name
+        cmd.domainid = self.account.domainid
+        cmd.listall = True
         cmd.hypervisor = self.hypervisor
         return self.apiclient.listVirtualMachines(cmd)[0]
 
