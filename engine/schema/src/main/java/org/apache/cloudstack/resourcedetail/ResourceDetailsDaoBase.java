@@ -121,8 +121,10 @@ public abstract class ResourceDetailsDaoBase<R extends ResourceDetail> extends G
         sc.setParameters("resourceId", resourceId);
         sc.setParameters("name", keys.toArray());
 
-        List<R> results = search(sc, null);
-        // Like listDetailsKeyPairs(long), a name stored more than once keeps the last value instead of failing
+        return saveLastValue(search(sc, null));
+    }
+
+    private Map<String, String> saveLastValue(List<R> results) {
         return results.stream().collect(Collectors.toMap(R::getName, R::getValue, (first, second) -> second));
     }
 
