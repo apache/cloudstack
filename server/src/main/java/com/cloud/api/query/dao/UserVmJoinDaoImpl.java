@@ -40,6 +40,7 @@ import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.ApiConstants.VMDetails;
 import org.apache.cloudstack.api.ResponseObject.ResponseView;
 import org.apache.cloudstack.api.response.AttachedIsoResponse;
+import org.apache.cloudstack.api.response.MigrationProgressResponse;
 import org.apache.cloudstack.api.response.NicExtraDhcpOptionResponse;
 import org.apache.cloudstack.api.response.NicResponse;
 import org.apache.cloudstack.api.response.NicSecondaryIpResponse;
@@ -49,6 +50,7 @@ import org.apache.cloudstack.api.response.VnfNicResponse;
 import org.apache.cloudstack.backup.dao.BackupOfferingDao;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.extension.ExtensionHelper;
+import org.apache.cloudstack.framework.jobs.dao.VmWorkJobDao;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.query.QueryService;
 import org.apache.cloudstack.vm.lease.VMLeaseManager;
@@ -57,6 +59,7 @@ import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
 
+import com.cloud.agent.api.VmMigrationProgress;
 import com.cloud.api.ApiDBUtils;
 import com.cloud.api.ApiResponseHelper;
 import com.cloud.api.query.vo.UserVmJoinVO;
@@ -108,6 +111,8 @@ import com.cloud.vm.dao.NicNetworkMapDao;
 import com.cloud.vm.dao.NicNetworkMapVO;
 import com.cloud.vm.dao.NicSecondaryIpVO;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
+import org.apache.cloudstack.framework.jobs.impl.VmWorkJobVO;
+import org.apache.cloudstack.framework.jobs.impl.JobSerializerHelper;
 import com.cloud.vm.dao.VmIsoMapDao;
 
 @Component
@@ -153,6 +158,8 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
     ExtensionHelper extensionHelper;
     @Inject
     private BackupOfferingDao backupOfferingDao;
+    @Inject
+    private VmWorkJobDao vmWorkJobDao;
 
     private final SearchBuilder<UserVmJoinVO> VmDetailSearch;
     private final SearchBuilder<UserVmJoinVO> activeVmByIsoSearch;
@@ -207,6 +214,51 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
         return listBy(sc);
     }
 
+    private void populateMigrationProgress(UserVmResponse response, UserVmJoinVO userVm, Account caller) {
+        if (caller == null || !_accountMgr.isRootAdmin(caller.getId())
+                || userVm.getState() != State.Migrating) {
+            return;
+        }
+
+        VmWorkJobVO job = vmWorkJobDao.findPendingWorkJob(VirtualMachine.Type.User, userVm.getId());
+        if (job == null || job.getResult() == null) {
+            return;
+        }
+
+        Object result = JobSerializerHelper.fromSerializedString(job.getResult());
+        if (!(result instanceof VmMigrationProgress)) {
+            return;
+        }
+
+        VmMigrationProgress progress = (VmMigrationProgress) result;
+        MigrationProgressResponse migrationResponse = new MigrationProgressResponse();
+
+        migrationResponse.setDataTotal(progress.getDataTotal());
+        migrationResponse.setDataProcessed(progress.getDataProcessed());
+        migrationResponse.setDataRemaining(progress.getDataRemaining());
+
+        migrationResponse.setMemoryTotal(progress.getMemoryTotal());
+        migrationResponse.setMemoryProcessed(progress.getMemoryProcessed());
+        migrationResponse.setMemoryRemaining(progress.getMemoryRemaining());
+
+        migrationResponse.setDiskTotal(progress.getDiskTotal());
+        migrationResponse.setDiskProcessed(progress.getDiskProcessed());
+        migrationResponse.setDiskRemaining(progress.getDiskRemaining());
+
+        migrationResponse.setElapsedTime(progress.getElapsedTime());
+        migrationResponse.setRemainingTime(progress.getRemainingTime());
+
+        long dataTotal = progress.getDataTotal();
+        long dataProcessed = progress.getDataProcessed();
+
+        double percent = dataTotal > 0
+                ? 100.0 * dataProcessed / dataTotal : 0.0;
+
+        migrationResponse.setPercent(Math.min(100.0, Math.max(0.0, percent)));
+
+        response.setMigrationProgress(migrationResponse);
+    }
+
     @Override
     public UserVmResponse newUserVmResponse(ResponseView view, String objectName, UserVmJoinVO userVm, Set<VMDetails> details, Boolean accumulateStats, Boolean showUserData,
             Account caller) {
@@ -240,6 +292,7 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
         if (userVm.getState() != null) {
             userVmResponse.setState(userVm.getState().toString());
         }
+        populateMigrationProgress(userVmResponse, userVm, caller);
         userVmResponse.setHaEnable(userVm.isHaEnabled());
         if (details.contains(VMDetails.all) || details.contains(VMDetails.group)) {
             userVmResponse.setGroupId(userVm.getInstanceGroupUuid());
