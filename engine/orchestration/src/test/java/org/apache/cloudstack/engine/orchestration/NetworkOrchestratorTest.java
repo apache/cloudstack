@@ -1025,6 +1025,48 @@ public class NetworkOrchestratorTest extends TestCase {
         return nic;
     }
 
+    private void mockNetworkState(long networkId, Network.State state) {
+        NetworkVO network = mock(NetworkVO.class);
+        when(network.getState()).thenReturn(state);
+        when(testOrchestrator._networksDao.findById(networkId)).thenReturn(network);
+    }
+
+    @Test
+    public void reconcileNicsForRunningVmSkipsNicsOfNetworksThatAreNotImplemented() throws Exception {
+        VirtualMachineProfile vmProfile = mock(VirtualMachineProfile.class);
+        when(vmProfile.getId()).thenReturn(1L);
+        DeployDestination dest = mock(DeployDestination.class);
+        ReservationContext context = mock(ReservationContext.class);
+        NicVO garbageCollectedNic = mockNic(21L, 201L, Nic.State.Allocated);
+        NicVO missingNetworkNic = mockNic(22L, 202L, Nic.State.Allocated);
+        when(testOrchestrator._nicDao.listByVmId(1L)).thenReturn(List.of(garbageCollectedNic, missingNetworkNic));
+        mockNetworkState(201L, Network.State.Allocated);
+        when(testOrchestrator._networksDao.findById(202L)).thenReturn(null);
+
+        testOrchestrator.reconcileNicsForRunningVm(vmProfile, dest, context);
+
+        verify(testOrchestrator, never()).implementNetwork(ArgumentMatchers.anyLong(), any(), any());
+        verify(testOrchestrator, never()).prepareNic(any(), any(), any(), ArgumentMatchers.anyLong(), any());
+    }
+
+    @Test
+    public void reconcileNicsForRunningVmReconcilesNicsOfSetupNetworks() throws Exception {
+        VirtualMachineProfile vmProfile = mock(VirtualMachineProfile.class);
+        when(vmProfile.getId()).thenReturn(1L);
+        DeployDestination dest = mock(DeployDestination.class);
+        ReservationContext context = mock(ReservationContext.class);
+        NetworkVO network = mock(NetworkVO.class);
+        NicVO setupNetworkNic = mockNic(31L, 301L, Nic.State.Allocated);
+        when(testOrchestrator._nicDao.listByVmId(1L)).thenReturn(List.of(setupNetworkNic));
+        mockNetworkState(301L, Network.State.Setup);
+        Mockito.doReturn(new Pair<>(guru, network)).when(testOrchestrator).implementNetwork(301L, dest, context);
+        Mockito.doReturn(null).when(testOrchestrator).prepareNic(vmProfile, dest, context, 31L, network);
+
+        testOrchestrator.reconcileNicsForRunningVm(vmProfile, dest, context);
+
+        verify(testOrchestrator).prepareNic(vmProfile, dest, context, 31L, network);
+    }
+
     @Test
     public void reconcileNicsForRunningVmPreparesOnlyAllocatedNicsAndContinuesOnFailure() throws Exception {
         VirtualMachineProfile vmProfile = mock(VirtualMachineProfile.class);
@@ -1037,6 +1079,9 @@ public class NetworkOrchestratorTest extends TestCase {
         NicVO releasedNic = mockNic(13L, 103L, Nic.State.Allocated);
         NicVO reservedNic = mockNic(14L, 104L, Nic.State.Reserved);
         when(testOrchestrator._nicDao.listByVmId(1L)).thenReturn(List.of(failingNic, unimplementedNic, releasedNic, reservedNic));
+        mockNetworkState(101L, Network.State.Implemented);
+        mockNetworkState(102L, Network.State.Implemented);
+        mockNetworkState(103L, Network.State.Implemented);
         Mockito.doThrow(new CloudRuntimeException("implement failed")).when(testOrchestrator).implementNetwork(101L, dest, context);
         Mockito.doReturn(new Pair<>(null, null)).when(testOrchestrator).implementNetwork(102L, dest, context);
         Mockito.doReturn(new Pair<>(guru, network)).when(testOrchestrator).implementNetwork(103L, dest, context);

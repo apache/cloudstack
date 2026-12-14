@@ -2222,10 +2222,19 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         }
     }
 
+    private boolean isNetworkReadyForNicReconcile(final long networkId) {
+        final NetworkVO network = _networksDao.findById(networkId);
+        return network != null && (network.getState() == Network.State.Implemented || network.getState() == Network.State.Setup);
+    }
+
     @Override
     public void reconcileNicsForRunningVm(final VirtualMachineProfile vmProfile, final DeployDestination dest, final ReservationContext context) {
         for (final NicVO nic : _nicDao.listByVmId(vmProfile.getId())) {
             if (nic.getState() != Nic.State.Allocated) {
+                continue;
+            }
+            if (!isNetworkReadyForNicReconcile(nic.getNetworkId())) {
+                logger.warn("Network ID={} is not Implemented or Setup, leaving NIC {} of Running Instance {} Allocated; the Instance needs a stop/start to be re-plugged", nic.getNetworkId(), nic, vmProfile);
                 continue;
             }
             try {

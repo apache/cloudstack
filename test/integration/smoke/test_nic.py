@@ -468,6 +468,9 @@ class TestNic(cloudstackTestCase):
     def get_nics_count(self, network_id):
         return self.dbclient.execute("SELECT nics_count FROM op_networks WHERE id = %d" % network_id)[0][0]
 
+    def get_network_state(self, network_id):
+        return self.dbclient.execute("SELECT state FROM networks WHERE id = %d" % network_id)[0][0]
+
     def wait_for_vm_and_nic_state(self, vm, vm_state, nic_state, timeout):
         def check_state():
             vms = VirtualMachine.list(self.apiclient, id=vm.id, listall=True)
@@ -525,6 +528,9 @@ class TestNic(cloudstackTestCase):
         released_nic = self.wait_for_vm_and_nic_state(vm, "Stopped", "Allocated", 3 * ping_interval + 30)
         self.assertIsNone(released_nic[1], "Released nic should not have a broadcast uri")
         self.assertEqual(self.get_nics_count(network_id), nics_count - 1, "nics_count should drop by one when the nic is released")
+
+        # a garbage collected network has lost its bridge and is not re-implemented for a running VM
+        self.assertEqual(self.get_network_state(network_id), "Implemented", "Network was garbage collected before the domain was recreated")
 
         # 4 - bring the domain back out of band, a persistent domain is still defined and only needs a start
         ssh_host.execute("virsh create %s || virsh start %s" % (domain_xml, vm_response.instancename))
