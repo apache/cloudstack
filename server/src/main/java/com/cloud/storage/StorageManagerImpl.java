@@ -3364,7 +3364,7 @@ public class StorageManagerImpl extends ManagerBase implements StorageManager, C
 
         for (Long poolId : poolIds) {
             StoragePool pool = _storagePoolDao.findById(poolId);
-            if (!canHostAccessOrPrepareStoragePool(host, pool)) {
+            if (!checkHostCanAccessOrPrepareStoragePool(host, pool)) {
                 return false;
             }
         }
@@ -3411,6 +3411,19 @@ public class StorageManagerImpl extends ManagerBase implements StorageManager, C
             return false;
         }
 
+        if (!checkIfHostIsInStoragePoolScope(host, pool)) {
+            logger.debug("Host {} is out of the scope of the storage pool {}", host, pool);
+            return false;
+        }
+
+        return checkHostCanAccessOrPrepareStoragePool(host, pool);
+    }
+
+    protected boolean checkHostCanAccessOrPrepareStoragePool(Host host, StoragePool pool) {
+        if (host == null || pool == null) {
+            return false;
+        }
+
         if (!checkIfHostAndStoragePoolHasCommonStorageAccessGroups(host, pool)) {
             logger.debug("Storage pool {} and host {} do not have matching storage access groups", pool, host);
             return false;
@@ -3427,6 +3440,30 @@ public class StorageManagerImpl extends ManagerBase implements StorageManager, C
 
         logger.debug("Host {} cannot access, nor prepare access to pool {}", host, pool);
         return false;
+    }
+
+    protected boolean checkIfHostIsInStoragePoolScope(Host host, StoragePool pool) {
+        StoragePoolVO poolVO = _storagePoolDao.findById(pool.getId());
+
+        if (poolVO == null) {
+            return false;
+        }
+
+        ScopeType scope = poolVO.getScope();
+
+        if (ScopeType.ZONE.equals(scope)) {
+            return host.getDataCenterId() == poolVO.getDataCenterId();
+        }
+
+        if (ScopeType.CLUSTER.equals(scope)) {
+            return host.getClusterId() != null && host.getClusterId().equals(poolVO.getClusterId());
+        }
+
+        if (ScopeType.HOST.equals(scope)) {
+            return _storagePoolHostDao.findByPoolHost(poolVO.getId(), host.getId()) != null;
+        }
+
+        return true;
     }
 
     @Override

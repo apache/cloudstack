@@ -1740,6 +1740,7 @@ public class StorageManagerImplTest {
         Pair<HostVO, StoragePoolVO> hostAndPool = mockHostAndPool(1L, 2L);
         HostVO host = hostAndPool.first();
         StoragePoolVO pool = hostAndPool.second();
+        Mockito.doReturn(true).when(storageManagerImpl).checkIfHostIsInStoragePoolScope(host, pool);
         Mockito.doReturn(false).when(storageManagerImpl).checkIfHostAndStoragePoolHasCommonStorageAccessGroups(host, pool);
 
         Assert.assertFalse(storageManagerImpl.canHostAccessOrPrepareStoragePool(host, pool));
@@ -1751,6 +1752,7 @@ public class StorageManagerImplTest {
         Pair<HostVO, StoragePoolVO> hostAndPool = mockHostAndPool(1L, 2L);
         HostVO host = hostAndPool.first();
         StoragePoolVO pool = hostAndPool.second();
+        Mockito.doReturn(true).when(storageManagerImpl).checkIfHostIsInStoragePoolScope(host, pool);
         Mockito.doReturn(true).when(storageManagerImpl).checkIfHostAndStoragePoolHasCommonStorageAccessGroups(host, pool);
         Mockito.doReturn(Mockito.mock(StoragePoolHostVO.class)).when(storagePoolHostDao).findByPoolHost(2L, 1L);
         Mockito.doReturn(true).when(storageManagerImpl).canHostAccessStoragePool(host, pool);
@@ -1764,6 +1766,7 @@ public class StorageManagerImplTest {
         Pair<HostVO, StoragePoolVO> hostAndPool = mockHostAndPool(1L, 2L);
         HostVO host = hostAndPool.first();
         StoragePoolVO pool = hostAndPool.second();
+        Mockito.doReturn(true).when(storageManagerImpl).checkIfHostIsInStoragePoolScope(host, pool);
         Mockito.doReturn(true).when(storageManagerImpl).checkIfHostAndStoragePoolHasCommonStorageAccessGroups(host, pool);
         Mockito.doReturn(null).when(storagePoolHostDao).findByPoolHost(2L, 1L);
         Mockito.doReturn(true).when(storageManagerImpl).canHostPrepareStoragePoolAccess(host, pool);
@@ -1776,6 +1779,7 @@ public class StorageManagerImplTest {
         Pair<HostVO, StoragePoolVO> hostAndPool = mockHostAndPool(1L, 2L);
         HostVO host = hostAndPool.first();
         StoragePoolVO pool = hostAndPool.second();
+        Mockito.doReturn(true).when(storageManagerImpl).checkIfHostIsInStoragePoolScope(host, pool);
         Mockito.doReturn(true).when(storageManagerImpl).checkIfHostAndStoragePoolHasCommonStorageAccessGroups(host, pool);
         Mockito.doReturn(null).when(storagePoolHostDao).findByPoolHost(2L, 1L);
         Mockito.doReturn(false).when(storageManagerImpl).canHostPrepareStoragePoolAccess(host, pool);
@@ -1810,7 +1814,7 @@ public class StorageManagerImplTest {
         HostVO preparableHost = Mockito.mock(HostVO.class);
         Mockito.doReturn(new ArrayList<>(Arrays.asList(preparableHost))).when(resourceMgr)
                 .listAllUpAndEnabledHostsInOneZoneByType(Host.Type.Routing, 1L);
-        Mockito.doReturn(true).when(storageManagerImpl).canHostAccessOrPrepareStoragePool(Mockito.eq(preparableHost), Mockito.any());
+        Mockito.doReturn(true).when(storageManagerImpl).checkHostCanAccessOrPrepareStoragePool(Mockito.eq(preparableHost), Mockito.any());
 
         Assert.assertEquals(preparableHost, storageManagerImpl.findUpAndEnabledHostWithAccessToStoragePools(poolIds));
     }
@@ -1826,7 +1830,7 @@ public class StorageManagerImplTest {
         HostVO host = Mockito.mock(HostVO.class);
         Mockito.doReturn(new ArrayList<>(Arrays.asList(host))).when(resourceMgr)
                 .listAllUpAndEnabledHostsInOneZoneByType(Host.Type.Routing, 1L);
-        Mockito.doReturn(false).when(storageManagerImpl).canHostAccessOrPrepareStoragePool(Mockito.eq(host), Mockito.any());
+        Mockito.doReturn(false).when(storageManagerImpl).checkHostCanAccessOrPrepareStoragePool(Mockito.eq(host), Mockito.any());
 
         Assert.assertNull(storageManagerImpl.findUpAndEnabledHostWithAccessToStoragePools(poolIds));
     }
@@ -1842,5 +1846,49 @@ public class StorageManagerImplTest {
 
         Assert.assertNull(storageManagerImpl.findUpAndEnabledHostAbleToPrepareAccessToStoragePools(Arrays.asList(1L, 2L)));
         Mockito.verify(resourceMgr, Mockito.never()).listAllUpAndEnabledHostsInOneZoneByType(Mockito.any(), Mockito.anyLong());
+    }
+
+    @Test
+    public void testCheckIfHostIsInStoragePoolScopeOnZoneWidePool() {
+        HostVO host = Mockito.mock(HostVO.class);
+        StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
+        Mockito.doReturn(ScopeType.ZONE).when(pool).getScope();
+        Mockito.doReturn(1L).when(pool).getDataCenterId();
+        Mockito.doReturn(pool).when(storagePoolDao).findById(Mockito.anyLong());
+        Mockito.doReturn(1L).when(host).getDataCenterId();
+
+        Assert.assertTrue(storageManagerImpl.checkIfHostIsInStoragePoolScope(host, pool));
+
+        Mockito.doReturn(2L).when(host).getDataCenterId();
+
+        Assert.assertFalse(storageManagerImpl.checkIfHostIsInStoragePoolScope(host, pool));
+    }
+
+    @Test
+    public void testCheckIfHostIsInStoragePoolScopeOnClusterWidePool() {
+        HostVO host = Mockito.mock(HostVO.class);
+        StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
+        Mockito.doReturn(ScopeType.CLUSTER).when(pool).getScope();
+        Mockito.doReturn(3L).when(pool).getClusterId();
+        Mockito.doReturn(pool).when(storagePoolDao).findById(Mockito.anyLong());
+        Mockito.doReturn(3L).when(host).getClusterId();
+
+        Assert.assertTrue(storageManagerImpl.checkIfHostIsInStoragePoolScope(host, pool));
+
+        Mockito.doReturn(4L).when(host).getClusterId();
+
+        Assert.assertFalse(storageManagerImpl.checkIfHostIsInStoragePoolScope(host, pool));
+    }
+
+    @Test
+    public void testCanHostAccessOrPrepareStoragePoolWhenHostIsOutOfPoolScope() {
+        Pair<HostVO, StoragePoolVO> hostAndPool = mockHostAndPool(1L, 2L);
+        HostVO host = hostAndPool.first();
+        StoragePoolVO pool = hostAndPool.second();
+        Mockito.doReturn(false).when(storageManagerImpl).checkIfHostIsInStoragePoolScope(host, pool);
+
+        Assert.assertFalse(storageManagerImpl.canHostAccessOrPrepareStoragePool(host, pool));
+        Mockito.verify(storageManagerImpl, Mockito.never()).canHostPrepareStoragePoolAccess(host, pool);
+        Mockito.verify(storageManagerImpl, Mockito.never()).canHostAccessStoragePool(host, pool);
     }
 }
