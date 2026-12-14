@@ -3609,7 +3609,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
      * Destroys the ROOT volume of the Instance when the domain is configured to do so on Instance destruction.
      */
     protected void destroyRootVolumeIfConfigured(UserVmVO vm) {
-        if (!getDestroyRootVolumeOnVmDestruction(vm.getDomainId())) {
+        if (!Boolean.TRUE.equals(getDestroyRootVolumeOnVmDestruction(vm.getDomainId()))) {
             return;
         }
         VolumeVO rootVolume = _volsDao.getInstanceRootVolume(vm.getId());

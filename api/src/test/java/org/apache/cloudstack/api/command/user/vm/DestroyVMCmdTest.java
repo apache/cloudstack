@@ -36,6 +36,7 @@ import org.apache.cloudstack.context.CallContext;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -54,9 +55,12 @@ public class DestroyVMCmdTest {
     private static final String VM_UUID = "a5d1c7b6-0d4e-4b8e-9f43-5a2b1c3d4e5f";
 
     private final DestroyVMCmd cmd = new DestroyVMCmd();
-    private final EntityManager entityManager = mock(EntityManager.class);
-    private final UserVmService userVmService = mock(UserVmService.class);
-    private final ResponseGenerator responseGenerator = mock(ResponseGenerator.class);
+    @Mock
+    private EntityManager entityManager;
+    @Mock
+    private UserVmService userVmService;
+    @Mock
+    private ResponseGenerator responseGenerator;
 
     @Before
     public void setUp() {

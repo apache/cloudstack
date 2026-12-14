@@ -3927,7 +3927,7 @@ public class UserVmManagerImplTest {
 
             assertEquals(vm, result);
             verify(accountManager).checkAccess(callingAccount, SecurityChecker.AccessType.OperateEntry, true, vm);
-            verify(userVmManagerImpl, never()).stopVirtualMachine(anyLong(), anyBoolean());
+            verify(userVmManagerImpl, never()).stopVirtualMachineForDestroy(any(), any());
             verify(userVmManagerImpl, never()).destroyVm(anyLong(), anyBoolean());
         }
     }
