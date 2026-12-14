@@ -1245,7 +1245,7 @@ export default {
           this.$emit('change-resource', this.resource)
         }
       }).catch(error => {
-        if (!error || !error.message) {
+        if (!error || !error.message || sourceToken.isCancel(error)) {
           console.log('API request likely got cancelled due to route change:', this.apiName)
           return
         }
