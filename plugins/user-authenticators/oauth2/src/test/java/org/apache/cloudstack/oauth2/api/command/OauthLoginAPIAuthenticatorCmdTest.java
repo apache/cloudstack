@@ -18,6 +18,7 @@
 package org.apache.cloudstack.oauth2.api.command;
 
 import com.cloud.api.ApiServer;
+import com.cloud.utils.exception.CloudRuntimeException;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.ApiErrorCode;
 import org.apache.cloudstack.api.ServerApiException;
@@ -26,6 +27,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.mockito.InjectMocks;
 import org.mockito.MockitoAnnotations;
+import org.mockito.Mockito;
 
 import java.net.InetAddress;
 import java.util.HashMap;
@@ -33,6 +35,7 @@ import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -139,5 +142,45 @@ public class OauthLoginAPIAuthenticatorCmdTest {
 
         assertEquals(Long.valueOf(1234), domainId);
         assertEquals(" domainid=1234", auditTrailSb.toString());
+    }
+
+    private Map<String, Object[]> loginParams() {
+        Map<String, Object[]> params = new HashMap<>();
+        params.put(ApiConstants.PROVIDER, new String[]{"corp-idp"});
+        params.put(ApiConstants.EMAIL, new String[]{"user@example.com"});
+        params.put(ApiConstants.SECRET_CODE, new String[]{"code"});
+        return params;
+    }
+
+    @Test
+    public void testAuthenticateRethrowsAnAlreadySerializedError() {
+        OauthLoginAPIAuthenticatorCmd spyCmd = Mockito.spy(cmd);
+        ServerApiException serialized = new ServerApiException(ApiErrorCode.ACCOUNT_ERROR, "{\"oauthloginresponse\":{\"errortext\":\"User not found\"}}");
+        Mockito.doThrow(serialized).when(spyCmd).getDomainIdFromParams(any(), any(), any());
+
+        try {
+            spyCmd.authenticate("oauthlogin", loginParams(), null, InetAddress.getLoopbackAddress(), "json", new StringBuilder(), null, null);
+            fail("Expected ServerApiException to be thrown");
+        } catch (ServerApiException ex) {
+            assertSame(serialized, ex);
+        }
+    }
+
+    @Test
+    public void testAuthenticateHidesUnexpectedErrorsFromTheCaller() {
+        ApiServer apiServer = mock(ApiServer.class);
+        cmd._apiServer = apiServer;
+        OauthLoginAPIAuthenticatorCmd spyCmd = Mockito.spy(cmd);
+        Mockito.doThrow(new CloudRuntimeException("token endpoint http://10.1.1.1:8180 refused"))
+                .when(spyCmd).getDomainIdFromParams(any(), any(), any());
+        when(apiServer.getSerializedApiError(anyInt(), anyString(), any(), anyString())).thenReturn("serialized");
+
+        try {
+            spyCmd.authenticate("oauthlogin", loginParams(), null, InetAddress.getLoopbackAddress(), "json", new StringBuilder(), null, null);
+            fail("Expected ServerApiException to be thrown");
+        } catch (ServerApiException ex) {
+            assertEquals("serialized", ex.getDescription());
+        }
+        Mockito.verify(apiServer).getSerializedApiError(anyInt(), Mockito.eq("failed to authenticate user via OAuth"), any(), anyString());
     }
 }

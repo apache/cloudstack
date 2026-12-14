@@ -20,10 +20,14 @@
 package org.apache.cloudstack.oauth2.api.command;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.cloud.exception.CloudAuthenticationException;
+import com.cloud.utils.exception.CloudRuntimeException;
 import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -34,6 +38,7 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import javax.servlet.http.HttpSession;
 
+import org.apache.cloudstack.api.ApiServerService;
 import org.apache.cloudstack.api.ServerApiException;
 import org.apache.cloudstack.api.auth.PluggableAPIAuthenticator;
 import org.apache.cloudstack.oauth2.OAuth2AuthManager;
@@ -45,6 +50,7 @@ public class VerifyOAuthCodeAndGetUserCmdTest {
 
     private VerifyOAuthCodeAndGetUserCmd cmd;
     private OAuth2AuthManager oauth2mgr;
+    private ApiServerService apiServer;
     private HttpSession session;
     private InetAddress remoteAddress;
     private StringBuilder auditTrailSb;
@@ -61,6 +67,10 @@ public class VerifyOAuthCodeAndGetUserCmdTest {
         req = mock(HttpServletRequest.class);
         resp = mock(HttpServletResponse.class);
         cmd._oauth2mgr = oauth2mgr;
+        apiServer = mock(ApiServerService.class);
+        when(apiServer.getSerializedApiError(anyInt(), anyString(), any(), anyString()))
+                .thenAnswer(invocation -> "{\"errortext\":\"" + invocation.getArgument(1) + "\"}");
+        cmd._apiServer = apiServer;
     }
 
     @Test
@@ -74,7 +84,7 @@ public class VerifyOAuthCodeAndGetUserCmdTest {
         params.put("provider", providerArray);
 
         when(oauth2mgr.resolveDomainId(any())).thenReturn(null);
-        when(oauth2mgr.verifySecretCodeAndFetchEmail(eq("secretcode"), eq("provider"), any())).thenReturn("test@example.com");
+        when(oauth2mgr.verifySecretCodeAndFetchEmail(eq("secretcode"), eq("provider"), any(), any())).thenReturn("test@example.com");
 
         String response = cmd.authenticate("command", params, session, remoteAddress, responseType, auditTrailSb, req, resp);
 
@@ -93,7 +103,7 @@ public class VerifyOAuthCodeAndGetUserCmdTest {
         params.put("provider", providerArray);
 
         when(oauth2mgr.resolveDomainId(any())).thenReturn(null);
-        when(oauth2mgr.verifySecretCodeAndFetchEmail(eq("invalidcode"), eq("provider"), any())).thenReturn(null);
+        when(oauth2mgr.verifySecretCodeAndFetchEmail(eq("invalidcode"), eq("provider"), any(), any())).thenReturn(null);
 
         cmd.authenticate("command", params, session, remoteAddress, responseType, auditTrailSb, req, resp);
     }
@@ -112,5 +122,55 @@ public class VerifyOAuthCodeAndGetUserCmdTest {
             // ComponentContext is not available in unit test environment
         }
         Assert.assertEquals(oauth2mgr, cmd._oauth2mgr);
+    }
+
+    @Test
+    public void testAuthenticatePassesTheNonce() {
+        Map<String, Object[]> params = new HashMap<>();
+        params.put("secretcode", new String[] { "secretcode" });
+        params.put("provider", new String[] { "provider" });
+        params.put("nonce", new String[] { "nonce-1" });
+        when(oauth2mgr.resolveDomainId(any())).thenReturn(null);
+        when(oauth2mgr.verifySecretCodeAndFetchEmail(eq("secretcode"), eq("provider"), any(), eq("nonce-1"))).thenReturn("test@example.com");
+
+        String response = cmd.authenticate("command", params, session, remoteAddress, "json", auditTrailSb, req, resp);
+
+        Assert.assertTrue(response.contains("test@example.com"));
+    }
+
+    private Map<String, Object[]> verifyParams() {
+        Map<String, Object[]> params = new HashMap<>();
+        params.put("secretcode", new String[] { "code" });
+        params.put("provider", new String[] { "provider" });
+        params.put("nonce", new String[] { "nonce-1" });
+        return params;
+    }
+
+    @Test
+    public void testAuthenticateHidesInternalErrorsFromTheCaller() {
+        when(oauth2mgr.resolveDomainId(any())).thenReturn(null);
+        when(oauth2mgr.verifySecretCodeAndFetchEmail(eq("code"), eq("provider"), any(), eq("nonce-1"))).thenThrow(
+                new CloudRuntimeException("The discovery document at http://10.1.1.1:8180/realms/x names a different issuer"));
+
+        try {
+            cmd.authenticate("command", verifyParams(), session, remoteAddress, "json", auditTrailSb, req, resp);
+            Assert.fail("expected a ServerApiException");
+        } catch (ServerApiException e) {
+            Assert.assertEquals("{\"errortext\":\"Unable to verify the code provided\"}", e.getDescription());
+        }
+    }
+
+    @Test
+    public void testAuthenticateReturnsTheAuthenticationFailureReason() {
+        when(oauth2mgr.resolveDomainId(any())).thenReturn(null);
+        when(oauth2mgr.verifySecretCodeAndFetchEmail(eq("code"), eq("provider"), any(), eq("nonce-1"))).thenThrow(
+                new CloudAuthenticationException("provider provider is disabled"));
+
+        try {
+            cmd.authenticate("command", verifyParams(), session, remoteAddress, "json", auditTrailSb, req, resp);
+            Assert.fail("expected a ServerApiException");
+        } catch (ServerApiException e) {
+            Assert.assertEquals("{\"errortext\":\"provider provider is disabled\"}", e.getDescription());
+        }
     }
 }

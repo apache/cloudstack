@@ -21,8 +21,10 @@ import java.util.List;
 import java.util.Map;
 
 import com.cloud.api.response.ApiResponseSerializer;
+import com.cloud.exception.CloudAuthenticationException;
 import com.cloud.user.Account;
 
+import javax.inject.Inject;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import javax.servlet.http.HttpSession;
@@ -31,6 +33,7 @@ import org.apache.cloudstack.acl.RoleType;
 import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.ApiErrorCode;
+import org.apache.cloudstack.api.ApiServerService;
 import org.apache.cloudstack.api.BaseListCmd;
 import org.apache.cloudstack.api.Parameter;
 import org.apache.cloudstack.api.ServerApiException;
@@ -67,6 +70,10 @@ public class VerifyOAuthCodeAndGetUserCmd extends BaseListCmd implements APIAuth
             description = "Domain path for domain-specific OAuth provider lookup. Ignored when Domain ID is passed.", since = "4.23.0")
     private String domainPath;
 
+    @Parameter(name = ApiConstants.NONCE, type = CommandType.STRING,
+            description = "Nonce sent in the authorization request, verified against the id_token for OpenID Connect providers", since = "24.0.0")
+    private String nonce;
+
     /////////////////////////////////////////////////////
     /////////////////// Accessors ///////////////////////
     /////////////////////////////////////////////////////
@@ -89,6 +96,9 @@ public class VerifyOAuthCodeAndGetUserCmd extends BaseListCmd implements APIAuth
 
     protected OAuth2AuthManager _oauth2mgr;
 
+    @Inject
+    ApiServerService _apiServer;
+
     @Override
     public long getEntityOwnerId() {
         return Account.Type.NORMAL.ordinal();
@@ -110,9 +120,22 @@ public class VerifyOAuthCodeAndGetUserCmd extends BaseListCmd implements APIAuth
         if (ArrayUtils.isNotEmpty(providerArray)) {
             provider = providerArray[0];
         }
+        final String[] nonceArray = (String[])params.get(ApiConstants.NONCE);
+        if (ArrayUtils.isNotEmpty(nonceArray)) {
+            nonce = nonceArray[0];
+        }
         domainId = _oauth2mgr.resolveDomainId(params);
 
-        String email = _oauth2mgr.verifySecretCodeAndFetchEmail(secretCode, provider, domainId);
+        String email;
+        try {
+            email = _oauth2mgr.verifySecretCodeAndFetchEmail(secretCode, provider, domainId, nonce);
+        } catch (CloudAuthenticationException ex) {
+            logger.warn("Failed to verify the OAuth code with provider {}: {}", provider, ex.getMessage());
+            throw toServerApiException(ApiErrorCode.ACCOUNT_ERROR, ex.getMessage(), params, responseType);
+        } catch (RuntimeException ex) {
+            logger.warn("Failed to verify the OAuth code with provider {}", provider, ex);
+            throw toServerApiException(ApiErrorCode.ACCOUNT_ERROR, "Unable to verify the code provided", params, responseType);
+        }
         if (email != null) {
             UserResponse response = new UserResponse();
             response.setEmail(email);
@@ -122,7 +145,16 @@ public class VerifyOAuthCodeAndGetUserCmd extends BaseListCmd implements APIAuth
             return ApiResponseSerializer.toSerializedString(response, responseType);
         }
 
-        throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, "Unable to verify the code provided");
+        throw toServerApiException(ApiErrorCode.INTERNAL_ERROR, "Unable to verify the code provided", params, responseType);
+    }
+
+    /**
+     * ApiServlet writes the message of a ServerApiException thrown by an authenticator as the response body,
+     * so the message has to be the serialized API error, not plain text.
+     */
+    private ServerApiException toServerApiException(ApiErrorCode errorCode, String message, Map<String, Object[]> params, String responseType) {
+        String serializedResponse = _apiServer.getSerializedApiError(errorCode.getHttpCode(), message, params, responseType);
+        return new ServerApiException(errorCode, serializedResponse);
     }
 
     @Override

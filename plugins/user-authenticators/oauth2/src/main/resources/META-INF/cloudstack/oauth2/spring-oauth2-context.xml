@@ -26,6 +26,7 @@
                       http://www.springframework.org/schema/context/spring-context.xsd">
 
     <bean id="OauthProviderDao" class="org.apache.cloudstack.oauth2.dao.OauthProviderDaoImpl" />
+    <bean id="OauthVerifiedCodeDao" class="org.apache.cloudstack.oauth2.dao.OauthVerifiedCodeDaoImpl" />
     <bean id="OAuth2UserAuthenticator" class="org.apache.cloudstack.oauth2.OAuth2UserAuthenticator">
         <property name="name" value="oauth2"/>
     </bean>
@@ -38,6 +39,9 @@
     <bean id="KeycloakOAuth2Provider" class="org.apache.cloudstack.oauth2.keycloak.KeycloakOAuth2Provider">
         <property name="name" value="keycloak" />
     </bean>
+    <bean id="GenericOIDCOAuth2Provider" class="org.apache.cloudstack.oauth2.oidc.GenericOIDCOAuth2Provider">
+        <property name="name" value="oidc" />
+    </bean>
 
     <bean id="OAuth2AuthManager" class="org.apache.cloudstack.oauth2.OAuth2AuthManagerImpl">
         <property name="name" value="OAUTH2Auth" />
@@ -48,7 +52,7 @@
           class="org.apache.cloudstack.spring.lifecycle.registry.ExtensionRegistry">
         <property name="orderConfigKey" value="user.oauth2.providers.order" />
         <property name="excludeKey" value="oauth2.plugins.exclude" />
-        <property name="orderConfigDefault" value="google,github,keycloak" />
+        <property name="orderConfigDefault" value="google,github,keycloak,oidc" />
     </bean>
 
     <bean class="org.apache.cloudstack.spring.lifecycle.registry.RegistryLifecycle">

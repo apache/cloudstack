@@ -18,6 +18,7 @@
 //
 package org.apache.cloudstack.oauth2;
 
+import com.cloud.exception.CloudAuthenticationException;
 import com.cloud.user.User;
 import com.cloud.user.UserAccount;
 import com.cloud.user.dao.UserAccountDao;
@@ -74,8 +75,14 @@ public class OAuth2UserAuthenticator extends AdapterBase implements UserAuthenti
             String email = ((emailArray == null) ? null : emailArray[0]);
             String secretCode = ((secretCodeArray == null) ? null : secretCodeArray[0]);
 
-            UserOAuth2Authenticator authenticator = userOAuth2mgr.getUserOAuth2AuthenticationProvider(oauthProvider);
-            if (Objects.nonNull(user) && authenticator.verifyUser(email, secretCode, domainId)) {
+            try {
+                userOAuth2mgr.assertRegistrationEnabled(oauthProvider, domainId);
+            } catch (CloudAuthenticationException e) {
+                logger.debug("OAuth2 login with provider {} refused: {}", oauthProvider, e.getMessage());
+                return new Pair<Boolean, ActionOnFailedAuthentication>(false, null);
+            }
+            UserOAuth2Authenticator authenticator = userOAuth2mgr.getUserOAuth2AuthenticationProvider(oauthProvider, domainId);
+            if (Objects.nonNull(user) && authenticator.verifyUser(email, secretCode, domainId, oauthProvider)) {
                 return new Pair<Boolean, ActionOnFailedAuthentication>(true, null);
             }
         }
