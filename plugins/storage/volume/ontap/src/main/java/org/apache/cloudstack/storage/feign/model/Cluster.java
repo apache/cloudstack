@@ -151,6 +151,8 @@ public class Cluster {
                 ", version=" + version +
                 ", sanOptimized=" + sanOptimized +
                 ", disaggregated=" + disaggregated +
+                ", model='" + model + '\'' +
+                ", platformType='" + platformType + '\'' +
                 '}';
     }
 }

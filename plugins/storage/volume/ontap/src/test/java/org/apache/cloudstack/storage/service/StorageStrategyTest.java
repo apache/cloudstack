@@ -65,9 +65,11 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import org.mockito.Mock;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -228,8 +230,7 @@ public class StorageStrategyTest {
         // For testing, we'll need to mock the FeignClientFactory behavior
         storageStrategy = new TestableStorageStrategy(ontapStorage,
                 aggregateFeignClient, volumeFeignClient, svmFeignClient,
-                jobFeignClient, networkFeignClient, sanFeignClient, snapshotFeignClient,
-                clusterFeignClient);
+                jobFeignClient, networkFeignClient, sanFeignClient, snapshotFeignClient, clusterFeignClient);
     }
 
     // ========== connect() Tests ==========
@@ -383,6 +384,31 @@ public class StorageStrategyTest {
     }
 
     @Test
+    public void testGetClusterInfo_missingAllFlashFlagLeavesPlatformUnset() {
+        stubClusterGet();
+        when(clusterFeignClient.getClusterNodes(anyString(), anyMap()))
+                .thenReturn(new OntapResponse<>(List.of(
+                        clusterNode("AFF-A400", null, null, null))));
+
+        Cluster result = storageStrategy.getClusterInfo();
+        assertEquals("AFF-A400", result.getModel());
+        assertNull(result.getPlatformType());
+    }
+
+    @Test
+    public void testGetClusterInfo_missingFlagDoesNotChangeKnownPlatform() {
+        stubClusterGet();
+        when(clusterFeignClient.getClusterNodes(anyString(), anyMap()))
+                .thenReturn(new OntapResponse<>(List.of(
+                        clusterNode("AFF-A400", true, true, false),
+                        clusterNode("AFF-A400", null, null, null))));
+
+        Cluster result = storageStrategy.getClusterInfo();
+        assertEquals("AFF-A400", result.getModel());
+        assertEquals(OntapStorageConstants.ASUP_PLATFORM_TYPE_PERFORMANCE, result.getPlatformType());
+    }
+
+    @Test
     public void testIsAff_allNodesAllFlash_returnsTrue() {
         when(clusterFeignClient.getClusterNodes(anyString(), anyMap()))
                 .thenReturn(new OntapResponse<>(List.of(
@@ -531,8 +557,7 @@ public class StorageStrategyTest {
                 "svm1", 5000000000L, ProtocolType.ISCSI);
         storageStrategy = new TestableStorageStrategy(iscsiStorage,
                 aggregateFeignClient, volumeFeignClient, svmFeignClient,
-                jobFeignClient, networkFeignClient, sanFeignClient, snapshotFeignClient,
-                clusterFeignClient);
+                jobFeignClient, networkFeignClient, sanFeignClient, snapshotFeignClient, clusterFeignClient);
 
         Svm svm = new Svm();
         svm.setName("svm1");
@@ -831,6 +856,39 @@ public class StorageStrategyTest {
     }
 
     @Test
+    public void testPollJobIfPresent_failedPollThrowsWithOperationAndJobUuid() {
+        TestableStorageStrategy spyStrategy = spy(storageStrategy);
+        doReturn(false).when(spyStrategy).jobPollForSuccess(eq("job-uuid-1"), eq(60), eq(2000));
+
+        Job job = new Job();
+        job.setUuid("job-uuid-1");
+        JobResponse jobResponse = new JobResponse();
+        jobResponse.setJob(job);
+
+        CloudRuntimeException ex = assertThrows(CloudRuntimeException.class,
+                () -> spyStrategy.pollJobIfPresent(jobResponse, "clone file"));
+        assertTrue(ex.getMessage().contains("job-uuid-1"));
+        assertTrue(ex.getMessage().contains("clone file"));
+    }
+
+    @Test
+    public void testPollJobIfPresent_noJobSkipsPolling() {
+        TestableStorageStrategy spyStrategy = spy(storageStrategy);
+
+        spyStrategy.pollJobIfPresent(new JobResponse(), "clone file");
+        spyStrategy.pollJobIfPresent(null, "clone file");
+
+        verify(spyStrategy, never()).jobPollForSuccess(anyString(), eq(60), eq(2000));
+    }
+
+    @Test
+    public void testDeleteFileByPath_unsupportedStrategyThrows() {
+        CloudRuntimeException ex = assertThrows(CloudRuntimeException.class,
+                () -> storageStrategy.deleteFileByPath("flexvol-uuid", "template-uuid"));
+        assertTrue(ex.getMessage().contains("TestableStorageStrategy"));
+    }
+
+    @Test
     public void testDeleteStorageVolume_feignException() {
         // Setup
         Volume volume = new Volume();
@@ -876,8 +934,7 @@ public class StorageStrategyTest {
                 "svm1", null, ProtocolType.ISCSI);
         storageStrategy = new TestableStorageStrategy(iscsiStorage,
                 aggregateFeignClient, volumeFeignClient, svmFeignClient,
-                jobFeignClient, networkFeignClient, sanFeignClient, snapshotFeignClient,
-                clusterFeignClient);
+                jobFeignClient, networkFeignClient, sanFeignClient, snapshotFeignClient, clusterFeignClient);
 
         IscsiService.IscsiServiceTarget target = new IscsiService.IscsiServiceTarget();
         target.setName("iqn.1992-08.com.netapp:sn.123456:vs.1");
@@ -907,8 +964,7 @@ public class StorageStrategyTest {
                 "svm1", null, ProtocolType.ISCSI);
         storageStrategy = new TestableStorageStrategy(iscsiStorage,
                 aggregateFeignClient, volumeFeignClient, svmFeignClient,
-                jobFeignClient, networkFeignClient, sanFeignClient, snapshotFeignClient,
-                clusterFeignClient);
+                jobFeignClient, networkFeignClient, sanFeignClient, snapshotFeignClient, clusterFeignClient);
 
         OntapResponse<IscsiService> emptyResponse = new OntapResponse<>();
         emptyResponse.setRecords(new ArrayList<>());
@@ -929,8 +985,7 @@ public class StorageStrategyTest {
                 "svm1", null, ProtocolType.ISCSI);
         storageStrategy = new TestableStorageStrategy(iscsiStorage,
                 aggregateFeignClient, volumeFeignClient, svmFeignClient,
-                jobFeignClient, networkFeignClient, sanFeignClient, snapshotFeignClient,
-                clusterFeignClient);
+                jobFeignClient, networkFeignClient, sanFeignClient, snapshotFeignClient, clusterFeignClient);
 
         IscsiService iscsiService = new IscsiService();
         iscsiService.setTarget(null);
@@ -983,8 +1038,7 @@ public class StorageStrategyTest {
                 "svm1", null, ProtocolType.ISCSI);
         storageStrategy = new TestableStorageStrategy(iscsiStorage,
                 aggregateFeignClient, volumeFeignClient, svmFeignClient,
-                jobFeignClient, networkFeignClient, sanFeignClient, snapshotFeignClient,
-                clusterFeignClient);
+                jobFeignClient, networkFeignClient, sanFeignClient, snapshotFeignClient, clusterFeignClient);
 
         IpInterface.IpInfo ipInfo = new IpInterface.IpInfo();
         ipInfo.setAddress("192.168.1.51");
@@ -1060,8 +1114,7 @@ public class StorageStrategyTest {
                 "svm1", null, ProtocolType.ISCSI);
         storageStrategy = new TestableStorageStrategy(iscsiStorage,
                 aggregateFeignClient, volumeFeignClient, svmFeignClient,
-                jobFeignClient, networkFeignClient, sanFeignClient, snapshotFeignClient,
-                clusterFeignClient);
+                jobFeignClient, networkFeignClient, sanFeignClient, snapshotFeignClient, clusterFeignClient);
 
         IpInterface.IpInfo ipInfo = new IpInterface.IpInfo();
         ipInfo.setAddress("192.168.1.51");

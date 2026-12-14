@@ -395,7 +395,6 @@ public class UnifiedNASStrategy extends NASStrategy {
             throw new CloudRuntimeException("No export policy found for storagePoolId: " + accessGroup.getStoragePoolId());
         }
 
-
         try {
             String authHeader = OntapStorageUtils.generateAuthHeader(storage.getUsername(), storage.getPassword());
             ExportPolicy existingPolicy = nasFeignClient.getExportPolicyById(authHeader, exportPolicyId);

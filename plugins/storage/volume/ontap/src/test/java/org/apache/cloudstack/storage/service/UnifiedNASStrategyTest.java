@@ -43,9 +43,9 @@ import org.apache.cloudstack.storage.feign.client.SvmFeignClient;
 import org.apache.cloudstack.storage.feign.client.NetworkFeignClient;
 import org.apache.cloudstack.storage.feign.client.SANFeignClient;
 import org.apache.cloudstack.storage.feign.model.ExportPolicy;
-import org.apache.cloudstack.storage.feign.model.ExportRule;
 import org.apache.cloudstack.storage.feign.model.FileCloneRequest;
 import org.apache.cloudstack.storage.feign.model.FileInfo;
+import org.apache.cloudstack.storage.feign.model.ExportRule;
 import org.apache.cloudstack.storage.feign.model.Job;
 import org.apache.cloudstack.storage.feign.model.OntapStorage;
 import org.apache.cloudstack.storage.feign.model.VolumeQosPolicy;
@@ -791,6 +791,38 @@ public class UnifiedNASStrategyTest {
         assertThrows(CloudRuntimeException.class, () -> {
             strategy.deleteCloudStackVolume(cloudStackVolume);
         });
+    }
+
+    @Test
+    public void testCloneCloudStackVolume_MissingVolumeInfo_ThrowsBeforeClone() {
+        FileInfo source = new FileInfo();
+        source.setPath("template-uuid");
+        CloudStackVolume request = new CloudStackVolume();
+        request.setDatastoreId("1");
+        request.setFile(source);
+        request.setDestinationPath("volume-uuid");
+
+        CloudRuntimeException ex = assertThrows(CloudRuntimeException.class,
+                () -> strategy.cloneCloudStackVolume(request));
+        assertTrue(ex.getMessage().contains("volume info is missing"));
+        verify(nasFeignClient, never()).cloneFile(anyString(), any(FileCloneRequest.class));
+    }
+
+    @Test
+    public void testCloneCloudStackVolume_InvalidDatastoreId_ThrowsBeforeClone() {
+        VolumeObject volumeObject = mock(VolumeObject.class);
+        FileInfo source = new FileInfo();
+        source.setPath("template-uuid");
+        CloudStackVolume request = new CloudStackVolume();
+        request.setDatastoreId("not-a-pool");
+        request.setVolumeInfo(volumeObject);
+        request.setFile(source);
+        request.setDestinationPath("volume-uuid");
+
+        CloudRuntimeException ex = assertThrows(CloudRuntimeException.class,
+                () -> strategy.cloneCloudStackVolume(request));
+        assertTrue(ex.getMessage().contains("not-a-pool"));
+        verify(nasFeignClient, never()).cloneFile(anyString(), any(FileCloneRequest.class));
     }
 
     // -------------------------------------------------------------------------

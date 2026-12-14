@@ -237,7 +237,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
             errMsg = e.getMessage();
             logger.error("createAsync: Failed for dataObject name [{}]: {}", dataObject.getName(), errMsg);
             createCmdResult = new CreateCmdResult(null, new Answer(null, false, errMsg));
-            createCmdResult.setResult(errMsg);
+            createCmdResult.setResult(e.toString());
         } finally {
             if (createCmdResult != null && createCmdResult.isSuccess()) {
                 logger.info("createAsync: Operation completed successfully for {}", dataObject.getType());
@@ -423,6 +423,12 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
     private CloudStackVolume cloneCloudStackVolumeFromTemplate(StoragePoolVO storagePool, VolumeInfo volumeInfo,
                                                                Map<String, String> details, long templateId) {
         VMTemplateStoragePoolVO templatePoolRef = findTemplatePoolRef(storagePool.getId(), templateId);
+        long templateSize = templatePoolRef.getTemplateSize();
+        if (templateSize <= 0) {
+            throw new CloudRuntimeException("Template cache size is missing or invalid (" + templateSize
+                    + ") for template [" + templateId + "] on pool [" + storagePool.getId()
+                    + "]; cannot clone volume [" + volumeInfo.getId() + "]");
+        }
         StorageStrategy storageStrategy = OntapStorageUtils.getStrategyByStoragePoolDetails(details);
         boolean iscsi = isIscsi(details);
 
@@ -449,9 +455,9 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
                     templateId, volumeInfo.getId(), storagePool.getId());
 
             long requestedSize = getDataObjectSizeIncludingHypervisorSnapshotReserve(volumeInfo, storagePool);
-            if (requestedSize > templatePoolRef.getTemplateSize()) {
+            if (requestedSize > templateSize) {
                 logger.info("cloneCloudStackVolumeFromTemplate: Growing clone of template [{}] from {} to {} bytes for volume [{}]",
-                        templateId, templatePoolRef.getTemplateSize(), requestedSize, volumeInfo.getId());
+                        templateId, templateSize, requestedSize, volumeInfo.getId());
                 resizeClonedVolumeOrCleanup(storageStrategy, cloned, requestedSize,
                         "cloneCloudStackVolumeFromTemplate template [" + templateId + "] volume [" + volumeInfo.getId() + "]");
             }
@@ -482,7 +488,12 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         if (detail == null || detail.getValue() == null || detail.getValue().isEmpty()) {
             return null;
         }
-        return Long.valueOf(detail.getValue());
+        try {
+            return Long.valueOf(detail.getValue());
+        } catch (NumberFormatException e) {
+            throw new CloudRuntimeException("Stored cloneOfTemplate value [" + detail.getValue()
+                    + "] for volume [" + volumeId + "] is not a template id", e);
+        }
     }
 
     /**
@@ -1361,7 +1372,10 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         try {
             String lunNumber = sanStrategy.ensureLunMapped(svmName, lunName, accessGroupName);
             lunMapped = true;
-            String iscsiPath = buildIscsiPath(storagePool, lunNumber);
+            String lunWwid = fetchLunWwid(sanStrategy, svmName, lunName);
+            logger.debug("grantAccessTemplate: LUN [{}] mapped to igroup [{}] as logical unit number [{}], WWID [{}]",
+                    lunName, accessGroupName, lunNumber, lunWwid);
+            String iscsiPath = buildIscsiPath(storagePool, lunWwid);
 
             templatePoolRef.setInstallPath(iscsiPath);
             vmTemplatePoolDao.update(templatePoolRef.getId(), templatePoolRef);
@@ -1414,13 +1428,6 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
              */
         }
         logger.info("ensureAccessGroupForHost: Igroup {}  is present now with initiators {} ", accessGroup.getIgroup().getName(), accessGroup.getIgroup().getInitiators());
-    }
-
-    /**
-     * Builds the volume path the KVM agent expects for managed iSCSI: {@code /<targetIQN>/<lunNumber>}.
-     */
-    private String buildIscsiPath(StoragePoolVO storagePool, String lunNumber) {
-        return OntapStorageConstants.SLASH + storagePool.getPath() + OntapStorageConstants.SLASH + lunNumber;
     }
 
     private void refreshManagedStoreTarget(DataStore dataStore, String iscsiPath) {
@@ -2420,6 +2427,13 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
             return;
         }
         snapshotDetailsDao.persist(new SnapshotDetailsVO(csSnapshotId, detailName, value, false));
+    }
+
+    /**
+     * Builds the volume path the KVM agent expects for managed iSCSI: {@code /<targetIQN>/<lunWwid>}.
+     */
+    private String buildIscsiPath(StoragePoolVO storagePool, String lunWwid) {
+        return OntapStorageConstants.SLASH + storagePool.getPath() + OntapStorageConstants.SLASH + lunWwid;
     }
 
     /**
