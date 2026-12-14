@@ -18,6 +18,7 @@
 package org.apache.cloudstack.vm.bootgroup;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -398,6 +399,35 @@ public class InstanceBootGroupApiServiceImplTest {
 
         assertTrue(result);
         verify(instanceBootGroupDao, never()).remove(anyLong());
+    }
+
+    /**
+     * deleteBootGroupCascade throws (rather than returning false) when a group's lock can't be
+     * acquired. One busy group must not stop the rest of the account's groups from being deleted,
+     * or abort the caller's (AccountManagerImpl.cleanupAccount) later cleanup steps.
+     */
+    @Test
+    public void testDeleteInstanceBootGroupsByAccountContinuesPastABusyGroup() {
+        InstanceBootGroupVO busyGroup = newGroup(GROUP_ID, "group1", ACCOUNT_ID);
+        InstanceBootGroupVO freeGroup = newGroup(GROUP_ID + 1, "group2", ACCOUNT_ID);
+        when(instanceBootGroupDao.listByAccountId(ACCOUNT_ID)).thenReturn(Arrays.asList(busyGroup, freeGroup));
+        when(instanceBootGroupDao.acquireInLockTable(eq(GROUP_ID), anyInt())).thenReturn(null);
+        when(instanceBootGroupDao.acquireInLockTable(eq(GROUP_ID + 1), anyInt())).thenReturn(freeGroup);
+        when(instanceBootGroupReadinessRuleDao.searchAndCountByBootGroupId(eq(GROUP_ID + 1), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new com.cloud.utils.Pair<>(new ArrayList<>(), 0));
+
+        try (MockedStatic<Transaction> transactionMock = Mockito.mockStatic(Transaction.class)) {
+            transactionMock.when(() -> Transaction.execute(any(TransactionCallback.class))).thenAnswer(invocation -> {
+                TransactionCallback<Boolean> callback = invocation.getArgument(0);
+                return callback.doInTransaction(null);
+            });
+
+            boolean result = service.deleteInstanceBootGroupsByAccount(ACCOUNT_ID);
+
+            assertFalse(result);
+            verify(instanceBootGroupDao, never()).remove(GROUP_ID);
+            verify(instanceBootGroupDao).remove(GROUP_ID + 1);
+        }
     }
 
     // ---------------------------------------------------------------- updateInstanceBootGroup

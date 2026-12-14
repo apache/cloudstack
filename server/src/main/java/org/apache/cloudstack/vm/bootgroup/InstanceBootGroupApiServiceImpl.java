@@ -55,6 +55,8 @@ import org.apache.cloudstack.vm.bootgroup.readiness.ReadinessChecker;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.EnumUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.springframework.stereotype.Component;
 
@@ -96,6 +98,8 @@ import com.cloud.vm.dao.UserVmDao;
  */
 @Component
 public class InstanceBootGroupApiServiceImpl implements InstanceBootGroupService, PluggableService {
+
+    protected Logger logger = LogManager.getLogger(getClass());
 
     @Inject
     private InstanceBootGroupDao instanceBootGroupDao;
@@ -214,7 +218,16 @@ public class InstanceBootGroupApiServiceImpl implements InstanceBootGroupService
     public boolean deleteInstanceBootGroupsByAccount(long accountId) {
         boolean success = true;
         for (InstanceBootGroupVO group : instanceBootGroupDao.listByAccountId(accountId)) {
-            if (!deleteBootGroupCascade(group)) {
+            // deleteBootGroupCascade throws (rather than returning false) when the group is busy.
+            // Caught per-group so one busy group doesn't abort the rest of this account's boot
+            // groups -- or, since this runs from AccountManagerImpl.cleanupAccount with no
+            // surrounding per-step try/catch, the rest of that account's cleanup entirely.
+            try {
+                if (!deleteBootGroupCascade(group)) {
+                    success = false;
+                }
+            } catch (RuntimeException e) {
+                logger.warn("Unable to delete {} as part of account cleanup; it will be retried on a later cleanup pass: {}", group, e.getMessage());
                 success = false;
             }
         }
@@ -478,22 +491,31 @@ public class InstanceBootGroupApiServiceImpl implements InstanceBootGroupService
             throw new CloudRuntimeException(group + " is busy with a start/stop/reboot operation; refusing this member removal — try again once it completes");
         }
         try {
+            // Re-read rather than reuse the row fetched above: another request can remove this exact
+            // member row, and the same resource get re-added with a new row (and new rules), while
+            // this request waits on the lock. member's identity fields (bootGroupId/memberType/
+            // memberId) never change in place -- only reordering does -- so if the row is gone, it
+            // was already removed (or replaced) by someone else and there's nothing left to do here.
+            InstanceBootGroupMemberVO currentMember = instanceBootGroupMemberDao.findById(cmd.getId());
+            if (currentMember == null) {
+                return true;
+            }
             for (InstanceBootGroupReadinessRuleVO rule : instanceBootGroupReadinessRuleDao.listByItem(
-                    member.getBootGroupId(), member.getMemberType(), member.getMemberId())) {
+                    currentMember.getBootGroupId(), currentMember.getMemberType(), currentMember.getMemberId())) {
                 cascadeDeleteReadinessRule(rule);
             }
-            if (member.getMemberType() == InstanceBootGroupMember.MemberType.InstanceGroup) {
+            if (currentMember.getMemberType() == InstanceBootGroupMember.MemberType.InstanceGroup) {
                 // The group's rules are gone above, but a child VM can also carry its own direct
                 // VM-targeted rule (legitimate per validateItemBelongsToBootGroup) -- without this, that
                 // rule would be orphaned, invisible to any future listing, yet never cleaned up.
-                for (InstanceGroupVMMapVO mapping : instanceGroupVMMapDao.listByGroupId(member.getMemberId())) {
+                for (InstanceGroupVMMapVO mapping : instanceGroupVMMapDao.listByGroupId(currentMember.getMemberId())) {
                     for (InstanceBootGroupReadinessRuleVO rule : instanceBootGroupReadinessRuleDao.listByItem(
-                            member.getBootGroupId(), InstanceBootGroupMember.MemberType.VirtualMachine, mapping.getInstanceId())) {
+                            currentMember.getBootGroupId(), InstanceBootGroupMember.MemberType.VirtualMachine, mapping.getInstanceId())) {
                         cascadeDeleteReadinessRule(rule);
                     }
                 }
             }
-            instanceBootGroupMemberDao.expunge(member.getId());
+            instanceBootGroupMemberDao.expunge(currentMember.getId());
             return true;
         } finally {
             instanceBootGroupDao.releaseFromLockTable(group.getId());

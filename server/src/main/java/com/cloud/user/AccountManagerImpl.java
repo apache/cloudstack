@@ -1022,8 +1022,17 @@ public class AccountManagerImpl extends ManagerBase implements AccountManager, M
             // delete all vm groups belonging to account
             List<InstanceGroupVO> groups = _vmGroupDao.listByAccountId(accountId);
             for (InstanceGroupVO group : groups) {
-                if (!_vmMgr.deleteVmGroup(group.getId())) {
-                    logger.error("Unable to delete group: {}", group);
+                // deleteVmGroup can throw (e.g. its boot-group membership guard refusing to proceed
+                // while an orchestration run holds that boot group's lock) rather than returning
+                // false. Caught per-group so one busy group doesn't abort the remaining groups, or
+                // the rest of this account's cleanup (snapshot dirs, templates, etc.) below.
+                try {
+                    if (!_vmMgr.deleteVmGroup(group.getId())) {
+                        logger.error("Unable to delete group: {}", group);
+                        accountCleanupNeeded = true;
+                    }
+                } catch (RuntimeException e) {
+                    logger.warn("Unable to delete group: {}; it will be retried on a later cleanup pass: {}", group, e.getMessage());
                     accountCleanupNeeded = true;
                 }
             }

@@ -230,38 +230,55 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
      * {@code shutdown()} alone only stops the pool from accepting new work -- it does not wait for
      * whatever is already running, so a caller that returns (or throws) right after it can release
      * the boot group's lock while this pool's threads are still acting on its VMs. Blocks until
-     * {@code executor} actually terminates (or the drain timeout elapses), forcing it down with
-     * {@code shutdownNow()} if it overruns, so by the time this returns the pool is genuinely idle --
-     * even if this thread is, or becomes, interrupted while waiting. A caller that restores its
-     * interrupt flag before calling this (e.g. after its own future.get() was interrupted) would
-     * otherwise make awaitTermination() return immediately without having waited at all, letting the
-     * lock around this pool's work be released while tasks are still running. Any interruption seen
-     * here -- the caller's or our own -- is swallowed until the full budget has actually elapsed,
-     * then restored on this thread exactly once, so the caller still observes it afterward.
+     * {@code executor} actually terminates, however long that takes, so by the time this returns the
+     * pool is genuinely idle -- even if this thread is, or becomes, interrupted while waiting. A
+     * caller that restores its interrupt flag before calling this (e.g. after its own future.get()
+     * was interrupted) would otherwise make awaitTermination() return immediately without having
+     * waited at all, letting the lock around this pool's work be released while tasks are still
+     * running. Any interruption seen here -- the caller's or our own -- is swallowed until the pool
+     * has actually terminated, then restored on this thread exactly once, so the caller still
+     * observes it afterward.
+     *
+     * <p>{@code shutdownNow()} is called once {@link #EXECUTOR_DRAIN_TIMEOUT_SECONDS} first elapses,
+     * to request that any still-running task stop promptly, but it only requests interruption -- it
+     * does not confirm the task (or an already-dispatched VM job it kicked off) actually stopped. So
+     * this keeps waiting past that point too, logging periodically, rather than returning and letting
+     * the caller release the group's lock with work whose completion was never confirmed.</p>
      */
     private void drainExecutor(ExecutorService executor, String label, InstanceBootGroupVO group) {
         executor.shutdown();
-        // nanoTime(), not currentTimeMillis(): this is an elapsed-time budget, and a wall-clock
-        // adjustment (NTP, manual, DST) during the wait would otherwise cut it short or stretch it.
-        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(EXECUTOR_DRAIN_TIMEOUT_SECONDS);
         boolean interrupted = Thread.interrupted();
-        boolean terminated = false;
+        boolean forcedDown = false;
         try {
             while (true) {
-                long remainingNanos = deadlineNanos - System.nanoTime();
-                if (remainingNanos <= 0) {
-                    break;
+                // nanoTime(), not currentTimeMillis(): this is an elapsed-time budget, and a
+                // wall-clock adjustment (NTP, manual, DST) during the wait would otherwise cut it
+                // short or stretch it.
+                long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(EXECUTOR_DRAIN_TIMEOUT_SECONDS);
+                boolean terminated = false;
+                while (!terminated) {
+                    long remainingNanos = deadlineNanos - System.nanoTime();
+                    if (remainingNanos <= 0) {
+                        break;
+                    }
+                    try {
+                        terminated = executor.awaitTermination(remainingNanos, TimeUnit.NANOSECONDS);
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                    }
                 }
-                try {
-                    terminated = executor.awaitTermination(remainingNanos, TimeUnit.NANOSECONDS);
-                    break;
-                } catch (InterruptedException e) {
-                    interrupted = true;
+                if (terminated) {
+                    return;
                 }
-            }
-            if (!terminated) {
-                logger.warn("{} pool for {} did not drain within {}s; forcing it down", label, group, EXECUTOR_DRAIN_TIMEOUT_SECONDS);
-                executor.shutdownNow();
+                if (!forcedDown) {
+                    logger.warn("{} pool for {} did not drain within {}s; forcing it down and continuing to wait until it actually stops before releasing {}'s lock",
+                            label, group, EXECUTOR_DRAIN_TIMEOUT_SECONDS, group);
+                    executor.shutdownNow();
+                    forcedDown = true;
+                } else {
+                    logger.warn("{} pool for {} is still not drained {}s after being forced down; continuing to wait rather than release {}'s lock with work still unconfirmed",
+                            label, group, EXECUTOR_DRAIN_TIMEOUT_SECONDS, group);
+                }
             }
         } finally {
             if (interrupted) {

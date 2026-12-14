@@ -357,24 +357,25 @@ public class InstanceBootGroupMembershipGuardTest {
     }
 
     /**
-     * If the boot group is busy (e.g. an orchestration run holds its lock), the cascade must still
-     * run -- skipping it would leave the member/rule rows pointing at a group that is about to be
-     * deleted out from under them, with nothing left to ever clean them up afterward. The lock is
-     * best-effort only: released iff it was actually acquired.
+     * If the boot group is busy (e.g. an orchestration run holds its lock), the whole deletion must
+     * be rejected rather than cascading unprotected -- that would let a concurrent start/stop/reboot
+     * read these rules mid-wait and see the still-running VMs with none, incorrectly releasing the
+     * tier. Both callers (the API entry point and AccountManagerImpl's per-group cleanup loop)
+     * handle this exception without aborting unrelated work.
      */
     @Test
-    public void testRemoveInstanceGroupBootGroupMembershipIfPresentCascadesEvenWhenLockBusy() {
+    public void testRemoveInstanceGroupBootGroupMembershipIfPresentRejectsWhenLockBusy() {
         InstanceBootGroupMemberVO member = mock(InstanceBootGroupMemberVO.class);
-        when(member.getId()).thenReturn(999L);
         when(member.getBootGroupId()).thenReturn(BOOT_GROUP_ID);
         when(instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.InstanceGroup, FIRST_GROUP_ID))
                 .thenReturn(member);
         when(instanceBootGroupDao.acquireInLockTable(BOOT_GROUP_ID, InstanceBootGroupManagerImpl.BOOT_GROUP_LOCK_WAIT_SECONDS))
                 .thenReturn(null);
 
-        guard.removeInstanceGroupBootGroupMembershipIfPresent(FIRST_GROUP_ID);
+        org.junit.Assert.assertThrows(com.cloud.utils.exception.CloudRuntimeException.class,
+                () -> guard.removeInstanceGroupBootGroupMembershipIfPresent(FIRST_GROUP_ID));
 
-        org.mockito.Mockito.verify(instanceBootGroupMemberDao).expunge(999L);
+        org.mockito.Mockito.verify(instanceBootGroupMemberDao, org.mockito.Mockito.never()).expunge(org.mockito.ArgumentMatchers.anyLong());
         org.mockito.Mockito.verify(instanceBootGroupDao, org.mockito.Mockito.never()).releaseFromLockTable(org.mockito.ArgumentMatchers.anyLong());
     }
 

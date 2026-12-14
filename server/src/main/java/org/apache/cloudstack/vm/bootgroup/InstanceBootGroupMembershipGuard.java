@@ -22,8 +22,6 @@ import java.util.List;
 import javax.inject.Inject;
 
 import org.apache.commons.collections.CollectionUtils;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 import org.springframework.stereotype.Component;
 
 import com.cloud.exception.InvalidParameterValueException;
@@ -31,6 +29,7 @@ import com.cloud.network.as.dao.AutoScaleVmGroupVmMapDao;
 import com.cloud.storage.Storage;
 import com.cloud.storage.VMTemplateVO;
 import com.cloud.storage.dao.VMTemplateDao;
+import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.InstanceGroupVMMapVO;
 import com.cloud.vm.UserVmManager;
 import com.cloud.vm.UserVmVO;
@@ -52,8 +51,6 @@ import com.cloud.vm.dao.UserVmDao;
  */
 @Component
 public class InstanceBootGroupMembershipGuard {
-
-    protected Logger logger = LogManager.getLogger(getClass());
 
     @Inject
     private UserVmDao userVmDao;
@@ -195,10 +192,14 @@ public class InstanceBootGroupMembershipGuard {
 
     /**
      * Removes the boot-group membership row for an Instance Group being deleted, if any, so the
-     * delete doesn't leave a stale member pointing at a group that no longer exists. Cascades
-     * silently rather than blocking the delete, since {@code UserVmManagerImpl.deleteVmGroup} is
-     * also invoked during account cleanup, where a hard failure here would be worse than the group
-     * simply dropping out of its boot group.
+     * delete doesn't leave a stale member pointing at a group that no longer exists. Rejects the
+     * whole deletion (throwing, same as {@code removeInstanceBootGroupMember}/{@code
+     * deleteBootGroupCascade}) rather than cascading unprotected if its boot group's lock can't be
+     * acquired: proceeding without it would let a concurrent start/stop/reboot read these rules
+     * mid-wait and see the still-running VMs with none, incorrectly releasing the tier. Both callers
+     * ({@code UserVmManagerImpl.deleteVmGroup}'s own API entry point, and the per-group loop in
+     * {@code AccountManagerImpl.cleanupAccount}) handle that exception without aborting unrelated
+     * work -- the account-cleanup loop retries this group on its next cleanup pass instead.
      */
     public void removeInstanceGroupBootGroupMembershipIfPresent(long instanceGroupId) {
         InstanceBootGroupMemberVO member = instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.InstanceGroup, instanceGroupId);
@@ -211,43 +212,28 @@ public class InstanceBootGroupMembershipGuard {
             if (movedToBootGroupId == null) {
                 return;
             }
-            // The membership moved to a different boot group while we held/waited on the old one's
-            // lock -- retry against the one it actually belongs to now instead of leaving that
-            // group's rows unprotected by a lock we never held for it.
+            // The membership moved to a different boot group while we held its old one's lock --
+            // retry against the one it actually belongs to now instead of leaving that group's rows
+            // unprotected by a lock we never held for it.
             targetBootGroupId = movedToBootGroupId;
         }
-        // The membership kept moving faster than we could retarget -- cascade against whatever it
-        // currently is, unprotected, rather than leaving it orphaned forever (see the comment on
-        // cascadeUnderLockIfStillTargeted for why this can never simply give up instead).
-        InstanceBootGroupMemberVO finalMember = instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.InstanceGroup, instanceGroupId);
-        if (finalMember != null) {
-            cascadeInstanceGroupBootGroupMembership(finalMember, instanceGroupId);
-        }
+        throw new CloudRuntimeException("Instance group " + instanceGroupId
+                + "'s boot group membership kept moving to a different boot group while being removed; try again");
     }
 
     /**
-     * Acquires {@code targetBootGroupId}'s lock (best-effort -- see the caller's comment on why a
-     * failed acquisition still falls through to the cascade rather than skipping or failing it),
-     * then re-reads the membership under that lock. If it still belongs to {@code targetBootGroupId},
+     * Acquires {@code targetBootGroupId}'s lock (throwing if busy -- see the caller's Javadoc), then
+     * re-reads the membership under that lock. If it still belongs to {@code targetBootGroupId},
      * cascades it and returns {@code null}. If it has since moved to a different boot group, releases
      * this lock and returns that boot group's id instead of cascading, since running the cascade here
      * would delete that other, unlocked boot group's rows out from under a possible active
      * orchestration of it.
      */
     private Long cascadeUnderLockIfStillTargeted(long instanceGroupId, long targetBootGroupId) {
-        // Without this lock, a concurrent start/stop/reboot can read these rules mid-wait and see
-        // the still-running VMs with none, incorrectly releasing the tier. Best-effort only: the
-        // orchestration lock is held for an entire multi-tier run (minutes, sometimes tens of
-        // minutes), so no bounded wait here reliably outlasts it, and this call has no safe way to
-        // fail instead -- it also runs during account cleanup (AccountManagerImpl.cleanupAccount),
-        // which has no try/catch around it and would abort the rest of that account's cleanup if
-        // this threw. So the cascade always runs regardless of whether the lock was acquired: an
-        // orphaned member/rule row pointing at a deleted group is a correctness bug nothing would
-        // ever clean up afterward, which is worse than this narrow, pre-existing read race.
         InstanceBootGroupVO locked = instanceBootGroupDao.acquireInLockTable(targetBootGroupId, InstanceBootGroupManagerImpl.BOOT_GROUP_LOCK_WAIT_SECONDS);
         if (locked == null) {
-            logger.warn("Proceeding with boot-group membership cascade for instance group {} without its lock on boot group {}, because it is busy with another operation",
-                    instanceGroupId, targetBootGroupId);
+            throw new CloudRuntimeException("Boot group " + targetBootGroupId
+                    + " is busy with a start/stop/reboot operation; refusing this instance group deletion — try again once it completes");
         }
         try {
             // Re-read rather than reuse the row the caller already had: a concurrent request can
@@ -264,9 +250,7 @@ public class InstanceBootGroupMembershipGuard {
             cascadeInstanceGroupBootGroupMembership(currentMember, instanceGroupId);
             return null;
         } finally {
-            if (locked != null) {
-                instanceBootGroupDao.releaseFromLockTable(targetBootGroupId);
-            }
+            instanceBootGroupDao.releaseFromLockTable(targetBootGroupId);
         }
     }
 
