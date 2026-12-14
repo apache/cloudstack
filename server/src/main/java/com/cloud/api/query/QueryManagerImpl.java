@@ -5284,8 +5284,10 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
         }
 
         if (!unsharableDomainIds.isEmpty()) {
-            logger.info("The public templates belonging to the domains [{}] will not be listed to account [{}] as these domains do not share them with it through the configuration [{}].",
-                    unsharableDomainIds, caller, QueryService.SharePublicTemplatesWithOtherDomains.key());
+            if (logger.isInfoEnabled()) {
+                logger.info("The public templates belonging to the domains [{}] will not be listed to account [{}] as these domains do not share them with it through the configuration [{}].",
+                        unsharableDomainIds, caller, QueryService.SharePublicTemplatesWithOtherDomains.key());
+            }
             sc.addAnd("domainId", SearchCriteria.Op.NOTIN, unsharableDomainIds.toArray());
         }
     }
@@ -5320,8 +5322,10 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
             return;
         }
 
-        logger.debug("Domain [{}] will be added to the set of domains with unshared templates as configuration [{}] is [{}].",
-                domainId, QueryService.SharePublicTemplatesWithOtherDomains.key(), sharing.getConfigValue());
+        if (logger.isDebugEnabled()) {
+            logger.debug("Domain [{}] will be added to the set of domains with unshared templates as configuration [{}] is [{}].",
+                    domainId, QueryService.SharePublicTemplatesWithOtherDomains.key(), sharing.getConfigValue());
+        }
         unsharableDomainIds.add(domainId);
     }
 

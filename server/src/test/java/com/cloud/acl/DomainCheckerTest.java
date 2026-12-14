@@ -20,6 +20,7 @@ import org.apache.cloudstack.acl.ControlledEntity;
 import org.apache.cloudstack.acl.SecurityChecker;
 import org.apache.cloudstack.backup.BackupOfferingVO;
 import org.apache.cloudstack.backup.dao.BackupOfferingDetailsDao;
+import org.apache.cloudstack.query.QueryService.PublicTemplateSharing;
 import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -32,6 +33,7 @@ import org.mockito.junit.MockitoJUnitRunner;
 import com.cloud.domain.dao.DomainDao;
 import com.cloud.exception.PermissionDeniedException;
 import com.cloud.projects.ProjectManager;
+import com.cloud.template.VirtualMachineTemplate;
 import com.cloud.user.Account;
 import com.cloud.user.AccountService;
 import com.cloud.user.AccountVO;
@@ -221,6 +223,55 @@ public class DomainCheckerTest {
 
         boolean hasAccess = domainChecker.checkAccess(normalUser, backupOfferingVO);
         Assert.assertFalse(hasAccess);
+    }
+
+    private Account mockAccount(long domainId, Account.Type type) {
+        Account account = Mockito.mock(Account.class);
+        Mockito.lenient().when(account.getDomainId()).thenReturn(domainId);
+        Mockito.lenient().when(account.getType()).thenReturn(type);
+        return account;
+    }
+
+    @Test
+    public void checkPublicTemplateAccessTestSharedWithAllAllowsUnrelatedDomain() {
+        Account owner = mockAccount(1L, Account.Type.NORMAL);
+        Account caller = mockAccount(3L, Account.Type.NORMAL);
+        Mockito.doReturn(PublicTemplateSharing.ALL).when(domainChecker).getPublicTemplateSharing(1L);
+
+        domainChecker.checkPublicTemplateAccess(Mockito.mock(VirtualMachineTemplate.class), owner, caller);
+
+        Mockito.verify(_domainDao, Mockito.never()).isChildDomain(Mockito.anyLong(), Mockito.anyLong());
+    }
+
+    @Test
+    public void checkPublicTemplateAccessTestSharedWithSubdomainsAllowsSubdomain() {
+        Account owner = mockAccount(1L, Account.Type.NORMAL);
+        Account caller = mockAccount(2L, Account.Type.NORMAL);
+        Mockito.doReturn(PublicTemplateSharing.SUBDOMAINS).when(domainChecker).getPublicTemplateSharing(1L);
+        Mockito.when(_domainDao.isChildDomain(1L, 2L)).thenReturn(true);
+
+        domainChecker.checkPublicTemplateAccess(Mockito.mock(VirtualMachineTemplate.class), owner, caller);
+    }
+
+    @Test(expected = PermissionDeniedException.class)
+    public void checkPublicTemplateAccessTestSharedWithSubdomainsDeniesUnrelatedDomain() {
+        Account owner = mockAccount(1L, Account.Type.NORMAL);
+        Account caller = mockAccount(3L, Account.Type.NORMAL);
+        Mockito.doReturn(PublicTemplateSharing.SUBDOMAINS).when(domainChecker).getPublicTemplateSharing(1L);
+        Mockito.when(_domainDao.isChildDomain(1L, 3L)).thenReturn(false);
+
+        domainChecker.checkPublicTemplateAccess(Mockito.mock(VirtualMachineTemplate.class), owner, caller);
+    }
+
+    @Test
+    public void checkPublicTemplateAccessTestNotSharedAllowsDomainAdminOfParentDomain() {
+        Account owner = mockAccount(2L, Account.Type.NORMAL);
+        Account caller = mockAccount(1L, Account.Type.DOMAIN_ADMIN);
+        Mockito.doReturn(PublicTemplateSharing.DOMAIN).when(domainChecker).getPublicTemplateSharing(2L);
+        Mockito.when(_domainDao.isChildDomain(2L, 1L)).thenReturn(false);
+        Mockito.when(_domainDao.isChildDomain(1L, 2L)).thenReturn(true);
+
+        domainChecker.checkPublicTemplateAccess(Mockito.mock(VirtualMachineTemplate.class), owner, caller);
     }
 
 }

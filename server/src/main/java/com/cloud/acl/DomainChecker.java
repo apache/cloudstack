@@ -127,8 +127,8 @@ public class DomainChecker extends AdapterBase implements SecurityChecker {
      * @param caller who wants to access to the template
      */
 
-    private void checkPublicTemplateAccess(VirtualMachineTemplate template, Account owner, Account caller){
-        if (QueryService.PublicTemplateSharing.in(owner.getDomainId()) == QueryService.PublicTemplateSharing.ALL ||
+    protected void checkPublicTemplateAccess(VirtualMachineTemplate template, Account owner, Account caller){
+        if (getPublicTemplateSharing(owner.getDomainId()) == QueryService.PublicTemplateSharing.ALL ||
                 caller.getDomainId() == owner.getDomainId() ||
                 _domainDao.isChildDomain(owner.getDomainId(), caller.getDomainId())) {
             return;
@@ -143,6 +143,9 @@ public class DomainChecker extends AdapterBase implements SecurityChecker {
         }
     }
 
+    protected QueryService.PublicTemplateSharing getPublicTemplateSharing(long domainId) {
+        return QueryService.PublicTemplateSharing.in(domainId);
+    }
 
     @Override
     public boolean checkAccess(Account caller, Domain domain) throws PermissionDeniedException {
