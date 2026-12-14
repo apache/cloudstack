@@ -200,7 +200,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
                                                                         final ServiceOffering newServiceOffering,
                                                                         final boolean updateNodeOffering, boolean updateClusterOffering) throws CloudRuntimeException {
         final ServiceOffering serviceOffering = newServiceOffering == null ?
-                serviceOfferingDao.findById(kubernetesCluster.getServiceOfferingId()) : newServiceOffering;
+                getCurrentServiceOfferingForNodeType(nodeType) : newServiceOffering;
         final Long serviceOfferingId = newServiceOffering == null ? null : serviceOffering.getId();
 
         Pair<Long, Long> clusterCountAndCapacity = calculateNewClusterCountAndCapacity(newWorkerSize, nodeType, serviceOffering);
@@ -214,6 +214,20 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
                     kubernetesCluster.getName()), kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
         }
         return kubernetesClusterVO;
+    }
+
+    private ServiceOffering getCurrentServiceOfferingForNodeType(KubernetesClusterNodeType nodeType) {
+        Long offeringId = nodeType == DEFAULT ? kubernetesCluster.getServiceOfferingId() :
+                getExistingOfferingIdForNodeType(nodeType, kubernetesCluster);
+        if (offeringId == null) {
+            offeringId = kubernetesCluster.getServiceOfferingId();
+        }
+        ServiceOffering offering = offeringId == null ? null : serviceOfferingDao.findByIdIncludingRemoved(offeringId);
+        if (offering == null) {
+            logAndThrow(Level.ERROR, String.format("Cannot find the current service offering for node type %s of the Kubernetes cluster %s",
+                    nodeType.name(), kubernetesCluster.getName()));
+        }
+        return offering;
     }
 
     protected Pair<Long, Long> calculateNewClusterCountAndCapacity(Long newWorkerSize, KubernetesClusterNodeType nodeType, ServiceOffering serviceOffering) {
