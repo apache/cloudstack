@@ -1558,12 +1558,8 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
 
                     if (volClusterId != null) {
                         if (primaryDataStore.isLocal() || !host.getClusterId().equals(volClusterId) || usesLocal) {
-                            if (primaryDataStore.isManaged()) {
-                                // At the time being, we do not support storage migration of a volume from managed storage unless the managed storage
-                                // is at the zone level and the source and target storage pool is the same.
-                                // If the source and target storage pool is the same and it is managed, then we still have to perform a storage migration
-                                // because we need to create a new target volume and copy the contents of the source volume into it before deleting the
-                                // source volume.
+                            // Managed storage, other than PowerFlex, doesn't support migrating a volume to a storage pool of another cluster.
+                            if (primaryDataStore.isManaged() && !Storage.StoragePoolType.PowerFlex.equals(primaryDataStore.getPoolType())) {
                                 iterator.remove();
                             } else {
                                 boolean hostSupportsStorageMigration = (srcHostVersion != null && srcHostVersion.equals(hostVersion)) ||
