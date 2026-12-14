@@ -187,6 +187,15 @@ public abstract class GuestNetworkGuru extends AdapterBase implements NetworkGur
         ipv6AddressManager.setNicIp6Address(nic, dc, network);
     }
 
+    /**
+     * The placeholder NIC keeps one router's guest IP. Each redundant router needs its own,
+     * so a second router taking it would hold the same address as the first.
+     */
+    private boolean isRedundantRouter(VirtualMachineProfile vm) {
+        DomainRouterVO router = domainRouterDao.findById(vm.getId());
+        return router != null && router.getIsRedundantRouter();
+    }
+
     @Override
     public boolean isMyTrafficType(final TrafficType type) {
         for (final TrafficType t : TrafficTypes) {
@@ -447,7 +456,8 @@ public abstract class GuestNetworkGuru extends AdapterBase implements NetworkGur
                 if (isGateway) {
                     guestIp = network.getGateway();
                 } else {
-                    if (network.getGuestType() != GuestType.L2 && vm.getType() == VirtualMachine.Type.DomainRouter) {
+                    if (network.getGuestType() != GuestType.L2 && vm.getType() == VirtualMachine.Type.DomainRouter
+                            && !isRedundantRouter(vm)) {
                         Nic placeholderNic = _networkModel.getPlaceholderNicForRouter(network, null);
                         if (placeholderNic != null) {
                             logger.debug("Nic {} got an ip address {} stored in placeholder nic " +
