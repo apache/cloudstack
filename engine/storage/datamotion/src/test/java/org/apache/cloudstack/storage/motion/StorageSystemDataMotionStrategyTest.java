@@ -189,6 +189,7 @@ public class StorageSystemDataMotionStrategyTest {
     public void configureMigrateDiskInfoTest() {
         VolumeObject srcVolumeInfo = Mockito.spy(new VolumeObject());
         Mockito.doReturn("volume path").when(srcVolumeInfo).getPath();
+        Mockito.doReturn(StoragePoolType.NetworkFilesystem).when(srcVolumeInfo).getStoragePoolType();
         MigrateCommand.MigrateDiskInfo migrateDiskInfo = strategy.configureMigrateDiskInfo(srcVolumeInfo, "destPath", null);
         Assert.assertEquals(MigrateCommand.MigrateDiskInfo.DiskType.BLOCK, migrateDiskInfo.getDiskType());
         Assert.assertEquals(MigrateCommand.MigrateDiskInfo.DriverType.RAW, migrateDiskInfo.getDriverType());
@@ -201,6 +202,7 @@ public class StorageSystemDataMotionStrategyTest {
     public void configureMigrateDiskInfoWithBackingTest() {
         VolumeObject srcVolumeInfo = Mockito.spy(new VolumeObject());
         Mockito.doReturn("volume path").when(srcVolumeInfo).getPath();
+        Mockito.doReturn(StoragePoolType.NetworkFilesystem).when(srcVolumeInfo).getStoragePoolType();
         MigrateCommand.MigrateDiskInfo migrateDiskInfo = strategy.configureMigrateDiskInfo(srcVolumeInfo, "destPath", "backingPath");
         Assert.assertEquals(MigrateCommand.MigrateDiskInfo.DiskType.BLOCK, migrateDiskInfo.getDiskType());
         Assert.assertEquals(MigrateCommand.MigrateDiskInfo.DriverType.RAW, migrateDiskInfo.getDriverType());
@@ -368,5 +370,32 @@ public class StorageSystemDataMotionStrategyTest {
         listTypes[2] = StoragePoolType.RBD;
 
         assertFalse(strategy.isStoragePoolTypeInList(StoragePoolType.SharedMountPoint, listTypes));
+    }
+
+    @Test
+    public void testGetMigrationSourceDiskPathOnPowerFlexStorage() {
+        VolumeObject srcVolumeInfo = Mockito.spy(new VolumeObject());
+        Mockito.doReturn("809dbea70000000f:vol-26-9f6b-2657").when(srcVolumeInfo).getPath();
+        Mockito.doReturn(StoragePoolType.PowerFlex).when(srcVolumeInfo).getStoragePoolType();
+
+        Assert.assertEquals("809dbea70000000f", strategy.getMigrationSourceDiskPath(srcVolumeInfo));
+    }
+
+    @Test
+    public void testGetMigrationSourceDiskPathOnPowerFlexStorageWithoutVolumeName() {
+        VolumeObject srcVolumeInfo = Mockito.spy(new VolumeObject());
+        Mockito.doReturn("809dbea70000000f").when(srcVolumeInfo).getPath();
+        Mockito.doReturn(StoragePoolType.PowerFlex).when(srcVolumeInfo).getStoragePoolType();
+
+        Assert.assertEquals("809dbea70000000f", strategy.getMigrationSourceDiskPath(srcVolumeInfo));
+    }
+
+    @Test
+    public void testGetMigrationSourceDiskPathOnOtherStorage() {
+        VolumeObject srcVolumeInfo = Mockito.spy(new VolumeObject());
+        Mockito.doReturn("volume path").when(srcVolumeInfo).getPath();
+        Mockito.doReturn(StoragePoolType.NetworkFilesystem).when(srcVolumeInfo).getStoragePoolType();
+
+        Assert.assertEquals("volume path", strategy.getMigrationSourceDiskPath(srcVolumeInfo));
     }
 }
