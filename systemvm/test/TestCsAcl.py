@@ -59,23 +59,20 @@ class TestCsAcl(unittest.TestCase):
                "ingress_rules": ingress, "egress_rules": egress or []}
         return CsAcl.AclDevice(obj, config)
 
-    def test_multiple_cidrs_emit_one_iptables_rule_each(self):
+    def test_multiple_cidrs_emit_one_rule_each(self):
         config = FakeConfig()
         acl = self.acl_device(config, [
             {"type": "tcp", "cidr": "1.2.3.4/32,2.3.4.5/32", "first_port": 22, "last_port": 22, "allowed": True},
             {"type": "all", "cidr": "0.0.0.0/0", "allowed": False}])
         acl.process("ingress", acl.ingress, acl.FIXED_RULES_INGRESS, False)
 
-        # iptables expands "-s a,b" into several rules, which CsNetfilters would count as one
-        # and so insert the following rules between them, i.e. behind a later deny
-        rules = [fw[2] for fw in config.fw]
-        self.assertEqual(rules, [
-            "-A ACL_INBOUND_eth3 -p tcp -s 1.2.3.4/32 -m tcp --dport 22 -j ACCEPT",
-            "-A ACL_INBOUND_eth3 -p tcp -s 2.3.4.5/32 -m tcp --dport 22 -j ACCEPT",
-            "-A ACL_INBOUND_eth3 -p all -s 0.0.0.0/0 -j DROP"])
+        self.assertEqual([fw[2:] for fw in config.fw], [
+            ["ACL_INBOUND_eth3", "ip saddr 1.2.3.4/32 tcp dport 22 accept"],
+            ["ACL_INBOUND_eth3", "ip saddr 2.3.4.5/32 tcp dport 22 accept"],
+            ["ACL_INBOUND_eth3", "ip saddr 0.0.0.0/0 drop"]])
         self.assertEqual([fw[1] for fw in config.fw], [3, 4, 5])
 
-    def test_multiple_egress_cidrs_emit_one_iptables_rule_each(self):
+    def test_multiple_egress_cidrs_emit_one_rule_each(self):
         config = FakeConfig()
         acl = self.acl_device(config, [], [
             {"type": "udp", "cidr": "8.8.8.8/32,8.8.4.4/32", "first_port": 53, "last_port": 53, "allowed": True},
@@ -83,9 +80,9 @@ class TestCsAcl(unittest.TestCase):
         acl.process("egress", acl.egress, acl.FIXED_RULES_EGRESS, False)
 
         self.assertEqual(config.fw, [
-            ["mangle", 3, "-A ACL_OUTBOUND_eth3 -p udp -d 8.8.8.8/32 -m udp --dport 53 -j ACCEPT"],
-            ["mangle", 4, "-A ACL_OUTBOUND_eth3 -p udp -d 8.8.4.4/32 -m udp --dport 53 -j ACCEPT"],
-            ["mangle", 5, "-A ACL_OUTBOUND_eth3 -p all -d 0.0.0.0/0 -j DROP"]])
+            ["mangle", 3, "ACL_OUTBOUND_eth3", "ip daddr 8.8.8.8/32 udp dport 53 accept"],
+            ["mangle", 4, "ACL_OUTBOUND_eth3", "ip daddr 8.8.4.4/32 udp dport 53 accept"],
+            ["mangle", 5, "ACL_OUTBOUND_eth3", "ip daddr 0.0.0.0/0 drop"]])
 
     def test_empty_cidr_elements_are_skipped(self):
         config = FakeConfig()
@@ -93,9 +90,9 @@ class TestCsAcl(unittest.TestCase):
             {"type": "tcp", "cidr": "1.2.3.4/32,,2.3.4.5/32,", "first_port": 22, "last_port": 22, "allowed": True}])
         acl.process("ingress", acl.ingress, acl.FIXED_RULES_INGRESS, False)
 
-        self.assertEqual([fw[2] for fw in config.fw], [
-            "-A ACL_INBOUND_eth3 -p tcp -s 1.2.3.4/32 -m tcp --dport 22 -j ACCEPT",
-            "-A ACL_INBOUND_eth3 -p tcp -s 2.3.4.5/32 -m tcp --dport 22 -j ACCEPT"])
+        self.assertEqual([fw[3] for fw in config.fw], [
+            "ip saddr 1.2.3.4/32 tcp dport 22 accept",
+            "ip saddr 2.3.4.5/32 tcp dport 22 accept"])
         rules = [r['rule'] for r in config.ipv6_acl if r.get('chain') == "eth3_ingress_policy" and 'rule' in r]
         self.assertNotIn("{", " ".join(rules))
 
@@ -106,8 +103,8 @@ class TestCsAcl(unittest.TestCase):
              "allowed": True}])
         acl.process("ingress", acl.ingress, acl.FIXED_RULES_INGRESS, False)
 
-        # the IPv4 CIDR goes to iptables on its own, the IPv6 ones to nft as a set
-        self.assertEqual([fw[2] for fw in config.fw], ["-A ACL_INBOUND_eth3 -p tcp -s 1.2.3.4/32 -m tcp --dport 22 -j ACCEPT"])
+        # the IPv4 CIDR gets a rule of its own, the IPv6 ones a set
+        self.assertEqual([fw[3] for fw in config.fw], ["ip saddr 1.2.3.4/32 tcp dport 22 accept"])
         rules = [r['rule'] for r in config.ipv6_acl if r.get('chain') == "eth3_ingress_policy" and 'rule' in r]
         self.assertIn("ip6 saddr { 2001:db8:1::/64, 2001:db8:2::/64 } tcp dport 22 accept", rules)
 

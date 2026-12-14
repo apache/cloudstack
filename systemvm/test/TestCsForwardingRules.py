@@ -31,15 +31,15 @@ class TestCsForwardingRules(unittest.TestCase):
 
     def test_ftp_helper_on_other_public_port(self):
         self.assertEqual(self.ftp_helper_rules("tcp", "2121:2121", "21:21"),
-                         [["raw", "", "-A PREROUTING -d 10.0.0.2/32 -p tcp -m tcp --dport 2121 -j CT --helper ftp"]])
+                         [["raw", "", "PREROUTING", 'ip daddr 10.0.0.2 tcp dport 2121 ct helper set "ftp"']])
 
     def test_ftp_helper_on_port_range(self):
         self.assertEqual(self.ftp_helper_rules("tcp", "1020:1030", "20:30"),
-                         [["raw", "", "-A PREROUTING -d 10.0.0.2/32 -p tcp -m tcp --dport 1021 -j CT --helper ftp"]])
+                         [["raw", "", "PREROUTING", 'ip daddr 10.0.0.2 tcp dport 1021 ct helper set "ftp"']])
 
     def test_ftp_helper_on_port_21(self):
         self.assertEqual(self.ftp_helper_rules("tcp", "21:21", "21:21"),
-                         [["raw", "", "-A PREROUTING -d 10.0.0.2/32 -p tcp -m tcp --dport 21 -j CT --helper ftp"]])
+                         [["raw", "", "PREROUTING", 'ip daddr 10.0.0.2 tcp dport 21 ct helper set "ftp"']])
 
     def test_no_ftp_helper(self):
         self.assertEqual(self.ftp_helper_rules("tcp", "2121:2121", "2121:2121"), [])
@@ -55,7 +55,7 @@ class TestCsForwardingRules(unittest.TestCase):
         forwarding = CsForwardingRules.__new__(CsForwardingRules)
         forwarding.fw = []
         forwarding.processStaticNatRule({"public_ip": "10.0.0.2", "internal_ip": "10.1.1.10"})
-        self.assertIn(["raw", "", "-A PREROUTING -d 10.0.0.2/32 -p tcp -m tcp --dport 21 -j CT --helper ftp"],
+        self.assertIn(["raw", "", "PREROUTING", 'ip daddr 10.0.0.2 tcp dport 21 ct helper set "ftp"'],
                       forwarding.fw)
 
 

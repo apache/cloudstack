@@ -421,9 +421,7 @@ class CsIP:
             route.add_defaultroute_v6(self.cl.get_ip6gateway())
 
     def set_mark(self):
-        cmd = "-A PREROUTING -i %s -m state --state NEW -j CONNMARK --set-xmark %s/0xffffffff" % \
-            (self.getDevice(), self.dnum)
-        self.fw.append(["mangle", "", cmd])
+        self.fw.append(["mangle", "", "PREROUTING", 'iifname "%s" ct state new ct mark set %s' % (self.getDevice(), self.dnum)])
 
     def get_type(self):
         """ Return the type of the IP
@@ -465,152 +463,94 @@ class CsIP:
         if self.config.is_vpc():
             return
 
-        self.fw.append(
-            ["filter", "", "-A FW_OUTBOUND -m state --state RELATED,ESTABLISHED -j ACCEPT"])
-        self.fw.append(
-            ["filter", "", "-A INPUT -i eth1 -p tcp -m tcp --dport 3922 -m state --state NEW,ESTABLISHED -j ACCEPT"])
+        self.fw.append(["filter", "", "FW_OUTBOUND", "ct state related,established accept"])
+        self.fw.append(["filter", "", "INPUT", 'iifname "eth1" tcp dport 3922 ct state new,established accept'])
 
-        self.fw.append(["filter", "", "-P INPUT DROP"])
-        self.fw.append(["filter", "", "-P FORWARD DROP"])
+        self.fw.append(["filter", "policy", "INPUT", "drop"])
+        self.fw.append(["filter", "policy", "FORWARD", "drop"])
 
     def fw_router(self):
         if self.config.is_vpc() or self.config.is_routed() or self.config.is_dhcp():
             return
 
-        self.fw.append(["mangle", "front", "-A PREROUTING " +
-                        "-m state --state RELATED,ESTABLISHED " +
-                        "-j CONNMARK --restore-mark --nfmask 0xffffffff --ctmask 0xffffffff"])
-
-        self.fw.append(["mangle", "front",
-                        "-A POSTROUTING " +
-                        "-p udp -m udp --dport 68 -j CHECKSUM --checksum-fill"])
+        self.fw.append(["mangle", "front", "PREROUTING", "ct state related,established meta mark set ct mark"])
 
         if self.get_type() in ["public"]:
-            self.fw.append(["mangle", "front",
-                            "-A PREROUTING " +
-                            "-d %s/32 -j VPN_%s" % (self.address['public_ip'], self.address['public_ip'])])
-            self.fw.append(["mangle", "front",
-                            "-A PREROUTING " +
-                            "-d %s/32 -j FIREWALL_%s" % (self.address['public_ip'], self.address['public_ip'])])
-            self.fw.append(["mangle", "front",
-                            "-A FIREWALL_%s " % self.address['public_ip'] +
-                            "-m state --state RELATED,ESTABLISHED -j RETURN"])
-            self.fw.append(["mangle", "",
-                            "-A FIREWALL_%s -j DROP" % self.address['public_ip']])
-            self.fw.append(["mangle", "",
-                            "-I VPN_%s -m state --state RELATED,ESTABLISHED -j ACCEPT" % self.address['public_ip']])
-            self.fw.append(["mangle", "",
-                            "-A VPN_%s -j RETURN" % self.address['public_ip']])
-            self.fw.append(
-                ["", "front", "-A FORWARD -j NETWORK_STATS_%s" % self.dev])
-            self.fw.append(
-                ["", "front", "-A INPUT -j NETWORK_STATS_%s" % self.dev])
-            self.fw.append(
-                ["", "front", "-A OUTPUT -j NETWORK_STATS_%s" % self.dev])
-            self.fw.append(
-                ["", "", "-A NETWORK_STATS_%s -i eth0 -o %s" % (self.dev, self.dev)])
-            self.fw.append(
-                ["", "", "-A NETWORK_STATS_%s -i %s -o eth0" % (self.dev, self.dev)])
-            self.fw.append(
-                ["", "", "-A NETWORK_STATS_%s -o %s ! -i eth0 -p tcp" % (self.dev, self.dev)])
-            self.fw.append(
-                ["", "", "-A NETWORK_STATS_%s -i %s ! -o eth0 -p tcp" % (self.dev, self.dev)])
-            self.fw.append(
-                ["nat", "", "-A POSTROUTING -o %s -j SNAT --to-source %s" % (self.dev, self.cl.get_eth2_ip())])
-            self.fw.append(["mangle", "",
-                            "-A PREROUTING -i %s -m state --state NEW " % self.dev +
-                            "-j CONNMARK --set-xmark %s/0xffffffff" % self.dnum])
-            self.fw.append(["filter", "",
-                            "-A FORWARD -i %s -o eth0 -m state --state RELATED,ESTABLISHED -j ACCEPT" % self.dev])
-            self.fw.append(["filter", "",
-                            "-A FORWARD -i eth0 -o %s -j FW_OUTBOUND" % self.dev])
+            public_ip = self.address['public_ip']
+            self.fw.append(["mangle", "front", "PREROUTING", "ip daddr %s jump VPN_%s" % (public_ip, public_ip)])
+            self.fw.append(["mangle", "front", "PREROUTING", "ip daddr %s jump FIREWALL_%s" % (public_ip, public_ip)])
+            self.fw.append(["mangle", "front", "FIREWALL_%s" % public_ip, "ct state related,established return"])
+            self.fw.append(["mangle", "", "FIREWALL_%s" % public_ip, "drop"])
+            self.fw.append(["mangle", "front", "VPN_%s" % public_ip, "ct state related,established accept"])
+            self.fw.append(["mangle", "", "VPN_%s" % public_ip, "return"])
+            self.fw.append(["", "front", "FORWARD", "jump NETWORK_STATS_%s" % self.dev])
+            self.fw.append(["", "front", "INPUT", "jump NETWORK_STATS_%s" % self.dev])
+            self.fw.append(["", "front", "OUTPUT", "jump NETWORK_STATS_%s" % self.dev])
+            self.fw.append(["", "", "NETWORK_STATS_%s" % self.dev, 'iifname "eth0" oifname "%s"' % self.dev])
+            self.fw.append(["", "", "NETWORK_STATS_%s" % self.dev, 'iifname "%s" oifname "eth0"' % self.dev])
+            self.fw.append(["", "", "NETWORK_STATS_%s" % self.dev, 'iifname != "eth0" oifname "%s" ip protocol tcp' % self.dev])
+            self.fw.append(["", "", "NETWORK_STATS_%s" % self.dev, 'iifname "%s" oifname != "eth0" ip protocol tcp' % self.dev])
+            self.fw.append(["nat", "", "POSTROUTING", 'oifname "%s" snat to %s' % (self.dev, self.cl.get_eth2_ip())])
+            self.fw.append(["mangle", "", "PREROUTING", 'iifname "%s" ct state new ct mark set %s' % (self.dev, self.dnum)])
+            self.fw.append(["filter", "", "FORWARD", 'iifname "%s" oifname "eth0" ct state related,established accept' % self.dev])
+            self.fw.append(["filter", "", "FORWARD", 'iifname "eth0" oifname "%s" jump FW_OUTBOUND' % self.dev])
 
-        self.fw.append(["filter", "", "-A INPUT -d 224.0.0.18/32 -j ACCEPT"])
-        self.fw.append(["filter", "", "-A INPUT -d 225.0.0.50/32 -j ACCEPT"])
-        self.fw.append(["filter", "", "-A INPUT -i %s -m state --state RELATED,ESTABLISHED -j ACCEPT" %
-                        self.dev])
-        self.fw.append(["filter", "", "-A INPUT -p icmp -j ACCEPT"])
-        self.fw.append(["filter", "", "-A INPUT -i lo -j ACCEPT"])
+        self.fw.append(["filter", "", "INPUT", "ip daddr 224.0.0.18 accept"])
+        self.fw.append(["filter", "", "INPUT", "ip daddr 225.0.0.50 accept"])
+        self.fw.append(["filter", "", "INPUT", 'iifname "%s" ct state related,established accept' % self.dev])
+        self.fw.append(["filter", "", "INPUT", "ip protocol icmp accept"])
+        self.fw.append(["filter", "", "INPUT", 'iifname "lo" accept'])
 
         if self.get_type() in ["guest"]:
-            guestNetworkCidr = self.address['network']
-            self.fw.append(
-                ["filter", "", "-A INPUT -i %s -p udp -m udp --dport 67 -j ACCEPT" % self.dev])
-            self.fw.append(
-                ["filter", "", "-A INPUT -i %s -p udp -m udp --dport 53 -s %s -j ACCEPT" % (self.dev, guestNetworkCidr)])
-            self.fw.append(
-                ["filter", "", "-A INPUT -i %s -p tcp -m tcp --dport 53 -s %s -j ACCEPT" % (self.dev, guestNetworkCidr)])
-            self.fw.append(
-                ["filter", "", "-A INPUT -i %s -p tcp -m tcp --dport 80 -s %s -m state --state NEW -j ACCEPT" % (self.dev, guestNetworkCidr)])
-            self.fw.append(
-                ["filter", "", "-A INPUT -i %s -p tcp -m tcp --dport 443 -s %s -m state --state NEW -j ACCEPT" % (self.dev, guestNetworkCidr)])
-            self.fw.append(
-                ["filter", "", "-A INPUT -i %s -p tcp -m tcp --dport 8080 -s %s -m state --state NEW -j ACCEPT" % (self.dev, guestNetworkCidr)])
-            self.fw.append(
-                ["filter", "", "-A FORWARD -i %s -o eth1 -m state --state RELATED,ESTABLISHED -j ACCEPT" % self.dev])
-            self.fw.append(
-                ["filter", "", "-A FORWARD -i %s -o %s -m state --state NEW -j ACCEPT" % (self.dev, self.dev)])
-            self.fw.append(
-                ["filter", "", "-A FORWARD -i eth0 -o eth0 -m state --state RELATED,ESTABLISHED -j ACCEPT"])
+            self.fw_guest_services("filter")
+            self.fw.append(["filter", "", "FORWARD", 'iifname "%s" oifname "eth1" ct state related,established accept' % self.dev])
+            self.fw.append(["filter", "", "FORWARD", 'iifname "%s" oifname "%s" ct state new accept' % (self.dev, self.dev)])
+            self.fw.append(["filter", "", "FORWARD", 'iifname "eth0" oifname "eth0" ct state related,established accept'])
 
-        self.fw.append(['', 'front', '-A FORWARD -j NETWORK_STATS'])
-        self.fw.append(['', 'front', '-A INPUT -j NETWORK_STATS'])
-        self.fw.append(['', 'front', '-A OUTPUT -j NETWORK_STATS'])
-        self.fw.append(['', '', '-A NETWORK_STATS -i eth0 -o eth2'])
-        self.fw.append(['', '', '-A NETWORK_STATS -i eth2 -o eth0'])
-        self.fw.append(['', '', '-A NETWORK_STATS -o eth2 ! -i eth0 -p tcp'])
-        self.fw.append(['', '', '-A NETWORK_STATS -i eth2 ! -o eth0 -p tcp'])
+        self.fw.append(["", "front", "FORWARD", "jump NETWORK_STATS"])
+        self.fw.append(["", "front", "INPUT", "jump NETWORK_STATS"])
+        self.fw.append(["", "front", "OUTPUT", "jump NETWORK_STATS"])
+        self.fw.append(["", "", "NETWORK_STATS", 'iifname "eth0" oifname "eth2"'])
+        self.fw.append(["", "", "NETWORK_STATS", 'iifname "eth2" oifname "eth0"'])
+        self.fw.append(["", "", "NETWORK_STATS", 'iifname != "eth0" oifname "eth2" ip protocol tcp'])
+        self.fw.append(["", "", "NETWORK_STATS", 'iifname "eth2" oifname != "eth0" ip protocol tcp'])
+
+    def fw_guest_services(self, table):
+        """ DHCP, DNS, user data and password server on a guest interface """
+        guestNetworkCidr = self.address['network']
+        self.fw.append([table, "", "INPUT", 'iifname "%s" udp dport 67 accept' % self.dev])
+        self.fw.append([table, "", "INPUT", 'iifname "%s" ip saddr %s udp dport 53 accept' % (self.dev, guestNetworkCidr)])
+        self.fw.append([table, "", "INPUT", 'iifname "%s" ip saddr %s tcp dport 53 accept' % (self.dev, guestNetworkCidr)])
+        for port in (80, 443, 8080):
+            self.fw.append([table, "", "INPUT", 'iifname "%s" ip saddr %s tcp dport %d ct state new accept' % (self.dev, guestNetworkCidr, port)])
 
     def fw_vpcrouter(self):
         if not self.config.is_vpc() or self.config.is_routed():
             return
 
-        self.fw.append(["filter", "", "-A FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT"])
+        self.fw.append(["filter", "", "FORWARD", "ct state related,established accept"])
 
         if self.get_type() in ["guest"]:
-            self.fw.append(["mangle", "front", "-A PREROUTING " +
-                            " -i %s -m state --state RELATED,ESTABLISHED " % self.dev +
-                            "-j CONNMARK --restore-mark --nfmask 0xffffffff --ctmask 0xffffffff"])
+            self.fw.append(["mangle", "front", "PREROUTING", 'iifname "%s" ct state related,established meta mark set ct mark' % self.dev])
 
             guestNetworkCidr = self.address['network']
             if self.config.has_public_network():
-                self.fw.append(["filter", "", "-A FORWARD -d %s -o %s -j ACL_INBOUND_%s" %
-                                (guestNetworkCidr, self.dev, self.dev)])
-                self.fw.append(
-                    ["filter", "front", "-A ACL_INBOUND_%s -d 224.0.0.18/32 -j ACCEPT" % self.dev])
-                self.fw.append(
-                    ["filter", "front", "-A ACL_INBOUND_%s -d 225.0.0.50/32 -j ACCEPT" % self.dev])
-                self.fw.append(
-                    ["filter", "", "-A ACL_INBOUND_%s -j DROP" % self.dev])
-                self.fw.append(
-                    ["mangle", "front", "-A ACL_OUTBOUND_%s -d 225.0.0.50/32 -j ACCEPT" % self.dev])
-                self.fw.append(
-                    ["mangle", "front", "-A ACL_OUTBOUND_%s -d 224.0.0.18/32 -j ACCEPT" % self.dev])
-                # ACL rules are inserted ahead of the chain's last rule, so like ACL_INBOUND's DROP
-                # this has to stay last; RETURN is what falling off the end of the chain does anyway
-                self.fw.append(
-                    ["mangle", "", "-A ACL_OUTBOUND_%s -j RETURN" % self.dev])
+                self.fw.append(["filter", "", "FORWARD", 'oifname "%s" ip daddr %s jump ACL_INBOUND_%s' % (self.dev, guestNetworkCidr, self.dev)])
+                self.fw.append(["filter", "front", "ACL_INBOUND_%s" % self.dev, "ip daddr 224.0.0.18 accept"])
+                self.fw.append(["filter", "front", "ACL_INBOUND_%s" % self.dev, "ip daddr 225.0.0.50 accept"])
+                self.fw.append(["filter", "", "ACL_INBOUND_%s" % self.dev, "drop"])
+                self.fw.append(["mangle", "front", "ACL_OUTBOUND_%s" % self.dev, "ip daddr 225.0.0.50 accept"])
+                self.fw.append(["mangle", "front", "ACL_OUTBOUND_%s" % self.dev, "ip daddr 224.0.0.18 accept"])
+                # ACL rules are inserted ahead of the chain's last rule, so like ACL_INBOUND's drop
+                # this has to stay last; return is what falling off the end of the chain does anyway
+                self.fw.append(["mangle", "", "ACL_OUTBOUND_%s" % self.dev, "return"])
             else:
-                self.fw.append(["filter", "", "-A FORWARD -d %s -o %s -j ACCEPT" % (guestNetworkCidr, self.dev)])
+                self.fw.append(["filter", "", "FORWARD", 'oifname "%s" ip daddr %s accept' % (self.dev, guestNetworkCidr)])
 
-            self.fw.append(
-                ["filter", "", "-A INPUT -i %s -p udp -m udp --dport 67 -j ACCEPT" % self.dev])
-            self.fw.append(
-                ["mangle", "front", "-A POSTROUTING " + "-p udp -m udp --dport 68 -j CHECKSUM --checksum-fill"])
-            self.fw.append(
-                ["filter", "", "-A INPUT -i %s -p udp -m udp --dport 53 -s %s -j ACCEPT" % (self.dev, guestNetworkCidr)])
-            self.fw.append(
-                ["filter", "", "-A INPUT -i %s -p tcp -m tcp --dport 53 -s %s -j ACCEPT" % (self.dev, guestNetworkCidr)])
-            self.fw.append(
-                ["filter", "", "-A INPUT -i %s -p tcp -m tcp --dport 80 -s %s -m state --state NEW -j ACCEPT" % (self.dev, guestNetworkCidr)])
-            self.fw.append(
-                ["filter", "", "-A INPUT -i %s -p tcp -m tcp --dport 443 -s %s -m state --state NEW -j ACCEPT" % (self.dev, guestNetworkCidr)])
-            self.fw.append(
-                ["filter", "", "-A INPUT -i %s -p tcp -m tcp --dport 8080 -s %s -m state --state NEW -j ACCEPT" % (self.dev, guestNetworkCidr)])
+            self.fw_guest_services("filter")
 
             if self.config.has_public_network():
-                self.fw.append(["mangle", "",
-                                "-A PREROUTING -m state --state NEW -i %s -s %s ! -d %s/32 -j ACL_OUTBOUND_%s" %
+                self.fw.append(["mangle", "", "PREROUTING", 'iifname "%s" ip saddr %s ip daddr != %s ct state new jump ACL_OUTBOUND_%s' %
                                 (self.dev, guestNetworkCidr, self.address['gateway'], self.dev)])
 
         # Process static routes for this interface
@@ -635,85 +575,68 @@ class CsIP:
                         applies_to_interface = True
 
                 if applies_to_interface:
-                    self.fw.append(["mangle", "",
-                                    "-A PREROUTING -m state --state NEW -i %s -s %s ! -d %s/32 -j ACL_OUTBOUND_%s" %
+                    self.fw.append(["mangle", "", "PREROUTING", 'iifname "%s" ip saddr %s ip daddr != %s ct state new jump ACL_OUTBOUND_%s' %
                                     (self.dev, static_route['network'], self.address['public_ip'], self.dev)])
-                    self.fw.append(["filter", "front", "-A FORWARD -d %s -o %s -j ACL_INBOUND_%s" %
-                                    (static_route['network'], self.dev, self.dev)])
-                    self.fw.append(["filter", "front",
-                                    "-A FORWARD -d %s -o %s -m state --state RELATED,ESTABLISHED -j ACCEPT" %
-                                    (static_route['network'], self.dev)])
+                    self.fw.append(["filter", "front", "FORWARD", 'oifname "%s" ip daddr %s jump ACL_INBOUND_%s' %
+                                    (self.dev, static_route['network'], self.dev)])
+                    self.fw.append(["filter", "front", "FORWARD", 'oifname "%s" ip daddr %s ct state related,established accept' %
+                                    (self.dev, static_route['network'])])
                     if self.get_type() in ["guest"] and not self.config.has_public_network():
                         # Without a public network a tier's ACL chains get no last rule of their own, and are
                         # only jumped to from here; close them too, so the ACL rules stay in order
-                        self.fw.append(["filter", "", "-A ACL_INBOUND_%s -j RETURN" % self.dev])
-                        self.fw.append(["mangle", "", "-A ACL_OUTBOUND_%s -j RETURN" % self.dev])
+                        self.fw.append(["filter", "", "ACL_INBOUND_%s" % self.dev, "return"])
+                        self.fw.append(["mangle", "", "ACL_OUTBOUND_%s" % self.dev, "return"])
 
         if self.is_private_gateway():
-            self.fw.append(["filter", "front", "-A FORWARD -d %s -o %s -j ACL_INBOUND_%s" %
-                            (self.address['network'], self.dev, self.dev)])
-            self.fw.append(["filter", "front", "-A FORWARD -d %s -o %s -m state --state RELATED,ESTABLISHED -j ACCEPT" %
-                            (self.address['network'], self.dev)])
-            self.fw.append(["filter", "", "-A ACL_INBOUND_%s -j DROP" % self.dev])
-            self.fw.append(["mangle", "", "-A ACL_OUTBOUND_%s -j RETURN" % self.dev])
-            self.fw.append(["mangle", "",
-                            "-A PREROUTING -m state --state NEW -i %s -s %s ! -d %s/32 -j ACL_OUTBOUND_%s" %
-                            (self.dev, self.address['network'], self.address['gateway'], self.dev)])
-            self.fw.append(["mangle", "front",
-                            "-A PREROUTING -s %s -d %s -m state --state NEW -j MARK --set-xmark %s/0xffffffff" %
-                            (self.cl.get_vpccidr(), self.address['network'], hex(100 + int(self.dev[3:])))])
+            network = self.address['network']
+            self.fw.append(["filter", "front", "FORWARD", 'oifname "%s" ip daddr %s jump ACL_INBOUND_%s' % (self.dev, network, self.dev)])
+            self.fw.append(["filter", "front", "FORWARD", 'oifname "%s" ip daddr %s ct state related,established accept' % (self.dev, network)])
+            self.fw.append(["filter", "", "ACL_INBOUND_%s" % self.dev, "drop"])
+            self.fw.append(["mangle", "", "ACL_OUTBOUND_%s" % self.dev, "return"])
+            self.fw.append(["mangle", "", "PREROUTING", 'iifname "%s" ip saddr %s ip daddr != %s ct state new jump ACL_OUTBOUND_%s' %
+                            (self.dev, network, self.address['gateway'], self.dev)])
+            self.fw.append(["mangle", "front", "PREROUTING", "ip saddr %s ip daddr %s ct state new meta mark set %s" %
+                            (self.cl.get_vpccidr(), network, hex(100 + int(self.dev[3:])))])
 
             if self.address["source_nat"]:
-                self.fw.append(["nat", "front",
-                                "-A POSTROUTING -o %s -j SNAT --to-source %s" %
-                                (self.dev, self.address['public_ip'])])
+                self.fw.append(["nat", "front", "POSTROUTING", 'oifname "%s" snat to %s' % (self.dev, self.address['public_ip'])])
             if self.get_gateway() == self.get_ip_address():
                 for inf, addresses in self.config.address().dbag.items():
                     if not inf.startswith("eth"):
                         continue
                     for address in addresses:
                         if "nw_type" in address and address["nw_type"] == "guest" and address["add"]:
-                            self.fw.append(["filter", "front", "-A FORWARD -s %s -d %s -j ACL_INBOUND_%s" %
-                                            (address["network"], self.address["network"], self.dev)])
-                            self.fw.append(["filter", "front", "-A FORWARD -s %s -d %s -j ACL_INBOUND_%s" %
-                                            (self.address["network"], address["network"], address["device"])])
+                            self.fw.append(["filter", "front", "FORWARD", "ip saddr %s ip daddr %s jump ACL_INBOUND_%s" %
+                                            (address["network"], network, self.dev)])
+                            self.fw.append(["filter", "front", "FORWARD", "ip saddr %s ip daddr %s jump ACL_INBOUND_%s" %
+                                            (network, address["network"], address["device"])])
                 # Accept packet from private gateway if VPC VR is used as gateway
-                self.fw.append(["filter", "", "-A FORWARD -s %s ! -d %s -j ACCEPT" %
-                                (self.address['network'], self.address['network'])])
+                self.fw.append(["filter", "", "FORWARD", "ip saddr %s ip daddr != %s accept" % (network, network)])
 
         if self.get_type() in ["public"]:
-            self.fw.append(
-                ["mangle", "", "-A FORWARD -j VPN_STATS_%s" % self.dev])
-            self.fw.append(
-                ["mangle", "", "-A VPN_STATS_%s -o %s -m mark --mark 0x525/0xffffffff" % (self.dev, self.dev)])
-            self.fw.append(
-                ["mangle", "", "-A VPN_STATS_%s -i %s -m mark --mark 0x524/0xffffffff" % (self.dev, self.dev)])
-            self.fw.append(
-                ["", "front", "-A FORWARD -j NETWORK_STATS_%s" % self.dev])
-            self.fw.append(
-                ["", "front", "-A INPUT -j NETWORK_STATS_%s" % self.dev])
-            self.fw.append(
-                ["", "front", "-A OUTPUT -j NETWORK_STATS_%s" % self.dev])
-            self.fw.append(
-                ["", "", "-A NETWORK_STATS_%s -s %s -o %s" % (self.dev, self.cl.get_vpccidr(), self.dev)])
-            self.fw.append(
-                ["", "", "-A NETWORK_STATS_%s -d %s -i %s" % (self.dev, self.cl.get_vpccidr(), self.dev)])
-            self.fw.append(
-                ["", "", "-A NETWORK_STATS_%s ! -s %s -o %s -p tcp" % (self.dev, self.cl.get_vpccidr(), self.dev)])
-            self.fw.append(
-                ["", "", "-A NETWORK_STATS_%s ! -d %s -i %s -p tcp" % (self.dev, self.cl.get_vpccidr(), self.dev)])
+            vpccidr = self.cl.get_vpccidr()
+            self.fw.append(["mangle", "", "FORWARD", "jump VPN_STATS_%s" % self.dev])
+            self.fw.append(["mangle", "", "VPN_STATS_%s" % self.dev, 'oifname "%s" meta mark 0x525' % self.dev])
+            self.fw.append(["mangle", "", "VPN_STATS_%s" % self.dev, 'iifname "%s" meta mark 0x524' % self.dev])
+            self.fw.append(["", "front", "FORWARD", "jump NETWORK_STATS_%s" % self.dev])
+            self.fw.append(["", "front", "INPUT", "jump NETWORK_STATS_%s" % self.dev])
+            self.fw.append(["", "front", "OUTPUT", "jump NETWORK_STATS_%s" % self.dev])
+            self.fw.append(["", "", "NETWORK_STATS_%s" % self.dev, 'oifname "%s" ip saddr %s' % (self.dev, vpccidr)])
+            self.fw.append(["", "", "NETWORK_STATS_%s" % self.dev, 'iifname "%s" ip daddr %s' % (self.dev, vpccidr)])
+            self.fw.append(["", "", "NETWORK_STATS_%s" % self.dev, 'oifname "%s" ip saddr != %s ip protocol tcp' % (self.dev, vpccidr)])
+            self.fw.append(["", "", "NETWORK_STATS_%s" % self.dev, 'iifname "%s" ip daddr != %s ip protocol tcp' % (self.dev, vpccidr)])
 
-        self.fw.append(["filter", "", "-A INPUT -d 224.0.0.18/32 -j ACCEPT"])
-        self.fw.append(["filter", "", "-A INPUT -d 225.0.0.50/32 -j ACCEPT"])
+        self.fw.append(["filter", "", "INPUT", "ip daddr 224.0.0.18 accept"])
+        self.fw.append(["filter", "", "INPUT", "ip daddr 225.0.0.50 accept"])
 
-        self.fw.append(["filter", "", "-A INPUT -p icmp -j ACCEPT"])
-        self.fw.append(["filter", "", "-A INPUT -i lo -j ACCEPT"])
+        self.fw.append(["filter", "", "INPUT", "ip protocol icmp accept"])
+        self.fw.append(["filter", "", "INPUT", 'iifname "lo" accept'])
 
-        self.fw.append(["filter", "", "-A INPUT -i eth0 -p tcp -m tcp --dport 3922 -m state --state NEW,ESTABLISHED -j ACCEPT"])
-        self.fw.append(["filter", "", "-A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT"])
+        self.fw.append(["filter", "", "INPUT", 'iifname "eth0" tcp dport 3922 ct state new,established accept'])
+        self.fw.append(["filter", "", "INPUT", "ct state related,established accept"])
 
-        self.fw.append(["filter", "", "-P INPUT DROP"])
-        self.fw.append(["filter", "", "-P FORWARD DROP"])
+        self.fw.append(["filter", "policy", "INPUT", "drop"])
+        self.fw.append(["filter", "policy", "FORWARD", "drop"])
 
 
     def fw_router_routing(self):
@@ -789,42 +712,19 @@ class CsIP:
         if not self.config.is_dhcp():
             return
 
-        self.fw.append(["mangle", "front",
-                        "-A POSTROUTING " +
-                        "-p udp -m udp --dport 68 -j CHECKSUM --checksum-fill"])
+        self.fw.append(["filter", "", "INPUT", "ip daddr 224.0.0.18 accept"])
+        self.fw.append(["filter", "", "INPUT", "ip daddr 225.0.0.50 accept"])
+        self.fw.append(["filter", "", "INPUT", 'iifname "%s" ct state related,established accept' % self.dev])
+        self.fw.append(["filter", "", "INPUT", "ip protocol icmp accept"])
+        self.fw.append(["filter", "", "INPUT", 'iifname "lo" accept'])
 
-        self.fw.append(["filter", "", "-A INPUT -d 224.0.0.18/32 -j ACCEPT"])
-        self.fw.append(["filter", "", "-A INPUT -d 225.0.0.50/32 -j ACCEPT"])
-        self.fw.append(["filter", "", "-A INPUT -i %s -m state --state RELATED,ESTABLISHED -j ACCEPT" %
-                        self.dev])
-        self.fw.append(["filter", "", "-A INPUT -p icmp -j ACCEPT"])
-        self.fw.append(["filter", "", "-A INPUT -i lo -j ACCEPT"])
-
-        if self.config.is_vpc():
-            self.fw.append(
-                ["filter", "", "-A INPUT -i eth0 -p tcp -m tcp --dport 3922 -m state --state NEW,ESTABLISHED -j ACCEPT"])
-        else:
-            self.fw.append(
-                ["filter", "", "-A INPUT -i eth1 -p tcp -m tcp --dport 3922 -m state --state NEW,ESTABLISHED -j ACCEPT"])
+        control = "eth0" if self.config.is_vpc() else "eth1"
+        self.fw.append(["filter", "", "INPUT", 'iifname "%s" tcp dport 3922 ct state new,established accept' % control])
 
         if self.get_type() in ["guest"]:
-            guestNetworkCidr = self.address['network']
-            self.fw.append(
-                ["filter", "", "-A INPUT -i %s -p udp -m udp --dport 67 -j ACCEPT" % self.dev])
-            self.fw.append(
-                ["filter", "", "-A INPUT -i %s -p udp -m udp --dport 53 -s %s -j ACCEPT" % (self.dev, guestNetworkCidr)])
-            self.fw.append(
-                ["filter", "", "-A INPUT -i %s -p tcp -m tcp --dport 53 -s %s -j ACCEPT" % (self.dev, guestNetworkCidr)])
-            self.fw.append(
-                ["filter", "", "-A INPUT -i %s -p tcp -m tcp --dport 80 -s %s -m state --state NEW -j ACCEPT" % (self.dev, guestNetworkCidr)])
-            self.fw.append(
-                ["filter", "", "-A INPUT -i %s -p tcp -m tcp --dport 443 -s %s -m state --state NEW -j ACCEPT" % (self.dev, guestNetworkCidr)])
-            self.fw.append(
-                ["filter", "", "-A INPUT -i %s -p tcp -m tcp --dport 8080 -s %s -m state --state NEW -j ACCEPT" % (self.dev, guestNetworkCidr)])
-            self.fw.append(
-                ["filter", "", "-A FORWARD -i %s -o %s -m state --state RELATED,ESTABLISHED -j ACCEPT" % (self.dev, self.dev)])
-            self.fw.append(
-                ["filter", "", "-A FORWARD -i %s -o %s -m state --state NEW -j ACCEPT" % (self.dev, self.dev)])
+            self.fw_guest_services("filter")
+            self.fw.append(["filter", "", "FORWARD", 'iifname "%s" oifname "%s" ct state related,established accept' % (self.dev, self.dev)])
+            self.fw.append(["filter", "", "FORWARD", 'iifname "%s" oifname "%s" ct state new accept' % (self.dev, self.dev)])
 
 
     def post_config_change(self, method):
@@ -918,13 +818,10 @@ class CsIP:
         if self.get_type() == "public" and self.config.is_vpc() and method == "add" and not self.config.is_routed():
             if self.address["source_nat"]:
                 vpccidr = cmdline.get_vpccidr()
-                self.fw.append(
-                    ["filter", 3, "-A FORWARD -s %s ! -d %s -j ACCEPT" % (vpccidr, vpccidr)])
-                self.fw.append(
-                    ["nat", "", "-A POSTROUTING -j SNAT -o %s --to-source %s" % (self.dev, self.address['public_ip'])])
+                self.fw.append(["filter", 3, "FORWARD", "ip saddr %s ip daddr != %s accept" % (vpccidr, vpccidr)])
+                self.fw.append(["nat", "", "POSTROUTING", 'oifname "%s" snat to %s' % (self.dev, self.address['public_ip'])])
             elif cmdline.get_source_nat_ip() and not self.is_private_gateway():
-                self.fw.append(
-                    ["nat", "", "-A POSTROUTING -j SNAT -o %s --to-source %s" % (self.dev, cmdline.get_source_nat_ip())])
+                self.fw.append(["nat", "", "POSTROUTING", 'oifname "%s" snat to %s' % (self.dev, cmdline.get_source_nat_ip())])
 
     def list(self):
         self.iplist = {}

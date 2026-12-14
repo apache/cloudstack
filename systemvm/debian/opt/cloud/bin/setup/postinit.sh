@@ -28,27 +28,39 @@ log_it() {
 # Restart journald for setting changes to apply
 systemctl restart systemd-journald
 
-# Restore the persistent iptables nat, rules and filters for IPv4 and IPv6 if they exist
+CMDLINE=/var/cache/cloud/cmdline
+TYPE=$(grep -Po 'type=\K[a-zA-Z]*' $CMDLINE)
+
+# Restore the persistent firewall rules if they exist
 nftables="/etc/iptables/rules.nftables"
 if [ -e $nftables ]
 then
   nft -f $nftables
 fi
 
-ipv4="/etc/iptables/rules.v4"
-if [ -e $ipv4 ]
-then
-  iptables-restore < $ipv4
-fi
+case "$TYPE" in
+  router|vpcrouter|dhcpsrvr|ilbvm)
+    # The NAT and filter rules start from the router type's base rules, until
+    # its configuration arrives
+    ssh_if=eth1
+    [ "$TYPE" == "vpcrouter" ] && ssh_if=eth0
+    [ "$TYPE" == "dhcpsrvr" ] && grep -q 'sshonguest=true' $CMDLINE && ssh_if=eth0
+    (cd /opt/cloud/bin && python3 -m cs.CsNetfilter $TYPE $ssh_if) || log_it "Failed to load the boot firewall rules"
+    ;;
+  *)
+    ipv4="/etc/iptables/rules.v4"
+    if [ -e $ipv4 ]
+    then
+      iptables-restore < $ipv4
+    fi
 
-ipv6="/etc/iptables/rules.v6"
-if [ -e $ipv6 ]
-then
-  ip6tables-restore < $ipv6
-fi
-
-CMDLINE=/var/cache/cloud/cmdline
-TYPE=$(grep -Po 'type=\K[a-zA-Z]*' $CMDLINE)
+    ipv6="/etc/iptables/rules.v6"
+    if [ -e $ipv6 ]
+    then
+      ip6tables-restore < $ipv6
+    fi
+    ;;
+esac
 
 # Execute cloud-init if user data is present
 run_cloud_init() {

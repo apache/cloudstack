@@ -19,8 +19,6 @@
 source /root/func.sh
 source /opt/cloud/bin/vpc_func.sh
 
-vpnoutmark="0x525"
-vpninmark="0x524"
 lock="biglock"
 locked=$(getLockFile $lock)
 if [ "$locked" != "1" ]
@@ -32,54 +30,13 @@ usage() {
   printf "Usage: %s -[c|g|r|n|d] [-l <public gateway>] [-v <vpc cidr>] \n" $(basename $0)  >&2
 }
 
-create_usage_rules () {
-  iptables-save|grep "NETWORK_STATS_$ethDev" > /dev/null
-  if [ $? -gt 0 ]
-  then
-    iptables -N NETWORK_STATS_$ethDev > /dev/null;
-    iptables -I FORWARD -j NETWORK_STATS_$ethDev > /dev/null;
-    iptables -A NETWORK_STATS_$ethDev -o $ethDev -s $vcidr > /dev/null;
-    iptables -A NETWORK_STATS_$ethDev -i $ethDev -d $vcidr > /dev/null;
-  fi
-  return $?
-}
-
-create_vpn_usage_rules () {
-  iptables-save|grep "VPN_STATS_$ethDev" > /dev/null
-  if [ $? -gt 0 ]
-  then
-    iptables -t mangle -N VPN_STATS_$ethDev > /dev/null;
-    iptables -t mangle -I FORWARD -j VPN_STATS_$ethDev > /dev/null;
-    iptables -t mangle -A VPN_STATS_$ethDev -o $ethDev -m mark --mark $vpnoutmark > /dev/null;
-    iptables -t mangle -A VPN_STATS_$ethDev -i $ethDev -m mark --mark $vpninmark > /dev/null;
-  fi
-  return $?
-}
-
-remove_usage_rules () {
-  return 0
-}
-
 get_usage () {
-  iptables -L NETWORK_STATS_$ethDev -n -v -x 2> /dev/null | awk '$1 ~ /^[0-9]+$/ { printf "%s:", $2}'; > /dev/null
+  getStatsBytes NETWORK_STATS_$ethDev
   return 0
-}
-
-get_vpn_usage () {
-  iptables -t mangle -L VPN_STATS_$ethDev -n -v -x | awk '$1 ~ /^[0-9]+$/ { printf "%s:", $2}'; > /dev/null
-  if [ $? -gt 0 ]
-  then
-     printf $?
-     return 1
-  fi
 }
 
 reset_usage () {
-  iptables -Z NETWORK_STATS_$ethDev > /dev/null
-  if [ $? -gt 0  -a $? -ne 2 ]
-  then
-     return 1
-  fi
+  resetStats NETWORK_STATS_$ethDev
 }
 
 #set -x
@@ -134,15 +91,8 @@ then
   unlock_exit $? $lock $locked
 fi
 
-if [ "$nflag" == "1" ]
+if [ "$nflag" == "1" ] || [ "$dflag" == "1" ]
 then
-  #get_vpn_usage
-  unlock_exit $? $lock $locked
-fi
-
-if [ "$dflag" == "1" ]
-then
-  #remove_usage_rules
   unlock_exit 0 $lock $locked
 fi
 

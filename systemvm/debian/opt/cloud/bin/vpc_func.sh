@@ -48,21 +48,19 @@ getVPCcidr () {
   return 1
 }
 
-removeRulesForIp() {
-  local ip=$1
-  iptables-save -t mangle | grep $ip | grep "\-A"  | while read rule
+# The byte counts of a traffic statistics chain's rules, in rule order, as "bytes:bytes:..."
+getStatsBytes() {
+  nft list counters table ip vr_stats 2>/dev/null | awk -v chain="$1" '
+    $1 == "counter" { n = split($2, part, "__"); name = part[1]; idx = part[n] }
+    $1 == "packets" && name == chain { bytes[idx] = $4; if (idx > last) last = idx }
+    END { for (i = 1; i <= last; i++) printf "%s:", bytes[i] }'
+}
+
+# Zeroes a traffic statistics chain's counters
+resetStats() {
+  local counter
+  for counter in $(nft list counters table ip vr_stats 2>/dev/null | awk -v chain="$1" '$1 == "counter" && index($2, chain "__") == 1 { print $2 }')
   do
-    rule=$(echo $rule | sed 's/\-A/\-D/')
-    sudo iptables -t mangle $rule
-  done
-  iptables-save -t nat | grep $ip | grep "\-A"  | while read rule
-  do
-    rule=$(echo $rule | sed 's/\-A/\-D/')
-    sudo iptables -t nat $rule
-  done
-  iptables-save -t filter | grep $ip | grep "\-A"  | while read rule
-  do
-    rule=$(echo $rule | sed 's/\-A/\-D/')
-    sudo iptables -t filter $rule
+    nft reset counter ip vr_stats $counter > /dev/null || return 1
   done
 }

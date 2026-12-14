@@ -16,6 +16,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+from collections import OrderedDict
 from .CsDatabag import CsCmdLine, CsGuestNetwork
 from .CsAddress import CsAddress
 import logging
@@ -32,7 +33,10 @@ class CsConfig(object):
     gn = None
 
     def __init__(self):
+        # IPv4 rules for NAT'd networks, as [table, position, chain, rule]; see CsNetfilter
         self.fw = []
+        # Named IPv4 sets of the filter table, name -> list of CIDRs
+        self.nft_sets = OrderedDict()
         # Each nftables rule contains
         # 1. type. If not set, it is a rule. Another valid option is "chain".
         # 2. chain. The chain of the rule (if type is not set), or the name of chain (if type is "chain").
@@ -68,6 +72,9 @@ class CsConfig(object):
 
     def get_fw(self):
         return self.fw
+
+    def get_nft_sets(self):
+        return self.nft_sets
 
     def get_nft_ipv4_acl(self):
         return self.nft_ipv4_acl

@@ -74,7 +74,7 @@ def get_cmd(script):
 
     cmd = None
     if script == 'iptables':
-        cmd = 'iptables-save'
+        cmd = 'iptables-save; nft list ruleset'
     elif script == 'ipaddr':
         cmd = 'ip address'
     elif script == 'iprule':

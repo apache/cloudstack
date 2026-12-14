@@ -80,6 +80,19 @@ def nftAddrSet(cidrs):
     return ",".join(cidrList)
 
 
+def ipsetCidrs(cidrs):
+    """ The CIDRs an ipset of type hash:net took: IPv4, not /0 """
+    valid = []
+    for cidr in cidrs:
+        try:
+            network = ipaddress.ip_network(cidr, False)
+        except ValueError:
+            continue
+        if network.version == 4 and network.prefixlen > 0:
+            valid.append(cidr)
+    return valid
+
+
 def appendStringIfNotEmpty(s1, s2):
     if s2:
         if not isinstance(s2, str):
@@ -147,6 +160,7 @@ class CsAcl(CsDataBag):
 
         def __init__(self, obj, fw):
             self.fw = fw.get_fw()
+            self.sets = fw.get_nft_sets()
             self.direction = 'egress'
             if obj['traffic_type'] == 'Ingress':
                 self.direction = 'ingress'
@@ -183,20 +197,19 @@ class CsAcl(CsDataBag):
 
         def add_rule(self):
             CIDR_ALL = '0.0.0.0/0'
-            icmp_type = ''
             rule = self.rule
-            icmp_type = "any"
-            if "icmp_type" in list(self.rule.keys()) and self.rule['icmp_type'] != -1:
-                icmp_type = self.rule['icmp_type']
-            if "icmp_code" in list(self.rule.keys()) and rule['icmp_code'] != -1:
-                icmp_type = "%s/%s" % (self.rule['icmp_type'], self.rule['icmp_code'])
-            rnge = ''
-            if "first_port" in list(self.rule.keys()) and \
-               self.rule['first_port'] == self.rule['last_port']:
-                rnge = " --dport %s " % self.rule['first_port']
-            if "first_port" in list(self.rule.keys()) and \
-               self.rule['first_port'] != self.rule['last_port']:
-                rnge = " --dport %s:%s" % (rule['first_port'], rule['last_port'])
+            proto = "ip protocol %s" % rule['protocol']
+            if rule['protocol'] == "icmp":
+                if "icmp_type" in list(self.rule.keys()) and self.rule['icmp_type'] != -1:
+                    proto = "icmp type %s" % self.rule['icmp_type']
+                if "icmp_code" in list(self.rule.keys()) and rule['icmp_code'] != -1:
+                    proto = "icmp type %s icmp code %s" % (self.rule['icmp_type'], self.rule['icmp_code'])
+            elif "first_port" in list(self.rule.keys()):
+                proto = "%s dport %s" % (rule['protocol'], rule['first_port'])
+                if self.rule['first_port'] != self.rule['last_port']:
+                    proto = "%s dport %s-%s" % (rule['protocol'], rule['first_port'], rule['last_port'])
+            elif rule['protocol'] == "all":
+                proto = ""
 
             logging.debug("Current ACL IP direction is ==> %s", self.direction)
 
@@ -205,52 +218,30 @@ class CsAcl(CsDataBag):
                     action = self.rule['action']
                     if action == "ACCEPT":
                         action = "RETURN"
-                    if rule['protocol'] == "icmp":
-                        self.fw.append(["mangle", "front",
-                                        " -A FIREWALL_%s" % self.ip +
-                                        " -s %s " % cidr +
-                                        " -p %s " % rule['protocol'] +
-                                        " --icmp-type %s -j %s" % (icmp_type, action)])
-                    else:
-                        self.fw.append(["mangle", "front",
-                                        " -A FIREWALL_%s" % self.ip +
-                                        " -s %s " % cidr +
-                                        " -p %s " % rule['protocol'] +
-                                        " -m %s " % rule['protocol'] +
-                                        "  %s -j %s" % (rnge, action)])
+                    self.fw.append(["mangle", "front", "FIREWALL_%s" % self.ip,
+                                    appendStringIfNotEmpty("ip saddr %s %s" % (cidr, proto), action.lower())])
 
-            sflag = False
-            dflag = False
             if self.direction == 'egress':
                 ruleId = self.rule['id']
-                sourceIpsetName = 'sourceCidrIpset-%d' % ruleId
-                destIpsetName = 'destCidrIpset-%d' % ruleId
+                sourceSetName = 'sourceCidrIpset-%d' % ruleId
+                destSetName = 'destCidrIpset-%d' % ruleId
 
-                # Create source cidr ipset
-                srcIpset = 'ipset create '+sourceIpsetName + ' hash:net '
-                dstIpset = 'ipset create '+destIpsetName + ' hash:net '
-
-                CsHelper.execute(srcIpset)
-                CsHelper.execute(dstIpset)
-                for cidr in self.rule['cidr']:
-                    ipsetAddCmd = 'ipset add ' + sourceIpsetName + ' ' + cidr
-                    CsHelper.execute(ipsetAddCmd)
-                    sflag = True
-
+                match = ""
+                if self.rule['cidr']:
+                    self.sets[sourceSetName] = ipsetCidrs(self.rule['cidr'])
+                    match = "ip saddr @%s" % sourceSetName
                 logging.debug("egress   rule  ####==> %s", self.rule)
-                for cidr in self.rule['dcidr']:
-                    if cidr == CIDR_ALL:
-                        continue
-                    ipsetAddCmd = 'ipset add ' + destIpsetName + ' ' + cidr
-                    CsHelper.execute(ipsetAddCmd)
-                    dflag = True
+                dcidrs = [cidr for cidr in self.rule['dcidr'] if cidr != CIDR_ALL]
+                if dcidrs:
+                    self.sets[destSetName] = ipsetCidrs(dcidrs)
+                    match = appendStringIfNotEmpty(match, "ip daddr @%s" % destSetName)
 
-                self.fw.append(["filter", "", " -A FW_OUTBOUND -j FW_EGRESS_RULES"])
+                self.fw.append(["filter", "", "FW_OUTBOUND", "jump FW_EGRESS_RULES"])
 
-                fwr = " -I FW_EGRESS_RULES"
+                position = "front"
                 # In case we have a default rule (accept all or drop all), we have to evaluate the action again.
                 if rule['type'] == 'all' and not rule['source_cidr_list']:
-                    fwr = " -A FW_EGRESS_RULES"
+                    position = ""
                     # For default egress ALLOW or DENY, the logic is inverted.
                     # Having default_egress_policy == True, means that the default rule should have ACCEPT,
                     # otherwise DROP. The rule should be appended, not inserted.
@@ -266,25 +257,8 @@ class CsAcl(CsDataBag):
                     else:
                         self.rule['action'] = "ACCEPT"
 
-                egressIpsetStr = ''
-                if sflag and dflag:
-                    egressIpsetStr = " -m set --match-set %s src " % sourceIpsetName + \
-                                     " -m set --match-set %s dst " % destIpsetName
-                elif sflag:
-                    egressIpsetStr = " -m set --match-set %s src " % sourceIpsetName
-                elif dflag:
-                    egressIpsetStr = " -m set --match-set %s dst " % destIpsetName
-
-                if rule['protocol'] == "icmp":
-                    fwr += egressIpsetStr + " -p %s " % rule['protocol'] + " -m %s " % rule['protocol'] + \
-                                     " --icmp-type %s" % icmp_type
-                elif rule['protocol'] != "all":
-                    fwr += egressIpsetStr + " -p %s " % rule['protocol'] + " -m %s " % rule['protocol'] + \
-                                     " %s" % rnge
-                elif rule['protocol'] == "all":
-                    fwr += egressIpsetStr
-
-                self.fw.append(["filter", "", "%s -j %s" % (fwr, rule['action'])])
+                match = appendStringIfNotEmpty(match, proto)
+                self.fw.append(["filter", position, "FW_EGRESS_RULES", appendStringIfNotEmpty(match, rule['action'].lower())])
                 logging.debug("EGRESS rule configured for protocol ==> %s, action ==> %s", rule['protocol'], rule['action'])
 
     def add_routing_rules(self):
@@ -598,9 +572,7 @@ class CsAcl(CsDataBag):
                     cidr = removeUndesiredCidrs(cidr, 6)
                     if cidr is None or cidr == "":
                         continue
-                # iptables expands "-s a,b" into one rule per address, but CsNetfilters
-                # counts each entry as a single rule when placing the next ACL rule ahead
-                # of the DROP. Emit one entry per CIDR so the two stay in step.
+                # One rule per CIDR, in the order of the list
                 cidrs = [c for c in cidr.split(",") if c] if cidr else [cidr]
                 for c in cidrs:
                     ruleData = copy.copy(i)
@@ -626,94 +598,41 @@ class CsAcl(CsDataBag):
                 # acl is an object of the AclDevice type. So, its fw attribute is already a list.
                 self.fw = acl.fw
                 self.chain = config.get_ingress_chain(self.device, acl.ip)
-                self.dest = "-s %s" % rule['cidr']
+                self.dest = "ip saddr %s" % rule['cidr']
                 if direction == "egress":
                     self.table = config.get_egress_table()
                     self.chain = config.get_egress_chain(self.device, acl.ip)
-                    self.dest = "-d %s" % rule['cidr']
+                    self.dest = "ip daddr %s" % rule['cidr']
                 self.type = ""
                 self.type = rule['type']
-                self.icmp_type = "any"
                 self.protocol = self.type
-                if "icmp_type" in list(rule.keys()) and rule['icmp_type'] != -1:
-                    self.icmp_type = rule['icmp_type']
-                if "icmp_code" in list(rule.keys()) and rule['icmp_code'] != -1:
-                    self.icmp_type = "%s/%s" % (self.icmp_type, rule['icmp_code'])
                 if self.type == "protocol":
-                    if rule['protocol'] == 41:
-                        rule['protocol'] = "ipv6"
                     self.protocol = rule['protocol']
-                self.action = "DROP"
-                self.dport = ""
+                self.match = "" if self.protocol == "all" else "ip protocol %s" % self.protocol
+                if self.type == "icmp":
+                    if "icmp_type" in list(rule.keys()) and rule['icmp_type'] != -1:
+                        self.match = "icmp type %s" % rule['icmp_type']
+                        if "icmp_code" in list(rule.keys()) and rule['icmp_code'] != -1:
+                            self.match += " icmp code %s" % rule['icmp_code']
+                    elif "icmp_code" in list(rule.keys()) and rule['icmp_code'] != -1:
+                        # an ICMP code needs a type
+                        self.match = None
+                self.action = "drop"
                 if 'allowed' in list(rule.keys()) and rule['allowed']:
-                    self.action = "ACCEPT"
+                    self.action = "accept"
                 # A tcp or udp rule without ports is sent with the range 0:0; like the nft paths, match all ports
                 no_ports = rule.get('first_port', 0) == 0 and rule.get('last_port', 0) == 0
                 if 'first_port' in list(rule.keys()) and not no_ports:
-                    self.dport = "-m %s --dport %s" % (self.protocol, rule['first_port'])
-                if 'last_port' in list(rule.keys()) and self.dport and \
-                   rule['last_port'] != rule['first_port']:
-                    self.dport = "%s:%s" % (self.dport, rule['last_port'])
+                    self.match = "%s dport %s" % (self.protocol, rule['first_port'])
+                    if 'last_port' in list(rule.keys()) and rule['last_port'] != rule['first_port']:
+                        self.match = "%s-%s" % (self.match, rule['last_port'])
 
             def create(self):
-                rstr = ""
-                rstr = "%s -A %s -p %s %s" % (rstr, self.chain, self.protocol, self.dest)
-                if self.type == "icmp":
-                    rstr = "%s -m icmp --icmp-type %s" % (rstr, self.icmp_type)
-                rstr = "%s %s -j %s" % (rstr, self.dport, self.action)
-                rstr = rstr.replace("  ", " ").lstrip()
-                self.fw.append([self.table, self.count, rstr])
-
-    def flushAllIptablesRules(self):
-        if not self.config.is_routed():
-            return
-        # Flush all iptables rules for routing networks, which are replaced by nftables rules
-        logging.info("Flush all iptables rules")
-        CsHelper.execute("iptables -F filter")
-        CsHelper.execute("iptables -F nat")
-        CsHelper.execute("iptables -F mangle")
-        CsHelper.execute("nft delete table ip filter")
-        CsHelper.execute("nft delete table ip nat")
-        CsHelper.execute("nft delete table ip mangle")
-
-    def flushAllowAllEgressRules(self):
-        if self.config.is_routed():
-            return
-        logging.debug("Flush allow 'all' egress firewall rule")
-        # Ensure that FW_EGRESS_RULES chain exists
-        CsHelper.execute("iptables-save | grep '^:FW_EGRESS_RULES' || iptables -t filter -N FW_EGRESS_RULES")
-        CsHelper.execute("iptables-save | grep '^-A FW_EGRESS_RULES -j ACCEPT$' | sed 's/^-A/iptables -t filter -D/g' | bash")
-        CsHelper.execute("iptables -F FW_EGRESS_RULES")
-        CsHelper.execute("ipset -L | grep Name:  | awk {'print $2'} | ipset flush")
-        CsHelper.execute("ipset -L | grep Name:  | awk {'print $2'} | ipset destroy")
-
-    def flushAllIpv4RoutingRules(self):
-        if not self.config.is_routed():
-            return
-        logging.info("Flush all Routing firewall rules")
-        address_family = 'ip'
-        table = 'ip4_firewall'
-        tables = CsHelper.execute("nft list tables %s | grep %s" % (address_family, table))
-        if any(table in t for t in tables):
-            CsHelper.execute("nft delete table %s %s" % (address_family, table))
-
-    def flushAllIpv4RoutingACLRules(self):
-        if not self.config.is_routed():
-            return
-        logging.info("Flush all ACL rules for routing network")
-        address_family = 'ip'
-        table = 'ip4_acl'
-        tables = CsHelper.execute("nft list tables %s | grep %s" % (address_family, table))
-        if any(table in t for t in tables):
-            CsHelper.execute("nft delete table %s %s" % (address_family, table))
-
-    def flushAllIpv6Rules(self):
-        logging.info("Flush all IPv6 ACL rules")
-        address_family = 'ip6'
-        table = 'ip6_acl'
-        tables = CsHelper.execute("nft list tables %s | grep %s" % (address_family, table))
-        if any(table in t for t in tables):
-            CsHelper.execute("nft delete table %s %s" % (address_family, table))
+                if self.match is None or not self.dest.split()[-1] or self.dest.split()[-1] == "None":
+                    logging.error("Skipping ACL rule without a CIDR or with an ICMP code but no type: chain=%s %s", self.chain, self.dest)
+                    return
+                rstr = appendStringIfNotEmpty(appendStringIfNotEmpty(self.dest, self.match), self.action)
+                self.fw.append([self.table, self.count, self.chain, rstr])
 
     def process(self):
         if self.config.is_routed() and not self.config.is_vpc():
@@ -743,9 +662,6 @@ class CsAcl(CsDataBag):
                     src_ip = self.dbag[item].get("src_ip")
                     self._ensure_vpc_firewall_chains([src_ip], fw_chains_created)
                 self.AclIP(self.dbag[item], self.config).create()
-
-        if self.config.is_vpc() and self.config.is_vpc_firewall_enabled():
-            self._cleanup_removed_vpc_firewall_chains(desired_firewall_ips)
 
     def _get_desired_vpc_firewall_ips(self):
         """
@@ -814,57 +730,16 @@ class CsAcl(CsDataBag):
         for src_ip in source_ips:
             if not src_ip or src_ip in fw_chains_created:
                 continue
-            fw.append(["mangle", "front",
-                       "-A PREROUTING -d %s/32 -j FIREWALL_%s" % (src_ip, src_ip)])
-            fw.append(["mangle", "front",
-                       "-A FIREWALL_%s -m state --state RELATED,ESTABLISHED -j RETURN" % src_ip])
-            fw.append(["mangle", "",
-                       "-A FIREWALL_%s -j DROP" % src_ip])
+            fw.append(["mangle", "front", "PREROUTING", "ip daddr %s jump FIREWALL_%s" % (src_ip, src_ip)])
+            fw.append(["mangle", "front", "FIREWALL_%s" % src_ip, "ct state related,established return"])
+            fw.append(["mangle", "", "FIREWALL_%s" % src_ip, "drop"])
             fw_chains_created.add(src_ip)
 
-    def _cleanup_removed_vpc_firewall_chains(self, desired_firewall_ips):
-        try:
-            mangle_save = CsHelper.execute("iptables-save -t mangle")
-            existing_firewall_ips = []
-            for line in mangle_save:
-                if line.startswith(":FIREWALL_"):
-                    chain = line.split(" ")[0][1:]
-                    existing_firewall_ips.append(chain.replace("FIREWALL_", "", 1))
-
-            for src_ip in existing_firewall_ips:
-                if src_ip in desired_firewall_ips:
-                    continue
-                self._delete_vpc_firewall_chain(src_ip)
-        except Exception as e:
-            logging.debug("Failed VPC firewall chain cleanup: %s", e)
-
-    def _delete_vpc_firewall_chain(self, src_ip):
-        chain = "FIREWALL_%s" % src_ip
-        try:
-            prerouting_rules = CsHelper.execute("iptables -t mangle -S PREROUTING")
-            for rule in prerouting_rules:
-                if ("-d %s/32" % src_ip) in rule and ("-j %s" % chain) in rule:
-                    delete_rule = rule.replace("-A PREROUTING", "-D PREROUTING", 1)
-                    CsHelper.execute2("iptables -t mangle %s" % delete_rule, False)
-
-            CsHelper.execute2("iptables -t mangle -F %s" % chain, False)
-            CsHelper.execute2("iptables -t mangle -X %s" % chain, False)
-            logging.info("Deleted VPC firewall chain %s as last firewall rule was removed", chain)
-        except Exception as e:
-            logging.debug("Failed deleting VPC firewall chain %s: %s", chain, e)
 
 class CsIpv6Firewall(CsDataBag):
     """
         Deal with IPv6 Firewall
     """
-
-    def flushAllRules(self):
-        logging.info("Flush all IPv6 firewall rules")
-        address_family = 'ip6'
-        table = 'ip6_firewall'
-        tables = CsHelper.execute("nft list tables %s | grep %s" % (address_family, table))
-        if any(table in t for t in tables):
-            CsHelper.execute("nft delete table %s %s" % (address_family, table))
 
     def process(self):
         fw = self.config.get_ipv6_fw()
@@ -1177,7 +1052,7 @@ class CsSite2SiteVpn(CsDataBag):
                 continue
 
             CsHelper.start_if_stopped("ipsec")
-            self.configure_iptables(dev, local_ip, self.dbag[vpn])
+            self.configure_firewall(dev, local_ip, self.dbag[vpn])
             self.configure_ipsec(local_ip, self.dbag[vpn])
 
         # Delete vpns that are no longer in the configuration
@@ -1194,20 +1069,19 @@ class CsSite2SiteVpn(CsDataBag):
         os.remove(vpnsecretsfile)
         CsHelper.execute("ipsec reload")
 
-    def configure_iptables(self, dev, local_ip, obj):
-        self.fw.append(["", "front", "-A INPUT -i %s -p udp -m udp --dport 500 -s %s -d %s -j ACCEPT" % (dev, obj['peer_gateway_ip'], local_ip)])
-        self.fw.append(["", "front", "-A INPUT -i %s -p udp -m udp --dport 4500 -s %s -d %s -j ACCEPT" % (dev, obj['peer_gateway_ip'], local_ip)])
-        self.fw.append(["", "front", "-A INPUT -i %s -p esp -s %s -d %s -j ACCEPT" % (dev, obj['peer_gateway_ip'], local_ip)])
-        self.fw.append(["nat", "front", "-A POSTROUTING -t nat -o %s -m mark --mark 0x525 -j ACCEPT" % dev])
+    def configure_firewall(self, dev, local_ip, obj):
+        peer = obj['peer_gateway_ip']
+        self.fw.append(["", "front", "INPUT", 'iifname "%s" ip saddr %s ip daddr %s udp dport 500 accept' % (dev, peer, local_ip)])
+        self.fw.append(["", "front", "INPUT", 'iifname "%s" ip saddr %s ip daddr %s udp dport 4500 accept' % (dev, peer, local_ip)])
+        self.fw.append(["", "front", "INPUT", 'iifname "%s" ip saddr %s ip daddr %s ip protocol esp accept' % (dev, peer, local_ip)])
+        # Traffic to and from the peer's networks is marked so that it skips source NAT
+        self.fw.append(["nat", "front", "POSTROUTING", 'oifname "%s" meta mark 0x525 accept' % dev])
+        local = obj['local_guest_cidr']
         for net in obj['peer_guest_cidr_list'].lstrip().rstrip().split(','):
-            self.fw.append(["mangle", "front",
-                            "-A FORWARD -s %s -d %s -j MARK --set-xmark 0x525/0xffffffff" % (obj['local_guest_cidr'], net)])
-            self.fw.append(["mangle", "",
-                            "-A OUTPUT -s %s -d %s -j MARK --set-xmark 0x525/0xffffffff" % (obj['local_guest_cidr'], net)])
-            self.fw.append(["mangle", "front",
-                            "-A FORWARD -s %s -d %s -j MARK --set-xmark 0x524/0xffffffff" % (net, obj['local_guest_cidr'])])
-            self.fw.append(["mangle", "",
-                            "-A INPUT -s %s -d %s -j MARK --set-xmark 0x524/0xffffffff" % (net, obj['local_guest_cidr'])])
+            self.fw.append(["mangle", "front", "FORWARD", "ip saddr %s ip daddr %s meta mark set 0x525" % (local, net)])
+            self.fw.append(["mangle", "", "OUTPUT", "ip saddr %s ip daddr %s meta mark set 0x525" % (local, net)])
+            self.fw.append(["mangle", "front", "FORWARD", "ip saddr %s ip daddr %s meta mark set 0x524" % (net, local)])
+            self.fw.append(["mangle", "", "INPUT", "ip saddr %s ip daddr %s meta mark set 0x524" % (net, local)])
 
     def configure_ipsec(self, local_ip, obj):
         leftpeer = obj['local_public_ip']
@@ -1380,10 +1254,10 @@ class CsRemoteAccessVpn(CsDataBag):
                     interface = self.config.address().get_guest_if_by_network_id()
                     if interface:
                         config_changed = self.configure_l2tpIpsec(interface.get_ip(), self.dbag[public_ip])
-                        self.remoteaccessvpn_iptables(interface.get_device(), interface.get_ip(), self.dbag[public_ip])
+                        self.remoteaccessvpn_firewall(interface.get_device(), interface.get_ip(), self.dbag[public_ip])
                 else:
                     config_changed = self.configure_l2tpIpsec(public_ip, self.dbag[public_ip])
-                    self.remoteaccessvpn_iptables(self.dbag[public_ip]['public_interface'], public_ip, self.dbag[public_ip])
+                    self.remoteaccessvpn_firewall(self.dbag[public_ip]['public_interface'], public_ip, self.dbag[public_ip])
 
                 CsHelper.execute("ipsec update")
                 if config_changed:
@@ -1430,43 +1304,43 @@ class CsRemoteAccessVpn(CsDataBag):
 
         return l2tp_changed or secret_changed or xl2tpd_changed or xl2tpoptions_changed
 
-    def remoteaccessvpn_iptables(self, publicdev, publicip, obj):
+    def remoteaccessvpn_firewall(self, publicdev, publicip, obj):
         localcidr = obj['local_cidr']
         local_ip = obj['local_ip']
 
-        self.fw.append(["", "", "-A INPUT -i %s --dst %s -p udp -m udp --dport 500 -j ACCEPT" % (publicdev, publicip)])
-        self.fw.append(["", "", "-A INPUT -i %s --dst %s -p udp -m udp --dport 4500 -j ACCEPT" % (publicdev, publicip)])
-        self.fw.append(["", "", "-A INPUT -i %s --dst %s -p udp -m udp --dport 1701 -j ACCEPT" % (publicdev, publicip)])
-        self.fw.append(["", "", "-A INPUT -i %s -p ah -j ACCEPT" % publicdev])
-        self.fw.append(["", "", "-A INPUT -i %s -p esp -j ACCEPT" % publicdev])
-        self.fw.append(["", "", "-A OUTPUT -p ah -j ACCEPT"])
-        self.fw.append(["", "", "-A OUTPUT -p esp -j ACCEPT"])
+        self.fw.append(["", "", "INPUT", 'iifname "%s" ip daddr %s udp dport 500 accept' % (publicdev, publicip)])
+        self.fw.append(["", "", "INPUT", 'iifname "%s" ip daddr %s udp dport 4500 accept' % (publicdev, publicip)])
+        self.fw.append(["", "", "INPUT", 'iifname "%s" ip daddr %s udp dport 1701 accept' % (publicdev, publicip)])
+        self.fw.append(["", "", "INPUT", 'iifname "%s" ip protocol ah accept' % publicdev])
+        self.fw.append(["", "", "INPUT", 'iifname "%s" ip protocol esp accept' % publicdev])
+        self.fw.append(["", "", "OUTPUT", "ip protocol ah accept"])
+        self.fw.append(["", "", "OUTPUT", "ip protocol esp accept"])
 
         if self.config.is_vpc():
-            self.fw.append(["", "", " -N VPN_FORWARD"])
-            self.fw.append(["", "", "-I FORWARD -i ppp+ -j VPN_FORWARD"])
-            self.fw.append(["", "", "-I FORWARD -o ppp+ -j VPN_FORWARD"])
-            self.fw.append(["", "", "-I FORWARD -o ppp+ -j VPN_FORWARD"])
-            self.fw.append(["", "", "-A VPN_FORWARD -s  %s -j RETURN" % localcidr])
-            self.fw.append(["", "", "-A VPN_FORWARD -i ppp+ -d %s -j RETURN" % localcidr])
-            self.fw.append(["", "", "-A VPN_FORWARD -i ppp+  -o ppp+ -j RETURN"])
+            self.fw.append(["", "", "VPN_FORWARD", None])
+            self.fw.append(["", "front", "FORWARD", 'iifname "ppp*" jump VPN_FORWARD'])
+            self.fw.append(["", "front", "FORWARD", 'oifname "ppp*" jump VPN_FORWARD'])
+            self.fw.append(["", "", "VPN_FORWARD", "ip saddr %s return" % localcidr])
+            self.fw.append(["", "", "VPN_FORWARD", 'iifname "ppp*" ip daddr %s return' % localcidr])
+            self.fw.append(["", "", "VPN_FORWARD", 'iifname "ppp*" oifname "ppp*" return'])
         else:
-            self.fw.append(["", "", "-A FORWARD -i ppp+ -o  ppp+ -j ACCEPT"])
-            self.fw.append(["", "", "-A FORWARD -s %s -o  ppp+ -j ACCEPT" % localcidr])
-            self.fw.append(["", "", "-A FORWARD -i ppp+ -d %s  -j ACCEPT" % localcidr])
+            self.fw.append(["", "", "FORWARD", 'iifname "ppp*" oifname "ppp*" accept'])
+            self.fw.append(["", "", "FORWARD", 'oifname "ppp*" ip saddr %s accept' % localcidr])
+            self.fw.append(["", "", "FORWARD", 'iifname "ppp*" ip daddr %s accept' % localcidr])
 
-        self.fw.append(["", "", "-A INPUT -i ppp+ -m udp -p udp --dport 53 -j ACCEPT"])
-        self.fw.append(["", "", "-A INPUT -i ppp+ -m tcp -p tcp --dport 53 -j ACCEPT"])
-        self.fw.append(["nat", "", "-I PREROUTING -i ppp+ -p tcp -m tcp --dport 53 -j DNAT --to-destination %s" % local_ip])
+        self.fw.append(["", "", "INPUT", 'iifname "ppp*" udp dport 53 accept'])
+        self.fw.append(["", "", "INPUT", 'iifname "ppp*" tcp dport 53 accept'])
+        self.fw.append(["nat", "front", "PREROUTING", 'iifname "ppp*" tcp dport 53 dnat to %s' % local_ip])
 
         if self.config.is_vpc():
             return
 
-        self.fw.append(["mangle", "", "-N  VPN_%s " % publicip])
-        self.fw.append(["mangle", "", "-A VPN_%s -j RETURN " % publicip])
-        self.fw.append(["mangle", "", "-I VPN_%s -p ah  -j ACCEPT " % publicip])
-        self.fw.append(["mangle", "", "-I VPN_%s -p esp  -j ACCEPT " % publicip])
-        self.fw.append(["mangle", "", "-I PREROUTING  -d %s -j VPN_%s " % (publicip, publicip)])
+        self.fw.append(["mangle", "", "VPN_%s" % publicip, None])
+        self.fw.append(["mangle", "", "VPN_%s" % publicip, "return"])
+        self.fw.append(["mangle", "front", "VPN_%s" % publicip, "ip protocol ah accept"])
+        self.fw.append(["mangle", "front", "VPN_%s" % publicip, "ip protocol esp accept"])
+        # ah and esp have to pass ahead of the public IP's FIREWALL_ chain
+        self.fw.append(["mangle", "top", "PREROUTING", "ip daddr %s jump VPN_%s" % (publicip, publicip)])
 
 
 class CsForwardingRules(CsDataBag):
@@ -1566,126 +1440,52 @@ class CsForwardingRules(CsDataBag):
         if not internal_start <= 21 <= internal_end:
             return
         public_port = public_start + 21 - internal_start
-        self.fw.append(["raw", "", "-A PREROUTING -d %s/32 -p tcp -m tcp --dport %s -j CT --helper ftp" %
-                        (rule["public_ip"], public_port)])
+        self.fw.append(["raw", "", "PREROUTING", 'ip daddr %s tcp dport %s ct helper set "ftp"' % (rule["public_ip"], public_port)])
 
     def forward_vr(self, rule):
-        # Prefetch iptables variables
         public_fwinterface = self.getDeviceByIp(rule['public_ip'])
         internal_fwinterface = self.getDeviceByIp(rule['internal_ip'])
-        public_fwports = self.portsToString(rule['public_ports'], ':')
+        proto = rule['protocol']
+        public_fwports = self.portsToString(rule['public_ports'], '-')
         internal_fwports = self.portsToString(rule['internal_ports'], '-')
-        fw1 = "-A PREROUTING -d %s/32 -i %s -p %s -m %s --dport %s -j DNAT --to-destination %s:%s" % \
-              (
-                rule['public_ip'],
-                public_fwinterface,
-                rule['protocol'],
-                rule['protocol'],
-                public_fwports,
-                rule['internal_ip'],
-                internal_fwports
-              )
-        fw2 = "-A PREROUTING -d %s/32 -i %s -p %s -m %s --dport %s -j DNAT --to-destination %s:%s" % \
-              (
-                rule['public_ip'],
-                internal_fwinterface,
-                rule['protocol'],
-                rule['protocol'],
-                public_fwports,
-                rule['internal_ip'],
-                internal_fwports
-              )
-        fw3 = "-A OUTPUT -d %s/32 -p %s -m %s --dport %s -j DNAT --to-destination %s:%s" % \
-              (
-                rule['public_ip'],
-                rule['protocol'],
-                rule['protocol'],
-                public_fwports,
-                rule['internal_ip'],
-                internal_fwports
-              )
-        fw4 = "-j SNAT --to-source %s -A POSTROUTING -s %s -d %s/32 -o %s -p %s -m %s --dport %s" % \
-              (
-                self.getGuestIp(),
-                self.getNetworkByIp(rule['internal_ip']),
-                rule['internal_ip'],
-                internal_fwinterface,
-                rule['protocol'],
-                rule['protocol'],
-                self.portsToString(rule['internal_ports'], ':')
-              )
-        fw5 = "-A PREROUTING -d %s/32 -i %s -p %s -m %s --dport %s -j MARK --set-xmark %s/0xffffffff" % \
-              (
-                rule['public_ip'],
-                public_fwinterface,
-                rule['protocol'],
-                rule['protocol'],
-                public_fwports,
-                hex(100 + int(public_fwinterface[3:]))
-              )
-        fw6 = "-A PREROUTING -d %s/32 -i %s -p %s -m %s --dport %s -m state --state NEW -j CONNMARK --save-mark --nfmask 0xffffffff --ctmask 0xffffffff" % \
-              (
-                rule['public_ip'],
-                public_fwinterface,
-                rule['protocol'],
-                rule['protocol'],
-                public_fwports,
-              )
-        fw7 = "-A FORWARD -i %s -o %s -p %s -m %s --dport %s -m state --state NEW,ESTABLISHED -j ACCEPT" % \
-              (
-                public_fwinterface,
-                internal_fwinterface,
-                rule['protocol'],
-                rule['protocol'],
-                self.portsToString(rule['internal_ports'], ':')
-              )
-        self.fw.append(["nat", "", fw1])
-        self.fw.append(["nat", "", fw2])
-        self.fw.append(["nat", "", fw3])
-        self.fw.append(["nat", "", fw4])
-        self.fw.append(["nat", "", fw5])
-        self.fw.append(["nat", "", fw6])
-        self.fw.append(["filter", "", fw7])
+        public_match = 'ip daddr %s %s dport %s' % (rule['public_ip'], proto, public_fwports)
+        dnat = "dnat to %s:%s" % (rule['internal_ip'], internal_fwports)
+        self.fw.append(["nat", "", "PREROUTING", 'iifname "%s" %s %s' % (public_fwinterface, public_match, dnat)])
+        self.fw.append(["nat", "", "PREROUTING", 'iifname "%s" %s %s' % (internal_fwinterface, public_match, dnat)])
+        self.fw.append(["nat", "", "OUTPUT", "%s %s" % (public_match, dnat)])
+        self.fw.append(["nat", "", "POSTROUTING", 'oifname "%s" ip saddr %s ip daddr %s %s dport %s snat to %s' %
+                        (internal_fwinterface, self.getNetworkByIp(rule['internal_ip']), rule['internal_ip'], proto,
+                         internal_fwports, self.getGuestIp())])
+        self.fw.append(["nat", "", "PREROUTING", 'iifname "%s" %s meta mark set %s' %
+                        (public_fwinterface, public_match, hex(100 + int(public_fwinterface[3:])))])
+        self.fw.append(["nat", "", "PREROUTING", 'iifname "%s" %s ct state new ct mark set meta mark' % (public_fwinterface, public_match)])
+        self.fw.append(["filter", "", "FORWARD", 'iifname "%s" oifname "%s" %s dport %s ct state new,established accept' %
+                        (public_fwinterface, internal_fwinterface, proto, internal_fwports)])
 
     def forward_vpc(self, rule):
-        fw_prerout_rule = "-A PREROUTING"
+        match = ""
         if "source_cidr_list" in rule and rule["source_cidr_list"]:
-            fw_prerout_rule += " -s %s" % rule["source_cidr_list"]
-        fw_prerout_rule += " -d %s/32" % rule["public_ip"]
+            match = "ip saddr %s" % nftAddrSet(rule["source_cidr_list"])
+        match = appendStringIfNotEmpty(match, "ip daddr %s" % rule["public_ip"])
         if not rule["protocol"] == "any":
-            fw_prerout_rule += " -m %s -p %s" % (rule["protocol"], rule["protocol"])
-        if not rule["public_ports"] == "any":
-            fw_prerout_rule += " --dport %s" % self.portsToString(rule["public_ports"], ":")
-        fw_prerout_rule += " -j DNAT --to-destination %s" % rule["internal_ip"]
+            if not rule["public_ports"] == "any":
+                match = appendStringIfNotEmpty(match, "%s dport %s" % (rule["protocol"], self.portsToString(rule["public_ports"], "-")))
+            else:
+                match = appendStringIfNotEmpty(match, "ip protocol %s" % rule["protocol"])
+        elif not rule["public_ports"] == "any":
+            # a port needs a protocol
+            match = None
+        dnat = "dnat to %s" % rule["internal_ip"]
         if not rule["internal_ports"] == "any":
-            fw_prerout_rule += ":" + self.portsToString(rule["internal_ports"], "-")
+            dnat += ":" + self.portsToString(rule["internal_ports"], "-")
 
-        fw_output_rule = "-A OUTPUT"
-        if "source_cidr_list" in rule and rule["source_cidr_list"]:
-            fw_output_rule += " -s %s" % rule["source_cidr_list"]
-        fw_output_rule += " -d %s/32" % rule["public_ip"]
-        if not rule["protocol"] == "any":
-            fw_output_rule += " -m %s -p %s" % (rule["protocol"], rule["protocol"])
-        if not rule["public_ports"] == "any":
-            fw_output_rule += " --dport %s" % self.portsToString(rule["public_ports"], ":")
-        fw_output_rule += " -j DNAT --to-destination %s" % rule["internal_ip"]
-        if not rule["internal_ports"] == "any":
-            fw_output_rule += ":" + self.portsToString(rule["internal_ports"], "-")
-
-        fw_postrout_rule2 = "-j SNAT --to-source %s -A POSTROUTING -s %s -d %s/32 -o %s -p %s -m %s --dport %s" % \
-            (
-                self.getGuestIpByIp(rule['internal_ip']),
-                self.getNetworkByIp(rule['internal_ip']),
-                rule['internal_ip'],
-                self.getDeviceByIp(rule['internal_ip']),
-                rule['protocol'],
-                rule['protocol'],
-                self.portsToString(rule['internal_ports'], ':')
-            )
-
-        self.fw.append(["nat", "", fw_prerout_rule])
-        self.fw.append(["nat", "", fw_postrout_rule2])
-        self.fw.append(["nat", "", fw_output_rule])
+        if match is not None:
+            self.fw.append(["nat", "", "PREROUTING", "%s %s" % (match, dnat)])
+        self.fw.append(["nat", "", "POSTROUTING", 'oifname "%s" ip saddr %s ip daddr %s %s dport %s snat to %s' %
+                        (self.getDeviceByIp(rule['internal_ip']), self.getNetworkByIp(rule['internal_ip']), rule['internal_ip'],
+                         rule['protocol'], self.portsToString(rule['internal_ports'], '-'), self.getGuestIpByIp(rule['internal_ip']))])
+        if match is not None:
+            self.fw.append(["nat", "", "OUTPUT", "%s %s" % (match, dnat)])
 
     def processStaticNatRule(self, rule):
         # FIXME this needs ordering with the VPN no nat rule
@@ -1694,40 +1494,29 @@ class CsForwardingRules(CsDataBag):
             raise Exception("Ip address %s has no device in the ips databag" % rule["public_ip"])
 
         chain_name = "PREROUTING-%s-def" % device
-        self.fw.append(["mangle", "front",
-                        "-A PREROUTING -s %s/32 -m state --state NEW -j %s" %
-                        (rule["internal_ip"], chain_name)])
-        self.fw.append(["mangle", "",
-                        "-A %s -j MARK --set-xmark %s/0xffffffff" %
-                        (chain_name, hex(100 + int(device[len("eth"):])))])
-        self.fw.append(["mangle", "",
-                        "-A %s -j CONNMARK --save-mark --nfmask 0xffffffff --ctmask 0xffffffff" %
-                        chain_name])
+        self.fw.append(["mangle", "front", "PREROUTING", "ip saddr %s ct state new jump %s" % (rule["internal_ip"], chain_name)])
+        self.fw.append(["mangle", "", chain_name, "meta mark set %s" % hex(100 + int(device[len("eth"):]))])
+        self.fw.append(["mangle", "", chain_name, "ct mark set meta mark"])
         private_gateways = self.getPrivateGatewayNetworks()
         for private_gw in private_gateways:
-            self.fw.append(["mangle", "front", "-A %s -d %s -j RETURN" %
-                            (chain_name, private_gw.get_network())])
+            self.fw.append(["mangle", "front", chain_name, "ip daddr %s return" % private_gw.get_network()])
         static_routes = self.getStaticRoutes()
         for static_route in static_routes:
-            self.fw.append(["mangle", "front", "-A %s -d %s -j RETURN" %
-                            (chain_name, static_route['network'])])
+            self.fw.append(["mangle", "front", chain_name, "ip daddr %s return" % static_route['network']])
 
-        self.fw.append(["raw", "", "-A PREROUTING -d %s/32 -p tcp -m tcp --dport 21 -j CT --helper ftp" % rule["public_ip"]])
-        self.fw.append(["nat", "front",
-                        "-A PREROUTING -d %s/32 -j DNAT --to-destination %s" % (rule["public_ip"], rule["internal_ip"])])
-        self.fw.append(["nat", "front",
-                        "-A POSTROUTING -o %s -s %s/32 -j SNAT --to-source %s" % (device, rule["internal_ip"], rule["public_ip"])])
-        self.fw.append(["nat", "front",
-                        "-A OUTPUT -d %s/32 -j DNAT --to-destination %s" % (rule["public_ip"], rule["internal_ip"])])
-        self.fw.append(["filter", "",
-                        "-A FORWARD -i %s -o eth0  -d %s  -m state  --state NEW -j ACCEPT " % (device, rule["internal_ip"])])
+        self.fw.append(["raw", "", "PREROUTING", 'ip daddr %s tcp dport 21 ct helper set "ftp"' % rule["public_ip"]])
+        self.fw.append(["nat", "front", "PREROUTING", "ip daddr %s dnat to %s" % (rule["public_ip"], rule["internal_ip"])])
+        self.fw.append(["nat", "front", "POSTROUTING", 'oifname "%s" ip saddr %s snat to %s' % (device, rule["internal_ip"], rule["public_ip"])])
+        self.fw.append(["nat", "front", "OUTPUT", "ip daddr %s dnat to %s" % (rule["public_ip"], rule["internal_ip"])])
+        self.fw.append(["filter", "", "FORWARD", 'iifname "%s" oifname "eth0" ip daddr %s ct state new accept' % (device, rule["internal_ip"])])
 
         # Configure the hairpin snat
-        self.fw.append(["nat", "front", "-A POSTROUTING -s %s -d %s -j SNAT -o %s --to-source %s" %
-                        (self.getNetworkByIp(rule['internal_ip']), rule["internal_ip"], self.getDeviceByIp(rule["internal_ip"]), self.getGuestIpByIp(rule["internal_ip"]))])
+        self.fw.append(["nat", "front", "POSTROUTING", 'oifname "%s" ip saddr %s ip daddr %s snat to %s' %
+                        (self.getDeviceByIp(rule["internal_ip"]), self.getNetworkByIp(rule['internal_ip']), rule["internal_ip"],
+                         self.getGuestIpByIp(rule["internal_ip"]))])
 
 
-class IpTablesExecutor:
+class FirewallExecutor:
 
     config = None
 
@@ -1736,15 +1525,12 @@ class IpTablesExecutor:
 
     def process(self):
         acls = CsAcl('networkacl', self.config)
-        acls.flushAllIpv6Rules()
         acls.process()
 
         acls = CsAcl('firewallrules', self.config)
-        acls.flushAllowAllEgressRules()
         acls.process()
 
         ip6_fw = CsIpv6Firewall('ipv6firewallrules', self.config)
-        ip6_fw.flushAllRules()
         ip6_fw.process()
 
         fwd = CsForwardingRules("forwardingrules", self.config)
@@ -1759,37 +1545,9 @@ class IpTablesExecutor:
         lb = CsLoadBalancer("loadbalancer", self.config)
         lb.process()
 
-        logging.debug("Configuring iptables rules")
-        nf = CsNetfilters()
-        nf.compare(self.config.get_fw())
+        logging.info("Loading the nftables ruleset")
+        CsNetfilters(self.config).apply()
 
-        logging.info("Configuring nftables IPv4 firewall rules %s" % self.config.get_nft_ipv4_fw())
-        acls.flushAllIpv4RoutingRules()
-        nf = CsNetfilters()
-        nf.apply_nft_ipv4_rules(self.config.get_nft_ipv4_fw(), "firewall")
-        acls.flushAllIptablesRules()
-
-        logging.info("Configuring nftables IPv4 ACL rules %s" % self.config.get_nft_ipv4_acl())
-        acls.flushAllIpv4RoutingACLRules()
-        nf = CsNetfilters()
-        nf.apply_nft_ipv4_rules(self.config.get_nft_ipv4_acl(), "acl")
-
-        logging.info("Configuring nftables IPv6 ACL rules %s" % self.config.get_ipv6_acl())
-        nf = CsNetfilters()
-        nf.apply_ip6_rules(self.config.get_ipv6_acl(), "acl")
-
-        logging.info("Configuring nftables IPv6 firewall rules %s" % self.config.get_ipv6_fw())
-        nf = CsNetfilters()
-        nf.apply_ip6_rules(self.config.get_ipv6_fw(), "firewall")
-
-        logging.debug("Configuring iptables rules done ...saving rules")
-
-        # Save iptables configuration - will be loaded on reboot by the iptables-restore that is configured on /etc/rc.local
-        CsHelper.save_iptables("iptables-save", "/etc/iptables/rules.v4")
-        CsHelper.save_iptables("ip6tables-save", "/etc/iptables/rules.v6")
-
-        # Save nftables configuration
-        CsHelper.save_iptables("nft list ruleset", "/etc/iptables/rules.nftables")
 
 def main(argv):
     # The file we are currently processing, if it is "cmd_line.json" everything will be processed.
@@ -1811,24 +1569,24 @@ def main(argv):
     config.address().compare()
     config.address().process()
 
-    databag_map = OrderedDict([("guest_network",       {"process_iptables": True,  "executor": [CsVpcGuestNetwork("guestnetwork", config)]}),
-                               ("bgp_peers",           {"process_iptables": False,  "executor": [CsBgpPeers("bgppeers", config)]}),
-                               ("ip_aliases",          {"process_iptables": True,  "executor": []}),
-                               ("vm_password",         {"process_iptables": False, "executor": [CsPassword("vmpassword", config)]}),
-                               ("vm_metadata",         {"process_iptables": False, "executor": [CsVmMetadata('vmdata', config)]}),
-                               ("network_acl",         {"process_iptables": True,  "executor": []}),
-                               ("firewall_rules",      {"process_iptables": True,  "executor": []}),
-                               ("ipv6_firewall_rules", {"process_iptables": True,  "executor": []}),
-                               ("forwarding_rules",    {"process_iptables": True,  "executor": []}),
-                               ("staticnat_rules",     {"process_iptables": True,  "executor": []}),
-                               ("site_2_site_vpn",     {"process_iptables": True,  "executor": []}),
-                               ("remote_access_vpn",   {"process_iptables": True,  "executor": []}),
-                               ("vpn_user_list",       {"process_iptables": False, "executor": [CsVpnUser("vpnuserlist", config)]}),
-                               ("vm_dhcp_entry",       {"process_iptables": False, "executor": [CsDhcp("dhcpentry", config)]}),
-                               ("dhcp",                {"process_iptables": False, "executor": [CsDhcp("dhcpentry", config)]}),
-                               ("load_balancer",       {"process_iptables": True,  "executor": []}),
-                               ("monitor_service",     {"process_iptables": False, "executor": [CsMonitor("monitorservice", config)]}),
-                               ("static_routes",       {"process_iptables": True, "executor": [CsStaticRoutes("staticroutes", config)]})
+    databag_map = OrderedDict([("guest_network",       {"process_firewall": True,  "executor": [CsVpcGuestNetwork("guestnetwork", config)]}),
+                               ("bgp_peers",           {"process_firewall": False,  "executor": [CsBgpPeers("bgppeers", config)]}),
+                               ("ip_aliases",          {"process_firewall": True,  "executor": []}),
+                               ("vm_password",         {"process_firewall": False, "executor": [CsPassword("vmpassword", config)]}),
+                               ("vm_metadata",         {"process_firewall": False, "executor": [CsVmMetadata('vmdata', config)]}),
+                               ("network_acl",         {"process_firewall": True,  "executor": []}),
+                               ("firewall_rules",      {"process_firewall": True,  "executor": []}),
+                               ("ipv6_firewall_rules", {"process_firewall": True,  "executor": []}),
+                               ("forwarding_rules",    {"process_firewall": True,  "executor": []}),
+                               ("staticnat_rules",     {"process_firewall": True,  "executor": []}),
+                               ("site_2_site_vpn",     {"process_firewall": True,  "executor": []}),
+                               ("remote_access_vpn",   {"process_firewall": True,  "executor": []}),
+                               ("vpn_user_list",       {"process_firewall": False, "executor": [CsVpnUser("vpnuserlist", config)]}),
+                               ("vm_dhcp_entry",       {"process_firewall": False, "executor": [CsDhcp("dhcpentry", config)]}),
+                               ("dhcp",                {"process_firewall": False, "executor": [CsDhcp("dhcpentry", config)]}),
+                               ("load_balancer",       {"process_firewall": True,  "executor": []}),
+                               ("monitor_service",     {"process_firewall": False, "executor": [CsMonitor("monitorservice", config)]}),
+                               ("static_routes",       {"process_firewall": True, "executor": [CsStaticRoutes("staticroutes", config)]})
                                ])
 
     if not config.is_vpc():
@@ -1842,20 +1600,19 @@ def main(argv):
             logging.debug("Processing for databag type: %s" % key)
             executor.process()
 
-    def execIptables(config):
-        logging.debug("Processing iptables rules")
-        iptables_executor = IpTablesExecutor(config)
-        iptables_executor.process()
+    def execFirewall(config):
+        logging.debug("Processing firewall rules")
+        FirewallExecutor(config).process()
 
     if json_type == "cmd_line":
         logging.debug("cmd_line.json changed. All other files will be processed as well.")
         for key in list(databag_map.keys()):
             execDatabag(key, databag_map)
-        execIptables(config)
+        execFirewall(config)
     elif json_type in list(databag_map.keys()):
         execDatabag(json_type, databag_map)
-        if databag_map[json_type]['process_iptables']:
-            execIptables(config)
+        if databag_map[json_type]['process_firewall']:
+            execFirewall(config)
     else:
         logging.warn("Unable to find and process databag for file: %s, for json type=%s" % (process_file, json_type))
 

@@ -80,7 +80,7 @@ class TestCsAddress(unittest.TestCase):
         routes.get_bag.return_value = static_routes or {}
         with mock.patch("cs.CsAddress.CsStaticRoutes", return_value=routes):
             ip.fw_vpcrouter()
-        return [fw for fw in config.fw if "-A %s " % chain in fw[2]]
+        return [fw for fw in config.fw if fw[2] == chain]
 
     def acl_outbound_rules(self, address):
         return self.acl_rules(address)
@@ -89,7 +89,7 @@ class TestCsAddress(unittest.TestCase):
         # ACL rules are inserted ahead of the last rule of the chain, so that rule must be a
         # terminal one, or it would end up behind the ACL rules
         rules = self.acl_outbound_rules({"nw_type": "guest", "network": "10.0.1.0/24", "gateway": "10.0.1.1"})
-        self.assertEqual(rules[-1], ["mangle", "", "-A ACL_OUTBOUND_eth3 -j RETURN"])
+        self.assertEqual(rules[-1], ["mangle", "", "ACL_OUTBOUND_eth3", "return"])
         self.assertTrue(all(fw[1] == "front" for fw in rules[:-1]))
 
     def test_acl_chains_end_with_return_on_static_route_tier_without_public_network(self):
@@ -98,20 +98,20 @@ class TestCsAddress(unittest.TestCase):
         routes = {"id": "staticroutes", "192.168.50.0/24": {"network": "192.168.50.0/24", "ip_address": "10.0.1.1", "revoke": False}}
         for chain, table in (("ACL_INBOUND_eth3", "filter"), ("ACL_OUTBOUND_eth3", "mangle")):
             rules = self.acl_rules(address, chain, public_network=False, static_routes=routes)
-            self.assertEqual(rules, [[table, "", "-A %s -j RETURN" % chain]])
+            self.assertEqual(rules, [[table, "", chain, "return"]])
 
     def test_acl_chains_get_one_last_rule_on_static_route_tier_with_public_network(self):
         address = {"nw_type": "guest", "network": "10.0.1.0/24", "gateway": "10.0.1.1", "public_ip": "10.0.1.1"}
         routes = {"id": "staticroutes", "192.168.50.0/24": {"network": "192.168.50.0/24", "ip_address": "10.0.1.1", "revoke": False}}
         inbound = self.acl_rules(address, "ACL_INBOUND_eth3", static_routes=routes)
-        self.assertEqual([fw[2] for fw in inbound if fw[1] == ""], ["-A ACL_INBOUND_eth3 -j DROP"])
+        self.assertEqual([fw[3] for fw in inbound if fw[1] == ""], ["drop"])
         outbound = self.acl_rules(address, "ACL_OUTBOUND_eth3", static_routes=routes)
-        self.assertEqual([fw[2] for fw in outbound if fw[1] == ""], ["-A ACL_OUTBOUND_eth3 -j RETURN"])
+        self.assertEqual([fw[3] for fw in outbound if fw[1] == ""], ["return"])
 
     def test_acl_outbound_ends_with_return_on_private_gateway(self):
         rules = self.acl_outbound_rules({"nw_type": "public", "is_private_gateway": True, "network": "172.16.0.0/24",
                                          "gateway": "172.16.0.1", "public_ip": "172.16.0.10", "source_nat": False})
-        self.assertEqual(rules, [["mangle", "", "-A ACL_OUTBOUND_eth3 -j RETURN"]])
+        self.assertEqual(rules, [["mangle", "", "ACL_OUTBOUND_eth3", "return"]])
 
 
 if __name__ == '__main__':
