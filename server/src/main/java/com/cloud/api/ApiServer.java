@@ -521,7 +521,7 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
             final InetAddress remoteAddr = ((SocketHttpServerConnection)connObj).getRemoteAddress();
             sb.append(remoteAddr.toString() + " -- ");
         }
-        sb.append(StringUtils.cleanString(request.getRequestLine().toString()));
+        sb.append(StringUtils.cleanString(StringUtils.maskSensitiveCommandParameters(null, request.getRequestLine().toString())));
 
         try {
             List<NameValuePair> paramList = null;
