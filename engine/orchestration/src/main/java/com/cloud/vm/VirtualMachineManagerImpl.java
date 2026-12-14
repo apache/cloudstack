@@ -493,7 +493,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     static final ConfigKey<Long> VmOpCancelInterval = new ConfigKey<Long>("Advanced", Long.class, "vm.op.cancel.interval", "3600",
             "Time (in seconds) to wait before cancelling a operation", false);
     static final ConfigKey<Boolean> VmDestroyForcestop = new ConfigKey<Boolean>("Advanced", Boolean.class, "vm.destroy.forcestop", "false",
-            "On destroy, force-stop takes this value ", true);
+            "On destroy, force-stop takes this value. When the host cannot be reached, the instance's resources are only " +
+                    "released if the host is Down or Removed; otherwise the destroy fails and can be retried once the host is back.", true);
     static final ConfigKey<Integer> ClusterDeltaSyncInterval = new ConfigKey<Integer>("Advanced", Integer.class, "sync.interval", "60",
             "Cluster Delta sync interval in seconds",
             false);
@@ -711,8 +712,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             _userVmDao.saveDetails(userVM);
         }
 
-        advanceStop(vm.getUuid(), VmDestroyForcestop.value());
+        advanceStopForDestroy(vm.getUuid());
         vm = _vmDao.findByUuid(vm.getUuid());
+        ensureInstanceIsStoppedOnLastKnownHost(vm);
 
         try {
             if (!stateTransitTo(vm, VirtualMachine.Event.ExpungeOperation, vm.getHostId())) {
@@ -2260,8 +2262,13 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         return volumesToDisconnect;
     }
 
-    protected Pair<Boolean, String> sendStop(final VirtualMachineGuru guru, final VirtualMachineProfile profile, final boolean force, final boolean checkBeforeCleanup) {
-        final VirtualMachine vm = profile.getVirtualMachine();
+    /**
+     * Build a StopCommand carrying everything the host needs to tear an instance down: the external hypervisor
+     * details, the VLAN persistence map that decides whether a bridge may be deleted, the control NIC address used
+     * for system VMs, and the volumes to disconnect. Callers that build a StopCommand without these will make the
+     * host delete bridges belonging to persistent networks and leave volumes connected.
+     */
+    protected StopCommand buildStopCommand(final VirtualMachine vm, final VirtualMachineProfile profile, final boolean checkBeforeCleanup) {
         Map<String, Boolean> vlanToPersistenceMap = getVlanToPersistenceMapForVM(vm.getId());
         StopCommand stpCmd = new StopCommand(vm, getExecuteInSequence(vm.getHypervisorType()), checkBeforeCleanup);
         updateStopCommandForExternalHypervisorType(vm.getHypervisorType(), profile, stpCmd);
@@ -2270,7 +2277,21 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         }
         stpCmd.setControlIp(getControlNicIpForVM(vm));
         stpCmd.setVolumesToDisconnect(getVolumesToDisconnect(vm));
-        final StopCommand stop = stpCmd;
+        return stpCmd;
+    }
+
+    /**
+     * Build a StopCommand that the host carries out even when the instance is running. With checkBeforeCleanup set,
+     * the host refuses a running instance with "vm is still running on host", and a running instance is exactly what
+     * the callers of this need stopped.
+     */
+    protected StopCommand buildUnconditionalStopCommand(final VirtualMachine vm) {
+        return buildStopCommand(vm, new VirtualMachineProfileImpl(vm), false);
+    }
+
+    protected Pair<Boolean, String> sendStop(final VirtualMachineGuru guru, final VirtualMachineProfile profile, final boolean force, final boolean checkBeforeCleanup) {
+        final VirtualMachine vm = profile.getVirtualMachine();
+        final StopCommand stop = buildStopCommand(vm, profile, checkBeforeCleanup);
         try {
             Answer answer = null;
             if(vm.getHostId() != null) {
@@ -2415,6 +2436,28 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     @Override
     public void advanceStop(final String vmUuid, final boolean cleanUpEvenIfUnableToStop)
             throws AgentUnavailableException, OperationTimedoutException, ConcurrentOperationException {
+        advanceStop(vmUuid, cleanUpEvenIfUnableToStop, false);
+    }
+
+    /**
+     * vm.destroy.forcestop makes the stop that precedes a destroy a forced one. A forced stop that gets no answer from
+     * the host releases the instance's NICs, addresses and storage anyway. That is right for a host that is gone, and
+     * wrong for one that is only briefly unreachable, for example while its agent or a management server restarts:
+     * the domain keeps running, its address is handed to another instance and its volume is stranded.
+     *
+     * So a destroy's forced stop releases without the host's answer only when the host is gone. Otherwise it fails
+     * as an unforced stop would, the instance stays Running and the destroy can be retried. An explicit forced stop
+     * is not affected: that is a caller stating the instance is to be treated as stopped.
+     */
+    @Override
+    public void advanceStopForDestroy(final String vmUuid) throws AgentUnavailableException, OperationTimedoutException, ConcurrentOperationException {
+        final boolean force = VmDestroyForcestop.value();
+        advanceStop(vmUuid, force, force);
+    }
+
+    @Override
+    public void advanceStop(final String vmUuid, final boolean cleanUpEvenIfUnableToStop, final boolean releaseOnlyIfHostIsGone)
+            throws AgentUnavailableException, OperationTimedoutException, ConcurrentOperationException {
 
         final AsyncJobExecutionContext jobContext = AsyncJobExecutionContext.getCurrentExecutionContext();
         if (jobContext.isJobDispatchedBy(VmWorkConstants.VM_WORK_JOB_DISPATCHER)) {
@@ -2423,7 +2466,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             final VirtualMachine vm = _vmDao.findByUuid(vmUuid);
             placeHolder = createPlaceHolderWork(vm.getId());
             try {
-                orchestrateStop(vmUuid, cleanUpEvenIfUnableToStop);
+                orchestrateStop(vmUuid, cleanUpEvenIfUnableToStop, releaseOnlyIfHostIsGone);
             } finally {
                 if (placeHolder != null) {
                     _workJobDao.expunge(placeHolder.getId());
@@ -2431,7 +2474,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             }
 
         } else {
-            final Outcome<VirtualMachine> outcome = stopVmThroughJobQueue(vmUuid, cleanUpEvenIfUnableToStop);
+            final Outcome<VirtualMachine> outcome = stopVmThroughJobQueue(vmUuid, cleanUpEvenIfUnableToStop, releaseOnlyIfHostIsGone);
 
             retrieveVmFromJobOutcome(outcome, vmUuid, "stopVm");
 
@@ -2443,10 +2486,60 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         }
     }
 
-    private void orchestrateStop(final String vmUuid, final boolean cleanUpEvenIfUnableToStop) throws AgentUnavailableException, OperationTimedoutException, ConcurrentOperationException {
+    private void orchestrateStop(final String vmUuid, final boolean cleanUpEvenIfUnableToStop, final boolean releaseOnlyIfHostIsGone)
+            throws AgentUnavailableException, OperationTimedoutException, ConcurrentOperationException {
         final VMInstanceVO vm = _vmDao.findByUuid(vmUuid);
 
-        advanceStop(vm, cleanUpEvenIfUnableToStop);
+        advanceStop(vm, cleanUpEvenIfUnableToStop, releaseOnlyIfHostIsGone);
+    }
+
+    /**
+     * @return true when the host an instance was on cannot be running it anymore: there is no host, its record is
+     *         gone, or it is Down or Removed. In any other status the host may still be running it, whether or not
+     *         it answers right now.
+     */
+    protected boolean isHostGone(final Long hostId) {
+        return hostId == null || isGone(_hostDao.findById(hostId));
+    }
+
+    private static boolean isGone(final HostVO host) {
+        return host == null || host.getStatus() == Status.Down || host.getStatus() == Status.Removed;
+    }
+
+    /**
+     * A Migrating instance has its hostId set to the destination and its lastHostId to the source. Until the
+     * migration settles either host may be running it, and a StopCommand only goes to the destination.
+     *
+     * @return the source host of a migration in progress when that host is not gone, otherwise null
+     */
+    protected Long migrationSourceThatMayBeRunningIt(final VMInstanceVO vm) {
+        if (vm.getState() != State.Migrating) {
+            return null;
+        }
+        final Long sourceHostId = vm.getLastHostId();
+        if (sourceHostId == null || sourceHostId.equals(vm.getHostId()) || isHostGone(sourceHostId)) {
+            return null;
+        }
+        return sourceHostId;
+    }
+
+    /**
+     * Whether a stop may release an instance's resources without the host confirming the instance is stopped.
+     */
+    protected boolean mayReleaseWithoutHostConfirmation(final VMInstanceVO vm, final boolean cleanUpEvenIfUnableToStop, final boolean releaseOnlyIfHostIsGone) {
+        if (!cleanUpEvenIfUnableToStop) {
+            return false;
+        }
+        if (!releaseOnlyIfHostIsGone || vm.getHostId() == null) {
+            return true;
+        }
+        final HostVO host = _hostDao.findById(vm.getHostId());
+        if (isGone(host)) {
+            return true;
+        }
+        logger.warn("Not releasing the resources of {}: its host {} is {} and did not confirm the instance is stopped. "
+                + "Retry the destroy, or stop the instance with forced=true if it is known to be gone.", vm, host, host.getStatus());
+        return false;
     }
 
     private void updatePersistenceMap(Map<String, Boolean> vlanToPersistenceMap, NetworkVO networkVO) {
@@ -2511,8 +2604,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         return null;
     }
 
-    private void advanceStop(final VMInstanceVO vm, final boolean cleanUpEvenIfUnableToStop) throws AgentUnavailableException, OperationTimedoutException,
-    ConcurrentOperationException {
+    protected void advanceStop(final VMInstanceVO vm, final boolean cleanUpEvenIfUnableToStop, final boolean releaseOnlyIfHostIsGone)
+            throws AgentUnavailableException, OperationTimedoutException, ConcurrentOperationException {
         final State state = vm.getState();
         if (state == State.Stopped) {
             logger.debug("VM is already stopped: {}", vm);
@@ -2565,6 +2658,23 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             if (!cleanUpEvenIfUnableToStop) {
                 throw new CloudRuntimeException("We cannot stop " + vm + " when it is in state " + vm.getState());
             }
+            // cleanup() releases the resources whether or not the host answers. For a destroy on a host that is not
+            // gone, go ahead only once the host has confirmed the instance is stopped.
+            final Long migrationSourceHostId = releaseOnlyIfHostIsGone ? migrationSourceThatMayBeRunningIt(vm) : null;
+            if (migrationSourceHostId != null) {
+                logger.warn("Not releasing the resources of {} in state {}: the host it is migrating from, {}, may still be running it.",
+                        vm, vm.getState(), migrationSourceHostId);
+                throw new CloudRuntimeException("Unable to stop " + vm + " in state " + vm.getState()
+                        + ": the host it is migrating from may still be running it");
+            }
+            if (releaseOnlyIfHostIsGone && !isHostGone(vm.getHostId())) {
+                final Pair<Boolean, String> stopResult = sendStop(vmGuru, profile, false, false);
+                if (!stopResult.first()) {
+                    logger.warn("Not releasing the resources of {} in state {}: its host did not confirm the instance is stopped.", vm, vm.getState());
+                    String errorDetails = stopResult.second() != null ? " due to " + stopResult.second() : "";
+                    throw new CloudRuntimeException("Unable to stop " + vm + " in state " + vm.getState() + errorDetails);
+                }
+            }
             final boolean doCleanup = true;
             logger.warn("Unable to transition the state but we're moving on because it's forced stop", e1);
 
@@ -2578,7 +2688,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                         if (!changeState(vm, Event.AgentReportStopped, null, work, Step.Done)) {
                             throw new CloudRuntimeException("Unable to stop " + vm);
                         }
-
+                        // cleanup() has stopped the instance and released its resources
+                        return;
                     } catch (final NoTransitionException e) {
                         logger.warn("Unable to cleanup {}", vm);
                         throw new CloudRuntimeException("Unable to stop " + vm, e);
@@ -2639,7 +2750,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             logger.warn("Unable to stop {} due to [{}].", profile.toString(), e.toString(), e);
         } finally {
             if (!stopped) {
-                if (!cleanUpEvenIfUnableToStop) {
+                if (!mayReleaseWithoutHostConfirmation(vm, cleanUpEvenIfUnableToStop, releaseOnlyIfHostIsGone)) {
                     logger.warn("Unable to stop vm {}", vm);
                     try {
                         stateTransitTo(vm, Event.OperationFailed, vm.getHostId());
@@ -2750,7 +2861,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
         logger.debug("Destroying vm {}, expunge flag {}", vm, (expunge ? "on" : "off"));
 
-        advanceStop(vmUuid, VmDestroyForcestop.value());
+        advanceStopForDestroy(vmUuid);
 
         deleteVMSnapshots(vm, expunge);
 
@@ -5561,6 +5672,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         case Destroyed:
         case Expunging:
             logger.info("Receive power on report when Instance is in destroyed or expunging state. Instance: {}, state: {}.", vm, vm.getState());
+            stopUnmanagedInstanceOnReportingHost(vm);
             break;
 
         case Migrating:
@@ -5576,11 +5688,78 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         case Error:
         default:
             logger.info("Receive power on report when Instance is in error or unexpected state. Instance: {}, state: {}.", vm, vm.getState());
+            _alertMgr.sendAlert(AlertManager.AlertType.ALERT_TYPE_SYNC, vm.getDataCenterId(), vm.getPodIdToDeployIn(),
+                    VM_SYNC_ALERT_SUBJECT, String.format("Instance %s is reported running by host %s but is in %s state. "
+                            + "It is not managed by CloudStack and may need to be stopped on the host.",
+                            vm.getInstanceName(), vm.getPowerHostId(), vm.getState()));
             break;
         }
     }
 
-    private void handlePowerOffReportWithNoPendingJobsOnVM(final VMInstanceVO vm) {
+    /**
+     * Send a StopCommand for an instance to the last host it is known to have run on, whatever the database state
+     * says. Used before expunging, where the instance's addresses and volumes are about to be released and a domain
+     * left running on the host would keep using them.
+     *
+     * External instances are skipped: their teardown is done by their extension in finalizeExpunge, and a
+     * StopCommand issued from here would not carry the details that path needs.
+     */
+    protected void ensureInstanceIsStoppedOnLastKnownHost(final VMInstanceVO vm) {
+        if (vm == null || HypervisorType.External.equals(vm.getHypervisorType())) {
+            return;
+        }
+        final Long hostId = vm.getHostId() != null ? vm.getHostId() : vm.getLastHostId();
+        if (hostId == null) {
+            return;
+        }
+        try {
+            final StopCommand stop = buildUnconditionalStopCommand(vm);
+            final Answer answer = _agentMgr.send(hostId, stop);
+            if (answer != null && answer.getResult()) {
+                return;
+            }
+            logger.warn("Unable to confirm instance {} is stopped on host {} before expunging: {}", vm, hostId,
+                    answer == null ? "no answer from host" : answer.getDetails());
+        } catch (final AgentUnavailableException | OperationTimedoutException e) {
+            logger.warn("Unable to confirm instance {} is stopped on host {} before expunging.", vm, hostId, e);
+        }
+    }
+
+    /**
+     * The host reports an instance as powered on that the database considers destroyed or expunged. It will never be
+     * managed again, and its addresses and storage have already been handed back, so stop it on the host that
+     * reported it instead of leaving it running unmanaged.
+     *
+     * External instances are skipped, as in ensureInstanceIsStoppedOnLastKnownHost().
+     */
+    protected void stopUnmanagedInstanceOnReportingHost(final VMInstanceVO vm) {
+        if (HypervisorType.External.equals(vm.getHypervisorType())) {
+            return;
+        }
+        final Long powerHostId = vm.getPowerHostId();
+        if (powerHostId == null) {
+            logger.warn("Instance {} is reported powered on but no reporting host is recorded, cannot stop it.", vm);
+            return;
+        }
+        try {
+            final StopCommand stop = buildUnconditionalStopCommand(vm);
+            final Answer answer = _agentMgr.send(powerHostId, stop);
+            if (answer != null && answer.getResult()) {
+                logger.info("Stopped unmanaged instance {} on host {}.", vm, powerHostId);
+                return;
+            }
+            logger.warn("Unable to stop unmanaged instance {} on host {}: {}", vm, powerHostId,
+                    answer == null ? "no answer from host" : answer.getDetails());
+        } catch (final AgentUnavailableException | OperationTimedoutException e) {
+            logger.warn("Unable to stop unmanaged instance {} on host {}.", vm, powerHostId, e);
+        }
+        _alertMgr.sendAlert(AlertManager.AlertType.ALERT_TYPE_SYNC, vm.getDataCenterId(), vm.getPodIdToDeployIn(),
+                VM_SYNC_ALERT_SUBJECT, String.format("Instance %s is reported running by host %s but is in %s state, "
+                        + "and could not be stopped. It may need to be stopped on the host.",
+                        vm.getInstanceName(), powerHostId, vm.getState()));
+    }
+
+    protected void handlePowerOffReportWithNoPendingJobsOnVM(final VMInstanceVO vm) {
         switch (vm.getState()) {
         case Starting:
         case Stopping:
@@ -5604,20 +5783,19 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 return;
             }
 
-            if (PowerState.PowerOff.equals(vm.getPowerState())) {
+            if (PowerState.PowerOff.equals(vm.getPowerState()) || PowerState.PowerReportMissing.equals(vm.getPowerState())) {
+                // forceStop only if the host reported the instance as powered off, not for a missing report.
+                final boolean forceStop = PowerState.PowerOff.equals(vm.getPowerState());
                 final VirtualMachineGuru vmGuru = getVmGuru(vm);
                 final VirtualMachineProfile profile = new VirtualMachineProfileImpl(vm);
-                Pair<Boolean, String> result = sendStop(vmGuru, profile, true, true);
+                Pair<Boolean, String> result = sendStop(vmGuru, profile, forceStop, true);
                 if (!result.first()) {
+                    logger.warn("Unable to stop VM {} on its host, not releasing its resources: {}", vm, result.second());
                     return;
                 } else {
                     // Release resources on StopCommand success
                     releaseVmResources(profile, true);
                 }
-            } else if (PowerState.PowerReportMissing.equals(vm.getPowerState())) {
-                final VirtualMachineProfile profile = new VirtualMachineProfileImpl(vm);
-                // VM will be sync-ed to Stopped state, release the resources
-                releaseVmResources(profile, true);
             }
 
             try {
@@ -5829,6 +6007,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     }
 
     public Outcome<VirtualMachine> stopVmThroughJobQueue(final String vmUuid, final boolean cleanup) {
+        return stopVmThroughJobQueue(vmUuid, cleanup, false);
+    }
+
+    public Outcome<VirtualMachine> stopVmThroughJobQueue(final String vmUuid, final boolean cleanup, final boolean releaseOnlyIfHostIsGone) {
         String commandName = VmWorkStop.class.getName();
         Pair<VmWorkJobVO, Long> pendingWorkJob = retrievePendingWorkJob(null, vmUuid, null, commandName);
 
@@ -5839,7 +6021,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             Pair<VmWorkJobVO, VmWork> newVmWorkJobAndInfo = createWorkJobAndWorkInfo(commandName, VmWorkJobVO.Step.Prepare, vmId);
 
             workJob = newVmWorkJobAndInfo.first();
-            VmWorkStop workInfo = new VmWorkStop(newVmWorkJobAndInfo.second(), cleanup);
+            VmWorkStop workInfo = new VmWorkStop(newVmWorkJobAndInfo.second(), cleanup, releaseOnlyIfHostIsGone);
 
             setCmdInfoAndSubmitAsyncJob(workJob, workInfo, vmId);
         }
@@ -6179,7 +6361,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             throw new CloudRuntimeException(message);
         }
 
-        orchestrateStop(vm.getUuid(), work.isCleanup());
+        orchestrateStop(vm.getUuid(), work.isCleanup(), work.isReleaseOnlyIfHostIsGone());
         return new Pair<>(JobInfo.Status.SUCCEEDED, null);
     }
 

@@ -159,10 +159,11 @@ export default {
   },
   methods: {
     fetchData () {
+      const projectId = this.projectId || this.$store.getters.project?.id
       const params = {
-        projectid: this.projectId || (this.$store.getters.project ? this.$store.getters.project.id : null),
-        domainid: this.projectId || (this.$store.getters.project && this.$store.getters.project.id) ? null : (this.domainId || this.$store.getters.userInfo.domainid),
-        account: this.projectId || (this.$store.getters.project && this.$store.getters.project.id) ? null : (this.account || this.$store.getters.userInfo.account),
+        projectid: projectId || null,
+        domainid: projectId ? null : (this.domainId || this.$store.getters.userInfo.domainid),
+        account: projectId ? null : (this.account || this.$store.getters.userInfo.account),
         page: this.page,
         pageSize: this.pageSize
       }
