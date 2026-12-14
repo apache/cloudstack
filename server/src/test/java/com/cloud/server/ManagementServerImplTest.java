@@ -113,6 +113,7 @@ import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -334,7 +335,7 @@ public class ManagementServerImplTest {
 
     @Test(expected = InvalidParameterValueException.class)
     public void createSSHKeyPairRejectsNameWithComma() {
-        CreateSSHKeyPairCmd createCmd = Mockito.mock(CreateSSHKeyPairCmd.class);
+        CreateSSHKeyPairCmd createCmd = mock(CreateSSHKeyPairCmd.class);
         doReturn("test,test").when(createCmd).getName();
         try {
             spy.createSSHKeyPair(createCmd);
