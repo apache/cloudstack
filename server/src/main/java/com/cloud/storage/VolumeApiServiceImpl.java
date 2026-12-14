@@ -1403,7 +1403,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                 volumeResizeRequired = true;
             }
             if (!volumeMigrateRequired && !volumeResizeRequired && newDiskOffering != null) {
-                volume = updateDiskOfferingAndPublishUsageEvent(volume.getId(), newDiskOffering.getId());
+                volume = updateDiskOfferingAndPublishUsageEvent(volume, newDiskOffering.getId());
                 updateStorageWithTheNewDiskOffering(volume, newDiskOffering);
 
                 return volume;
@@ -2232,7 +2232,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             }
 
             if (!volumeMigrateRequired && !volumeResizeRequired) {
-                volume = updateDiskOfferingAndPublishUsageEvent(volume.getId(), newDiskOffering.getId());
+                volume = updateDiskOfferingAndPublishUsageEvent(volume, newDiskOffering.getId());
                 updateStorageWithTheNewDiskOffering(volume, newDiskOffering);
 
                 return volume;
@@ -2281,15 +2281,14 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         }
     }
 
-    protected VolumeVO updateDiskOfferingAndPublishUsageEvent(long volumeId, long newDiskOfferingId) {
-        VolumeVO volume = _volsDao.findById(volumeId);
+    protected VolumeVO updateDiskOfferingAndPublishUsageEvent(VolumeVO volume, long newDiskOfferingId) {
         boolean diskOfferingChanged = volume.getDiskOfferingId() != newDiskOfferingId;
-        _volsDao.updateDiskOffering(volumeId, newDiskOfferingId);
-        volume = _volsDao.findById(volumeId);
+        _volsDao.updateDiskOffering(volume.getId(), newDiskOfferingId);
+        VolumeVO updatedVolume = _volsDao.findById(volume.getId());
         if (diskOfferingChanged) {
-            publishVolumeResizeUsageEvent(volume);
+            publishVolumeResizeUsageEvent(updatedVolume);
         }
-        return volume;
+        return updatedVolume;
     }
 
     protected void publishVolumeResizeUsageEvent(VolumeVO volume) {
@@ -3886,7 +3885,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                 newVol = _volumeMgr.migrateVolume(volume, destPool);
             }
             if (newDiskOffering != null) {
-                newVol = updateDiskOfferingAndPublishUsageEvent(newVol.getId(), newDiskOffering.getId());
+                newVol = updateDiskOfferingAndPublishUsageEvent(_volsDao.findById(newVol.getId()), newDiskOffering.getId());
             }
         } catch (StorageUnavailableException e) {
             logger.debug("Failed to migrate volume", e);
