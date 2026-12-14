@@ -65,8 +65,9 @@ public class KMSWrappedKeyVO {
     private String wrapAlgorithm;
 
     /**
-     * Set on every row that existed when upgrading from 4.23. Such a blob may hold a volume key that was migrated
-     * from a legacy passphrase in the wrong format; it is checked once and the flag is cleared.
+     * Set by the upgrade on every row that existed before it. Such a blob may hold a legacy passphrase that
+     * {@code migrateVolumesToKMS} wrapped as its base64 text instead of its raw bytes; it is checked once and the flag
+     * is cleared.
      */
     @Column(name = "format_check_pending", nullable = false)
     private boolean formatCheckPending;

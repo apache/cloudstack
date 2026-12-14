@@ -388,9 +388,9 @@ UPDATE `cloud`.`kms_wrapped_key` w
 SET w.wrap_algorithm = 'AES/GCM/NoPadding'
 WHERE LOWER(p.protocol) = 'database';
 
--- KMS: 4.23 migrated legacy volume passphrases to KMS in a wrong format. Flag every existing key for a one-time
--- check by the management server, which repairs the affected ones.
-CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.kms_wrapped_key', 'format_check_pending', 'TINYINT(1) NOT NULL DEFAULT 0 COMMENT ''1 if the key still has to be checked for the format 4.23 migrated legacy passphrases in''');
+-- KMS: migrateVolumesToKMS wrapped legacy volume passphrases as their base64 text instead of their raw bytes. Flag
+-- every existing key for a one-time check by the management server, which repairs the affected ones.
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.kms_wrapped_key', 'format_check_pending', 'TINYINT(1) NOT NULL DEFAULT 0 COMMENT ''1 if the key still has to be checked for a legacy passphrase wrapped as its base64 text''');
 UPDATE `cloud`.`kms_wrapped_key` SET format_check_pending = 1;
 
 -- KMS: existing PKCS#11 HSM profiles keep wrapping keys with AES/CBC/PKCS5Padding. New profiles default to
@@ -407,7 +407,7 @@ WHERE LOWER(p.protocol) = 'pkcs11';
 -- KMS: the database provider doesn't use an HSM
 UPDATE `cloud`.`kms_hsm_profiles` SET name = 'Database Provider' WHERE protocol = 'database' AND name = 'HSM Database Provider';
 
--- KMS: remove legacy passphrases no volume refers to anymore, e.g. those left behind when 4.23 migrated a volume to KMS
+-- KMS: remove legacy passphrases no volume refers to anymore, e.g. those migrateVolumesToKMS left behind
 DELETE p FROM `cloud`.`passphrase` p
     LEFT JOIN `cloud`.`volumes` v ON v.passphrase_id = p.id
 WHERE v.id IS NULL;

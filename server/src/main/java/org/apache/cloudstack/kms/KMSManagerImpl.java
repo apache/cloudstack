@@ -117,7 +117,10 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
     // Wrap algorithms that detect a wrong KEK or a modified blob.
     private static final Set<String> AUTHENTICATED_WRAP_ALGORITHMS = Set.of("AES/GCM/NoPadding", "AES/KWP/NoPadding");
     private static final Set<Integer> VALID_DEK_SIZE_BITS = Set.of(128, 192, 256);
-    // 4.23 migrated the base64 text of the legacy passphrase (64 characters) instead of its 48 raw bytes.
+    /**
+     * Length of the base64 text of a 48-byte legacy passphrase. {@link #migrateVolumesToKMS} used to wrap this text
+     * instead of the raw bytes; {@link #decodeLegacyMigratedKey} recognises such keys by it.
+     */
     private static final int LEGACY_MIGRATED_KEY_LENGTH = 64;
     private static final int LEGACY_PASSPHRASE_LENGTH = 48;
     private ExecutorService kmsOperationExecutor;
@@ -2068,10 +2071,10 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
     }
 
     /**
-     * 4.23 migrated legacy volume passphrases to KMS as their base64 text instead of their raw bytes, so those
-     * volumes got a wrong passphrase. The upgrade flags every wrapped key that existed at that point; this task
-     * checks each one once and rewraps the affected ones with the raw bytes. A key that can't be unwrapped (e.g. the
-     * HSM is down) stays flagged and is retried. The task stops once no flagged key is left.
+     * In 4.23.0.0, {@link #migrateVolumesToKMS} wrapped legacy volume passphrases as their base64 text instead of
+     * their raw bytes, so those volumes got a wrong passphrase. The upgrade flags every wrapped key that existed at
+     * that point; this task checks each one once and rewraps the affected ones with the raw bytes. A key that can't
+     * be unwrapped (e.g. the HSM is down) stays flagged and is retried. The task stops once no flagged key is left.
      */
     private void scheduleKeyFormatRepair() {
         if (kmsWrappedKeyDao.listFormatCheckPending(0, 1).isEmpty()) {
@@ -2088,7 +2091,7 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
             protected void runInContext() {
                 try {
                     if (repairKeyFormatBatch()) {
-                        logger.info("All KMS wrapped keys flagged at the upgrade from 4.23 have been checked");
+                        logger.info("All KMS wrapped keys flagged by the upgrade have been checked");
                         executor.shutdown();
                     }
                 } catch (final Exception e) {
@@ -2139,9 +2142,9 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
     }
 
     /**
-     * Checks a flagged key and repairs it if 4.23 migrated it in the wrong format, then clears its flag. A key that
-     * is gone for good ({@code KEK_NOT_FOUND}, e.g. its KMS key or KEK was deleted) has nothing to repair and is
-     * marked checked too.
+     * Checks a flagged key and repairs it if it holds the base64 text of a legacy passphrase, then clears its flag. A
+     * key that is gone for good ({@code KEK_NOT_FOUND}, e.g. its KMS key or KEK was deleted) has nothing to repair and
+     * is marked checked too.
      *
      * @throws KMSException if the key can't be unwrapped for any other reason, so it stays flagged and is retried
      */
@@ -2172,9 +2175,10 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
     }
 
     /**
-     * Rewraps a key that 4.23 migrated in the wrong format with the raw passphrase, and records an event for the KMS
-     * key and for each volume that uses it. The key is left as it is if {@link #listVolumesCreatedAfterMigration}
-     * finds a volume that may need the passphrase 4.23 used; that is left to the admin.
+     * Rewraps a key that holds the base64 text of a legacy passphrase with the raw passphrase, and records an event
+     * for the KMS key and for each volume that uses it. The key is left as it is if
+     * {@link #listVolumesCreatedAfterMigration} finds a volume that may need the wrong passphrase the key gives now;
+     * that is left to the admin.
      *
      * @return whether the key was repaired; it is then saved as checked
      */
@@ -2192,15 +2196,15 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
             return false;
         }
         recordKmsKeyEvent(kmsKey, true, EventTypes.EVENT_KMS_KEY_WRAP, String.format(
-                "Rewrapped %s key (wrapped key uuid: %s), which 4.23 migrated in a wrong format, with the raw "
+                "Rewrapped %s key (wrapped key uuid: %s), which was migrated as base64 text, with the raw "
                         + "passphrase and KEK version %d", kmsKey.getPurpose().getName(), wrappedKeyVO.getUuid(),
                 activeVersion.getVersionNumber()));
 
         for (VolumeVO volume : volumeDao.findByKmsWrappedKeyId(wrappedKeyVO.getId())) {
-            logger.info("Repaired the KMS key of volume {}, which was migrated to KMS by 4.23", volume);
+            logger.info("Repaired the KMS key of volume {}, which was migrated to KMS as base64 text", volume);
             ActionEventUtils.onCompletedActionEvent(CallContext.current().getCallingUserId(),
                     volume.getAccountId(), EventVO.LEVEL_INFO, EventTypes.EVENT_VOLUME_MIGRATE_TO_KMS, true,
-                    String.format("Repaired the KMS key of the volume, which was migrated to KMS key %s by 4.23",
+                    String.format("Repaired the KMS key of the volume, which was migrated to KMS key %s as base64 text",
                             kmsKey.getUuid()),
                     volume.getId(), ApiCommandResourceType.Volume.toString(), CallContext.current().getStartEventId());
         }
@@ -2208,7 +2212,7 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
     }
 
     /**
-     * Whether a volume that may need the passphrase 4.23 used refers to the key (see
+     * Whether a volume that may need the wrong passphrase the key gives now refers to the key (see
      * {@link #listVolumesCreatedAfterMigration}). Such a key isn't repaired, and a warning names the volumes.
      */
     private boolean isUsedByVolumeCreatedAfterMigration(KMSWrappedKeyVO wrappedKeyVO) {
@@ -2216,15 +2220,15 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
         if (createdAfterMigration.isEmpty()) {
             return false;
         }
-        logger.warn("Not repairing KMS wrapped key {}, which 4.23 migrated in a wrong format: volume(s) {} were "
-                + "created after the migration, and they or their snapshots may be encrypted with the passphrase "
-                + "4.23 used. Check these volumes manually.", wrappedKeyVO, createdAfterMigration);
+        logger.warn("Not repairing KMS wrapped key {}, which was migrated as base64 text: volume(s) {} were created "
+                + "after the migration, and they or their snapshots may be encrypted with the wrong passphrase the "
+                + "key gives now. Check these volumes manually.", wrappedKeyVO, createdAfterMigration);
         return true;
     }
 
     /**
-     * Saves the repaired key as checked, unless a volume that may need the passphrase 4.23 used was added since
-     * {@link #rewrapLegacyMigratedKey} checked, e.g. the copy of a storage migration that started meanwhile.
+     * Saves the repaired key as checked, unless a volume that may need the wrong passphrase the key gave was added
+     * since {@link #rewrapLegacyMigratedKey} checked, e.g. the copy of a storage migration that started meanwhile.
      * <p>
      * The check and the save hold an exclusive lock on the key's row. Adding or changing a volume that refers to the
      * key takes a shared lock on that row for the foreign key check, at any isolation level, so a storage migration
@@ -2247,8 +2251,8 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
     }
 
     /**
-     * Wraps the raw passphrase of a key that 4.23 migrated in the wrong format with the active KEK version. A failure
-     * is {@link #recordKmsKeyEvent recorded as an event} on the KMS key.
+     * Wraps the raw passphrase of a key that was migrated as base64 text with the active KEK version. A failure is
+     * {@link #recordKmsKeyEvent recorded as an event} on the KMS key.
      */
     private WrappedKey wrapRawPassphrase(KMSProvider provider, byte[] passphrase, KMSWrappedKeyVO wrappedKeyVO,
                                          KMSKeyVO kmsKey, KMSKekVersionVO activeVersion) {
@@ -2256,7 +2260,7 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
             return wrapWithOperationTimeout(provider, passphrase, kmsKey, activeVersion);
         } catch (RuntimeException e) {
             recordKmsKeyEvent(kmsKey, false, EventTypes.EVENT_KMS_KEY_WRAP, String.format(
-                    "Failed to rewrap key (wrapped key uuid: %s), which 4.23 migrated in a wrong format, with KEK "
+                    "Failed to rewrap key (wrapped key uuid: %s), which was migrated as base64 text, with KEK "
                             + "version %d: %s", wrappedKeyVO.getUuid(), activeVersion.getVersionNumber(),
                     e.getMessage()));
             throw e;
@@ -2264,9 +2268,9 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
     }
 
     /**
-     * Returns the volumes using the key that were created after 4.23 migrated it and that exist or still have
-     * snapshots, e.g. the copy made by a storage migration on 4.23. Such a volume was encrypted with the passphrase
-     * 4.23 derived from the key, so repairing the key would make it and its snapshots unreadable.
+     * Returns the volumes using the key that were created after it was migrated and that exist or still have
+     * snapshots, e.g. the copy made by a storage migration before the upgrade. Such a volume was encrypted with the
+     * wrong passphrase the key gives now, so repairing the key would make it and its snapshots unreadable.
      * <p>
      * A volume created in the same second as the key counts too: both times are stored to the second only, so
      * such a volume may have been created after the key.
@@ -2310,8 +2314,8 @@ public class KMSManagerImpl extends ManagerBase implements KMSManager, Pluggable
     }
 
     /**
-     * @return the raw passphrase if {@code key} is the base64 text of a 48-byte legacy passphrase, as 4.23 migrated
-     * it, otherwise null
+     * @return the raw passphrase if {@code key} is the base64 text of a 48-byte legacy passphrase, as
+     * {@link #migrateVolumesToKMS} used to wrap it, otherwise null
      */
     static byte[] decodeLegacyMigratedKey(byte[] key) {
         if (key.length != LEGACY_MIGRATED_KEY_LENGTH) {

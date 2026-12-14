@@ -91,8 +91,9 @@ public class PKCS11HSMProvider extends AdapterBase implements KMSProvider {
      */
     static final String ALG_KWP = "AES/KWP/NoPadding";
     /**
-     * Legacy format of 4.23 and earlier. Not authenticated, so a modified blob can unwrap to a different key
-     * without an error. Kept for HSMs that support neither of the above and to read existing blobs.
+     * Format of all keys wrapped before the wrap algorithm could be chosen. Not authenticated, so a modified blob can
+     * unwrap to a different key without an error. Kept for HSMs that support neither of the above and to read
+     * existing blobs.
      */
     static final String ALG_CBC = "AES/CBC/PKCS5Padding";
     private static final Set<String> WRAP_ALGORITHMS = Set.of(ALG_GCM, ALG_KWP, ALG_CBC);

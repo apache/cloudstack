@@ -78,7 +78,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Unit tests for migrating legacy volume passphrases to KMS, and for repairing the keys 4.23 migrated.
+ * Unit tests for {@code migrateVolumesToKMS}, and for repairing the keys it used to wrap as the base64 text of the
+ * legacy passphrase instead of its raw bytes.
  */
 @RunWith(MockitoJUnitRunner.class)
 public class KMSManagerImplMigrationTest {
@@ -198,10 +199,10 @@ public class KMSManagerImplMigrationTest {
     }
 
     /**
-     * 4.23 wrapped the base64 text of the passphrase; the key is rewrapped with its raw bytes.
+     * The key holds the base64 text of the passphrase; it is rewrapped with its raw bytes.
      */
     @Test
-    public void testRepairKeyFormatBatch_RewrapsKeyMigratedBy423() {
+    public void testRepairKeyFormatBatch_RewrapsKeyMigratedAsBase64Text() {
         byte[] passphrase = legacyPassphrase();
         KMSWrappedKeyVO wrappedKey = flaggedWrappedKey();
         mockActiveVersionInDatabaseProfile();
@@ -225,8 +226,8 @@ public class KMSManagerImplMigrationTest {
     }
 
     /**
-     * A storage migration that started while the key was being rewrapped added a copy that got the passphrase 4.23
-     * used, so the repaired key isn't saved. The check before the save runs under the lock on the key's row.
+     * A storage migration that started while the key was being rewrapped added a copy that got the wrong passphrase
+     * the key gave, so the repaired key isn't saved. The check before the save runs under the lock on the key's row.
      */
     @Test
     public void testRepairKeyFormatBatch_KeepsKeyWhenVolumeIsAddedDuringRewrap() {
@@ -281,7 +282,8 @@ public class KMSManagerImplMigrationTest {
     }
 
     /**
-     * The volume is e.g. the copy made by a storage migration on 4.23, encrypted with the passphrase 4.23 used.
+     * The volume is e.g. the copy made by a storage migration before the upgrade, encrypted with the wrong passphrase
+     * the key gives now.
      */
     @Test
     public void testRepairKeyFormatBatch_SkipsKeyUsedByVolumeCreatedAfterMigration() {
@@ -314,7 +316,7 @@ public class KMSManagerImplMigrationTest {
     }
 
     /**
-     * The copy 4.23 made is gone, but its snapshot is still encrypted with the passphrase 4.23 used.
+     * The copy is gone, but its snapshot is still encrypted with the wrong passphrase the key gives now.
      */
     @Test
     public void testRepairKeyFormatBatch_SkipsKeyNeededBySnapshotOfRemovedVolumeCreatedAfterMigration() {
@@ -330,8 +332,8 @@ public class KMSManagerImplMigrationTest {
     }
 
     /**
-     * The volume is e.g. the copy of a failed storage migration: nothing encrypted with the passphrase 4.23 used is
-     * left.
+     * The volume is e.g. the copy of a failed storage migration: nothing encrypted with the wrong passphrase the key
+     * gives now is left.
      */
     @Test
     public void testRepairKeyFormatBatch_RewrapsKeyOfRemovedVolumeWithoutSnapshots() {
@@ -513,7 +515,7 @@ public class KMSManagerImplMigrationTest {
     }
 
     /**
-     * Wrapped key 5, existing at the upgrade from 4.23 and not checked yet.
+     * Wrapped key 5, existing at the upgrade and not checked yet.
      */
     private KMSWrappedKeyVO flaggedWrappedKey() {
         KMSWrappedKeyVO wrappedKey = new KMSWrappedKeyVO(KMS_KEY_ID, KEK_VERSION_ID, 1L, new byte[]{9});

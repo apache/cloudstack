@@ -82,7 +82,7 @@ public class Upgrade42300to2400Test {
     }
 
     /**
-     * KMS wrapped keys that 4.23 removed while a volume or snapshot still needed them are restored.
+     * KMS wrapped keys that were removed while a volume or snapshot still needed them are restored.
      */
     @Test
     public void dataMigrationRestoresKmsWrappedKeysStillInUse() throws SQLException {

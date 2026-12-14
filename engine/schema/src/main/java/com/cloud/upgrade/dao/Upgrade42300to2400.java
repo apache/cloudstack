@@ -37,8 +37,9 @@ public class Upgrade42300to2400 extends DbUpgradeAbstractImpl implements DbUpgra
             + " WHERE v.kms_wrapped_key_id = w.id AND s.removed IS NULL AND s.status <> 'Destroyed'))";
     /**
      * The KMS key, the KEK the key was wrapped with and the HSM profile of that KEK still exist. Deleting a KMS key
-     * deletes its KEKs but leaves its version rows as they are. 4.23 let an HSM profile be deleted while a removed
-     * key still referred to it, e.g. the profile a KMS key was rotated away from.
+     * deletes its KEKs but leaves its version rows as they are. Deleting an HSM profile doesn't count removed keys,
+     * so the profile may be gone while a removed key still refers to it, e.g. the profile a KMS key was rotated away
+     * from.
      */
     private static final String KEK_VERSION_USABLE = "EXISTS (SELECT 1 FROM `cloud`.`kms_kek_versions` k"
             + " JOIN `cloud`.`kms_keys` kk ON kk.id = k.kms_key_id"
@@ -98,8 +99,8 @@ public class Upgrade42300to2400 extends DbUpgradeAbstractImpl implements DbUpgra
     }
 
     /**
-     * In 4.23 removing a volume also removed its KMS wrapped key, even when the key was still needed by the volume
-     * it was migrated to or by snapshots of the volume. Restores such keys while the KEK they were wrapped with still
+     * Removing a volume used to remove its KMS wrapped key too, even when the key was still needed by the volume it
+     * was migrated to or by snapshots of the volume. Restores such keys while the KEK they were wrapped with still
      * exists, and logs the ones that can't be recovered anymore.
      */
     private void restoreKmsWrappedKeysStillInUse(Connection conn) {
