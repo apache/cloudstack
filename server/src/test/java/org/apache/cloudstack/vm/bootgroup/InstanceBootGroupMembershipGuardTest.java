@@ -380,6 +380,36 @@ public class InstanceBootGroupMembershipGuardTest {
     }
 
     /**
+     * If the lock acquisition on the originally-targeted boot group fails, but the instance group has
+     * since moved to (or been removed from) that group entirely, the busy lock is irrelevant and must
+     * not cause a spurious rejection -- it should retarget to wherever the membership actually is now
+     * (or no-op if it's gone), not reject a deletion over a boot group that no longer matters.
+     */
+    @Test
+    public void testRemoveInstanceGroupBootGroupMembershipIfPresentRetargetsInsteadOfRejectingWhenStaleLockIsBusy() {
+        long secondBootGroupId = 2000L;
+        InstanceBootGroupMemberVO memberInFirstGroup = mock(InstanceBootGroupMemberVO.class);
+        when(memberInFirstGroup.getBootGroupId()).thenReturn(BOOT_GROUP_ID);
+        InstanceBootGroupMemberVO memberInSecondGroup = mock(InstanceBootGroupMemberVO.class);
+        when(memberInSecondGroup.getId()).thenReturn(777L);
+        when(memberInSecondGroup.getBootGroupId()).thenReturn(secondBootGroupId);
+        when(instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.InstanceGroup, FIRST_GROUP_ID))
+                .thenReturn(memberInFirstGroup, memberInSecondGroup, memberInSecondGroup);
+        // The stale target's lock is busy -- but by the time that's discovered, the re-read already
+        // shows the membership moved elsewhere, so this must never surface as a thrown rejection.
+        when(instanceBootGroupDao.acquireInLockTable(BOOT_GROUP_ID, InstanceBootGroupManagerImpl.BOOT_GROUP_LOCK_WAIT_SECONDS))
+                .thenReturn(null);
+        when(instanceBootGroupDao.acquireInLockTable(secondBootGroupId, InstanceBootGroupManagerImpl.BOOT_GROUP_LOCK_WAIT_SECONDS))
+                .thenReturn(mock(InstanceBootGroupVO.class));
+
+        guard.removeInstanceGroupBootGroupMembershipIfPresent(FIRST_GROUP_ID);
+
+        org.mockito.Mockito.verify(instanceBootGroupMemberDao).expunge(777L);
+        org.mockito.Mockito.verify(instanceBootGroupDao, org.mockito.Mockito.never()).releaseFromLockTable(BOOT_GROUP_ID);
+        org.mockito.Mockito.verify(instanceBootGroupDao).releaseFromLockTable(secondBootGroupId);
+    }
+
+    /**
      * If the instance group is moved to a different boot group while this method waits on the
      * original one's lock, it must retarget and lock the *new* boot group before cascading against
      * it -- cascading under the old (wrong) group's lock would delete the new group's rows while an

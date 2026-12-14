@@ -222,19 +222,18 @@ public class InstanceBootGroupMembershipGuard {
     }
 
     /**
-     * Acquires {@code targetBootGroupId}'s lock (throwing if busy -- see the caller's Javadoc), then
-     * re-reads the membership under that lock. If it still belongs to {@code targetBootGroupId},
-     * cascades it and returns {@code null}. If it has since moved to a different boot group, releases
-     * this lock and returns that boot group's id instead of cascading, since running the cascade here
-     * would delete that other, unlocked boot group's rows out from under a possible active
-     * orchestration of it.
+     * Acquires {@code targetBootGroupId}'s lock, throwing if it's busy -- but only once the
+     * membership is confirmed to still actually belong to it (re-read below): the instance group may
+     * have already moved to, or been removed from, a boot group entirely unrelated to the one that's
+     * currently busy, and rejecting the whole deletion over a lock that no longer matters would be a
+     * spurious failure (see the caller's own Javadoc on why busy genuinely does mean reject). If it
+     * still belongs to {@code targetBootGroupId}, cascades it and returns {@code null}. If it has
+     * moved to a different boot group, returns that boot group's id instead of cascading, since
+     * running the cascade here would delete that other, unlocked boot group's rows out from under a
+     * possible active orchestration of it.
      */
     private Long cascadeUnderLockIfStillTargeted(long instanceGroupId, long targetBootGroupId) {
         InstanceBootGroupVO locked = instanceBootGroupDao.acquireInLockTable(targetBootGroupId, InstanceBootGroupManagerImpl.BOOT_GROUP_LOCK_WAIT_SECONDS);
-        if (locked == null) {
-            throw new CloudRuntimeException("Boot group " + targetBootGroupId
-                    + " is busy with a start/stop/reboot operation; refusing this instance group deletion — try again once it completes");
-        }
         try {
             // Re-read rather than reuse the row the caller already had: a concurrent request can
             // remove this instance group's membership (or re-add it under a different boot group)
@@ -247,10 +246,16 @@ public class InstanceBootGroupMembershipGuard {
             if (currentMember.getBootGroupId() != targetBootGroupId) {
                 return currentMember.getBootGroupId();
             }
+            if (locked == null) {
+                throw new CloudRuntimeException("Boot group " + targetBootGroupId
+                        + " is busy with a start/stop/reboot operation; refusing this instance group deletion — try again once it completes");
+            }
             cascadeInstanceGroupBootGroupMembership(currentMember, instanceGroupId);
             return null;
         } finally {
-            instanceBootGroupDao.releaseFromLockTable(targetBootGroupId);
+            if (locked != null) {
+                instanceBootGroupDao.releaseFromLockTable(targetBootGroupId);
+            }
         }
     }
 
