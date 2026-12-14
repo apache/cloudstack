@@ -58,10 +58,11 @@ public class GuiThemeJoinDaoImpl extends GenericDaoBase<GuiThemeJoinVO, Long> im
         detailsSearchBuilder.and("commonNameType", detailsSearchBuilder.entity().getType(), SearchCriteria.Op.EQ);
         detailsSearchBuilder.and().op("firstReplace", detailsSearchBuilder.entity().getValue(), SearchCriteria.Op.LIKE_REPLACE);
         detailsSearchBuilder.or("secondReplace", detailsSearchBuilder.entity().getValue(), SearchCriteria.Op.LIKE_REPLACE).cp();
-        detailsSearchBuilder.done();
 
         SearchBuilder<GuiThemeJoinVO> searchBuilder = createSearchBuilder();
         searchBuilder.join("detailsJoin", detailsSearchBuilder, searchBuilder.entity().getId(), detailsSearchBuilder.entity().getGuiThemeId(), JoinBuilder.JoinType.INNER);
+
+        detailsSearchBuilder.done();
         searchBuilder.done();
 
         SearchCriteria<GuiThemeJoinVO> searchCriteria = searchBuilder.create();
