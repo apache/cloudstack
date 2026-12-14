@@ -405,7 +405,7 @@ export default {
       getAPI('listOauthProvider', params).then(response => {
         if (response) {
           const oauthproviders = response.listoauthproviderresponse.oauthprovider || []
-          this.oauthGenericProviders = oauthproviders.filter(item => item.type === 'oidc' && (item.enabled === true || item.enabled === 'true'))
+          this.oauthGenericProviders = this.usableGenericProviders(oauthproviders)
           if (!domain) {
             this.globalGenericProviders = this.oauthGenericProviders
             oauthproviders.forEach(item => {
@@ -513,15 +513,33 @@ export default {
         this.oauthKeycloakAuthorizeUrl = this.keycloakauthorizeurl
       }
     },
+    usableGenericProviders (oauthproviders) {
+      const byName = new Map()
+      oauthproviders.filter(item => item.type === 'oidc').forEach(item => {
+        if (!byName.has(item.provider) || item.domainid) {
+          byName.set(item.provider, item)
+        }
+      })
+      return Array.from(byName.values()).filter(item => item.enabled === true || item.enabled === 'true')
+    },
+    clearOidcLoginState () {
+      try {
+        sessionStorage.removeItem('oauthState')
+        sessionStorage.removeItem('oauthNonce')
+      } catch (ignored) { /* sessionStorage may be unavailable */ }
+    },
     handleGithubProviderAndDomain () {
+      this.clearOidcLoginState()
       this.handleDomain()
       this.$store.commit('SET_OAUTH_PROVIDER_USED_TO_LOGIN', 'github')
     },
     handleGoogleProviderAndDomain () {
+      this.clearOidcLoginState()
       this.handleDomain()
       this.$store.commit('SET_OAUTH_PROVIDER_USED_TO_LOGIN', 'google')
     },
     handleKeycloakProviderAndDomain () {
+      this.clearOidcLoginState()
       this.handleDomain()
       this.$store.commit('SET_OAUTH_PROVIDER_USED_TO_LOGIN', 'keycloak')
     },

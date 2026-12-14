@@ -20,6 +20,8 @@
 package org.apache.cloudstack.oauth2.api.command;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -36,6 +38,7 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import javax.servlet.http.HttpSession;
 
+import org.apache.cloudstack.api.ApiServerService;
 import org.apache.cloudstack.api.ServerApiException;
 import org.apache.cloudstack.api.auth.PluggableAPIAuthenticator;
 import org.apache.cloudstack.oauth2.OAuth2AuthManager;
@@ -47,6 +50,7 @@ public class VerifyOAuthCodeAndGetUserCmdTest {
 
     private VerifyOAuthCodeAndGetUserCmd cmd;
     private OAuth2AuthManager oauth2mgr;
+    private ApiServerService apiServer;
     private HttpSession session;
     private InetAddress remoteAddress;
     private StringBuilder auditTrailSb;
@@ -63,6 +67,10 @@ public class VerifyOAuthCodeAndGetUserCmdTest {
         req = mock(HttpServletRequest.class);
         resp = mock(HttpServletResponse.class);
         cmd._oauth2mgr = oauth2mgr;
+        apiServer = mock(ApiServerService.class);
+        when(apiServer.getSerializedApiError(anyInt(), anyString(), any(), anyString()))
+                .thenAnswer(invocation -> "{\"errortext\":\"" + invocation.getArgument(1) + "\"}");
+        cmd._apiServer = apiServer;
     }
 
     @Test
@@ -148,7 +156,7 @@ public class VerifyOAuthCodeAndGetUserCmdTest {
             cmd.authenticate("command", verifyParams(), session, remoteAddress, "json", auditTrailSb, req, resp);
             Assert.fail("expected a ServerApiException");
         } catch (ServerApiException e) {
-            Assert.assertEquals("Unable to verify the code provided", e.getDescription());
+            Assert.assertEquals("{\"errortext\":\"Unable to verify the code provided\"}", e.getDescription());
         }
     }
 
@@ -162,7 +170,7 @@ public class VerifyOAuthCodeAndGetUserCmdTest {
             cmd.authenticate("command", verifyParams(), session, remoteAddress, "json", auditTrailSb, req, resp);
             Assert.fail("expected a ServerApiException");
         } catch (ServerApiException e) {
-            Assert.assertEquals("provider provider is disabled", e.getDescription());
+            Assert.assertEquals("{\"errortext\":\"provider provider is disabled\"}", e.getDescription());
         }
     }
 }

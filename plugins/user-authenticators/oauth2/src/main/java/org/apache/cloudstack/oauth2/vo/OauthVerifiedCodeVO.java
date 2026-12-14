@@ -47,6 +47,9 @@ public class OauthVerifiedCodeVO implements InternalIdentity {
     @Column(name = "email")
     private String email;
 
+    @Column(name = "email_verified")
+    private boolean emailVerified;
+
     @Column(name = "created")
     @Temporal(value = TemporalType.TIMESTAMP)
     private Date created;
@@ -54,10 +57,11 @@ public class OauthVerifiedCodeVO implements InternalIdentity {
     public OauthVerifiedCodeVO() {
     }
 
-    public OauthVerifiedCodeVO(String codeHash, long providerId, String email, Date created) {
+    public OauthVerifiedCodeVO(String codeHash, long providerId, String email, boolean emailVerified, Date created) {
         this.codeHash = codeHash;
         this.providerId = providerId;
         this.email = email;
+        this.emailVerified = emailVerified;
         this.created = created;
     }
 
@@ -76,6 +80,10 @@ public class OauthVerifiedCodeVO implements InternalIdentity {
 
     public String getEmail() {
         return email;
+    }
+
+    public boolean getEmailVerified() {
+        return emailVerified;
     }
 
     public Date getCreated() {

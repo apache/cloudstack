@@ -435,6 +435,7 @@ CREATE TABLE IF NOT EXISTS `cloud`.`oauth_verified_code` (
   `code_hash` varchar(64) NOT NULL COMMENT 'SHA-256 of the provider registration UUID and the authorization code',
   `provider_id` bigint unsigned NOT NULL COMMENT 'oauth_provider registration that verified the code',
   `email` varchar(255) NOT NULL COMMENT 'email address verified from the id_token',
+  `email_verified` tinyint(1) NOT NULL DEFAULT 0 COMMENT 'whether the id_token asserted email_verified=true; when not, the login domain decides whether the email is accepted',
   `created` datetime NOT NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_oauth_verified_code__code_hash` (`code_hash`),

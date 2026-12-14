@@ -159,9 +159,12 @@ public class GenericOIDCOAuth2Provider extends AdapterBase implements UserOAuth2
         }
 
         OauthProviderVO registration = findRegistration(providerName, domainId);
-        String verifiedEmail = consumeVerifiedEmail(registration, secretCode);
-        if (StringUtils.isBlank(verifiedEmail) || !email.equals(verifiedEmail)) {
+        OauthVerifiedCodeVO verified = consumeVerifiedCode(registration, secretCode);
+        if (verified == null || !email.equals(verified.getEmail())) {
             throw new CloudAuthenticationException("Unable to verify the email address with the provided secret code");
+        }
+        if (!verified.getEmailVerified() && isVerifiedEmailRequired(registration, domainId)) {
+            throw new CloudAuthenticationException(unverifiedEmailMessage());
         }
 
         return true;
@@ -178,25 +181,31 @@ public class GenericOIDCOAuth2Provider extends AdapterBase implements UserOAuth2
         if (StringUtils.isBlank(nonce)) {
             throw new CloudAuthenticationException("A nonce is required to verify an OpenID Connect login");
         }
-        String email = resolveEmail(registration, secretCode, nonce, domainId);
-        storeVerifiedEmail(registration, secretCode, email);
-        return email;
+        VerifiedEmail verified = resolveEmail(registration, secretCode, nonce, domainId);
+        storeVerifiedEmail(registration, secretCode, verified);
+        return verified.getEmail();
     }
 
-    protected String resolveEmail(OauthProviderVO registration, String secretCode, String nonce, Long loginDomainId) {
+    protected VerifiedEmail resolveEmail(OauthProviderVO registration, String secretCode, String nonce, Long loginDomainId) {
         OIDCMetadata metadata = getMetadata(registration);
         String idToken = exchangeAuthorizationCode(secretCode, registration, metadata);
 
-        return validateAndExtractEmail(idToken, registration, metadata, nonce, loginDomainId);
+        return validateIdToken(idToken, registration, metadata, nonce, loginDomainId);
     }
 
-    protected void storeVerifiedEmail(OauthProviderVO registration, String secretCode, String email) {
+    /**
+     * Keep the verified email with whether the identity provider asserted it, so the login, which knows the
+     * domain of the account, can apply that domain's verified email policy. The domain passed to the verify
+     * call is chosen by an unauthenticated caller and cannot be trusted for that.
+     */
+    protected void storeVerifiedEmail(OauthProviderVO registration, String secretCode, VerifiedEmail verified) {
         Date now = new Date();
         verifiedCodeDao.removeCreatedBefore(new Date(now.getTime() - TimeUnit.SECONDS.toMillis(VERIFIED_CODE_TTL_SECONDS)));
-        verifiedCodeDao.persist(new OauthVerifiedCodeVO(verifiedCodeKey(registration, secretCode), registration.getId(), email, now));
+        verifiedCodeDao.persist(new OauthVerifiedCodeVO(verifiedCodeKey(registration, secretCode), registration.getId(),
+                verified.getEmail(), verified.isAsserted(), now));
     }
 
-    protected String consumeVerifiedEmail(OauthProviderVO registration, String secretCode) {
+    protected OauthVerifiedCodeVO consumeVerifiedCode(OauthProviderVO registration, String secretCode) {
         OauthVerifiedCodeVO verified = verifiedCodeDao.findByCodeHash(verifiedCodeKey(registration, secretCode));
         if (verified == null || !verifiedCodeDao.expunge(verified.getId())) {
             return null;
@@ -205,7 +214,7 @@ public class GenericOIDCOAuth2Provider extends AdapterBase implements UserOAuth2
         if (verified.getProviderId() != registration.getId() || ageMillis > TimeUnit.SECONDS.toMillis(VERIFIED_CODE_TTL_SECONDS)) {
             return null;
         }
-        return verified.getEmail();
+        return verified;
     }
 
     /**
@@ -274,9 +283,10 @@ public class GenericOIDCOAuth2Provider extends AdapterBase implements UserOAuth2
         String issuer = readString(json, "issuer");
         String tokenEndpoint = readString(json, "token_endpoint");
         String jwksUri = readString(json, "jwks_uri");
-        if (StringUtils.isAnyBlank(issuer, tokenEndpoint, jwksUri)) {
+        String authorizationEndpoint = readString(json, "authorization_endpoint");
+        if (StringUtils.isAnyBlank(issuer, authorizationEndpoint, tokenEndpoint, jwksUri)) {
             throw new CloudRuntimeException(String.format(
-                    "The discovery document at %s is missing the issuer, the token endpoint or the JWKS URI", issuerUrl));
+                    "The discovery document at %s is missing the issuer, the authorization endpoint, the token endpoint or the JWKS URI", issuerUrl));
         }
         if (!StringUtils.removeEnd(issuer, "/").equals(StringUtils.removeEnd(issuerUrl, "/"))) {
             throw new CloudRuntimeException(String.format("The discovery document at %s names a different issuer: %s", issuerUrl, issuer));
@@ -284,7 +294,7 @@ public class GenericOIDCOAuth2Provider extends AdapterBase implements UserOAuth2
         requireHttps(tokenEndpoint, "token endpoint");
         requireHttps(jwksUri, "JWKS URI");
 
-        return new OIDCMetadata(issuer, readString(json, "authorization_endpoint"), tokenEndpoint, jwksUri);
+        return new OIDCMetadata(issuer, authorizationEndpoint, tokenEndpoint, jwksUri);
     }
 
     protected String exchangeAuthorizationCode(String secretCode, OauthProviderVO provider, OIDCMetadata metadata) {
@@ -332,6 +342,10 @@ public class GenericOIDCOAuth2Provider extends AdapterBase implements UserOAuth2
     }
 
     protected String validateAndExtractEmail(String idToken, OauthProviderVO provider, OIDCMetadata metadata, String nonce, Long loginDomainId) {
+        return validateIdToken(idToken, provider, metadata, nonce, loginDomainId).getEmail();
+    }
+
+    protected VerifiedEmail validateIdToken(String idToken, OauthProviderVO provider, OIDCMetadata metadata, String nonce, Long loginDomainId) {
         JwsJwtCompactConsumer consumer = new JwsJwtCompactConsumer(idToken);
 
         verifySignature(consumer, metadata, provider);
@@ -357,11 +371,14 @@ public class GenericOIDCOAuth2Provider extends AdapterBase implements UserOAuth2
             throw new CloudAuthenticationException("The identity provider has marked the email address in the id_token as not verified");
         }
         if (emailVerified == null && isVerifiedEmailRequired(provider, loginDomainId)) {
-            throw new CloudAuthenticationException(String.format(
-                    "The identity provider did not assert that the email address is verified; set %s to false for this domain to accept it",
-                    OAuth2AuthManager.OIDCRequireVerifiedEmail.key()));
+            throw new CloudAuthenticationException(unverifiedEmailMessage());
         }
-        return email;
+        return new VerifiedEmail(email, Boolean.TRUE.equals(emailVerified));
+    }
+
+    private String unverifiedEmailMessage() {
+        return String.format("The identity provider did not assert that the email address is verified; set %s to false for this domain to accept it",
+                OAuth2AuthManager.OIDCRequireVerifiedEmail.key());
     }
 
     /**
@@ -568,6 +585,27 @@ public class GenericOIDCOAuth2Provider extends AdapterBase implements UserOAuth2
 
     public void setHttpClient(CloseableHttpClient httpClient) {
         this.httpClient = httpClient;
+    }
+
+    /**
+     * The email an id_token names, and whether the token asserted it as verified (email_verified=true).
+     */
+    protected static class VerifiedEmail {
+        private final String email;
+        private final boolean asserted;
+
+        protected VerifiedEmail(String email, boolean asserted) {
+            this.email = email;
+            this.asserted = asserted;
+        }
+
+        public String getEmail() {
+            return email;
+        }
+
+        public boolean isAsserted() {
+            return asserted;
+        }
     }
 
     protected static class OIDCMetadata {

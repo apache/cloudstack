@@ -219,6 +219,12 @@ public class OAuth2AuthManagerImpl extends ManagerBase implements OAuth2AuthMana
             throw new CloudRuntimeException(String.format("No OAuth2 provider plugin is available for the type %s", type));
         }
 
+        if (StringUtils.isBlank(type) && GenericOIDCOAuth2Provider.OIDC_PROVIDER_TYPE.equalsIgnoreCase(provider)) {
+            throw new InvalidParameterValueException(String.format(
+                    "The name %s is reserved; register an OpenID Connect provider with type %s, an issuer URL and a name of your choice",
+                    provider, GenericOIDCOAuth2Provider.OIDC_PROVIDER_TYPE));
+        }
+
         if (StringUtils.isNotBlank(type) && userOAuth2AuthenticationProvidersMap.containsKey(provider.toLowerCase())) {
             throw new CloudRuntimeException(String.format(
                     "The name %s is reserved by a built-in OAuth2 provider, so the type would be ignored; use a different name for an OIDC registration", provider));

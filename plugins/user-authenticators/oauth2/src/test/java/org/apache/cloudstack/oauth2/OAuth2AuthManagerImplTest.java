@@ -165,6 +165,18 @@ public class OAuth2AuthManagerImplTest {
         }
     }
 
+    @Test(expected = InvalidParameterValueException.class)
+    public void testRegisterRejectsTheOidcNameWithoutAType() {
+        OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.put("oidc", Mockito.mock(UserOAuth2Authenticator.class));
+        when(_authManager.isOAuthPluginEnabled(Mockito.nullable(Long.class))).thenReturn(true);
+        RegisterOAuthProviderCmd cmd = Mockito.mock(RegisterOAuthProviderCmd.class);
+        when(cmd.getProvider()).thenReturn("OIDC");
+        when(cmd.getType()).thenReturn(null);
+        when(cmd.getDomainId()).thenReturn(null);
+
+        _authManager.registerOauthProvider(cmd);
+    }
+
     @Test
     public void testRegisterNormalizesTypeCasing() {
         OAuth2AuthManagerImpl.userOAuth2AuthenticationProvidersMap.put("oidc", Mockito.mock(UserOAuth2Authenticator.class));
