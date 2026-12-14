@@ -47,10 +47,17 @@ export default {
       const code = params.get('code')
       const provider = this.$localStorage.get(OAUTH_PROVIDER)
       let nonce = null
+      let expectedState = null
       try {
         nonce = sessionStorage.getItem('oauthNonce')
+        expectedState = sessionStorage.getItem('oauthState')
         sessionStorage.removeItem('oauthNonce')
+        sessionStorage.removeItem('oauthState')
       } catch (ignored) { /* sessionStorage may be unavailable */ }
+      if (expectedState && expectedState !== params.get('state')) {
+        this.requestFailed()
+        return
+      }
       this.state.loginBtn = true
       const verifyParams = { provider: provider, secretcode: code, domain: this.$localStorage.get(OAUTH_DOMAIN) }
       if (nonce) {
