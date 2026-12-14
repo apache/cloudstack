@@ -554,10 +554,12 @@ public class VpcManagerImplTest {
     private Integer createVpcOfferingAndCaptureStoredRate(Integer requestedRate) {
         CreateVPCOfferingCmd cmd = Mockito.mock(CreateVPCOfferingCmd.class);
         Mockito.when(cmd.getPublicNetworkRate()).thenReturn(requestedRate);
+        Mockito.when(cmd.getPublicMultiqueueNumber()).thenReturn(1);
+        Mockito.when(cmd.getPrivateGatewayMultiqueueNumber()).thenReturn(1);
         VpcManagerImpl spyManager = Mockito.spy(manager);
         ArgumentCaptor<Integer> rateCaptor = ArgumentCaptor.forClass(Integer.class);
         doReturn(Mockito.mock(VpcOffering.class)).when(spyManager).createVpcOffering(any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), anyBoolean(), anyBoolean(), rateCaptor.capture());
+                any(), any(), any(), any(), anyBoolean(), anyBoolean(), rateCaptor.capture(), any(), any());
         spyManager.createVpcOffering(cmd);
         return rateCaptor.getValue();
     }
