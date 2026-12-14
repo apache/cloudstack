@@ -58,6 +58,7 @@ import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.extension.Extension;
 import org.apache.cloudstack.extension.ExtensionHelper;
 import org.apache.cloudstack.storage.datastore.db.ObjectStoreDao;
+import org.apache.cloudstack.query.QueryService;
 import org.apache.cloudstack.storage.datastore.db.ObjectStoreVO;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
@@ -365,15 +366,15 @@ public class QueryManagerImplTest {
         Mockito.when(accountMock.getDomainId()).thenReturn(callerDomainId);
         TemplateJoinVO templateMock1 = mock(TemplateJoinVO.class);
         Mockito.when(templateMock1.getDomainId()).thenReturn(callerDomainId);
-        Mockito.lenient().doReturn(false).when(queryManagerImplSpy).checkIfDomainSharesTemplates(callerDomainId);
+        Mockito.lenient().doReturn(QueryService.PublicTemplateSharing.DOMAIN).when(queryManagerImplSpy).getDomainPublicTemplateSharing(callerDomainId);
 
         TemplateJoinVO templateMock2 = mock(TemplateJoinVO.class);
         Mockito.when(templateMock2.getDomainId()).thenReturn(sharableDomainId);
-        Mockito.doReturn(true).when(queryManagerImplSpy).checkIfDomainSharesTemplates(sharableDomainId);
+        Mockito.doReturn(QueryService.PublicTemplateSharing.ALL).when(queryManagerImplSpy).getDomainPublicTemplateSharing(sharableDomainId);
 
         TemplateJoinVO templateMock3 = mock(TemplateJoinVO.class);
         Mockito.when(templateMock3.getDomainId()).thenReturn(unsharableDomainId);
-        Mockito.doReturn(false).when(queryManagerImplSpy).checkIfDomainSharesTemplates(unsharableDomainId);
+        Mockito.doReturn(QueryService.PublicTemplateSharing.DOMAIN).when(queryManagerImplSpy).getDomainPublicTemplateSharing(unsharableDomainId);
 
         List<TemplateJoinVO> publicTemplates = List.of(templateMock1, templateMock2, templateMock3);
         Mockito.when(templateJoinDaoMock.listPublicTemplates()).thenReturn(publicTemplates);
@@ -401,11 +402,132 @@ public class QueryManagerImplTest {
         Set<Long> set = new HashSet<>();
 
         Mockito.when(accountMock.getDomainId()).thenReturn(2L);
-        Mockito.doReturn(false).when(queryManagerImplSpy).checkIfDomainSharesTemplates(domainId);
+        Mockito.doReturn(QueryService.PublicTemplateSharing.DOMAIN).when(queryManagerImplSpy).getDomainPublicTemplateSharing(domainId);
 
         queryManagerImplSpy.addDomainIdToSetIfDomainDoesNotShareTemplates(domainId, accountMock, set);
 
         Assert.assertTrue(set.contains(domainId));
+    }
+
+    @Test
+    public void addDomainIdToSetIfDomainDoesNotShareTemplatesTestDoesNotAddWhenDomainSharesWithAll() {
+        long domainId = 1L;
+        Set<Long> set = new HashSet<>();
+
+        Mockito.when(accountMock.getDomainId()).thenReturn(2L);
+        Mockito.doReturn(QueryService.PublicTemplateSharing.ALL).when(queryManagerImplSpy).getDomainPublicTemplateSharing(domainId);
+
+        queryManagerImplSpy.addDomainIdToSetIfDomainDoesNotShareTemplates(domainId, accountMock, set);
+
+        Assert.assertTrue(set.isEmpty());
+    }
+
+    @Test
+    public void addDomainIdToSetIfDomainDoesNotShareTemplatesTestDoesNotAddWhenSharedWithSubdomainsAndCallerInSubdomain() {
+        long domainId = 1L;
+        long subdomainId = 2L;
+        Set<Long> set = new HashSet<>();
+
+        Mockito.when(accountMock.getDomainId()).thenReturn(subdomainId);
+        Mockito.doReturn(QueryService.PublicTemplateSharing.SUBDOMAINS).when(queryManagerImplSpy).getDomainPublicTemplateSharing(domainId);
+        Mockito.when(domainDao.isChildDomain(domainId, subdomainId)).thenReturn(true);
+
+        queryManagerImplSpy.addDomainIdToSetIfDomainDoesNotShareTemplates(domainId, accountMock, set);
+
+        Assert.assertTrue(set.isEmpty());
+    }
+
+    @Test
+    public void addDomainIdToSetIfDomainDoesNotShareTemplatesTestAddsWhenSharedWithSubdomainsAndCallerInOtherDomain() {
+        long domainId = 1L;
+        long otherDomainId = 3L;
+        Set<Long> set = new HashSet<>();
+
+        Mockito.when(accountMock.getDomainId()).thenReturn(otherDomainId);
+        Mockito.when(accountMock.getType()).thenReturn(Account.Type.NORMAL);
+        Mockito.doReturn(QueryService.PublicTemplateSharing.SUBDOMAINS).when(queryManagerImplSpy).getDomainPublicTemplateSharing(domainId);
+        Mockito.when(domainDao.isChildDomain(domainId, otherDomainId)).thenReturn(false);
+
+        queryManagerImplSpy.addDomainIdToSetIfDomainDoesNotShareTemplates(domainId, accountMock, set);
+
+        Assert.assertTrue(set.contains(domainId));
+    }
+
+    @Test
+    public void addDomainIdToSetIfDomainDoesNotShareTemplatesTestAddsWhenNotSharedAndCallerInSubdomain() {
+        long domainId = 1L;
+        long subdomainId = 2L;
+        Set<Long> set = new HashSet<>();
+
+        Mockito.when(accountMock.getDomainId()).thenReturn(subdomainId);
+        Mockito.doReturn(QueryService.PublicTemplateSharing.DOMAIN).when(queryManagerImplSpy).getDomainPublicTemplateSharing(domainId);
+
+        queryManagerImplSpy.addDomainIdToSetIfDomainDoesNotShareTemplates(domainId, accountMock, set);
+
+        Assert.assertTrue(set.contains(domainId));
+        Mockito.verify(domainDao, Mockito.never()).isChildDomain(Mockito.anyLong(), Mockito.anyLong());
+    }
+
+    @Test
+    public void isWithinDomainHierarchyTestTrueForDomainAdminOfParentDomain() {
+        long domainId = 2L;
+        long parentDomainId = 1L;
+
+        Mockito.when(accountMock.getDomainId()).thenReturn(parentDomainId);
+        Mockito.when(accountMock.getType()).thenReturn(Account.Type.DOMAIN_ADMIN);
+        Mockito.when(domainDao.isChildDomain(domainId, parentDomainId)).thenReturn(false);
+        Mockito.when(domainDao.isChildDomain(parentDomainId, domainId)).thenReturn(true);
+
+        Assert.assertTrue(queryManagerImplSpy.isWithinDomainHierarchy(domainId, accountMock));
+    }
+
+    @Test
+    public void isWithinDomainHierarchyTestFalseForNormalUserOfParentDomain() {
+        long domainId = 2L;
+        long parentDomainId = 1L;
+
+        Mockito.when(accountMock.getDomainId()).thenReturn(parentDomainId);
+        Mockito.when(accountMock.getType()).thenReturn(Account.Type.NORMAL);
+        Mockito.when(domainDao.isChildDomain(domainId, parentDomainId)).thenReturn(false);
+
+        Assert.assertFalse(queryManagerImplSpy.isWithinDomainHierarchy(domainId, accountMock));
+    }
+
+    @Test
+    public void publicTemplateSharingFromConfigValueTestLegacyBooleanValues() {
+        Assert.assertEquals(QueryService.PublicTemplateSharing.ALL, QueryService.PublicTemplateSharing.fromConfigValue("true"));
+        Assert.assertEquals(QueryService.PublicTemplateSharing.ALL, QueryService.PublicTemplateSharing.fromConfigValue("TRUE"));
+        Assert.assertEquals(QueryService.PublicTemplateSharing.DOMAIN, QueryService.PublicTemplateSharing.fromConfigValue("false"));
+        Assert.assertEquals(QueryService.PublicTemplateSharing.DOMAIN, QueryService.PublicTemplateSharing.fromConfigValue("False"));
+    }
+
+    @Test
+    public void publicTemplateSharingFromConfigValueTestSubdomains() {
+        Assert.assertEquals(QueryService.PublicTemplateSharing.SUBDOMAINS, QueryService.PublicTemplateSharing.fromConfigValue("subdomains"));
+        Assert.assertEquals(QueryService.PublicTemplateSharing.SUBDOMAINS, QueryService.PublicTemplateSharing.fromConfigValue(" SubDomains "));
+    }
+
+    @Test
+    public void publicTemplateSharingFromConfigValueTestUnknownValuesAreTreatedAsFalse() {
+        Assert.assertEquals(QueryService.PublicTemplateSharing.DOMAIN, QueryService.PublicTemplateSharing.fromConfigValue(null));
+        Assert.assertEquals(QueryService.PublicTemplateSharing.DOMAIN, QueryService.PublicTemplateSharing.fromConfigValue("yes"));
+    }
+
+    @Test
+    public void publicTemplateSharingFromConfigValueStrictTestUnknownValueIsEmpty() {
+        Assert.assertTrue(QueryService.PublicTemplateSharing.fromConfigValueStrict("yes").isEmpty());
+        Assert.assertTrue(QueryService.PublicTemplateSharing.fromConfigValueStrict(null).isEmpty());
+        Assert.assertTrue(QueryService.PublicTemplateSharing.fromConfigValueStrict("subdomains").isPresent());
+    }
+
+    @Test
+    public void publicTemplateSharingConfigOptionsTest() {
+        Assert.assertEquals("true,subdomains,false", QueryService.PublicTemplateSharing.configOptions());
+    }
+
+    @Test
+    public void sharePublicTemplatesWithOtherDomainsDefaultValueIsTrue() {
+        Assert.assertEquals("true", QueryService.SharePublicTemplatesWithOtherDomains.defaultValue());
     }
 
     @Test

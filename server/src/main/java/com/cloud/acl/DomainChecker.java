@@ -120,6 +120,7 @@ public class DomainChecker extends AdapterBase implements SecurityChecker {
      *  3. domain admin of parent domains
      *
      *  In addition to those, everyone can access the public templates in domains that set "share.public.templates.with.other.domains" config to true.
+     *  The values "subdomains" and "false" of that config both limit access to the cases above.
      *
      * @param template template object
      * @param owner owner of the template
@@ -127,7 +128,7 @@ public class DomainChecker extends AdapterBase implements SecurityChecker {
      */
 
     private void checkPublicTemplateAccess(VirtualMachineTemplate template, Account owner, Account caller){
-        if (QueryService.SharePublicTemplatesWithOtherDomains.valueIn(owner.getDomainId()) ||
+        if (QueryService.PublicTemplateSharing.in(owner.getDomainId()) == QueryService.PublicTemplateSharing.ALL ||
                 caller.getDomainId() == owner.getDomainId() ||
                 _domainDao.isChildDomain(owner.getDomainId(), caller.getDomainId())) {
             return;
