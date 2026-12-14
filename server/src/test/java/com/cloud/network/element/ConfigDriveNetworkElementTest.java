@@ -17,8 +17,10 @@
 package com.cloud.network.element;
 
 import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.HandleConfigDriveIsoAnswer;
 import com.cloud.agent.api.HandleConfigDriveIsoCommand;
+import com.cloud.agent.api.to.DataStoreTO;
 import com.cloud.dc.DataCenter;
 import com.cloud.dc.DataCenterVO;
 import com.cloud.dc.dao.DataCenterDao;
@@ -40,11 +42,16 @@ import com.cloud.network.dao.NetworkVO;
 import com.cloud.offerings.NetworkOfferingVO;
 import com.cloud.service.ServiceOfferingVO;
 import com.cloud.service.dao.ServiceOfferingDao;
+import com.cloud.storage.DataStoreRole;
 import com.cloud.storage.GuestOSCategoryVO;
 import com.cloud.storage.GuestOSVO;
+import com.cloud.storage.Volume;
+import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.GuestOSCategoryDao;
 import com.cloud.storage.dao.GuestOSDao;
+import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.Account;
+import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.fsm.NoTransitionException;
 import com.cloud.utils.fsm.StateListener;
 import com.cloud.utils.fsm.StateMachine2;
@@ -56,6 +63,7 @@ import com.cloud.vm.UserVmVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachineProfile;
 import com.cloud.vm.VirtualMachineProfileImpl;
+import com.cloud.vm.VmDetailConstants;
 import com.cloud.vm.dao.UserVmDao;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.cloud.vm.dao.VMInstanceDao;
@@ -66,6 +74,7 @@ import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreManager;
 import org.apache.cloudstack.engine.subsystem.api.storage.EndPoint;
 import org.apache.cloudstack.engine.subsystem.api.storage.EndPointSelector;
+import org.apache.cloudstack.engine.subsystem.api.storage.ZoneScope;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.storage.configdrive.ConfigDrive;
 import org.apache.cloudstack.storage.configdrive.ConfigDriveBuilder;
@@ -87,14 +96,20 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.hamcrest.Matchers.hasEntry;
 import static org.hamcrest.Matchers.is;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThat;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -116,6 +131,11 @@ public class ConfigDriveNetworkElementTest {
     private final long SOID = 31L;
     private final long HOSTID = NETWORK_ID;
     private final long DOMAINID = 1L;
+    private final long STOREID = 5L;
+    private final long STOREAGENTID = 8L;
+    private final long SAVEDSTOREID = 6L;
+    private final long SAVEDSTOREAGENTID = 7L;
+    private final long POOLID = 9L;
 
     @Mock private DataCenter dataCenter;
     @Mock private ConfigurationDao _configDao;
@@ -126,6 +146,7 @@ public class ConfigDriveNetworkElementTest {
     @Mock private HostDao _hostDao;
     @Mock private ServiceOfferingDao _serviceOfferingDao;
     @Mock private UserVmDao _vmDao;
+    @Mock private VolumeDao _volumeDao;
     @Mock private VMInstanceDao _vmInstanceDao;
     @Mock private VMInstanceDetailsDao _vmInstanceDetailsDao;
     @Mock private NetworkDao _networkDao;
@@ -135,6 +156,12 @@ public class ConfigDriveNetworkElementTest {
 
     @Mock private DataCenterVO dataCenterVO;
     @Mock private DataStore dataStore;
+    @Mock private DataStore savedStore;
+    @Mock private DataStore primaryStore;
+    @Mock private DataStoreTO storeTO;
+    @Mock private DataStoreTO savedStoreTO;
+    @Mock private DataStoreTO primaryStoreTO;
+    @Mock private EndPoint savedStoreEndpoint;
     @Mock private DeployDestination deployDestination;
     @Mock private EndPoint endpoint;
     @Mock private EndPointSelector _ep;
@@ -317,6 +344,249 @@ public class ConfigDriveNetworkElementTest {
             assertTrue(createCommand.isCreate());
             assertTrue(createCommand.getIsoData().length() > 0);
             assertTrue(createCommand.getIsoFile().equals(ConfigDrive.createConfigDrivePath(profile.getInstanceName())));
+        }
+    }
+
+    @Test
+    public void testCreateConfigDriveIsoSavesImageStore() throws Exception {
+        mockImageStores();
+
+        createConfigDriveIso(NetworkElement.Location.SECONDARY);
+
+        verifySavedImageStores(String.valueOf(STOREID));
+    }
+
+    @Test
+    public void testCreateConfigDriveIsoSavesImageStoreWhenAnswerIsLost() {
+        mockSavedImageStores("");
+
+        try (MockedStatic<ConfigDriveBuilder> ignored = Mockito.mockStatic(ConfigDriveBuilder.class)) {
+            assertThrows(CloudRuntimeException.class, () -> _configDrivesNetworkElement.createConfigDriveIso(nicp, createProfile(), deployDestination, null));
+        }
+
+        verifySavedImageStores(String.valueOf(STOREID));
+    }
+
+    @Test
+    public void testCreateConfigDriveIsoDoesNotSaveImageStoreWhenNotOnSecondary() throws Exception {
+        when(dataStore.getRole()).thenReturn(DataStoreRole.Primary);
+
+        createConfigDriveIso(NetworkElement.Location.PRIMARY);
+
+        verify(_vmInstanceDetailsDao, never()).addDetail(Mockito.anyLong(), Mockito.eq(VmDetailConstants.CONFIG_DRIVE_STORES), Mockito.anyString(), Mockito.anyBoolean());
+    }
+
+    @Test
+    public void testReleaseDeletesConfigDriveIsoFromAllSavedImageStores() {
+        mockSavedImageStores(STOREID + "," + SAVEDSTOREID);
+        mockAgentAnswer();
+
+        assertTrue(release());
+
+        verifyDeleteSent(STOREAGENTID, storeTO);
+        verifyDeleteSent(SAVEDSTOREAGENTID, savedStoreTO);
+        verifySavedImageStores("");
+    }
+
+    @Test
+    public void testReleaseKeepsImageStoreSavedWhenDeletionFails() {
+        mockSavedImageStores(SAVEDSTOREID + "," + STOREID);
+        mockAgentAnswer();
+        when(agentManager.easySend(Mockito.eq(SAVEDSTOREAGENTID), Mockito.any(HandleConfigDriveIsoCommand.class))).thenReturn(new Answer(null, false, "image store is not available"));
+
+        assertFalse(release());
+
+        verifyDeleteSent(STOREAGENTID, storeTO);
+        verifySavedImageStores(String.valueOf(SAVEDSTOREID));
+    }
+
+    @Test
+    public void testReleaseDoesNotSendCommandWhenConfigDriveIsoIsAlreadyDeleted() {
+        mockSavedImageStores("");
+
+        assertTrue(release());
+
+        verify(agentManager, never()).easySend(Mockito.anyLong(), Mockito.any());
+    }
+
+    @Test
+    public void testReleaseIgnoresRemovedImageStore() {
+        mockSavedImageStores(String.valueOf(SAVEDSTOREID));
+        when(_dataStoreMgr.getImageStoresByScope(Mockito.any(ZoneScope.class))).thenReturn(List.of(dataStore));
+
+        assertTrue(release());
+
+        verify(agentManager, never()).easySend(Mockito.anyLong(), Mockito.any());
+        verifySavedImageStores("");
+    }
+
+    @Test
+    public void testReleaseUsesStoreWithFreeCapacityWhenNoImageStoreIsSaved() {
+        mockImageStores();
+        mockAgentAnswer();
+
+        assertTrue(release());
+
+        verifyDeleteSent(STOREAGENTID, storeTO);
+        verify(_vmInstanceDetailsDao, never()).addDetail(Mockito.anyLong(), Mockito.eq(VmDetailConstants.CONFIG_DRIVE_STORES), Mockito.anyString(), Mockito.anyBoolean());
+    }
+
+    @Test
+    public void testExpungeIsNotBlockedWhenNoImageStoreIsSavedAndDeletionFails() {
+        mockImageStores();
+        HandleConfigDriveIsoAnswer answer = mockAgentAnswer();
+        when(answer.getResult()).thenReturn(false);
+
+        assertFalse(expunge());
+
+        verifyDeleteSent(STOREAGENTID, storeTO);
+    }
+
+    @Test
+    public void testExpungeDeletesConfigDriveIsoFromSavedImageStoreWhenItIsNowOnPrimary() {
+        mockSavedImageStores(String.valueOf(SAVEDSTOREID));
+        mockConfigDriveOnPrimary();
+        mockAgentAnswer();
+
+        assertTrue(expunge());
+
+        verifyDeleteSent(SAVEDSTOREAGENTID, savedStoreTO);
+        verifyDeleteSent(HOSTID, primaryStoreTO);
+        assertEquals(60, getSentCommand(SAVEDSTOREAGENTID).getWait());
+        assertEquals(0, getSentCommand(HOSTID).getWait());
+        verifySavedImageStores("");
+    }
+
+    @Test
+    public void testExpungeDeletesConfigDriveIsoLeftByAFailedStop() throws Exception {
+        mockImageStores();
+        AtomicReference<String> savedStoreIds = new AtomicReference<>(String.valueOf(SAVEDSTOREID));
+        when(_vmInstanceDetailsDao.findDetail(VMID, VmDetailConstants.CONFIG_DRIVE_STORES)).thenAnswer(invocation ->
+                new VMInstanceDetailVO(VMID, VmDetailConstants.CONFIG_DRIVE_STORES, savedStoreIds.get(), false));
+        doAnswer(invocation -> {
+            savedStoreIds.set(invocation.getArgument(2));
+            return null;
+        }).when(_vmInstanceDetailsDao).addDetail(Mockito.eq(VMID), Mockito.eq(VmDetailConstants.CONFIG_DRIVE_STORES), Mockito.anyString(), Mockito.eq(false));
+
+        // The image store is not available when the Instance is stopped
+        when(_ep.select(savedStore)).thenReturn(null);
+        assertFalse(release());
+        assertEquals(String.valueOf(SAVEDSTOREID), savedStoreIds.get());
+
+        // The Instance is started with its config drive ISO on another image store
+        createConfigDriveIso(NetworkElement.Location.SECONDARY);
+        assertEquals(SAVEDSTOREID + "," + STOREID, savedStoreIds.get());
+
+        // It can't be expunged until the first image store is available again
+        assertThrows(CloudRuntimeException.class, this::expunge);
+        assertEquals(String.valueOf(SAVEDSTOREID), savedStoreIds.get());
+
+        when(_ep.select(savedStore)).thenReturn(savedStoreEndpoint);
+        assertTrue(expunge());
+        verifyDeleteSent(SAVEDSTOREAGENTID, savedStoreTO);
+        assertEquals("", savedStoreIds.get());
+    }
+
+    @Test
+    public void testPrepareMigrationSavesNewImageStoreAndKeepsPreviousOne() throws Exception {
+        mockSavedImageStores(String.valueOf(SAVEDSTOREID));
+
+        HandleConfigDriveIsoCommand createCommand = prepareMigrationAndGetCreateCommand(STOREAGENTID);
+
+        assertTrue(createCommand.isCreate());
+        assertSame(storeTO, createCommand.getDestStore());
+        verifySavedImageStores(SAVEDSTOREID + "," + STOREID);
+    }
+
+    private void mockImageStores() {
+        Mockito.lenient().when(dataStore.getId()).thenReturn(STOREID);
+        Mockito.lenient().when(dataStore.getTO()).thenReturn(storeTO);
+        Mockito.lenient().when(endpoint.getId()).thenReturn(STOREAGENTID);
+        Mockito.lenient().when(savedStore.getId()).thenReturn(SAVEDSTOREID);
+        Mockito.lenient().when(savedStore.getTO()).thenReturn(savedStoreTO);
+        Mockito.lenient().when(_ep.select(savedStore)).thenReturn(savedStoreEndpoint);
+        Mockito.lenient().when(savedStoreEndpoint.getId()).thenReturn(SAVEDSTOREAGENTID);
+        Mockito.lenient().when(dataStore.getRole()).thenReturn(DataStoreRole.Image);
+        Mockito.lenient().when(savedStore.getRole()).thenReturn(DataStoreRole.Image);
+        Mockito.lenient().when(_dataStoreMgr.getImageStoresByScope(Mockito.any(ZoneScope.class))).thenReturn(List.of(dataStore, savedStore));
+    }
+
+    private void mockConfigDriveOnPrimary() {
+        VolumeVO rootVolume = mock(VolumeVO.class);
+        when(rootVolume.getPoolId()).thenReturn(POOLID);
+        when(virtualMachine.getHostId()).thenReturn(HOSTID);
+        when(_volumeDao.findByInstanceAndType(VMID, Volume.Type.ROOT)).thenReturn(List.of(rootVolume));
+        when(_dataStoreMgr.getDataStore(POOLID, DataStoreRole.Primary)).thenReturn(primaryStore);
+        when(primaryStore.getRole()).thenReturn(DataStoreRole.Primary);
+        when(primaryStore.getTO()).thenReturn(primaryStoreTO);
+        when(_vmInstanceDetailsDao.findDetail(VMID, VmDetailConstants.CONFIG_DRIVE_LOCATION)).thenReturn(
+                new VMInstanceDetailVO(VMID, VmDetailConstants.CONFIG_DRIVE_LOCATION, NetworkElement.Location.PRIMARY.toString(), false));
+    }
+
+    private void mockSavedImageStores(String storeIds) {
+        mockImageStores();
+        when(_vmInstanceDetailsDao.findDetail(VMID, VmDetailConstants.CONFIG_DRIVE_STORES)).thenReturn(
+                new VMInstanceDetailVO(VMID, VmDetailConstants.CONFIG_DRIVE_STORES, storeIds, false));
+    }
+
+    private void verifySavedImageStores(String storeIds) {
+        verify(_vmInstanceDetailsDao).addDetail(VMID, VmDetailConstants.CONFIG_DRIVE_STORES, storeIds, false);
+    }
+
+    private HandleConfigDriveIsoAnswer mockAgentAnswer() {
+        HandleConfigDriveIsoAnswer answer = mock(HandleConfigDriveIsoAnswer.class);
+        when(agentManager.easySend(Mockito.anyLong(), Mockito.any(HandleConfigDriveIsoCommand.class))).thenReturn(answer);
+        when(answer.getResult()).thenReturn(true);
+        return answer;
+    }
+
+    private HandleConfigDriveIsoCommand getSentCommand(long agentId) {
+        ArgumentCaptor<HandleConfigDriveIsoCommand> commandCaptor = ArgumentCaptor.forClass(HandleConfigDriveIsoCommand.class);
+        verify(agentManager, times(1)).easySend(Mockito.eq(agentId), commandCaptor.capture());
+        return commandCaptor.getValue();
+    }
+
+    private void verifyDeleteSent(long agentId, DataStoreTO imageStoreTO) {
+        HandleConfigDriveIsoCommand deleteCommand = getSentCommand(agentId);
+        assertFalse(deleteCommand.isCreate());
+        assertSame(imageStoreTO, deleteCommand.getDestStore());
+    }
+
+    private boolean release() {
+        when(nicp.isDefaultNic()).thenReturn(true);
+        return _configDrivesNetworkElement.release(network, nicp, new VirtualMachineProfileImpl(virtualMachine, null, serviceOfferingVO, null, null), null);
+    }
+
+    private boolean expunge() {
+        StateMachine2.Transition<VirtualMachine.State, VirtualMachine.Event> transition = new StateMachine2.Transition<>(
+                VirtualMachine.State.Destroyed, VirtualMachine.Event.ExpungeOperation, VirtualMachine.State.Expunging, null);
+        return _configDrivesNetworkElement.postStateTransitionEvent(transition, virtualMachine, true, null);
+    }
+
+    private VirtualMachineProfile createProfile() {
+        VirtualMachineProfile profile = new VirtualMachineProfileImpl(virtualMachine, null, serviceOfferingVO, null, Maps.newHashMap());
+        profile.setConfigDriveLabel("testlabel");
+        profile.setVmData(Collections.emptyList());
+        return profile;
+    }
+
+    private void createConfigDriveIso(NetworkElement.Location location) throws Exception {
+        try (MockedStatic<ConfigDriveBuilder> ignored = Mockito.mockStatic(ConfigDriveBuilder.class)) {
+            HandleConfigDriveIsoAnswer answer = mockAgentAnswer();
+            when(answer.getConfigDriveLocation()).thenReturn(location);
+            assertTrue(_configDrivesNetworkElement.createConfigDriveIso(nicp, createProfile(), deployDestination, null));
+        }
+    }
+
+    private HandleConfigDriveIsoCommand prepareMigrationAndGetCreateCommand(long agentId) throws Exception {
+        try (MockedStatic<ConfigDriveBuilder> ignored = Mockito.mockStatic(ConfigDriveBuilder.class)) {
+            HandleConfigDriveIsoAnswer answer = mockAgentAnswer();
+            when(answer.getConfigDriveLocation()).thenReturn(NetworkElement.Location.SECONDARY);
+            VirtualMachineProfile profile = createProfile();
+            doReturn(_configDrivesNetworkElement).when(_networkModel).getUserDataUpdateProvider(network);
+            doReturn(true).when(_configDrivesNetworkElement).addPasswordAndUserdata(network, nicp, profile, deployDestination, null);
+            assertTrue(_configDrivesNetworkElement.prepareMigration(nicp, network, profile, deployDestination, null));
+            return getSentCommand(agentId);
         }
     }
 }
