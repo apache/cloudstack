@@ -2121,7 +2121,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 }
                 prepareDiskWithSecretConsumerDetail(vmTO, srcVolumeInfo, destVolumeInfo.getPath());
 
-                migrateStorage.put(srcVolumeInfo.getPath(), migrateDiskInfo);
+                migrateStorage.put(getMigrationSourceDiskPath(srcVolumeInfo), migrateDiskInfo);
 
                 srcVolumeInfoToDestVolumeInfo.put(srcVolumeInfo, destVolumeInfo);
             }
@@ -2293,10 +2293,21 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
      * Configures a {@link MigrateDiskInfo} object with disk type of BLOCK, Driver type RAW and Source DEV
      */
     protected MigrateCommand.MigrateDiskInfo configureMigrateDiskInfo(VolumeInfo srcVolumeInfo, String destPath, String backingPath) {
-        return new MigrateCommand.MigrateDiskInfo(srcVolumeInfo.getPath(),
+        return new MigrateCommand.MigrateDiskInfo(getMigrationSourceDiskPath(srcVolumeInfo),
                 MigrateCommand.MigrateDiskInfo.DiskType.BLOCK,
                 MigrateCommand.MigrateDiskInfo.DriverType.RAW,
                 MigrateCommand.MigrateDiskInfo.Source.DEV, destPath, backingPath);
+    }
+
+    protected String getMigrationSourceDiskPath(VolumeInfo srcVolumeInfo) {
+        String volumePath = srcVolumeInfo.getPath();
+
+        // PowerFlex/ScaleIO stores the volume path as <volume id>:<volume name> on the storage, while the disk path on the host carries only the volume id.
+        if (StoragePoolType.PowerFlex.equals(srcVolumeInfo.getStoragePoolType()) && StringUtils.contains(volumePath, ":")) {
+            return volumePath.substring(0, volumePath.indexOf(':'));
+        }
+
+        return volumePath;
     }
 
     /**
