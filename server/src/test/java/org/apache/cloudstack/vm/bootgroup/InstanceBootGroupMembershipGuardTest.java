@@ -38,6 +38,7 @@ import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.vm.InstanceGroupVMMapVO;
 import com.cloud.vm.UserVmManager;
 import com.cloud.vm.UserVmVO;
+import com.cloud.vm.dao.InstanceBootGroupDao;
 import com.cloud.vm.dao.InstanceBootGroupMemberDao;
 import com.cloud.vm.dao.InstanceBootGroupReadinessCheckResultDao;
 import com.cloud.vm.dao.InstanceBootGroupReadinessRuleDao;
@@ -70,6 +71,9 @@ public class InstanceBootGroupMembershipGuardTest {
     InstanceBootGroupMemberDao instanceBootGroupMemberDao;
 
     @Mock
+    InstanceBootGroupDao instanceBootGroupDao;
+
+    @Mock
     InstanceGroupVMMapDao instanceGroupVMMapDao;
 
     @Mock
@@ -91,6 +95,8 @@ public class InstanceBootGroupMembershipGuardTest {
         when(templateDao.findByIdIncludingRemoved(TEMPLATE_ID)).thenReturn(null);
         when(autoScaleVmGroupVmMapDao.listByVm(VM_ID)).thenReturn(Collections.emptyList());
         when(instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.VirtualMachine, VM_ID)).thenReturn(null);
+        when(instanceBootGroupDao.acquireInLockTable(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(mock(InstanceBootGroupVO.class));
     }
 
     @Test
@@ -348,5 +354,57 @@ public class InstanceBootGroupMembershipGuardTest {
         guard.removeInstanceGroupBootGroupMembershipIfPresent(FIRST_GROUP_ID);
 
         org.mockito.Mockito.verify(instanceBootGroupMemberDao, org.mockito.Mockito.never()).expunge(org.mockito.ArgumentMatchers.anyLong());
+    }
+
+    /**
+     * If the boot group is busy (e.g. an orchestration run holds its lock), the cascade must still
+     * run -- skipping it would leave the member/rule rows pointing at a group that is about to be
+     * deleted out from under them, with nothing left to ever clean them up afterward. The lock is
+     * best-effort only: released iff it was actually acquired.
+     */
+    @Test
+    public void testRemoveInstanceGroupBootGroupMembershipIfPresentCascadesEvenWhenLockBusy() {
+        InstanceBootGroupMemberVO member = mock(InstanceBootGroupMemberVO.class);
+        when(member.getId()).thenReturn(999L);
+        when(member.getBootGroupId()).thenReturn(BOOT_GROUP_ID);
+        when(instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.InstanceGroup, FIRST_GROUP_ID))
+                .thenReturn(member);
+        when(instanceBootGroupDao.acquireInLockTable(BOOT_GROUP_ID, InstanceBootGroupManagerImpl.BOOT_GROUP_LOCK_WAIT_SECONDS))
+                .thenReturn(null);
+
+        guard.removeInstanceGroupBootGroupMembershipIfPresent(FIRST_GROUP_ID);
+
+        org.mockito.Mockito.verify(instanceBootGroupMemberDao).expunge(999L);
+        org.mockito.Mockito.verify(instanceBootGroupDao, org.mockito.Mockito.never()).releaseFromLockTable(org.mockito.ArgumentMatchers.anyLong());
+    }
+
+    /**
+     * If the instance group is moved to a different boot group while this method waits on the
+     * original one's lock, it must retarget and lock the *new* boot group before cascading against
+     * it -- cascading under the old (wrong) group's lock would delete the new group's rows while an
+     * active orchestration of it could still be reading them.
+     */
+    @Test
+    public void testRemoveInstanceGroupBootGroupMembershipIfPresentRetargetsLockWhenMembershipMoves() {
+        long secondBootGroupId = 2000L;
+        InstanceBootGroupMemberVO memberInFirstGroup = mock(InstanceBootGroupMemberVO.class);
+        when(memberInFirstGroup.getBootGroupId()).thenReturn(BOOT_GROUP_ID);
+        InstanceBootGroupMemberVO memberInSecondGroup = mock(InstanceBootGroupMemberVO.class);
+        when(memberInSecondGroup.getId()).thenReturn(888L);
+        when(memberInSecondGroup.getBootGroupId()).thenReturn(secondBootGroupId);
+        when(instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.InstanceGroup, FIRST_GROUP_ID))
+                .thenReturn(memberInFirstGroup, memberInSecondGroup, memberInSecondGroup);
+        when(instanceBootGroupDao.acquireInLockTable(secondBootGroupId, InstanceBootGroupManagerImpl.BOOT_GROUP_LOCK_WAIT_SECONDS))
+                .thenReturn(mock(InstanceBootGroupVO.class));
+
+        guard.removeInstanceGroupBootGroupMembershipIfPresent(FIRST_GROUP_ID);
+
+        org.mockito.Mockito.verify(instanceBootGroupDao).acquireInLockTable(BOOT_GROUP_ID, InstanceBootGroupManagerImpl.BOOT_GROUP_LOCK_WAIT_SECONDS);
+        org.mockito.Mockito.verify(instanceBootGroupDao).acquireInLockTable(secondBootGroupId, InstanceBootGroupManagerImpl.BOOT_GROUP_LOCK_WAIT_SECONDS);
+        // The first (wrong) boot group's lock is released as soon as the move is noticed, never
+        // held across the retarget -- only the second (correct) group's lock covers the cascade.
+        org.mockito.Mockito.verify(instanceBootGroupDao).releaseFromLockTable(BOOT_GROUP_ID);
+        org.mockito.Mockito.verify(instanceBootGroupDao).releaseFromLockTable(secondBootGroupId);
+        org.mockito.Mockito.verify(instanceBootGroupMemberDao).expunge(888L);
     }
 }

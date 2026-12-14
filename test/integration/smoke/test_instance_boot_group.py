@@ -106,13 +106,14 @@ class TestInstanceBootGroup(cloudstackTestCase):
         self.cleanup.append(vm)
         return vm
 
-    def createTestBootGroup(self, name_hint):
+    def createTestBootGroup(self, name_hint, **kwargs):
         boot_group = InstanceBootGroup.create(
             self.apiclient,
             name="-".join([name_hint, random_gen()]),
             description="smoke test boot group",
             account=self.account.name,
-            domainid=self.account.domainid
+            domainid=self.account.domainid,
+            **kwargs
         )
         self.cleanup.append(boot_group)
         return boot_group
@@ -329,7 +330,15 @@ class TestInstanceBootGroup(cloudstackTestCase):
 
         vm1 = self.deployTestVm("smoke-boot-gate-tier0")
         vm2 = self.deployTestVm("smoke-boot-gate-tier1")
-        boot_group = self.createTestBootGroup("smoke-boot-gate-group")
+        # Bounded to fit this test's own ~240s observation window (180s poll + 60s join) --
+        # otherwise a Ping that never succeeds (regression) leaves the non-daemon start thread
+        # running for the ~25 minutes a default readiness budget allows, well past teardown.
+        boot_group = self.createTestBootGroup(
+            "smoke-boot-gate-group",
+            readinessattempttimeoutseconds=60,
+            readinessmaxretryattempts=2,
+            readinessinitialdelayseconds=5
+        )
         boot_group.addMember(self.apiclient, order=0, virtualmachineid=vm1.id)
         boot_group.addMember(self.apiclient, order=1, virtualmachineid=vm2.id)
         InstanceBootGroupReadinessRule.create(

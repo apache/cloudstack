@@ -268,7 +268,15 @@ class TestInstanceBootGroupReadinessDetailed(cloudstackTestCase):
         # the monitored port (8099) starts silent and comes up on its own after the delay.
         self.scheduleListener(vm1, delay_seconds=40)
 
-        boot_group = self.createTestBootGroup("detail-boot-gate-group", readinessinitialdelayseconds=5)
+        # Bounded to fit this test's own ~210s observation window (150s poll + 60s join) --
+        # otherwise a listener that never comes up leaves the non-daemon start thread running
+        # for the ~25 minutes a default readiness budget allows, well past teardown.
+        boot_group = self.createTestBootGroup(
+            "detail-boot-gate-group",
+            readinessattempttimeoutseconds=60,
+            readinessmaxretryattempts=2,
+            readinessinitialdelayseconds=5
+        )
         boot_group.addMember(self.apiclient, order=0, virtualmachineid=vm1.id)
         boot_group.addMember(self.apiclient, order=1, virtualmachineid=vm2.id)
         InstanceBootGroupReadinessRule.create(

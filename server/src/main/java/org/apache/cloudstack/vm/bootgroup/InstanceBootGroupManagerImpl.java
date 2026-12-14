@@ -229,20 +229,44 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
     /**
      * {@code shutdown()} alone only stops the pool from accepting new work -- it does not wait for
      * whatever is already running, so a caller that returns (or throws) right after it can release
-     * the boot group's lock while this pool's threads are still acting on its VMs. Waits out that
-     * in-flight work first, forcing it down with {@code shutdownNow()} if it overruns the drain
-     * timeout, so by the time this returns the pool is genuinely idle.
+     * the boot group's lock while this pool's threads are still acting on its VMs. Blocks until
+     * {@code executor} actually terminates (or the drain timeout elapses), forcing it down with
+     * {@code shutdownNow()} if it overruns, so by the time this returns the pool is genuinely idle --
+     * even if this thread is, or becomes, interrupted while waiting. A caller that restores its
+     * interrupt flag before calling this (e.g. after its own future.get() was interrupted) would
+     * otherwise make awaitTermination() return immediately without having waited at all, letting the
+     * lock around this pool's work be released while tasks are still running. Any interruption seen
+     * here -- the caller's or our own -- is swallowed until the full budget has actually elapsed,
+     * then restored on this thread exactly once, so the caller still observes it afterward.
      */
     private void drainExecutor(ExecutorService executor, String label, InstanceBootGroupVO group) {
         executor.shutdown();
+        // nanoTime(), not currentTimeMillis(): this is an elapsed-time budget, and a wall-clock
+        // adjustment (NTP, manual, DST) during the wait would otherwise cut it short or stretch it.
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(EXECUTOR_DRAIN_TIMEOUT_SECONDS);
+        boolean interrupted = Thread.interrupted();
+        boolean terminated = false;
         try {
-            if (!executor.awaitTermination(EXECUTOR_DRAIN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            while (true) {
+                long remainingNanos = deadlineNanos - System.nanoTime();
+                if (remainingNanos <= 0) {
+                    break;
+                }
+                try {
+                    terminated = executor.awaitTermination(remainingNanos, TimeUnit.NANOSECONDS);
+                    break;
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            if (!terminated) {
                 logger.warn("{} pool for {} did not drain within {}s; forcing it down", label, group, EXECUTOR_DRAIN_TIMEOUT_SECONDS);
                 executor.shutdownNow();
             }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            executor.shutdownNow();
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -426,8 +450,15 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
         // right near that edge is never checked again.
         long extraInitialDelaysForRebootMs = effectiveRebootOnRetry
                 ? effectiveInitialDelaySeconds(group) * Math.max(0, effectiveMaxRetryAttempts - 1) * 1000L : 0L;
+        // A VM's attempt window is anchored lazily, the first time its check actually runs on the
+        // bounded pool -- not when this method starts. With more VMs than concurrency, later VMs in
+        // the same poll queue behind earlier ones, so their first check (and the window it anchors)
+        // can land well after this method began. Each wave beyond the first is budgeted at a full
+        // timeout window, since a check is only bounded by the attempt's own remaining budget.
+        long queuedWavesBeyondFirst = Math.max(0, (long) Math.ceil((double) progressByVmId.size() / concurrency) - 1);
+        long queueingDelayMs = queuedWavesBeyondFirst * effectiveTimeoutSeconds * 1000L;
         long maxWaitMs = (effectiveInitialDelaySeconds(group) + Math.max(1, effectiveMaxRetryAttempts) * effectiveTimeoutSeconds
-                + Math.max(1, effectiveMaxRetryAttempts) * effectivePollIntervalSeconds) * 1000L + extraInitialDelaysForRebootMs;
+                + Math.max(1, effectiveMaxRetryAttempts) * effectivePollIntervalSeconds) * 1000L + extraInitialDelaysForRebootMs + queueingDelayMs;
         long deadline = System.currentTimeMillis() + maxWaitMs;
         logger.debug("Waiting for tier {} of {} to become ready: {} VM(s) tracked, timeout={}s, pollInterval={}s, checkConcurrency={}, maxWait={}ms",
                 tierOrder, group, progressByVmId.size(), effectiveTimeoutSeconds, effectivePollIntervalSeconds, concurrency, maxWaitMs);
@@ -785,7 +816,10 @@ public class InstanceBootGroupManagerImpl extends ManagerBase implements Instanc
                         try {
                             action.run(vmId);
                         } catch (Exception e) {
-                            throw new CloudRuntimeException(String.format("Failed to %s VM %d", actionName, vmId), e);
+                            // The caller only unwraps one level (getCause().getMessage()) when
+                            // building the failure message it surfaces -- include e's own message
+                            // here too, or a reason like "host unreachable" never reaches the caller.
+                            throw new CloudRuntimeException(String.format("Failed to %s VM %d: %s", actionName, vmId, e.getMessage()), e);
                         } finally {
                             AsyncJobExecutionContext.unregister();
                             CallContext.unregister();
