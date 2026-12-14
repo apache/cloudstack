@@ -200,6 +200,33 @@ public class VMInstanceDaoImplTest {
     }
 
     @Test
+    public void testUpdatePowerStateSameHostPowerOnReportForStoppedVmWithoutHost() {
+        when(vm.getPowerStateUpdateTime()).thenReturn(null);
+        when(vm.getPowerHostId()).thenReturn(1L);
+        when(vm.getPowerState()).thenReturn(VirtualMachine.PowerState.PowerOn);
+        when(vm.getState()).thenReturn(Stopped);
+        doReturn(vm).when(vmInstanceDao).findById(anyLong());
+        doReturn(true).when(vmInstanceDao).update(anyLong(), any());
+
+        boolean result = vmInstanceDao.updatePowerState(1L, 1L, VirtualMachine.PowerState.PowerOn, new Date());
+
+        verify(vm, times(1)).setPowerStateUpdateCount(1);
+        verify(_hostDao, never()).findById(null);
+        assertTrue(result);
+    }
+
+    @Test
+    public void testGetPowerUpdateCountSameHostPowerOnReportForStoppedVmWithoutHost() {
+        when(vm.getPowerStateUpdateTime()).thenReturn(null);
+        when(vm.getPowerHostId()).thenReturn(2L);
+        when(vm.getPowerState()).thenReturn(VirtualMachine.PowerState.PowerOn);
+        when(vm.getState()).thenReturn(Stopped);
+
+        assertEquals(Integer.valueOf(1),
+                vmInstanceDao.getPowerUpdateCount(vm, 2L, VirtualMachine.PowerState.PowerOn, new Date()));
+    }
+
+    @Test
     public void testUpdatePowerStateNoChangeMaxUpdatesInvalidStateVmRunning() {
         when(vm.getPowerStateUpdateTime()).thenReturn(null);
         when(vm.getPowerHostId()).thenReturn(1L);
