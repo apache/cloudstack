@@ -386,13 +386,15 @@ class CsRedundant(object):
                 if gateway:
                     route.add_route(dev, gateway)
 
-            # The first public interface has a static MAC address between VRs.  Subsequent ones don't,
-            # so an ARP announcement is needed on failover
-            for device in public_devices[1:]:
-                logging.info("Sending garp messages for IPs on %s" % device)
-                for interface in interfaces:
-                    if interface.get_device() == device:
-                        CsHelper.execute("arping -I %s -U %s -c 1" % (device, interface.get_ip()))
+        # Announce all public IPs on all public devices on failover. The first public interface has a static MAC
+        # address shared between the VRs, but switches and routers that learn IP-to-MAC bindings from traffic
+        # (e.g. an EVPN/VXLAN fabric, or a router with a stale ARP entry) still need the announcement.
+        for device in sorted(public_devices):
+            logging.info("Sending garp messages for IPs on %s" % device)
+            for interface in interfaces:
+                if interface.get_device() == device:
+                    ip = interface.get_ip()
+                    CsHelper.execute("arping -c 2 -I %s -A -U -s %s %s" % (device, ip, ip))
 
         logging.info("Router switched to primary mode")
 
