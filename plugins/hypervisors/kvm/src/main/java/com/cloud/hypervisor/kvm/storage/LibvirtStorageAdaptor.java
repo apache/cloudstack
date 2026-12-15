@@ -89,6 +89,7 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
     private static final ConcurrentHashMap<String, Integer> storagePoolRefCounts = new ConcurrentHashMap<>();
 
     private String rbdTemplateSnapName = "cloudstack-base-snap";
+    private static final int ENOENT = 2;
     private static final int EBUSY = 16;
     // Ceph drops the watch of a killed client after 30 seconds, so removing the image can fail for about that long
     private static final int RBD_REMOVE_BUSY_ATTEMPTS = 12;
@@ -1310,13 +1311,27 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
         }
     }
 
+    /**
+     * The image is looked up by name and opened read only, so the cost does not grow with the number of images in the
+     * pool, as it would when listing them, and it cannot take the exclusive lock.
+     */
     boolean rbdImageExists(KVMStoragePool pool, String imageName) throws RadosException, RbdException {
         Rados r = CephUtil.connect(pool.getAuthUserName(), pool.getSourceHost(), pool.getSourcePort(), pool.getAuthSecret());
         IoCTX io = null;
+        Rbd rbd = null;
+        RbdImage image = null;
         try {
             io = r.ioCtxCreate(pool.getSourceDir());
-            return Arrays.asList(new Rbd(io).list()).contains(imageName);
+            rbd = new Rbd(io);
+            image = rbd.openReadOnly(imageName);
+            return true;
+        } catch (RbdException e) {
+            if (e.getReturnValue() == -ENOENT) {
+                return false;
+            }
+            throw e;
         } finally {
+            CephUtil.closeQuietly(rbd, image, imageName);
             CephUtil.ioCtxDestroyQuietly(r, io);
             CephUtil.shutDownQuietly(r);
         }
@@ -1355,12 +1370,15 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
         try {
             r = CephUtil.connect(pool.getAuthUserName(), pool.getSourceHost(), pool.getSourcePort(), pool.getAuthSecret());
             io = r.ioCtxCreate(pool.getSourceDir());
-            Rbd rbd = new Rbd(io);
-            if (Arrays.asList(rbd.list()).contains(imageName)) {
-                removeRbdImageWhileBusy(rbd, imageName, RBD_REMOVE_BUSY_ATTEMPTS, RBD_REMOVE_BUSY_WAIT_MS);
-                logger.info("Removed the incomplete RBD image {}/{} left by the failed copy", pool.getSourceDir(), imageName);
+            removeRbdImageWhileBusy(new Rbd(io), imageName, RBD_REMOVE_BUSY_ATTEMPTS, RBD_REMOVE_BUSY_WAIT_MS);
+            logger.info("Removed the incomplete RBD image {}/{} left by the failed copy", pool.getSourceDir(), imageName);
+        } catch (RbdException e) {
+            if (e.getReturnValue() == -ENOENT) {
+                logger.debug("The RBD image {}/{} is already gone, nothing to remove", pool.getSourceDir(), imageName);
+            } else {
+                logger.warn("Failed to remove the incomplete RBD image {}/{} left by the failed copy, remove it manually: {}", pool.getSourceDir(), imageName, e.getMessage());
             }
-        } catch (RadosException | RbdException e) {
+        } catch (RadosException e) {
             logger.warn("Failed to remove the incomplete RBD image {}/{} left by the failed copy, remove it manually: {}", pool.getSourceDir(), imageName, e.getMessage());
         } finally {
             CephUtil.ioCtxDestroyQuietly(r, io);
