@@ -28,33 +28,41 @@ import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.StorageAccessException;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
+import com.cloud.host.dao.HostDao;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.offering.DiskOffering;
 import com.cloud.storage.ScopeType;
 import com.cloud.storage.DataStoreRole;
 import com.cloud.storage.Storage;
+import com.cloud.storage.StoragePool;
 import com.cloud.storage.Volume;
 import com.cloud.storage.Volume.Type;
 import com.cloud.storage.VolumeVO;
+import com.cloud.storage.dao.SnapshotDao;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.Account;
 import com.cloud.user.ResourceLimitService;
 import com.cloud.uservm.UserVm;
 import com.cloud.utils.db.EntityManager;
 import com.cloud.utils.exception.CloudRuntimeException;
+import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
+import com.cloud.vm.dao.VMInstanceDao;
 import com.cloud.utils.Pair;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataObject;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreManager;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreDriver;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeService;
+import org.apache.cloudstack.engine.subsystem.api.storage.VolumeService.VolumeApiResult;
 import org.apache.cloudstack.storage.datastore.db.ImageStoreDao;
 import org.apache.cloudstack.storage.datastore.db.ImageStoreVO;
 import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreVO;
+import org.apache.cloudstack.framework.async.AsyncCallFuture;
 import org.apache.cloudstack.framework.config.ConfigDepot;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
@@ -108,6 +116,18 @@ public class VolumeOrchestratorTest {
     @Mock
     private ImageStoreDao imageStoreDaoMock;
 
+
+    @Mock
+    private HostDao hostDaoMock;
+
+    @Mock
+    private VMInstanceDao vmInstanceDaoMock;
+
+    @Mock
+    private DataStoreManager dataStoreManagerMock;
+
+    @Mock
+    private SnapshotDao snapshotDaoMock;
 
     @Spy
     @InjectMocks
@@ -211,6 +231,93 @@ public class VolumeOrchestratorTest {
                 .grantAccess(Mockito.any(DataObject.class), Mockito.any(Host.class), Mockito.any(DataStore.class));
         volumeOrchestrator.grantVolumeAccessToHostIfNeeded(store, 1L,
                 Mockito.mock(HostVO.class), "");
+    }
+
+    private PrimaryDataStore mockStoreWithGrantAccessRequirement(boolean required) {
+        PrimaryDataStore store = Mockito.mock(PrimaryDataStore.class);
+        PrimaryDataStoreDriver driver = Mockito.mock(PrimaryDataStoreDriver.class);
+        Mockito.when(driver.volumesRequireGrantAccessWhenUsed()).thenReturn(required);
+        Mockito.when(store.getDriver()).thenReturn(driver);
+        return store;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Volume runMigrateVolume(Long vmId, Long hostId, PrimaryDataStore destStore) throws Exception {
+        StoragePool destPool = Mockito.mock(StoragePool.class);
+        Mockito.when(destPool.getId()).thenReturn(3L);
+
+        Volume volume = Mockito.mock(Volume.class);
+        Mockito.when(volume.getId()).thenReturn(1L);
+        Mockito.when(volume.getInstanceId()).thenReturn(vmId);
+
+        VolumeInfo sourceVolume = Mockito.mock(VolumeInfo.class);
+        Mockito.when(volumeDataFactory.getVolume(1L)).thenReturn(sourceVolume);
+        Mockito.when(dataStoreManagerMock.getDataStore(3L, DataStoreRole.Primary)).thenReturn(destStore);
+
+        VolumeInfo migratedVolume = Mockito.mock(VolumeInfo.class);
+        Mockito.lenient().when(migratedVolume.getId()).thenReturn(2L);
+        Mockito.lenient().when(volumeDataFactory.getVolume(2L)).thenReturn(Mockito.mock(VolumeInfo.class));
+
+        VolumeApiResult copyResult = Mockito.mock(VolumeApiResult.class);
+        Mockito.when(copyResult.isFailed()).thenReturn(false);
+        Mockito.when(copyResult.getVolume()).thenReturn(migratedVolume);
+
+        AsyncCallFuture<VolumeApiResult> copyFuture = Mockito.mock(AsyncCallFuture.class);
+        Mockito.when(copyFuture.get()).thenReturn(copyResult);
+        Mockito.when(volumeService.copyVolume(sourceVolume, destStore)).thenReturn(copyFuture);
+        Mockito.when(snapshotDaoMock.listByVolumeId(Mockito.anyLong())).thenReturn(new ArrayList<>());
+
+        if (vmId != null) {
+            VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+            Mockito.when(vm.getHostId()).thenReturn(hostId);
+            Mockito.when(vmInstanceDaoMock.findById(vmId)).thenReturn(vm);
+        }
+        if (hostId != null) {
+            Mockito.when(hostDaoMock.findById(hostId)).thenReturn(Mockito.mock(HostVO.class));
+        }
+
+        return volumeOrchestrator.migrateVolume(volume, destPool);
+    }
+
+    @Test
+    public void testMigrateVolumeGrantsAccessToTheHostOfTheVm() throws Exception {
+        Volume migratedVolume = runMigrateVolume(4L, 5L, mockStoreWithGrantAccessRequirement(true));
+
+        Assert.assertNotNull(migratedVolume);
+        Mockito.verify(volumeService, Mockito.times(1))
+                .grantAccess(Mockito.any(DataObject.class), Mockito.any(Host.class), Mockito.any(DataStore.class));
+    }
+
+    @Test
+    public void testMigrateVolumeDoesNotGrantAccessWhenTheDriverDoesNotRequireIt() throws Exception {
+        runMigrateVolume(4L, 5L, mockStoreWithGrantAccessRequirement(false));
+
+        Mockito.verify(volumeService, Mockito.never())
+                .grantAccess(Mockito.any(DataObject.class), Mockito.any(Host.class), Mockito.any(DataStore.class));
+    }
+
+    @Test
+    public void testMigrateVolumeDoesNotGrantAccessForADetachedVolume() throws Exception {
+        runMigrateVolume(null, null, Mockito.mock(PrimaryDataStore.class));
+
+        Mockito.verify(volumeService, Mockito.never())
+                .grantAccess(Mockito.any(DataObject.class), Mockito.any(Host.class), Mockito.any(DataStore.class));
+    }
+
+    @Test
+    public void testMigrateVolumeDoesNotGrantAccessWhenTheVmIsStopped() throws Exception {
+        runMigrateVolume(4L, null, Mockito.mock(PrimaryDataStore.class));
+
+        Mockito.verify(volumeService, Mockito.never())
+                .grantAccess(Mockito.any(DataObject.class), Mockito.any(Host.class), Mockito.any(DataStore.class));
+    }
+
+    @Test(expected = StorageAccessException.class)
+    public void testMigrateVolumeThrowsStorageAccessExceptionWhenTheGrantFails() throws Exception {
+        Mockito.doThrow(CloudRuntimeException.class).when(volumeService)
+                .grantAccess(Mockito.any(DataObject.class), Mockito.any(Host.class), Mockito.any(DataStore.class));
+
+        runMigrateVolume(4L, 5L, mockStoreWithGrantAccessRequirement(true));
     }
 
     @Test
