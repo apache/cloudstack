@@ -25,7 +25,6 @@ import com.cloud.kubernetes.cluster.dao.KubernetesClusterDetailsDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterVmMapDao;
 import com.cloud.kubernetes.cluster.utils.KubernetesClusterUtil;
 import com.cloud.kubernetes.version.KubernetesSupportedVersion;
-import com.cloud.kubernetes.cluster.utils.KubernetesClusterUtil;
 import com.cloud.network.dao.IPAddressDao;
 import com.cloud.network.dao.IPAddressVO;
 import com.cloud.network.rules.FirewallRule;
@@ -353,6 +352,9 @@ public class KubernetesClusterUpgradeWorkerTest {
                     ArgumentMatchers.any(), ArgumentMatchers.any(),
                     ArgumentMatchers.eq("sudo /opt/bin/autoscale-kube-cluster -i cluster-uuid -e -M 5 -m 1"),
                     ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt()), Mockito.times(2));
+        }
+    }
+
     private static final String SSH_IP = "203.0.113.10";
     private static final long SSH_IP_ID = 5L;
 

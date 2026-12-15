@@ -28,9 +28,7 @@ import com.cloud.kubernetes.cluster.KubernetesClusterVO;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDao;
 import com.cloud.kubernetes.cluster.KubernetesClusterVmMapVO;
 import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
-import com.cloud.kubernetes.cluster.KubernetesClusterVO;
 import com.cloud.kubernetes.cluster.utils.KubernetesClusterUtil;
-import com.cloud.kubernetes.cluster.dao.KubernetesClusterDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterVmMapDao;
 import com.cloud.network.dao.NetworkDao;
 import com.cloud.user.dao.AccountDao;
@@ -46,7 +44,6 @@ import com.cloud.utils.ssh.SshHelper;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.UserVmManager;
 import com.cloud.vm.UserVmService;
-import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
@@ -75,7 +72,6 @@ import java.util.Date;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.LongSupplier;
-import java.util.Map;
 
 import static com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClusterNodeType.CONTROL;
 import static com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClusterNodeType.DEFAULT;
@@ -734,6 +730,8 @@ public class KubernetesClusterScaleWorkerTest {
     @Test
     public void getKubernetesNodesIsNullWhenNoNodeIsListed() {
         Assert.assertNull(listNodes(new Pair<>(true, "")));
+    }
+
     private KubernetesClusterVmMapVO mockWorkerVmMap(long vmId, VirtualMachine.State state) {
         KubernetesClusterVmMapVO vmMap = Mockito.mock(KubernetesClusterVmMapVO.class);
         Mockito.lenient().when(vmMap.isExternalNode()).thenReturn(false);
@@ -876,6 +874,8 @@ public class KubernetesClusterScaleWorkerTest {
             util.verify(() -> KubernetesClusterUtil.isKubernetesClusterNodeReady(Mockito.any(), Mockito.any(), Mockito.anyInt(),
                     Mockito.any(), Mockito.any(), Mockito.anyString(), Mockito.anyLong(), Mockito.anyInt()), Mockito.never());
         }
+    }
+
     private UserVmVO mockNodeVm(String hostName) {
         UserVmVO vm = Mockito.mock(UserVmVO.class);
         Mockito.when(vm.getHostName()).thenReturn(hostName);
@@ -1211,7 +1211,13 @@ public class KubernetesClusterScaleWorkerTest {
         KubernetesClusterVmMapVO workerMap = mockNodeVmMap(102L, 202L, "node-2");
         Mockito.when(userVmManager.expunge(Mockito.any())).thenReturn(true);
         // Not a CloudRuntimeException, after every node has been removed
-        Mockito.when(clusterManager.isDirectAccess(Mockito.any())).thenThrow(new IllegalStateException("network gone"));
+        Network isolatedNetwork = Mockito.mock(Network.class);
+        Mockito.when(isolatedNetwork.getVpcId()).thenReturn(null);
+        ReflectionTestUtils.setField(spy, "network", isolatedNetwork);
+        com.cloud.network.IpAddress sshIp = Mockito.mock(com.cloud.network.IpAddress.class);
+        Mockito.doReturn(sshIp).when(spy).getNodeSshIp();
+        Mockito.doReturn(Collections.emptyList()).when(spy).listNodeSshPortForwardingRules(Mockito.eq(sshIp), Mockito.anyLong());
+        Mockito.doThrow(new IllegalStateException("network gone")).when(spy).shrinkNodeSshFirewallRule(sshIp);
 
         Assert.assertThrows(IllegalStateException.class, () -> spy.removeNodesFromCluster(Arrays.asList(controlMap, workerMap)));
 
@@ -1407,11 +1413,13 @@ public class KubernetesClusterScaleWorkerTest {
         KubernetesClusterScaleWorker scaleWorker = new KubernetesClusterScaleWorker(kubernetesCluster, offeringMap, clusterSize,
                 null, autoscalingEnabled, minSize, maxSize, clusterManager);
         scaleWorker.serviceOfferingDao = serviceOfferingDao;
+        scaleWorker.kubernetesClusterDao = kubernetesClusterDao;
         scaleWorker = Mockito.spy(scaleWorker);
         Mockito.doNothing().when(scaleWorker).init();
+        Mockito.lenient().doNothing().when(scaleWorker).validateAndSyncWorkerNodeCount();
         Mockito.lenient().doReturn(clusterOfferingId).when(scaleWorker).getExistingOfferingIdForNodeType(Mockito.any(), Mockito.any());
         Mockito.lenient().doReturn(workerOfferingId).when(scaleWorker).getExistingOfferingIdForNodeType(WORKER, kubernetesCluster);
-        Mockito.doReturn(true).when(scaleWorker).stateTransitTo(Mockito.anyLong(), Mockito.any());
+        Mockito.lenient().doReturn(true).when(scaleWorker).stateTransitTo(Mockito.anyLong(), Mockito.any());
         Mockito.lenient().doNothing().when(scaleWorker).scaleKubernetesClusterSize(Mockito.any());
         Mockito.lenient().doNothing().when(scaleWorker).scaleKubernetesClusterOffering(Mockito.any(), Mockito.any(), Mockito.anyBoolean(), Mockito.anyBoolean());
         Mockito.lenient().doReturn(true).when(scaleWorker).autoscaleCluster(Mockito.anyBoolean(), Mockito.any(), Mockito.any());
@@ -1468,6 +1476,7 @@ public class KubernetesClusterScaleWorkerTest {
         KubernetesCluster cluster = Mockito.mock(KubernetesCluster.class);
         Mockito.when(cluster.getControlNodeCount()).thenReturn(controlNodeCount);
         KubernetesClusterScaleWorker worker = new KubernetesClusterScaleWorker(cluster, new java.util.HashMap<>(), newSize, null, false, null, null, clusterManager);
+        worker.vmInstanceDao = vmInstanceDao;
         KubernetesClusterScaleWorker spyWorker = Mockito.spy(worker);
         Mockito.doReturn(vmMaps).when(spyWorker).getKubernetesClusterVMMaps();
         return spyWorker.getWorkerNodesToRemove();
