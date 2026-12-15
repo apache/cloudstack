@@ -1006,6 +1006,12 @@ class TestRouterServices(cloudstackTestCase):
         self.assertEqual(controlIp, router.linklocalip, "linklocalip should be the control NIC's IP")
         self.addCleanup(self.rebootRouterIfControlIpMissing, router.id)
 
+        def listControlIpAlertIds():
+            alerts = Alert.list(self.apiclient, keyword="%s lost its control IP" % router.name)
+            return set(alert.id for alert in alerts) if isinstance(alerts, list) else set()
+
+        earlierAlertIds = listControlIpAlertIds()
+
         self.debug("Releasing control IP %s of router %s as a forced stop would" % (controlIp, router.id))
         self.releaseControlNicLikeForcedStop(routerDbId, hostDbId, controlNicId)
 
@@ -1016,8 +1022,8 @@ class TestRouterServices(cloudstackTestCase):
             return routers[0].state == "Running" and bool(routers[0].linklocalip), routers[0]
 
         def controlIpAlertSent():
-            alerts = Alert.list(self.apiclient, keyword="%s lost its control IP" % router.name)
-            return isinstance(alerts, list) and len(alerts) > 0, alerts
+            newAlertIds = listControlIpAlertIds() - earlierAlertIds
+            return len(newAlertIds) > 0, newAlertIds
 
         alerted, _ = wait_until(10, 60, controlIpAlertSent)
         self.assertTrue(alerted,
