@@ -80,7 +80,7 @@ If you use AI to submit an issue of any kind (bug report, improvement, feature i
 
 Review and verify AI output before you submit it. You are responsible for the accuracy of what you submit, and for making sure it compiles, passes the tests and actually addresses the issue. Please mention in the issue or pull request that AI tools were used.
 
-Issues or pull requests that are clearly AI-generated but lack these elements may be closed or put on hold until they are completed.
+Maintainers may ask for missing information on any issue or pull request, and put it on hold until it is added. A valid bug report stays open even without a patch. 
 
 ## Fork the code
 
