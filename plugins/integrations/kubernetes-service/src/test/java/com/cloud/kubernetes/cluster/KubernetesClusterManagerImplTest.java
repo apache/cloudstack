@@ -60,7 +60,6 @@ import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.Ip;
 import com.cloud.utils.Ternary;
-import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.NetUtils;
 import com.cloud.vm.NicVO;
 import com.cloud.vm.VMInstanceVO;
@@ -158,8 +157,6 @@ public class KubernetesClusterManagerImplTest {
 
     @Mock
     private IPAddressDao ipAddressDao;
-    @Mock
-    private NicDao nicDao;
     @Mock
     private ProjectManager projectManager;
 
@@ -1161,6 +1158,8 @@ public class KubernetesClusterManagerImplTest {
     public void testValidateKubernetesClusterStateForScaleUpgrading() {
         KubernetesClusterVO cluster = mockClusterForScaleState(KubernetesCluster.State.Upgrading);
         kubernetesClusterManager.validateKubernetesClusterStateForScale(cluster, 3L, null, null, null, null, null, null);
+    }
+
     private KubernetesCluster mockClusterForUpgradeRetry(String... nodeVersions) {
         KubernetesCluster cluster = Mockito.mock(KubernetesCluster.class);
         Mockito.when(cluster.getId()).thenReturn(1L);

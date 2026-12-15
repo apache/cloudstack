@@ -16,6 +16,8 @@
 // under the License.
 package com.cloud.kubernetes.cluster.actionworkers;
 
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 
@@ -49,11 +51,9 @@ import com.cloud.utils.net.Ip;
 
 @RunWith(MockitoJUnitRunner.class)
 public class KubernetesClusterAddWorkerTest {
-
     private static final long IP_ID = 10L;
     private static final long VM_ID = 20L;
     private static final int SSH_PORT = 2224;
-
     @Mock
     private KubernetesClusterManagerImpl kubernetesClusterManager;
     @Mock
@@ -72,8 +72,8 @@ public class KubernetesClusterAddWorkerTest {
     private IpAddress publicIp;
     @Mock
     private KubernetesClusterVmMapDao kubernetesClusterVmMapDao;
-
     private KubernetesClusterAddWorker worker;
+    private static final int START = KubernetesClusterActionWorker.CLUSTER_NODES_DEFAULT_START_SSH_PORT;
 
     @Before
     public void setUp() {
@@ -85,7 +85,7 @@ public class KubernetesClusterAddWorkerTest {
         worker.kubernetesClusterVmMapDao = kubernetesClusterVmMapDao;
         Mockito.lenient().when(publicIp.getAddress()).thenReturn(new Ip("192.0.2.10"));
         Mockito.when(publicIp.getId()).thenReturn(IP_ID);
-        Mockito.when(network.getVpcId()).thenReturn(null);
+        Mockito.lenient().when(network.getVpcId()).thenReturn(null);
     }
 
     private PortForwardingRuleVO pfRule(long id, long ipId, int sourcePort, int destPort) {
@@ -174,7 +174,9 @@ public class KubernetesClusterAddWorkerTest {
 
     private KubernetesClusterAddWorker spyForSetup() {
         mockNodeCounts();
-        return Mockito.spy(worker);
+        KubernetesClusterAddWorker spy = Mockito.spy(worker);
+        Mockito.doReturn(SSH_PORT).when(spy).getFreeNodeSshPort(network, publicIp);
+        return spy;
     }
 
     @Test
@@ -406,155 +408,6 @@ public class KubernetesClusterAddWorkerTest {
 
         Assert.assertTrue(e.getMessage().contains("uuid-1 (PortForwarding, ports 2224-2224)"));
         Mockito.verifyNoInteractions(rulesService, firewallService);
-    }
-
-import com.cloud.kubernetes.cluster.KubernetesCluster;
-import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
-import com.cloud.network.IpAddress;
-import com.cloud.utils.Pair;
-import com.cloud.utils.net.Ip;
-import com.cloud.utils.ssh.SshHelper;
-import com.cloud.uservm.UserVm;
-import org.junit.Assert;
-import org.junit.Before;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.mockito.ArgumentMatchers;
-import org.mockito.Mock;
-import org.mockito.MockedStatic;
-import org.mockito.Mockito;
-import org.mockito.junit.MockitoJUnitRunner;
-
-import java.io.File;
-
-@RunWith(MockitoJUnitRunner.class)
-public class KubernetesClusterAddWorkerTest {
-
-    @Mock
-    private KubernetesCluster kubernetesCluster;
-    @Mock
-    private KubernetesClusterManagerImpl clusterManager;
-    @Mock
-    private UserVm userVm;
-    @Mock
-    private IpAddress publicIp;
-
-    private final File pkFile = new File("/dev/null");
-    private KubernetesClusterAddWorker worker;
-
-    @Before
-    public void setUp() {
-        worker = Mockito.spy(new KubernetesClusterAddWorker(kubernetesCluster, clusterManager));
-        Mockito.doReturn("cloud").when(worker).getControlNodeLoginUser();
-        Mockito.when(publicIp.getAddress()).thenReturn(new Ip("10.1.1.1"));
-        Mockito.when(userVm.getUuid()).thenReturn("vm-uuid");
-    }
-
-    @Test
-    public void getNodeProvisioningResetCommandClearsMarkerAndKubeadmState() {
-        Assert.assertEquals("sudo rm -rf /var/lib/cloud/instances/vm-uuid/sem/* && sudo rm -f /home/cloud/success && " +
-                "{ sudo systemctl stop deploy-kube-system 2>/dev/null; " +
-                "sudo umount /mnt/k8sdisk 2>/dev/null; mountpoint -q /mnt/k8sdisk || sudo rm -rf /mnt/k8sdisk; sudo rm -rf /aux-dwnld; " +
-                "sudo systemctl disable --now kubelet 2>/dev/null; " +
-                "if PATH=$PATH:/opt/bin command -v kubeadm >/dev/null; then " +
-                "sudo env PATH=$PATH:/opt/bin kubeadm reset -f; fi; }",
-                worker.getNodeProvisioningResetCommand(userVm));
-    }
-
-    private MockedStatic<SshHelper> mockSsh() {
-        return Mockito.mockStatic(SshHelper.class);
-    }
-
-    private void verifyResetCommandRun(MockedStatic<SshHelper> sshHelper) {
-        String command = worker.getNodeProvisioningResetCommand(userVm);
-        sshHelper.verify(() -> SshHelper.sshExecute(ArgumentMatchers.eq("10.1.1.1"), ArgumentMatchers.eq(2222),
-                ArgumentMatchers.eq("cloud"), ArgumentMatchers.eq(pkFile), ArgumentMatchers.isNull(),
-                ArgumentMatchers.eq(command),
-                ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt()));
-    }
-
-    @Test
-    public void resetNodeProvisioningStateRunsResetCommand() {
-        try (MockedStatic<SshHelper> sshHelper = mockSsh()) {
-            sshHelper.when(() -> SshHelper.sshExecute(ArgumentMatchers.anyString(), ArgumentMatchers.anyInt(), ArgumentMatchers.any(),
-                    ArgumentMatchers.any(), ArgumentMatchers.any(), ArgumentMatchers.anyString(),
-                    ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt())).thenReturn(new Pair<>(true, ""));
-            worker.resetNodeProvisioningState(userVm, publicIp, pkFile, 2222);
-            verifyResetCommandRun(sshHelper);
-        }
-    }
-
-    @Test
-    public void resetNodeProvisioningStateToleratesUnreachableNode() {
-        try (MockedStatic<SshHelper> sshHelper = mockSsh()) {
-            sshHelper.when(() -> SshHelper.sshExecute(ArgumentMatchers.anyString(), ArgumentMatchers.anyInt(), ArgumentMatchers.any(),
-                    ArgumentMatchers.any(), ArgumentMatchers.any(), ArgumentMatchers.anyString(),
-                    ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt())).thenThrow(new RuntimeException("unreachable"));
-            worker.resetNodeProvisioningState(userVm, publicIp, pkFile, 2222);
-            verifyResetCommandRun(sshHelper);
-        }
-    }
-
-    @Test
-    public void resetNodeProvisioningStateToleratesCommandFailure() {
-        try (MockedStatic<SshHelper> sshHelper = mockSsh()) {
-            sshHelper.when(() -> SshHelper.sshExecute(ArgumentMatchers.anyString(), ArgumentMatchers.anyInt(), ArgumentMatchers.any(),
-                    ArgumentMatchers.any(), ArgumentMatchers.any(), ArgumentMatchers.anyString(),
-                    ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt())).thenReturn(new Pair<>(false, "kubeadm failed"));
-            worker.resetNodeProvisioningState(userVm, publicIp, pkFile, 2222);
-            verifyResetCommandRun(sshHelper);
-        }
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.List;
-
-import org.junit.Assert;
-import org.junit.Before;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.mockito.Mock;
-import org.mockito.Mockito;
-import org.mockito.junit.MockitoJUnitRunner;
-import org.springframework.test.util.ReflectionTestUtils;
-
-import com.cloud.kubernetes.cluster.KubernetesCluster;
-import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
-import com.cloud.kubernetes.cluster.KubernetesClusterVmMapVO;
-import com.cloud.kubernetes.cluster.dao.KubernetesClusterVmMapDao;
-import com.cloud.network.IpAddress;
-import com.cloud.network.Network;
-import com.cloud.network.dao.FirewallRulesDao;
-import com.cloud.network.rules.FirewallRule;
-import com.cloud.network.rules.FirewallRuleVO;
-
-@RunWith(MockitoJUnitRunner.class)
-public class KubernetesClusterAddWorkerTest {
-
-    private static final long IP_ID = 10L;
-    private static final int START = KubernetesClusterActionWorker.CLUSTER_NODES_DEFAULT_START_SSH_PORT;
-
-    @Mock
-    private KubernetesClusterManagerImpl kubernetesClusterManager;
-    @Mock
-    private KubernetesCluster kubernetesCluster;
-    @Mock
-    private FirewallRulesDao firewallRulesDao;
-    @Mock
-    private Network network;
-    @Mock
-    private KubernetesClusterVmMapDao kubernetesClusterVmMapDao;
-    @Mock
-    private IpAddress publicIp;
-
-    private KubernetesClusterAddWorker worker;
-
-    @Before
-    public void setUp() {
-        worker = new KubernetesClusterAddWorker(kubernetesCluster, kubernetesClusterManager);
-        ReflectionTestUtils.setField(worker, "firewallRulesDao", firewallRulesDao);
-        worker.kubernetesClusterVmMapDao = kubernetesClusterVmMapDao;
-        Mockito.when(publicIp.getId()).thenReturn(IP_ID);
-        Mockito.lenient().when(network.getVpcId()).thenReturn(null);
     }
 
     private FirewallRuleVO rule(FirewallRule.Purpose purpose, Integer start, Integer end) {

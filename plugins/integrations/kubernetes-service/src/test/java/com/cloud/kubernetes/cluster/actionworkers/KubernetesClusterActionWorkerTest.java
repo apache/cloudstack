@@ -23,15 +23,8 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import java.util.List;
 import java.util.Map;
-import java.util.List;
-import java.io.IOException;
-import java.util.Arrays;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.Base64;
-import java.util.List;
 import java.util.UUID;
 import java.util.zip.GZIPInputStream;
 
@@ -72,19 +65,9 @@ import com.cloud.network.rules.dao.PortForwardingRulesDao;
 import com.cloud.uservm.UserVm;
 import com.cloud.utils.Pair;
 import com.cloud.utils.net.Ip;
-import com.cloud.uservm.UserVm;
-import com.cloud.utils.Pair;
-import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.ssh.SshHelper;
 import com.cloud.vm.UserVmVO;
 import com.cloud.network.rules.FirewallRule;
-import com.cloud.network.rules.PortForwardingRuleVO;
-import com.cloud.network.rules.dao.PortForwardingRulesDao;
-import com.cloud.uservm.UserVm;
-import com.cloud.utils.Pair;
-import com.cloud.utils.exception.CloudRuntimeException;
-import com.cloud.utils.net.Ip;
-import com.cloud.vm.UserVmVO;
 import com.cloud.vm.dao.UserVmDao;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -110,9 +93,14 @@ public class KubernetesClusterActionWorkerTest {
 
     @Mock
     PortForwardingRulesDao portForwardingRulesDao;
+
+    @Mock
     ConfigurationDao configurationDao;
-    KubernetesCluster kubernetesCluster;
+
+    @Mock
     UserVmDao userVmDao;
+
+    KubernetesCluster kubernetesCluster;
 
     KubernetesClusterActionWorker actionWorker = null;
 
@@ -129,6 +117,8 @@ public class KubernetesClusterActionWorkerTest {
         actionWorker = new KubernetesClusterActionWorker(kubernetesCluster, kubernetesClusterManager);
         actionWorker.ipAddressDao = ipAddressDao;
         actionWorker.portForwardingRulesDao = portForwardingRulesDao;
+        actionWorker.configurationDao = configurationDao;
+        actionWorker.userVmDao = userVmDao;
     }
 
     private KubernetesClusterActionWorker joinIpWorker(String printedIp) {
@@ -204,12 +194,6 @@ public class KubernetesClusterActionWorkerTest {
         worker.joinToken = "abcdef.0123456789abcdef";
         worker.deleteJoinToken();
         Assert.assertNull(worker.joinToken);
-    }
-
-        actionWorker.configurationDao = configurationDao;
-    }
-
-        actionWorker.userVmDao = userVmDao;
     }
 
     @Test
@@ -370,6 +354,8 @@ public class KubernetesClusterActionWorkerTest {
         actionWorker.transitToOperationState(KubernetesCluster.Event.ScaleUpRequested);
         Assert.assertFalse(actionWorker.stateTransitTo(DEFAULT_ID, KubernetesCluster.Event.CreateFailed));
         Assert.assertTrue(actionWorker.stateTransitTo(DEFAULT_ID, KubernetesCluster.Event.OperationFailed));
+    }
+
     private UserVm mockNodeVm() {
         UserVm vm = Mockito.mock(UserVm.class);
         Mockito.when(vm.getHostName()).thenReturn("Node-1");
@@ -557,8 +543,10 @@ public class KubernetesClusterActionWorkerTest {
         KubernetesSupportedVersionVO version = Mockito.mock(KubernetesSupportedVersionVO.class);
         Mockito.when(version.getSemanticVersion()).thenReturn("1.33.1");
         Mockito.when(actionWorker.kubernetesCluster.getKubernetesVersionId()).thenReturn(DEFAULT_ID);
-        Mockito.when(actionWorker.kubernetesCluster.getUuid()).thenReturn(UUID.randomUUID().toString());
         Mockito.when(kubernetesSupportedVersionDao.findById(DEFAULT_ID)).thenReturn(version);
+        // the join token and CA hash are filled in with the version
+        actionWorker.joinToken = "abcdef.0123456789abcdef";
+        actionWorker.joinCaCertHash = "sha256:" + "ab".repeat(32);
         KubernetesClusterActionWorker worker = Mockito.spy(actionWorker);
         String template = IOUtils.toString(getClass().getResourceAsStream("/conf/k8s-node.yml"), StandardCharsets.UTF_8);
         Mockito.doReturn(template).when(worker).readK8sConfigFile("/conf/k8s-node.yml");
@@ -1001,9 +989,12 @@ public class KubernetesClusterActionWorkerTest {
         for (String template : Arrays.asList("k8s-node.yml", "k8s-control-node.yml", "k8s-control-node-add.yml")) {
             String config = actionWorker.updateKubeConfigWithRegistryDetails(actionWorker.readResourceFile("conf/" + template));
             Assert.assertTrue(template, config.contains("  - sed -i 's/SystemdCgroup = false/SystemdCgroup = true/g' /etc/containerd/config.toml\n" +
-                    "  - bash -x /opt/bin/setup-containerd\n"));
-            Assert.assertTrue(template, config.contains("url='http://registry.example:5000'"));
+                    "  - bash /opt/bin/setup-containerd\n"));
+            Assert.assertTrue(template, config.contains("url=$(echo 'aHR0cDovL3JlZ2lzdHJ5LmV4YW1wbGU6NTAwMA==' | base64 -d)"));
             Assert.assertTrue(template, config.contains("\"dXNlcjpwYXNz\" >> \"$config\""));
+        }
+    }
+
     private static final String REGISTRY_URL = "https://registry.example.com:5000/p'$(x)&y";
     private static final String REGISTRY_USERNAME = "fake\"user";
     private static final String REGISTRY_PASSWORD = "fake{{pass}}{% if %}'\"\\: $(x)\nline";
@@ -1031,7 +1022,7 @@ public class KubernetesClusterActionWorkerTest {
             Assert.assertFalse(template, config.contains("{{registry."));
             Assert.assertTrue(template, config.contains("url=$(echo '" + encode(REGISTRY_URL) + "' | base64 -d)"));
             Assert.assertTrue(template, config.contains("host=$(echo '" + encode("registry.example.com:5000/p'$(x)&y") + "' | base64 -d)"));
-            Assert.assertTrue(template, config.contains("auth = \\\"" + encode(REGISTRY_USERNAME + ":" + REGISTRY_PASSWORD) + "\\\""));
+            Assert.assertTrue(template, config.contains("\"$auth_table\" \"" + encode(REGISTRY_USERNAME + ":" + REGISTRY_PASSWORD) + "\" >> \"$config\""));
         }
     }
 
