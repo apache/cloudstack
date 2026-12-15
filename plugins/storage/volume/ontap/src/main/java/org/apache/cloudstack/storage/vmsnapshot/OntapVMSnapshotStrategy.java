@@ -1023,13 +1023,13 @@ public class OntapVMSnapshotStrategy extends StorageVMSnapshotStrategy {
      * </ul>
      *
      * @param volumeId   the CloudStack volume ID
-     * @param protocol   the storage protocol (e.g. "NFS3", "ISCSI")
+     * @param protocol   the storage protocol (e.g. "NFS3", "ISCSI", "FC")
      * @param poolDetails storage pool detail map (used for fall-back lookups)
      * @return the volume path relative to the FlexVolume root
      */
     String resolveVolumePathOnOntap(Long volumeId, String protocol, Map<String, String> poolDetails) {
-        if (ProtocolType.ISCSI.name().equalsIgnoreCase(protocol)) {
-            // iSCSI – the LUN's ONTAP name is stored as a volume detail
+        if (ProtocolType.ISCSI.name().equalsIgnoreCase(protocol) || ProtocolType.FC.name().equalsIgnoreCase(protocol)) {
+            // iSCSI and FC (both LUN-based) – the LUN's ONTAP name is stored as a volume detail
             VolumeDetailVO lunDetail = volumeDetailsDao.findDetail(volumeId, OntapStorageConstants.LUN_DOT_NAME);
             if (lunDetail == null || lunDetail.getValue() == null || lunDetail.getValue().isEmpty()) {
                 throw new CloudRuntimeException(

@@ -37,7 +37,10 @@ import com.cloud.dc.dao.ClusterDao;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.dc.ClusterVO;
+import com.cloud.host.DetailVO;
+import com.cloud.host.Host;
 import com.cloud.host.HostVO;
+import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.resource.ResourceManager;
 import com.cloud.storage.Storage;
 import com.cloud.storage.StorageManager;
@@ -1797,6 +1800,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
         @Mock private ResourceManager _resourceMgr;
         @Mock private StorageManager _storageMgr;
         @Mock private StoragePoolDetailsDao storagePoolDetailsDao;
+        @Mock private HostDetailsDao hostDetailsDao;
         @Mock private PrimaryDataStoreDetailsDao _datastoreDetailsDao;
         @Mock private PrimaryDataStoreDao storagePoolDao;
         @Mock private AlertManager _alertMgr;
@@ -2064,6 +2068,48 @@ public class OntapPrimaryDatastoreLifecycleTest {
             verify(_dataStoreHelper).attachCluster(dataStore);
         }
 
+        private HostVO fcHost(long id, String name, String persistedWwpns) {
+            HostVO host = mock(HostVO.class);
+            when(host.getId()).thenReturn(id);
+            when(host.getName()).thenReturn(name);
+            when(hostDetailsDao.findDetail(id, Host.HOST_FC_WWPNS))
+                    .thenReturn(persistedWwpns == null ? null : new DetailVO(id, Host.HOST_FC_WWPNS, persistedWwpns));
+            return host;
+        }
+
+        @Test
+        void attachClusterWithFcConnectsEveryHostAndNeverCreatesAnExportPolicy() throws Exception {
+            poolDetails.put(OntapStorageConstants.PROTOCOL, "FC");
+            List<HostVO> hosts = Arrays.asList(
+                    fcHost(1L, "fc-ok", "10:00:00:00:c9:aa:bb:01"),
+                    fcHost(2L, "fc-not-reported-yet", null),
+                    fcHost(3L, "fc-malformed", "10:00:00:00:c9:aa"));
+
+            assertTrue(attachClusterWith(hosts));
+
+            verify(storageStrategy, never()).createAccessGroup(any());
+            verify(_storageMgr, times(3)).connectHostToSharedPool(any(), anyLong());
+            verify(_dataStoreHelper).attachCluster(dataStore);
+        }
+
+        @Test
+        void attachZoneWithFcConnectsHostsWithValidWwpns() throws Exception {
+            poolDetails.put(OntapStorageConstants.PROTOCOL, "FC");
+            List<HostVO> hosts = new ArrayList<>();
+            hosts.add(fcHost(1L, "fc-ok", "10:00:00:00:c9:aa:bb:01,10:00:00:00:c9:aa:bb:02"));
+            when(_resourceMgr.getEligibleUpAndEnabledHostsInZoneForStorageConnection(any(), anyLong(), any())).thenReturn(hosts);
+            when(_storageMgr.connectHostToSharedPool(any(), anyLong())).thenReturn(true);
+
+            try (MockedStatic<OntapStorageUtils> utils = mockStatic(OntapStorageUtils.class)) {
+                utils.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any())).thenReturn(storageStrategy);
+                assertTrue(lifecycle.attachZone(dataStore, zoneScope, Hypervisor.HypervisorType.KVM));
+            }
+
+            verify(storageStrategy, never()).createAccessGroup(any());
+            verify(_storageMgr).connectHostToSharedPool(hosts.get(0), POOL_ID);
+            verify(_dataStoreHelper).attachZone(dataStore, Hypervisor.HypervisorType.KVM);
+        }
+
         @Test
         void attachClusterWithNfsUsesStorageIpThenPrivateIpAndSkipsHostsWithoutAddress() throws Exception {
             List<HostVO> hosts = Arrays.asList(
@@ -2205,6 +2251,20 @@ public class OntapPrimaryDatastoreLifecycleTest {
             assertEquals(com.cloud.storage.Storage.StoragePoolType.OntapiSCSI, p.getType());
             assertEquals("iqn.1992-08.com.netapp:sn.abc", p.getPath());
             assertEquals(OntapStorageConstants.ISCSI_PORT, p.getPort());
+            assertEquals("10.1.1.1", p.getHost());
+        }
+
+        @Test
+        void initializeBuildsFcPoolParametersWithTheOntapFcTargetPath() {
+            when(storageStrategy.getStoragePath()).thenReturn("10:00:00:00:c9:aa:bb:01");
+            Map<String, Object> infos = dsInfos();
+            detailsOf(infos).put(OntapStorageConstants.PROTOCOL, "FC");
+
+            PrimaryDataStoreParameters p = initializeAndCaptureParameters(infos);
+
+            assertEquals(com.cloud.storage.Storage.StoragePoolType.OntapFC, p.getType());
+            assertEquals("10:00:00:00:c9:aa:bb:01", p.getPath());
+            assertEquals(OntapStorageConstants.FC_PORT, p.getPort());
             assertEquals("10.1.1.1", p.getHost());
         }
 

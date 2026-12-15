@@ -21,11 +21,8 @@ package org.apache.cloudstack.storage.service;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 import javax.inject.Inject;
 
@@ -930,19 +927,7 @@ public class UnifiedSANStrategy extends SANStrategy {
                 return Collections.emptyList();
             }
             DetailVO detail = hostDetailsDao.findDetail(host.getId(), Host.HOST_FC_WWPNS);
-            if (detail == null || detail.getValue() == null || detail.getValue().trim().isEmpty()) {
-                return Collections.emptyList();
-            }
-            Set<String> wwpns = new LinkedHashSet<>();
-            for (String token : detail.getValue().split(OntapStorageConstants.COMMA)) {
-                String trimmed = token.trim().toLowerCase(Locale.ROOT);
-                if (!trimmed.matches(OntapStorageConstants.WWPN_REGEX)) {
-                    logger.warn("Invalid FC WWPN [{}] for host [{}]", token, host.getUuid());
-                    return Collections.emptyList();
-                }
-                wwpns.add(trimmed);
-            }
-            return new ArrayList<>(wwpns);
+            return OntapStorageUtils.parseFcWwpns(detail == null ? null : detail.getValue());
         }
         return Collections.emptyList();
     }

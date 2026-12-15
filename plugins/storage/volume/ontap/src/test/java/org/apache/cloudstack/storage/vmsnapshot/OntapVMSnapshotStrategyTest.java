@@ -787,6 +787,25 @@ class OntapVMSnapshotStrategyTest {
     }
 
     @Test
+    void testResolveVolumePathOnOntap_FC_ReturnsLunName() {
+        VolumeDetailVO lunDetail = mock(VolumeDetailVO.class);
+        when(lunDetail.getValue()).thenReturn("/vol/vol1/lun_fc_301");
+        when(volumeDetailsDao.findDetail(VOLUME_ID_1, OntapStorageConstants.LUN_DOT_NAME)).thenReturn(lunDetail);
+
+        String path = strategy.resolveVolumePathOnOntap(VOLUME_ID_1, "FC", new HashMap<>());
+
+        assertEquals("/vol/vol1/lun_fc_301", path);
+    }
+
+    @Test
+    void testResolveVolumePathOnOntap_FC_NoLunDetail_ThrowsException() {
+        when(volumeDetailsDao.findDetail(VOLUME_ID_1, OntapStorageConstants.LUN_DOT_NAME)).thenReturn(null);
+
+        assertThrows(CloudRuntimeException.class,
+                () -> strategy.resolveVolumePathOnOntap(VOLUME_ID_1, "FC", new HashMap<>()));
+    }
+
+    @Test
     void testResolveVolumePathOnOntap_ISCSI_NoLunDetail_ThrowsException() {
         when(volumeDetailsDao.findDetail(VOLUME_ID_1, OntapStorageConstants.LUN_DOT_NAME)).thenReturn(null);
 

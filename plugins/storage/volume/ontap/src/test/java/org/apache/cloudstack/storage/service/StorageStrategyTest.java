@@ -2168,7 +2168,8 @@ public class StorageStrategyTest {
             assertEquals("svm1", query.getValue().get(OntapStorageConstants.NAME));
             assertEquals(OntapStorageConstants.AGGREGATES + OntapStorageConstants.COMMA + OntapStorageConstants.STATE
                     + OntapStorageConstants.COMMA + OntapStorageConstants.NFS_ENABLED + OntapStorageConstants.COMMA
-                    + OntapStorageConstants.ISCSI_ENABLED, query.getValue().get(OntapStorageConstants.FIELDS));
+                    + OntapStorageConstants.ISCSI_ENABLED + OntapStorageConstants.COMMA + OntapStorageConstants.FCP_ENABLED,
+                    query.getValue().get(OntapStorageConstants.FIELDS));
         }
 
         @Test

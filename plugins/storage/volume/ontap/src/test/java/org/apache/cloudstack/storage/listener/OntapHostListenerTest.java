@@ -65,7 +65,10 @@ import com.cloud.agent.api.ModifyStoragePoolCommand;
 import com.cloud.agent.api.StoragePoolInfo;
 import com.cloud.alert.AlertManager;
 import com.cloud.host.HostVO;
+import com.cloud.host.DetailVO;
+import com.cloud.host.Host;
 import com.cloud.host.dao.HostDao;
+import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.storage.Storage.StoragePoolType;
 import com.cloud.storage.StoragePoolHostVO;
@@ -92,6 +95,8 @@ public class OntapHostListenerTest {
     private StoragePoolHostDao storagePoolHostDao;
     @Mock
     private StoragePoolDetailsDao storagePoolDetailsDao;
+    @Mock
+    private HostDetailsDao hostDetailsDao;
 
     @Mock
     private HostVO host;
@@ -388,6 +393,76 @@ public class OntapHostListenerTest {
         }
 
         verify(strategy).updateAccessGroup(any(AccessGroup.class));
+    }
+
+    private ModifyStoragePoolAnswer givenFcAnswer(String reportedWwpns) {
+        ModifyStoragePoolAnswer answer = mock(ModifyStoragePoolAnswer.class);
+        when(answer.getResult()).thenReturn(true);
+        Map<String, String> agentDetails = new HashMap<>();
+        if (reportedWwpns != null) {
+            agentDetails.put(Host.HOST_FC_WWPNS, reportedWwpns);
+        }
+        when(answer.getPoolInfo()).thenReturn(new StoragePoolInfo("uuid", "host", "/path", LOCAL_PATH,
+                StoragePoolType.NetworkFilesystem, 100 * GB, 40 * GB, agentDetails));
+        when(agentMgr.easySend(eq(HOST_ID), any(ModifyStoragePoolCommand.class))).thenReturn(answer);
+        return answer;
+    }
+
+    @Test
+    public void hostConnect_persistsNormalizedFcWwpns_whenProtocolIsFc() {
+        givenReadyToConnect("FC");
+        givenFcAnswer("10:00:00:00:C9:AA:BB:02, 10:00:00:00:c9:aa:bb:01,10:00:00:00:c9:aa:bb:02");
+        when(hostDetailsDao.findDetail(HOST_ID, Host.HOST_FC_WWPNS)).thenReturn(null);
+
+        assertTrue(listener.hostConnect(HOST_ID, POOL_ID));
+
+        verify(hostDetailsDao).persist(HOST_ID, Collections.singletonMap(Host.HOST_FC_WWPNS,
+                "10:00:00:00:c9:aa:bb:02,10:00:00:00:c9:aa:bb:01"));
+    }
+
+    @Test
+    public void hostConnect_refreshesFcWwpns_whenPersistedValueIsStale() {
+        givenReadyToConnect("FC");
+        givenFcAnswer("10:00:00:00:c9:aa:bb:03");
+        when(hostDetailsDao.findDetail(HOST_ID, Host.HOST_FC_WWPNS))
+                .thenReturn(new DetailVO(HOST_ID, Host.HOST_FC_WWPNS, "10:00:00:00:c9:aa:bb:01"));
+
+        assertTrue(listener.hostConnect(HOST_ID, POOL_ID));
+
+        verify(hostDetailsDao).persist(HOST_ID, Collections.singletonMap(Host.HOST_FC_WWPNS, "10:00:00:00:c9:aa:bb:03"));
+    }
+
+    @Test
+    public void hostConnect_doesNotRewriteFcWwpns_whenValueUnchanged() {
+        givenReadyToConnect("FC");
+        givenFcAnswer("10:00:00:00:c9:aa:bb:01");
+        when(hostDetailsDao.findDetail(HOST_ID, Host.HOST_FC_WWPNS))
+                .thenReturn(new DetailVO(HOST_ID, Host.HOST_FC_WWPNS, "10:00:00:00:c9:aa:bb:01"));
+
+        assertTrue(listener.hostConnect(HOST_ID, POOL_ID));
+
+        verify(hostDetailsDao, never()).persist(anyLong(), anyMap());
+    }
+
+    @Test
+    public void hostConnect_leavesFcWwpnsUntouched_whenReportedValueIsMalformed() {
+        givenReadyToConnect("FC");
+        givenFcAnswer("10:00:00:00:c9:aa:bb");
+
+        assertTrue(listener.hostConnect(HOST_ID, POOL_ID));
+
+        verify(hostDetailsDao, never()).persist(anyLong(), anyMap());
+    }
+
+    @Test
+    public void hostConnect_doesNotPersistFcWwpns_forIscsiPool() {
+        givenReadyToConnect("ISCSI");
+        givenFcAnswer("10:00:00:00:c9:aa:bb:01");
+
+        assertTrue(listener.hostConnect(HOST_ID, POOL_ID));
+
+        verify(hostDetailsDao, never()).persist(anyLong(), anyMap());
+        verify(hostDetailsDao, never()).findDetail(anyLong(), anyString());
     }
 
     @Test

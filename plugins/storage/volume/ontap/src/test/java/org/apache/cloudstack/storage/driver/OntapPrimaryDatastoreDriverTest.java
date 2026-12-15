@@ -19,8 +19,10 @@
 package org.apache.cloudstack.storage.driver;
 
 import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.host.DetailVO;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
+import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.storage.DataStoreRole;
 import com.cloud.storage.ResizeVolumePayload;
@@ -152,6 +154,9 @@ class OntapPrimaryDatastoreDriverTest {
 
     @Mock
     private StoragePoolDetailsDao storagePoolDetailsDao;
+
+    @Mock
+    private HostDetailsDao hostDetailsDao;
 
     @Mock
     private PrimaryDataStoreDao storagePoolDao;
@@ -576,7 +581,7 @@ class OntapPrimaryDatastoreDriverTest {
 
     @Test
     void testCreateAsync_KvmUnsupportedProtocol_FailsWithError() {
-        storagePoolDetails.put(OntapStorageConstants.PROTOCOL, "FC");
+        storagePoolDetails.put(OntapStorageConstants.PROTOCOL, "NVMEOF");
 
         when(dataStore.getId()).thenReturn(1L);
         when(dataStore.getName()).thenReturn("ontap-pool");
@@ -591,7 +596,7 @@ class OntapPrimaryDatastoreDriverTest {
         ArgumentCaptor<CreateCmdResult> resultCaptor = ArgumentCaptor.forClass(CreateCmdResult.class);
         verify(createCallback).complete(resultCaptor.capture());
         assertFalse(resultCaptor.getValue().isSuccess());
-        assertTrue(resultCaptor.getValue().getResult().contains("Unsupported protocol [FC]"));
+        assertTrue(resultCaptor.getValue().getResult().contains("Unsupported protocol [NVMEOF]"));
     }
 
     @Test
@@ -1357,6 +1362,174 @@ class OntapPrimaryDatastoreDriverTest {
             verify(sanStrategy).validateInitiatorInAccessGroup(anyString(), anyString(), any(Igroup.class));
             verify(sanStrategy).disableLogicalAccess(any());
         }
+    }
+
+    @Test
+    void testCreateAsync_VolumeWithFC_Success() {
+        storagePoolDetails.put(OntapStorageConstants.PROTOCOL, ProtocolType.FC.name());
+        when(dataStore.getId()).thenReturn(1L);
+        when(dataStore.getName()).thenReturn("ontap-pool");
+        when(volumeInfo.getType()).thenReturn(VOLUME);
+        when(volumeInfo.getId()).thenReturn(100L);
+        when(volumeInfo.getName()).thenReturn("test-volume");
+
+        when(storagePoolDao.findById(1L)).thenReturn(storagePool);
+        lenient().when(storagePool.getId()).thenReturn(1L);
+        lenient().when(storagePool.getName()).thenReturn("vol1");
+        when(storagePool.getPoolType()).thenReturn(Storage.StoragePoolType.OntapFC);
+        when(storagePool.getHypervisor()).thenReturn(Hypervisor.HypervisorType.KVM);
+        when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(storagePoolDetails);
+        when(volumeDao.findById(100L)).thenReturn(volumeVO);
+        when(volumeVO.getId()).thenReturn(100L);
+
+        Lun mockLun = new Lun();
+        mockLun.setName("/vol/vol1/lun-fc1");
+        mockLun.setUuid("lun-fc-uuid-1");
+        CloudStackVolume responseVolume = new CloudStackVolume();
+        responseVolume.setLun(mockLun);
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class, CALLS_REAL_METHODS)) {
+            utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any())).thenReturn(sanStrategy);
+            when(sanStrategy.createCloudStackVolume(any())).thenReturn(responseVolume);
+
+            driver.createAsync(dataStore, volumeInfo, createCallback);
+
+            ArgumentCaptor<CreateCmdResult> resultCaptor = ArgumentCaptor.forClass(CreateCmdResult.class);
+            verify(createCallback).complete(resultCaptor.capture());
+            assertTrue(resultCaptor.getValue().isSuccess());
+            verify(volumeDetailsDao).addDetail(eq(100L), eq(OntapStorageConstants.LUN_DOT_UUID), eq("lun-fc-uuid-1"), eq(false));
+            verify(volumeDetailsDao).addDetail(eq(100L), eq(OntapStorageConstants.LUN_DOT_NAME), eq("/vol/vol1/lun-fc1"), eq(false));
+            verify(volumeVO).setFormat(Storage.ImageFormat.RAW);
+        }
+    }
+
+    @Test
+    void testGetImageFormat_OntapFcPoolIsRaw() throws Exception {
+        java.lang.reflect.Method getImageFormat = OntapPrimaryDatastoreDriver.class.getDeclaredMethod("getImageFormat", StoragePoolVO.class);
+        getImageFormat.setAccessible(true);
+        when(storagePool.getPoolType()).thenReturn(Storage.StoragePoolType.OntapFC);
+
+        assertEquals(Storage.ImageFormat.RAW, getImageFormat.invoke(driver, storagePool));
+    }
+
+    @Test
+    void canCopyOnlyCompatibleOfflineFcVolumes() {
+        VolumeInfo srcVolume = mock(VolumeInfo.class);
+        VolumeInfo destVolume = mock(VolumeInfo.class);
+        DataStore srcStore = mock(DataStore.class);
+        DataStore destStore = mock(DataStore.class);
+        StoragePoolVO srcPool = mock(StoragePoolVO.class);
+        StoragePoolVO destPool = mock(StoragePoolVO.class);
+        Map<String, String> srcDetails = new HashMap<>(Map.of(
+                OntapStorageConstants.PROTOCOL, ProtocolType.FC.name(),
+                OntapStorageConstants.STORAGE_IP, "10.0.0.1",
+                OntapStorageConstants.SVM_UUID, "svm-uuid"));
+        Map<String, String> destDetails = new HashMap<>(srcDetails);
+
+        when(srcVolume.getDataStore()).thenReturn(srcStore);
+        when(destVolume.getDataStore()).thenReturn(destStore);
+        when(srcVolume.getState()).thenReturn(Volume.State.Migrating);
+        when(srcVolume.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
+        when(srcVolume.getPoolId()).thenReturn(1L);
+        when(destVolume.getPoolId()).thenReturn(2L);
+        when(storagePoolDao.findById(1L)).thenReturn(srcPool);
+        when(storagePoolDao.findById(2L)).thenReturn(destPool);
+        when(srcPool.getId()).thenReturn(1L);
+        when(destPool.getId()).thenReturn(2L);
+        when(srcPool.getStorageProviderName()).thenReturn(DataStoreProvider.ONTAP_PLUGIN_NAME);
+        when(destPool.getStorageProviderName()).thenReturn(DataStoreProvider.ONTAP_PLUGIN_NAME);
+        when(srcPool.getPoolType()).thenReturn(Storage.StoragePoolType.OntapFC);
+        when(destPool.getPoolType()).thenReturn(Storage.StoragePoolType.OntapFC);
+        when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(srcDetails);
+        when(storagePoolDetailsDao.listDetailsKeyPairs(2L)).thenReturn(destDetails);
+
+        assertTrue(driver.canCopy(srcVolume, destVolume));
+
+        // Cross-protocol copies (FC to iSCSI) are never offloaded
+        when(destPool.getPoolType()).thenReturn(Storage.StoragePoolType.OntapiSCSI);
+        assertFalse(driver.canCopy(srcVolume, destVolume));
+
+        when(destPool.getPoolType()).thenReturn(Storage.StoragePoolType.OntapFC);
+        destDetails.put(OntapStorageConstants.PROTOCOL, ProtocolType.ISCSI.name());
+        assertFalse(driver.canCopy(srcVolume, destVolume));
+
+        destDetails.put(OntapStorageConstants.PROTOCOL, ProtocolType.FC.name());
+        destDetails.put(OntapStorageConstants.SVM_UUID, "different-svm");
+        assertFalse(driver.canCopy(srcVolume, destVolume));
+    }
+
+    @Test
+    void testRevokeAccess_FCVolume_ValidatesAnyWwpnInIgroup() {
+        storagePoolDetails.put(OntapStorageConstants.PROTOCOL, ProtocolType.FC.name());
+        List<String> hostWwpns = List.of("10:00:00:00:c9:aa:bb:01", "10:00:00:00:c9:aa:bb:02");
+        stubFcRevokeFixture(hostWwpns, "10:00:00:00:c9:aa:bb:01,10:00:00:00:c9:aa:bb:02");
+        when(sanStrategy.validateAnyInitiatorInAccessGroup(eq(hostWwpns), eq("svm1"), any(Igroup.class))).thenReturn(true);
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class, CALLS_REAL_METHODS)) {
+            utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(storagePoolDetails)).thenReturn(sanStrategy);
+            utilityMock.when(() -> OntapStorageUtils.getIgroupName(anyString(), anyString())).thenReturn("igroup1");
+
+            driver.revokeAccess(volumeInfo, host, dataStore);
+
+            verify(sanStrategy).validateAnyInitiatorInAccessGroup(eq(hostWwpns), eq("svm1"), any(Igroup.class));
+            verify(sanStrategy, never()).validateInitiatorInAccessGroup(anyString(), anyString(), any(Igroup.class));
+            verify(sanStrategy).disableLogicalAccess(any());
+        }
+    }
+
+    @Test
+    void testRevokeAccess_FCVolumeWithoutRecordedWwpns_SkipsRevoke() {
+        storagePoolDetails.put(OntapStorageConstants.PROTOCOL, ProtocolType.FC.name());
+        // No host.fc.wwpns detail recorded yet: nothing can be matched in the igroup, so the revoke is skipped.
+        stubFcRevokeFixture(List.of(), null);
+        when(sanStrategy.validateAnyInitiatorInAccessGroup(eq(List.of()), eq("svm1"), any(Igroup.class))).thenReturn(false);
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class, CALLS_REAL_METHODS)) {
+            utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(storagePoolDetails)).thenReturn(sanStrategy);
+            utilityMock.when(() -> OntapStorageUtils.getIgroupName(anyString(), anyString())).thenReturn("igroup1");
+
+            driver.revokeAccess(volumeInfo, host, dataStore);
+
+            verify(sanStrategy, never()).disableLogicalAccess(any());
+        }
+    }
+
+    /**
+     * Shared LUN/igroup fixture for the FC revoke tests. A null {@code persistedWwpns} means the host has no
+     * {@code host.fc.wwpns} detail yet.
+     */
+    private void stubFcRevokeFixture(List<String> hostWwpns, String persistedWwpns) {
+        when(dataStore.getId()).thenReturn(1L);
+        when(volumeInfo.getType()).thenReturn(VOLUME);
+        when(volumeInfo.getId()).thenReturn(100L);
+        when(volumeDao.findById(100L)).thenReturn(volumeVO);
+        when(volumeVO.getId()).thenReturn(100L);
+        when(volumeVO.getName()).thenReturn("test-volume");
+        when(storagePoolDao.findById(1L)).thenReturn(storagePool);
+        when(storagePool.getId()).thenReturn(1L);
+        when(storagePool.getScope()).thenReturn(ScopeType.CLUSTER);
+        when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(storagePoolDetails);
+        when(host.getId()).thenReturn(11L);
+        when(host.getName()).thenReturn("host1");
+        when(host.getUuid()).thenReturn("host-uuid-1");
+        when(hostDetailsDao.findDetail(11L, Host.HOST_FC_WWPNS))
+                .thenReturn(persistedWwpns == null ? null : new DetailVO(11L, Host.HOST_FC_WWPNS, persistedWwpns));
+        when(volumeDetailsDao.findDetail(100L, OntapStorageConstants.LUN_DOT_NAME))
+                .thenReturn(new VolumeDetailVO(100L, OntapStorageConstants.LUN_DOT_NAME, "/vol/vol1/lun1", false));
+
+        Lun mockLun = new Lun();
+        mockLun.setName("/vol/vol1/lun1");
+        mockLun.setUuid("lun-uuid-123");
+        CloudStackVolume mockCloudStackVolume = new CloudStackVolume();
+        mockCloudStackVolume.setLun(mockLun);
+        org.apache.cloudstack.storage.feign.model.Igroup mockIgroup = mock(org.apache.cloudstack.storage.feign.model.Igroup.class);
+        when(mockIgroup.getName()).thenReturn("igroup1");
+        when(mockIgroup.getUuid()).thenReturn("igroup-uuid-123");
+        AccessGroup mockAccessGroup = new AccessGroup();
+        mockAccessGroup.setIgroup(mockIgroup);
+
+        when(sanStrategy.getCloudStackVolume(any())).thenReturn(mockCloudStackVolume);
+        when(sanStrategy.getAccessGroup(any())).thenReturn(mockAccessGroup);
     }
 
     @Test
@@ -5970,14 +6143,14 @@ class OntapPrimaryDatastoreDriverTest {
         void snapshotCopyFailsBeforeCallingOntapWhenPoolProtocolIsUnsupported() {
             DataObject snapshot = snapshot(DEST_POOL_ID, DataStoreRole.Primary);
             stubTemporaryVolumeRow(Volume.State.Allocated, null);
-            destDetails.put(OntapStorageConstants.PROTOCOL, "FC");
+            destDetails.put(OntapStorageConstants.PROTOCOL, "NVMEOF");
 
             spied.copyAsync(snapshot, dest, null, callback);
 
             ArgumentCaptor<CopyCommandResult> captor = ArgumentCaptor.forClass(CopyCommandResult.class);
             verify(callback).complete(captor.capture());
             assertFalse(captor.getValue().isSuccess());
-            assertTrue(captor.getValue().getResult().contains("Unsupported protocol [FC]"), captor.getValue().getResult());
+            assertTrue(captor.getValue().getResult().contains("Unsupported protocol [NVMEOF]"), captor.getValue().getResult());
             verify(strategy, never()).cloneCloudStackVolume(any());
         }
     }

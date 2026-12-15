@@ -19,6 +19,7 @@
 
 package org.apache.cloudstack.storage.listener;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -44,8 +45,10 @@ import com.cloud.agent.api.ModifyStoragePoolCommand;
 import com.cloud.agent.api.StoragePoolInfo;
 import com.cloud.alert.AlertManager;
 import com.cloud.host.Host;
+import com.cloud.host.DetailVO;
 import com.cloud.host.HostVO;
 import com.cloud.host.dao.HostDao;
+import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.storage.StoragePool;
 import com.cloud.storage.StoragePoolHostVO;
@@ -67,7 +70,30 @@ public class OntapHostListener implements HypervisorHostListener {
     private StoragePoolHostDao storagePoolHostDao;
     @Inject
     private StoragePoolDetailsDao _storagePoolDetailsDao;
+    @Inject
+    private HostDetailsDao hostDetailsDao;
 
+
+    /**
+     * Persists the host's normalized FC WWPNs as {@code host.fc.wwpns}. Writes only when the value changed.
+     * A host that reports no valid WWPNs is logged and left untouched; FC access then fails at grantAccess
+     * with a clear error instead of silently mapping to an empty igroup.
+     */
+    void persistHostFcWwpns(Host host, Map<String, String> agentDetails) {
+        String reported = agentDetails == null ? null : agentDetails.get(Host.HOST_FC_WWPNS);
+        List<String> wwpns = OntapStorageUtils.parseFcWwpns(reported);
+        if (wwpns.isEmpty()) {
+            logger.warn("persistHostFcWwpns: host {} reported no valid FC WWPNs", host.getName());
+            return;
+        }
+        String value = String.join(OntapStorageConstants.COMMA, wwpns);
+        DetailVO existing = hostDetailsDao.findDetail(host.getId(), Host.HOST_FC_WWPNS);
+        if (existing != null && value.equals(existing.getValue())) {
+            return;
+        }
+        hostDetailsDao.persist(host.getId(), Collections.singletonMap(Host.HOST_FC_WWPNS, value));
+        logger.info("persistHostFcWwpns: stored {} WWPN(s) for host {}", wwpns.size(), host.getName());
+    }
 
     @Override
     public boolean hostConnect(long hostId, long poolId)  {
@@ -140,6 +166,11 @@ public class OntapHostListener implements HypervisorHostListener {
 
             String localPath = poolInfo.getLocalPath();
             logger.info("hostConnect: Storage pool {} successfully mounted at: {}", pool.getName(), localPath);
+
+            // FC access groups are built from the host's WWPNs, which the agent reports in the pool details.
+            if (ProtocolType.FC.name().equalsIgnoreCase(detailsMap.get(OntapStorageConstants.PROTOCOL))) {
+                persistHostFcWwpns(host, poolInfo.getDetails());
+            }
 
             // Update or create the storage_pool_host_ref entry with the correct local_path
             StoragePoolHostVO storagePoolHost = storagePoolHostDao.findByPoolHost(poolId, hostId);

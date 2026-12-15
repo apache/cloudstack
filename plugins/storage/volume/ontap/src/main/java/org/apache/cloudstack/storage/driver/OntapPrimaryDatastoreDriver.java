@@ -25,8 +25,10 @@ import com.cloud.agent.api.to.DataStoreTO;
 import com.cloud.agent.api.to.DataTO;
 import com.cloud.agent.api.to.DiskTO;
 import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.host.DetailVO;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
+import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.storage.DataStoreRole;
 import com.cloud.storage.ResizeVolumePayload;
@@ -117,6 +119,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
     @Inject private SnapshotDao snapshotDao;
     @Inject private VMTemplatePoolDao vmTemplatePoolDao;
     @Inject private StorageManager storageManager;
+    @Inject private HostDetailsDao hostDetailsDao;
 
     @Override
     public Map<String, String> getCapabilities() {
@@ -281,7 +284,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         volumeVO.setFormat(getImageFormat(storagePool));
         logger.info("createAsync: Volume format set to [{}] for pool type [{}]", volumeVO.getFormat(), storagePool.getPoolType());
 
-        if (ProtocolType.ISCSI.name().equalsIgnoreCase(details.get(OntapStorageConstants.PROTOCOL))) {
+        if (isSanProtocolName(details.get(OntapStorageConstants.PROTOCOL))) {
             // createCloudStackVolume validates the Feign response (LUN name + uuid) before returning
             Lun createdLun = createdCloudStackVolume.getLun();
             String lunName = createdLun.getName();
@@ -432,7 +435,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         CloudStackVolume request = createCloudStackVolumeRequestByProtocol(
                 storagePool, details, volumeInfo, qosPolicy);
         request.setVolumeInfo(volumeInfo);
-        if (isIscsi(details) && request.getLun() != null && request.getLun().getUuid() == null) {
+        if (isSanProtocol(details) && request.getLun() != null && request.getLun().getUuid() == null) {
             VolumeDetailVO lunUuidDetail = volumeDetailsDao.findDetail(volumeInfo.getId(),
                     OntapStorageConstants.LUN_DOT_UUID);
             if (lunUuidDetail != null && StringUtils.isNotBlank(lunUuidDetail.getValue())) {
@@ -545,7 +548,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
                                                                Map<String, String> details, long templateId) {
         VMTemplateStoragePoolVO templatePoolRef = findTemplatePoolRef(storagePool.getId(), templateId);
         StorageStrategy storageStrategy = OntapStorageUtils.getStrategyByStoragePoolDetails(details);
-        boolean iscsi = isIscsi(details);
+        boolean iscsi = isSanProtocol(details);
 
         verifySufficientIopsForStoragePool(storagePool, volumeInfo.getMinIops(), volumeInfo.getId());
         VolumeQosPolicy qosPolicy = null;
@@ -676,7 +679,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         }
 
         StorageStrategy storageStrategy = OntapStorageUtils.getStrategyByStoragePoolDetails(details);
-        boolean iscsi = isIscsi(details);
+        boolean iscsi = isSanProtocol(details);
         VolumeQosPolicy qosPolicy = null;
 
         logger.info("cloneCloudStackVolumeFromSnapshot: Cloning from CS snapshot [{}] (ONTAP snap [{}], path [{}]) "
@@ -805,7 +808,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         }
 
         StorageStrategy storageStrategy = OntapStorageUtils.getStrategyByStoragePoolDetails(details);
-        if (isIscsi(details)) {
+        if (isSanProtocol(details)) {
             deleteIscsiTemplateCache(storagePool, templateInfo, templatePoolRef, storageStrategy, details);
         } else {
             deleteNfsTemplateCache(details, templateInfo, templatePoolRef, storageStrategy);
@@ -942,7 +945,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
                 // iSCSI LUN delete already drops object_count.
                 // TODO: revisit this NFS none-policy step when the file is deleted from ONTAP instead of KVM.
                 boolean qosCleared = false;
-                if (!isIscsi(details)) {
+                if (!isSanProtocol(details)) {
                     qosCleared = clearQosPolicyBeforeDelete(storageStrategy, storagePool, details, volumeInfo, qosPolicyDetail);
                 }
                 try {
@@ -1220,20 +1223,21 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
                 || srcStoragePool.getId() == destStoragePool.getId()
                 || !DataStoreProvider.ONTAP_PLUGIN_NAME.equals(srcStoragePool.getStorageProviderName())
                 || !DataStoreProvider.ONTAP_PLUGIN_NAME.equals(destStoragePool.getStorageProviderName())
-                || srcStoragePool.getPoolType() != Storage.StoragePoolType.OntapiSCSI
-                || destStoragePool.getPoolType() != Storage.StoragePoolType.OntapiSCSI) {
+                || !isOntapSanPoolType(srcStoragePool.getPoolType())
+                || srcStoragePool.getPoolType() != destStoragePool.getPoolType()) {
             return false;
         }
 
         Map<String, String> srcDetails = storagePoolDetailsDao.listDetailsKeyPairs(srcStoragePool.getId());
         Map<String, String> destDetails = storagePoolDetailsDao.listDetailsKeyPairs(destStoragePool.getId());
-        return areCompatibleIscsiCopyPools(srcDetails, destDetails);
+        return areCompatibleSanCopyPools(srcDetails, destDetails);
     }
 
-    private boolean areCompatibleIscsiCopyPools(Map<String, String> srcDetails, Map<String, String> destDetails) {
-        // This check is narrower than the core migration rule because canCopy already requires two ONTAP iSCSI pools.
+    private boolean areCompatibleSanCopyPools(Map<String, String> srcDetails, Map<String, String> destDetails) {
+        // This check is narrower than the core migration rule because canCopy already requires two ONTAP SAN pools of the same type.
         if (srcDetails == null || destDetails == null
-                || !isIscsi(srcDetails) || !isIscsi(destDetails)
+                || !isSanProtocol(srcDetails) || !isSanProtocol(destDetails)
+                || !StringUtils.equalsIgnoreCase(srcDetails.get(OntapStorageConstants.PROTOCOL), destDetails.get(OntapStorageConstants.PROTOCOL))
                 || !StringUtils.equals(srcDetails.get(OntapStorageConstants.STORAGE_IP),
                         destDetails.get(OntapStorageConstants.STORAGE_IP))) {
             return false;
@@ -1511,7 +1515,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
                 Map<String, String> details = storagePoolDetailsDao.listDetailsKeyPairs(storagePool.getId());
                 String svmName = details.get(OntapStorageConstants.SVM_NAME);
 
-                if (ProtocolType.ISCSI.name().equalsIgnoreCase(details.get(OntapStorageConstants.PROTOCOL))) {
+                if (isSanProtocolName(details.get(OntapStorageConstants.PROTOCOL))) {
                     // Only retrieve LUN name for iSCSI volumes
                     grantAccessIscsi(host, volumeVO, details, svmName, storagePool);
                     // The LUN number can change on remap, and callers build commands from their in-memory volume after this call.
@@ -1602,7 +1606,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
      */
     private void grantAccessTemplate(TemplateInfo templateInfo, Host host, DataStore dataStore, StoragePoolVO storagePool) {
         Map<String, String> details = storagePoolDetailsDao.listDetailsKeyPairs(storagePool.getId());
-        if (!ProtocolType.ISCSI.name().equalsIgnoreCase(details.get(OntapStorageConstants.PROTOCOL))) {
+        if (!isSanProtocolName(details.get(OntapStorageConstants.PROTOCOL))) {
             logger.debug("grantAccessTemplate: NFS template [{}], no igroup mapping required", templateInfo.getUuid());
             return;
         }
@@ -1636,7 +1640,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
             // Undo only this call's side effect (map). Do not delete the cache LUN — create already succeeded.
             if (lunMapped) {
                 try {
-                    unmapLunFromHost(sanStrategy, svmName, lunName, accessGroupName, host);
+                    unmapLunFromHost(sanStrategy, svmName, lunName, accessGroupName, host, details.get(OntapStorageConstants.PROTOCOL));
                 } catch (Exception rollbackEx) {
                     logger.warn("grantAccessTemplate: Failed to unmap template cache LUN [{}] from igroup [{}] after grant failure: {}",
                             lunName, accessGroupName, rollbackEx.getMessage());
@@ -1807,7 +1811,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         StorageStrategy storageStrategy = OntapStorageUtils.getStrategyByStoragePoolDetails(details);
         String svmName = details.get(OntapStorageConstants.SVM_NAME);
 
-        if (ProtocolType.ISCSI.name().equalsIgnoreCase(details.get(OntapStorageConstants.PROTOCOL))) {
+        if (isSanProtocolName(details.get(OntapStorageConstants.PROTOCOL))) {
             String accessGroupName = OntapStorageUtils.getIgroupName(svmName, host.getUuid());
 
             // Retrieve LUN name from volume details; if missing, volume may not have been fully created
@@ -1817,7 +1821,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
                 logger.warn("revokeAccessForVolume: No LUN name found for volume [{}]; skipping revoke", volumeVO.getId());
                 return;
             }
-            unmapLunFromHost(storageStrategy, svmName, lunName, accessGroupName, host);
+            unmapLunFromHost(storageStrategy, svmName, lunName, accessGroupName, host, details.get(OntapStorageConstants.PROTOCOL));
         } else if (ProtocolType.NFS3.name().equalsIgnoreCase(details.get(OntapStorageConstants.PROTOCOL))) {
             if (storagePool.getScope() == ScopeType.CLUSTER
                     && host.getClusterId() != null
@@ -1861,7 +1865,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
      */
     private void revokeAccessForTemplate(StoragePoolVO storagePool, TemplateInfo templateInfo, Host host) {
         Map<String, String> details = storagePoolDetailsDao.listDetailsKeyPairs(storagePool.getId());
-        if (!ProtocolType.ISCSI.name().equalsIgnoreCase(details.get(OntapStorageConstants.PROTOCOL))) {
+        if (!isSanProtocolName(details.get(OntapStorageConstants.PROTOCOL))) {
             logger.debug("revokeAccessForTemplate: NFS template [{}], no igroup mapping to remove", templateInfo.getUuid());
             return;
         }
@@ -1872,7 +1876,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         String lunName = getTemplateLunName(storagePool, templateInfo.getId());
 
         logger.info("revokeAccessForTemplate: Revoking access to template cache LUN [{}] for host [{}]", lunName, host.getName());
-        unmapLunFromHost(storageStrategy, svmName, lunName, accessGroupName, host);
+        unmapLunFromHost(storageStrategy, svmName, lunName, accessGroupName, host, details.get(OntapStorageConstants.PROTOCOL));
     }
 
     /**
@@ -1880,8 +1884,8 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
      * initiator is already gone.
      */
     private void unmapLunFromHost(StorageStrategy storageStrategy, String svmName, String lunName,
-                                  String accessGroupName, Host host) {
-        ValidateRevoke result = getValidateRevoke(lunName, host, storageStrategy, svmName, accessGroupName);
+                                  String accessGroupName, Host host, String protocol) {
+        ValidateRevoke result = getValidateRevoke(lunName, host, storageStrategy, svmName, accessGroupName, protocol);
         if (result == null) {
             return;
         }
@@ -1895,7 +1899,8 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
     }
 
     @Nullable
-    private ValidateRevoke getValidateRevoke(String lunName, Host host, StorageStrategy storageStrategy, String svmName, String accessGroupName) {
+    private ValidateRevoke getValidateRevoke(String lunName, Host host, StorageStrategy storageStrategy, String svmName,
+                                             String accessGroupName, String protocol) {
         // Verify LUN still exists on ONTAP (may have been manually deleted)
         CloudStackVolume cloudStackVolume = getCloudStackVolumeByName(storageStrategy, svmName, lunName);
         if (cloudStackVolume == null || cloudStackVolume.getLun() == null || cloudStackVolume.getLun().getUuid() == null) {
@@ -1911,10 +1916,17 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         }
 
         // Verify host initiator is in the igroup before attempting to remove mapping
+        // iSCSI identifies the host by its IQN (storage URL); FC identifies it by its persisted WWPNs.
         SANStrategy sanStrategy = (UnifiedSANStrategy) storageStrategy;
-        if (!sanStrategy.validateInitiatorInAccessGroup(host.getStorageUrl(), svmName, accessGroup.getIgroup())) {
-            logger.warn("getValidateRevoke: Initiator [{}] is not in iGroup [{}], skipping revoke",
-                    host.getStorageUrl(), accessGroupName);
+        boolean initiatorInGroup;
+        if (ProtocolType.FC.name().equalsIgnoreCase(protocol)) {
+            initiatorInGroup = sanStrategy.validateAnyInitiatorInAccessGroup(getHostFcWwpns(host), svmName, accessGroup.getIgroup());
+        } else {
+            initiatorInGroup = sanStrategy.validateInitiatorInAccessGroup(host.getStorageUrl(), svmName, accessGroup.getIgroup());
+        }
+        if (!initiatorInGroup) {
+            logger.warn("getValidateRevoke: Host [{}] initiators are not in iGroup [{}], skipping revoke",
+                    host.getName(), accessGroupName);
             return null;
         }
         return new ValidateRevoke(lunName, cloudStackVolume, accessGroup);
@@ -2010,7 +2022,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         if (templatePoolRef.getState() != ObjectInDataStoreStateMachine.State.Ready) {
             return false;
         }
-        if (details != null && isIscsi(details)) {
+        if (details != null && isSanProtocol(details)) {
             return StringUtils.isNotBlank(templatePoolRef.getLocalDownloadPath());
         }
         return StringUtils.isNotBlank(templatePoolRef.getInstallPath());
@@ -2156,7 +2168,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
 
             // For iSCSI, retrieve LUN UUID for restore operations
             String lunUuid = null;
-            if (ProtocolType.ISCSI.name().equalsIgnoreCase(protocol)) {
+            if (isSanProtocolName(protocol)) {
                 VolumeDetailVO lunDetail = volumeDetailsDao.findDetail(volumeVO.getId(), OntapStorageConstants.LUN_DOT_UUID);
                 if (lunDetail == null || lunDetail.getValue() == null) {
                     throw new CloudRuntimeException("LUN UUID not found for iSCSI volume " + volumeVO.getId());
@@ -2230,7 +2242,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
      * Resolves the volume path on ONTAP for snapshot restore operations.
      *
      * @param volumeVO    The CloudStack volume
-     * @param protocol    Storage protocol (NFS3 or ISCSI)
+     * @param protocol    Storage protocol (NFS3, ISCSI or FC)
      * @param poolDetails Pool configuration details
      * @return The ONTAP path (file path for NFS, LUN name for iSCSI)
      */
@@ -2238,7 +2250,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         if (ProtocolType.NFS3.name().equalsIgnoreCase(protocol)) {
             // For NFS, use the volume's file path
             return volumeVO.getPath();
-        } else if (ProtocolType.ISCSI.name().equalsIgnoreCase(protocol)) {
+        } else if (isSanProtocolName(protocol)) {
             // For iSCSI, retrieve the LUN name from volume details
             VolumeDetailVO volumeDetails = volumeDetailsDao.findDetail(volumeVO.getId(), OntapStorageConstants.LUN_DOT_NAME);
 
@@ -2325,7 +2337,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
 
             // Prepare protocol-specific parameters (lunUuid is only needed for backward compatibility)
             String lunUuid = null;
-            if (ProtocolType.ISCSI.name().equalsIgnoreCase(protocol)) {
+            if (isSanProtocolName(protocol)) {
                 lunUuid = getSnapshotDetail(snapshotId, OntapStorageConstants.LUN_DOT_UUID);
             }
 
@@ -2336,7 +2348,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
             storageStrategy.executeCliSfsrRestore(jobResponse, "revert snapshot [" + snapshotName + "]");
 
             logger.info("revertSnapshot: Successfully restored {} [{}] from snapshot [{}]",
-                    ProtocolType.ISCSI.name().equalsIgnoreCase(protocol) ? "LUN" : "file",
+                    isSanProtocolName(protocol) ? "LUN" : "file",
                     volumePath, snapshotName);
 
             result.setResult(null); // Success
@@ -2426,6 +2438,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
                 cloudStackVolumeDeleteRequest.setVolumeInfo(volumeInfo);
                 break;
             case ISCSI:
+            case FC:
                 // Retrieve LUN identifiers stored during volume creation
                 String lunName = volumeDetailsDao.findDetail(volumeInfo.getId(), OntapStorageConstants.LUN_DOT_NAME).getValue();
                 String lunUUID = volumeDetailsDao.findDetail(volumeInfo.getId(), OntapStorageConstants.LUN_DOT_UUID).getValue();
@@ -2446,8 +2459,27 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
 
     }
 
-    private boolean isIscsi(Map<String, String> details) {
-        return ProtocolType.ISCSI.name().equalsIgnoreCase(details.get(OntapStorageConstants.PROTOCOL));
+    /**
+     * True when the pool protocol uses block LUNs mapped through an igroup (iSCSI or FC).
+     */
+    private boolean isSanProtocol(Map<String, String> details) {
+        return isSanProtocolName(details.get(OntapStorageConstants.PROTOCOL));
+    }
+
+    private static boolean isSanProtocolName(String protocol) {
+        return ProtocolType.ISCSI.name().equalsIgnoreCase(protocol) || ProtocolType.FC.name().equalsIgnoreCase(protocol);
+    }
+
+    private static boolean isOntapSanPoolType(Storage.StoragePoolType poolType) {
+        return poolType == Storage.StoragePoolType.OntapiSCSI || poolType == Storage.StoragePoolType.OntapFC;
+    }
+
+    /**
+     * Returns the host's normalized FC WWPNs from {@code host.fc.wwpns}, or an empty list when none are valid.
+     */
+    private List<String> getHostFcWwpns(Host host) {
+        DetailVO wwpnDetail = hostDetailsDao.findDetail(host.getId(), Host.HOST_FC_WWPNS);
+        return OntapStorageUtils.parseFcWwpns(wwpnDetail == null ? null : wwpnDetail.getValue());
     }
 
     /**
@@ -2475,6 +2507,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
                 resizeRequest.setFlexVolumeUuid(details.get(OntapStorageConstants.VOLUME_UUID));
                 return resizeRequest;
             case ISCSI:
+            case FC:
                 VolumeDetailVO lunUuid = volumeDetailsDao.findDetail(volumeInfo.getId(), OntapStorageConstants.LUN_DOT_UUID);
                 if (lunUuid == null || lunUuid.getValue() == null) {
                     throw new CloudRuntimeException("LUN UUID is missing for volume " + volumeInfo.getId());
@@ -2517,6 +2550,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
                 }
                 return nfsRequest;
             case ISCSI:
+            case FC:
                 Svm svm = new Svm();
                 svm.setName(details.get(OntapStorageConstants.SVM_NAME));
                 CloudStackVolume iscsiRequest = new CloudStackVolume();
@@ -2706,7 +2740,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
     }
 
     /**
-     * Only ISCSI and NFS3 pools can be provisioned; any other protocol would fall through
+     * Only NFS3, ISCSI and FC pools can be provisioned; any other protocol would fall through
      * createAsync without producing a result, leaving the caller with a null callback value.
      */
     private void validateProtocol(Map<String, String> details, DataStore dataStore) {
@@ -2727,6 +2761,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         Storage.StoragePoolType spType = storagePool.getPoolType();
         switch (spType) {
             case OntapiSCSI:
+            case OntapFC:
                 return Storage.ImageFormat.RAW;
             case NetworkFilesystem:
                 return Storage.ImageFormat.QCOW2;

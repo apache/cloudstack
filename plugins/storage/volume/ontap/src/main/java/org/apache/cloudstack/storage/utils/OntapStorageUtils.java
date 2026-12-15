@@ -20,7 +20,13 @@
 package org.apache.cloudstack.storage.utils;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import feign.FeignException;
 import org.apache.cloudstack.storage.feign.model.Lun;
@@ -256,6 +262,28 @@ public class OntapStorageUtils {
      * Returns true when the exception indicates the ONTAP Object was already removed.
      * Delete workflows treat a missing backend object as idempotent success.
      */
+    /**
+     * Parses the {@code host.fc.wwpns} host detail (comma-separated colon-hex WWPNs) into a normalized,
+     * de-duplicated list (lower-case, insertion order preserved).
+     *
+     * @return the normalized WWPNs, or an empty list when the value is blank or any entry is malformed
+     */
+    public static List<String> parseFcWwpns(String rawValue) {
+        if (rawValue == null || rawValue.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        Set<String> wwpns = new LinkedHashSet<>();
+        for (String token : rawValue.split(OntapStorageConstants.COMMA)) {
+            String trimmed = token.trim().toLowerCase(Locale.ROOT);
+            if (!trimmed.matches(OntapStorageConstants.WWPN_REGEX)) {
+                logger.warn("Invalid FC WWPN [{}] in host.fc.wwpns value", token);
+                return Collections.emptyList();
+            }
+            wwpns.add(trimmed);
+        }
+        return new ArrayList<>(wwpns);
+    }
+
     public static boolean isOntapObjectNotFoundError(Throwable error) {
         if (error == null) {
             return false;

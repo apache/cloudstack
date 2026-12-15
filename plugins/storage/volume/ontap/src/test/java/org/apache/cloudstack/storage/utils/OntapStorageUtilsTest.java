@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertIterableEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -36,6 +37,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.apache.cloudstack.storage.feign.model.OntapStorage;
 import org.apache.cloudstack.storage.provider.StorageProviderFactory;
@@ -289,7 +291,7 @@ public class OntapStorageUtilsTest {
     @Test
     void resolveStrategyFromPoolDetails_throws_whenProtocolIsUnknown() {
         assertThrows(IllegalArgumentException.class,
-                () -> OntapStorageUtils.resolveStrategyFromPoolDetails(poolDetails("FC")));
+                () -> OntapStorageUtils.resolveStrategyFromPoolDetails(poolDetails("NVMEOF")));
     }
 
     @Test
@@ -571,5 +573,25 @@ public class OntapStorageUtilsTest {
     @Test
     void isOntapObjectNotFoundError_returnsFalse_forErrorWithoutMessage() {
         assertFalse(OntapStorageUtils.isOntapObjectNotFoundError(new RuntimeException((String) null)));
+    }
+
+    @Test
+    void parseFcWwpns_normalizesCaseWhitespaceAndDuplicates() {
+        List<String> parsed = OntapStorageUtils.parseFcWwpns(" 10:00:00:00:C9:AA:BB:02 ,10:00:00:00:c9:aa:bb:01,10:00:00:00:c9:aa:bb:02");
+
+        assertIterableEquals(List.of("10:00:00:00:c9:aa:bb:02", "10:00:00:00:c9:aa:bb:01"), parsed);
+    }
+
+    @Test
+    void parseFcWwpns_blankOrNullYieldsEmptyList() {
+        assertTrue(OntapStorageUtils.parseFcWwpns(null).isEmpty());
+        assertTrue(OntapStorageUtils.parseFcWwpns("   ").isEmpty());
+    }
+
+    @Test
+    void parseFcWwpns_anyMalformedEntryRejectsTheWholeValue() {
+        assertTrue(OntapStorageUtils.parseFcWwpns("10:00:00:00:c9:aa:bb:01,not-a-wwpn").isEmpty());
+        assertTrue(OntapStorageUtils.parseFcWwpns("10:00:00:00:c9:aa:bb").isEmpty());
+        assertTrue(OntapStorageUtils.parseFcWwpns("10-00-00-00-c9-aa-bb-01").isEmpty());
     }
 }

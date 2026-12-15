@@ -62,7 +62,10 @@ import com.cloud.capacity.CapacityManager;
 import com.cloud.dc.ClusterVO;
 import com.cloud.dc.dao.ClusterDao;
 import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.host.Host;
 import com.cloud.host.HostVO;
+import com.cloud.host.DetailVO;
+import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.resource.ResourceManager;
 import com.cloud.storage.Storage;
@@ -81,6 +84,7 @@ public class OntapPrimaryDatastoreLifecycle extends BasePrimaryDataStoreLifeCycl
     @Inject private StoragePoolAutomation _storagePoolAutomation;
     @Inject private PrimaryDataStoreDao storagePoolDao;
     @Inject private StoragePoolDetailsDao storagePoolDetailsDao;
+    @Inject private HostDetailsDao hostDetailsDao;
     @Inject private AlertManager _alertMgr;
     @Inject private CapacityManager _capacityMgr;
     private static final Logger logger = LogManager.getLogger(OntapPrimaryDatastoreLifecycle.class);
@@ -203,6 +207,14 @@ public class OntapPrimaryDatastoreLifecycle extends BasePrimaryDataStoreLifeCycl
                 path = storageStrategy.getStoragePath();
                 port = OntapStorageConstants.ISCSI_PORT;
                 logger.info("Setting iSCSI path for storage pool: " + path + ", port: " + port);
+                break;
+            case FC:
+                // The pool path is the ONTAP FC target WWPN, the same way the iSCSI pool path is the target IQN.
+                // Volume paths are then built as /<targetWwpn>/<lunWwid> by the driver.
+                parameters.setType(Storage.StoragePoolType.OntapFC);
+                path = storageStrategy.getStoragePath();
+                port = OntapStorageConstants.FC_PORT;
+                logger.info("Setting FC path for storage pool: " + path + ", port: " + port);
                 break;
             default:
                 throw new CloudRuntimeException("Unsupported protocol: " + protocol + ", cannot create primary storage");
@@ -419,6 +431,24 @@ public class OntapPrimaryDatastoreLifecycle extends BasePrimaryDataStoreLifeCycl
 
     private boolean validateProtocolSupportAndFetchHostsIdentifier(List<HostVO> hosts, ProtocolType protocolType, List<String> hostIdentifiers) {
         switch (protocolType) {
+            case FC:
+                // Hosts report their WWPNs through host.fc.wwpns when they connect (see OntapHostListener.hostConnect),
+                // so a host that has not connected yet has no WWPNs. Such hosts are skipped here, mirroring iSCSI,
+                // and are validated strictly when the igroup is created in grantAccess.
+                for (HostVO host : hosts) {
+                    if (host == null) {
+                        continue;
+                    }
+                    DetailVO wwpnDetail = hostDetailsDao.findDetail(host.getId(), Host.HOST_FC_WWPNS);
+                    List<String> wwpns = OntapStorageUtils.parseFcWwpns(wwpnDetail == null ? null : wwpnDetail.getValue());
+                    if (wwpns.isEmpty()) {
+                        logger.warn("validateProtocolSupportAndFetchHostsIdentifier: host {} has no valid FC WWPNs in {}",
+                                host.getName(), Host.HOST_FC_WWPNS);
+                        continue;
+                    }
+                    hostIdentifiers.add(String.join(OntapStorageConstants.COMMA, wwpns));
+                }
+                break;
             case ISCSI:
                 String protocolPrefix = OntapStorageConstants.IQN;
                 for (HostVO host : hosts) {
