@@ -88,6 +88,10 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
     private static final ConcurrentHashMap<String, Integer> storagePoolRefCounts = new ConcurrentHashMap<>();
 
     private String rbdTemplateSnapName = "cloudstack-base-snap";
+    private static final int EBUSY = 16;
+    // Ceph drops the watch of a killed client after 30 seconds, so removing the image can fail for about that long
+    private static final int RBD_REMOVE_BUSY_ATTEMPTS = 12;
+    private static final long RBD_REMOVE_BUSY_WAIT_MS = 5000;
     private static final int RBD_FEATURE_LAYERING = 1;
     private static final int RBD_FEATURE_EXCLUSIVE_LOCK = 4;
     private static final int RBD_FEATURE_OBJECT_MAP = 8;
@@ -1347,6 +1351,30 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
     }
 
     /**
+     * When qemu-img is killed (for instance on a timeout), Ceph keeps its watch on the image until the watch times out
+     * (30 seconds by default), and removing the image fails with EBUSY until then. Retry the removal while it is busy.
+     */
+    void removeRbdImageWhileBusy(Rbd rbd, String imageName, int attempts, long waitMillis) throws RbdException {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                rbd.remove(imageName);
+                return;
+            } catch (RbdException e) {
+                if (e.getReturnValue() != -EBUSY || attempt >= attempts) {
+                    throw e;
+                }
+                logger.debug("RBD image {} is still in use, retrying to remove it in {} ms (attempt {} of {})", imageName, waitMillis, attempt, attempts);
+                try {
+                    Thread.sleep(waitMillis);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
+    }
+
+    /**
      * Removes an RBD image left behind by a failed copy, so that it does not make every later copy fail with "File exists"
      */
     private void removeRbdImageQuietly(KVMStoragePool pool, String imageName) {
@@ -1357,7 +1385,7 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
                 try {
                     Rbd rbd = new Rbd(io);
                     if (Arrays.asList(rbd.list()).contains(imageName)) {
-                        rbd.remove(imageName);
+                        removeRbdImageWhileBusy(rbd, imageName, RBD_REMOVE_BUSY_ATTEMPTS, RBD_REMOVE_BUSY_WAIT_MS);
                         logger.info("Removed the incomplete RBD image {}/{} left by the failed copy", pool.getSourceDir(), imageName);
                     }
                 } finally {

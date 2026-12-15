@@ -40,6 +40,8 @@ import org.mockito.MockitoAnnotations;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import com.ceph.rbd.Rbd;
+import com.ceph.rbd.RbdException;
 import com.cloud.hypervisor.kvm.resource.LibvirtConnection;
 import com.cloud.hypervisor.kvm.resource.LibvirtStoragePoolDef;
 import com.cloud.storage.Storage;
@@ -191,5 +193,35 @@ public class LibvirtStorageAdaptorTest {
     public void maskRbdKeyKeepsMessagesWithoutKey() {
         Assert.assertNull(LibvirtStorageAdaptor.maskRbdKey(null));
         Assert.assertEquals("timeout", LibvirtStorageAdaptor.maskRbdKey("timeout"));
+    }
+
+    @Test
+    public void removeRbdImageWhileBusyRetriesUntilTheWatchIsGone() throws Exception {
+        Rbd rbd = Mockito.mock(Rbd.class);
+        Mockito.doThrow(new RbdException("image has watchers", -16)).doThrow(new RbdException("image has watchers", -16)).doNothing().when(rbd).remove("image");
+
+        libvirtStorageAdaptor.removeRbdImageWhileBusy(rbd, "image", 5, 1);
+
+        Mockito.verify(rbd, Mockito.times(3)).remove("image");
+    }
+
+    @Test
+    public void removeRbdImageWhileBusyGivesUpAfterTheLastAttempt() throws Exception {
+        Rbd rbd = Mockito.mock(Rbd.class);
+        Mockito.doThrow(new RbdException("image has watchers", -16)).when(rbd).remove("image");
+
+        Assert.assertThrows(RbdException.class, () -> libvirtStorageAdaptor.removeRbdImageWhileBusy(rbd, "image", 3, 1));
+
+        Mockito.verify(rbd, Mockito.times(3)).remove("image");
+    }
+
+    @Test
+    public void removeRbdImageWhileBusyDoesNotRetryOtherErrors() throws Exception {
+        Rbd rbd = Mockito.mock(Rbd.class);
+        Mockito.doThrow(new RbdException("no such image", -2)).when(rbd).remove("image");
+
+        Assert.assertThrows(RbdException.class, () -> libvirtStorageAdaptor.removeRbdImageWhileBusy(rbd, "image", 5, 1));
+
+        Mockito.verify(rbd, Mockito.times(1)).remove("image");
     }
 }
