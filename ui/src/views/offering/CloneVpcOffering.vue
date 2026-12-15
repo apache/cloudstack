@@ -218,6 +218,32 @@
           </template>
           <a-switch v-model:checked="form.conservemode" />
         </a-form-item>
+        <a-row :guttter="12">
+          <a-col :md="12" :lg="12">
+            <a-form-item name="publicmultiqueuenumber" ref="publicmultiqueuenumber">
+              <template #label>
+                <tooltip-label :title="$t('label.public.multiqueue.number')" :tooltip="apiParams.publicmultiqueuenumber.description"/>
+              </template>
+              <a-input
+                v-model:value="form.publicmultiqueuenumber"
+                :placeholder="apiParams.publicmultiqueuenumber.description"
+                style="width: 75%;"
+              />
+            </a-form-item>
+          </a-col>
+          <a-col :md="12" :lg="12">
+            <a-form-item name="privategatewaymultiqueuenumber" ref="privategatewaymultiqueuenumber">
+              <template #label>
+                <tooltip-label :title="$t('label.private.gateway.multiqueue.number')" :tooltip="apiParams.privategatewaymultiqueuenumber.description"/>
+              </template>
+              <a-input
+                v-model:value="form.privategatewaymultiqueuenumber"
+                :placeholder="apiParams.privategatewaymultiqueuenumber.description"
+                style="width: 75%;"
+              />
+            </a-form-item>
+          </a-col>
+        </a-row>
         <a-form-item name="ispublic" ref="ispublic" :label="$t('label.ispublic')" v-if="isAdmin()">
           <a-switch v-model:checked="form.ispublic" @change="val => { isPublic = val }" />
         </a-form-item>
@@ -288,6 +314,7 @@ import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
 import { isAdmin } from '@/role'
 import { mixinForm } from '@/utils/mixin'
+import { validateMultiqueueValue } from '@/utils/network'
 import CheckBoxSelectPair from '@/components/CheckBoxSelectPair'
 import ResourceIcon from '@/components/view/ResourceIcon'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
@@ -402,7 +429,9 @@ export default {
             }
             return Promise.resolve()
           }
-        }]
+        }],
+        publicmultiqueuenumber: [{ type: 'number', validator: validateMultiqueueValue }],
+        privategatewaymultiqueuenumber: [{ type: 'number', validator: validateMultiqueueValue }]
       })
     },
     fetchData () {
@@ -665,6 +694,14 @@ export default {
       if (this.provider === 'NSX') {
         this.form.nsxsupportlb = Boolean(this.serviceProviderMap.Lb)
       }
+
+      if (r.publicmultiqueuenumber) {
+        this.form.publicmultiqueuenumber = r.publicmultiqueuenumber
+      }
+
+      if (r.privategatewaymultiqueuenumber) {
+        this.form.privategatewaymultiqueuenumber = r.privategatewaymultiqueuenumber
+      }
     },
     syncServiceSelectionsForCurrentMode () {
       const updatedServices = this.supportedServices.map(svc => {
@@ -865,6 +902,9 @@ export default {
         if (values.conservemode !== undefined) {
           params.conservemode = values.conservemode
         }
+
+        params.publicmultiqueuenumber = values.publicmultiqueuenumber
+        params.privategatewaymultiqueuenumber = values.privategatewaymultiqueuenumber
 
         this.loading = true
         postAPI('cloneVPCOffering', params).then(json => {

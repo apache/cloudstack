@@ -226,12 +226,15 @@ public class NASBackupProvider extends AdapterBase implements BackupProvider, Co
 
         if (hostId != null) {
             Host host = hostDao.findById(hostId);
-            if (host.getStatus() == Status.Up) {
-                return host;
+            if (host != null) {
+                if (host.getStatus() == Status.Up) {
+                    return host;
+                }
+                // Try to find any Up host in the same cluster
+                clusterId = host.getClusterId();
             }
-            // Try to find any Up host in the same cluster
-            clusterId = host.getClusterId();
-        } else {
+        }
+        if (clusterId == null) {
             // Try to find any Up host in the same cluster as the root volume
             clusterId = getClusterIdFromRootVolume(vm);
         }
@@ -852,7 +855,7 @@ public class NASBackupProvider extends AdapterBase implements BackupProvider, Co
                 LOG.warn("Failed to remove the backup anchors of VM id={}: {}", vmId,
                         answer != null ? answer.getDetails() : "no answer received");
             }
-        } catch (AgentUnavailableException | OperationTimedoutException | CloudRuntimeException e) {
+        } catch (AgentUnavailableException | OperationTimedoutException | RuntimeException e) {
             LOG.warn("Unable to remove the backup anchors of VM id={}: {}", vmId, e.getMessage());
         }
     }
@@ -1018,7 +1021,7 @@ public class NASBackupProvider extends AdapterBase implements BackupProvider, Co
         TakeBackupCommand command = new TakeBackupCommand(vm.getInstanceName(), backupPath);
         command.setBackupRepoType(backupRepository.getType());
         command.setBackupRepoAddress(backupRepository.getAddress());
-        command.setMountOptions(backupRepository.getMountOptions());
+        command.setMountOptions(BackupRepository.normalizeMountOptions(backupRepository.getMountOptions()));
         command.setQuiesce(quiesceVM);
         command.setQuiesceTimeout(NASBackupQuiesceAgentTimeout.valueIn(vm.getDataCenterId()));
         command.setMode(decision.mode);
@@ -1193,7 +1196,7 @@ public class NASBackupProvider extends AdapterBase implements BackupProvider, Co
         restoreCommand.setBackupPath(backup.getExternalId());
         restoreCommand.setBackupRepoType(backupRepository.getType());
         restoreCommand.setBackupRepoAddress(backupRepository.getAddress());
-        restoreCommand.setMountOptions(backupRepository.getMountOptions());
+        restoreCommand.setMountOptions(BackupRepository.normalizeMountOptions(backupRepository.getMountOptions()));
         restoreCommand.setVmName(vm.getName());
         restoreCommand.setBackupVolumesUUIDs(backedVolumesUUIDs);
         Pair<List<PrimaryDataStoreTO>, List<String>> volumePoolsAndPaths = getVolumePoolsAndPaths(restoreVolumes);
@@ -1433,7 +1436,7 @@ public class NASBackupProvider extends AdapterBase implements BackupProvider, Co
         DataStore dataStore = dataStoreMgr.getDataStore(pool.getId(), DataStoreRole.Primary);
         restoreCommand.setRestoreVolumePools(Collections.singletonList(dataStore != null ? (PrimaryDataStoreTO)dataStore.getTO() : null));
         restoreCommand.setDiskType(backupVolumeInfo.getType().name().toLowerCase(Locale.ROOT));
-        restoreCommand.setMountOptions(backupRepository.getMountOptions());
+        restoreCommand.setMountOptions(BackupRepository.normalizeMountOptions(backupRepository.getMountOptions()));
         restoreCommand.setVmExists(null);
         restoreCommand.setVmState(vmNameAndState.second());
         restoreCommand.setMountTimeout(NASBackupRestoreMountTimeout.value());
@@ -1580,7 +1583,7 @@ public class NASBackupProvider extends AdapterBase implements BackupProvider, Co
      */
     private boolean deleteBackupFileAndRow(Backup backup, BackupRepository repo, Host host) {
         DeleteBackupCommand command = new DeleteBackupCommand(backup.getExternalId(), repo.getType(),
-                repo.getAddress(), repo.getMountOptions());
+                repo.getAddress(), BackupRepository.normalizeMountOptions(repo.getMountOptions()));
         BackupAnswer answer;
         try {
             answer = (BackupAnswer) agentManager.send(host.getId(), command);
@@ -1827,7 +1830,7 @@ public class NASBackupProvider extends AdapterBase implements BackupProvider, Co
             return;
         }
         for (final BackupRepository repository : repositories) {
-            GetBackupStorageStatsCommand command = new GetBackupStorageStatsCommand(repository.getType(), repository.getAddress(), repository.getMountOptions());
+            GetBackupStorageStatsCommand command = new GetBackupStorageStatsCommand(repository.getType(), repository.getAddress(), BackupRepository.normalizeMountOptions(repository.getMountOptions()));
             BackupStorageStatsAnswer answer;
             try {
                 answer = (BackupStorageStatsAnswer) agentManager.send(host.getId(), command);

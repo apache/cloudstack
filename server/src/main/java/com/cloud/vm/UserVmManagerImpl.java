@@ -740,6 +740,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     private static final ConfigKey<String> VmwareAdditionalConfigAllowList = new ConfigKey<>(String.class,
     "allow.additional.vm.configuration.list.vmware", "Advanced", "", "Comma separated list of allowed additional configuration options.", true, ConfigKey.Scope.Global, null, null, EnableAdditionalVmConfig.key(), null, null, ConfigKey.Kind.CSV, null);
 
+    // Registered by VirtualMachineManagerImpl; both read the same setting.
     private static final ConfigKey<Boolean> VmDestroyForcestop = new ConfigKey<>("Advanced", Boolean.class, "vm.destroy.forcestop", "false",
             "On destroy, force-stop takes this value ", true);
 
@@ -3805,7 +3806,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             backupManager.checkAndRemoveBackupOfferingBeforeExpunge(vm);
         }
 
-        stopVirtualMachine(vmId, VmDestroyForcestop.value());
+        stopVirtualMachineForDestroy(ctx.getCallingAccount(), vm);
 
         // Detach all data disks from VM
         List<VolumeVO> dataVols = _volsDao.findByInstanceAndType(vmId, Volume.Type.DATADISK);
@@ -5365,11 +5366,11 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
             if (vm.getDetail(VmDetailConstants.DATA_DISK_CONTROLLER) == null) {
                 String finalRootDiskController = vm.getDetail(VmDetailConstants.ROOT_DISK_CONTROLLER);
-                // Set the data disk controller detail same as the final scsi root disk controller if VM doesn't have data disk controller detail
-                // This is to ensure the disk controller is available for the data disks, as all the SCSI controllers are created with same controller type
-                String scsiControllerPattern = "(?i)\\b(scsi|lsilogic|lsilogicsas|lsisas1068|buslogic|pvscsi)\\b";
-                if (finalRootDiskController.matches(scsiControllerPattern)) {
-                    logger.info(String.format("Data disk controller was not defined, but root disk is using SCSI controller [%s]." +
+                // Set the data disk controller detail same as the root disk controller when the root controller can also
+                // host data disks on the same bus. This ensures the controllers required by the data disks already exist.
+                String diskControllerPattern = "(?i)\\b(scsi|lsilogic|lsilogicsas|lsisas1068|buslogic|pvscsi|ahci|sata|nvme)\\b";
+                if (finalRootDiskController.matches(diskControllerPattern)) {
+                    logger.info(String.format("Data disk controller was not defined, but root disk is using controller [%s]." +
                             "To ensure disk controllers are available for the data disks, the data disk controller is updated to match the root disk controller.", finalRootDiskController));
                     vm.setDetail(VmDetailConstants.DATA_DISK_CONTROLLER, finalRootDiskController);
                 } else {
@@ -5991,10 +5992,26 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     public void finalizeExpunge(VirtualMachine vm) {
     }
 
-    private void checkForceStopVmPermission(Account callingAccount) {
+    protected void checkForceStopVmPermission(Account callingAccount) {
         if (!AllowUserForceStopVm.valueIn(callingAccount.getId())) {
             logger.error("Parameter [{}] can only be passed by Admin accounts or when the allow.user.force.stop.vm config is true for the account.", ApiConstants.FORCED);
             throw new PermissionDeniedException("Account does not have the permission to force stop the VM.");
+        }
+    }
+
+    /**
+     * Stop an instance ahead of destroying it. See VirtualMachineManager.advanceStopForDestroy(): with
+     * vm.destroy.forcestop the stop is forced, but it does not release the instance's resources while its host may
+     * still be running it.
+     */
+    protected void stopVirtualMachineForDestroy(Account caller, UserVmVO vm) throws ResourceUnavailableException, ConcurrentOperationException {
+        if (VmDestroyForcestop.value()) {
+            checkForceStopVmPermission(caller);
+        }
+        try {
+            _itMgr.advanceStopForDestroy(vm.getUuid());
+        } catch (OperationTimedoutException e) {
+            throw new CloudRuntimeException("Unable to contact the agent to stop the virtual machine " + vm, e);
         }
     }
 

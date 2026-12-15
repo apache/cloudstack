@@ -554,10 +554,12 @@ public class VpcManagerImplTest {
     private Integer createVpcOfferingAndCaptureStoredRate(Integer requestedRate) {
         CreateVPCOfferingCmd cmd = Mockito.mock(CreateVPCOfferingCmd.class);
         Mockito.when(cmd.getPublicNetworkRate()).thenReturn(requestedRate);
+        Mockito.when(cmd.getPublicMultiqueueNumber()).thenReturn(1);
+        Mockito.when(cmd.getPrivateGatewayMultiqueueNumber()).thenReturn(1);
         VpcManagerImpl spyManager = Mockito.spy(manager);
         ArgumentCaptor<Integer> rateCaptor = ArgumentCaptor.forClass(Integer.class);
         doReturn(Mockito.mock(VpcOffering.class)).when(spyManager).createVpcOffering(any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), anyBoolean(), anyBoolean(), rateCaptor.capture());
+                any(), any(), any(), any(), anyBoolean(), anyBoolean(), rateCaptor.capture(), any(), any());
         spyManager.createVpcOffering(cmd);
         return rateCaptor.getValue();
     }
@@ -841,6 +843,26 @@ public class VpcManagerImplTest {
     @Test
     public void testCloneVpcOfferingKeepsPublicNetworkRateUnsetWhenSourceHasNone() {
         Assert.assertNull(applyResolvedValuesWithSourceRate(new CloneVPCOfferingCmd(), null).getPublicNetworkRate());
+    }
+
+    public void rollingRestartIsRefusedBeforeTheNewRouterIsDeployed() throws Exception {
+        final VpcVO vpc = Mockito.mock(VpcVO.class);
+        Mockito.when(vpc.getId()).thenReturn(vpcId);
+        Mockito.when(vpcDao.getActiveVpcById(vpcId)).thenReturn(vpc);
+        Mockito.when(vpcDao.findById(vpcId)).thenReturn(vpc);
+        final List<DomainRouterVO> routers = List.of(Mockito.mock(DomainRouterVO.class));
+        Mockito.when(routerDao.listByVpcId(vpcId)).thenReturn(routers);
+        Mockito.doThrow(new ResourceUnavailableException("router host is Disconnected", Vpc.class, vpcId))
+                .when(networkMgr).checkRoutersCanBeReplaced(routers);
+        final User caller = Mockito.mock(User.class);
+        Mockito.when(caller.getAccountId()).thenReturn(ACCOUNT_ID);
+
+        Assert.assertThrows(ResourceUnavailableException.class, () -> manager.restartVpc(vpcId, true, false, false, caller));
+
+        verify(networkMgr).checkRoutersCanBeReplaced(routers);
+        verify(networkMgr, Mockito.never()).destroyExpendableRouters(any(), any());
+        verify(networkMgr, Mockito.never()).destroyReplacedRouters(any(), any());
+        verify(dataCenterDao, Mockito.never()).findById(anyLong());
     }
 
 }

@@ -118,6 +118,12 @@ public class VpcOfferingJoinVO implements VpcOffering {
     @Column(name = "public_nw_rate")
     private Integer publicNetworkRate;
 
+    @Column(name = "public_multiqueue_number")
+    private Integer publicMultiqueueNumber;
+
+    @Column(name = "private_gateway_multiqueue_number")
+    private Integer privateGatewayMultiqueueNumber;
+
     public VpcOfferingJoinVO() {
     }
 
@@ -252,6 +258,16 @@ public class VpcOfferingJoinVO implements VpcOffering {
 
     public String getInternetProtocol() {
         return internetProtocol;
+    }
+
+    @Override
+    public Integer getPublicMultiqueueNumber() {
+        return publicMultiqueueNumber;
+    }
+
+    @Override
+    public Integer getPrivateGatewayMultiqueueNumber() {
+        return privateGatewayMultiqueueNumber;
     }
 
     @Override

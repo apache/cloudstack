@@ -2201,6 +2201,15 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
             throw new CloudRuntimeException("KMS failure while setting up volume encryption: " + e.getMessage(), e);
         }
     }
+    @Override
+    public void setUpVolumeEncryption(long volumeId, DiskOffering diskOffering) {
+        if (diskOffering == null || !diskOffering.getEncrypt()) {
+            return;
+        }
+        VolumeVO volume = _volsDao.findById(volumeId);
+        setPassphraseForVolumeEncryption(volume, getKmsKeyFromVolume(volume), volume.getAccountId());
+    }
+
     private VolumeVO setPassphraseForVolumeEncryption(VolumeVO volume, KMSKeyVO kmsKey, Long callerAccountId) {
         // If volume already has encryption set up, return it
         if (volume.getKmsWrappedKeyId() != null || volume.getPassphraseId() != null) {
@@ -2384,7 +2393,7 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
         Set<Long> imageStoreIds = new HashSet<>();
         Set<String> imageStoreUrls = new HashSet<>();
         if (HypervisorType.KVM.equals(hypervisorType)) {
-            List<SnapshotDataStoreVO> snapshotDataStoreVos = _snapshotDataStoreDao.listReadyByVolumeIdAndCheckpointPathNotNull(volumeId);
+            List<SnapshotDataStoreVO> snapshotDataStoreVos = _snapshotDataStoreDao.listReadyOrHiddenByVolumeIdAndCheckpointPathNotNull(volumeId);
             snapshotDataStoreVos.forEach(snapshotDataStoreVO -> {
                 checkpointPaths.add(snapshotDataStoreVO.getKvmCheckpointPath());
                 if (DataStoreRole.Image.equals(snapshotDataStoreVO.getRole())) {

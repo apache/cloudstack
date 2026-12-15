@@ -1138,6 +1138,14 @@ public class ApiConstants {
     public static final String AGGR_FUNCTION = "aggrfunction";
     public static final String AGGR_VALUE = "aggrvalue";
     public static final String THRESHOLD = "threshold";
+    public static final String METRIC = "metric";
+    public static final String CONDITION = "condition";
+    public static final String SEVERITY = "severity";
+    public static final String RESET_INTERVAL = "resetinterval";
+    public static final String WEBHOOK_IDS = "webhookids";
+    public static final String WEBHOOK_NAMES = "webhooknames";
+    public static final String CLEANUP_WEBHOOKS = "cleanupwebhooks";
+    public static final String ALERT_RULE_ID = "alertruleid";
     public static final String RELATIONAL_OPERATOR = "relationaloperator";
     public static final String OTHER_DEPLOY_PARAMS = "otherdeployparams";
     public static final String MIN_MEMBERS = "minmembers";
@@ -1555,6 +1563,10 @@ public class ApiConstants {
     public static final String COMPRESSION_REPORT = "compressionreport";
     public static final String VALIDATION_REPORT = "validationreport";
     public static final String JOB_TYPE = "jobtype";
+
+    public static final String PRIVATE_MULTIQUEUE_NUMBER = "privatemultiqueuenumber";
+    public static final String PUBLIC_MULTIQUEUE_NUMBER = "publicmultiqueuenumber";
+    public static final String PRIVATE_GATEWAY_MULTIQUEUE_NUMBER = "privategatewaymultiqueuenumber";
 
     /**
      * This enum specifies IO Drivers, each option controls specific policies on I/O.
