@@ -250,6 +250,8 @@ public class VirtualMachineManagerImplTest {
     @Mock
     private HostDao hostDaoMock;
     @Mock
+    private NetworkOrchestrationService networkMgrMock;
+    @Mock
     private UserVmJoinDao userVmJoinDaoMock;
     @Mock
     private UserVmDao userVmDaoMock;
@@ -2620,5 +2622,61 @@ public class VirtualMachineManagerImplTest {
         work = VmWorkSerializer.deserialize(VmWorkStop.class, VmWorkSerializer.serialize(new VmWorkStop(base, true)));
         assertTrue(work.isCleanup());
         assertFalse(work.isReleaseOnlyIfHostIsGone());
+    }
+
+    @Test
+    public void testResetVmLastHostAfterRootVolumeMigrationToAnotherCluster() throws Exception {
+        VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+        Mockito.doReturn(State.Stopped).when(vm).getState();
+        Mockito.doReturn(5L).when(vm).getLastHostId();
+        Mockito.doReturn(vmInstanceVoMockId).when(vm).getId();
+        Mockito.doReturn(vm).when(vmInstanceDaoMock).findById(vmInstanceVoMockId);
+
+        HostVO lastHost = Mockito.mock(HostVO.class);
+        Mockito.doReturn(1L).when(lastHost).getClusterId();
+        Mockito.doReturn(lastHost).when(hostDaoMock).findById(5L);
+
+        StoragePool destPool = Mockito.mock(StoragePool.class);
+        Mockito.doReturn(2L).when(destPool).getClusterId();
+        Mockito.doReturn(7L).when(destPool).getPodId();
+
+        virtualMachineManagerImpl.resetVmLastHostAfterRootVolumeMigration(vmInstanceVoMockId, destPool);
+
+        Mockito.verify(networkMgrMock).reallocate(Mockito.any(), Mockito.any());
+        Mockito.verify(vm).setLastHostId(null);
+        Mockito.verify(vm).setPodIdToDeployIn(7L);
+        Mockito.verify(vmInstanceDaoMock).update(vmInstanceVoMockId, vm);
+    }
+
+    @Test
+    public void testResetVmLastHostAfterRootVolumeMigrationWithinTheSameCluster() throws Exception {
+        VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+        Mockito.doReturn(State.Stopped).when(vm).getState();
+        Mockito.doReturn(5L).when(vm).getLastHostId();
+        Mockito.doReturn(vm).when(vmInstanceDaoMock).findById(vmInstanceVoMockId);
+
+        HostVO lastHost = Mockito.mock(HostVO.class);
+        Mockito.doReturn(1L).when(lastHost).getClusterId();
+        Mockito.doReturn(lastHost).when(hostDaoMock).findById(5L);
+
+        StoragePool destPool = Mockito.mock(StoragePool.class);
+        Mockito.doReturn(1L).when(destPool).getClusterId();
+
+        virtualMachineManagerImpl.resetVmLastHostAfterRootVolumeMigration(vmInstanceVoMockId, destPool);
+
+        Mockito.verify(vm, Mockito.never()).setLastHostId(null);
+        Mockito.verify(vmInstanceDaoMock, Mockito.never()).update(Mockito.anyLong(), Mockito.any(VMInstanceVO.class));
+    }
+
+    @Test
+    public void testResetVmLastHostAfterRootVolumeMigrationOnRunningVm() throws Exception {
+        VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+        Mockito.doReturn(State.Running).when(vm).getState();
+        Mockito.doReturn(vm).when(vmInstanceDaoMock).findById(vmInstanceVoMockId);
+
+        virtualMachineManagerImpl.resetVmLastHostAfterRootVolumeMigration(vmInstanceVoMockId, Mockito.mock(StoragePool.class));
+
+        Mockito.verify(vm, Mockito.never()).setLastHostId(null);
+        Mockito.verify(vmInstanceDaoMock, Mockito.never()).update(Mockito.anyLong(), Mockito.any(VMInstanceVO.class));
     }
 }
