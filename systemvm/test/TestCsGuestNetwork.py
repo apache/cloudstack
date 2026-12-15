@@ -18,6 +18,7 @@
 import unittest
 from cs.CsGuestNetwork import CsGuestNetwork
 from cs.CsConfig import CsConfig
+import cs_guestnetwork
 import merge
 
 
@@ -25,6 +26,16 @@ class TestCsGuestNetwork(unittest.TestCase):
 
     def setUp(self):
         merge.DataBag.DPATH = "."
+
+    def test_merge_add_then_remove(self):
+        dbag = cs_guestnetwork.merge({"id": "guestnetwork"}, {"device": "eth3", "add": True})
+        self.assertEqual([{"device": "eth3", "add": True}], dbag["eth3"])
+        dbag = cs_guestnetwork.merge(dbag, {"device": "eth3", "add": False})
+        self.assertEqual([], dbag["eth3"])
+
+    def test_merge_remove_of_unknown_device_changes_nothing(self):
+        dbag = cs_guestnetwork.merge({"id": "guestnetwork"}, {"device": "eth3", "add": False})
+        self.assertEqual({"id": "guestnetwork"}, dbag)
 
     def test_init(self):
         csguestnetwork = CsGuestNetwork({}, {})
