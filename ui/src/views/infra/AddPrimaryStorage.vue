@@ -295,6 +295,7 @@
             </template>
             <a-input v-model:value="form.ontapSvmName" :placeholder="$t('label.ontap.svm.name.tooltip')"/>
           </a-form-item>
+          <a-alert v-if="form.protocol === 'FC'" type="info" show-icon :message="$t('label.ontap.fc.wwpn.tooltip')" style="margin-bottom: 16px" />
           <a-form-item name="capacityBytes" ref="capacityBytes">
             <template #label>
               <tooltip-label :title="$t('label.capacitybytes')" :tooltip="apiParams.capacitybytes.description"/>
@@ -839,7 +840,7 @@ export default {
         this.protocols = ['FiberChannel']
         this.form.protocol = 'FiberChannel'
       } else if (value === 'NetApp ONTAP') {
-        this.protocols = ['NFS3', 'ISCSI']
+        this.protocols = ['NFS3', 'ISCSI', 'FC']
         this.form.protocol = 'NFS3'
       } else {
         this.fetchHypervisor(value)

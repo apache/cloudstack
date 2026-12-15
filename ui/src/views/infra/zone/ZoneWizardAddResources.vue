@@ -1059,9 +1059,10 @@ export default {
       if (provider === 'NetApp ONTAP') {
         this.primaryStorageProtocols = [
           { id: 'NFS3', description: 'NFS3' },
-          { id: 'ISCSI', description: 'ISCSI' }
+          { id: 'ISCSI', description: 'ISCSI' },
+          { id: 'FC', description: 'FC' }
         ]
-        if (!['NFS3', 'ISCSI'].includes(this.prefillContent?.primaryStorageProtocol)) {
+        if (!['NFS3', 'ISCSI', 'FC'].includes(this.prefillContent?.primaryStorageProtocol)) {
           this.$emit('fieldsChanged', { primaryStorageProtocol: 'NFS3' })
         }
         return

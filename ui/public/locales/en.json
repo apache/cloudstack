@@ -3157,6 +3157,7 @@
 "label.ontap.svm.name.tooltip": "The SVM Name for the NetApp ONTAP storage array",
 "label.ontap.ip": "Storage Array IP",
 "label.ontap.svm.name": "SVM Name",
+"label.ontap.fc.wwpn.tooltip": "FC host WWPNs are discovered from each KVM host when it connects to this pool and are registered on the ONTAP SVM automatically. Zone each host's HBAs to the SVM's FC LIFs before adding the pool.",
 "message.acquire.ip.failed": "Failed to acquire IP.",
 "message.action.acquire.ip": "Please confirm that you want to acquire new IP.",
 "message.action.cancel.maintenance": "Your host has been successfully canceled for maintenance. This process can take up to several minutes.",
