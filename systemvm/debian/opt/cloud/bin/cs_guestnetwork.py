@@ -22,7 +22,11 @@ keys = ['eth1', 'eth2', 'eth3', 'eth4', 'eth5', 'eth6', 'eth7', 'eth8', 'eth9']
 def merge(dbag, gn):
     device = gn['device']
 
-    if not gn['add'] and device in dbag:
+    if not gn['add']:
+        # A removal of a device the bag doesn't hold (its add failed) must not record the device:
+        # update_config.py would skip the next add of it as already configured
+        if device not in dbag:
+            return dbag
 
         if dbag[device]:
             device_to_die = dbag[device][0]

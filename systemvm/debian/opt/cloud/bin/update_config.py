@@ -17,7 +17,7 @@
 # under the License.
 
 import sys
-from merge import QueueFile
+from merge import DataBag, QueueFile
 import logging
 import os
 import os.path
@@ -37,9 +37,9 @@ jsonConfigFile = jsonPath % jsonFilename
 currentGuestNetConfig = "/etc/cloudstack/guestnetwork.json"
 
 
-def finish_config():
-    # Converge
-    returncode = configure.main(sys.argv)
+def finish_config(bags_before=None):
+    # Converge, and roll back to bags_before if that fails
+    returncode = configure.converge(sys.argv, bags_before)
     sys.exit(returncode)
 
 
@@ -49,12 +49,17 @@ def process_file():
     if len(sys.argv) > 2 and sys.argv[2].lower() == "false":
         qf.keep = False
 
+    # Not rolled back:
+    # - files from vr_cfg.sh (DEFER_CONFIG): it exits 0 after a failed file, so a rollback would go unreported
+    # - cmd_line.json: its old data bags would remove the control interface address
+    # - vm_password.json: its data bag holds only the last password, which would be sent to the password server again
+    rollback = not os.environ.get('DEFER_CONFIG', False) and not jsonFilename.startswith(("cmd_line.json", "vm_password.json"))
+    bags_before = DataBag.read_all() if rollback else None
     qf.setFile(sys.argv[1])
     qf.load(None)
     # These can be safely deferred, dramatically speeding up loading times
     if not (os.environ.get('DEFER_CONFIG', False) and ('vm_dhcp_entry.json' in sys.argv[1] or 'vm_metadata.json' in sys.argv[1])):
-        # Converge
-        finish_config()
+        finish_config(bags_before)
 
 
 def is_guestnet_configured(guestnet_dict, keys):
