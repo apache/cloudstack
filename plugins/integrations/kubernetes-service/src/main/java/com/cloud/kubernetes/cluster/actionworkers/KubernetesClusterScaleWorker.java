@@ -1063,6 +1063,12 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         List<UserVmVO> kept = new ArrayList<>();
         int mapsDropped = 0;
         boolean counted = false;
+        IpAddress sshIp = null;
+        try {
+            sshIp = getNodeSshIp();
+        } catch (ManagementServerException e) {
+            logger.warn("Unable to find the SSH IP of Kubernetes cluster {}, so the SSH rules of the workers removed are kept", kubernetesCluster, e);
+        }
         try {
             for (Pair<KubernetesClusterVmMapVO, UserVmVO> vm : added) {
                 UserVmVO userVm = vm.second();
@@ -1075,11 +1081,15 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
                         }
                         continue;
                     }
+                    // listed before the VM is expunged, which removes its port forwarding rules but not its firewall rules
+                    List<PortForwardingRuleVO> nodeSshRules = sshIp == null ? Collections.emptyList()
+                            : listNodeSshPortForwardingRules(sshIp, userVm.getId());
                     if (userVm.getState().isTransitional() || !destroyAndExpungeVm(userVm)) {
                         kept.add(userVm);
                         continue;
                     }
                     removed.add(userVm);
+                    removeSshRulesOfRemovedWorker(sshIp, userVm, nodeSshRules);
                 }
                 kubernetesClusterVmMapDao.expunge(vm.first().getId());
                 mapsDropped++;
@@ -1099,6 +1109,9 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
                     vmIds.addAll(vmMapsLeft.stream().filter(KubernetesClusterVmMapVO::isExternalNode)
                             .map(KubernetesClusterVmMapVO::getVmId).collect(Collectors.toList()));
                     provisionMissingNodeSshRules(vmIds);
+                    if (sshIp != null && mapsDropped > 0 && network.getVpcId() == null) {
+                        shrinkNodeSshFirewallRule(sshIp);
+                    }
                 } catch (Exception e) {
                     logger.warn("Unable to update the network rules of Kubernetes cluster {} after finishing an interrupted scale-up", kubernetesCluster, e);
                 }
@@ -1111,6 +1124,24 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
             return InterruptedScaleUpCleanup.LEFT_OVER;
         }
         return notReady.isEmpty() && kept.isEmpty() ? InterruptedScaleUpCleanup.DONE : InterruptedScaleUpCleanup.LEFT_OVER;
+    }
+
+    /**
+     * Revokes the SSH port forwarding rule of a worker that an interrupted scale-up added and the cleanup removed, and
+     * outside a VPC the firewall rule for exactly its port, as a scale-down does. A failure is logged and the cleanup
+     * goes on: the worker is already gone.
+     */
+    private void removeSshRulesOfRemovedWorker(IpAddress sshIp, UserVmVO vm, List<PortForwardingRuleVO> nodeSshRules) {
+        if (sshIp == null || nodeSshRules.isEmpty()) {
+            return;
+        }
+        try {
+            if (!removeNodeSshRules(sshIp, nodeSshRules, network.getVpcId() == null)) {
+                logger.warn("Unable to remove all SSH network rules of VM {} removed from Kubernetes cluster {}", vm, kubernetesCluster);
+            }
+        } catch (RuntimeException e) {
+            logger.warn("Unable to remove the SSH network rules of VM {} removed from Kubernetes cluster {}", vm, kubernetesCluster, e);
+        }
     }
 
     /**

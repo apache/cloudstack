@@ -57,6 +57,7 @@ import org.junit.Test;
 
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -505,6 +506,7 @@ public class KubernetesClusterScaleWorkerTest {
         Mockito.lenient().doNothing().when(spyWorker).reportInterruptedScaleUp(Mockito.anyString());
         Mockito.lenient().doNothing().when(spyWorker).provisionMissingNodeSshRules(Mockito.anyList());
         Mockito.lenient().doNothing().when(spyWorker).detachIsoKubernetesVMs(Mockito.anyList());
+        Mockito.lenient().doReturn(null).when(spyWorker).getNodeSshIp();
         return spyWorker;
     }
 
@@ -532,6 +534,47 @@ public class KubernetesClusterScaleWorkerTest {
         Mockito.verify(kubernetesClusterVmMapDao, Mockito.times(1)).expunge(Mockito.anyLong());
         Mockito.verify(spyWorker).provisionMissingNodeSshRules(Mockito.anyList());
         Mockito.verify(spyWorker).reportInterruptedScaleUp(Mockito.contains("Removed worker VMs c-node-B"));
+    }
+
+    @Test
+    public void removeWorkersOfInterruptedScaleUpRevokesSshRulesOfRemovedWorker() throws Exception {
+        KubernetesClusterScaleWorker spyWorker = mockInterruptedScaleUp(VirtualMachine.State.Running);
+        com.cloud.network.dao.NetworkVO isolatedNetwork = Mockito.mock(com.cloud.network.dao.NetworkVO.class);
+        Mockito.when(isolatedNetwork.getVpcId()).thenReturn(null);
+        Mockito.when(networkDao.findById(Mockito.anyLong())).thenReturn(isolatedNetwork);
+        com.cloud.network.IpAddress sshIp = Mockito.mock(com.cloud.network.IpAddress.class);
+        Mockito.doReturn(sshIp).when(spyWorker).getNodeSshIp();
+        com.cloud.network.rules.PortForwardingRuleVO addedRule = Mockito.mock(com.cloud.network.rules.PortForwardingRuleVO.class);
+        Mockito.doReturn(List.of(addedRule)).when(spyWorker).listNodeSshPortForwardingRules(sshIp, 30L);
+        Mockito.doReturn(true).when(spyWorker).removeNodeSshRules(sshIp, List.of(addedRule), true);
+        Mockito.doNothing().when(spyWorker).shrinkNodeSshFirewallRule(sshIp);
+        Mockito.doReturn(Map.of("c-control", true, "c-node-a", true)).when(spyWorker).getKubernetesNodes();
+        Mockito.doReturn(true).when(spyWorker).destroyAndExpungeVm(Mockito.any());
+
+        Assert.assertEquals(KubernetesClusterScaleWorker.InterruptedScaleUpCleanup.DONE, spyWorker.removeWorkersOfInterruptedScaleUp());
+
+        // the rules are listed before the VM is expunged, then revoked with the firewall rule for exactly their port
+        InOrder inOrder = Mockito.inOrder(spyWorker);
+        inOrder.verify(spyWorker).listNodeSshPortForwardingRules(sshIp, 30L);
+        inOrder.verify(spyWorker).destroyAndExpungeVm(userVmDao.findById(30L));
+        inOrder.verify(spyWorker).removeNodeSshRules(sshIp, List.of(addedRule), true);
+        inOrder.verify(spyWorker).provisionMissingNodeSshRules(Mockito.anyList());
+        inOrder.verify(spyWorker).shrinkNodeSshFirewallRule(sshIp);
+        Mockito.verify(spyWorker, Mockito.never()).listNodeSshPortForwardingRules(sshIp, 20L);
+    }
+
+    @Test
+    public void removeWorkersOfInterruptedScaleUpKeepsSshRulesOfAdoptedWorker() throws Exception {
+        KubernetesClusterScaleWorker spyWorker = mockInterruptedScaleUp(VirtualMachine.State.Running);
+        com.cloud.network.IpAddress sshIp = Mockito.mock(com.cloud.network.IpAddress.class);
+        Mockito.doReturn(sshIp).when(spyWorker).getNodeSshIp();
+        Mockito.doReturn(Map.of("c-control", true, "c-node-a", true, "c-node-b", true)).when(spyWorker).getKubernetesNodes();
+        mockSizeUpdate(spyWorker);
+
+        Assert.assertEquals(KubernetesClusterScaleWorker.InterruptedScaleUpCleanup.DONE, spyWorker.removeWorkersOfInterruptedScaleUp());
+
+        Mockito.verify(spyWorker, Mockito.never()).removeNodeSshRules(Mockito.any(), Mockito.anyList(), Mockito.anyBoolean());
+        Mockito.verify(spyWorker, Mockito.never()).shrinkNodeSshFirewallRule(Mockito.any());
     }
 
     @Test
