@@ -72,7 +72,7 @@ public class Value extends GenericPresetVariable {
     private GenericPresetVariable template;
 
     @PresetVariableDefinition(description = "Disk offering of the volume.", supportedTypes = {QuotaTypes.VOLUME})
-    private GenericPresetVariable diskOffering;
+    private DiskOfferingPresetVariables diskOffering;
 
     @PresetVariableDefinition(description = "Storage where the volume or snapshot is. While handling with snapshots, this value can be from the primary storage if the global " +
             "setting 'snapshot.backup.to.secondary' is false, otherwise it will be from secondary storage.", supportedTypes = {QuotaTypes.VOLUME, QuotaTypes.SNAPSHOT})
@@ -90,6 +90,10 @@ public class Value extends GenericPresetVariable {
 
     @PresetVariableDefinition(description = "The volume format. Values can be: RAW, VHD, VHDX, OVA and QCOW2.", supportedTypes = {QuotaTypes.VOLUME, QuotaTypes.VOLUME_SECONDARY})
     private String volumeFormat;
+
+    @PresetVariableDefinition(description = "The volume type. Values can be: UNKNOWN, ROOT, SWAP, DATADISK and ISO.", supportedTypes = {QuotaTypes.VOLUME})
+    private String volumeType;
+
     private String state;
 
     public Host getHost() {
@@ -180,11 +184,11 @@ public class Value extends GenericPresetVariable {
         this.template = template;
     }
 
-    public GenericPresetVariable getDiskOffering() {
+    public DiskOfferingPresetVariables getDiskOffering() {
         return diskOffering;
     }
 
-    public void setDiskOffering(GenericPresetVariable diskOffering) {
+    public void setDiskOffering(DiskOfferingPresetVariables diskOffering) {
         this.diskOffering = diskOffering;
     }
 
@@ -234,6 +238,14 @@ public class Value extends GenericPresetVariable {
 
     public String getVolumeFormat() {
         return volumeFormat;
+    }
+
+    public String getVolumeType() {
+        return volumeType;
+    }
+
+    public void setVolumeType(String volumeType) {
+        this.volumeType = volumeType;
     }
 
     public String getState() {

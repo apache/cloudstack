@@ -78,6 +78,7 @@ import com.cloud.utils.component.ComponentLifecycleBase;
 import com.cloud.utils.component.ComponentMethodInterceptable;
 import com.cloud.utils.crypt.DBEncryptionUtil;
 import com.cloud.utils.db.SearchCriteria.SelectType;
+import com.cloud.utils.db.datetime.SqlDateTimeUtil;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.Ip;
 import com.cloud.utils.net.NetUtils;
@@ -949,7 +950,7 @@ public abstract class GenericDaoBase<T, ID extends Serializable> extends Compone
     protected T findOneIncludingRemovedBy(final SearchCriteria<T> sc) {
         Filter filter = new Filter(1, true);
         List<T> results = searchIncludingRemoved(sc, filter, null, false);
-        assert results.size() <= 1 : "Didn't the limiting worked?";
+        assert results.size() <= 1 : "Didn't the limiting work?";
         return results.size() == 0 ? null : results.get(0);
     }
 
@@ -967,6 +968,15 @@ public abstract class GenericDaoBase<T, ID extends Serializable> extends Compone
         filter.setLimit(1L);
         List<T> results = searchIncludingRemoved(sc, filter, null, false);
         return results.isEmpty() ? null : results.get(0);
+    }
+
+    @DB()
+    protected T findLastOneBy(SearchCriteria<T> sc) {
+        sc = checkAndSetRemovedIsNull(sc);
+        Filter filter = new Filter(_entityBeanType, "id", Boolean.FALSE, 0L, 1L);
+        List<T> results = searchIncludingRemoved(sc, filter, null, false);
+        assert results.size() <= 1 : "Didn't the limiting work?";
+        return results.size() == 0 ? null : results.get(0);
     }
 
     @DB()
@@ -1025,6 +1035,17 @@ public abstract class GenericDaoBase<T, ID extends Serializable> extends Compone
         SearchCriteria<T> sc = createSearchCriteria();
         sc.addAnd("uuid", SearchCriteria.Op.EQ, uuid);
         return findOneBy(sc);
+    }
+
+    @Override
+    @DB()
+    public List<T> listByUuids(final Collection<String> uuids) {
+        if (org.apache.commons.collections.CollectionUtils.isEmpty(uuids)) {
+            return Collections.emptyList();
+        }
+        SearchCriteria<T> sc = createSearchCriteria();
+        sc.addAnd("uuid", SearchCriteria.Op.IN, uuids.toArray());
+        return listBy(sc);
     }
 
     @Override
@@ -1720,7 +1741,7 @@ public abstract class GenericDaoBase<T, ID extends Serializable> extends Compone
                     if (d == null) {
                         pstmt.setNull(1, Types.TIMESTAMP);
                     } else {
-                        pstmt.setTimestamp(1, new Timestamp(d.getTime()), gmtCalendar());
+                        pstmt.setTimestamp(1, SqlDateTimeUtil.toWholeSecondTimestamp(d.getTime()), gmtCalendar());
                     }
                 } else {
                     pstmt.setObject(1, en.nextElement());
@@ -1831,9 +1852,9 @@ public abstract class GenericDaoBase<T, ID extends Serializable> extends Compone
             if (attr.is(Attribute.Flag.Date)) {
                 pstmt.setDate(j, new java.sql.Date(date.getTime()), gmtCalendar());
             } else if (attr.is(Attribute.Flag.TimeStamp)) {
-                pstmt.setTimestamp(j, new Timestamp(date.getTime()), gmtCalendar());
+                pstmt.setTimestamp(j, SqlDateTimeUtil.toWholeSecondTimestamp(date.getTime()), gmtCalendar());
             } else if (attr.is(Attribute.Flag.Time)) {
-                pstmt.setTime(j, new java.sql.Time(date.getTime()), gmtCalendar());
+                pstmt.setTime(j, new java.sql.Time(SqlDateTimeUtil.truncateToSeconds(date.getTime())), gmtCalendar());
             }
         } else if (attr.field.getType() == Calendar.class) {
             final Calendar cal = (Calendar)value;
@@ -1844,9 +1865,9 @@ public abstract class GenericDaoBase<T, ID extends Serializable> extends Compone
             if (attr.is(Attribute.Flag.Date)) {
                 pstmt.setDate(j, new java.sql.Date(cal.getTimeInMillis()), gmtCalendar());
             } else if (attr.is(Attribute.Flag.TimeStamp)) {
-                pstmt.setTimestamp(j, new Timestamp(cal.getTimeInMillis()), gmtCalendar());
+                pstmt.setTimestamp(j, SqlDateTimeUtil.toWholeSecondTimestamp(cal.getTimeInMillis()), gmtCalendar());
             } else if (attr.is(Attribute.Flag.Time)) {
-                pstmt.setTime(j, new Time(cal.getTimeInMillis()), gmtCalendar());
+                pstmt.setTime(j, new Time(SqlDateTimeUtil.truncateToSeconds(cal.getTimeInMillis())), gmtCalendar());
             }
         } else if (attr.field.getType().isEnum()) {
             final Enumerated enumerated = attr.field.getAnnotation(Enumerated.class);

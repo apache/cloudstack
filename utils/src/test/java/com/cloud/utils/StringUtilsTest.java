@@ -21,6 +21,7 @@ package com.cloud.utils;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.nio.charset.Charset;
@@ -241,6 +242,21 @@ public class StringUtilsTest {
     }
 
     @Test
+    public void testCleanSessionkeyFromAccessLogString() {
+        final String input = "GET /client/api/?managementserverid=cad7010f-216f-48cb-af11-280588863c4e&command=readyForShutdown&response=json&sessionkey=-FrgnKy6pj-JB4BI2sXqo HTTP/1.1\" 200 180 \"-\" \"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15 Ddg/18.5";
+        final String expected = "GET /client/api/?managementserverid=cad7010f-216f-48cb-af11-280588863c4e&command=readyForShutdown&response=json& HTTP/1.1\" 200 180 \"-\" \"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15 Ddg/18.5";
+        final String result = StringUtils.cleanString(input);
+        assertEquals(expected, result);
+    }
+    @Test
+    public void testCleanSessionkeyFromRequestJsonString() {
+        final String input = "{id=64b5e71d-2ae8-11ef-9466-1e00c400042b, showicon=true, command=listUsers, response=json, sessionkey=lXfAicKQXPBzt7KjLx6DwVfcOuA}";
+        final String expected = "{id=64b5e71d-2ae8-11ef-9466-1e00c400042b, showicon=true, command=listUsers, response=json, }";
+        final String result = StringUtils.cleanString(input);
+        assertEquals(expected, result);
+    }
+
+    @Test
     public void listToCsvTags() {
         assertEquals("a,b,c", StringUtils.listToCsvTags(Arrays.asList("a","b", "c")));
         assertEquals("", StringUtils.listToCsvTags(new ArrayList<String>()));
@@ -261,5 +277,82 @@ public class StringUtilsTest {
         Pair<String, String> output = StringUtils.getKeyValuePairWithSeparator(kp, "=");
         assertEquals(key, output.first());
         assertEquals(value, output.second());
+    }
+
+    @Test
+    public void testCleanSensitiveDetailsAtEndOfQuery() {
+        for (String index : new String[] {"[1]", "%5B1%5D"}) {
+            for (String key : new String[] {"password", "Password", "accesskey", "secretkey"}) {
+                String query = "command=addImageStore&name=store-1"
+                        + "&details[2].key=bucket&details[2].value=archive"
+                        + "&details" + index + ".value=SECRET_SENTINEL&details" + index + ".key=" + key;
+                assertEquals("Terminal descriptor " + key + " at " + index,
+                        "command=addImageStore&name=store-1&details[2].key=bucket&details[2].value=archive&",
+                        StringUtils.cleanString(query));
+            }
+        }
+    }
+
+    @Test
+    public void testCleanDetailsDoesNotTreatSensitiveKeyPrefixesAsCredentials() {
+        for (String key : new String[] {"secretkeyname", "accesskeyid", "passwordenabled", "bucket"}) {
+            String query = "command=addImageStore&details[1].value=retained-value&details[1].key=" + key;
+            assertEquals(query, StringUtils.cleanString(query));
+        }
+    }
+
+    @Test
+    public void testCleanSensitiveDetailsAtEndOfEncodedQuery() {
+        String query = "command%3DaddImageStore%26name%3Dstore-1"
+                + "%26details%5B1%5D.value%3DSECRET_SENTINEL%26details%5B1%5D.key%3Dsecretkey";
+        assertEquals("command%3DaddImageStore%26name%3Dstore-1&", StringUtils.cleanString(query));
+    }
+
+    private static final String CEPH_KEY = "AQBfake+key/ForUnitTests0000000000000000==";
+
+    @Test
+    public void testMaskCephKeyInRbdUri() {
+        String uri = "rbd:cloudstack/vol-1:mon_host=10.0.0.1\\:6789:auth_client_required=cephx:id=cloudstack:key=" + CEPH_KEY
+                + ":rbd_default_format=2:client_mount_timeout=30";
+        assertEquals("rbd:cloudstack/vol-1:mon_host=10.0.0.1\\:6789:auth_client_required=cephx:id=cloudstack:key=******"
+                + ":rbd_default_format=2:client_mount_timeout=30", StringUtils.maskCephKey(uri));
+    }
+
+    @Test
+    public void testMaskCephKeyWithSpaceInMonHosts() {
+        assertEquals("rbd:cloudstack/vol-1:mon_host=10.0.0.1\\; 10.0.0.2:id=cloudstack:key=******:rbd_default_format=2",
+                StringUtils.maskCephKey("rbd:cloudstack/vol-1:mon_host=10.0.0.1\\; 10.0.0.2:id=cloudstack:key=" + CEPH_KEY + ":rbd_default_format=2"));
+    }
+
+    @Test
+    public void testMaskCephKeyInQemuImgError() {
+        String error = "qemu-img: rbd:cloudstack/vol-1:id=cloudstack:key=" + CEPH_KEY + ": error rbd create: Permission denied"
+                + " qemu-img: Could not open 'rbd:cloudstack/vol-2:id=cloudstack:key=" + CEPH_KEY + "': No such file";
+        assertEquals("qemu-img: rbd:cloudstack/vol-1:id=cloudstack:key=******: error rbd create: Permission denied"
+                + " qemu-img: Could not open 'rbd:cloudstack/vol-2:id=cloudstack:key=******': No such file", StringUtils.maskCephKey(error));
+    }
+
+    @Test
+    public void testMaskCephKeyInImageOptsAndRbdCli() {
+        assertEquals("driver=qcow2,file.filename=rbd:cloudstack/vol-1:id=cloudstack:key=******",
+                StringUtils.maskCephKey("driver=qcow2,file.filename=rbd:cloudstack/vol-1:id=cloudstack:key=" + CEPH_KEY));
+        assertEquals("rbd du cloudstack/vol-1@snap --format json --id cloudstack --key ****** 2>/dev/null",
+                StringUtils.maskCephKey("rbd du cloudstack/vol-1@snap --format json --id cloudstack --key " + CEPH_KEY + " 2>/dev/null"));
+        assertEquals("rbd ls --key=******", StringUtils.maskCephKey("rbd ls --key=" + CEPH_KEY));
+    }
+
+    @Test
+    public void testMaskCephKeyLeavesOtherTextAlone() {
+        String text = "qemu-img convert -O raw /mnt/secondary/template.qcow2 /var/lib/libvirt/images/vol-1 --key-file /tmp/k";
+        assertEquals(text, StringUtils.maskCephKey(text));
+        assertNull(StringUtils.maskCephKey(null));
+    }
+
+    @Test
+    public void testMaskCephKeyLeavesKeysOutsideRbdUrisAlone() {
+        String text = "ovs-vsctl set interface t1 options:key=1234 options:remote_ip=10.0.0.2";
+        assertEquals(text, StringUtils.maskCephKey(text));
+        String tunnel = "ovstunnel create_tunnel --bridge br0 --remote_ip 10.0.0.2 --key 1234 failed";
+        assertEquals(tunnel, StringUtils.maskCephKey(tunnel));
     }
 }

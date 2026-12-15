@@ -142,7 +142,7 @@
 
 <script>
 import { ref, reactive, toRaw } from 'vue'
-import { api } from '@/api'
+import { postAPI } from '@/api'
 import { mixinForm } from '@/utils/mixin'
 import ResourceIcon from '@/components/view/ResourceIcon'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
@@ -255,7 +255,7 @@ export default {
         }
         params.domainId = this.domainId
         this.loading = true
-        api('uploadVolume', params).then(json => {
+        postAPI('uploadVolume', params).then(json => {
           this.$notification.success({
             message: this.$t('message.success.upload'),
             description: this.$t('message.success.upload.volume.description')

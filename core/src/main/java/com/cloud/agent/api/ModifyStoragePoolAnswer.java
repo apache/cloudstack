@@ -50,6 +50,10 @@ public class ModifyStoragePoolAnswer extends Answer {
         super(command, success, details);
     }
 
+    public ModifyStoragePoolAnswer(ModifyStoragePoolCommand cmd, boolean success, String details) {
+        super(cmd, success, details);
+    }
+
     public void setPoolInfo(StoragePoolInfo poolInfo) {
         this.poolInfo = poolInfo;
     }

@@ -54,6 +54,7 @@
       <volume-storage-pool-select-form
         :resource="selectedVolumeForStoragePoolSelection"
         :clusterId="storagePoolsClusterId"
+        :hostId="hostId"
         :autoAssignAllowed="storagePoolsClusterId != null"
         :isOpen="!(!selectedVolumeForStoragePoolSelection.id)"
         @close-action="closeVolumeStoragePoolSelector()"
@@ -63,7 +64,7 @@
 </template>
 
 <script>
-import { api } from '@/api'
+import { getAPI } from '@/api'
 import VolumeStoragePoolSelectForm from '@/components/view/VolumeStoragePoolSelectForm'
 
 export default {
@@ -77,6 +78,11 @@ export default {
       required: true
     },
     clusterId: {
+      type: String,
+      required: false,
+      default: null
+    },
+    hostId: {
       type: String,
       required: false,
       default: null
@@ -168,9 +174,11 @@ export default {
     fetchVolumes () {
       this.volumesLoading = true
       this.volumes = []
-      api('listVolumes', {
+      getAPI('listVolumes', {
         listAll: true,
-        virtualmachineid: this.resource.id
+        virtualmachineid: this.resource.id,
+        listsystemvms: true,
+        projectid: this.resource.projectid
       }).then(response => {
         var volumes = response.listvolumesresponse.volume
         if (volumes && volumes.length > 0) {

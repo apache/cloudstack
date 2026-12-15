@@ -38,6 +38,7 @@ import java.util.Collections;
 import java.util.Formatter;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Random;
 import java.util.Set;
 import java.util.SortedSet;
@@ -48,6 +49,7 @@ import java.util.regex.Pattern;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang.SystemUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.commons.net.util.SubnetUtils;
 import org.apache.commons.validator.routines.InetAddressValidator;
 import org.apache.commons.validator.routines.RegexValidator;
@@ -82,6 +84,8 @@ public class NetUtils {
     public final static String ICMP_PROTO = "icmp";
     public static final String ICMP6_PROTO = "icmp6";
     public final static int ICMP_PROTO_NUMBER = 1;
+    public final static int TCP_PROTO_NUMBER = 6;
+    public final static int UDP_PROTO_NUMBER = 17;
     public final static String ALL_PROTO = "all";
     public final static String HTTP_PROTO = "http";
     public final static String HTTPS_PROTO = "https";
@@ -645,6 +649,17 @@ public class NetUtils {
         return String.format("%s/%s", long2Ip(start), netmaskSize);
     }
 
+    public static String getCleanIp4CidrList(final String cidrList) {
+        List<String> cleanCidrs = new ArrayList<>();
+        for (String cidr : cidrList.split(",")) {
+            if (!isValidIp4Cidr(cidr.trim())) {
+                throw new CloudRuntimeException("Invalid CIDR: " + cidr);
+            }
+            cleanCidrs.add(getCleanIp4Cidr(cidr.trim()));
+        }
+        return String.join(",", cleanCidrs);
+    }
+
     public static String[] getIpRangeFromCidr(final String cidr, final long size) {
         assert size < MAX_CIDR : "You do know this is not for IPv6 right?  Keep it smaller than 32 but you have " + size;
         final String[] result = new String[2];
@@ -980,6 +995,24 @@ public class NetUtils {
         return MAX_CIDR - count;
     }
 
+    /**
+     * Whether the protocol is one of the comma-separated protocols, as a whole entry and in any case.
+     * The lists come from provider capabilities, some of which have spaces after their commas; the
+     * protocol itself is taken as given.
+     */
+    public static boolean isProtocolInList(final String protocols, final String protocol) {
+        if (protocols == null || protocol == null) {
+            return false;
+        }
+        final String p = protocol.toLowerCase(Locale.ROOT);
+        for (final String entry : protocols.split(",")) {
+            if (entry.trim().toLowerCase(Locale.ROOT).equals(p)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static boolean isValidPort(final int p) {
         return !(p > PORT_RANGE_MAX || p < PORT_RANGE_MIN);
     }
@@ -1000,6 +1033,21 @@ public class NetUtils {
     public static boolean isValidSecurityGroupProto(final String p) {
         final String proto = p.toLowerCase();
         return proto.equals(TCP_PROTO) || proto.equals(UDP_PROTO) || proto.equals(ICMP_PROTO) || proto.equals(ALL_PROTO);
+    }
+
+    /**
+     * Gives a rule's protocol trimmed, with protocol number 1 as icmp, so that the rule keeps its ICMP
+     * type and code.
+     */
+    public static String icmpProtocolNumberAsName(final String protocol) {
+        if (protocol == null) {
+            return null;
+        }
+        final String p = protocol.trim();
+        if (StringUtils.isNumeric(p) && NumberUtils.toInt(p, -1) == ICMP_PROTO_NUMBER) {
+            return ICMP_PROTO;
+        }
+        return p;
     }
 
     public static boolean isValidAlgorithm(final String p) {
@@ -1254,7 +1302,7 @@ public class NetUtils {
             if (group == null && policyType.toLowerCase().matches("ike")) {
                 return false; // StrongSwan requires a DH group for the IKE policy
             }
-            if (group != null && !group.matches("modp1024|modp1536|modp2048|modp3072|modp4096|modp6144|modp8192")) {
+            if (group != null && !group.matches("modp1024|modp1536|modp2048|modp3072|modp4096|modp6144|modp8192|modp1024s160|modp2048s224|modp2048s256|curve25519")) {
                 return false;
             }
         }
@@ -1840,6 +1888,22 @@ public class NetUtils {
     }
 
     /**
+     Return the size of smallest CIDR which contains the IP range (startIp-endIp).
+     */
+    public static int getBigCidrSizeOfIpRange(long startIp, long endIp) {
+        assert startIp <= MAX_IPv4_ADDR : "Keep startIp smaller than or equals to " + MAX_IPv4_ADDR;
+        assert endIp <= MAX_IPv4_ADDR : "Keep endIp smaller than or equals to " + MAX_IPv4_ADDR;
+        for (int cidrSize = MAX_CIDR; cidrSize >= 1; cidrSize--) {
+            long minStartIp = startIp & (((long) 0xffffffff) >> (MAX_CIDR - cidrSize) << (MAX_CIDR - cidrSize));
+            long maxEndIp = (minStartIp | (((long) 0x1) << (MAX_CIDR - cidrSize)) - 1);
+            if (minStartIp <= startIp && maxEndIp >= endIp) {
+                return cidrSize;
+            }
+        }
+        return MAX_CIDR;
+    }
+
+    /**
      Return the list of pairs (Network Address, Network cidrsize)
      */
     public static List<Pair<Long, Integer>> splitIpRangeIntoSubnets(long startIp, long endIp) {
@@ -1883,5 +1947,12 @@ public class NetUtils {
         final long startNetMask = ip2Long(getCidrNetmask(size));
         final long start = (ip & startNetMask);
         return String.format("%s/%s", long2Ip(start), size);
+    }
+
+    public static String getIpv6Gateway(String ipv6Cidr) {
+        IPv6Network network = IPv6Network.fromString(ipv6Cidr);
+        IPv6Address netrisV6Gateway = network.getFirst().add(1);
+        String netmask = network.getNetmask().toString();
+        return netrisV6Gateway.toString() + "/" + netmask;
     }
 }

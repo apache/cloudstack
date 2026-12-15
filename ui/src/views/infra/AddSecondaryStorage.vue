@@ -182,7 +182,7 @@
 </template>
 <script>
 import { ref, reactive, toRaw } from 'vue'
-import { api } from '@/api'
+import { getAPI, postAPI } from '@/api'
 import { mixinForm } from '@/utils/mixin'
 import ResourceIcon from '@/components/view/ResourceIcon'
 
@@ -251,7 +251,7 @@ export default {
         return
       }
 
-      api('listConfigurations', {
+      getAPI('listConfigurations', {
         name: 'copy.templates.from.other.secondary.storages',
         zoneid: this.form.zone
       }).then(json => {
@@ -272,7 +272,7 @@ export default {
       this.fetchCopyTemplatesConfig()
     },
     listZones () {
-      api('listZones', { showicon: true }).then(json => {
+      getAPI('listZones', { showicon: true }).then(json => {
         this.zones = json.listzonesresponse.zone || []
 
         if (this.zones.length > 0) {
@@ -282,7 +282,7 @@ export default {
       })
     },
     checkOtherSecondaryStorages () {
-      api('listImageStores', { listall: true }).then(json => {
+      getAPI('listImageStores', { listall: true }).then(json => {
         const stores = json?.listimagestoresresponse?.imagestore || []
 
         this.showCopyTemplatesToggle = stores.length > 0
@@ -455,7 +455,7 @@ export default {
     },
     addImageStore (params) {
       return new Promise((resolve, reject) => {
-        api('addImageStore', params).then(json => {
+        postAPI('addImageStore', params).then(json => {
           resolve()
         }).catch(error => {
           reject(error)
@@ -464,7 +464,7 @@ export default {
     },
     createSecondaryStagingStore (params) {
       return new Promise((resolve, reject) => {
-        api('createSecondaryStagingStore', params).then(json => {
+        postAPI('createSecondaryStagingStore', params).then(json => {
           resolve()
         }).catch(error => {
           reject(error)

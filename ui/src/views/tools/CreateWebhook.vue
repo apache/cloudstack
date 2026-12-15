@@ -149,7 +149,7 @@
 
 <script>
 import { ref, reactive, toRaw } from 'vue'
-import { api } from '@/api'
+import { postAPI } from '@/api'
 import { mixinForm } from '@/utils/mixin'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
 import TestWebhookDeliveryView from '@/components/view/TestWebhookDeliveryView'
@@ -267,7 +267,7 @@ export default {
           params.account = values.account
         }
         this.loading = true
-        api('createWebhook', params).then(json => {
+        postAPI('createWebhook', params).then(json => {
           this.$emit('refresh-data')
           this.$notification.success({
             message: this.$t('label.create.webhook'),

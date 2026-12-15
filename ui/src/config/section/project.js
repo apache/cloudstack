@@ -47,6 +47,10 @@ export default {
       }
     },
     {
+      name: 'certificates',
+      component: shallowRef(defineAsyncComponent(() => import('@/views/iam/SSLCertificateTab.vue')))
+    },
+    {
       name: 'limits',
       component: shallowRef(defineAsyncComponent(() => import('@/components/view/ResourceCountUsage.vue')))
     },
@@ -69,7 +73,8 @@ export default {
       label: 'label.new.project',
       docHelp: 'adminguide/projects.html#creating-a-new-project',
       listView: true,
-      args: ['name', 'displaytext']
+      popup: true,
+      component: shallowRef(defineAsyncComponent(() => import('@/views/project/CreateProject.vue')))
     },
     {
       api: 'updateProjectInvitation',

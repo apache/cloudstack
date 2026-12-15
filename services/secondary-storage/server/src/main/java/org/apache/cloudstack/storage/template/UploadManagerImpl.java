@@ -22,6 +22,7 @@ import java.io.File;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -37,6 +38,7 @@ import org.apache.cloudstack.storage.resource.SecondaryStorageResource;
 import org.apache.commons.lang3.StringUtils;
 
 import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.ConvertSnapshotCommand;
 import com.cloud.agent.api.storage.CreateEntityDownloadURLAnswer;
 import com.cloud.agent.api.storage.CreateEntityDownloadURLCommand;
 import com.cloud.agent.api.storage.DeleteEntityDownloadURLCommand;
@@ -62,6 +64,7 @@ public class UploadManagerImpl extends ManagerBase implements UploadManager {
 
     protected static final String EXTRACT_USERDATA_DIR = "userdata";
     protected static final String BASE_EXTRACT_PATH = String.format("/var/www/html/%s/", EXTRACT_USERDATA_DIR);
+    protected static final String APACHE_USER = "www-data";
 
     public class Completion implements UploadCompleteCallback {
         private final String jobId;
@@ -274,13 +277,19 @@ public class UploadManagerImpl extends ManagerBase implements UploadManager {
         // Create the directory structure so that its visible under apache server root
         String extractDir = BASE_EXTRACT_PATH;
         extractDir = extractDir + cmd.getFilepathInExtractURL() + File.separator;
+        String result = ensureBaseExtractDirectory();
+        if (result != null) {
+            String errorString = String.format("Error in creating base extract directory %s owned by %s: %s", BASE_EXTRACT_PATH, APACHE_USER, result);
+            logger.error(errorString);
+            return new CreateEntityDownloadURLAnswer(errorString, CreateEntityDownloadURLAnswer.RESULT_FAILURE);
+        }
         Script command = new Script("/bin/su", logger);
         command.add("-s");
         command.add("/bin/bash");
         command.add("-c");
         command.add("mkdir -p " + extractDir);
         command.add("www-data");
-        String result = command.execute();
+        result = command.execute();
         if (result != null) {
             String errorString = "Error in creating directory =" + result;
             logger.error(errorString);
@@ -323,6 +332,29 @@ public class UploadManagerImpl extends ManagerBase implements UploadManager {
 
     }
 
+    /**
+     * Makes sure the base extract directory exists and is owned by the apache user, so that the apache user
+     * can create the per-entity subdirectory inside it. Stock systemvm templates do not ship this directory.
+     * @return null on success, the error output otherwise
+     */
+    protected String ensureBaseExtractDirectory() {
+        if (isBaseExtractDirectoryReady(Path.of(BASE_EXTRACT_PATH))) {
+            return null;
+        }
+        Script command = new Script("install", logger);
+        command.add("-d", "-o", APACHE_USER, "-g", APACHE_USER, "-m", "755", BASE_EXTRACT_PATH);
+        return command.execute();
+    }
+
+    protected boolean isBaseExtractDirectoryReady(Path baseDir) {
+        try {
+            return Files.isDirectory(baseDir) && APACHE_USER.equals(Files.getOwner(baseDir).getName());
+        } catch (IOException e) {
+            logger.debug("Unable to determine owner of {}: {}", baseDir, e.getMessage());
+            return false;
+        }
+    }
+
     @Override
     public Answer handleDeleteEntityDownloadURLCommand(DeleteEntityDownloadURLCommand cmd) {
 
@@ -363,6 +395,18 @@ public class UploadManagerImpl extends ManagerBase implements UploadManager {
             if (result != null) {
                 String errorString = "Error in deleting volume " + path + " : " + result;
                 logger.warn(errorString);
+                return new Answer(cmd, false, errorString);
+            }
+        }
+
+        if (Upload.Type.SNAPSHOT.equals(cmd.getType())) {
+            try {
+                path = path.replace(ConvertSnapshotCommand.TEMP_SNAPSHOT_NAME, "");
+                String fullPath = String.format("/mnt/SecStorage/%s%s%s%s", cmd.getParentPath(), File.separator, path, ConvertSnapshotCommand.TEMP_SNAPSHOT_NAME);
+                Files.deleteIfExists(Path.of(fullPath));
+            } catch (IOException e) {
+                String errorString = String.format("Error deleting temporary snapshot %s%s.", path, ConvertSnapshotCommand.TEMP_SNAPSHOT_NAME);
+                logger.warn(errorString, e);
                 return new Answer(cmd, false, errorString);
             }
         }

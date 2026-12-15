@@ -107,6 +107,10 @@ public class SnapshotResponse extends BaseResponseWithTagInformation implements 
     @Param(description = "Physical size of backed up Snapshot on image store")
     private long physicalSize;
 
+    @SerializedName(ApiConstants.CHAIN_SIZE)
+    @Param(description = "chain size of snapshot including all parent snapshots. Shown only for incremental snapshots if snapshot.show.chain.size setting is set to true", since = "4.21.0")
+    private Long chainSize;
+
     @SerializedName(ApiConstants.ZONE_ID)
     @Param(description = "ID of the availability zone")
     private String zoneId;
@@ -150,6 +154,14 @@ public class SnapshotResponse extends BaseResponseWithTagInformation implements 
     @SerializedName(ApiConstants.DOWNLOAD_DETAILS)
     @Param(description = "download progress of a snapshot", since = "4.19.0")
     private Map<String, String> downloadDetails;
+
+    @SerializedName("parent")
+    @Param(description = "The parent ID of the Snapshot", since = "4.22.1")
+    private String parent;
+
+    @SerializedName("parentname")
+    @Param(description = "The parent name of the Snapshot", since = "4.22.1")
+    private String parentName;
 
     public SnapshotResponse() {
         tags = new LinkedHashSet<ResourceTagResponse>();
@@ -244,6 +256,10 @@ public class SnapshotResponse extends BaseResponseWithTagInformation implements 
         this.physicalSize = physicalSize;
     }
 
+    public void setChainSize(long chainSize) {
+        this.chainSize = chainSize;
+    }
+
     @Override
     public void setProjectId(String projectId) {
         this.projectId = projectId;
@@ -304,5 +320,13 @@ public class SnapshotResponse extends BaseResponseWithTagInformation implements 
 
     public void setDownloadDetails(Map<String, String> downloadDetails) {
         this.downloadDetails = downloadDetails;
+    }
+
+    public void setParent(String parent) {
+        this.parent = parent;
+    }
+
+    public void setParentName(String parentName) {
+        this.parentName = parentName;
     }
 }

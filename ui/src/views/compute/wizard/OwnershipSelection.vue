@@ -17,7 +17,7 @@
 
 <template>
   <a-form layout="vertical" >
-    <a-form-item :label="$t('label.owner.type')">
+    <a-form-item :label="$t('label.owner.type')" v-if="$props.showOwnerTypeField === true">
       <a-select
         @change="changeAccountTypeOrDomain"
         v-model:value="selectedAccountType"
@@ -128,7 +128,7 @@
 </template>
 
 <script>
-import { api } from '@/api'
+import { getAPI } from '@/api'
 import ResourceIcon from '@/components/view/ResourceIcon.vue'
 
 export default {
@@ -151,6 +151,10 @@ export default {
   props: {
     override: {
       type: Object
+    },
+    showOwnerTypeField: {
+      type: Boolean,
+      default: true
     }
   },
   created () {
@@ -159,7 +163,7 @@ export default {
   methods: {
     fetchData () {
       this.loading = true
-      api('listDomains', {
+      getAPI('listDomains', {
         response: 'json',
         listAll: true,
         showicon: true,
@@ -195,7 +199,7 @@ export default {
     fetchAccounts () {
       this.loading = true
       const currentToken = this.incrementAndGetRequestToken()
-      api('listAccounts', {
+      getAPI('listAccounts', {
         response: 'json',
         domainId: this.selectedDomain,
         showicon: true,
@@ -230,7 +234,7 @@ export default {
     fetchProjects () {
       this.loading = true
       const currentToken = this.incrementAndGetRequestToken()
-      api('listProjects', {
+      getAPI('listProjects', {
         response: 'json',
         domainId: this.selectedDomain,
         state: 'Active',

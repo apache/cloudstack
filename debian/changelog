@@ -1,48 +1,48 @@
-cloudstack (4.20.4.0-SNAPSHOT) unstable; urgency=low
+cloudstack (4.22.3.0-SNAPSHOT) unstable; urgency=low
 
-  * Update the version to 4.20.4.0-SNAPSHOT
+  * Update the version to 4.22.3.0-SNAPSHOT
 
- -- the Apache CloudStack project <dev@cloudstack.apache.org>  Mon, 13 Apr 2026 12:36:00 +0530
+ -- the Apache CloudStack project <dev@cloudstack.apache.org>  Thu, 10 Dec 2026 09:41:27 +0200
 
-cloudstack (4.20.3.0) unstable; urgency=low
+cloudstack (4.22.2.0) unstable; urgency=low
 
-  * Update the version to 4.20.3.0
+  * Update the version to 4.22.2.0
 
- -- the Apache CloudStack project <dev@cloudstack.apache.org>  Mon, 06 Apr 2026 17:22:19 +0530
+ -- the Apache CloudStack project <dev@cloudstack.apache.org>  Thu, 10 Dec 2026 17:17:25 +0530
 
-cloudstack (4.20.3.0-SNAPSHOT) unstable; urgency=low
+cloudstack (4.22.1.0) unstable; urgency=low
 
-  * Update the version to 4.20.3.0-SNAPSHOT
+  * Update the version to 4.22.1.0
 
- -- the Apache CloudStack project <dev@cloudstack.apache.org>  Fri, 24 Oct 2025 08:36:00 +0200
+ -- the Apache CloudStack project <dev@cloudstack.apache.org>  Mon, 11 May 2026 20:26:07 +0530
 
-cloudstack (4.20.2.0) unstable; urgency=low
+cloudstack (4.22.1.0-SNAPSHOT) unstable; urgency=low
 
-  * Update the version to 4.20.2.0
+  * Update the version to 4.22.1.0-SNAPSHOT
 
- -- the Apache CloudStack project <dev@cloudstack.apache.org>  Thu, 16 Oct 2025 11:42:56 +0200
+ -- the Apache CloudStack project <dev@cloudstack.apache.org>  Thu, 30 Oct 2025 19:23:55 +0530
 
-cloudstack (4.20.2.0-SNAPSHOT) unstable; urgency=low
+cloudstack (4.22.1.0-SNAPSHOT-SNAPSHOT) unstable; urgency=low
 
-  * Update the version to 4.20.2.0-SNAPSHOT
+  * Update the version to 4.22.1.0-SNAPSHOT-SNAPSHOT
 
- -- the Apache CloudStack project <dev@cloudstack.apache.org>  Mon, 29 Jan 2024 10:21:52 +0530
+ -- the Apache CloudStack project <dev@cloudstack.apache.org>  Thu, Aug 28 11:58:36 2025 +0530
 
-cloudstack (4.20.1.0) unstable; urgency=low
+cloudstack (4.21.0.0) unstable; urgency=low
 
-  * Update the version to 4.20.1.0
+  * Update the version to 4.21.0.0
 
- -- the Apache CloudStack project <dev@cloudstack.apache.org>  Fri, 30 May 2025 12:43:00 +0530
+ -- the Apache CloudStack project <dev@cloudstack.apache.org>  Fri, 22 Aug 2025 11:42:37 +0530
 
-cloudstack (4.20.1.0-SNAPSHOT) unstable; urgency=low
+cloudstack (4.21.0.0-SNAPSHOT) unstable; urgency=low
 
-  * Update the version to 4.20.1.0-SNAPSHOT
+  * Update the version to 4.21.0.0-SNAPSHOT
 
  -- the Apache CloudStack project <dev@cloudstack.apache.org>  Tue, 19 Nov 2024 08:54:07 -0300
 
-cloudstack (4.20.1.0-SNAPSHOT-SNAPSHOT) unstable; urgency=low
+cloudstack (4.21.0.0-SNAPSHOT-SNAPSHOT) unstable; urgency=low
 
-  * Update the version to 4.20.1.0-SNAPSHOT-SNAPSHOT
+  * Update the version to 4.21.0.0-SNAPSHOT-SNAPSHOT
 
  -- the Apache CloudStack project <dev@cloudstack.apache.org>  Mon, 29 Jan 2024 10:21:52 +0530
 
@@ -232,7 +232,7 @@ cloud (4.0.0-rc2) unstable; urgency=low
   * Bumping the version to 4.0 RC2
 
  -- Wido den Hollander <wido@widodh.nl>  Mon, 24 Sep 2012 11:30:29 +0200
- 
+
 cloud (4.0.0-rc1) unstable; urgency=low
 
   * Bumping the version to 4.0 RC1

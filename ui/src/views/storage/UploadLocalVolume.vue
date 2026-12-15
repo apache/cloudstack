@@ -169,7 +169,7 @@
 
 <script>
 import { ref, reactive, toRaw } from 'vue'
-import { api } from '@/api'
+import { getAPI } from '@/api'
 import { axios } from '../../utils/request'
 import { mixinForm } from '@/utils/mixin'
 import { probeSsvmCert } from '@/utils/ssvmProbe'
@@ -363,7 +363,7 @@ export default {
         }
         params.domainId = this.domainId
         this.loading = true
-        api('getUploadParamsForVolume', params).then(async json => {
+        getAPI('getUploadParamsForVolume', params).then(async json => {
           this.uploadParams = json.postuploadvolumeresponse?.getuploadparams || ''
           this.ssvmOrigin = new URL(this.uploadParams.postURL).origin
           const trusted = await probeSsvmCert(this.ssvmOrigin)

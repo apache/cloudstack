@@ -27,8 +27,12 @@ import com.cloud.exception.InsufficientCapacityException;
 import com.cloud.exception.OperationTimedoutException;
 import com.cloud.exception.ResourceUnavailableException;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreManager;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreProviderManager;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.StoragePoolDetailsDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
+
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
@@ -36,20 +40,27 @@ import org.springframework.stereotype.Component;
 
 import com.cloud.agent.AgentManager;
 import com.cloud.agent.api.Answer;
-import com.cloud.agent.api.ModifyStoragePoolCommand;
 import com.cloud.agent.api.ModifyStoragePoolAnswer;
+import com.cloud.agent.api.ModifyStoragePoolCommand;
+import com.cloud.alert.AlertManager;
 import com.cloud.host.HostVO;
 import com.cloud.host.Status;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.resource.ResourceManager;
 import com.cloud.server.ManagementServer;
+import com.cloud.storage.dao.StoragePoolHostDao;
 import com.cloud.storage.dao.StoragePoolWorkDao;
 import com.cloud.storage.dao.VolumeDao;
+import com.cloud.user.dao.UserDao;
 import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine.State;
 import com.cloud.vm.VirtualMachineManager;
+import com.cloud.vm.dao.ConsoleProxyDao;
+import com.cloud.vm.dao.DomainRouterDao;
+import com.cloud.vm.dao.SecondaryStorageVmDao;
+import com.cloud.vm.dao.UserVmDao;
 import com.cloud.vm.dao.VMInstanceDao;
 
 @Component
@@ -58,9 +69,28 @@ public class StoragePoolAutomationImpl implements StoragePoolAutomation {
     @Inject
     protected VirtualMachineManager vmMgr;
     @Inject
+    protected SecondaryStorageVmDao _secStrgDao;
+    @Inject
+    UserVmDao userVmDao;
+    @Inject
+    protected UserDao _userDao;
+    @Inject
+    protected DomainRouterDao _domrDao;
+    @Inject
+    protected StoragePoolHostDao _storagePoolHostDao;
+    @Inject
+    protected AlertManager _alertMgr;
+    @Inject
+    protected ConsoleProxyDao _consoleProxyDao;
+
+    @Inject
     protected StoragePoolWorkDao _storagePoolWorkDao;
     @Inject
     PrimaryDataStoreDao primaryDataStoreDao;
+    @Inject
+    StoragePoolDetailsDao storagePoolDetailsDao;
+    @Inject
+    DataStoreManager dataStoreMgr;
     @Inject
     protected ResourceManager _resourceMgr;
     @Inject
@@ -72,10 +102,17 @@ public class StoragePoolAutomationImpl implements StoragePoolAutomation {
     @Inject
     ManagementServer server;
     @Inject
+    DataStoreProviderManager providerMgr;
+    @Inject
     StorageManager storageManager;
 
     @Override
     public boolean maintain(DataStore store) {
+        return maintain(store, null);
+    }
+
+    @Override
+    public boolean maintain(DataStore store, Map<String,String> details) {
         StoragePoolVO pool = primaryDataStoreDao.findById(store.getId());
         try {
             getStoragePoolForSpecification(pool);
@@ -109,6 +146,11 @@ public class StoragePoolAutomationImpl implements StoragePoolAutomation {
 
     @Override
     public boolean cancelMaintain(DataStore store) {
+        return cancelMaintain(store, null);
+    }
+
+    @Override
+    public boolean cancelMaintain(DataStore store, Map<String,String> details) {
         // Change the storage state back to up
         StoragePoolVO poolVO = primaryDataStoreDao.findById(store.getId());
         StoragePool pool = (StoragePool)store;
@@ -207,6 +249,7 @@ public class StoragePoolAutomationImpl implements StoragePoolAutomation {
             handleVmStart(work, vmInstance);
         }
     }
+
     private void handleVmStart(StoragePoolWorkVO work, VMInstanceVO vmInstance) throws InsufficientCapacityException, ResourceUnavailableException, OperationTimedoutException {
         vmMgr.advanceStart(vmInstance.getUuid(), null, null);
         // update work queue

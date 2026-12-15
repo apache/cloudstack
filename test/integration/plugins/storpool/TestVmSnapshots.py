@@ -16,6 +16,7 @@
 # under the License.
 
 # Import Local Modules
+import math
 import random
 import time
 
@@ -29,6 +30,7 @@ from marvin.lib.base import (Account,
                              User,
                              Volume,
                              SecurityGroup,
+                             DiskOffering,
                              )
 from marvin.lib.common import (get_zone,
                                get_domain,
@@ -76,6 +78,8 @@ class TestVmSnapshot(cloudstackTestCase):
         cls.testdata = td.testdata
         cls.helper = StorPoolHelper()
 
+        sp_pools = cls.helper.get_pool(zone)
+        assert sp_pools is not None
 
         cls.services = testClient.getParsedTestDataConfig()
         # Get Zone, Domain and templates
@@ -101,6 +105,7 @@ class TestVmSnapshot(cloudstackTestCase):
                     with description %s" % cls.services["ostype"]
 
         cls.template = template
+        cls.root_disk_size = int(math.ceil(template.size / (1024 ** 3)))
 
         cls.account = cls.helper.create_account(
                             cls.apiclient,
@@ -114,26 +119,29 @@ class TestVmSnapshot(cloudstackTestCase):
         securitygroup = SecurityGroup.list(cls.apiclient, account = cls.account.name, domainid= cls.account.domainid)[0]
         cls.helper.set_securityGroups(cls.apiclient, account = cls.account.name, domainid= cls.account.domainid, id = securitygroup.id)
 
-        primarystorage = cls.testdata[TestData.primaryStorage]
+        primarystorage = sp_pools[0]
 
         serviceOffering = cls.testdata[TestData.serviceOffering]
         storage_pool = list_storage_pools(
             cls.apiclient,
-            name = primarystorage.get("name")
+            name = primarystorage["name"]
             )
         cls.primary_storage = storage_pool[0]
 
         disk_offering = list_disk_offering(
             cls.apiclient,
-            name="ssd"
+            name=primarystorage["name"]
             )
 
-        assert disk_offering is not None
-
+        if disk_offering is None:
+            offering = cls.testdata[TestData.diskOfferingCustom]
+            cls.disk_offering = DiskOffering.create(cls.apiclient, services=offering, custom=True)
+        else:
+            cls.disk_offering = disk_offering[0]
 
         service_offering_only = list_service_offering(
             cls.apiclient,
-            name="ssd"
+            name=primarystorage["name"]
             )
         if service_offering_only is not None:
             cls.service_offering_only = service_offering_only[0]
@@ -142,8 +150,6 @@ class TestVmSnapshot(cloudstackTestCase):
                 cls.apiclient,
                 serviceOffering)
         assert cls.service_offering_only is not None
-
-        cls.disk_offering = disk_offering[0]
 
         # Create 1 data volume_1
         cls.volume = Volume.create(
@@ -165,7 +171,7 @@ class TestVmSnapshot(cloudstackTestCase):
             domainid=cls.account.domainid,
             serviceofferingid=cls.service_offering_only.id,
             hypervisor=cls.hypervisor,
-            rootdisksize=10
+            rootdisksize=cls.root_disk_size
         )
 
         cls.random_data_0 = random_gen(size=100)
@@ -369,3 +375,35 @@ class TestVmSnapshot(cloudstackTestCase):
         self.debug('list_snapshot_response -------------------- %s' % list_snapshot_response)
 
         self.assertIsNone(list_snapshot_response, "snapshot is already deleted")
+
+    @attr(tags=["advanced", "advancedns", "smoke"], required_hardware="true")
+    def test_04_create_vm_snapshot_with_memory_fails(self):
+        """Test that creating a VM snapshot with memory is rejected for VMs with volumes on StorPool
+        """
+        vm = list_virtual_machines(
+            self.apiclient,
+            id=self.virtual_machine.id,
+            listall=True)[0]
+        self.assertEqual(vm.state, RUNNING, "Check the VM is running")
+
+        MemorySnapshot = True
+        with self.assertRaises(Exception) as context:
+            VmSnapshot.create(
+                self.apiclient,
+                self.virtual_machine.id,
+                MemorySnapshot,
+                "TestMemorySnapshot",
+                "Display Text"
+            )
+        self.debug("Creating a VM snapshot with memory failed with: %s" % context.exception)
+        self.assertIn(
+            "not supported for volumes on StorPool",
+            str(context.exception),
+            "Check the VM snapshot with memory is rejected by StorPool"
+        )
+
+        list_snapshot_response = VmSnapshot.list(
+            self.apiclient,
+            virtualmachineid=self.virtual_machine.id,
+            listall=True)
+        self.assertIsNone(list_snapshot_response, "Check no VM snapshot was created")

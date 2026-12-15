@@ -297,9 +297,6 @@ public class DownloadListener implements Listener {
 
         if (currentSize > lastSize) {
             Long accountId = getAccountIdForDataObject();
-            if (accountId == null) {
-                return true;
-            }
             Account account = _accountMgr.getAccount(accountId);
             Long usage = currentSize - lastSize;
             try (CheckedReservation secStorageReservation = new CheckedReservation(account, Resource.ResourceType.secondary_storage, usage, _reservationDao, _resourceLimitMgr)) {
@@ -381,7 +378,7 @@ public class DownloadListener implements Listener {
             }
             _imageSrv.handleSysTemplateDownload(hostHyper, agent.getDataCenterId());
             // update template_zone_ref for cross-zone templates
-            _imageSrv.associateCrosszoneTemplatesToZone(agent.getDataCenterId());
+            _imageSrv.associateCrossZoneTemplatesToZone(agent.getDataCenterId());
 
         }
         /* This can be removed

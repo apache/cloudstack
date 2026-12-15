@@ -141,7 +141,7 @@
 
 <script>
 import { ref, reactive, toRaw } from 'vue'
-import { api } from '@/api'
+import { getAPI, postAPI } from '@/api'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
 import BulkActionProgress from '@/components/view/BulkActionProgress'
 
@@ -209,7 +209,8 @@ export default {
             loading: true,
             opts: []
           }
-          promises.push(this.callListVolume(vmId))
+          const vm = this.selectedItems.find(item => item.id === vmId)
+          promises.push(this.callListVolume(vmId, vm?.projectid))
         })
         Promise.all(promises).then((data) => {
           data.forEach(item => {
@@ -221,15 +222,16 @@ export default {
     },
     async fetchVolumes () {
       this.loading = true
-      const data = await this.callListVolume(this.resource.id)
+      const data = await this.callListVolume(this.resource.id, this.resource.projectid)
       this.volumes = data.volumes || []
       this.loading = false
     },
-    callListVolume (vmId) {
+    callListVolume (vmId, projectId) {
       return new Promise((resolve) => {
         this.volumes = []
-        api('listVolumes', {
+        getAPI('listVolumes', {
           virtualMachineId: vmId,
+          projectid: projectId,
           type: 'DATADISK',
           details: 'min',
           listall: 'true'
@@ -304,7 +306,7 @@ export default {
     },
     destroyVM (params) {
       return new Promise((resolve, reject) => {
-        api('destroyVirtualMachine', params).then(json => {
+        postAPI('destroyVirtualMachine', params).then(json => {
           const jobId = json.destroyvirtualmachineresponse.jobid
           return resolve(jobId)
         }).catch(error => {

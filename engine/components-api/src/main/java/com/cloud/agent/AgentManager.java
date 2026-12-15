@@ -175,5 +175,7 @@ public interface AgentManager {
 
     void propagateChangeToAgents(Map<String, String> params);
 
+    boolean transferDirectAgentsFromMS(String fromMsUuid, long fromMsId, long timeoutDurationInMs, boolean excludeHostsInMaintenance);
+
     int getHostSshPort(HostVO host);
 }

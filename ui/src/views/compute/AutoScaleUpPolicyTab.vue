@@ -323,7 +323,7 @@
 </template>
 
 <script>
-import { api } from '@/api'
+import { getAPI, postAPI } from '@/api'
 import { addProjectFilter } from '@/utils/util'
 import Status from '@/components/widgets/Status'
 import TooltipButton from '@/components/widgets/TooltipButton'
@@ -431,7 +431,7 @@ export default {
         id: this.resource.id
       }
       addProjectFilter(params, this.resource)
-      api('listAutoScaleVmGroups', params).then(response => {
+      getAPI('listAutoScaleVmGroups', params).then(response => {
         const lbruleid = response.listautoscalevmgroupsresponse?.autoscalevmgroup?.[0]?.lbruleid
         this.policies = response.listautoscalevmgroupsresponse?.autoscalevmgroup?.[0]?.scaleuppolicies
         if (this.selectedPolicyId) {
@@ -445,9 +445,9 @@ export default {
           id: lbruleid
         }
         addProjectFilter(lbParams, this.resource)
-        api('listLoadBalancerRules', lbParams).then(response => {
+        getAPI('listLoadBalancerRules', lbParams).then(response => {
           const networkid = response.listloadbalancerrulesresponse?.loadbalancerrule?.[0]?.networkid
-          api('listNetworks', {
+          getAPI('listNetworks', {
             listAll: true,
             projectid: this.resource.projectid,
             id: networkid
@@ -455,7 +455,7 @@ export default {
             const services = response.listnetworksresponse?.network?.[0]?.service
             const index = services.map(svc => { return svc.name }).indexOf('Lb')
             const provider = services[index].provider[0].name
-            api('listCounters', {
+            getAPI('listCounters', {
               listAll: true,
               provider: provider
             }).then(response => {
@@ -474,7 +474,7 @@ export default {
         id: this.selectedPolicyId
       }
       addProjectFilter(params, this.resource)
-      api('listAutoScalePolicies', params).then(response => {
+      getAPI('listAutoScalePolicies', params).then(response => {
         this.policy = response.listautoscalepoliciesresponse?.autoscalepolicy[0]
       }).finally(() => {
         this.loading = false
@@ -514,7 +514,7 @@ export default {
     async pollJob (jobId) {
       return new Promise(resolve => {
         const asyncJobInterval = setInterval(() => {
-          api('queryAsyncJobResult', { jobId }).then(async json => {
+          getAPI('queryAsyncJobResult', { jobId }).then(async json => {
             const result = json.queryasyncjobresultresponse
             if (result.jobstatus === 0) {
               return
@@ -529,7 +529,7 @@ export default {
     addCondition (params) {
       this.loading = true
       return new Promise((resolve, reject) => {
-        api('createCondition', params).then(async json => {
+        postAPI('createCondition', params).then(async json => {
           this.$pollJob({
             jobId: json.conditionresponse.jobid,
             successMethod: (result) => {
@@ -550,7 +550,7 @@ export default {
     deleteCondition (conditionId) {
       this.loading = true
       return new Promise((resolve, reject) => {
-        api('deleteCondition', { id: conditionId }).then(response => {
+        postAPI('deleteCondition', { id: conditionId }).then(response => {
           const jobId = response.deleteconditionresponse.jobid
           this.$pollJob({
             title: this.$t('label.delete.condition'),
@@ -594,7 +594,7 @@ export default {
       }
 
       this.updateConditionModalLoading = true
-      api('updateCondition', {
+      postAPI('updateCondition', {
         id: this.selectedCondition.id,
         relationaloperator: this.updateConditionDetails.relationaloperator,
         threshold: this.updateConditionDetails.threshold
@@ -735,7 +735,7 @@ export default {
     createAutoScalePolicy (params) {
       this.loading = true
       return new Promise((resolve, reject) => {
-        api('createAutoScalePolicy', params).then(async json => {
+        postAPI('createAutoScalePolicy', params).then(async json => {
           this.$pollJob({
             jobId: json.autoscalepolicyresponse.jobid,
             successMethod: (result) => {
@@ -769,7 +769,7 @@ export default {
       }
 
       return new Promise((resolve, reject) => {
-        api('updateAutoScalePolicy', {
+        postAPI('updateAutoScalePolicy', {
           id: this.policy.id,
           name: this.policy.name,
           duration: this.policy.duration,
@@ -799,7 +799,7 @@ export default {
       this.loading = true
 
       return new Promise((resolve, reject) => {
-        api('updateAutoScaleVmGroup', params).then(response => {
+        postAPI('updateAutoScaleVmGroup', params).then(response => {
           this.$pollJob({
             jobId: response.updateautoscalevmgroupresponse.jobid,
             successMethod: (result) => {

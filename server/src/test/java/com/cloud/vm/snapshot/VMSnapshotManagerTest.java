@@ -46,20 +46,22 @@ import com.cloud.user.dao.UserDao;
 import com.cloud.uservm.UserVm;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.fsm.NoTransitionException;
-import com.cloud.vm.UserVmDetailVO;
+import com.cloud.vm.VMInstanceDetailVO;
 import com.cloud.vm.UserVmManager;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.VirtualMachine.State;
 import com.cloud.vm.VirtualMachineManager;
 import com.cloud.vm.VmDetailConstants;
 import com.cloud.vm.dao.UserVmDao;
-import com.cloud.vm.dao.UserVmDetailsDao;
+import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.cloud.vm.dao.VMInstanceDao;
 import com.cloud.vm.snapshot.dao.VMSnapshotDao;
 import com.cloud.vm.snapshot.dao.VMSnapshotDetailsDao;
 import org.apache.cloudstack.acl.ControlledEntity;
 import org.apache.cloudstack.acl.SecurityChecker.AccessType;
 import org.apache.cloudstack.api.ResourceDetail;
+import org.apache.cloudstack.engine.subsystem.api.storage.StorageStrategyFactory;
+import org.apache.cloudstack.engine.subsystem.api.storage.VMSnapshotStrategy;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
@@ -136,7 +138,7 @@ public class VMSnapshotManagerTest {
     @Mock
     ServiceOfferingDao _serviceOfferingDao;
     @Mock
-    UserVmDetailsDao _userVmDetailsDao;
+    VMInstanceDetailsDao _vmInstanceDetailsDao;
     @Mock
     VMSnapshotDetailsDao _vmSnapshotDetailsDao;
     @Mock
@@ -146,13 +148,17 @@ public class VMSnapshotManagerTest {
     private static final long SERVICE_OFFERING_ID = 1L;
     private static final long SERVICE_OFFERING_DIFFERENT_ID = 2L;
     private static VMSnapshot.Type vmSnapshotType;
-    private static List<UserVmDetailVO> userVmDetails;
+    private static List<VMInstanceDetailVO> userVmDetails;
     private static List<VMSnapshotDetailsVO> vmSnapshotDetails;
 
     private static final long VM_SNAPSHOT_ID = 1L;
     private static final String VM_SNAPSHOT_NAME = "Vm-Snapshot-Name";
     private static final String VM_SNAPSHOT_DESCRIPTION = "Vm-Snapshot-Desc";
     private static final String VM_SNAPSHOT_DISPLAY_NAME = "Vm-Snapshot-Display-Name";
+    @Mock
+    StorageStrategyFactory storageStrategyFactory;
+    @Mock
+    VMSnapshotStrategy vmSnapshotStrategy;
     @Mock
     UserVmVO vmMock;
     @Mock
@@ -162,9 +168,9 @@ public class VMSnapshotManagerTest {
     @Mock
     ServiceOfferingVO serviceOffering;
     @Mock
-    UserVmDetailVO userVmDetailCpuNumber;
+    VMInstanceDetailVO userVmDetailCpuNumber;
     @Mock
-    UserVmDetailVO userVmDetailMemory;
+    VMInstanceDetailVO userVmDetailMemory;
     @Mock
     VMSnapshotDetailsVO vmSnapshotDetailCpuNumber;
     @Mock
@@ -177,7 +183,7 @@ public class VMSnapshotManagerTest {
     @Captor
     ArgumentCaptor<Map<String,String>> mapDetailsCaptor;
     @Captor
-    ArgumentCaptor<List<UserVmDetailVO>> listUserVmDetailsCaptor;
+    ArgumentCaptor<List<VMInstanceDetailVO>> listUserVmDetailsCaptor;
 
     private AutoCloseable closeable;
 
@@ -199,9 +205,10 @@ public class VMSnapshotManagerTest {
         doNothing().when(_accountMgr).checkAccess(any(Account.class), any(AccessType.class), any(Boolean.class), any(ControlledEntity.class));
 
         _vmSnapshotMgr._serviceOfferingDao = _serviceOfferingDao;
-        _vmSnapshotMgr._userVmDetailsDao = _userVmDetailsDao;
+        _vmSnapshotMgr._vmInstanceDetailsDao = _vmInstanceDetailsDao;
         _vmSnapshotMgr._vmSnapshotDetailsDao = _vmSnapshotDetailsDao;
         _vmSnapshotMgr._userVmManager = _userVmManager;
+        _vmSnapshotMgr.storageStrategyFactory = storageStrategyFactory;
 
         when(_userVMDao.findById(anyLong())).thenReturn(vmMock);
         when(_vmSnapshotDao.findByName(anyLong(), anyString())).thenReturn(null);
@@ -244,7 +251,7 @@ public class VMSnapshotManagerTest {
 
         userVmDetails = Arrays.asList(userVmDetailCpuNumber, userVmDetailMemory);
         vmSnapshotDetails = Arrays.asList(vmSnapshotDetailCpuNumber, vmSnapshotDetailMemory);
-        when(_userVmDetailsDao.listDetails(TEST_VM_ID)).thenReturn(userVmDetails);
+        when(_vmInstanceDetailsDao.listDetails(TEST_VM_ID)).thenReturn(userVmDetails);
         when(_vmSnapshotDetailsDao.listDetails(VM_SNAPSHOT_ID)).thenReturn(vmSnapshotDetails);
 
         when(userVm.getId()).thenReturn(TEST_VM_ID);
@@ -333,7 +340,7 @@ public class VMSnapshotManagerTest {
     @Test
     public void testAddSupportForCustomServiceOfferingNotDynamicServiceOffering() {
         _vmSnapshotMgr.addSupportForCustomServiceOffering(TEST_VM_ID, SERVICE_OFFERING_ID, VM_SNAPSHOT_ID);
-        verify(_userVmDetailsDao, never()).listDetails(TEST_VM_ID);
+        verify(_vmInstanceDetailsDao, never()).listDetails(TEST_VM_ID);
     }
 
     @Test
@@ -341,7 +348,7 @@ public class VMSnapshotManagerTest {
         when(serviceOffering.isDynamic()).thenReturn(true);
         _vmSnapshotMgr.addSupportForCustomServiceOffering(TEST_VM_ID, SERVICE_OFFERING_ID, VM_SNAPSHOT_ID);
 
-        verify(_userVmDetailsDao).listDetails(TEST_VM_ID);
+        verify(_vmInstanceDetailsDao).listDetails(TEST_VM_ID);
         verify(_vmSnapshotDetailsDao).saveDetails(listVmSnapshotDetailsCaptor.capture());
     }
 
@@ -431,6 +438,42 @@ public class VMSnapshotManagerTest {
     }
 
     @Test
+    public void testDeleteVMSnapshotUsingStrategyDelegatesToTheStrategyThatHandlesTheSnapshot() {
+        when(storageStrategyFactory.getVmSnapshotStrategy(vmSnapshotVO)).thenReturn(vmSnapshotStrategy);
+        when(vmSnapshotStrategy.deleteVMSnapshot(vmSnapshotVO)).thenReturn(true);
+
+        assertTrue(_vmSnapshotMgr.deleteVMSnapshotUsingStrategy(vmSnapshotVO));
+
+        verify(vmSnapshotStrategy).deleteVMSnapshot(vmSnapshotVO);
+        verify(_vmSnapshotDao, never()).remove(anyLong());
+    }
+
+    @Test
+    public void testDeleteVMSnapshotUsingStrategyRemovesMetadataOfErrorSnapshotNoStrategyHandles() {
+        when(storageStrategyFactory.getVmSnapshotStrategy(vmSnapshotVO)).thenReturn(null);
+        when(vmSnapshotVO.getState()).thenReturn(VMSnapshot.State.Error);
+        when(_vmSnapshotDao.remove(VM_SNAPSHOT_ID)).thenReturn(true);
+
+        assertTrue(_vmSnapshotMgr.deleteVMSnapshotUsingStrategy(vmSnapshotVO));
+
+        verify(_vmSnapshotDetailsDao).removeDetails(VM_SNAPSHOT_ID);
+        verify(_vmSnapshotDao).remove(VM_SNAPSHOT_ID);
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void testDeleteVMSnapshotUsingStrategyFailsForReadySnapshotNoStrategyHandles() {
+        when(storageStrategyFactory.getVmSnapshotStrategy(vmSnapshotVO)).thenReturn(null);
+        when(vmSnapshotVO.getState()).thenReturn(VMSnapshot.State.Ready);
+
+        try {
+            _vmSnapshotMgr.deleteVMSnapshotUsingStrategy(vmSnapshotVO);
+        } finally {
+            verify(_vmSnapshotDetailsDao, never()).removeDetails(anyLong());
+            verify(_vmSnapshotDao, never()).remove(anyLong());
+        }
+    }
+
+    @Test
     public void testRevertUserVmDetailsFromVmSnapshotNotDynamicServiceOffering() {
         _vmSnapshotMgr.revertCustomServiceOfferingDetailsFromVmSnapshot(vmMock, vmSnapshotVO);
         verify(_vmSnapshotDetailsDao, never()).listDetails(anyLong());
@@ -447,9 +490,9 @@ public class VMSnapshotManagerTest {
         _vmSnapshotMgr.revertCustomServiceOfferingDetailsFromVmSnapshot(vmMock, vmSnapshotVO);
 
         verify(_vmSnapshotDetailsDao).listDetails(VM_SNAPSHOT_ID);
-        verify(_userVmDetailsDao, never()).saveDetails(any());
+        verify(_vmInstanceDetailsDao, never()).saveDetails(any());
         ArgumentCaptor<String> detailNameCaptor = ArgumentCaptor.forClass(String.class);
-        verify(_userVmDetailsDao, times(2)).addDetail(eq(TEST_VM_ID), detailNameCaptor.capture(), anyString(), anyBoolean());
+        verify(_vmInstanceDetailsDao, times(2)).addDetail(eq(TEST_VM_ID), detailNameCaptor.capture(), anyString(), anyBoolean());
         List<String> appliedNames = detailNameCaptor.getAllValues();
         assertTrue(appliedNames.contains(VmDetailConstants.CPU_NUMBER));
         assertTrue(appliedNames.contains(VmDetailConstants.MEMORY));

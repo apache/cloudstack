@@ -1,4 +1,3 @@
-//
 // Licensed to the Apache Software Foundation (ASF) under one
 // or more contributor license agreements.  See the NOTICE file
 // distributed with this work for additional information
@@ -29,9 +28,9 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.Callable;
@@ -45,12 +44,14 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
+import org.apache.commons.collections4.MapUtils;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.io.IOUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.joda.time.Duration;
 
+import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.Pair;
 import com.cloud.utils.PropertiesUtil;
 import com.cloud.utils.StringUtils;
@@ -166,14 +167,14 @@ public class Script implements Callable<String> {
         boolean obscureParam = false;
         for (int i = 0; i < command.length; i++) {
             String cmd = command[i];
-            if (sanitizeViCmdParameter(cmd, builder) || sanitizeRbdFileFormatCmdParameter(cmd, builder)) {
+            if (sanitizeViCmdParameter(cmd, builder)) {
                 continue;
             }
             if (obscureParam || sensitiveArgIndices.contains(i)) {
                 builder.append("******").append(" ");
                 obscureParam = false;
             } else {
-                builder.append(cmd).append(" ");
+                builder.append(StringUtils.maskCephKey(cmd)).append(" ");
             }
 
             if ("-y".equals(cmd) || "-z".equals(cmd)) {
@@ -193,27 +194,6 @@ public class Script implements Callable<String> {
             builder.append("vi://").append("******@").append(tokens[1]).append(" ");
         } else {
             builder.append("vi://").append("******").append(" ");
-        }
-        return true;
-    }
-
-    private boolean sanitizeRbdFileFormatCmdParameter(String cmd, StringBuilder builder) {
-        if (StringUtils.isEmpty(cmd) || !cmd.startsWith("rbd:") || !cmd.contains("key=")) {
-            return false;
-        }
-
-        String[] tokens = cmd.split("key=");
-        if (tokens.length != 2) {
-            return false;
-        }
-
-        String tokenWithKey = tokens[1];
-        String[] options = tokenWithKey.split(":");
-        if (options.length > 1) {
-            String optionsAfterKey = String.join(":", Arrays.copyOfRange(options, 1, options.length));
-            builder.append(tokens[0]).append("key=").append("******").append(":").append(optionsAfterKey).append(" ");
-        } else {
-            builder.append(tokens[0]).append("key=").append("******").append(" ");
         }
         return true;
     }
@@ -243,6 +223,14 @@ public class Script implements Callable<String> {
     }
 
     public String execute(OutputInterpreter interpreter) {
+        return executeInternal(interpreter, null);
+    }
+
+    public String execute(OutputInterpreter interpreter, Map<String, String> environment) {
+        return executeInternal(interpreter, environment);
+    }
+
+    private String executeInternal(OutputInterpreter interpreter, Map<String, String> environment) {
         String[] command = _command.toArray(new String[_command.size()]);
         String commandLine = buildCommandLine(command);
         if (_logger.isDebugEnabled() ) {
@@ -251,13 +239,22 @@ public class Script implements Callable<String> {
 
         try {
             _logger.trace(String.format("Creating process for command [%s].", commandLine));
+
             ProcessBuilder pb = new ProcessBuilder(command);
             pb.redirectErrorStream(true);
-            if (_workDir != null)
+
+            if (MapUtils.isNotEmpty(environment)) {
+                Map<String, String> processEnvironment = pb.environment();
+                processEnvironment.putAll(environment);
+            }
+
+            if (_workDir != null) {
                 pb.directory(new File(_workDir));
+            }
 
             _logger.trace(String.format("Starting process for command [%s].", commandLine));
             _process = pb.start();
+
             if (_process == null) {
                 _logger.warn(String.format("Unable to execute command [%s] because no process was created.", commandLine));
                 return "Unable to execute the command: " + command[0];
@@ -340,7 +337,7 @@ public class Script implements Callable<String> {
                         commandLine));
                 timedoutTask.run();
                 _logger.warn(String.format("Process [%s] for command [%s] timed out. Output is [%s].", processPid,
-                            commandLine, timedoutTask.getResult()));
+                            commandLine, StringUtils.maskCephKey(timedoutTask.getResult())));
 
                 return ERR_TIMEOUT;
             }
@@ -356,6 +353,7 @@ public class Script implements Callable<String> {
             } else {
                 error = String.valueOf(_process.exitValue());
             }
+            error = StringUtils.maskCephKey(error);
 
             _logger.warn(String.format("Process [%s] for command [%s] encountered the error: [%s].", processPid,
                     commandLine, error));
@@ -436,7 +434,7 @@ public class Script implements Callable<String> {
                                 method = "return code of execution: ";
                                 result = String.valueOf(_process.exitValue());
                             }
-                            _logger.debug(method + result);
+                            _logger.debug(method + StringUtils.maskCephKey(result));
                             return result;
                         } else { //process failed
                             break;
@@ -464,7 +462,7 @@ public class Script implements Callable<String> {
 
                 timedoutTask.run();
                 _logger.warn(String.format("Timed out: %s.  Output is: %s", commandLine,
-                            timedoutTask.getResult()));
+                            StringUtils.maskCephKey(timedoutTask.getResult())));
 
                 return ERR_TIMEOUT;
             }
@@ -479,6 +477,7 @@ public class Script implements Callable<String> {
             } else {
                 error = String.valueOf(_process.exitValue());
             }
+            error = StringUtils.maskCephKey(error);
 
             if (_logger.isDebugEnabled()) {
                 _logger.debug(error);
@@ -723,6 +722,26 @@ public class Script implements Callable<String> {
         return runScript(getScriptForCommandRun(command));
     }
 
+    /**
+     * Execute command and return standard output and standard error.
+     *
+     * @param command OS command to be executed
+     * @return {@link Pair} with standard output as first and standard error as second field
+     */
+    public static Pair<String, String> executeCommand(String command) {
+        // wrap command into bash
+        Script script = new Script("/bin/bash");
+        script.add("-c");
+        script.add(command);
+
+        // parse all lines from the output
+        OutputInterpreter.AllLinesParser parser = new OutputInterpreter.AllLinesParser();
+        String stdErr = script.execute(parser);
+        String stdOut = parser.getLines();
+        LOGGER.debug(String.format("Command [%s] result - stdout: [%s], stderr: [%s]", command, stdOut, stdErr));
+        return new Pair<>(stdOut, stdErr);
+    }
+
     public static int executeCommandForExitValue(long timeout, String... command) {
         return runScriptForExitValue(getScriptForCommandRun(timeout, command));
     }
@@ -850,5 +869,18 @@ public class Script implements Callable<String> {
         } else {
             return result.trim();
         }
+    }
+
+    public static String runSimpleBashScriptWithFullResult(String command, int timeout) {
+        Script script = new Script("/bin/bash", Duration.standardSeconds(timeout));
+        script.add("-c");
+        script.add(command);
+
+        OutputInterpreter.AllLinesParser parser = new OutputInterpreter.AllLinesParser();
+
+        if (script.execute(parser) != null) {
+            throw new CloudRuntimeException(String.format("Error executing command [%s]", script));
+        }
+        return parser.getLines();
     }
 }

@@ -28,10 +28,16 @@
         {{ $t('label.add.acl.rule') }}
       </a-button>
 
+      <a-button type="dashed" @click="handleImportRules" style="width: 100%;  margin-right: 10px">
+        <template #icon><upload-outlined /></template>
+        {{ $t('label.acl.import') }}
+      </a-button>
+
       <a-button type="dashed" @click="exportAclList" style="width: 100%">
         <template #icon><download-outlined /></template>
         {{ $t('label.acl.export') }}
       </a-button>
+
       <div class="search-bar">
         <a-input-search
           style="width: 25vw;float: right;margin-left: 10px; z-index: 8"
@@ -270,7 +276,7 @@
           </a-form-item>
         </div>
 
-        <div v-show="['tcp', 'udp', 'protocolnumber'].includes(form.protocol) && !(form.protocol === 'protocolnumber' && form.protocolnumber === 1)">
+        <div v-show="hasPorts(form.protocol, form.protocolnumber)">
           <a-form-item :label="$t('label.startport')" ref="startport" name="startport">
             <a-input-number style="width: 100%" v-model:value="form.startport" />
           </a-form-item>
@@ -304,22 +310,39 @@
         </div>
       </a-form>
     </a-modal>
+
+    <a-modal
+      v-if="showImportModal"
+      :visible="showImportModal"
+      :title="$t('label.acl.import')"
+      :closable="true"
+      :maskClosable="false"
+      :footer="null"
+      :width="800"
+      @cancel="closeImportModal">
+      <import-network-a-c-l
+        :resource="resource"
+        @refresh-data="fetchData"
+        @close-action="closeImportModal" />
+    </a-modal>
   </a-spin>
 </template>
 
 <script>
 import { ref, reactive, toRaw } from 'vue'
-import { api } from '@/api'
+import { getAPI, postAPI } from '@/api'
 import draggable from 'vuedraggable'
 import { mixinForm } from '@/utils/mixin'
 import TooltipButton from '@/components/widgets/TooltipButton'
+import ImportNetworkACL from './ImportNetworkACL'
 
 export default {
   name: 'AclListRulesTab',
   mixins: [mixinForm],
   components: {
     draggable,
-    TooltipButton
+    TooltipButton,
+    ImportNetworkACL
   },
   props: {
     resource: {
@@ -344,6 +367,7 @@ export default {
       tagsModalVisible: false,
       tagsLoading: false,
       ruleModalVisible: false,
+      showImportModal: false,
       ruleModalTitle: this.$t('label.edit.rule'),
       ruleFormMode: 'edit'
     }
@@ -413,12 +437,12 @@ export default {
       return result
     },
     fetchNetworkProtocols () {
-      api('listNetworkProtocols', {
+      getAPI('listNetworkProtocols', {
         option: 'protocolnumber'
       }).then(json => {
         this.protocolNumbers = json.listnetworkprotocolsresponse?.networkprotocol || []
       })
-      api('listNetworkProtocols', {
+      getAPI('listNetworkProtocols', {
         option: 'icmptype'
       }).then(json => {
         this.icmpTypes.push({ index: -1, description: this.$t('label.all') })
@@ -447,7 +471,7 @@ export default {
         aclid: this.resource.id,
         keyword: this.searchQuery
       }
-      api('listNetworkACLs', params).then(json => {
+      getAPI('listNetworkACLs', params).then(json => {
         this.acls = json.listnetworkaclsresponse.networkacl || []
         if (this.acls.length > 0) {
           this.acls.sort((a, b) => a.number - b.number)
@@ -459,7 +483,7 @@ export default {
       })
     },
     fetchTags (acl) {
-      api('listTags', {
+      getAPI('listTags', {
         resourceId: acl.id,
         resourceType: 'NetworkACL',
         listAll: true
@@ -481,7 +505,7 @@ export default {
     },
     handleDeleteTag (tag) {
       this.tagsLoading = true
-      api('deleteTags', {
+      postAPI('deleteTags', {
         'tags[0].key': tag.key,
         'tags[0].value': tag.value,
         resourceIds: this.selectedAcl.id,
@@ -520,7 +544,7 @@ export default {
       this.formRef.value.validate().then(() => {
         const values = toRaw(this.form)
 
-        api('createTags', {
+        postAPI('createTags', {
           'tags[0].key': values.key,
           'tags[0].value': values.value,
           resourceIds: this.selectedAcl.id,
@@ -583,6 +607,10 @@ export default {
         self.form.reason = acl.reason
       }, 200)
     },
+    hasPorts (protocol, protocolNumber) {
+      // ports only apply to TCP and UDP, also when given by protocol number
+      return ['tcp', 'udp'].includes(protocol) || (protocol === 'protocolnumber' && [6, 17].includes(protocolNumber))
+    },
     getDataFromForm (values) {
       const data = {
         cidrlist: values.cidrlist || '',
@@ -593,7 +621,7 @@ export default {
         reason: values.reason || ''
       }
 
-      if (values.protocol === 'tcp' || values.protocol === 'udp' || values.protocol === 'protocolnumber') {
+      if (this.hasPorts(values.protocol, values.protocolnumber)) {
         data.startport = values.startport || ''
         data.endport = values.endport || ''
       }
@@ -620,7 +648,7 @@ export default {
         data.id = this.selectedAcl.id
         data.partialupgrade = false
 
-        api('updateNetworkACLItem', {}, 'POST', data).then(response => {
+        postAPI('updateNetworkACLItem', data).then(response => {
           this.$pollJob({
             jobId: response.createnetworkaclresponse.jobid,
             title: this.$t('label.edit.acl.rule'),
@@ -652,7 +680,7 @@ export default {
     },
     handleDeleteRule (id) {
       this.fetchLoading = true
-      api('deleteNetworkACL', { id }).then(response => {
+      postAPI('deleteNetworkACL', { id }).then(response => {
         this.$pollJob({
           jobId: response.deletenetworkaclresponse.jobid,
           title: this.$t('message.delete.acl.rule'),
@@ -709,7 +737,7 @@ export default {
         const data = this.getDataFromForm(values)
         data.aclid = this.resource.id
 
-        api('createNetworkACL', {}, 'POST', data).then(() => {
+        postAPI('createNetworkACL', data).then(() => {
           this.$notification.success({
             message: this.$t('label.success'),
             description: this.$t('message.success.add.rule')
@@ -740,7 +768,7 @@ export default {
     },
     moveRule (id, previousaclruleid, nextaclruleid) {
       this.fetchLoading = true
-      api('moveNetworkAclItem', {
+      postAPI('moveNetworkAclItem', {
         id,
         previousaclruleid,
         nextaclruleid
@@ -788,6 +816,12 @@ export default {
     },
     capitalise (val) {
       return val.toUpperCase()
+    },
+    handleImportRules () {
+      this.showImportModal = true
+    },
+    closeImportModal () {
+      this.showImportModal = false
     }
   }
 }

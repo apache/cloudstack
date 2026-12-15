@@ -83,7 +83,7 @@ router.beforeEach((to, from, next) => {
       const isSAML = JSON.parse(Cookies.get('isSAML') || Cookies.get('isSAML', { path: '/client' }) || false)
       const twoFaEnabled = JSON.parse(Cookies.get('twoFaEnabled') || Cookies.get('twoFaEnabled', { path: '/client' }) || false)
       const twoFaProvider = Cookies.get('twoFaProvider') || Cookies.get('twoFaProvider', { path: '/client' })
-      if (isSAML === true && !store.getters.loginFlag && to.path !== '/dashboard') {
+      if (isSAML === true && !store.getters.loginFlag) {
         if (twoFaEnabled === true && twoFaProvider !== '' && twoFaProvider !== undefined) {
           next({ path: '/verify2FA' })
           return
@@ -93,6 +93,10 @@ router.beforeEach((to, from, next) => {
           return
         }
         store.commit('SET_LOGIN_FLAG', true)
+        const MS_ID = Cookies.get('managementserverid')
+        if (MS_ID) {
+          store.commit('SET_MS_ID', MS_ID)
+        }
       }
       if (Object.keys(store.getters.apis).length === 0) {
         const cachedApis = vueProps.$localStorage.get(APIS, {})

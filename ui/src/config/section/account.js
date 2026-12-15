@@ -61,6 +61,10 @@ export default {
     name: 'template',
     title: 'label.templates',
     param: 'account'
+  }, {
+    name: 'iso',
+    title: 'label.isos',
+    param: 'account'
   }],
   filters: () => {
     const filters = ['enabled', 'disabled', 'locked']
@@ -81,7 +85,7 @@ export default {
       component: shallowRef(defineAsyncComponent(() => import('@/components/view/ResourceLimitTab.vue')))
     },
     {
-      name: 'certificate',
+      name: 'certificates',
       component: shallowRef(defineAsyncComponent(() => import('@/views/iam/SSLCertificateTab.vue')))
     },
     {

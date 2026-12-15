@@ -278,4 +278,9 @@ public class PublicIp implements PublicIpAddress {
     public boolean isForSystemVms() {
         return false;
     }
+
+    @Override
+    public boolean isForRouter() {
+        return _addr.isForRouter();
+    }
 }

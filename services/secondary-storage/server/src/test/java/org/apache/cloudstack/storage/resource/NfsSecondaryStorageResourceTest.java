@@ -20,7 +20,6 @@ package org.apache.cloudstack.storage.resource;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 
 import java.io.File;
@@ -107,7 +106,7 @@ public class NfsSecondaryStorageResourceTest {
     @Test
     public void testCleanupStagingNfs() throws Exception{
 
-        NfsSecondaryStorageResource spyResource = spy(resource);
+        NfsSecondaryStorageResource spyResource = resource;
         spyResource.logger = loggerMock;
         RuntimeException exception = new RuntimeException();
         doThrow(exception).when(spyResource).execute(any(DeleteCommand.class));

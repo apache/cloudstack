@@ -23,6 +23,7 @@ import org.mockito.Mockito;
 import com.cloud.agent.transport.Request;
 import com.cloud.exception.AgentUnavailableException;
 import com.cloud.host.Status;
+import com.cloud.hypervisor.Hypervisor;
 
 public class AgentAttacheSendNextTest {
 
@@ -35,7 +36,7 @@ public class AgentAttacheSendNextTest {
         final long failSeq;
 
         TestAgentAttache(long failSeq) {
-            super(null, 1L, "uuid-1", "host-1", false);
+            super(null, 1L, "uuid-1", "host-1", Hypervisor.HypervisorType.KVM, false);
             this.failSeq = failSeq;
         }
 

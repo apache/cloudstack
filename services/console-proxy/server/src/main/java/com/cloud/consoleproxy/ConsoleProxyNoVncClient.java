@@ -109,7 +109,12 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
                     String tunnelSession = param.getClientTunnelSession();
                     String websocketUrl = param.getWebsocketUrl();
 
-                    connectClientToVNCServer(tunnelUrl, tunnelSession, websocketUrl);
+                    if (!connectClientToVNCServer(tunnelUrl, tunnelSession, websocketUrl)) {
+                        logger.error("Failed to connect to VNC server, will close connection with client [{}] [IP: {}].", clientId, clientSourceIp);
+                        connectionAlive = false;
+                        session.close();
+                        return;
+                    }
                     authenticateToVNCServer(clientSourceIp);
 
                     // Track consecutive iterations with no data and sleep accordingly. Only used for NIO socket connections.
@@ -118,9 +123,6 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
                     while (connectionAlive) {
                         logger.trace("Connection with client [{}] [IP: {}] is alive.", clientId, clientSourceIp);
                         if (client.isVncOverWebSocketConnection()) {
-                            if (client.isVncOverWebSocketConnectionOpen()) {
-                                updateFrontEndActivityTime();
-                            }
                             connectionAlive = session.isOpen();
                             sleepTime = 1;
                         } else if (client.isVncOverNioSocket()) {
@@ -128,7 +130,6 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
                             int bytesRead = client.readAvailableDataIntoBuffer(buffer, buffer.remaining());
 
                             if (bytesRead > 0) {
-                                updateFrontEndActivityTime();
                                 consecutiveZeroReads = 0; // Reset counter on successful read
 
                                 sleepTime = 0; // Still no sleep to catch any remaining data quickly
@@ -172,6 +173,7 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
                         }
                     }
                     logger.info("Connection with client [{}] [IP: {}] is dead.", clientId, clientSourceIp);
+                    ConsoleProxy.grantReconnectWindowForSessionAndClientIp(sessionUuid, clientSourceIp);
                 } catch (IOException e) {
                     logger.error("Error on VNC client", e);
                 }
@@ -185,7 +187,6 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
         try {
             // Buffer is already prepared for reading by flip()
             session.getRemote().sendBytes(buffer);
-            updateFrontEndActivityTime();
         } catch (WebSocketException | IOException e) {
             logger.error("VNC server connection exception.", e);
             return false;
@@ -313,7 +314,7 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
      * - When websocketUrl is not empty -> connect to websocket
      * - Otherwise -> connect to TCP port on host directly
      */
-    private void connectClientToVNCServer(String tunnelUrl, String tunnelSession, String websocketUrl) {
+    private boolean connectClientToVNCServer(String tunnelUrl, String tunnelSession, String websocketUrl) {
         try {
             if (StringUtils.isNotBlank(websocketUrl)) {
                 logger.info(String.format("Connect to VNC over websocket URL: %s", websocketUrl));
@@ -337,7 +338,9 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
             logger.info("Connection to VNC server has been established successfully.");
         } catch (Throwable e) {
             logger.error("Unexpected exception while connecting to VNC server.", e);
+            return false;
         }
+        return true;
     }
 
     private void setClientParam(ConsoleProxyClientParam param) {
@@ -367,7 +370,19 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
         this.connectionAlive = false;
         // Clear buffer reference to allow GC when client disconnects
         this.readBuffer = null;
-        ConsoleProxy.removeViewer(this);
+        if (client != null) {
+            client.close();
+        }
+
+        try {
+            if (session != null && session.isOpen()) {
+                session.disconnect();
+            }
+        } catch (IOException e) {
+            logger.warn("Failed to disconnect WebSocket session for client [{}].", clientId, e);
+        } finally {
+            ConsoleProxy.removeViewer(this);
+        }
     }
 
     @Override
