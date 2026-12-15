@@ -3135,6 +3135,26 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         }
     }
 
+    @Override
+    public void resetVmLastHostAfterRootVolumeMigration(long vmId, StoragePool destPool) throws InsufficientCapacityException {
+        VMInstanceVO vm = _vmDao.findById(vmId);
+        if (vm == null || !State.Stopped.equals(vm.getState()) || vm.getLastHostId() == null || destPool == null) {
+            return;
+        }
+
+        HostVO lastHost = _hostDao.findById(vm.getLastHostId());
+        Long destClusterId = destPool.getClusterId();
+        if (lastHost == null || destClusterId == null || destClusterId.equals(lastHost.getClusterId())) {
+            return;
+        }
+
+        logger.debug("Resetting lastHost for VM {} as its ROOT volume moved to the storage pool {} of another cluster", vm, destPool);
+        setDestinationPoolAndReallocateNetwork(destPool, vm);
+        vm.setLastHostId(null);
+        vm.setPodIdToDeployIn(destPool.getPodId());
+        _vmDao.update(vm.getId(), vm);
+    }
+
     private void setDestinationPoolAndReallocateNetwork(StoragePool destPool, VMInstanceVO vm) throws InsufficientCapacityException {
         if (destPool != null && destPool.getPodId() != null && !destPool.getPodId().equals(vm.getPodIdToDeployIn())) {
             logger.debug("as the pod for vm {} has changed we are reallocating its network", vm.getInstanceName());
