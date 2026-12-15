@@ -90,7 +90,7 @@ public class UserAccountVO implements UserAccount, InternalIdentity {
     private String accountName = null;
 
     @Column(name = "type", table = "account", insertable = false, updatable = false)
-    private short type;
+    private String type;
 
     @Column(name = "domain_id", table = "account", insertable = false, updatable = false)
     private Long domainId = null;
@@ -219,11 +219,11 @@ public class UserAccountVO implements UserAccount, InternalIdentity {
     }
 
     @Override
-    public short getType() {
+    public String  getType() {
         return type;
     }
 
-    public void setType(short type) {
+    public void setType(String type) {
         this.type = type;
     }
 

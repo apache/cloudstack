@@ -16,13 +16,14 @@
 // under the License.
 package com.cloud.user;
 
+import com.cloud.utils.StringUtils;
 import org.apache.cloudstack.acl.ControlledEntity;
 import org.apache.cloudstack.api.Identity;
 import org.apache.cloudstack.api.InternalIdentity;
+import org.apache.commons.lang3.ArrayUtils;
+import org.apache.commons.lang3.EnumUtils;
 
 import java.util.Date;
-import java.util.HashMap;
-import java.util.Map;
 
 public interface Account extends ControlledEntity, InternalIdentity, Identity {
 
@@ -56,17 +57,23 @@ public interface Account extends ControlledEntity, InternalIdentity, Identity {
     enum Type {
         NORMAL, ADMIN, DOMAIN_ADMIN, RESOURCE_DOMAIN_ADMIN, READ_ONLY_ADMIN, PROJECT, UNKNOWN;
 
-        private static Map<Integer,Type> ACCOUNT_TYPE_MAP = new HashMap<>();
+        public static Type getFromValue(Integer type){
+            Type[] types = Type.values();
 
-        static {
-            for (Type t: Type.values()) {
-                ACCOUNT_TYPE_MAP.put(t.ordinal(),t);
+            if (type == null || !ArrayUtils.isArrayIndexValid(types, type) || type.equals(Type.UNKNOWN.ordinal())) {
+                return null;
             }
-            ACCOUNT_TYPE_MAP.remove(6);
+
+            return types[type];
         }
 
-        public static Type getFromValue(Integer type){
-            return ACCOUNT_TYPE_MAP.get(type);
+        public static Type getFromValue(String type){
+            if (StringUtils.isNumeric(type)) {
+                int inputOrdinal = Integer.parseInt(type);
+                return getFromValue(inputOrdinal);
+            }
+
+            return EnumUtils.getEnumIgnoreCase(Account.Type.class, type);
         }
     }
 

@@ -74,11 +74,11 @@ public class LinkAccountToLdapCmdTest implements LdapConfigurationChanger {
         setHiddenField(linkAccountToLdapCmd, "admin", username);
         setHiddenField(linkAccountToLdapCmd, "type", type);
         setHiddenField(linkAccountToLdapCmd, "domainId", domainId);
-        setHiddenField(linkAccountToLdapCmd, "accountType", accountType.ordinal());
+        setHiddenField(linkAccountToLdapCmd, "accountType", accountType.name());
         setHiddenField(linkAccountToLdapCmd, "accountName", accountName);
 
 
-        LinkAccountToLdapResponse response = new LinkAccountToLdapResponse(String.valueOf(domainId), type, ldapDomain, accountType.ordinal(), username, accountName);
+        LinkAccountToLdapResponse response = new LinkAccountToLdapResponse(String.valueOf(domainId), type, ldapDomain, accountType.ordinal(), accountType.name(), username, accountName);
         when(ldapManager.linkAccountToLdap(linkAccountToLdapCmd)).thenReturn(response);
         when(ldapManager.getUser(username, type, ldapDomain, 1L))
                 .thenReturn(new LdapUser(username, "admin@ccp.citrix.com", "Admin", "Admin", ldapDomain, "ccp", false, null));

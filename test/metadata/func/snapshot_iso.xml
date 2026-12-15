@@ -72,7 +72,7 @@ under the License.
 			</item>
 			<item>
 				<name>accounttype</name>
-				<value>0</value>
+				<value>NORMAL</value>
 			</item>
 		</parameters>
 		<returnvalue>

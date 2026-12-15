@@ -33,23 +33,35 @@ public class AccountTypeTest {
     }
 
     @Test
-    public void getFromValueTestIfAllValuesAreReturned(){
+    public void getFromOrdinalValueTestIfAllValuesAreReturned(){
         for (Account.Type accountType: Account.Type.values()) {
-            if( accountType != Account.Type.UNKNOWN) {
+            if(accountType != Account.Type.UNKNOWN) {
                 Assert.assertEquals(Account.Type.getFromValue(accountType.ordinal()), accountType);
             }
         }
     }
 
     @Test
+    public void getFromStringValueTestIfAllValuesAreReturned(){
+        for (Account.Type accountType: Account.Type.values()) {
+            if( accountType != Account.Type.UNKNOWN) {
+                Assert.assertEquals(Account.Type.getFromValue(accountType.name()), accountType);
+            }
+        }
+    }
+
+    @Test
     public void getFromValueTestInvalidValue(){
-        Assert.assertEquals(Account.Type.getFromValue(null),null);
+        Assert.assertNull(Account.Type.getFromValue((String) null));
+        Assert.assertNull(Account.Type.getFromValue((Integer) null));
+        Assert.assertNull(Account.Type.getFromValue(999));
+        Assert.assertNull(Account.Type.getFromValue(""));
     }
 
     @Test
     public void stateToStringTestAllValues(){
-        Assert.assertEquals(Account.State.ENABLED.toString(), "enabled");
-        Assert.assertEquals(Account.State.DISABLED.toString(), "disabled");
-        Assert.assertEquals(Account.State.LOCKED.toString(), "locked");
+        Assert.assertEquals("enabled", Account.State.ENABLED.toString());
+        Assert.assertEquals("disabled", Account.State.DISABLED.toString());
+        Assert.assertEquals("locked", Account.State.LOCKED.toString());
     }
 }

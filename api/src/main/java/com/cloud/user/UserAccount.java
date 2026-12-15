@@ -45,7 +45,7 @@ public interface UserAccount extends InternalIdentity {
 
     String getAccountName();
 
-    short getType();
+    String getType();
 
     Long getDomainId();
 
