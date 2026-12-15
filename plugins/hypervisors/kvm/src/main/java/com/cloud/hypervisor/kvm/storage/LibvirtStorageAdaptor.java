@@ -17,6 +17,7 @@
 package com.cloud.hypervisor.kvm.storage;
 
 import static com.cloud.utils.NumbersUtil.toHumanReadableSize;
+import static com.cloud.utils.StringUtils.maskCephKey;
 
 import java.io.File;
 import java.io.IOException;
@@ -721,39 +722,24 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
      * an RBD volume.
      */
     private KVMPhysicalDisk getRbdPhysicalDisk(String volumeUuid, LibvirtStoragePool pool) {
-        Rados r = new Rados(pool.getAuthUserName());
+        Rados r = null;
+        IoCTX io = null;
         try {
-            r.confSet("mon_host", pool.getSourceHost() + ":" + pool.getSourcePort());
-            /*
-             * The secret is null when the pool has no cephx user, and librados
-             * aborts the process rather than returning an error if it is handed a
-             * null value here.
-             */
-            if (pool.getAuthUserName() != null) {
-                r.confSet("key", pool.getAuthSecret());
-            } else {
-                r.confSet("auth_client_required", "none");
-            }
-            r.confSet("client_mount_timeout", "30");
-            r.connect();
+            r = CephUtil.connect(pool.getAuthUserName(), pool.getSourceHost(), pool.getSourcePort(), pool.getAuthSecret());
 
-            IoCTX io = r.ioCtxCreate(pool.getSourceDir());
+            io = r.ioCtxCreate(pool.getSourceDir());
+            Rbd rbd = new Rbd(io);
+            // The image is only stat'ed, so it is opened read only and cannot take the exclusive lock.
+            RbdImage image = rbd.openReadOnly(volumeUuid);
             try {
-                Rbd rbd = new Rbd(io);
-                // The image is only stat'ed, so it is opened read only and cannot take the exclusive lock.
-                RbdImage image = rbd.openReadOnly(volumeUuid);
-                try {
-                    RbdImageInfo rbdInfo = image.stat();
-                    KVMPhysicalDisk disk = new KVMPhysicalDisk(pool.getSourceDir() + "/" + volumeUuid, volumeUuid, pool);
-                    disk.setFormat(PhysicalDiskFormat.RAW);
-                    disk.setSize(rbdInfo.size);
-                    disk.setVirtualSize(rbdInfo.size);
-                    return disk;
-                } finally {
-                    closeRbdImage(rbd, image, volumeUuid);
-                }
+                RbdImageInfo rbdInfo = image.stat();
+                KVMPhysicalDisk disk = new KVMPhysicalDisk(pool.getSourceDir() + "/" + volumeUuid, volumeUuid, pool);
+                disk.setFormat(PhysicalDiskFormat.RAW);
+                disk.setSize(rbdInfo.size);
+                disk.setVirtualSize(rbdInfo.size);
+                return disk;
             } finally {
-                r.ioCtxDestroy(io);
+                closeRbdImage(rbd, image, volumeUuid);
             }
         } catch (RadosException e) {
             logger.error("A Ceph RADOS operation failed (" + e.getReturnValue() + "). The error was: " + e.getMessage()
@@ -764,7 +750,8 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
                     + " - " + ErrorCode.getErrorMessage(e.getReturnValue()));
             throw new CloudRuntimeException(e.toString(), e);
         } finally {
-            r.shutDown();
+            CephUtil.ioCtxDestroyQuietly(r, io);
+            CephUtil.shutDownQuietly(r);
         }
     }
 
@@ -1259,19 +1246,18 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
          * We have to remove those snapshots first
          */
         if (pool.getType() == StoragePoolType.RBD) {
+            Rados r = null;
+            IoCTX io = null;
+            Rbd rbd = null;
+            RbdImage image = null;
             try {
                 logger.info("Unprotecting and Removing RBD snapshots of image " + pool.getSourceDir() + "/" + uuid + " prior to removing the image");
 
-                Rados r = new Rados(pool.getAuthUserName());
-                r.confSet("mon_host", pool.getSourceHost() + ":" + pool.getSourcePort());
-                r.confSet("key", pool.getAuthSecret());
-                r.confSet("client_mount_timeout", "30");
-                r.connect();
-                logger.debug("Successfully connected to Ceph cluster at " + r.confGet("mon_host"));
+                r = CephUtil.connect(pool.getAuthUserName(), pool.getSourceHost(), pool.getSourcePort(), pool.getAuthSecret());
 
-                IoCTX io = r.ioCtxCreate(pool.getSourceDir());
-                Rbd rbd = new Rbd(io);
-                RbdImage image = rbd.open(uuid);
+                io = r.ioCtxCreate(pool.getSourceDir());
+                rbd = new Rbd(io);
+                image = rbd.open(uuid);
                 logger.debug("Fetching list of snapshots of RBD image " + pool.getSourceDir() + "/" + uuid);
                 List<RbdSnapInfo> snaps = image.snapList();
                 try {
@@ -1291,10 +1277,6 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
                     logger.error("Failed to remove snapshot with exception: " + e.toString() +
                         ", RBD error: " + ErrorCode.getErrorMessage(e.getReturnValue()));
                     throw new CloudRuntimeException(e.toString() + " - " + ErrorCode.getErrorMessage(e.getReturnValue()));
-                } finally {
-                    logger.debug("Closing image and destroying context");
-                    rbd.close(image);
-                    r.ioCtxDestroy(io);
                 }
             } catch (RadosException e) {
                 logger.error("Failed to remove snapshot with exception: " + e.toString() +
@@ -1304,6 +1286,11 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
                 logger.error("Failed to remove snapshot with exception: " + e.toString() +
                     ", RBD error: " + ErrorCode.getErrorMessage(e.getReturnValue()));
                 throw new CloudRuntimeException(e.toString() + " - " + ErrorCode.getErrorMessage(e.getReturnValue()));
+            } finally {
+                logger.debug("Closing image and destroying context");
+                CephUtil.closeQuietly(rbd, image, uuid);
+                CephUtil.ioCtxDestroyQuietly(r, io);
+                CephUtil.shutDownQuietly(r);
             }
         }
 
@@ -1323,30 +1310,15 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
         }
     }
 
-    static String maskRbdKey(String message) {
-        return message == null ? null : message.replaceAll("key=[^:\\s]*", "key=******");
-    }
-
-    private Rados connectToCeph(KVMStoragePool pool) throws RadosException {
-        Rados r = new Rados(pool.getAuthUserName());
-        r.confSet("mon_host", pool.getSourceHost() + ":" + pool.getSourcePort());
-        r.confSet("key", pool.getAuthSecret());
-        r.confSet("client_mount_timeout", "30");
-        r.connect();
-        return r;
-    }
-
-    private boolean rbdImageExists(KVMStoragePool pool, String imageName) throws RadosException, RbdException {
-        Rados r = connectToCeph(pool);
+    boolean rbdImageExists(KVMStoragePool pool, String imageName) throws RadosException, RbdException {
+        Rados r = CephUtil.connect(pool.getAuthUserName(), pool.getSourceHost(), pool.getSourcePort(), pool.getAuthSecret());
+        IoCTX io = null;
         try {
-            IoCTX io = r.ioCtxCreate(pool.getSourceDir());
-            try {
-                return Arrays.asList(new Rbd(io).list()).contains(imageName);
-            } finally {
-                r.ioCtxDestroy(io);
-            }
+            io = r.ioCtxCreate(pool.getSourceDir());
+            return Arrays.asList(new Rbd(io).list()).contains(imageName);
         } finally {
-            r.shutDown();
+            CephUtil.ioCtxDestroyQuietly(r, io);
+            CephUtil.shutDownQuietly(r);
         }
     }
 
@@ -1377,25 +1349,22 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
     /**
      * Removes an RBD image left behind by a failed copy, so that it does not make every later copy fail with "File exists"
      */
-    private void removeRbdImageQuietly(KVMStoragePool pool, String imageName) {
+    void removeRbdImageQuietly(KVMStoragePool pool, String imageName) {
+        Rados r = null;
+        IoCTX io = null;
         try {
-            Rados r = connectToCeph(pool);
-            try {
-                IoCTX io = r.ioCtxCreate(pool.getSourceDir());
-                try {
-                    Rbd rbd = new Rbd(io);
-                    if (Arrays.asList(rbd.list()).contains(imageName)) {
-                        removeRbdImageWhileBusy(rbd, imageName, RBD_REMOVE_BUSY_ATTEMPTS, RBD_REMOVE_BUSY_WAIT_MS);
-                        logger.info("Removed the incomplete RBD image {}/{} left by the failed copy", pool.getSourceDir(), imageName);
-                    }
-                } finally {
-                    r.ioCtxDestroy(io);
-                }
-            } finally {
-                r.shutDown();
+            r = CephUtil.connect(pool.getAuthUserName(), pool.getSourceHost(), pool.getSourcePort(), pool.getAuthSecret());
+            io = r.ioCtxCreate(pool.getSourceDir());
+            Rbd rbd = new Rbd(io);
+            if (Arrays.asList(rbd.list()).contains(imageName)) {
+                removeRbdImageWhileBusy(rbd, imageName, RBD_REMOVE_BUSY_ATTEMPTS, RBD_REMOVE_BUSY_WAIT_MS);
+                logger.info("Removed the incomplete RBD image {}/{} left by the failed copy", pool.getSourceDir(), imageName);
             }
         } catch (RadosException | RbdException e) {
             logger.warn("Failed to remove the incomplete RBD image {}/{} left by the failed copy, remove it manually: {}", pool.getSourceDir(), imageName, e.getMessage());
+        } finally {
+            CephUtil.ioCtxDestroyQuietly(r, io);
+            CephUtil.shutDownQuietly(r);
         }
     }
 
@@ -1555,121 +1524,152 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
                     /* We are on the same Ceph cluster, but we require RBD format 2 on the source image */
                     logger.debug("Trying to perform a RBD clone (layering) since we are operating in the same storage pool");
 
-                    Rados r = new Rados(srcPool.getAuthUserName());
-                    r.confSet("mon_host", srcPool.getSourceHost() + ":" + srcPool.getSourcePort());
-                    r.confSet("key", srcPool.getAuthSecret());
-                    r.confSet("client_mount_timeout", "30");
-                    if (dataPool != null) {
-                        logger.debug("Setting RBD data pool to " + dataPool + " for the new image " + disk.getName());
-                        r.confSet(KVMPhysicalDisk.RBD_DEFAULT_DATA_POOL, dataPool);
-                    }
-                    r.connect();
-                    logger.debug("Successfully connected to Ceph cluster at " + r.confGet("mon_host"));
+                    Rados r = null;
+                    IoCTX io = null;
+                    Rbd rbd = null;
+                    RbdImage srcImage = null;
+                    try {
+                        r = CephUtil.connect(srcPool.getAuthUserName(), srcPool.getSourceHost(), srcPool.getSourcePort(), srcPool.getAuthSecret(), dataPool);
 
-                    IoCTX io = r.ioCtxCreate(srcPool.getSourceDir());
-                    Rbd rbd = new Rbd(io);
-                    RbdImage srcImage = rbd.open(template.getName());
+                        io = r.ioCtxCreate(srcPool.getSourceDir());
+                        rbd = new Rbd(io);
+                        // The template is the parent of the clone and is not written to on this path, so it
+                        // is opened read only. A read write open registers a watcher on the image header and
+                        // lets the image take the exclusive lock, neither of which a clone needs.
+                        srcImage = rbd.openReadOnly(template.getName());
 
-                    if (srcImage.isOldFormat()) {
-                        /* The source image is RBD format 1, we have to do a regular copy */
-                        logger.debug("The source image " + srcPool.getSourceDir() + "/" + template.getName() +
-                                " is RBD format 1. We have to perform a regular copy (" + toHumanReadableSize(disk.getVirtualSize()) + " bytes)");
+                        if (srcImage.isOldFormat()) {
+                            /* The source image is RBD format 1, we have to do a regular copy */
+                            logger.debug("The source image " + srcPool.getSourceDir() + "/" + template.getName() +
+                                    " is RBD format 1. We have to perform a regular copy (" + toHumanReadableSize(disk.getVirtualSize()) + " bytes)");
 
-                        rbd.create(disk.getName(), disk.getVirtualSize(), RBD_FEATURES, rbdOrder);
-                        RbdImage destImage = rbd.open(disk.getName());
+                            rbd.create(disk.getName(), disk.getVirtualSize(), RBD_FEATURES, rbdOrder);
+                            RbdImage destImage = rbd.open(disk.getName());
+                            try {
+                                logger.debug("Starting to copy " + srcImage.getName() +  " to " + destImage.getName() + " in Ceph pool " + srcPool.getSourceDir());
+                                rbd.copy(srcImage, destImage);
 
-                        logger.debug("Starting to copy " + srcImage.getName() +  " to " + destImage.getName() + " in Ceph pool " + srcPool.getSourceDir());
-                        rbd.copy(srcImage, destImage);
+                                logger.debug("Finished copying " + srcImage.getName() +  " to " + destImage.getName() + " in Ceph pool " + srcPool.getSourceDir());
 
-                        logger.debug("Finished copying " + srcImage.getName() +  " to " + destImage.getName() + " in Ceph pool " + srcPool.getSourceDir());
-                        rbd.close(destImage);
-                    } else {
-                        logger.debug("The source image " + srcPool.getSourceDir() + "/" + template.getName()
-                                + " is RBD format 2. We will perform a RBD clone using snapshot "
-                                + rbdTemplateSnapName);
-                        /* The source image is format 2, we can do a RBD snapshot+clone (layering) */
-
-
-                        logger.debug("Checking if RBD snapshot " + srcPool.getSourceDir() + "/" + template.getName()
-                                + "@" + rbdTemplateSnapName + " exists prior to attempting a clone operation.");
-
-                        List<RbdSnapInfo> snaps = srcImage.snapList();
-                        logger.debug("Found " + snaps.size() +  " snapshots on RBD image " + srcPool.getSourceDir() + "/" + template.getName());
-                        boolean snapFound = false;
-                        for (RbdSnapInfo snap : snaps) {
-                            if (rbdTemplateSnapName.equals(snap.name)) {
-                                logger.debug("RBD snapshot " + srcPool.getSourceDir() + "/" + template.getName()
-                                        + "@" + rbdTemplateSnapName + " already exists.");
-                                snapFound = true;
-                                break;
+                                /*
+                                 * rbd_close is where librbd flushes, so closing an image that was just
+                                 * written is the last point a lost write can surface. It has to fail the
+                                 * copy rather than be logged and forgotten.
+                                 */
+                                rbd.close(destImage);
+                                destImage = null;
+                            } finally {
+                                CephUtil.closeQuietly(rbd, destImage, disk.getName());
                             }
-                        }
+                        } else {
+                            logger.debug("The source image " + srcPool.getSourceDir() + "/" + template.getName()
+                                    + " is RBD format 2. We will perform a RBD clone using snapshot "
+                                    + rbdTemplateSnapName);
+                            /* The source image is format 2, we can do a RBD snapshot+clone (layering) */
 
-                        if (!snapFound) {
-                            logger.debug("Creating RBD snapshot " + rbdTemplateSnapName + " on image " + name);
-                            srcImage.snapCreate(rbdTemplateSnapName);
-                            logger.debug("Protecting RBD snapshot " + rbdTemplateSnapName + " on image " + name);
-                            srcImage.snapProtect(rbdTemplateSnapName);
-                        }
 
-                        rbd.clone(template.getName(), rbdTemplateSnapName, io, disk.getName(), RBD_FEATURES, rbdOrder);
-                        logger.debug("Successfully cloned " + template.getName() + "@" + rbdTemplateSnapName + " to " + disk.getName());
-                        /* We also need to resize the image if the VM was deployed with a larger root disk size */
-                        if (disk.getVirtualSize() > template.getVirtualSize()) {
-                            RbdImage diskImage = rbd.open(disk.getName());
-                            diskImage.resize(disk.getVirtualSize());
-                            rbd.close(diskImage);
-                            logger.debug("Resized " + disk.getName() + " to " + toHumanReadableSize(disk.getVirtualSize()));
-                        }
+                            logger.debug("Checking if RBD snapshot " + srcPool.getSourceDir() + "/" + template.getName()
+                                    + "@" + rbdTemplateSnapName + " exists prior to attempting a clone operation.");
 
+                            List<RbdSnapInfo> snaps = srcImage.snapList();
+                            logger.debug("Found " + snaps.size() +  " snapshots on RBD image " + srcPool.getSourceDir() + "/" + template.getName());
+                            boolean snapFound = false;
+                            for (RbdSnapInfo snap : snaps) {
+                                if (rbdTemplateSnapName.equals(snap.name)) {
+                                    logger.debug("RBD snapshot " + srcPool.getSourceDir() + "/" + template.getName()
+                                            + "@" + rbdTemplateSnapName + " already exists.");
+                                    snapFound = true;
+                                    break;
+                                }
+                            }
+
+                            if (!snapFound) {
+                                /*
+                                 * Creating and protecting the base snapshot are writes, so they need a
+                                 * writable handle. Only the first clone of a template comes through here;
+                                 * every later clone finds the snapshot and keeps the read only handle.
+                                 */
+                                CephUtil.closeQuietly(rbd, srcImage, template.getName());
+                                /*
+                                 * The handle is dead once it is closed, and closing it twice frees the same
+                                 * native pointer twice. Clear it before the reopen, which can throw.
+                                 */
+                                srcImage = null;
+                                srcImage = rbd.open(template.getName());
+
+                                logger.debug("Creating RBD snapshot " + rbdTemplateSnapName + " on image " + name);
+                                srcImage.snapCreate(rbdTemplateSnapName);
+                                logger.debug("Protecting RBD snapshot " + rbdTemplateSnapName + " on image " + name);
+                                srcImage.snapProtect(rbdTemplateSnapName);
+                            }
+
+                            rbd.clone(template.getName(), rbdTemplateSnapName, io, disk.getName(), RBD_FEATURES, rbdOrder);
+                            logger.debug("Successfully cloned " + template.getName() + "@" + rbdTemplateSnapName + " to " + disk.getName());
+                            /* We also need to resize the image if the VM was deployed with a larger root disk size */
+                            if (disk.getVirtualSize() > template.getVirtualSize()) {
+                                RbdImage diskImage = rbd.open(disk.getName());
+                                try {
+                                    diskImage.resize(disk.getVirtualSize());
+                                    logger.debug("Resized " + disk.getName() + " to " + toHumanReadableSize(disk.getVirtualSize()));
+                                } finally {
+                                    CephUtil.closeQuietly(rbd, diskImage, disk.getName());
+                                }
+                            }
+
+                        }
+                    } finally {
+                        CephUtil.closeQuietly(rbd, srcImage, template.getName());
+                        CephUtil.ioCtxDestroyQuietly(r, io);
+                        CephUtil.shutDownQuietly(r);
                     }
-
-                    rbd.close(srcImage);
-                    r.ioCtxDestroy(io);
                 } else {
                     /* The source pool or host is not the same Ceph cluster, we do a simple copy with Qemu-Img */
                     logger.debug("Both the source and destination are RBD, but not the same Ceph cluster. Performing a copy");
 
-                    Rados rSrc = new Rados(srcPool.getAuthUserName());
-                    rSrc.confSet("mon_host", srcPool.getSourceHost() + ":" + srcPool.getSourcePort());
-                    rSrc.confSet("key", srcPool.getAuthSecret());
-                    rSrc.confSet("client_mount_timeout", "30");
-                    rSrc.connect();
-                    logger.debug("Successfully connected to source Ceph cluster at " + rSrc.confGet("mon_host"));
+                    Rados rSrc = null;
+                    Rados rDest = null;
+                    IoCTX sIO = null;
+                    IoCTX dIO = null;
+                    Rbd sRbd = null;
+                    Rbd dRbd = null;
+                    RbdImage srcImage = null;
+                    RbdImage destImage = null;
+                    try {
+                        rSrc = CephUtil.connect(srcPool.getAuthUserName(), srcPool.getSourceHost(), srcPool.getSourcePort(), srcPool.getAuthSecret());
+                        rDest = CephUtil.connect(destPool.getAuthUserName(), destPool.getSourceHost(), destPool.getSourcePort(), destPool.getAuthSecret(), dataPool);
 
-                    Rados rDest = new Rados(destPool.getAuthUserName());
-                    rDest.confSet("mon_host", destPool.getSourceHost() + ":" + destPool.getSourcePort());
-                    rDest.confSet("key", destPool.getAuthSecret());
-                    rDest.confSet("client_mount_timeout", "30");
-                    if (dataPool != null) {
-                        logger.debug("Setting RBD data pool to " + dataPool + " on the destination cluster for the new image " + disk.getName());
-                        rDest.confSet(KVMPhysicalDisk.RBD_DEFAULT_DATA_POOL, dataPool);
+                        sIO = rSrc.ioCtxCreate(srcPool.getSourceDir());
+                        sRbd = new Rbd(sIO);
+
+                        dIO = rDest.ioCtxCreate(destPool.getSourceDir());
+                        dRbd = new Rbd(dIO);
+
+                        logger.debug("Creating " + disk.getName() + " on the destination cluster " + rDest.confGet("mon_host") + " in pool " +
+                                destPool.getSourceDir());
+                        dRbd.create(disk.getName(), disk.getVirtualSize(), RBD_FEATURES, rbdOrder);
+
+                        // The template is only read from on this path, so it is opened read only.
+                        srcImage = sRbd.openReadOnly(template.getName());
+                        destImage = dRbd.open(disk.getName());
+
+                        logger.debug("Copying " + template.getName() + " from Ceph cluster " + rSrc.confGet("mon_host") + " to " + disk.getName()
+                                + " on cluster " + rDest.confGet("mon_host"));
+                        sRbd.copy(srcImage, destImage);
+
+                        /*
+                         * rbd_close is where librbd flushes, so closing the destination is the last point
+                         * a lost write can surface. It has to fail the copy rather than be logged.
+                         */
+                        dRbd.close(destImage);
+                        destImage = null;
+                    } finally {
+                        CephUtil.closeQuietly(sRbd, srcImage, template.getName());
+                        CephUtil.closeQuietly(dRbd, destImage, disk.getName());
+                        CephUtil.ioCtxDestroyQuietly(rSrc, sIO);
+                        CephUtil.ioCtxDestroyQuietly(rDest, dIO);
+                        CephUtil.shutDownQuietly(rSrc);
+                        CephUtil.shutDownQuietly(rDest);
                     }
-                    rDest.connect();
-                    logger.debug("Successfully connected to source Ceph cluster at " + rDest.confGet("mon_host"));
-
-                    IoCTX sIO = rSrc.ioCtxCreate(srcPool.getSourceDir());
-                    Rbd sRbd = new Rbd(sIO);
-
-                    IoCTX dIO = rDest.ioCtxCreate(destPool.getSourceDir());
-                    Rbd dRbd = new Rbd(dIO);
-
-                    logger.debug("Creating " + disk.getName() + " on the destination cluster " + rDest.confGet("mon_host") + " in pool " +
-                            destPool.getSourceDir());
-                    dRbd.create(disk.getName(), disk.getVirtualSize(), RBD_FEATURES, rbdOrder);
-
-                    RbdImage srcImage = sRbd.open(template.getName());
-                    RbdImage destImage = dRbd.open(disk.getName());
-
-                    logger.debug("Copying " + template.getName() + " from Ceph cluster " + rSrc.confGet("mon_host") + " to " + disk.getName()
-                            + " on cluster " + rDest.confGet("mon_host"));
-                    sRbd.copy(srcImage, destImage);
-
-                    sRbd.close(srcImage);
-                    dRbd.close(destImage);
-
-                    rSrc.ioCtxDestroy(sIO);
-                    rDest.ioCtxDestroy(dIO);
                 }
             } catch (RadosException e) {
                 logger.error("Failed to perform a RADOS action on the Ceph cluster, the error was: " + e.getMessage());
@@ -1813,6 +1813,11 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
             String rbdDestPath = destPool.getSourceDir() + "/" + name;
             // Only an image created by this copy may be removed again when the copy fails
             boolean destCreatedByCopy = false;
+            boolean copyFailed = false;
+            Rados r = null;
+            IoCTX io = null;
+            Rbd rbd = null;
+            RbdImage image = null;
             try {
                 srcFile = new QemuImgFile(sourcePath, sourceFormat);
                 String rbdDestFile = KVMPhysicalDisk.RBDStringBuilder(destPool, rbdDestPath);
@@ -1820,8 +1825,7 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
 
                 if (rbdImageExists(destPool, name)) {
                     // qemu-img can't convert into an existing image, and it can't be told if it is complete, so don't touch it
-                    logger.error("RBD image {} already exists, it will not be overwritten by the copy of {}", rbdDestPath, srcFile.getFileName());
-                    return null;
+                    throw new CloudRuntimeException(String.format("RBD image %s already exists, it will not be overwritten by the copy of %s", rbdDestPath, srcFile.getFileName()));
                 }
                 destCreatedByCopy = true;
 
@@ -1830,43 +1834,38 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
                 logger.debug("Successfully converted source image " + srcFile.getFileName() + " to RBD image " + rbdDestPath);
 
                 /* We have to stat the RBD image to see how big it became afterwards */
-                Rados r = new Rados(destPool.getAuthUserName());
-                r.confSet("mon_host", destPool.getSourceHost() + ":" + destPool.getSourcePort());
-                r.confSet("key", destPool.getAuthSecret());
-                r.confSet("client_mount_timeout", "30");
-                r.connect();
-                logger.debug("Successfully connected to Ceph cluster at " + r.confGet("mon_host"));
+                r = CephUtil.connect(destPool.getAuthUserName(), destPool.getSourceHost(), destPool.getSourcePort(), destPool.getAuthSecret());
 
-                IoCTX io = r.ioCtxCreate(destPool.getSourceDir());
-                Rbd rbd = new Rbd(io);
+                io = r.ioCtxCreate(destPool.getSourceDir());
+                rbd = new Rbd(io);
 
-                RbdImage image = rbd.open(name);
+                image = rbd.open(name);
                 RbdImageInfo rbdInfo = image.stat();
                 newDisk.setSize(rbdInfo.size);
                 newDisk.setVirtualSize(rbdInfo.size);
                 logger.debug("After copy the resulting RBD image " + rbdDestPath + " is " + toHumanReadableSize(rbdInfo.size) + " bytes long");
-                rbd.close(image);
-
-                r.ioCtxDestroy(io);
             } catch (QemuImgException | LibvirtException e) {
                 String srcFilename = srcFile != null ? srcFile.getFileName() : null;
-                logger.error("Failed to convert from {} to RBD image {} the error was: {}", srcFilename, rbdDestPath, maskRbdKey(e.getMessage()));
+                String destFilename = destFile != null ? maskCephKey(destFile.getFileName()) : null;
+                logger.error(String.format("Failed to convert from %s to %s the error was: %s", srcFilename, destFilename, e.getMessage()));
                 newDisk = null;
-                if (destCreatedByCopy) {
-                    removeRbdImageQuietly(destPool, name);
-                }
+                copyFailed = true;
             } catch (RadosException e) {
                 logger.error("A Ceph RADOS operation failed (" + e.getReturnValue() + "). The error was: " + e.getMessage());
                 newDisk = null;
-                if (destCreatedByCopy) {
-                    removeRbdImageQuietly(destPool, name);
-                }
+                copyFailed = true;
             } catch (RbdException e) {
                 logger.error("A Ceph RBD operation failed (" + e.getReturnValue() + "). The error was: " + e.getMessage());
                 newDisk = null;
-                if (destCreatedByCopy) {
-                    removeRbdImageQuietly(destPool, name);
-                }
+                copyFailed = true;
+            } finally {
+                CephUtil.closeQuietly(rbd, image, name);
+                CephUtil.ioCtxDestroyQuietly(r, io);
+                CephUtil.shutDownQuietly(r);
+            }
+            // Remove the incomplete image only once this copy has released its own handles on it
+            if (copyFailed && destCreatedByCopy) {
+                removeRbdImageQuietly(destPool, name);
             }
         } else {
             /**
@@ -1885,7 +1884,7 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
             try {
                 qemu.convert(srcFile, destFile);
             } catch (QemuImgException | LibvirtException e) {
-                logger.error("Failed to convert " + srcFile.getFileName() + " to " + destFile.getFileName() + " the error was: " + e.getMessage());
+                logger.error("Failed to convert " + maskCephKey(srcFile.getFileName()) + " to " + maskCephKey(destFile.getFileName()) + " the error was: " + e.getMessage());
                 newDisk = null;
             }
         }
