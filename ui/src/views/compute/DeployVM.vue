@@ -2037,8 +2037,17 @@ export default {
     },
     updateFieldValue (name, value) {
       if (name === 'templateid') {
-        // DiskSizeSelection only re-emits the size when minrootdisksize changes, so keep it for the same template
-        const rootDiskSize = this.form.templateid === value ? this.form.rootdisksize : undefined
+        let template = ''
+        for (const entry of Object.values(this.options.templates)) {
+          template = entry?.template.find(option => option.id === value) || null
+          if (template) {
+            this.template = template
+            break
+          }
+        }
+        const minRootDiskSize = template ? Math.ceil(template.size / (1024 * 1024 * 1024) || 0) : undefined // bytes to GB
+        // DiskSizeSelection only re-emits the size when minrootdisksize changes, so keep it when the size does not change
+        const rootDiskSize = minRootDiskSize === this.dataPreFill.minrootdisksize ? this.form.rootdisksize : undefined
         this.imageType = 'templateid'
         this.form.templateid = value
         this.form.isoid = null
@@ -2048,19 +2057,10 @@ export default {
         if (rootDiskSize) {
           this.form.rootdisksize = rootDiskSize
         }
-        let template = ''
-        for (const entry of Object.values(this.options.templates)) {
-          template = entry?.template.find(option => option.id === value) || null
-          if (template) {
-            this.template = template
-            break
-          }
-        }
         if (template) {
           this.resetTemplateAssociatedResources()
           this.updateTemplateParameters()
-          var size = template.size / (1024 * 1024 * 1024) || 0 // bytes to GB
-          this.dataPreFill.minrootdisksize = Math.ceil(size)
+          this.dataPreFill.minrootdisksize = minRootDiskSize
           this.updateTemplateLinkedUserData(template.userdataid)
           this.userdataDefaultOverridePolicy = template.userdatapolicy
           this.form.dynamicscalingenabled = template.isdynamicallyscalable

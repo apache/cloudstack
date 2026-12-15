@@ -35,14 +35,14 @@ jest.mock('@views/compute/wizard/UserDataSelection', () => ({}), { virtual: true
 jest.mock('@views/compute/wizard/SecurityGroupSelection', () => ({}), { virtual: true })
 jest.mock('@views/compute/wizard/DeployInstanceBackupSelection', () => ({}), { virtual: true })
 
-const createContext = (form) => {
+const createContext = (form, minrootdisksize = 8) => {
   const template = { id: 'template-1', details: {}, hypervisor: 'KVM', size: 8 * 1024 * 1024 * 1024 }
   return {
     form,
     instanceConfig: form,
     options: { bootModes: [], templates: { featured: { template: [template] } } },
     params: { serviceOfferings: { options: {} } },
-    dataPreFill: { minrootdisksize: 8 },
+    dataPreFill: { minrootdisksize },
     deleteFrom: DeployVM.methods.deleteFrom,
     resetFromTemplateConfiguration: DeployVM.methods.resetFromTemplateConfiguration,
     handleSearchFilter: jest.fn(),
@@ -62,11 +62,20 @@ describe('DeployVM root disk size on template selection', () => {
     expect(context.form.rootdisksize).toBe(8)
   })
 
-  it('clears the root disk size when another template is selected', () => {
-    const context = createContext({ templateid: 'template-0', rootdisksize: 20 })
+  it('keeps the root disk size when another template with the same size is selected', () => {
+    const context = createContext({ templateid: 'template-0', rootdisksize: 8 })
+
+    DeployVM.methods.updateFieldValue.call(context, 'templateid', 'template-1')
+
+    expect(context.form.rootdisksize).toBe(8)
+  })
+
+  it('clears the root disk size when another template with a different size is selected', () => {
+    const context = createContext({ templateid: 'template-0', rootdisksize: 20 }, 20)
 
     DeployVM.methods.updateFieldValue.call(context, 'templateid', 'template-1')
 
     expect(context.form.rootdisksize).toBeUndefined()
+    expect(context.dataPreFill.minrootdisksize).toBe(8)
   })
 })
