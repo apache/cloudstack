@@ -418,4 +418,3 @@ public class LxdConsoleWebSocketServlet extends WebSocketServlet {
         }
     }
 }
-

@@ -316,4 +316,3 @@ public class LxdRealHostE2ETest {
         }
     }
 }
-

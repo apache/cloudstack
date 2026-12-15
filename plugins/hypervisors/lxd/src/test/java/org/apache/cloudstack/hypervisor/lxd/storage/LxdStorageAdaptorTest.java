@@ -42,4 +42,3 @@ public class LxdStorageAdaptorTest {
         Assert.assertFalse(adaptor.restoreSnapshot("vol-1", "snap-1"));
     }
 }
-

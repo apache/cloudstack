@@ -124,4 +124,3 @@ tar -C "${WORK_DIR}" -cJf "${TARBALL}" metadata.yaml templates rootfs
 
 echo "Done: ${TARBALL}"
 echo "Import with: lxc image import \"${TARBALL}\" --alias \"${IMAGE_ALIAS}\""
-
