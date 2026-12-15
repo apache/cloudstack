@@ -94,7 +94,7 @@ import org.apache.commons.lang3.StringUtils;
 
 public class CAManagerImpl extends ManagerBase implements CAManager {
 
-    private static final String KVM_VNC_TLS_RELOAD_SCRIPT = "kvmvnctlsreload.sh";
+    private static final String KVM_VNC_TLS_RELOAD_SCRIPT = "kvm-vnc-tls-reload.sh";
 
     @Inject
     private CrlDao crlDao;
