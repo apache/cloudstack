@@ -955,4 +955,34 @@ public class NetUtilsTest {
         String cidr = NetUtils.transformCidr(startIp + "/" + cidrSize);
         Assert.assertEquals("10.1.2.0/28", cidr);
     }
+
+    @Test
+    public void testIsProtocolInList() {
+        assertTrue(NetUtils.isProtocolInList("tcp,udp,icmp,all", "tcp"));
+        assertTrue(NetUtils.isProtocolInList("tcp,udp,icmp,all", "ICMP"));
+        // provider capabilities with a space after the comma
+        assertTrue(NetUtils.isProtocolInList("tcp,udp,icmp, all", "all"));
+        assertTrue(NetUtils.isProtocolInList("tcp, udp", "udp"));
+        // part of an entry, or of the list, is not an entry
+        for (String protocol : new String[] {"cp", "t", "dp,ic", ",", "tcp,udp", "", "proxy", " all"}) {
+            assertFalse(protocol, NetUtils.isProtocolInList("tcp,udp,icmp,all,tcp-proxy", protocol));
+        }
+        assertFalse(NetUtils.isProtocolInList(null, "tcp"));
+        assertFalse(NetUtils.isProtocolInList("tcp", null));
+    }
+
+    @Test
+    public void icmpProtocolNumberAsNameTurnsProtocolNumberOneIntoIcmp() {
+        assertEquals(NetUtils.ICMP_PROTO, NetUtils.icmpProtocolNumberAsName("1"));
+        assertEquals(NetUtils.ICMP_PROTO, NetUtils.icmpProtocolNumberAsName(" 1 "));
+        assertEquals(NetUtils.ICMP_PROTO, NetUtils.icmpProtocolNumberAsName("01"));
+    }
+
+    @Test
+    public void icmpProtocolNumberAsNameLeavesOtherProtocolsTrimmed() {
+        assertEquals("tcp", NetUtils.icmpProtocolNumberAsName(" tcp "));
+        assertEquals("47", NetUtils.icmpProtocolNumberAsName("47"));
+        assertEquals("99999999999", NetUtils.icmpProtocolNumberAsName("99999999999"));
+        Assert.assertNull(NetUtils.icmpProtocolNumberAsName(null));
+    }
 }

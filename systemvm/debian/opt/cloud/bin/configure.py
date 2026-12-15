@@ -71,6 +71,15 @@ def removeUndesiredCidrs(cidrs, version):
     return None
 
 
+def nftAddrSet(cidrs):
+    """ nft rejects a bare comma-separated address list; several addresses must be a set """
+    cidrList = [c for c in cidrs.split(",") if c]
+    if len(cidrList) > 1:
+        # spaced so that no shell brace-expands it on the way to nft
+        return "{ %s }" % ", ".join(cidrList)
+    return ",".join(cidrList)
+
+
 def appendStringIfNotEmpty(s1, s2):
     if s2:
         if not isinstance(s2, str):
@@ -441,16 +450,16 @@ class CsAcl(CsDataBag):
                         continue
                 addr = ""
                 if cidr:
-                    addr = "ip daddr " + cidr
+                    addr = "ip daddr " + nftAddrSet(cidr)
                     if direction == "ingress":
-                        addr = "ip saddr " + cidr
+                        addr = "ip saddr " + nftAddrSet(cidr)
 
                 proto = ""
                 protocol = rule['type']
                 if protocol != "all":
                     icmp_type = ""
                     if protocol == "protocol":
-                        protocol = "ip nexthdr %d" % rule['protocol']
+                        protocol = "ip protocol %d" % rule['protocol']
                     proto = protocol
                     if proto == "icmp":
                         proto = proto_str = "icmp"
@@ -519,9 +528,9 @@ class CsAcl(CsDataBag):
                         continue
                 addr = ""
                 if cidr:
-                    addr = "ip6 daddr " + cidr
+                    addr = "ip6 daddr " + nftAddrSet(cidr)
                     if direction == "ingress":
-                        addr = "ip6 saddr " + cidr
+                        addr = "ip6 saddr " + nftAddrSet(cidr)
 
                 proto = ""
                 protocol = rule['type']
@@ -584,16 +593,21 @@ class CsAcl(CsDataBag):
 
             count = base
             for i in rule_list:
-                ruleData = copy.copy(i)
-                cidr = ruleData['cidr']
+                cidr = i['cidr']
                 if cidr is not None and cidr != "":
                     cidr = removeUndesiredCidrs(cidr, 6)
                     if cidr is None or cidr == "":
                         continue
-                ruleData['cidr'] = cidr
-                r = self.AclRule(direction, self, ruleData, self.config, count)
-                r.create()
-                count += 1
+                # iptables expands "-s a,b" into one rule per address, but CsNetfilters
+                # counts each entry as a single rule when placing the next ACL rule ahead
+                # of the DROP. Emit one entry per CIDR so the two stay in step.
+                cidrs = [c for c in cidr.split(",") if c] if cidr else [cidr]
+                for c in cidrs:
+                    ruleData = copy.copy(i)
+                    ruleData['cidr'] = c
+                    r = self.AclRule(direction, self, ruleData, self.config, count)
+                    r.create()
+                    count += 1
 
             # Prepare IPv6 ACL rules
             self.__process_ip6(direction, rule_list)
@@ -633,7 +647,9 @@ class CsAcl(CsDataBag):
                 self.dport = ""
                 if 'allowed' in list(rule.keys()) and rule['allowed']:
                     self.action = "ACCEPT"
-                if 'first_port' in list(rule.keys()):
+                # A tcp or udp rule without ports is sent with the range 0:0; like the nft paths, match all ports
+                no_ports = rule.get('first_port', 0) == 0 and rule.get('last_port', 0) == 0
+                if 'first_port' in list(rule.keys()) and not no_ports:
                     self.dport = "-m %s --dport %s" % (self.protocol, rule['first_port'])
                 if 'last_port' in list(rule.keys()) and self.dport and \
                    rule['last_port'] != rule['first_port']:
@@ -1411,6 +1427,22 @@ class CsForwardingRules(CsDataBag):
             self.forward_vpc(rule)
         else:
             self.forward_vr(rule)
+        self.forward_ftp_helper(rule)
+
+    def forward_ftp_helper(self, rule):
+        # Linux 6.0 no longer attaches the ftp helper after DNAT, so attach it
+        # to the public port that is forwarded to port 21
+        if rule["protocol"] != "tcp" or "any" in [rule["public_ports"], rule["internal_ports"]]:
+            return
+        public_start = int(rule["public_ports"].split(":")[0])
+        internal_ports = rule["internal_ports"].split(":")
+        internal_start = int(internal_ports[0])
+        internal_end = int(internal_ports[-1])
+        if not internal_start <= 21 <= internal_end:
+            return
+        public_port = public_start + 21 - internal_start
+        self.fw.append(["raw", "", "-A PREROUTING -d %s/32 -p tcp -m tcp --dport %s -j CT --helper ftp" %
+                        (rule["public_ip"], public_port)])
 
     def forward_vr(self, rule):
         # Prefetch iptables variables
@@ -1555,6 +1587,7 @@ class CsForwardingRules(CsDataBag):
             self.fw.append(["mangle", "front", "-A %s -d %s -j RETURN" %
                             (chain_name, static_route['network'])])
 
+        self.fw.append(["raw", "", "-A PREROUTING -d %s/32 -p tcp -m tcp --dport 21 -j CT --helper ftp" % rule["public_ip"]])
         self.fw.append(["nat", "front",
                         "-A PREROUTING -d %s/32 -j DNAT --to-destination %s" % (rule["public_ip"], rule["internal_ip"])])
         self.fw.append(["nat", "front",
