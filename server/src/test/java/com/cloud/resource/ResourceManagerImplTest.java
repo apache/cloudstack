@@ -81,7 +81,6 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -172,6 +171,7 @@ public class ResourceManagerImplTest {
         when(host.getResourceState()).thenReturn(ResourceState.Enabled);
         when(host.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
         when(hostDao.findById(hostId)).thenReturn(host);
+        when(hostDao.updateResourceState(any(), any(), any(), any())).thenReturn(true);
         when(host.getDetail("username")).thenReturn(hostUsername);
         when(host.getDetail("password")).thenReturn(hostPassword);
         when(configurationDao.getValue("ssh.privatekey")).thenReturn(hostPrivateKey);
@@ -534,7 +534,7 @@ public class ResourceManagerImplTest {
         verify(resourceManager).resourceStateTransitTo(eq(host), eq(UnableToMaintain), anyLong());
         actionEventUtilsMocked.verify(() -> ActionEventUtils.onCompletedActionEvent(
                 anyLong(), anyLong(), eq(EventVO.LEVEL_ERROR), eq(EventTypes.EVENT_MAINTENANCE_PREPARE_ERROR),
-                anyString(), eq(hostId), isNull(), eq(0L)));
+                anyString(), eq(hostId), eq("Host"), eq(0L)));
         Assert.assertFalse(enterMaintenanceMode);
     }
 
@@ -550,7 +550,7 @@ public class ResourceManagerImplTest {
         String expectedDescription = String.format("failed to prepare host %s for maintenance due to migration or VM state errors", host);
         actionEventUtilsMocked.verify(() -> ActionEventUtils.onCompletedActionEvent(
                 anyLong(), anyLong(), eq(EventVO.LEVEL_ERROR), eq(EventTypes.EVENT_MAINTENANCE_PREPARE_ERROR),
-                eq(expectedDescription), eq(hostId), isNull(), eq(0L)));
+                eq(expectedDescription), eq(hostId), eq("Host"), eq(0L)));
         Assert.assertFalse(enterMaintenanceMode);
     }
 
@@ -562,6 +562,50 @@ public class ResourceManagerImplTest {
         boolean enterMaintenanceMode = resourceManager.checkAndMaintain(hostId);
         verify(resourceManager).setHostIntoErrorInPrepareForMaintenance(eq(host), any());
         verify(resourceManager).resourceStateTransitTo(eq(host), eq(UnableToMigrate), anyLong());
+        actionEventUtilsMocked.verify(() -> ActionEventUtils.onCompletedActionEvent(
+                anyLong(), anyLong(), anyString(), eq(EventTypes.EVENT_MAINTENANCE_PREPARE_ERROR),
+                anyString(), anyLong(), any(), anyLong()), never());
+        Assert.assertFalse(enterMaintenanceMode);
+    }
+
+    @Test
+    public void testCheckAndMaintainErrorInPrepareForMaintenanceNoEventWhenStateUpdateLost() throws NoTransitionException {
+        setupFailedMigrations();
+        setupPendingMigrationRetries();
+        when(host.getResourceState()).thenReturn(ResourceState.PrepareForMaintenance);
+        when(hostDao.updateResourceState(any(), any(), any(), any())).thenReturn(false);
+        boolean enterMaintenanceMode = resourceManager.checkAndMaintain(hostId);
+        verify(resourceManager).setHostIntoErrorInPrepareForMaintenance(eq(host), any());
+        actionEventUtilsMocked.verify(() -> ActionEventUtils.onCompletedActionEvent(
+                anyLong(), anyLong(), anyString(), eq(EventTypes.EVENT_MAINTENANCE_PREPARE_ERROR),
+                anyString(), anyLong(), any(), anyLong()), never());
+        Assert.assertFalse(enterMaintenanceMode);
+    }
+
+    @Test
+    public void testCheckAndMaintainErrorInMaintenanceNoEventWhenStateUpdateLost() throws NoTransitionException {
+        setupRunningVMs();
+        when(host.getResourceState()).thenReturn(ResourceState.PrepareForMaintenance);
+        when(hostDao.updateResourceState(any(), any(), any(), any())).thenReturn(false);
+        boolean enterMaintenanceMode = resourceManager.checkAndMaintain(hostId);
+        verify(resourceManager).setHostIntoErrorInMaintenance(eq(host), any());
+        actionEventUtilsMocked.verify(() -> ActionEventUtils.onCompletedActionEvent(
+                anyLong(), anyLong(), anyString(), eq(EventTypes.EVENT_MAINTENANCE_PREPARE_ERROR),
+                anyString(), anyLong(), any(), anyLong()), never());
+        Assert.assertFalse(enterMaintenanceMode);
+    }
+
+    @Test
+    public void testCheckAndMaintainQueuedMigrationsAreNotFailedMigrations() throws NoTransitionException {
+        // VMs whose migration is only queued must not put the host into ErrorInPrepareForMaintenance
+        setupFailedMigrations();
+        setupPendingMigrationRetries();
+        when(haManager.hasUnattemptedMigrationWork(vm1Id)).thenReturn(true);
+        when(host.getResourceState()).thenReturn(ResourceState.PrepareForMaintenance);
+        boolean enterMaintenanceMode = resourceManager.checkAndMaintain(hostId);
+        verify(resourceManager, never()).setHostIntoErrorInPrepareForMaintenance(any(), any());
+        verify(resourceManager, never()).setHostIntoErrorInMaintenance(any(), any());
+        verify(resourceManager, never()).resourceStateTransitTo(any(), any(), anyLong());
         actionEventUtilsMocked.verify(() -> ActionEventUtils.onCompletedActionEvent(
                 anyLong(), anyLong(), anyString(), eq(EventTypes.EVENT_MAINTENANCE_PREPARE_ERROR),
                 anyString(), anyLong(), any(), anyLong()), never());

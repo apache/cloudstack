@@ -475,4 +475,30 @@ public class HighAvailabilityManagerImplTest {
         assertFalse(result);
         Mockito.verify(mockWork, Mockito.never()).setStep(Mockito.any());
     }
+
+    private HaWorkVO mockMigrationWork(int timesTried) {
+        HaWorkVO work = Mockito.mock(HaWorkVO.class);
+        Mockito.when(work.getTimesTried()).thenReturn(timesTried);
+        return work;
+    }
+
+    @Test
+    public void hasUnattemptedMigrationWorkTrueWhenMigrationOnlyQueued() {
+        HaWorkVO work = mockMigrationWork(0);
+        Mockito.when(_haDao.listPendingMigrationsForVm(1L)).thenReturn(List.of(work));
+        assertTrue(highAvailabilityManager.hasUnattemptedMigrationWork(1L));
+    }
+
+    @Test
+    public void hasUnattemptedMigrationWorkFalseAfterFailedAttempt() {
+        HaWorkVO work = mockMigrationWork(1);
+        Mockito.when(_haDao.listPendingMigrationsForVm(1L)).thenReturn(List.of(work));
+        assertFalse(highAvailabilityManager.hasUnattemptedMigrationWork(1L));
+    }
+
+    @Test
+    public void hasUnattemptedMigrationWorkFalseWithoutPendingMigration() {
+        Mockito.when(_haDao.listPendingMigrationsForVm(1L)).thenReturn(new ArrayList<>());
+        assertFalse(highAvailabilityManager.hasUnattemptedMigrationWork(1L));
+    }
 }
