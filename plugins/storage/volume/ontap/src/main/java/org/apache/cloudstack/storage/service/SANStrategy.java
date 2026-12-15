@@ -25,6 +25,8 @@ import org.apache.cloudstack.storage.feign.model.OntapStorage;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import java.util.List;
+
 public abstract class SANStrategy extends StorageStrategy {
     private static final Logger s_logger = LogManager.getLogger(SANStrategy.class);
     public SANStrategy(OntapStorage ontapStorage) {
@@ -65,6 +67,22 @@ public abstract class SANStrategy extends StorageStrategy {
             }
         }
         s_logger.warn("validateInitiatorInAccessGroup: Initiator [{}] NOT found in igroup [{}]", hostInitiator, igroup);
+        return false;
+    }
+
+    /**
+     * Validates that at least one of the given host initiators (e.g. FC WWPNs) is present
+     * in the access group (igroup).
+     */
+    public boolean validateAnyInitiatorInAccessGroup(List<String> hostInitiators, String svmName, Igroup igroup) {
+        if (hostInitiators == null || hostInitiators.isEmpty() || igroup == null) {
+            return false;
+        }
+        for (String initiator : hostInitiators) {
+            if (validateInitiatorInAccessGroup(initiator, svmName, igroup)) {
+                return true;
+            }
+        }
         return false;
     }
 }

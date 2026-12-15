@@ -46,6 +46,7 @@ import org.apache.cloudstack.storage.feign.model.Aggregate;
 import org.apache.cloudstack.storage.feign.model.Cluster;
 import org.apache.cloudstack.storage.feign.model.ClusterNode;
 import org.apache.cloudstack.storage.feign.model.EmsApplicationLog;
+import org.apache.cloudstack.storage.feign.model.FcInterface;
 import org.apache.cloudstack.storage.feign.model.IpInterface;
 import org.apache.cloudstack.storage.feign.model.IscsiService;
 import org.apache.cloudstack.storage.feign.model.Job;
@@ -309,7 +310,8 @@ public abstract class StorageStrategy {
             logger.info("Fetching the SVM details...");
             Map<String, Object> queryParams = Map.of(OntapStorageConstants.NAME, svmName, OntapStorageConstants.FIELDS, OntapStorageConstants.AGGREGATES +
                     OntapStorageConstants.COMMA + OntapStorageConstants.STATE +
-                    OntapStorageConstants.COMMA +  OntapStorageConstants.NFS_ENABLED + OntapStorageConstants.COMMA + OntapStorageConstants.ISCSI_ENABLED);
+                    OntapStorageConstants.COMMA +  OntapStorageConstants.NFS_ENABLED + OntapStorageConstants.COMMA + OntapStorageConstants.ISCSI_ENABLED +
+                    OntapStorageConstants.COMMA + OntapStorageConstants.FCP_ENABLED);
             OntapResponse<Svm> svms = svmFeignClient.getSvmResponse(queryParams, authHeader);
             if (svms != null && svms.getRecords() != null && !svms.getRecords().isEmpty()) {
                 svm = svms.getRecords().get(0);
@@ -329,6 +331,9 @@ public abstract class StorageStrategy {
             } else if (Objects.equals(storage.getProtocol(), ProtocolType.ISCSI) && !svm.getIscsiEnabled()) {
                 logger.error("ISCSI protocol is not enabled on SVM " + svmName);
                 throw new CloudRuntimeException("ISCSI protocol is not enabled on SVM " + svmName);
+            } else if (Objects.equals(storage.getProtocol(), ProtocolType.FC) && !svm.getFcpEnabled()) {
+                logger.error("FCP protocol is not enabled on SVM " + svmName);
+                throw new CloudRuntimeException("FCP protocol is not enabled on SVM " + svmName);
             }
             this.resolvedSvmUuid = svm.getUuid();
 
@@ -718,6 +723,30 @@ public abstract class StorageStrategy {
                 logger.info("Retrieved iSCSI target IQN: {}", targetIqn);
                 return targetIqn;
 
+            } else if (storage.getProtocol() == ProtocolType.FC) {
+                logger.info("Fetching FC target LIF WWPN for SVM: {}", storage.getSvmName());
+                Map<String, Object> queryParams = new HashMap<>();
+                queryParams.put(OntapStorageConstants.SVM_DOT_NAME, storage.getSvmName());
+                queryParams.put("data_protocol", OntapStorageConstants.FCP);
+                queryParams.put(OntapStorageConstants.FIELDS,
+                        OntapStorageConstants.FC_LIF_WWPN + OntapStorageConstants.COMMA
+                        + OntapStorageConstants.STATE + OntapStorageConstants.COMMA
+                        + OntapStorageConstants.LIF_ENABLED);
+                queryParams.put(OntapStorageConstants.RETURN_RECORDS, OntapStorageConstants.TRUE);
+
+                OntapResponse<FcInterface> response = networkFeignClient.getNetworkFcInterfaces(authHeader, queryParams);
+                if (response == null || response.getRecords() == null || response.getRecords().isEmpty()) {
+                    throw new CloudRuntimeException("No FC network interfaces found for SVM: " + storage.getSvmName());
+                }
+                for (FcInterface iface : response.getRecords()) {
+                    if (iface != null && Boolean.TRUE.equals(iface.getEnabled())
+                            && OntapStorageConstants.LIF_STATE_UP.equals(iface.getState())
+                            && iface.getWwpn() != null && !iface.getWwpn().isEmpty()) {
+                        logger.info("Retrieved FC target LIF WWPN: {}", iface.getWwpn());
+                        return iface.getWwpn();
+                    }
+                }
+                throw new CloudRuntimeException("No operationally UP and enabled FC LIF found for SVM: " + storage.getSvmName());
             } else if (storage.getProtocol() == ProtocolType.NFS3) {
                 // TODO: Implement NFS path retrieval logic
             } else {
@@ -756,6 +785,9 @@ public abstract class StorageStrategy {
         }
         String aggregateNode = aggregate.getNode().getName();
         String authHeader = OntapStorageUtils.generateAuthHeader(storage.getUsername(), storage.getPassword());
+        if (storage.getProtocol() == ProtocolType.FC) {
+            return getFcNetworkInterface(aggregateNode, authHeader);
+        }
         try {
             Map<String, Object> queryParams = new HashMap<>();
             queryParams.put(OntapStorageConstants.SVM_DOT_NAME, storage.getSvmName());
@@ -844,6 +876,80 @@ public abstract class StorageStrategy {
         } catch (Exception e) {
             logger.error("Exception while retrieving network interfaces: ", e);
             throw new CloudRuntimeException("Failed to retrieve network interfaces: " + e.getMessage());
+        }
+    }
+
+    private Map<String, String> getFcNetworkInterface(String aggregateNode, String authHeader) {
+        try {
+            Map<String, Object> queryParams = new HashMap<>();
+            queryParams.put(OntapStorageConstants.SVM_DOT_NAME, storage.getSvmName());
+            queryParams.put("data_protocol", OntapStorageConstants.FCP);
+            queryParams.put(OntapStorageConstants.FIELDS,
+                    OntapStorageConstants.FC_LIF_WWPN + OntapStorageConstants.COMMA
+                    + OntapStorageConstants.STATE + OntapStorageConstants.COMMA
+                    + OntapStorageConstants.LIF_ENABLED + OntapStorageConstants.COMMA
+                    + OntapStorageConstants.LIF_LOCATION_HOME_NODE + OntapStorageConstants.COMMA
+                    + OntapStorageConstants.LIF_LOCATION_NODE);
+            queryParams.put(OntapStorageConstants.RETURN_RECORDS, OntapStorageConstants.TRUE);
+
+            OntapResponse<FcInterface> response = networkFeignClient.getNetworkFcInterfaces(authHeader, queryParams);
+            if (response == null || response.getRecords() == null || response.getRecords().isEmpty()) {
+                throw new CloudRuntimeException("No FC network interfaces found for SVM " + storage.getSvmName()
+                        + " for protocol " + storage.getProtocol());
+            }
+
+            FcInterface currentNodeInterface = null;
+            FcInterface fallbackInterface = null;
+
+            for (FcInterface iface : response.getRecords()) {
+                if (iface == null || iface.getWwpn() == null || iface.getWwpn().isEmpty()) {
+                    continue;
+                }
+                if (!Boolean.TRUE.equals(iface.getEnabled()) || !OntapStorageConstants.LIF_STATE_UP.equals(iface.getState())) {
+                    continue;
+                }
+                String homeNode = iface.getLocation() != null && iface.getLocation().getHomeNode() != null
+                        ? iface.getLocation().getHomeNode().getName() : null;
+                if (aggregateNode.equals(homeNode)) {
+                    return networkInterfaceResult(iface.getWwpn(), null);
+                }
+                if (currentNodeInterface == null) {
+                    String currentNode = iface.getLocation() != null && iface.getLocation().getNode() != null
+                            ? iface.getLocation().getNode().getName() : null;
+                    if (aggregateNode.equals(currentNode)) {
+                        currentNodeInterface = iface;
+                    }
+                }
+                if (fallbackInterface == null) {
+                    fallbackInterface = iface;
+                }
+            }
+
+            if (currentNodeInterface == null && fallbackInterface == null) {
+                throw new CloudRuntimeException("No operationally UP and enabled FC LIF found for SVM '"
+                        + storage.getSvmName() + "' — all " + response.getRecords().size()
+                        + " LIF(s) are either administratively disabled or operationally down");
+            }
+
+            if (currentNodeInterface != null) {
+                String wwpn = currentNodeInterface.getWwpn();
+                String warning = "No home-node FC LIF found for aggregate node '" + aggregateNode
+                        + "'; using FC LIF '" + wwpn + "' currently running on that node (home node LIF may be down).";
+                logger.warn(warning);
+                return networkInterfaceResult(wwpn, warning);
+            }
+
+            String wwpn = fallbackInterface.getWwpn();
+            String warning = "No operational FC LIF found on aggregate's home node '" + aggregateNode
+                    + "'; using fallback FC LIF '" + wwpn + "' on a different node."
+                    + " I/O will traverse an inter-node path, increasing latency.";
+            logger.warn(warning);
+            return networkInterfaceResult(wwpn, warning);
+        } catch (CloudRuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            logger.error("Exception while retrieving FC network interfaces: ", e);
+            throw new CloudRuntimeException("Failed to retrieve FC network interfaces: " + e.getMessage());
         }
     }
 

@@ -27,12 +27,17 @@ public class OntapStorageConstants {
     public static final String ONTAP_PLUGIN_NAME = DataStoreProvider.ONTAP_PLUGIN_NAME;
     public static final int NFS3_PORT = 2049;
     public static final int ISCSI_PORT = 3260;
+    public static final int FC_PORT = 0;
 
     public static final String NFS = "nfs";
     public static final String ISCSI = "iscsi";
+    public static final String FCP = "fcp";
 
     public static final String NFS_ENABLED = "nfs.enabled";
     public static final String ISCSI_ENABLED = "iscsi.enabled";
+    public static final String FCP_ENABLED = "fcp.enabled";
+    public static final String FC_LIF_WWPN = "wwpn";
+    public static final String WWPN_REGEX = "^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){7}$";
     public static final String SIZE = "size";
     public static final String PROTOCOL = "protocol";
     public static final String SVM_NAME = "svmName";

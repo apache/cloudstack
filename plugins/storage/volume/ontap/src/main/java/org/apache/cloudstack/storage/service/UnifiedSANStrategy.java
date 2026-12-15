@@ -20,8 +20,12 @@
 package org.apache.cloudstack.storage.service;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import javax.inject.Inject;
 
@@ -51,7 +55,10 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.host.DetailVO;
+import com.cloud.host.Host;
 import com.cloud.host.HostVO;
+import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.storage.VolumeDetailVO;
 import com.cloud.storage.dao.VolumeDetailsDao;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -71,6 +78,8 @@ public class UnifiedSANStrategy extends SANStrategy {
     private StoragePoolDetailsDao storagePoolDetailsDao;
     @Inject
     private VolumeDetailsDao volumeDetailsDao;
+    @Inject
+    private HostDetailsDao hostDetailsDao;
 
     public UnifiedSANStrategy(OntapStorage ontapStorage) {
         super(ontapStorage);
@@ -762,13 +771,17 @@ public class UnifiedSANStrategy extends SANStrategy {
                 igroupRequest.setName(igroupName);
 
                 List<Initiator> initiators = new ArrayList<>();
-                Initiator initiator = new Initiator();
-                initiator.setName(host.getStorageUrl());// CloudStack has one iqn for one host
-                initiators.add(initiator);
+                for (String initiatorName : getHostInitiators(host, protocol)) {
+                    Initiator initiator = new Initiator();
+                    initiator.setName(initiatorName);
+                    initiators.add(initiator);
+                }
                 igroupRequest.setInitiators(initiators);
                 igroupRequest.setDeleteOnUnmap(true);
             }
-            igroupRequest.setProtocol(Igroup.ProtocolEnum.valueOf(OntapStorageConstants.ISCSI));
+            igroupRequest.setProtocol(protocol == ProtocolType.FC
+                    ? Igroup.ProtocolEnum.fcp
+                    : Igroup.ProtocolEnum.iscsi);
             // Create Igroup
             logger.debug("createAccessGroup: About to call sanFeignClient.createIgroup with igroupName: {}", igroupName);
             AccessGroup createdAccessGroup = new AccessGroup();
@@ -887,14 +900,51 @@ public class UnifiedSANStrategy extends SANStrategy {
     }
 
     private boolean validateProtocolSupport(List<HostVO> hosts, ProtocolType protocolType) {
-        String protocolPrefix = OntapStorageConstants.IQN;
         for (HostVO host : hosts) {
-            if (host == null || host.getStorageUrl() == null || host.getStorageUrl().trim().isEmpty() || !host.getStorageUrl().startsWith(protocolPrefix)) {
+            if (host == null || getHostInitiators(host, protocolType).isEmpty()) {
                 return false;
             }
         }
         logger.trace("validateProtocolSupportAndFetchHostsIdentifier: All hosts support the protocol: " + protocolType.name());
         return true;
+    }
+
+    /**
+     * Resolves and validates SAN host initiators for the given protocol:
+     * IQN from {@code host.getStorageUrl()} for {@link ProtocolType#ISCSI}, or
+     * comma-separated colon-hex WWPNs from {@code host_details} ({@link Host#HOST_FC_WWPNS}) for {@link ProtocolType#FC}.
+     */
+    List<String> getHostInitiators(HostVO host, ProtocolType protocolType) {
+        if (host == null || protocolType == null) {
+            return Collections.emptyList();
+        }
+        if (protocolType == ProtocolType.ISCSI) {
+            String storageUrl = host.getStorageUrl();
+            if (storageUrl == null || storageUrl.trim().isEmpty() || !storageUrl.startsWith(OntapStorageConstants.IQN)) {
+                return Collections.emptyList();
+            }
+            return Collections.singletonList(storageUrl);
+        }
+        if (protocolType == ProtocolType.FC) {
+            if (hostDetailsDao == null) {
+                return Collections.emptyList();
+            }
+            DetailVO detail = hostDetailsDao.findDetail(host.getId(), Host.HOST_FC_WWPNS);
+            if (detail == null || detail.getValue() == null || detail.getValue().trim().isEmpty()) {
+                return Collections.emptyList();
+            }
+            Set<String> wwpns = new LinkedHashSet<>();
+            for (String token : detail.getValue().split(OntapStorageConstants.COMMA)) {
+                String trimmed = token.trim().toLowerCase(Locale.ROOT);
+                if (!trimmed.matches(OntapStorageConstants.WWPN_REGEX)) {
+                    logger.warn("Invalid FC WWPN [{}] for host [{}]", token, host.getUuid());
+                    return Collections.emptyList();
+                }
+                wwpns.add(trimmed);
+            }
+            return new ArrayList<>(wwpns);
+        }
+        return Collections.emptyList();
     }
 
     @Override

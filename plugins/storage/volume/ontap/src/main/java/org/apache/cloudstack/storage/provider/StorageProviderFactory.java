@@ -53,6 +53,7 @@ public class StorageProviderFactory {
                 ComponentContext.inject(unifiedNASStrategy);
                 return unifiedNASStrategy;
             case ISCSI:
+            case FC:
                 UnifiedSANStrategy unifiedSANStrategy = new UnifiedSANStrategy(ontapStorage);
                 ComponentContext.inject(unifiedSANStrategy);
                 return unifiedSANStrategy;

@@ -119,6 +119,8 @@ public class Igroup {
     public enum ProtocolEnum {
         iscsi("iscsi"),
 
+        fcp("fcp"),
+
         mixed("mixed");
 
         private String value;

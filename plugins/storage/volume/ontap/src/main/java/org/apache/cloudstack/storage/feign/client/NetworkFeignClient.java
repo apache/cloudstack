@@ -22,6 +22,7 @@ import feign.Headers;
 import feign.Param;
 import feign.QueryMap;
 import feign.RequestLine;
+import org.apache.cloudstack.storage.feign.model.FcInterface;
 import org.apache.cloudstack.storage.feign.model.IpInterface;
 import org.apache.cloudstack.storage.feign.model.response.OntapResponse;
 
@@ -31,4 +32,8 @@ public interface NetworkFeignClient {
     @RequestLine("GET /api/network/ip/interfaces")
     @Headers({"Authorization: {authHeader}"})
     OntapResponse<IpInterface> getNetworkIpInterfaces(@Param("authHeader") String authHeader, @QueryMap Map<String, Object> queryParams);
+
+    @RequestLine("GET /api/network/fc/interfaces")
+    @Headers({"Authorization: {authHeader}"})
+    OntapResponse<FcInterface> getNetworkFcInterfaces(@Param("authHeader") String authHeader, @QueryMap Map<String, Object> queryParams);
 }
