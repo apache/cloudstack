@@ -3433,6 +3433,8 @@ Configurable, StateListener<VirtualMachine.State, VirtualMachine.Event, VirtualM
             throws ResourceUnavailableException {
 
         int errors = 0;
+        boolean result = true;
+        ResourceUnavailableException sendError = null;
 
         for (final DomainRouterVO router : routers) {
 
@@ -3448,15 +3450,27 @@ Configurable, StateListener<VirtualMachine.State, VirtualMachine.Event, VirtualM
 
             final AggregationControlCommand cmd = new AggregationControlCommand(action, router.getInstanceName(), routerControlIp, routerIpInNetwork);
             final Commands cmds = new Commands(cmd);
-            if (!_nwHelper.sendCommandsToRouter(router, cmds)) {
-                return false;
+            // Go on to the other routers: a router that got Start but no Finish keeps queueing, and answering, commands it never applies
+            try {
+                if (!_nwHelper.sendCommandsToRouter(router, cmds)) {
+                    logger.warn("Command aggregation {} failed on router {}", action, router);
+                    result = false;
+                }
+            } catch (ResourceUnavailableException e) {
+                logger.warn("Command aggregation {} failed on router {}", action, router, e);
+                if (sendError == null) {
+                    sendError = e;
+                }
             }
+        }
+        if (sendError != null) {
+            throw sendError;
         }
         if (errors == routers.size()) {
             logger.error("aggregationExecution() on " + getClass().getName() + " failed! Network is not configured in any router.");
             return false;
         }
-        return true;
+        return result;
     }
 
     @Override

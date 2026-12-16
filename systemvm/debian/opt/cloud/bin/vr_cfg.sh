@@ -32,8 +32,9 @@ while getopts 'c:' OPTION; do
         c) cfg="$OPTARG" ;;
 esac; done
 
+status=0
 export DEFER_CONFIG=true
-cat $cfg | while read line; do
+while read line; do
     #comment
     if [[ $line == \#* ]]; then
         continue
@@ -51,9 +52,11 @@ cat $cfg | while read line; do
         eval $line >> $log 2>&1
         if [ $? -ne 0 ]; then
             log_it "VR config: executing failed: $line"
-            # expose error info to mgmt server
+            # expose error info to mgmt server; on router start the router is stopped, so its log can't be read
             echo "VR config: execution failed: \"$line\", check $log in VR for details " 1>&2
-            exit 1
+            tail -n 5 $log 1>&2
+            status=1
+            break
         fi
         #skip </script>
         read line
@@ -74,18 +77,27 @@ cat $cfg | while read line; do
 
     fi
 
-done
+done < $cfg
 
 # archive the configuration file
 mv $cfg /var/cache/cloud/processed/
 
 unset DEFER_CONFIG
 # trigger finish_config()
+# Also after a failed file: the entries merged before it are applied, so the router matches its data bags
+deferred_config() {
+    /opt/cloud/bin/configure.py $1
+    if [ $? -ne 0 ]; then
+        log_it "VR config: executing failed: configure.py $1"
+        echo "VR config: execution failed: \"configure.py $1\", check $log in VR for details " 1>&2
+        status=1
+    fi
+}
 if [ -f /etc/cloudstack/dhcpentry.json ]; then
-    /opt/cloud/bin/configure.py vm_dhcp_entry.json
+    deferred_config vm_dhcp_entry.json
 fi
 if [ -f /etc/cloudstack/vmdata.json ]; then
-    /opt/cloud/bin/configure.py vm_metadata.json
+    deferred_config vm_metadata.json
 fi
 
 # Flush kernel conntrack table
@@ -99,4 +111,4 @@ else
 fi
 log_it "VR config: Flushing conntrack table completed"
 
-exit 0
+exit $status
