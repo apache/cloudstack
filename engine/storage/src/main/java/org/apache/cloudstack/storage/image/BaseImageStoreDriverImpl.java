@@ -253,7 +253,7 @@ public abstract class BaseImageStoreDriverImpl implements ImageStoreDriver {
             result.setSuccess(false);
             result.setResult(answer.getErrorString());
             caller.complete(result);
-            String msg = "Failed to register template: " + obj.getUuid() + " with error: " + answer.getErrorString();
+            String msg = String.format("Failed to register template [name: %s (id: %d, uuid: %s)] with error: %s", obj.getName(), obj.getId(), obj.getUuid(), answer.getErrorString());
             _alertMgr.sendAlert(AlertManager.AlertType.ALERT_TYPE_UPLOAD_FAILED, _vmTemplateZoneDao.listByTemplateId(obj.getId()).get(0).getZoneId(), null, msg, msg);
             logger.error(msg);
         } else if (answer.getDownloadStatus() == VMTemplateStorageResourceAssoc.Status.DOWNLOADED) {
@@ -311,7 +311,7 @@ public abstract class BaseImageStoreDriverImpl implements ImageStoreDriver {
             result.setSuccess(false);
             result.setResult(answer.getErrorString());
             caller.complete(result);
-            String msg = "Failed to upload volume: " + obj.getUuid() + " with error: " + answer.getErrorString();
+            String msg = String.format("Failed to upload volume [name: %s (id: %d, uuid: %s)] with error: %s", obj.getName(), obj.getId(), obj.getUuid(), answer.getErrorString());
             _alertMgr.sendAlert(AlertManager.AlertType.ALERT_TYPE_UPLOAD_FAILED,
                     (volStoreVO == null ? -1L : volStoreVO.getZoneId()), null, msg, msg);
             logger.error(msg);
@@ -357,7 +357,7 @@ public abstract class BaseImageStoreDriverImpl implements ImageStoreDriver {
             result.setSuccess(false);
             result.setResult(answer.getErrorString());
             caller.complete(result);
-            String msg = "Failed to copy snapshot: " + obj.getUuid() + " with error: " + answer.getErrorString();
+            String msg = String.format("Failed to copy snapshot [name: %s (id: %d, uuid: %s)] with error: %s", obj.getName(), obj.getId(), obj.getUuid(), answer.getErrorString());
             Long zoneId = dataStoreManager.getStoreZoneId(store.getId(), store.getRole());
             _alertMgr.sendAlert(AlertManager.AlertType.ALERT_TYPE_UPLOAD_FAILED,
                     zoneId, null, msg, msg);
