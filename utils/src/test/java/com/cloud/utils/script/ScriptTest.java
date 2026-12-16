@@ -138,6 +138,13 @@ public class ScriptTest {
     }
 
     @Test
+    public void testBuildCommandLineMasksUrlUserInfoPassword() {
+        Script script = new Script("/bin/bash");
+        script.add("-c", "qemu-img info rbd://cloudstack:" + CEPH_KEY + "@10.0.0.1/pool/vol-1");
+        Assert.assertEquals("/bin/bash -c qemu-img info rbd://cloudstack:******@10.0.0.1/pool/vol-1 ", script.toString());
+    }
+
+    @Test
     public void testBuildCommandLineMasksCephKeyInRbdCliCommand() {
         Script script = new Script("/bin/bash");
         script.add("-c", "rbd du cloudstack/vol-1@snap --format json --id cloudstack --key " + CEPH_KEY + " 2>/dev/null");

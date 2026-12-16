@@ -190,17 +190,17 @@ public class NetrisResource implements ServerResource {
     public boolean configure(String name, Map<String, Object> params) throws ConfigurationException {
         endpointUrl = (String) params.get("url");
         if (endpointUrl == null) {
-            throw new ConfigurationException("Missing Netris provider URL from params: " + params);
+            throw new ConfigurationException("Missing Netris provider URL in the configuration parameters");
         }
 
         username = (String) params.get("username");
         if (username == null) {
-            throw new ConfigurationException("Missing Netris username from params: " + params);
+            throw new ConfigurationException("Missing Netris username in the configuration parameters");
         }
 
         password = (String) params.get("password");
         if (password == null) {
-            throw new ConfigurationException("Missing Netris password from params: " + params);
+            throw new ConfigurationException("Missing Netris password in the configuration parameters");
         }
 
         this.name = (String) params.get("name");

@@ -105,22 +105,22 @@ public class BigSwitchBcfResource extends ManagerBase implements ServerResource 
 
         String hostname = (String)params.get("hostname");
         if (hostname == null) {
-            throw new ConfigurationException("Missing host name from params: " + params);
+            throw new ConfigurationException("Missing host name in the configuration parameters");
         }
 
         String username = (String) params.get("username");
         if (username == null) {
-            throw new ConfigurationException("Missing user name from params: " + params);
+            throw new ConfigurationException("Missing user name in the configuration parameters");
         }
 
         String password = (String) params.get("password");
         if (password == null) {
-            throw new ConfigurationException("Missing password from params: " + params);
+            throw new ConfigurationException("Missing password in the configuration parameters");
         }
 
         Boolean nat = Boolean.parseBoolean((String) params.get("nat"));
         if (nat == null) {
-            throw new ConfigurationException("Missing password from params: " + params);
+            throw new ConfigurationException("Missing password in the configuration parameters");
         }
 
         _bigswitchBcfApi = createBigSwitchBcfApi();
