@@ -3677,6 +3677,9 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                         continue;
                     }
                 }
+                if (detailEntry.getKey().equalsIgnoreCase(VmDetailConstants.NIC_MULTIQUEUE_NUMBER)) {
+                    validateNicMultiqueueNumberDetail(detailEntryValue);
+                }
                 if (detailEntry.getKey().equalsIgnoreCase(Volume.BANDWIDTH_LIMIT_IN_MBPS) || detailEntry.getKey().equalsIgnoreCase(Volume.IOPS_LIMIT)) {
                     // Add in disk offering details
                     continue;
@@ -3774,6 +3777,15 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         }
 
         return cmdExpiryAction;
+    }
+
+    protected void validateNicMultiqueueNumberDetail(String value) {
+        try {
+            NetworkOrchestrationService.validateMultiqueueNumberParameter(Integer.valueOf(value), VmDetailConstants.NIC_MULTIQUEUE_NUMBER);
+        } catch (NumberFormatException e) {
+            throw new InvalidParameterValueException(String.format("[%s] must be -1 or an integer from 1 to %d.",
+                    VmDetailConstants.NIC_MULTIQUEUE_NUMBER, NetworkOrchestrationService.MAX_MULTIQUEUE_NUMBER));
+        }
     }
 
     @Override

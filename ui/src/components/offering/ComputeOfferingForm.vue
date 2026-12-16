@@ -153,6 +153,17 @@
       </a-col>
     </a-row>
 
+    <a-row :gutter="12" v-if="!isSystem">
+      <a-col :md="12" :lg="12">
+        <a-form-item name="nicmultiqueuenumber" ref="nicmultiqueuenumber">
+          <template #label>
+            <tooltip-label :title="$t('label.nicmultiqueuenumber')" :tooltip="$t('label.nicmultiqueuenumber.tooltip')"/>
+          </template>
+          <a-input v-model:value="form.nicmultiqueuenumber"/>
+        </a-form-item>
+      </a-col>
+    </a-row>
+
     <a-row :gutter="12">
       <a-col :md="12" :lg="12">
         <a-form-item name="offerha" ref="offerha">
