@@ -26,6 +26,7 @@ import org.apache.cloudstack.storage.template.DownloadManagerImpl;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.Command;
 import com.cloud.storage.JavaStorageLayer;
+import com.cloud.utils.StringUtils;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.script.Script;
 
@@ -52,7 +53,7 @@ public class LocalNfsSecondaryStorageResource extends NfsSecondaryStorageResourc
             String dir = mountUri(uri, nfsVersion);
             return _parent + "/" + dir;
         } catch (Exception e) {
-            String msg = "GetRootDir for " + secUrl + " failed due to " + e;
+            String msg = "GetRootDir for " + StringUtils.cleanString(secUrl) + " failed due to " + StringUtils.cleanString(e.toString());
             logger.error(msg, e);
             throw new CloudRuntimeException(msg);
         }

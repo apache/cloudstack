@@ -28,11 +28,15 @@ import org.apache.logging.log4j.LogManager;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Collections;
+import java.util.List;
+import java.util.regex.Pattern;
 
 public class SSHCmdHelper {
     protected static Logger LOGGER = LogManager.getLogger(SSHCmdHelper.class);
     private static final int DEFAULT_CONNECT_TIMEOUT = 180000;
     private static final int DEFAULT_KEX_TIMEOUT = 60000;
+    private static final String MASK = "******";
 
     public static class SSHCmdResult {
         private int returnCode = -1;
@@ -142,9 +146,13 @@ public class SSHCmdHelper {
     }
 
     public static SSHCmdResult sshExecuteCmdWithResult(com.trilead.ssh2.Connection sshConnection, String cmd, int nTimes) {
+        return sshExecuteCmdWithResult(sshConnection, cmd, Collections.emptyList(), nTimes);
+    }
+
+    public static SSHCmdResult sshExecuteCmdWithResult(com.trilead.ssh2.Connection sshConnection, String cmd, List<String> sensitiveValues, int nTimes) {
         for (int i = 0; i < nTimes; i++) {
             try {
-                final SSHCmdResult result = sshExecuteCmdOneShot(sshConnection, cmd);
+                final SSHCmdResult result = sshExecuteCmdOneShot(sshConnection, cmd, sensitiveValues);
                 if (result.isSuccess()) {
                     return result;
                 }
@@ -163,8 +171,46 @@ public class SSHCmdHelper {
         return sshExecuteCmdWithResult(sshConnection, cmd, 3);
     }
 
+    /**
+     * Executes {@code cmd} up to three times, like {@link #sshExecuteCmdWithResult(com.trilead.ssh2.Connection, String)},
+     * but replaces every occurrence of the given {@code sensitiveValues} (passwords, private keys, ...) when the
+     * command or its output is logged.
+     */
+    public static SSHCmdResult sshExecuteCmdWithResult(com.trilead.ssh2.Connection sshConnection, String cmd, List<String> sensitiveValues) {
+        return sshExecuteCmdWithResult(sshConnection, cmd, sensitiveValues, 3);
+    }
+
     public static SSHCmdResult sshExecuteCmdOneShot(com.trilead.ssh2.Connection sshConnection, String cmd) throws SshException {
-        LOGGER.debug("Executing cmd: " + cmd.split(KeyStoreUtils.KS_FILENAME)[0]);
+        return sshExecuteCmdOneShot(sshConnection, cmd, Collections.emptyList());
+    }
+
+    /**
+     * Masks the {@code sensitiveValues} in {@code text}, so that it can be logged.
+     */
+    protected static String maskSensitiveValues(String text, List<String> sensitiveValues) {
+        if (text == null || sensitiveValues == null) {
+            return text;
+        }
+        String masked = text;
+        for (String value : sensitiveValues) {
+            if (StringUtils.isNotEmpty(value)) {
+                masked = masked.replace(value, MASK);
+            }
+        }
+        return masked;
+    }
+
+    /**
+     * Returns the part of {@code cmd} that may be logged: the {@code sensitiveValues} are masked and everything from the
+     * keystore file name on (certificates and keys passed to the keystore scripts) is left out.
+     */
+    protected static String getCmdForLogging(String cmd, List<String> sensitiveValues) {
+        return maskSensitiveValues(cmd, sensitiveValues).split(Pattern.quote(KeyStoreUtils.KS_FILENAME))[0];
+    }
+
+    public static SSHCmdResult sshExecuteCmdOneShot(com.trilead.ssh2.Connection sshConnection, String cmd, List<String> sensitiveValues) throws SshException {
+        final String cmdForLogging = getCmdForLogging(cmd, sensitiveValues);
+        LOGGER.debug("Executing cmd: " + cmdForLogging);
         Session sshSession = null;
         try {
             sshSession = sshConnection.openSession();
@@ -227,7 +273,8 @@ public class SSHCmdHelper {
 
             final SSHCmdResult result = new SSHCmdResult(-1, sbStdoutResult.toString(), sbStdErrResult.toString());
             if (!StringUtils.isAllEmpty(result.getStdOut(), result.getStdErr())) {
-                LOGGER.debug("SSH command: " + cmd.split(KeyStoreUtils.KS_FILENAME)[0] + "\nSSH command output:" + result.getStdOut().split("-----BEGIN")[0] + "\n" + result.getStdErr());
+                LOGGER.debug("SSH command: " + cmdForLogging + "\nSSH command output:" + maskSensitiveValues(result.getStdOut().split("-----BEGIN")[0], sensitiveValues)
+                        + "\n" + maskSensitiveValues(result.getStdErr(), sensitiveValues));
             }
 
             // exit status delivery might get delayed
@@ -241,8 +288,8 @@ public class SSHCmdHelper {
             }
             return result;
         } catch (Exception e) {
-            LOGGER.debug("SSH execution failed", e);
-            throw new SshException("SSH execution failed " + e.getMessage());
+            LOGGER.debug("SSH execution of [{}] failed", cmdForLogging, e);
+            throw new SshException("SSH execution failed " + maskSensitiveValues(e.getMessage(), sensitiveValues));
         } finally {
             if (sshSession != null)
                 sshSession.close();

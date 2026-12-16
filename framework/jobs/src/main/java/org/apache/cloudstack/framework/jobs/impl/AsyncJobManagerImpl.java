@@ -442,7 +442,7 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
     @DB
     public void updateAsyncJobStatus(final long jobId, final int processStatus, final String resultObject) {
         if (logger.isDebugEnabled()) {
-            logger.debug("Update async-job progress, job-" + jobId + ", processStatus: " + processStatus + ", result: " + resultObject);
+            logger.debug("Update async-job progress, job-" + jobId + ", processStatus: " + processStatus + ", result: " + obfuscatePassword(resultObject, HidePassword.value()));
         }
 
         final AsyncJobVO job = _jobDao.findById(jobId);

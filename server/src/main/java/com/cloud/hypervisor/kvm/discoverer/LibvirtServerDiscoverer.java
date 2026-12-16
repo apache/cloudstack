@@ -190,7 +190,8 @@ public abstract class LibvirtServerDiscoverer extends DiscovererBase implements 
                         KeyStoreUtils.KS_FILENAME,
                         keystorePassword,
                         validityPeriod,
-                        KeyStoreUtils.CSR_FILENAME));
+                        KeyStoreUtils.CSR_FILENAME),
+                Collections.singletonList(keystorePassword));
 
         if (!keystoreSetupResult.isSuccess()) {
             throw new CloudRuntimeException("Failed to setup keystore on the KVM host: " + agentIp);
@@ -218,7 +219,8 @@ public abstract class LibvirtServerDiscoverer extends DiscovererBase implements 
                         KeyStoreUtils.CACERT_FILENAME,
                         certificateCommand.getEncodedCaCertificates(),
                         KeyStoreUtils.PKEY_FILENAME,
-                        certificateCommand.getEncodedPrivateKey()));
+                        certificateCommand.getEncodedPrivateKey()),
+                Arrays.asList(keystorePassword, certificateCommand.getEncodedPrivateKey()));
 
         if (setupCertResult != null && !setupCertResult.isSuccess()) {
             throw new CloudRuntimeException("Failed to setup certificate in the KVM agent's keystore file, please see logs and configure manually!");
