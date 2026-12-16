@@ -2691,9 +2691,18 @@ public class UserVmManagerImplTest {
 
     @Test
     public void validateIfNewOwnerHasAccessToTemplateTestCallCheckAccessWhenTemplateIsNotPublic() {
-        userVmManagerImpl.validateIfNewOwnerHasAccessToTemplate(userVmVoMock, accountMock, virtualMachineTemplateMock);
+        userVmManagerImpl.validateIfNewOwnerHasAccessToTemplate(userVmVoMock, accountMock, vmTemplateVoMock);
 
-        Mockito.verify(accountManager).checkAccess(accountMock, SecurityChecker.AccessType.UseEntry, true, virtualMachineTemplateMock);
+        Mockito.verify(accountManager).checkAccess(accountMock, SecurityChecker.AccessType.UseEntry, true, vmTemplateVoMock);
+    }
+
+    @Test
+    public void validateIfNewOwnerHasAccessToTemplateTestDoNotCallCheckAccessWhenTemplateIsRemoved() {
+        Mockito.doReturn(new Date()).when(vmTemplateVoMock).getRemoved();
+
+        userVmManagerImpl.validateIfNewOwnerHasAccessToTemplate(userVmVoMock, accountMock, vmTemplateVoMock);
+
+        Mockito.verify(accountManager, Mockito.never()).checkAccess(accountMock, SecurityChecker.AccessType.UseEntry, true, vmTemplateVoMock);
     }
 
     @Test

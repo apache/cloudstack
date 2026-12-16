@@ -8476,7 +8476,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         validateIfVolumesHaveNoSnapshots(volumes);
 
         final ServiceOfferingVO offering = serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId());
-        VirtualMachineTemplate template = _templateDao.findByIdIncludingRemoved(vm.getTemplateId());
+        VMTemplateVO template = _templateDao.findByIdIncludingRemoved(vm.getTemplateId());
 
         validateIfNewOwnerHasAccessToTemplate(vm, newAccount, template);
 
@@ -8620,11 +8620,16 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         return VirtualMachineManager.ResourceCountRunningVMsonly.value();
     }
 
-    protected void validateIfNewOwnerHasAccessToTemplate(UserVmVO vm, Account newAccount, VirtualMachineTemplate template) {
+    protected void validateIfNewOwnerHasAccessToTemplate(UserVmVO vm, Account newAccount, VMTemplateVO template) {
         logger.trace("Validating if new owner [{}] has access to the template specified for VM [{}].", newAccount, vm);
 
         if (template == null) {
             throw new InvalidParameterValueException(String.format("Template for VM [%s] cannot be found.", vm.getUuid()));
+        }
+
+        if (template.getRemoved() != null) {
+            logger.debug("Template [{}] of VM [{}] has been removed; there is no template access left to verify for the new owner [{}].", template.getUuid(), vm, newAccount);
+            return;
         }
 
         logger.debug("Verifying if new owner [{}] has access to the template [{}].", newAccount, template.getUuid());
