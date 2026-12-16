@@ -618,11 +618,52 @@ public class DefaultSnapshotStrategy extends SnapshotStrategyBase {
                             snapshotStoreDao.update(snapshotDataStoreVO.getId(), snapshotDataStoreVO);
                         }
                     }
+                    removeReferenceOnPrimaryIfCopyDeleted(snapshotOnPrimary);
                 } catch (Exception e) {
                     logger.debug("Failed to clean up snapshots on primary storage", e);
                 }
             }
         });
+    }
+
+    protected void removeReferenceOnPrimaryIfCopyDeleted(SnapshotInfo snapshotOnPrimary) {
+        if (!isCopyOnPrimaryDeletedAfterBackup(snapshotOnPrimary)) {
+            return;
+        }
+        DataStore primaryStore = snapshotOnPrimary.getDataStore();
+        SnapshotDataStoreVO primaryRef = snapshotStoreDao.findByStoreSnapshot(primaryStore.getRole(), primaryStore.getId(), snapshotOnPrimary.getId());
+        if (primaryRef == null) {
+            return;
+        }
+        if (snapshotStoreDao.findBySnapshotIdAndDataStoreRoleAndState(snapshotOnPrimary.getId(), DataStoreRole.Image, State.Ready) == null) {
+            logger.debug("Keeping the reference of snapshot [{}] on primary storage, as it has no Ready reference on secondary storage.", snapshotOnPrimary.getUuid());
+            return;
+        }
+        logger.debug("Removing the reference of snapshot [{}] on primary storage [{}], as it was backed up and its copy on primary storage was deleted.",
+                snapshotOnPrimary.getUuid(), primaryStore.getUuid());
+        snapshotStoreDao.remove(primaryRef.getId());
+        UsageEventUtils.publishUsageEvent(EventTypes.EVENT_SNAPSHOT_OFF_PRIMARY, snapshotOnPrimary.getAccountId(), snapshotOnPrimary.getDataCenterId(), snapshotOnPrimary.getId(),
+                snapshotOnPrimary.getName(), null, null, 0L, 0L, snapshotOnPrimary.getClass().getName(), snapshotOnPrimary.getUuid());
+    }
+
+    // keep in line with KVMStorageProcessor#deleteSnapshotOnPrimary
+    protected boolean isCopyOnPrimaryDeletedAfterBackup(SnapshotInfo snapshotOnPrimary) {
+        DataStore primaryStore = snapshotOnPrimary.getDataStore();
+        if (!(primaryStore instanceof PrimaryDataStoreImpl)) {
+            return false;
+        }
+        PrimaryDataStoreImpl primaryDataStore = (PrimaryDataStoreImpl)primaryStore;
+        if (primaryDataStore.isManaged() || primaryDataStore.getPoolType() == StoragePoolType.RBD) {
+            return false;
+        }
+        if (!Boolean.TRUE.equals(SnapshotInfo.BackupSnapshotAfterTakingSnapshot.value())) {
+            return false;
+        }
+        if (snapshotOnPrimary.getBaseVolume().getHypervisorType() != HypervisorType.KVM) {
+            return false;
+        }
+        SnapshotVO snapshotVO = snapshotDao.findById(snapshotOnPrimary.getId());
+        return snapshotVO != null && !Snapshot.Type.FROM_GROUP.name().equals(snapshotVO.getTypeDescription());
     }
 
     @Override
