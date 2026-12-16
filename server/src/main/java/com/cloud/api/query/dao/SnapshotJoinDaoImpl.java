@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -80,7 +81,6 @@ public class SnapshotJoinDaoImpl extends GenericDaoBaseWithTagInformation<Snapsh
         snapshotIdsSearch = createSearchBuilder();
         snapshotIdsSearch.and("zoneId", snapshotIdsSearch.entity().getDataCenterId(), SearchCriteria.Op.EQ);
         snapshotIdsSearch.and("idsIN", snapshotIdsSearch.entity().getId(), SearchCriteria.Op.IN);
-        snapshotIdsSearch.groupBy(snapshotIdsSearch.entity().getId());
         snapshotIdsSearch.done();
 
         snapshotByZoneSearch = createSearchBuilder();
@@ -293,13 +293,23 @@ public class SnapshotJoinDaoImpl extends GenericDaoBaseWithTagInformation<Snapsh
         if (ids.length == 1) {
             return findById(zoneId, ids[0]);
         }
-        Filter searchFilter = new Filter(SnapshotJoinVO.class, "snapshotStorePair", QueryService.SortKeyAscending.value(), null, null);
         SearchCriteria<SnapshotJoinVO> sc = snapshotIdsSearch.create();
         if (zoneId != null) {
             sc.setParameters("zoneId", zoneId);
         }
         sc.setParameters("idsIN", ids);
-        return searchIncludingRemoved(sc, searchFilter, null, false);
+        List<SnapshotJoinVO> snapshotJoinVOS = searchIncludingRemoved(sc, null, null, false);
+        if (CollectionUtils.isEmpty(snapshotJoinVOS)) {
+            return new ArrayList<>();
+        }
+        // one row per snapshot, the lowest store pair (Image before Primary) as in findById(); GROUP BY does not guarantee which row is returned
+        List<SnapshotJoinVO> sorted = new ArrayList<>(snapshotJoinVOS);
+        sorted.sort(Comparator.comparing(SnapshotJoinVO::getSnapshotStorePair));
+        Map<Long, SnapshotJoinVO> uniqueSnapshots = new LinkedHashMap<>();
+        for (SnapshotJoinVO snapshotJoinVO : sorted) {
+            uniqueSnapshots.putIfAbsent(snapshotJoinVO.getId(), snapshotJoinVO);
+        }
+        return new ArrayList<>(uniqueSnapshots.values());
     }
 
     public List<SnapshotJoinVO> listBySnapshotIdAndZoneId(Long zoneId, Long snapshotId) {
