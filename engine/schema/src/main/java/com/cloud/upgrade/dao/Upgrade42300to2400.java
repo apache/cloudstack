@@ -144,7 +144,7 @@ public class Upgrade42300to2400 extends DbUpgradeAbstractImpl implements DbUpgra
         new NetworkRateBackfill(conn).backfillNetworkRates();
     }
 
-    private void insertBackupReportEmailTemplate(Connection conn) {
+    protected void insertBackupReportEmailTemplate(Connection conn) {
         try (PreparedStatement pstmt = conn.prepareStatement(SELECT_TEMPLATE)) {
             ResultSet result = pstmt.executeQuery();
             if (result.next()) {
