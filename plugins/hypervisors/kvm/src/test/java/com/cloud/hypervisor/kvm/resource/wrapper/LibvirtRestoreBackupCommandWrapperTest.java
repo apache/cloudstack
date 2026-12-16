@@ -27,6 +27,7 @@ import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -37,11 +38,14 @@ import org.apache.cloudstack.backup.BackupAnswer;
 import org.apache.cloudstack.backup.RestoreBackupCommand;
 import org.apache.cloudstack.storage.to.PrimaryDataStoreTO;
 import org.apache.cloudstack.utils.qemu.QemuImg;
+import org.apache.cloudstack.utils.qemu.QemuImgException;
 import org.apache.cloudstack.utils.qemu.QemuImgFile;
+import org.apache.logging.log4j.Logger;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -49,10 +53,12 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 import com.cloud.agent.api.Answer;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
+import com.cloud.hypervisor.kvm.storage.KVMPhysicalDisk;
 import com.cloud.hypervisor.kvm.storage.KVMStoragePool;
 import com.cloud.hypervisor.kvm.storage.KVMStoragePoolManager;
 import com.cloud.storage.Storage;
 import com.cloud.utils.Pair;
+import com.cloud.resource.CommandWrapper;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.script.Script;
 import com.cloud.vm.VirtualMachine;
@@ -937,5 +943,42 @@ public class LibvirtRestoreBackupCommandWrapperTest {
 
         Assert.assertEquals(Boolean.TRUE, restore.second().get(1));
         Mockito.verify(restore.first()).setSkipTargetVolumeCreation(true);
+    }
+
+    @Test
+    public void testRestoreOntoRbdVolumeMasksCephKeyWhenConvertFails() throws Exception {
+        String cephKey = "AQBfake+key/ForUnitTests0000000000000000==";
+        Method method = LibvirtRestoreBackupCommandWrapper.class.getDeclaredMethod("replaceBlockDeviceWithBackup",
+                KVMStoragePoolManager.class, PrimaryDataStoreTO.class, String.class, String.class, int.class,
+                boolean.class, Long.class);
+        method.setAccessible(true);
+        Logger loggerMock = Mockito.mock(Logger.class);
+        Field loggerField = CommandWrapper.class.getDeclaredField("logger");
+        loggerField.setAccessible(true);
+        loggerField.set(wrapper, loggerMock);
+
+        PrimaryDataStoreTO volumePool = Mockito.mock(PrimaryDataStoreTO.class);
+        when(volumePool.getPoolType()).thenReturn(Storage.StoragePoolType.RBD);
+        when(volumePool.getUuid()).thenReturn("pool-uuid");
+        KVMStoragePoolManager storagePoolMgr = Mockito.mock(KVMStoragePoolManager.class);
+        KVMStoragePool rbdPool = Mockito.mock(KVMStoragePool.class);
+        when(storagePoolMgr.getStoragePool(Storage.StoragePoolType.RBD, "pool-uuid")).thenReturn(rbdPool);
+        when(rbdPool.getPhysicalDisk("cloudstack/volume-123")).thenReturn(Mockito.mock(KVMPhysicalDisk.class));
+        when(rbdPool.getSourceHost()).thenReturn("10.0.0.1");
+        when(rbdPool.getAuthUserName()).thenReturn("cloudstack");
+        when(rbdPool.getAuthSecret()).thenReturn(cephKey);
+
+        try (MockedConstruction<QemuImg> ignored = mockConstruction(QemuImg.class, (mock, context) ->
+                Mockito.doThrow(new QemuImgException("convert failed")).when(mock).convert(any(QemuImgFile.class), any(QemuImgFile.class)))) {
+            boolean result = (boolean) method.invoke(wrapper, storagePoolMgr, volumePool, "cloudstack/volume-123",
+                    "/mnt/backup/root.volume-123.qcow2", 60, false, null);
+
+            Assert.assertFalse(result);
+            ArgumentCaptor<Object> destFilename = ArgumentCaptor.forClass(Object.class);
+            Mockito.verify(loggerMock).error(anyString(), any(Object.class), destFilename.capture(), any(Object.class));
+            Assert.assertTrue(destFilename.getValue().toString().startsWith("rbd:cloudstack/volume-123:"));
+            Assert.assertTrue(destFilename.getValue().toString().contains(":key=******:"));
+            Assert.assertFalse(destFilename.getValue().toString().contains(cephKey));
+        }
     }
 }

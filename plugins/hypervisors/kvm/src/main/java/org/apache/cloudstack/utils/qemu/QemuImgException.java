@@ -16,10 +16,12 @@
 // under the License.
 package org.apache.cloudstack.utils.qemu;
 
+import com.cloud.utils.StringUtils;
+
 public class QemuImgException extends Exception {
 
     public QemuImgException(String message) {
-        super(message);
+        super(StringUtils.maskCephKey(message));
     }
 
 }
