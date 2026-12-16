@@ -23,7 +23,7 @@ message: >-
 type: software
 authors:
   - name: "The Apache Software Foundation"
-    website: "https://www.apache.org/"
+    website: "https://cloudstack.apache.org/"
 repository-code: "https://github.com/apache/cloudstack"
 url: "https://cloudstack.apache.org/"
 abstract: >-
