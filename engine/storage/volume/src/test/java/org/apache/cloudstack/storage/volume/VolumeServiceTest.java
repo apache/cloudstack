@@ -253,6 +253,107 @@ public class VolumeServiceTest extends TestCase{
           volumeObject, true);
     }
 
+    private boolean runIsSameVolumeOnStorage(String sourcePath, String destinationPath) {
+        VolumeInfo sourceVolume = Mockito.mock(VolumeInfo.class);
+        Mockito.doReturn(Storage.StoragePoolType.PowerFlex).when(sourceVolume).getStoragePoolType();
+        Mockito.doReturn(1L).when(sourceVolume).getId();
+
+        VolumeInfo destinationVolume = Mockito.mock(VolumeInfo.class);
+        Mockito.doReturn(Storage.StoragePoolType.PowerFlex).when(destinationVolume).getStoragePoolType();
+        Mockito.doReturn(2L).when(destinationVolume).getId();
+
+        VolumeVO sourceVolumeVo = Mockito.mock(VolumeVO.class);
+        Mockito.doReturn(sourcePath).when(sourceVolumeVo).getPath();
+        Mockito.doReturn(sourceVolumeVo).when(volumeDaoMock).findById(1L);
+
+        VolumeVO destinationVolumeVo = Mockito.mock(VolumeVO.class);
+        Mockito.doReturn(destinationPath).when(destinationVolumeVo).getPath();
+        Mockito.doReturn(destinationVolumeVo).when(volumeDaoMock).findById(2L);
+
+        return volumeServiceImplSpy.isSameVolumeOnStorage(sourceVolume, destinationVolume);
+    }
+
+    @Test
+    public void validateIsSameVolumeOnStorageSourceIsNotOnPowerFlexReturnFalse() {
+        VolumeInfo sourceVolume = Mockito.mock(VolumeInfo.class);
+        Mockito.doReturn(Storage.StoragePoolType.NetworkFilesystem).when(sourceVolume).getStoragePoolType();
+
+        Assert.assertFalse(volumeServiceImplSpy.isSameVolumeOnStorage(sourceVolume, Mockito.mock(VolumeInfo.class)));
+    }
+
+    @Test
+    public void validateIsSameVolumeOnStorageDestinationIsNotOnPowerFlexReturnFalse() {
+        VolumeInfo sourceVolume = Mockito.mock(VolumeInfo.class);
+        Mockito.doReturn(Storage.StoragePoolType.PowerFlex).when(sourceVolume).getStoragePoolType();
+
+        VolumeInfo destinationVolume = Mockito.mock(VolumeInfo.class);
+        Mockito.doReturn(Storage.StoragePoolType.NetworkFilesystem).when(destinationVolume).getStoragePoolType();
+
+        Assert.assertFalse(volumeServiceImplSpy.isSameVolumeOnStorage(sourceVolume, destinationVolume));
+    }
+
+    @Test
+    public void validateIsSameVolumeOnStorageSameStorageVolumeIdReturnTrue() {
+        Assert.assertTrue(runIsSameVolumeOnStorage("809e33d900000041:vol-63-9f6b-2657", "809e33d900000041:vol-79-101d-2657"));
+    }
+
+    @Test
+    public void validateIsSameVolumeOnStorageSameStorageVolumeIdWithoutVolumeNameReturnTrue() {
+        Assert.assertTrue(runIsSameVolumeOnStorage("809e33d900000041", "809e33d900000041"));
+    }
+
+    @Test
+    public void validateIsSameVolumeOnStorageDifferentStorageVolumeIdsReturnFalse() {
+        Assert.assertFalse(runIsSameVolumeOnStorage("809e33d900000041:vol-63-9f6b-2657", "809e81f600000042:vol-79-101d-2657"));
+    }
+
+    @Test
+    public void validateIsSameVolumeOnStorageSourcePathIsEmptyReturnTrue() {
+        Assert.assertTrue(runIsSameVolumeOnStorage(null, "809e33d900000041:vol-79-101d-2657"));
+    }
+
+    @Test
+    public void validateIsSameVolumeOnStorageDestinationPathIsEmptyReturnTrue() {
+        Assert.assertTrue(runIsSameVolumeOnStorage("809e33d900000041:vol-63-9f6b-2657", null));
+    }
+
+    @Test
+    public void validateDestroySourceVolumeAfterMigrationExpungeSourceVolumeOnStorageWhenItIsASeparateVolume() throws
+      ExecutionException, InterruptedException{
+        VolumeObject volumeObject = Mockito.mock(VolumeObject.class);
+        Mockito.doReturn(new VolumeVO() {}).when(volumeObject).getVolume();
+
+        Mockito.doReturn(true).when(volumeDaoMock).updateUuid(Mockito.anyLong(), Mockito.anyLong());
+        Mockito.doNothing().when(volumeServiceImplSpy).destroyVolume(Mockito.anyLong());
+        Mockito.doNothing().when(volumeServiceImplSpy).expungeSourceVolumeAfterMigration(Mockito.any(), Mockito.anyBoolean());
+        Mockito.doReturn(false).when(volumeServiceImplSpy).isSameVolumeOnStorage(Mockito.any(), Mockito.any());
+
+        boolean result = volumeServiceImplSpy.destroySourceVolumeAfterMigration(ObjectInDataStoreStateMachine.Event.DestroyRequested, null, volumeObject,
+          volumeObject, true);
+
+        Assert.assertTrue(result);
+        Mockito.verify(volumeServiceImplSpy).expungeSourceVolumeAfterMigration(Mockito.any(), Mockito.anyBoolean());
+        Mockito.verify(volumeDaoMock, Mockito.never()).remove(Mockito.anyLong());
+    }
+
+    @Test
+    public void validateDestroySourceVolumeAfterMigrationOnlyRemoveSourceVolumeWhenTheStorageMigratedIt() throws
+      ExecutionException, InterruptedException{
+        VolumeObject volumeObject = Mockito.mock(VolumeObject.class);
+        Mockito.doReturn(new VolumeVO() {}).when(volumeObject).getVolume();
+
+        Mockito.doReturn(true).when(volumeDaoMock).updateUuid(Mockito.anyLong(), Mockito.anyLong());
+        Mockito.doNothing().when(volumeServiceImplSpy).destroyVolume(Mockito.anyLong());
+        Mockito.doReturn(true).when(volumeServiceImplSpy).isSameVolumeOnStorage(Mockito.any(), Mockito.any());
+
+        boolean result = volumeServiceImplSpy.destroySourceVolumeAfterMigration(ObjectInDataStoreStateMachine.Event.DestroyRequested, null, volumeObject,
+          volumeObject, true);
+
+        Assert.assertTrue(result);
+        Mockito.verify(volumeServiceImplSpy, Mockito.never()).expungeSourceVolumeAfterMigration(Mockito.any(), Mockito.anyBoolean());
+        Mockito.verify(volumeDaoMock).remove(Mockito.anyLong());
+    }
+
     @Test
     public void testCheckAndRepairVolume() throws StorageUnavailableException {
         VolumeInfo volume = Mockito.mock(VolumeInfo.class);
