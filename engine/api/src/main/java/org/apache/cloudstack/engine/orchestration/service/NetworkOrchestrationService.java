@@ -69,6 +69,7 @@ public interface NetworkOrchestrationService {
     String GuestDomainSuffixCK = "guest.domain.suffix";
     String NetworkThrottlingRateCK = "network.throttling.rate";
     String MinVRVersionCK = "minreq.sysvmtemplate.version";
+    String NIC_DETAIL_RELEASED_BROADCAST_URI = "releasedBroadcastUri";
 
     /**
      * The redundant router handover time which is defined by VRRP2 spec as:
