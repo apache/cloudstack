@@ -5284,10 +5284,8 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
         }
 
         if (!unsharableDomainIds.isEmpty()) {
-            if (logger.isInfoEnabled()) {
-                logger.info("The public templates belonging to the domains [{}] will not be listed to account [{}] as these domains do not share them with it through the configuration [{}].",
-                        unsharableDomainIds, caller, QueryService.SharePublicTemplatesWithOtherDomains.key());
-            }
+            logger.info("The public templates belonging to the domains [{}] will not be listed to account [{}] as these domains do not share them with it through the configuration [{}].",
+                    unsharableDomainIds, caller, QueryService.SharePublicTemplatesWithOtherDomains.key());
             sc.addAnd("domainId", SearchCriteria.Op.NOTIN, unsharableDomainIds.toArray());
         }
     }
