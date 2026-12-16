@@ -26,12 +26,19 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
+import org.apache.cloudstack.utils.qemu.QemuImg;
+import org.apache.cloudstack.utils.qemu.QemuImgException;
+import org.apache.cloudstack.utils.qemu.QemuImgFile;
+import org.apache.logging.log4j.Logger;
+
 import org.junit.After;
+import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.libvirt.Connect;
 import org.libvirt.StoragePool;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
@@ -347,4 +354,92 @@ public class LibvirtStorageAdaptorTest {
         assert !secureZeroEnabled;
     }
 
+
+    @Test
+    public void maskRbdKeyHidesTheCephKey() {
+        String message = "qemu-img: rbd:pool/image:mon_host=10.0.0.1\\:6789:auth_client_required=cephx:id=pool:key=AQCsecret==:rbd_default_format=2: error while converting raw: error rbd create: File exists";
+        String masked = LibvirtStorageAdaptor.maskRbdKey(message);
+        Assert.assertFalse(masked.contains("AQCsecret"));
+        Assert.assertTrue(masked.contains("key=******:rbd_default_format=2"));
+        Assert.assertTrue(masked.endsWith("File exists"));
+    }
+
+    @Test
+    public void maskRbdKeyKeepsMessagesWithoutKey() {
+        Assert.assertNull(LibvirtStorageAdaptor.maskRbdKey(null));
+        Assert.assertEquals("timeout", LibvirtStorageAdaptor.maskRbdKey("timeout"));
+    }
+
+    /**
+     * Measured with `rbd encryption format` (Ceph 20.2): the data of a LUKS2 encrypted image starts at 16 MiB with
+     * objects of 1, 4 or 8 MiB, and at 32 MiB with objects of 32 MiB.
+     */
+    @Test
+    public void testGetRbdLuks2HeaderSize() {
+        Assert.assertEquals(16L << 20, LibvirtStorageAdaptor.getRbdLuks2HeaderSize(1L << 20));
+        Assert.assertEquals(16L << 20, LibvirtStorageAdaptor.getRbdLuks2HeaderSize(4L << 20));
+        Assert.assertEquals(16L << 20, LibvirtStorageAdaptor.getRbdLuks2HeaderSize(8L << 20));
+        Assert.assertEquals(16L << 20, LibvirtStorageAdaptor.getRbdLuks2HeaderSize(16L << 20));
+        Assert.assertEquals(32L << 20, LibvirtStorageAdaptor.getRbdLuks2HeaderSize(32L << 20));
+    }
+
+    private static final String CEPH_KEY = "AQBfake+key/ForUnitTests0000000000000000==";
+
+    private KVMStoragePool mockRbdPool() {
+        KVMStoragePool rbdPool = Mockito.mock(KVMStoragePool.class);
+        Mockito.when(rbdPool.getType()).thenReturn(Storage.StoragePoolType.RBD);
+        Mockito.when(rbdPool.getSourceDir()).thenReturn("cloudstack");
+        Mockito.when(rbdPool.getSourceHost()).thenReturn("10.0.0.1");
+        Mockito.when(rbdPool.getAuthUserName()).thenReturn("cloudstack");
+        Mockito.when(rbdPool.getAuthSecret()).thenReturn(CEPH_KEY);
+        return rbdPool;
+    }
+
+    private String copyPhysicalDiskWithFailedConvertAndGetErrorLog(KVMPhysicalDisk disk, KVMStoragePool destPool) {
+        Logger originalLogger = libvirtStorageAdaptor.logger;
+        Logger loggerMock = Mockito.mock(Logger.class);
+        libvirtStorageAdaptor.logger = loggerMock;
+        try (MockedConstruction<QemuImg> ignored = Mockito.mockConstruction(QemuImg.class, (mock, context) ->
+                Mockito.doThrow(new QemuImgException("convert failed")).when(mock).convert(Mockito.any(QemuImgFile.class), Mockito.any(QemuImgFile.class)))) {
+            Assert.assertThrows(CloudRuntimeException.class, () -> libvirtStorageAdaptor.copyPhysicalDisk(disk, "vol-2", destPool, 0));
+        } finally {
+            libvirtStorageAdaptor.logger = originalLogger;
+        }
+        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
+        Mockito.verify(loggerMock).error(message.capture());
+        return message.getValue();
+    }
+
+    @Test
+    public void testCopyPhysicalDiskToRbdMasksCephKeyWhenConvertFails() throws Exception {
+        KVMStoragePool nfsPool = Mockito.mock(KVMStoragePool.class);
+        Mockito.when(nfsPool.getType()).thenReturn(Storage.StoragePoolType.NetworkFilesystem);
+        KVMPhysicalDisk disk = new KVMPhysicalDisk("/mnt/primary/vol-1", "vol-1", nfsPool);
+        disk.setFormat(QemuImg.PhysicalDiskFormat.QCOW2);
+        KVMStoragePool rbdPool = mockRbdPool();
+        // the copy first checks that the destination image does not exist yet, which needs a Ceph cluster
+        Mockito.doReturn(false).when(libvirtStorageAdaptor).rbdImageExists(rbdPool, "vol-2");
+        // and removes the staging image when the copy fails, which needs one too
+        Mockito.doNothing().when(libvirtStorageAdaptor).removeRbdImageQuietly(Mockito.eq(rbdPool), Mockito.startsWith("vol-2.copy-"));
+
+        String error = copyPhysicalDiskWithFailedConvertAndGetErrorLog(disk, rbdPool);
+
+        // the copy is made into a staging image, which is renamed to vol-2 once it is complete
+        Assert.assertTrue(error.contains("rbd:cloudstack/vol-2.copy-"));
+        Assert.assertTrue(error.contains(":key=******:"));
+        Assert.assertFalse(error.contains(CEPH_KEY));
+    }
+
+    @Test
+    public void testCopyPhysicalDiskBetweenRbdPoolsMasksCephKeyWhenConvertFails() {
+        KVMStoragePool rbdPool = mockRbdPool();
+        KVMPhysicalDisk disk = new KVMPhysicalDisk("cloudstack/vol-1", "vol-1", rbdPool);
+        disk.setFormat(QemuImg.PhysicalDiskFormat.RAW);
+
+        String error = copyPhysicalDiskWithFailedConvertAndGetErrorLog(disk, rbdPool);
+
+        Assert.assertTrue(error.contains("rbd:cloudstack/vol-1:"));
+        Assert.assertTrue(error.contains("rbd:cloudstack/vol-2:"));
+        Assert.assertFalse(error.contains(CEPH_KEY));
+    }
 }
