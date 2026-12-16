@@ -49,16 +49,16 @@ def process_file():
     if len(sys.argv) > 2 and sys.argv[2].lower() == "false":
         qf.keep = False
 
+    # These can be safely deferred, dramatically speeding up loading times
+    deferred = os.environ.get('DEFER_CONFIG', False) and ('vm_dhcp_entry.json' in sys.argv[1] or 'vm_metadata.json' in sys.argv[1])
     # Not rolled back:
-    # - files from vr_cfg.sh (DEFER_CONFIG): it exits 0 after a failed file, so a rollback would go unreported
     # - cmd_line.json: its old data bags would remove the control interface address
     # - vm_password.json: its data bag holds only the last password, which would be sent to the password server again
-    rollback = not os.environ.get('DEFER_CONFIG', False) and not jsonFilename.startswith(("cmd_line.json", "vm_password.json"))
+    rollback = not deferred and not jsonFilename.startswith(("cmd_line.json", "vm_password.json"))
     bags_before = DataBag.read_all() if rollback else None
     qf.setFile(sys.argv[1])
     qf.load(None)
-    # These can be safely deferred, dramatically speeding up loading times
-    if not (os.environ.get('DEFER_CONFIG', False) and ('vm_dhcp_entry.json' in sys.argv[1] or 'vm_metadata.json' in sys.argv[1])):
+    if not deferred:
         finish_config(bags_before)
 
 
