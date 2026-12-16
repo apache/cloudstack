@@ -1999,7 +1999,7 @@ public class VolumeServiceImpl implements VolumeService {
         destroyVolume(sourceVolumeId);
 
         try {
-            if (sourceVolume.getStoragePoolType() == StoragePoolType.PowerFlex) {
+            if (isSameVolumeOnStorage(sourceVolume, destinationVolume)) {
                 logger.info("Source volume {} can be removed.", sourceVolumeVo);
                 sourceVolume.processEvent(Event.ExpungeRequested);
                 sourceVolume.processEvent(Event.OperationSucceeded);
@@ -2012,6 +2012,28 @@ public class VolumeServiceImpl implements VolumeService {
             logger.error("Failed to clean up {} on storage [{}].", sourceVolumeVo, sourceVolume.getDataStore(), e);
             return false;
         }
+    }
+
+    protected boolean isSameVolumeOnStorage(VolumeInfo sourceVolume, VolumeInfo destinationVolume) {
+        // The storage migrates a PowerFlex volume keeping its volume id, so the same id on both sides means there is a single volume on the storage.
+        if (sourceVolume.getStoragePoolType() != StoragePoolType.PowerFlex || destinationVolume.getStoragePoolType() != StoragePoolType.PowerFlex) {
+            return false;
+        }
+
+        String sourceVolumeIdOnStorage = getVolumeIdOnStorage(volDao.findById(sourceVolume.getId()));
+        String destinationVolumeIdOnStorage = getVolumeIdOnStorage(volDao.findById(destinationVolume.getId()));
+
+        return StringUtils.isAnyEmpty(sourceVolumeIdOnStorage, destinationVolumeIdOnStorage)
+                || sourceVolumeIdOnStorage.equals(destinationVolumeIdOnStorage);
+    }
+
+    private String getVolumeIdOnStorage(VolumeVO volume) {
+        String path = volume == null ? null : volume.getPath();
+        if (path == null || !path.contains(":")) {
+            return path;
+        }
+
+        return path.substring(0, path.indexOf(':'));
     }
 
     protected void expungeSourceVolumeAfterMigration(VolumeVO sourceVolumeVo, boolean retryExpungeVolumeAsync) throws
