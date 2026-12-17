@@ -82,6 +82,7 @@ import org.apache.cloudstack.storage.datastore.db.StoragePoolDetailsDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.vm.UnmanagedVMsManager;
 import org.apache.cloudstack.kms.KMSManager;
+import org.apache.cloudstack.query.QueryService;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -1550,5 +1551,17 @@ public class ConfigurationManagerImplTest {
     @Test(expected = InvalidParameterValueException.class)
     public void validateSpecificConfigurationValuesTestValidatesRouterNicMultiqueueNumber() {
         configurationManagerImplSpy.validateSpecificConfigurationValues(NetworkOrchestrationService.RouterNicMultiqueueNumber.key(), "0", Integer.class);
+    }
+
+    @Test
+    public void validateSpecificConfigurationValuesTestSharePublicTemplatesAcceptsAllLevels() {
+        for (String value : List.of("true", "false", "subdomains", "TRUE", "SubDomains")) {
+            configurationManagerImplSpy.validateSpecificConfigurationValues(QueryService.SharePublicTemplatesWithOtherDomains.key(), value, String.class);
+        }
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validateSpecificConfigurationValuesTestSharePublicTemplatesRejectsUnknownValue() {
+        configurationManagerImplSpy.validateSpecificConfigurationValues(QueryService.SharePublicTemplatesWithOtherDomains.key(), "children", String.class);
     }
 }

@@ -778,7 +778,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
     @Override
     @DB
     public String updateConfiguration(final long userId, final String name, final String category, String value, ConfigKey.Scope scope, final Long resourceId) {
-        if (Boolean.class == getConfigurationTypeWrapperClass(name)) {
+        if (Boolean.class == getConfigurationTypeWrapperClass(name) || QueryService.SharePublicTemplatesWithOtherDomains.key().equals(name)) {
             value = value.toLowerCase();
         }
 
@@ -1612,9 +1612,18 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                     logger.error(validationResult.second());
                     throw new InvalidParameterValueException(errMsg);
                 }
+            } else if (name.equals(QueryService.SharePublicTemplatesWithOtherDomains.key())) {
+                validateSharePublicTemplatesWithOtherDomainsConfigValue(value);
             }
         } else if (name.equals(NetworkOrchestrationService.RouterNicMultiqueueNumber.key())) {
             validateRouterNicMultiqueueNumberConfigValue(value);
+        }
+    }
+
+    protected void validateSharePublicTemplatesWithOtherDomainsConfigValue(String value) {
+        if (QueryService.PublicTemplateSharing.fromConfigValueStrict(value).isEmpty()) {
+            throw new InvalidParameterValueException(String.format("Invalid value [%s] for configuration [%s]. Valid values are [%s].",
+                    value, QueryService.SharePublicTemplatesWithOtherDomains.key(), QueryService.PublicTemplateSharing.configOptions()));
         }
     }
 

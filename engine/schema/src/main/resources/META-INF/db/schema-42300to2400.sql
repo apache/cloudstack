@@ -460,3 +460,10 @@ CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.network_offerings', 'private_multiqu
 -- Add 'public_multiqueue_number' and 'private_gateway_multiqueue_number' columns to the 'cloud.vpc_offerings' table
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'public_multiqueue_number', 'INT DEFAULT NULL');
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'private_gateway_multiqueue_number', 'INT DEFAULT NULL');
+
+-- share.public.templates.with.other.domains changed from a boolean into a select of 'true', 'subdomains' and 'false'. See #9322.
+UPDATE `cloud`.`configuration` SET
+    `kind` = 'Select',
+    `options` = 'true,subdomains,false'
+WHERE `name` = 'share.public.templates.with.other.domains'
+  AND (`kind` IS NULL OR `kind` <> 'Select' OR `options` IS NULL OR `options` <> 'true,subdomains,false');

@@ -5265,52 +5265,82 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
     }
 
     /**
-     * If the caller is not a root admin, restricts the search to return only public templates from the domain which
-     * the caller belongs to and domains with the setting 'share.public.templates.with.other.domains' enabled.
+     * If the caller is not a root admin, restricts the search to return only public templates from domains that
+     * share their public templates with the caller, according to the setting 'share.public.templates.with.other.domains'.
      */
     protected void applyPublicTemplateSharingRestrictions(SearchCriteria<TemplateJoinVO> sc, Account caller) {
         if (caller.getType() == Account.Type.ADMIN) {
-            logger.debug(String.format("Account [%s] is a root admin. Therefore, it has access to all public templates.", caller));
+            logger.debug("Account [{}] is a root admin. Therefore, it has access to all public templates.", caller);
             return;
         }
 
-        List<TemplateJoinVO> publicTemplates = _templateJoinDao.listPublicTemplates();
+        Set<Long> templateDomainIds = _templateJoinDao.listPublicTemplates().stream()
+                .map(TemplateJoinVO::getDomainId)
+                .collect(Collectors.toSet());
 
         Set<Long> unsharableDomainIds = new HashSet<>();
-        for (TemplateJoinVO template : publicTemplates) {
-            addDomainIdToSetIfDomainDoesNotShareTemplates(template.getDomainId(), caller, unsharableDomainIds);
+        for (Long domainId : templateDomainIds) {
+            addDomainIdToSetIfDomainDoesNotShareTemplates(domainId, caller, unsharableDomainIds);
         }
 
         if (!unsharableDomainIds.isEmpty()) {
-            logger.info(String.format("The public templates belonging to the domains [%s] will not be listed to account [%s] as they have the configuration [%s] marked as 'false'.", unsharableDomainIds, caller, QueryService.SharePublicTemplatesWithOtherDomains.key()));
+            logger.info("The public templates belonging to the domains [{}] will not be listed to account [{}] as these domains do not share them with it through the configuration [{}].",
+                    unsharableDomainIds, caller, QueryService.SharePublicTemplatesWithOtherDomains.key());
             sc.addAnd("domainId", SearchCriteria.Op.NOTIN, unsharableDomainIds.toArray());
         }
     }
 
     /**
-     * Adds the provided domain ID to the set if the domain does not share templates with the account. That is, if:
-     * (1) the template does not belong to the domain of the account AND
-     * (2) the domain of the template has the setting 'share.public.templates.with.other.domains' disabled.
+     * Adds the provided domain ID to the set if the domain does not share templates with the account. That is, if
+     * the template does not belong to the domain of the account and the setting 'share.public.templates.with.other.domains'
+     * of the domain of the template is:
+     * <ul>
+     *     <li>'false'; or</li>
+     *     <li>'subdomains' and the account is neither in a subdomain of it, nor a domain admin of one of its parent domains.</li>
+     * </ul>
      */
     protected void addDomainIdToSetIfDomainDoesNotShareTemplates(long domainId, Account account, Set<Long> unsharableDomainIds) {
         if (domainId == account.getDomainId()) {
-            logger.trace(String.format("Domain [%s] will not be added to the set of domains with unshared templates since the account [%s] belongs to it.", domainId, account));
+            logger.trace("Domain [{}] will not be added to the set of domains with unshared templates since the account [{}] belongs to it.", domainId, account);
             return;
         }
 
         if (unsharableDomainIds.contains(domainId)) {
-            logger.trace(String.format("Domain [%s] is already on the set of domains with unshared templates.", domainId));
+            logger.trace("Domain [{}] is already on the set of domains with unshared templates.", domainId);
             return;
         }
 
-        if (!checkIfDomainSharesTemplates(domainId)) {
-            logger.debug(String.format("Domain [%s] will be added to the set of domains with unshared templates as configuration [%s] is false.", domainId, QueryService.SharePublicTemplatesWithOtherDomains.key()));
-            unsharableDomainIds.add(domainId);
+        QueryService.PublicTemplateSharing sharing = getDomainPublicTemplateSharing(domainId);
+        if (sharing == QueryService.PublicTemplateSharing.ALL) {
+            return;
         }
+
+        if (sharing == QueryService.PublicTemplateSharing.SUBDOMAINS && isWithinDomainHierarchy(domainId, account)) {
+            logger.trace("Domain [{}] shares its public templates with account [{}] as it is within the domain hierarchy.", domainId, account);
+            return;
+        }
+
+        if (logger.isDebugEnabled()) {
+            logger.debug("Domain [{}] will be added to the set of domains with unshared templates as configuration [{}] is [{}].",
+                    domainId, QueryService.SharePublicTemplatesWithOtherDomains.key(), sharing.getConfigValue());
+        }
+        unsharableDomainIds.add(domainId);
     }
 
-    protected boolean checkIfDomainSharesTemplates(Long domainId) {
-        return QueryService.SharePublicTemplatesWithOtherDomains.valueIn(domainId);
+    protected QueryService.PublicTemplateSharing getDomainPublicTemplateSharing(Long domainId) {
+        return QueryService.PublicTemplateSharing.in(domainId);
+    }
+
+    /**
+     * Checks whether the account belongs to the given domain or one of its subdomains, or is a domain admin of one of
+     * the parent domains of the given domain. This mirrors the access rules for public templates in DomainChecker.
+     */
+    protected boolean isWithinDomainHierarchy(long domainId, Account account) {
+        if (_domainDao.isChildDomain(domainId, account.getDomainId())) {
+            return true;
+        }
+        boolean isDomainAdmin = account.getType() == Account.Type.DOMAIN_ADMIN || account.getType() == Account.Type.RESOURCE_DOMAIN_ADMIN;
+        return isDomainAdmin && _domainDao.isChildDomain(account.getDomainId(), domainId);
     }
 
     private Pair<List<TemplateJoinVO>, Integer> templateChecks(boolean isIso, List<HypervisorType> hypers, Map<String, String> tags, String name, String keyword,

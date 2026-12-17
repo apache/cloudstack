@@ -18,6 +18,8 @@ package org.apache.cloudstack.query;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
+import java.util.stream.Collectors;
 
 import org.apache.cloudstack.affinity.AffinityGroupResponse;
 import org.apache.cloudstack.api.ResponseObject;
@@ -136,8 +138,11 @@ public interface QueryService {
     ConfigKey<Boolean> AllowUserViewAllDataCenters = new ConfigKey<>("Advanced", Boolean.class, "allow.user.view.all.zones", "true",
             "Determines whether for Instance a Resource Admin can view zones that are not dedicated to them.", true, ConfigKey.Scope.Domain);
 
-    ConfigKey<Boolean> SharePublicTemplatesWithOtherDomains = new ConfigKey<>("Advanced", Boolean.class, "share.public.templates.with.other.domains", "true",
-            "If false, Templates of this domain will not show up in the list Templates of other domains.", true, ConfigKey.Scope.Domain);
+    ConfigKey<String> SharePublicTemplatesWithOtherDomains = new ConfigKey<>(String.class, "share.public.templates.with.other.domains", "Advanced",
+            PublicTemplateSharing.ALL.getConfigValue(),
+            "Determines with which domains the public Templates of this domain are shared. 'true': all domains; " +
+                    "'subdomains': this domain and its subdomains; 'false': this domain only.",
+            true, ConfigKey.Scope.Domain, null, null, null, null, null, ConfigKey.Kind.Select, PublicTemplateSharing.configOptions());
 
     ConfigKey<Boolean> ReturnVmStatsOnVmList = new ConfigKey<>("Advanced", Boolean.class, "list.vm.default.details.stats", "true",
             "Determines whether VM stats should be returned when details are not explicitly specified in listVirtualMachines API request. When false, details default to [group, nics, secgrp, tmpl, servoff, diskoff, backoff, iso, volume, min, affgrp]. When true, all details are returned including 'stats'.", true, ConfigKey.Scope.Global);
@@ -234,4 +239,52 @@ public interface QueryService {
     ListResponse<BucketResponse> searchForBuckets(ListBucketsCmd listBucketsCmd);
 
     ListResponse<BackupServiceJobResponse> listBackupServiceJobs(ListBackupServiceJobsCmd cmd);
+
+    /**
+     * Levels of sharing for the public Templates of a domain, as configured by
+     * {@link #SharePublicTemplatesWithOtherDomains}. The values {@code true} and {@code false} keep their
+     * original meaning, so existing configurations are not affected.
+     */
+    enum PublicTemplateSharing {
+        ALL("true"),
+        SUBDOMAINS("subdomains"),
+        DOMAIN("false");
+
+        private final String configValue;
+
+        PublicTemplateSharing(String configValue) {
+            this.configValue = configValue;
+        }
+
+        public String getConfigValue() {
+            return configValue;
+        }
+
+        /**
+         * Parses a configuration value case-insensitively. Like the former boolean parsing, any value that is not
+         * recognised is treated as {@code false}, i.e. {@link #DOMAIN}.
+         */
+        public static PublicTemplateSharing fromConfigValue(String value) {
+            return fromConfigValueStrict(value).orElse(DOMAIN);
+        }
+
+        /**
+         * Parses a configuration value case-insensitively, returning an empty result for unknown values.
+         */
+        public static Optional<PublicTemplateSharing> fromConfigValueStrict(String value) {
+            if (value == null) {
+                return Optional.empty();
+            }
+            String trimmed = value.trim();
+            return Arrays.stream(values()).filter(sharing -> sharing.configValue.equalsIgnoreCase(trimmed)).findFirst();
+        }
+
+        public static String configOptions() {
+            return Arrays.stream(values()).map(PublicTemplateSharing::getConfigValue).collect(Collectors.joining(","));
+        }
+
+        public static PublicTemplateSharing in(Long domainId) {
+            return fromConfigValue(SharePublicTemplatesWithOtherDomains.valueIn(domainId));
+        }
+    }
 }
