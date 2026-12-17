@@ -377,4 +377,11 @@ public class StringUtilsTest {
         assertEquals("https://admin@host/x", StringUtils.maskUrlUserInfoPassword("https://admin@host/x"));
         assertNull(StringUtils.maskUrlUserInfoPassword(null));
     }
+  
+    @Test
+    public void testToNullSafeString() {
+        assertEquals("null", StringUtils.toNullSafeString(null));
+        assertEquals("value", StringUtils.toNullSafeString("value"));
+        assertEquals("", StringUtils.toNullSafeString(""));
+    }
 }
