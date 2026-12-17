@@ -888,7 +888,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                         maxIops = 0L;
                     } else {
                         if (minIops == null || minIops < 0) {
-                            throw new InvalidParameterValueException("The min IOPS must be greater than 0.");
+                            throw new InvalidParameterValueException("The min IOPS must be greater than or equal to 0.");
                         }
 
                         if (maxIops == null) {
