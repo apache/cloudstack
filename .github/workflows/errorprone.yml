@@ -19,9 +19,17 @@ name: Error Prone Analysis
 
 on:
   push:
-    branches: [ add-errorprone ]
+    branches:
+      - main
+      - '[0-9]*.[0-9]*'
+      - '!4.[0-9]'
+      - '!4.1[0-9]'
   pull_request:
-    branches: [ ghi11438-errorprone-fixes' ]
+    branches:
+      - main
+      - '[0-9]*.[0-9]*'
+      - '!4.[0-9]'
+      - '!4.1[0-9]'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
