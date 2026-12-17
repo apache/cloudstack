@@ -19,6 +19,7 @@ package com.cloud.agent;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.any;
@@ -32,16 +33,24 @@ import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicReference;
 
 import javax.naming.ConfigurationException;
 
 import org.apache.logging.log4j.Logger;
+import org.apache.logging.log4j.ThreadContext;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.CheckHealthCommand;
+import com.cloud.agent.api.Command;
+import com.cloud.agent.transport.Request;
 import com.cloud.resource.ServerResource;
 import com.cloud.utils.backoff.impl.ConstantTimeBackoff;
 import com.cloud.utils.nio.Link;
@@ -64,6 +73,44 @@ public class AgentTest {
         agent = new Agent(shell, 1, serverResource);
         logger = mock(Logger.class);
         ReflectionTestUtils.setField(agent, "logger", logger);
+    }
+
+    @After
+    public void tearDown() {
+        ThreadContext.clearMap();
+    }
+
+    @Test
+    public void testProcessRequestLogsTheCommandUnderItsTraceId() {
+        Command cmd = new CheckHealthCommand();
+        cmd.setContextParam("traceid", "trace-1");
+        AtomicReference<String> traceIdWhileExecuting = new AtomicReference<>();
+        when(serverResource.executeRequest(cmd)).thenAnswer(invocation -> {
+            traceIdWhileExecuting.set(ThreadContext.get("traceid"));
+            return new Answer(cmd);
+        });
+
+        agent.processRequest(new Request(1L, 1L, cmd, true), mock(Link.class));
+
+        assertEquals("trace-1", traceIdWhileExecuting.get());
+        assertNull("the trace id must not leak to the next command on this thread", ThreadContext.get("traceid"));
+    }
+
+    @Test
+    public void testProcessRequestRemovesTheTraceIdWhenSendingTheResponseFails() throws Exception {
+        Command cmd = new CheckHealthCommand();
+        cmd.setContextParam("traceid", "trace-2");
+        when(serverResource.executeRequest(cmd)).thenReturn(new Answer(cmd));
+        Link link = mock(Link.class);
+        doThrow(new IllegalStateException("link closed")).when(link).send(any(ByteBuffer[].class));
+
+        try {
+            agent.processRequest(new Request(1L, 1L, cmd, true), link);
+        } catch (IllegalStateException expected) {
+            // the failure itself is not what this test is about
+        }
+
+        assertNull("the trace id must not leak to the next command on this thread", ThreadContext.get("traceid"));
     }
 
     @Test

@@ -34,6 +34,9 @@ public class ClusterServicePdu {
 
     private int pduType = PDU_TYPE_MESSAGE;
 
+    /** W3C traceparent of the sampled trace that produced this PDU, {@code null} when there is none. */
+    private String traceParent;
+
     private static long s_nextPduSequenceId = 1;
 
     public ClusterServicePdu() {
@@ -109,5 +112,13 @@ public class ClusterServicePdu {
 
     public void setPduType(int pduType) {
         this.pduType = pduType;
+    }
+
+    public String getTraceParent() {
+        return traceParent;
+    }
+
+    public void setTraceParent(String traceParent) {
+        this.traceParent = traceParent;
     }
 }

@@ -493,3 +493,6 @@ UPDATE `cloud`.`kms_hsm_profiles` SET name = 'Database Provider' WHERE protocol 
 DELETE p FROM `cloud`.`passphrase` p
     LEFT JOIN `cloud`.`volumes` v ON v.passphrase_id = p.id
 WHERE v.id IS NULL;
+
+-- Add 'context' column to the 'cloud.async_job' table: log and trace context of the submitting request
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'context', 'TEXT');

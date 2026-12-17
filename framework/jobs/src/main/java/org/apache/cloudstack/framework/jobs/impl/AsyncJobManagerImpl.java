@@ -20,6 +20,7 @@ package org.apache.cloudstack.framework.jobs.impl;
 import static com.cloud.utils.HumanReadableJson.getHumanReadableBytesJson;
 
 import java.io.Serializable;
+import java.lang.reflect.Type;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
@@ -35,10 +36,14 @@ import java.util.concurrent.TimeUnit;
 import javax.inject.Inject;
 import javax.naming.ConfigurationException;
 
+import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
+import com.google.gson.reflect.TypeToken;
 import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.ApiErrorCode;
 import org.apache.cloudstack.command.ReconcileCommandService;
 import org.apache.cloudstack.context.CallContext;
+import org.apache.cloudstack.context.LogContext;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotInfo;
@@ -64,8 +69,13 @@ import org.apache.cloudstack.jobs.JobInfo;
 import org.apache.cloudstack.jobs.JobInfo.Status;
 import org.apache.cloudstack.managed.context.ManagedContextRunnable;
 import org.apache.cloudstack.management.ManagementServerHost;
+import org.apache.cloudstack.threadcontext.ThreadContextUtil;
 import org.apache.cloudstack.utils.identity.ManagementServerNode;
 import org.apache.logging.log4j.ThreadContext;
+
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.context.Scope;
 
 import com.cloud.cluster.ClusterManagerListener;
 import com.cloud.network.Network;
@@ -127,6 +137,10 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
     private static final ConfigKey<Boolean> HidePassword = new ConfigKey<Boolean>("Advanced", Boolean.class, "log.hide.password", "true", "If set to true, the password is hidden", true, ConfigKey.Scope.Global);
     public static final ConfigKey<Integer> ApiJobPoolSize = new ConfigKey<>("Advanced", Integer.class, "api.job.pool.size", "50",
         "Minimum size of the API job executor thread pool. Actual size is the max of this value and db.cloud.maxActive / 2.", false, ConfigKey.Scope.Global);
+    public static final ConfigKey<String> JobTraceMode = new ConfigKey<>("Advanced", String.class, "async.job.trace.mode", "parent",
+        "How the span of an async job relates to the request or job that submitted it, with the OpenTelemetry Java agent attached: " +
+        "'parent' makes it a child of the submitter, so that an operation and all its jobs are one trace; 'link' starts a new " +
+        "trace for every job, with a span link to the submitter, for smaller traces.", true, ConfigKey.Kind.Select, "parent,link");
     public static final ConfigKey<Integer> WorkJobPoolSize = new ConfigKey<>("Advanced", Integer.class, "work.job.pool.size", "50",
         "Minimum size of the Worker job executor thread pool. Actual size is the max of this value and db.cloud.maxActive * 2 / 3.", false, ConfigKey.Scope.Global);
 
@@ -202,7 +216,7 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
 
     @Override
     public ConfigKey<?>[] getConfigKeys() {
-        return new ConfigKey<?>[] {JobExpireMinutes, JobCancelThresholdMinutes, VmJobLockTimeout, HidePassword, ApiJobPoolSize, WorkJobPoolSize};
+        return new ConfigKey<?>[] {JobExpireMinutes, JobCancelThresholdMinutes, VmJobLockTimeout, HidePassword, ApiJobPoolSize, WorkJobPoolSize, JobTraceMode};
     }
 
     @Override
@@ -285,6 +299,7 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
         job.setInitMsid(getMsid());
         job.setExecutingMsid(getMsid());
         job.setSyncSource(null);        // no sync source originally
+        JobTraceContext.capture(job);
         dao.persist(job);
 
         publishOnEventBus(job, "submit");
@@ -321,6 +336,7 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
                     @Override
                     public Long doInTransaction(TransactionStatus status) {
                         job.setInitMsid(getMsid());
+                        JobTraceContext.capture(job);
                         dao.persist(job);
 
                         syncAsyncJobExecution(job, syncObjType, syncObjId, 1);
@@ -574,6 +590,7 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
         if (executeInContext) {
             runnable.run();
         } else {
+            runnable = JobTraceContext.detached(runnable);
             if (job.getDispatcher() == null || job.getDispatcher().equalsIgnoreCase("ApiAsyncJobDispatcher"))
                 _apiJobExecutor.submit(runnable);
             else
@@ -617,6 +634,12 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
     private Runnable getExecutorRunnable(final AsyncJob job) {
         return new ManagedContextRunnable() {
 
+            /** A job is traced as a job (see JobTraceContext), never sampled as a background task. */
+            @Override
+            protected boolean isBackgroundTask() {
+                return false;
+            }
+
             @Override
             public void run() {
                 // register place-holder context to avoid installing system account call context
@@ -635,10 +658,26 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
                     ThreadContext.push("job-" + job.getId());
                 }
                 ThreadContext.put("logcontextid", logContext);
-                try {
-                    super.run();
+                Span jobSpan = JobTraceContext.startJobSpanSafely(job, JobTraceMode::value);
+                AsyncJobMetrics metrics = AsyncJobMetrics.global();
+                try (Scope ignored = JobTraceContext.makeCurrentIfRecording(jobSpan)) {
+                    // inside the job span's scope, so that the metrics carry the job's trace as exemplar
+                    long startNanos = JobTraceContext.jobStarted(job, metrics);
+                    try {
+                        super.run();
+                    } finally {
+                        JobTraceContext.jobFinished(jobSpan, job, () -> _jobDao.findByIdIncludingRemoved(job.getId()), startNanos, metrics);
+                    }
+                } catch (RuntimeException | Error e) {
+                    jobSpan.recordException(e);
+                    jobSpan.setStatus(StatusCode.ERROR);
+                    throw e;
                 } finally {
-                    ThreadContext.pop();
+                    try {
+                        jobSpan.end();
+                    } finally {
+                        ThreadContext.pop();
+                    }
                 }
             }
 
@@ -663,6 +702,7 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
                     AsyncJobExecutionContext.setCurrentExecutionContext(new AsyncJobExecutionContext(job));
                     String related = job.getRelated();
                     String logContext = job.getShortUuid();
+                    String contextJson = job.getContextJson();
                     if (related != null && !related.isEmpty()) {
                         AsyncJob relatedJob = _jobDao.findByIdIncludingRemoved(Long.parseLong(related));
                         if (relatedJob != null) {
@@ -670,6 +710,35 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
                         }
                     }
                     ThreadContext.put("logcontextid", logContext);
+
+                    if (StringUtils.isNotBlank(contextJson)) {
+                        try {
+                            Type type = new TypeToken<Map<String, String>>() {
+                            }.getType();
+                            Map<String, String> ctx = new Gson().fromJson(contextJson, type);
+                            JobTraceContext.removeTracingKeys(ctx);
+                            LogContext.current().putContextParameters(ctx);
+                            // don't fail the job due to logs
+                        } catch (JsonParseException e) {
+                            logger.warn(String.format("Failed to parse %s, log context won't be updated", contextJson), e);
+                        }
+                    }
+
+                    if (StringUtils.isBlank((String) ThreadContext.get(ThreadContextUtil.MDC_UUID_KEY))) {
+                        AsyncJob jobToCheck = job;
+                        logger.debug("Updating UUID MDC value");
+
+                        // If current job has no cmdInfo and has a related parent job, check parent instead
+                        if (StringUtils.isNotBlank(related)) {
+                            AsyncJob parentJob = _jobDao.findByIdIncludingRemoved(Long.parseLong(related));
+                            if (parentJob != null && StringUtils.isNotBlank(parentJob.getCmdInfo())) {
+                                jobToCheck = parentJob;
+                            }
+                        }
+
+                        // Extract entity UUID from the selected job
+                        ThreadContextUtil.extractAndSetUuidFromCmdInfo(jobToCheck.getCmdInfo());
+                    }
 
                     // execute the job
                     if (logger.isDebugEnabled()) {
@@ -725,6 +794,12 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
                         AsyncJobExecutionContext.unregister();
                         _jobMonitor.unregisterActiveTask(runNumber);
 
+                        LogContext.current().removeContextParameters();
+                        // These MDC keys are set directly (not via LogContext), so clear them here
+                        // as well; otherwise a value set for one job leaks into later jobs on this
+                        // pooled worker thread.
+                        ThreadContext.remove(ThreadContextUtil.MDC_UUID_KEY);
+                        ThreadContext.remove("logcontextid");
                     } catch (Throwable e) {
                         logger.error("Double exception", e);
                     }
@@ -1166,6 +1241,7 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
                             logger.debug("Cancel left-over job-" + job.getId());
                         }
                         cleanupResources(job);
+                        JobTraceContext.recordCancelled(job, "management server restart or shutdown (msid " + msid + ")");
                         job.setStatus(JobInfo.Status.FAILED);
                         job.setResultCode(ApiErrorCode.INTERNAL_ERROR.getHttpCode());
                         job.updateResultWithEncryptionIfNeeded("job cancelled because of management server restart or shutdown");
@@ -1470,6 +1546,7 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
     @Override
     public boolean start() {
         cleanupLeftOverJobs(getMsid());
+        AsyncJobMetrics.global().registerRunningGauge(_jobMonitor::getActivePoolThreads, _jobMonitor::getActiveInplaceThread);
 
         _heartbeatScheduler.scheduleAtFixedRate(getHeartbeatTask(), HEARTBEAT_INTERVAL, HEARTBEAT_INTERVAL, TimeUnit.MILLISECONDS);
         _heartbeatScheduler.scheduleAtFixedRate(getGCTask(), GC_INTERVAL, GC_INTERVAL, TimeUnit.MILLISECONDS);

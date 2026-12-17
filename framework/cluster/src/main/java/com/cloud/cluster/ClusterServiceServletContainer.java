@@ -187,6 +187,12 @@ public class ClusterServiceServletContainer {
                         continue;
                     }
                     executor.execute(new ManagedContextRunnable() {
+                        /** Serves one peer connection while it is open: never sampled as one background task run. */
+                        @Override
+                        protected boolean isLongRunning() {
+                            return true;
+                        }
+
                         @Override
                         protected void runInContext() {
                             HttpContext context = new BasicHttpContext(null);

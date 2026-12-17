@@ -43,12 +43,44 @@ public abstract class ManagedContextRunnable implements Runnable {
 
     @Override
     public void run() {
-        getContext().runWithContext(new Runnable() {
+        Runnable body = new Runnable() {
             @Override
             public void run() {
-                runInContext();
+                getContext().runWithContext(new Runnable() {
+                    @Override
+                    public void run() {
+                        runInContext();
+                    }
+                });
             }
-        });
+        };
+        if (!isBackgroundTask()) {
+            body.run();
+            return;
+        }
+        BackgroundTaskTracing.run(taskClass(), isLongRunning(), body);
+    }
+
+    /**
+     * {@code false} for runnables that do work on behalf of a request or job and set up its tracing themselves
+     * (async job execution, request handlers): they are left out of the background task sampling of
+     * {@link BackgroundTaskTracing}.
+     */
+    protected boolean isBackgroundTask() {
+        return true;
+    }
+
+    /**
+     * {@code true} for a run that loops until shutdown (queue consumers): it never becomes a sampled
+     * {@code task} root span, which would never end, see {@link BackgroundTaskTracing}.
+     */
+    protected boolean isLongRunning() {
+        return false;
+    }
+
+    /** The class that names this task in traces; wrappers return the class they run. */
+    protected Class<?> taskClass() {
+        return getClass();
     }
 
     protected abstract void runInContext();

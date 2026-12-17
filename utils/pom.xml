@@ -39,6 +39,15 @@
             <version>${project.version}</version>
         </dependency>
         <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-sdk-testing</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>org.springframework</groupId>
             <artifactId>spring-context</artifactId>
         </dependency>
@@ -252,6 +261,10 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
+                    <systemPropertyVariables>
+                        <!-- as in production (packaging/systemd/cloudstack-management.default) -->
+                        <log4j2.isThreadContextMapInheritable>true</log4j2.isThreadContextMapInheritable>
+                    </systemPropertyVariables>
                     <excludes>
                         <exclude>com/cloud/utils/testcase/*TestCase*</exclude>
                         <exclude>com/cloud/utils/db/*Test*</exclude>

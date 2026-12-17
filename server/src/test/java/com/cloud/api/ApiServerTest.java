@@ -35,6 +35,7 @@ import org.apache.cloudstack.api.ResponseObject;
 import org.apache.cloudstack.api.response.LoginCmdResponse;
 import org.apache.cloudstack.config.ApiServiceConfiguration;
 import org.apache.cloudstack.framework.config.ConfigKey;
+import org.apache.cloudstack.managed.context.ManagedContextRunnable;
 import org.apache.cloudstack.resourcedetail.UserDetailVO;
 import org.apache.cloudstack.user.UserPasswordResetManager;
 import org.junit.After;
@@ -52,6 +53,7 @@ import org.mockito.junit.MockitoJUnitRunner;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -339,5 +341,16 @@ public class ApiServerTest {
     @Test(expected = PermissionDeniedException.class)
     public void testCheckCommandAvailableThrowsWhenUserNull() throws Exception {
         ReflectionTestUtils.invokeMethod(apiServer, "checkCommandAvailable", null, "listVirtualMachines", InetAddress.getByName("127.0.0.1"), null, new ApiKeyPairPermission[0]);
+    }
+
+    @Test
+    public void integrationPortRequestsAreNotSampledAsBackgroundTasks() throws Exception {
+        Assert.assertFalse(isBackgroundTask(new ApiServer.WorkerTask(null, null, 0)));
+    }
+
+    private static boolean isBackgroundTask(Object runnable) throws Exception {
+        Method method = ManagedContextRunnable.class.getDeclaredMethod("isBackgroundTask");
+        method.setAccessible(true);
+        return (Boolean) method.invoke(runnable);
     }
 }

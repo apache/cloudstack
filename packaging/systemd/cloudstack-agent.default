@@ -17,6 +17,19 @@
 
 JAVA_OPTS="-Djava.io.tmpdir=/usr/share/cloudstack-agent/tmp -Xms256m -Xmx2048m"
 
+# Optional OpenTelemetry Java agent, used only if JAVA_OPTS has -javaagent:/path/to/opentelemetry-javaagent.jar.
+# The agent then continues the management server's traces (agent.exec.<Command>) and starts none of its own.
+OTEL_SERVICE_NAME=cloudstack-agent
+OTEL_TRACES_SAMPLER=parentbased_always_off
+OTEL_LOGS_EXPORTER=none
+# Only CloudStack's own spans and JVM metrics: instrumented HTTP clients and servers would exchange trace
+# context with untrusted peers (template URLs, any client).
+OTEL_INSTRUMENTATION_COMMON_DEFAULT_ENABLED=false
+OTEL_INSTRUMENTATION_OPENTELEMETRY_API_ENABLED=true
+OTEL_INSTRUMENTATION_OPENTELEMETRY_INSTRUMENTATION_API_ENABLED=true
+OTEL_INSTRUMENTATION_OPENTELEMETRY_INSTRUMENTATION_ANNOTATIONS_ENABLED=true
+OTEL_INSTRUMENTATION_RUNTIME_TELEMETRY_ENABLED=true
+
 CLASSPATH="/usr/share/cloudstack-agent/lib/*:/usr/share/cloudstack-agent/plugins/*:/etc/cloudstack/agent:/usr/share/cloudstack-common/scripts"
 
 JAVA_CLASS=com.cloud.agent.AgentShell

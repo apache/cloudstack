@@ -26,6 +26,7 @@ import java.util.List;
 import javax.net.ssl.SSLContext;
 
 import org.apache.cloudstack.framework.ca.CAService;
+import org.apache.cloudstack.trace.TraceContextCarrier;
 import org.apache.commons.httpclient.HttpStatus;
 import org.apache.http.NameValuePair;
 import org.apache.http.client.config.RequestConfig;
@@ -84,6 +85,14 @@ public class ClusterServiceServletImpl implements ClusterService {
         postParameters.add(new BasicNameValuePair("gsonPackage", pdu.getJsonPackage()));
         postParameters.add(new BasicNameValuePair("stopOnError", pdu.isStopOnError() ? "1" : "0"));
         postParameters.add(new BasicNameValuePair("pduType", Integer.toString(pdu.getPduType())));
+        // the cluster.pdu.send span when this server records it, otherwise the context the PDU carries
+        String traceParent = TraceContextCarrier.currentTraceparent();
+        if (traceParent == null) {
+            traceParent = pdu.getTraceParent();
+        }
+        if (traceParent != null) {
+            postParameters.add(new BasicNameValuePair(TraceContextCarrier.TRACEPARENT, traceParent));
+        }
         return postParameters;
     }
 
