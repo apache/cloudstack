@@ -67,6 +67,11 @@ export default {
     resourceType: 'PrimaryStorage',
     component: shallowRef(defineAsyncComponent(() => import('@/views/infra/StorageBrowser.vue')))
   }, {
+    name: 'resourcealerts',
+    resourceType: 'StoragePool',
+    component: shallowRef(defineAsyncComponent(() => import('@/components/view/ResourceAlertsTab.vue'))),
+    show: () => { return 'listResourceAlerts' in store.getters.apis }
+  }, {
     name: 'events',
     resourceType: 'StoragePool',
     component: shallowRef(defineAsyncComponent(() => import('@/components/view/EventsTab.vue'))),
@@ -125,7 +130,7 @@ export default {
       label: 'label.action.enable.maintenance.mode',
       message: 'message.action.primarystorage.enable.maintenance.mode',
       dataView: true,
-      show: (record) => { return ['Up', 'Connecting', 'Down', 'ErrorInMaintenance'].includes(record.state) }
+      show: (record) => { return ['Up', 'Disabled', 'Connecting', 'Down', 'ErrorInMaintenance'].includes(record.state) }
     },
     {
       api: 'cancelStorageMaintenance',

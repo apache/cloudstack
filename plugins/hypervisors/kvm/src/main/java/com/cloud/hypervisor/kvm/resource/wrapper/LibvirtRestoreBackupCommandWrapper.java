@@ -19,6 +19,8 @@
 
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
+import static com.cloud.utils.StringUtils.maskCephKey;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -496,7 +498,7 @@ public class LibvirtRestoreBackupCommandWrapper extends CommandWrapper<RestoreBa
             logger.debug("Successfully converted backup {} to volume  {}", backupPath, volumePath);
         } catch (QemuImgException | LibvirtException e) {
             String srcFilename = srcBackupFile != null ? srcBackupFile.getFileName() : null;
-            String destFilename = destVolumeFile != null ? destVolumeFile.getFileName() : null;
+            String destFilename = destVolumeFile != null ? maskCephKey(destVolumeFile.getFileName()) : null;
             logger.error("Failed to convert backup {} to volume {}, the error was: {}", srcFilename, destFilename, e.getMessage());
             return false;
         }
@@ -557,6 +559,19 @@ public class LibvirtRestoreBackupCommandWrapper extends CommandWrapper<RestoreBa
                 logger.debug("Applying backup diff {} to RBD image {}", diff, image);
                 if (Script.executeCommandForExitValue(timeout, rbdCommand(connection, "import-diff", diff, image)) != 0) {
                     logger.error("Failed to apply backup diff {} to RBD image {}", diff, image);
+                    return false;
+                }
+            }
+
+            // import-diff resizes the image to the size recorded in each diff, which is the size the
+            // volume had when that backup was taken. The volume may have been grown since, and the
+            // database keeps the size it has now, so bring the image back to the size it was
+            // recreated with.
+            Long restoredSize = rbdImageSize(connection, image);
+            if (!imageSize.equals(restoredSize)) {
+                logger.debug("Resizing RBD image {} from {} to {} bytes after applying the backup diff(s)", image, restoredSize, imageSize);
+                if (Script.executeCommandForExitValue(rbdCommand(connection, "resize", image, "--size", imageSize + "B", "--allow-shrink")) != 0) {
+                    logger.error("Failed to resize RBD image {} to {} bytes after applying the backup diff(s)", image, imageSize);
                     return false;
                 }
             }

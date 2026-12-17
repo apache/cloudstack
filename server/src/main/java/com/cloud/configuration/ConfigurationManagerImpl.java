@@ -151,6 +151,7 @@ import org.apache.cloudstack.vm.UnmanagedVMsManager;
 import org.apache.cloudstack.vm.lease.VMLeaseManager;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.collections.MapUtils;
+import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.EnumUtils;
 import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -262,6 +263,7 @@ import com.cloud.network.element.NsxProviderVO;
 import com.cloud.network.netris.NetrisService;
 import com.cloud.network.rules.LoadBalancerContainer.Scheme;
 import com.cloud.network.vpc.VpcManager;
+import com.cloud.network.vpc.VpcOffering;
 import com.cloud.offering.DiskOffering;
 import com.cloud.offering.NetworkOffering;
 import com.cloud.offering.NetworkOffering.Availability;
@@ -1537,6 +1539,11 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                     return String.format("[%s] value should be between 0 and 255. 0 value will disable this feature.", name);
                 }
             }
+            if (NetworkOrchestrationService.VpcPublicNetworkThrottlingRate.key().equalsIgnoreCase(name)) {
+                if (val < -1) {
+                    return String.format("Please enter -1 (unlimited) or a positive value for the configuration parameter: [%s].", name);
+                }
+            }
             if (UnmanagedVMsManager.ThreadsOnMSToImportVMwareVMFiles.key().equalsIgnoreCase(name) ||
                     UnmanagedVMsManager.ThreadsOnKVMHostToImportVMwareVMFiles.key().equalsIgnoreCase(name)) {
                 if (val < -1 || val > 10) {
@@ -1606,7 +1613,20 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                     throw new InvalidParameterValueException(errMsg);
                 }
             }
+        } else if (name.equals(NetworkOrchestrationService.RouterNicMultiqueueNumber.key())) {
+            validateRouterNicMultiqueueNumberConfigValue(value);
         }
+    }
+
+    protected void validateRouterNicMultiqueueNumberConfigValue(String value) {
+        int multiqueueNumber;
+        try {
+            multiqueueNumber = Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            return;
+        }
+
+        NetworkOrchestrationService.validateMultiqueueNumberConfiguration(multiqueueNumber, NetworkOrchestrationService.RouterNicMultiqueueNumber.key());
     }
 
     protected Pair<Boolean, String> validateCommaSeparatedKeyValueConfigWithPositiveIntegerValues(String value) {
@@ -7308,6 +7328,8 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
             _networkSvc.validateIfServiceOfferingIsActiveAndSystemVmTypeIsDomainRouter(serviceOfferingId);
         }
 
+        validateNetworkOfferingMultiqueueParameters(cmd.getPublicMultiqueueNumber(), cmd.getPrivateMultiqueueNumber(), guestType, BooleanUtils.isTrue(forVpc));
+
         NetworkOffering.RoutingMode routingMode = verifyRoutingMode(routingModeString);
 
         // configure service provider map
@@ -7520,7 +7542,8 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         }
 
         final NetworkOfferingVO offering = createNetworkOffering(name, displayText, trafficType, tags, specifyVlan, availability, networkRate, serviceProviderMap, false, guestType, false,
-                serviceOfferingId, conserveMode, serviceCapabilityMap, specifyIpRanges, isPersistent, details, egressDefaultPolicy, maxconn, enableKeepAlive, forVpc, forTungsten, forNsx, forNetris, networkMode, domainIds, zoneIds, enable, internetProtocol, routingMode, specifyAsNumber);
+                serviceOfferingId, conserveMode, serviceCapabilityMap, specifyIpRanges, isPersistent, details, egressDefaultPolicy, maxconn, enableKeepAlive, forVpc, forTungsten, forNsx,
+                forNetris, networkMode, domainIds, zoneIds, enable, internetProtocol, routingMode, specifyAsNumber, cmd.getPublicMultiqueueNumber(), cmd.getPrivateMultiqueueNumber());
         if (Boolean.TRUE.equals(forNsx) && nsxSupportInternalLbSvc) {
             offering.setInternalLb(true);
             offering.setPublicLb(false);
@@ -7529,6 +7552,19 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         CallContext.current().setEventDetails(" ID: " + offering.getUuid() + " Name: " + name);
         CallContext.current().putContextParameter(NetworkOffering.class, offering.getId());
         return offering;
+    }
+
+    private void validateNetworkOfferingMultiqueueParameters(Integer publicMultiqueueNumber, Integer privateMultiqueueNumber, GuestType guestType, boolean forVpc) {
+        if (guestType == GuestType.L2 && ObjectUtils.anyNotNull(publicMultiqueueNumber, privateMultiqueueNumber)) {
+            throw new InvalidParameterValueException("Multiqueue parameters cannot be specified for L2 network offerings.");
+        }
+
+        if (publicMultiqueueNumber != null && forVpc) {
+            throw new InvalidParameterValueException(String.format("The [%s] parameter cannot be specified for offerings that are meant to be used for VPC tiers.", ApiConstants.PUBLIC_MULTIQUEUE_NUMBER));
+        }
+
+        NetworkOrchestrationService.validateMultiqueueNumberParameter(publicMultiqueueNumber, ApiConstants.PUBLIC_MULTIQUEUE_NUMBER);
+        NetworkOrchestrationService.validateMultiqueueNumberParameter(privateMultiqueueNumber, ApiConstants.PRIVATE_MULTIQUEUE_NUMBER);
     }
 
     public static NetworkOffering.RoutingMode verifyRoutingMode(String routingModeString) {
@@ -7688,7 +7724,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
                                                    final boolean conserveMode, final Map<Service, Map<Capability, String>> serviceCapabilityMap, final boolean specifyIpRanges, final boolean isPersistent,
                                                    final Map<Detail, String> details, final boolean egressDefaultPolicy, final Integer maxconn, final boolean enableKeepAlive, Boolean forVpc,
                                                    Boolean forTungsten, boolean forNsx, boolean forNetris, NetworkOffering.NetworkMode networkMode, final List<Long> domainIds, final List<Long> zoneIds, final boolean enableOffering, final NetUtils.InternetProtocol internetProtocol,
-                                                   final NetworkOffering.RoutingMode routingMode, final boolean specifyAsNumber) {
+                                                   final NetworkOffering.RoutingMode routingMode, final boolean specifyAsNumber, Integer publicMultiqueueNumber, Integer privateMultiqueueNumber) {
 
         String servicePackageUuid;
         String spDescription = null;
@@ -7918,6 +7954,9 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
             offeringFinal.setServiceOfferingId(serviceOfferingId);
         }
         offeringFinal.setNetworkMode(networkMode);
+
+        offeringFinal.setPublicMultiqueueNumber(publicMultiqueueNumber);
+        offeringFinal.setPrivateMultiqueueNumber(privateMultiqueueNumber);
 
         if (enableOffering) {
             offeringFinal.setState(NetworkOffering.State.Enabled);
@@ -8681,6 +8720,14 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
             applyBooleanIfNotProvided(cmd, requestParams, "enable", ApiConstants.ENABLE, sourceOffering.getState() == NetworkOffering.State.Enabled);
             applyBooleanIfNotProvided(cmd, requestParams, "specifyAsNumber", ApiConstants.SPECIFY_AS_NUMBER, sourceOffering.isSpecifyAsNumber());
 
+            boolean isL2Offering = StringUtils.equalsIgnoreCase(GuestType.L2.name(), cmd.getGuestIpType());
+            if (!isL2Offering && BooleanUtils.isFalse(cmd.getForVpc())) {
+                applyIfNotProvided(cmd, requestParams, "publicMultiqueueNumber", ApiConstants.PUBLIC_MULTIQUEUE_NUMBER, cmd.getPublicMultiqueueNumber(), sourceOffering.getPublicMultiqueueNumber());
+            }
+            if (!isL2Offering) {
+                applyIfNotProvided(cmd, requestParams, "privateMultiqueueNumber", ApiConstants.PRIVATE_MULTIQUEUE_NUMBER, cmd.getPrivateMultiqueueNumber(), sourceOffering.getPrivateMultiqueueNumber());
+            }
+
             if (!requestParams.containsKey(ApiConstants.INTERNET_PROTOCOL)) {
                 String internetProtocol = networkOfferingDetailsDao.getDetail(sourceOffering.getId(), Detail.internetProtocol);
                 if (internetProtocol != null) {
@@ -9086,6 +9133,30 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         // networkRate is unsigned int in networkOfferings table, and can't be
         // set to -1
         // so 0 means unlimited; we convert it to -1, so we are consistent with
+        // all our other resources where -1 means unlimited
+        if (networkRate == 0) {
+            networkRate = -1;
+        }
+
+        return networkRate;
+    }
+
+    @Override
+    public Integer getVpcOfferingNetworkRate(final long vpcOfferingId, final Long dataCenterId) {
+
+        final VpcOffering vpcOffering = _entityMgr.findById(VpcOffering.class, vpcOfferingId);
+        if (vpcOffering == null) {
+            throw new InvalidParameterValueException("Unable to find VPC offering by id=" + vpcOfferingId);
+        }
+
+        Integer networkRate;
+        if (vpcOffering.getPublicNetworkRate() != null) {
+            networkRate = vpcOffering.getPublicNetworkRate();
+        } else {
+            networkRate = NetworkOrchestrationService.VpcPublicNetworkThrottlingRate.valueIn(dataCenterId);
+        }
+
+        // 0 also means unlimited; we convert it to -1, so we are consistent with
         // all our other resources where -1 means unlimited
         if (networkRate == 0) {
             networkRate = -1;

@@ -155,6 +155,9 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
 
     private static final Pattern REGEX_REDUNDANT_AND = Pattern.compile("(&|%26)(&|%26)+");
 
+    // a Ceph key given as ":key=<key>" in an rbd: image URI, or as "--key <key>" to the rbd CLI
+    private static final Pattern REGEX_CEPH_KEY = Pattern.compile("(rbd:[^'\"\\n]*?:key=|\\brbd [^'\"\\n]{0,512}?--key[ =])[^:;\\s'\",]+");
+
     // Responsible for stripping sensitive content from request and response strings
     public static String cleanString(final String stringToClean) {
         String cleanResult = "";
@@ -171,6 +174,16 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
             }
         }
         return cleanResult;
+    }
+
+    /**
+     * Masks the Ceph keys in a command line, or in the error output of a command, before it is logged or returned.
+     */
+    public static String maskCephKey(final String text) {
+        if (text == null || !text.contains("rbd")) {
+            return text;
+        }
+        return REGEX_CEPH_KEY.matcher(text).replaceAll("$1******");
     }
 
     public static String cleanDetails(final String stringToClean, final String detailsIndexString) {
