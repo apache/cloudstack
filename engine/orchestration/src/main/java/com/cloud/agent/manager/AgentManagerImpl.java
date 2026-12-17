@@ -586,6 +586,13 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
         return (granularTimeout > 0) ? granularTimeout : result;
     }
 
+    @Override
+    public int getTimeout(final Command cmd) {
+        final Commands cmds = new Commands(Command.OnError.Stop);
+        cmds.addCommand(cmd);
+        return getTimeout(cmds, cmd.getWait());
+    }
+
     protected int getTimeoutFromGranularWaitTime(final Commands commands) {
         int maxWait = 0;
         if (MapUtils.isNotEmpty(_commandTimeouts)) {

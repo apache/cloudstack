@@ -142,6 +142,15 @@ public class AgentManagerImplTest {
     }
 
     @Test
+    public void testGetTimeoutOfACommandUsesItsGranularTimeout() {
+        mgr._commandTimeouts = Map.of("ReadyCommand", 50);
+        ReadyCommand cmd = new ReadyCommand();
+        cmd.setWait(3600);
+
+        Assert.assertEquals(50, mgr.getTimeout(cmd));
+    }
+
+    @Test
     public void testGetHostSshPortWithHostNull() {
         int hostSshPort = mgr.getHostSshPort(null);
         Assert.assertEquals(22, hostSshPort);
