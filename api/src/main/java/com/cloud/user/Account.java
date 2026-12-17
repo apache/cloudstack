@@ -71,10 +71,6 @@ public interface Account extends ControlledEntity, InternalIdentity, Identity {
             return types[type];
         }
 
-        /**
-         * Reads the account type given to an API parameter, as an ordinal ("1") or a name ("admin", case-insensitive).
-         * Returns null when no value is given, and throws when the value is not a valid type.
-         */
         public static Type getFromParameter(String value) {
             if (StringUtils.isBlank(value)) {
                 return null;
