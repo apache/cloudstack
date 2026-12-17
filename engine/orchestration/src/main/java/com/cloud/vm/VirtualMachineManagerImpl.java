@@ -105,6 +105,7 @@ import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.AttachOrDettachConfigDriveCommand;
 import com.cloud.agent.api.CheckVirtualMachineAnswer;
 import com.cloud.agent.api.CheckVirtualMachineCommand;
+import com.cloud.agent.api.CleanupVMCommand;
 import com.cloud.agent.api.ClusterVMMetaDataSyncAnswer;
 import com.cloud.agent.api.ClusterVMMetaDataSyncCommand;
 import com.cloud.agent.api.Command;
@@ -2659,6 +2660,34 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
         if (vm.getHypervisorType().equals(HypervisorType.VMware)) {
             afterStorageMigrationVmwareVMCleanup(rootVolumePool, vm, srcHost, srcClusterId);
+        } else if (vm.getHypervisorType().equals(HypervisorType.XenServer)) {
+            afterStorageMigrationXenServerVMCleanup(rootVolumePool, vm, srcHost, srcClusterId);
+        }
+    }
+
+    /**
+     * XenServer 8.0 and later keep the halted VM record of a stopped instance, and only the pool the
+     * instance is started in removes such a record. When the root volume moved out of the source
+     * cluster, the record left in the source pool is never reached again, so it is destroyed here.
+     * Storage migration of an instance with Instance Snapshots is refused for XenServer, so no
+     * snapshot depends on this record. A failed cleanup only leaves the record behind and does not
+     * fail the migration, as the volumes have already moved.
+     */
+    protected void afterStorageMigrationXenServerVMCleanup(StoragePool destPool, VMInstanceVO vm, HostVO srcHost, Long srcClusterId) {
+        if (destPool == null || srcHost == null || srcClusterId == null || srcClusterId.equals(destPool.getClusterId())) {
+            return;
+        }
+        logger.debug("Since VM's storage was migrated out of cluster {}, removing the stale VM record of {} through source host {}",
+                srcClusterId, vm, srcHost);
+        final CleanupVMCommand cleanupVMCommand = new CleanupVMCommand(vm.getInstanceName(), true);
+        try {
+            final Answer answer = _agentMgr.send(srcHost.getId(), cleanupVMCommand);
+            if (answer == null || !answer.getResult()) {
+                logger.warn("Unable to remove the stale VM record of {} from source host {}: {}", vm, srcHost,
+                        answer == null ? "no answer" : answer.getDetails());
+            }
+        } catch (AgentUnavailableException | OperationTimedoutException e) {
+            logger.warn("Unable to remove the stale VM record of {} from source host {}", vm, srcHost, e);
         }
     }
 
