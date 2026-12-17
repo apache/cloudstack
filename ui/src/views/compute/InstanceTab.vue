@@ -65,7 +65,7 @@
         <ListResourceTable
           apiName="listVMSnapshot"
           :resource="dataResource"
-          :params="{virtualmachineid: dataResource.id}"
+          :params="{virtualmachineid: dataResource.id, projectid: dataResource.projectid}"
           :columns="['displayname', 'state', 'type', 'created']"
           :routerlinks="(record) => { return { displayname: '/vmsnapshot/' + record.id } }"/>
       </a-tab-pane>
@@ -73,7 +73,7 @@
         <ListResourceTable
           apiName="listBackups"
           :resource="resource"
-          :params="{virtualmachineid: dataResource.id}"
+          :params="{virtualmachineid: dataResource.id, projectid: dataResource.projectid}"
           :columns="dataResource.backupprovider === 'kboss'
             ? ['name', 'status', 'compressionstatus', 'validationstatus', 'size', 'virtualsize', 'type', 'intervaltype', 'created']
             : ['name', 'status', 'size', 'virtualsize', 'type', 'intervaltype', 'created']"
@@ -107,6 +107,9 @@
       <a-tab-pane :tab="$t('label.settings')" key="settings">
         <DetailSettings :resource="dataResource" :loading="loading" />
       </a-tab-pane>
+      <a-tab-pane :tab="$t('label.resource.alerts')" key="resourcealerts" v-if="'listResourceAlerts' in $store.getters.apis">
+        <ResourceAlertsTab :resource="dataResource" resourceType="VirtualMachine" :loading="loading" />
+      </a-tab-pane>
       <a-tab-pane :tab="$t('label.events')" key="events" v-if="'listEvents' in $store.getters.apis">
         <events-tab :resource="dataResource" resourceType="VirtualMachine" :loading="loading" />
       </a-tab-pane>
@@ -127,6 +130,7 @@
       @cancel="closeModals">
       <security-group-selection
         :zoneId="this.vm.zoneid"
+        :projectId="this.vm.projectid"
         :value="securitygroupids"
         :loading="false"
         :preFillContent="dataPreFill"
@@ -163,6 +167,7 @@ import TooltipButton from '@/components/widgets/TooltipButton'
 import ResourceIcon from '@/components/view/ResourceIcon'
 import AnnotationsTab from '@/components/view/AnnotationsTab'
 import VolumesTab from '@/components/view/VolumesTab.vue'
+import ResourceAlertsTab from '@/components/view/ResourceAlertsTab.vue'
 import SecurityGroupSelection from '@views/compute/wizard/SecurityGroupSelection'
 import GPUTab from '@/components/view/GPUTab.vue'
 
@@ -180,6 +185,7 @@ export default {
     ResourceSchedules,
     ListResourceTable,
     SecurityGroupSelection,
+    ResourceAlertsTab,
     TooltipButton,
     ResourceIcon,
     AnnotationsTab,

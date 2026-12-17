@@ -54,6 +54,7 @@ import org.apache.cloudstack.api.response.DirectDownloadCertificateResponse;
 import org.apache.cloudstack.api.response.GuestOSCategoryResponse;
 import org.apache.cloudstack.api.response.IPAddressResponse;
 import org.apache.cloudstack.api.response.IpQuarantineResponse;
+import org.apache.cloudstack.api.response.NicResponse;
 import org.apache.cloudstack.api.response.NicSecondaryIpResponse;
 import org.apache.cloudstack.api.response.ResourceIconResponse;
 import org.apache.cloudstack.api.response.TemplateResponse;
@@ -66,6 +67,7 @@ import org.apache.cloudstack.usage.UsageService;
 import org.apache.cloudstack.usage.UsageTypes;
 import org.apache.cloudstack.vm.UnmanagedInstanceTO;
 
+import com.cloud.api.query.dao.UserVmJoinDao;
 import com.cloud.capacity.Capacity;
 import com.cloud.configuration.Resource;
 import com.cloud.domain.DomainVO;
@@ -121,6 +123,7 @@ import com.cloud.vm.NicSecondaryIp;
 import com.cloud.vm.NicVO;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
+import com.cloud.vm.dao.NicExtraDhcpOptionDao;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -183,6 +186,15 @@ public class ApiResponseHelperTest {
     private HostVO hostVOMock;
     @Mock
     private VMInstanceVO vmInstanceVOMock;
+
+    @Mock
+    EntityManager entityManager;
+
+    @Mock
+    NicExtraDhcpOptionDao nicExtraDhcpOptionDao;
+
+    @Mock
+    UserVmJoinDao userVmJoinDao;
 
     @Spy
     @InjectMocks
@@ -834,6 +846,30 @@ public class ApiResponseHelperTest {
             Assertions.assertEquals(expected.getVmId(), response.getVmId());
             Assertions.assertEquals(expected.getVmName(), response.getVmName());
         }
+    }
+
+    private NicResponse nicResponse(Integer rate) {
+        final NicVO nic = new NicVO("test", 1L, NETWORK_ID, VirtualMachine.Type.User);
+        nic.setNetworkRate(rate);
+        final NetworkVO network = Mockito.mock(NetworkVO.class);
+        Mockito.when(network.getUuid()).thenReturn("network-uuid");
+        final VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+        Mockito.when(vm.getUuid()).thenReturn("vm-uuid");
+        Mockito.when(entityManager.findById(NetworkVO.class, NETWORK_ID)).thenReturn(network);
+        Mockito.when(entityManager.findById(VMInstanceVO.class, 1L)).thenReturn(vm);
+        return apiResponseHelper.createNicResponse(nic);
+    }
+
+    @Test
+    public void nicResponseReportsStoredRate() {
+        Assert.assertEquals(Integer.valueOf(120), nicResponse(120).getNetworkRate());
+    }
+
+    @Test
+    public void nicResponseReportsMissingZeroAndNegativeRateAsUnlimited() {
+        Assert.assertEquals(Integer.valueOf(-1), nicResponse(null).getNetworkRate());
+        Assert.assertEquals(Integer.valueOf(-1), nicResponse(0).getNetworkRate());
+        Assert.assertEquals(Integer.valueOf(-1), nicResponse(-1).getNetworkRate());
     }
 
     @Test
@@ -1681,3 +1717,6 @@ public class ApiResponseHelperTest {
         assertUsageResourceDetails(resourceDetails, ResourceTag.ResourceObjectType.Volume, volumeId);
     }
 }
+
+
+

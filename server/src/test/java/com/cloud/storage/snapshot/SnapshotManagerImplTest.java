@@ -822,4 +822,62 @@ public class SnapshotManagerImplTest {
 
         Mockito.verify(snapshotStoreDao, Mockito.never()).update(Mockito.anyLong(), Mockito.any(SnapshotDataStoreVO.class));
     }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validateClvmSnapshotBackupToSecondaryRejectsClvmNgWithoutBackup() {
+        snapshotManager.validateClvmSnapshotBackupToSecondary(StoragePoolType.CLVM_NG, false);
+    }
+
+    @Test
+    public void validateClvmSnapshotBackupToSecondaryAllowsClvmNgWithBackup() {
+        snapshotManager.validateClvmSnapshotBackupToSecondary(StoragePoolType.CLVM_NG, true);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validateClvmSnapshotBackupToSecondaryRejectsClvmWithoutBackup() {
+        snapshotManager.validateClvmSnapshotBackupToSecondary(StoragePoolType.CLVM, false);
+    }
+
+    @Test
+    public void validateClvmSnapshotBackupToSecondaryAllowsOtherPoolsWithoutBackup() {
+        snapshotManager.validateClvmSnapshotBackupToSecondary(StoragePoolType.NetworkFilesystem, false);
+        snapshotManager.validateClvmSnapshotBackupToSecondary(StoragePoolType.RBD, false);
+    }
+
+    private SnapshotManagerImpl spyWithPolicyVolume(VolumeVO volume, StoragePoolType poolType, boolean backupToSecondary) {
+        StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
+        Mockito.when(pool.getPoolType()).thenReturn(poolType);
+        Mockito.when(volume.getPoolId()).thenReturn(2L);
+        Mockito.when(volume.getDataCenterId()).thenReturn(1L);
+        Mockito.when(primaryDataStoreDao.findById(2L)).thenReturn(pool);
+        SnapshotManagerImpl spy = Mockito.spy(snapshotManager);
+        Mockito.doReturn(backupToSecondary).when(spy).isBackupSnapshotToSecondaryForZone(1L);
+        return spy;
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validateClvmSnapshotPolicyBackupToSecondaryRejectsClvmNgWithoutBackup() {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        spyWithPolicyVolume(volume, StoragePoolType.CLVM_NG, false).validateClvmSnapshotPolicyBackupToSecondary(volume);
+    }
+
+    @Test
+    public void validateClvmSnapshotPolicyBackupToSecondaryAllowsClvmNgWithBackup() {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        spyWithPolicyVolume(volume, StoragePoolType.CLVM_NG, true).validateClvmSnapshotPolicyBackupToSecondary(volume);
+    }
+
+    @Test
+    public void validateClvmSnapshotPolicyBackupToSecondaryAllowsNfsWithoutBackup() {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        spyWithPolicyVolume(volume, StoragePoolType.NetworkFilesystem, false).validateClvmSnapshotPolicyBackupToSecondary(volume);
+    }
+
+    @Test
+    public void validateClvmSnapshotPolicyBackupToSecondarySkipsVolumeWithoutPool() {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        Mockito.when(volume.getPoolId()).thenReturn(null);
+        snapshotManager.validateClvmSnapshotPolicyBackupToSecondary(volume);
+        Mockito.verifyNoInteractions(primaryDataStoreDao);
+    }
 }
