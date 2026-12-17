@@ -982,6 +982,10 @@ class TestVolumes(cloudstackTestCase):
     def resize_root_volume(self):
         """Grow the VM's ROOT volume by one GB, on any primary storage type."""
         root = self.wait_for_attributes_and_return_root_vol()
+        if root.hypervisor.lower() == "vmware":
+            # VMware root disks are linked clones of the template; CloudStack refuses to resize them
+            self.debug("Skipping ROOT volume (ID: %s) resize: not supported on VMware linked clones" % root.id)
+            return
         new_size_gb = int(math.ceil(float(root.size) / (1024 ** 3))) + 1
         pool = list_storage_pools(self.apiClient, id=root.storageid)[0]
         expected_size_gb = new_size_gb
