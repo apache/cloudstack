@@ -27,6 +27,9 @@
       <div class="form__label" v-if="this.$route.fullPath.startsWith('/vpc')">
         <a-input v-model:value="nexthop" :placeholder="$t('label.nexthop')"></a-input>
       </div>
+      <div class="form__label">
+        <a-input v-model:value="description" :placeholder="$t('label.description')"></a-input>
+      </div>
       <a-button type="primary" :disabled="!('createStaticRoute' in $store.getters.apis)" @click="handleAdd">{{ $t('label.add.route') }}</a-button>
     </div>
 
@@ -133,6 +136,7 @@ export default {
       tagsLoading: false,
       newRoute: null,
       nexthop: null,
+      description: null,
       columns: [
         {
           title: this.$t('label.cidr.destination.network'),
@@ -146,6 +150,10 @@ export default {
         {
           title: this.$t('label.nexthop'),
           dataIndex: 'nexthop'
+        },
+        {
+          title: this.$t('label.description'),
+          dataIndex: 'description'
         },
         {
           title: this.$t('label.actions'),
@@ -210,6 +218,9 @@ export default {
       } else {
         params.gatewayid = this.resource.id
       }
+      if (this.description) {
+        params.description = this.description
+      }
       postAPI('createStaticRoute', params).then(response => {
         this.$pollJob({
           jobId: response.createstaticrouteresponse.jobid,
@@ -219,6 +230,7 @@ export default {
             this.fetchData()
             this.componentLoading = false
             this.newRoute = null
+            this.description = null
           },
           errorMessage: this.$t('message.add.static.route.failed'),
           errorMethod: () => {
@@ -419,6 +431,8 @@ export default {
 
   .form {
     display: flex;
+    flex-wrap: wrap;
+    row-gap: 10px;
     margin-right: -20px;
     margin-bottom: 20px;
     flex-direction: column;

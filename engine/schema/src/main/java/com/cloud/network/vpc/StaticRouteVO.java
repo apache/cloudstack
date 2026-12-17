@@ -67,6 +67,9 @@ public class StaticRouteVO implements StaticRoute {
     @Column(name = GenericDao.CREATED_COLUMN)
     Date created;
 
+    @Column(name = "description")
+    private String description;
+
     protected StaticRouteVO() {
         uuid = UUID.randomUUID().toString();
     }
@@ -131,6 +134,11 @@ public class StaticRouteVO implements StaticRoute {
     }
 
     @Override
+    public String getDescription() {
+        return description;
+    }
+
+    @Override
     public String getUuid() {
         return uuid;
     }
@@ -152,6 +160,10 @@ public class StaticRouteVO implements StaticRoute {
 
     public void setState(State state) {
         this.state = state;
+    }
+
+    public void setDescription(String description) {
+        this.description = description;
     }
 
     @Override
