@@ -64,6 +64,9 @@ public class UserDataResponse extends BaseResponseWithAnnotations implements Con
     @SerializedName(ApiConstants.PARAMS) @Param(description="List of parameters which contains the list of keys or string parameters that are needed to be passed for any variables declared in the User Data")
     private String params;
 
+    @SerializedName(ApiConstants.SENSITIVE_PARAMS) @Param(description = "Comma separated list of params whose values are sensitive and masked in responses", since = "24.0.0")
+    private String sensitiveParams;
+
     public UserDataResponse() {
     }
 
@@ -151,5 +154,13 @@ public class UserDataResponse extends BaseResponseWithAnnotations implements Con
     @Override
     public void setDomainPath(String domainPath) {
         this.domainPath = domainPath;
+    }
+
+    public String getSensitiveParams() {
+        return sensitiveParams;
+    }
+
+    public void setSensitiveParams(String sensitiveParams) {
+        this.sensitiveParams = sensitiveParams;
     }
 }

@@ -503,6 +503,11 @@ public interface UserVmService {
     String getVmUserData(long vmId);
 
     /**
+     * Returns the unmasked userdata details of an Instance or of an AutoScale Instance profile (exactly one id is given).
+     */
+    String getUserDataDetails(Long vmId, Long autoScaleVmProfileId);
+
+    /**
      * determine whether the uservm should be visible to the end user
      * @return  value of the display flag
      */

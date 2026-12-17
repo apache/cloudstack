@@ -43,7 +43,8 @@
               :rowKey="record => record.key">
               <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'value'">
-                  <a-input v-model:value="templateUserDataValues[record.key]" />
+                  <a-input-password v-if="record.sensitive" v-model:value="templateUserDataValues[record.key]" />
+                  <a-input v-else v-model:value="templateUserDataValues[record.key]" />
                 </template>
               </template>
             </a-table>
@@ -91,7 +92,8 @@
                               :rowKey="record => record.key">
                               <template #bodyCell="{ column, record }">
                                 <template v-if="column.key === 'value'">
-                                  <a-input v-model:value="userDataValues[record.key]" />
+                                  <a-input-password v-if="record.sensitive" v-model:value="userDataValues[record.key]" />
+                                  <a-input v-else v-model:value="userDataValues[record.key]" />
                                 </template>
                               </template>
                             </a-table>
@@ -273,7 +275,8 @@ export default {
             dataParams.forEach(function (val, index) {
               that.templateUserDataParams.push({
                 id: index,
-                key: val
+                key: val,
+                sensitive: (resp[0].sensitiveparams || '').split(',').includes(val)
               })
             })
           }
@@ -315,7 +318,8 @@ export default {
           dataParams.forEach(function (val, index) {
             that.userDataParams.push({
               id: index,
-              key: val
+              key: val,
+              sensitive: (resp[0].sensitiveparams || '').split(',').includes(val)
             })
           })
         }

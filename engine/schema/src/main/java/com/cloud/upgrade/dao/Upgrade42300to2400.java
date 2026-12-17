@@ -17,9 +17,14 @@
 package com.cloud.upgrade.dao;
 
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 
 import com.cloud.upgrade.NetworkRateBackfill;
+import com.cloud.utils.crypt.DBEncryptionUtil;
 import com.cloud.utils.exception.CloudRuntimeException;
 
 public class Upgrade42300to2400 extends DbUpgradeAbstractImpl implements DbUpgrade, DbUpgradeSystemVmTemplate {
@@ -49,6 +54,28 @@ public class Upgrade42300to2400 extends DbUpgradeAbstractImpl implements DbUpgra
         addIndexes(conn);
         dropOldIndexes(conn);
         new NetworkRateBackfill(conn).backfillNetworkRates();
+        encryptUserDataDetails(conn, "user_vm");
+        encryptUserDataDetails(conn, "autoscale_vmprofiles");
+    }
+
+    /**
+     * Userdata details may carry secrets (passwords, tokens) and are now stored encrypted.
+     */
+    private void encryptUserDataDetails(Connection conn, String table) {
+        logger.debug("Encrypting user_data_details of table {}", table);
+        String selectSql = String.format("SELECT id, user_data_details FROM `cloud`.`%s` WHERE user_data_details IS NOT NULL", table);
+        String updateSql = String.format("UPDATE `cloud`.`%s` SET user_data_details = ? WHERE id = ?", table);
+        try (PreparedStatement select = conn.prepareStatement(selectSql);
+             PreparedStatement update = conn.prepareStatement(updateSql);
+             ResultSet rs = select.executeQuery()) {
+            while (rs.next()) {
+                update.setBytes(1, DBEncryptionUtil.encrypt(rs.getString(2)).getBytes(StandardCharsets.UTF_8));
+                update.setLong(2, rs.getLong(1));
+                update.executeUpdate();
+            }
+        } catch (SQLException e) {
+            throw new CloudRuntimeException(String.format("Unable to encrypt user_data_details of table %s", table), e);
+        }
     }
 
     private void addIndexes(Connection conn) {

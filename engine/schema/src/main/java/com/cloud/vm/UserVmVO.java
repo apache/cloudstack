@@ -28,6 +28,7 @@ import javax.persistence.Table;
 
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.uservm.UserVm;
+import com.cloud.utils.db.Encrypt;
 import org.apache.commons.lang3.StringUtils;
 
 @Entity
@@ -46,7 +47,8 @@ public class UserVmVO extends VMInstanceVO implements UserVm {
     @Column(name = "user_data_id", nullable = true)
     private Long userDataId = null;
 
-    @Column(name = "user_data_details", updatable = true, length = 4096)
+    @Encrypt
+    @Column(name = "user_data_details", updatable = true, length = 16777215)
     private String userDataDetails;
 
     @Column(name = "display_name", updatable = true, nullable = true)
