@@ -27,15 +27,20 @@ import com.cloud.exception.ResourceUnavailableException;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.org.Grouping;
 import com.cloud.storage.DataStoreRole;
+import com.cloud.storage.DiskOfferingVO;
 import com.cloud.storage.ScopeType;
 import com.cloud.storage.Snapshot;
 import com.cloud.storage.SnapshotPolicyVO;
 import com.cloud.storage.SnapshotVO;
+import com.cloud.storage.Storage;
+import com.cloud.storage.VMTemplateVO;
 import com.cloud.storage.VolumeVO;
 import com.cloud.server.TaggedResourceService;
+import com.cloud.storage.dao.DiskOfferingDao;
 import com.cloud.storage.dao.SnapshotDao;
 import com.cloud.storage.dao.SnapshotPolicyDao;
 import com.cloud.storage.dao.SnapshotZoneDao;
+import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.Account;
 import com.cloud.user.AccountManager;
@@ -46,8 +51,11 @@ import com.cloud.user.dao.AccountDao;
 import com.cloud.utils.Pair;
 import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
+import com.cloud.vm.UserVmManager;
+import com.cloud.vm.UserVmVO;
 import com.cloud.vm.dao.UserVmDao;
 
+import org.apache.cloudstack.api.command.user.snapshot.CreateSnapshotPolicyCmd;
 import org.apache.cloudstack.api.command.user.snapshot.DeleteSnapshotPoliciesCmd;
 import org.apache.cloudstack.api.command.user.snapshot.ListSnapshotPoliciesCmd;
 import org.apache.cloudstack.context.CallContext;
@@ -119,6 +127,10 @@ public class SnapshotManagerImplTest {
     VolumeDataFactory volFactory;
     @Mock
     UserVmDao userVmDao;
+    @Mock
+    DiskOfferingDao diskOfferingDao;
+    @Mock
+    VMTemplateDao templateDao;
 
     @InjectMocks
     SnapshotManagerImpl snapshotManager = new SnapshotManagerImpl();
@@ -766,5 +778,49 @@ public class SnapshotManagerImplTest {
         snapshotManager.endCurrentChainIfNeeded(6L, zoneId);
 
         Mockito.verify(snapshotStoreDao, Mockito.never()).update(Mockito.anyLong(), Mockito.any(SnapshotDataStoreVO.class));
+    }
+
+    private InvalidParameterValueException createPolicyForSystemTemplateVolumeOfVmType(String userVmType) {
+        long volumeId = 1L;
+        long vmId = 2L;
+        CreateSnapshotPolicyCmd cmd = Mockito.mock(CreateSnapshotPolicyCmd.class);
+        Mockito.when(cmd.getVolumeId()).thenReturn(volumeId);
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        Mockito.when(volumeDao.findById(volumeId)).thenReturn(volume);
+        Mockito.when(volume.getDiskOfferingId()).thenReturn(3L);
+        Mockito.when(diskOfferingDao.findByIdIncludingRemoved(3L)).thenReturn(Mockito.mock(DiskOfferingVO.class));
+        Mockito.when(volume.getTemplateId()).thenReturn(4L);
+        VMTemplateVO template = Mockito.mock(VMTemplateVO.class);
+        Mockito.when(template.getTemplateType()).thenReturn(Storage.TemplateType.SYSTEM);
+        Mockito.when(templateDao.findById(4L)).thenReturn(template);
+        Mockito.when(volume.getInstanceId()).thenReturn(vmId);
+        UserVmVO userVm = Mockito.mock(UserVmVO.class);
+        Mockito.when(userVm.getUserVmType()).thenReturn(userVmType);
+        Mockito.when(userVmDao.findById(vmId)).thenReturn(userVm);
+        CallContext.register(Mockito.mock(User.class), Mockito.mock(Account.class));
+        try {
+            return Assert.assertThrows(InvalidParameterValueException.class, () -> snapshotManager.createPolicy(cmd, null));
+        } finally {
+            CallContext.unregister();
+        }
+    }
+
+    @Test
+    public void testCreatePolicyAllowsCksNodeVolumeFromSystemTemplate() {
+        // The command has no interval type, so passing the system template check ends at the interval check.
+        InvalidParameterValueException e = createPolicyForSystemTemplateVolumeOfVmType(UserVmManager.CKS_NODE);
+        Assert.assertTrue(e.getMessage(), e.getMessage().startsWith("Unsupported interval type"));
+    }
+
+    @Test
+    public void testCreatePolicyAllowsSharedFSVmVolumeFromSystemTemplate() {
+        InvalidParameterValueException e = createPolicyForSystemTemplateVolumeOfVmType(UserVmManager.SHAREDFSVM);
+        Assert.assertTrue(e.getMessage(), e.getMessage().startsWith("Unsupported interval type"));
+    }
+
+    @Test
+    public void testCreatePolicyRefusesOtherVmVolumeFromSystemTemplate() {
+        InvalidParameterValueException e = createPolicyForSystemTemplateVolumeOfVmType(null);
+        Assert.assertTrue(e.getMessage(), e.getMessage().contains("Creating snapshot against System VM volumes is not supported"));
     }
 }
