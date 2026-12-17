@@ -3554,7 +3554,8 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
 
         if (!liveMigrateVolume && vm != null) {
             DataStore primaryStore = dataStoreMgr.getPrimaryDataStore(destPool.getId());
-            if (_epSelector.select(primaryStore) == null) {
+            if (_epSelector.select(primaryStore) == null
+                    && storageMgr.findUpAndEnabledHostWithAccessToStoragePools(Arrays.asList(vol.getPoolId(), destPool.getId())) == null) {
                 throw new CloudRuntimeException("Unable to find accessible host for volume migration");
             }
         }
@@ -3868,6 +3869,8 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
 
     private Volume orchestrateMigrateVolume(VolumeVO volume, StoragePool destPool, boolean liveMigrateVolume, DiskOfferingVO newDiskOffering) {
         Volume newVol = null;
+        Long vmId = volume.getInstanceId();
+        boolean isRootVolume = Volume.Type.ROOT.equals(volume.getVolumeType());
         try {
             if (liveMigrateVolume) {
                 newVol = liveMigrateVolume(volume, destPool);
@@ -3876,6 +3879,9 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             }
             if (newDiskOffering != null) {
                 _volsDao.updateDiskOffering(newVol.getId(), newDiskOffering.getId());
+            }
+            if (isRootVolume && vmId != null) {
+                virtualMachineManager.resetVmLastHostAfterRootVolumeMigration(vmId, destPool);
             }
         } catch (StorageUnavailableException e) {
             logger.debug("Failed to migrate volume", e);

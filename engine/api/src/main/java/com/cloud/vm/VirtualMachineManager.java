@@ -37,6 +37,7 @@ import com.cloud.deploy.DeploymentPlanner.ExcludeList;
 import com.cloud.exception.AgentUnavailableException;
 import com.cloud.exception.ConcurrentOperationException;
 import com.cloud.exception.InsufficientCapacityException;
+import com.cloud.storage.StoragePool;
 import com.cloud.exception.InsufficientServerCapacityException;
 import com.cloud.exception.OperationTimedoutException;
 import com.cloud.exception.ResourceAllocationException;
@@ -334,4 +335,5 @@ public interface VirtualMachineManager extends Manager {
                 ServiceOffering serviceOffering, Account systemAccount, DeploymentPlan plan)
             throws InsufficientServerCapacityException;
 
+    void resetVmLastHostAfterRootVolumeMigration(long vmId, StoragePool destPool) throws InsufficientCapacityException;
 }
