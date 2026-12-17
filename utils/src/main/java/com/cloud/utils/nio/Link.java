@@ -101,6 +101,13 @@ public class Link {
     }
 
     public void setSSLEngine(SSLEngine sslEngine) {
+        setSSLEngine(sslEngine, null);
+    }
+
+    /**
+     * @param pendingNetData network bytes already read from the socket (in write mode), unwrapped before new reads
+     */
+    void setSSLEngine(SSLEngine sslEngine, ByteBuffer pendingNetData) {
         _sslEngine = sslEngine;
         if (_sslEngine == null) {
             netBuffer = null;
@@ -116,6 +123,20 @@ public class Link {
         headerBuffer.clear();
         frameRemaining = -1;
         plainTextBuffer = null;
+        if (pendingNetData != null && pendingNetData.position() > 0) {
+            pendingNetData.flip();
+            if (pendingNetData.remaining() > netBuffer.capacity()) {
+                netBuffer = ByteBuffer.allocate(pendingNetData.remaining());
+            }
+            netBuffer.put(pendingNetData);
+        }
+    }
+
+    /**
+     * @return true if bytes already read from the socket are waiting to be unwrapped
+     */
+    public boolean hasPendingNetData() {
+        return netBuffer != null && netBuffer.position() > 0;
     }
 
     private static void doWrite(SocketChannel ch, ByteBuffer[] buffers, SSLEngine sslEngine) throws IOException {
@@ -620,6 +641,15 @@ public class Link {
     }
 
     public static boolean doHandshake(final SocketChannel socketChannel, final SSLEngine sslEngine, Integer timeout) throws IOException {
+        return doHandshake(socketChannel, sslEngine, timeout, null);
+    }
+
+    /**
+     * Same as {@link #doHandshake(SocketChannel, SSLEngine, Integer)}; on success, sets the engine on the link
+     * along with any network bytes read past the handshake (e.g. data sent right after a TLS 1.3 client Finished).
+     */
+    public static boolean doHandshake(final SocketChannel socketChannel, final SSLEngine sslEngine, Integer timeout,
+            final Link link) throws IOException {
         if (socketChannel == null || sslEngine == null) {
             return false;
         }
@@ -678,6 +708,9 @@ public class Link {
                     throw new IllegalStateException("Invalid SSL status: " + handshakeStatus);
             }
             handshakeStatus = sslEngine.getHandshakeStatus();
+        }
+        if (link != null) {
+            link.setSSLEngine(sslEngine, peerNetData);
         }
         return true;
     }
