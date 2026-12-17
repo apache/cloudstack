@@ -101,8 +101,8 @@ public abstract class OutputInterpreter {
             while ((line = reader.readLine()) != null) {
                 builder.append(line).append("\n");
             }
-            if (builder.length() > 0) {
-                _logger.debug(builder.toString());
+            if (builder.length() > 0 && _logger.isDebugEnabled()) {
+                _logger.debug(com.cloud.utils.StringUtils.maskCephKey(builder.toString()));
             }
             return null;
         }

@@ -129,4 +129,29 @@ public class ConsoleProxyNoVncClientTest {
         param.setClientIp("127.0.0.1");
         return param;
     }
+
+    @Test
+    public void updateFrontEndActivityTimeUpdatesTimestamp() throws InterruptedException {
+        ConsoleProxyNoVncClient client = new ConsoleProxyNoVncClient(null);
+
+        long previousActivityTime = client.getClientLastFrontEndActivityTime();
+
+        Thread.sleep(10);
+        client.updateFrontEndActivityTime();
+
+        long updatedActivityTime = client.getClientLastFrontEndActivityTime();
+        Assert.assertTrue(updatedActivityTime > previousActivityTime);
+    }
+
+    @Test
+    public void closeClientDisconnectsOpenWebSocketSession() throws Exception {
+        Session session = Mockito.mock(Session.class);
+        Mockito.when(session.isOpen()).thenReturn(true);
+
+        ConsoleProxyNoVncClient client = new ConsoleProxyNoVncClient(session);
+
+        client.closeClient();
+
+        Mockito.verify(session).disconnect();
+    }
 }
