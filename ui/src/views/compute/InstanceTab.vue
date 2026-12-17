@@ -60,7 +60,7 @@
         <ListResourceTable
           apiName="listVMSnapshot"
           :resource="dataResource"
-          :params="{virtualmachineid: dataResource.id}"
+          :params="{virtualmachineid: dataResource.id, projectid: dataResource.projectid}"
           :columns="['displayname', 'state', 'type', 'created']"
           :routerlinks="(record) => { return { displayname: '/vmsnapshot/' + record.id } }"/>
       </a-tab-pane>
@@ -68,7 +68,7 @@
         <ListResourceTable
           apiName="listBackups"
           :resource="resource"
-          :params="{virtualmachineid: dataResource.id}"
+          :params="{virtualmachineid: dataResource.id, projectid: dataResource.projectid}"
           :columns="['name', 'status', 'size', 'virtualsize', 'type', 'intervaltype', 'created']"
           :routerlinks="(record) => { return { name: '/backup/' + record.id } }"
           :showSearch="false"/>
@@ -115,6 +115,7 @@
       @cancel="closeModals">
       <security-group-selection
         :zoneId="this.vm.zoneid"
+        :projectId="this.vm.projectid"
         :value="securitygroupids"
         :loading="false"
         :preFillContent="dataPreFill"
