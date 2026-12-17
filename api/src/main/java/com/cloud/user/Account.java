@@ -16,14 +16,18 @@
 // under the License.
 package com.cloud.user;
 
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.utils.StringUtils;
 import org.apache.cloudstack.acl.ControlledEntity;
+import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.Identity;
 import org.apache.cloudstack.api.InternalIdentity;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.EnumUtils;
 
+import java.util.Arrays;
 import java.util.Date;
+import java.util.stream.Collectors;
 
 public interface Account extends ControlledEntity, InternalIdentity, Identity {
 
@@ -67,13 +71,39 @@ public interface Account extends ControlledEntity, InternalIdentity, Identity {
             return types[type];
         }
 
-        public static Type getFromValue(String type){
-            if (StringUtils.isNumeric(type)) {
-                int inputOrdinal = Integer.parseInt(type);
-                return getFromValue(inputOrdinal);
+        /**
+         * Reads the account type given to an API parameter, as an ordinal ("1") or a name ("admin", case-insensitive).
+         * Returns null when no value is given, and throws when the value is not a valid type.
+         */
+        public static Type getFromParameter(String value) {
+            if (StringUtils.isBlank(value)) {
+                return null;
             }
 
-            return EnumUtils.getEnumIgnoreCase(Account.Type.class, type);
+            Type type = null;
+            if (StringUtils.isNumeric(value)) {
+                try {
+                    type = getFromValue(Integer.parseInt(value));
+                } catch (NumberFormatException e) {
+                    // Too large to be an ordinal; reported as an invalid value below.
+                }
+            } else {
+                type = EnumUtils.getEnumIgnoreCase(Type.class, value);
+            }
+
+            if (type == null || type == UNKNOWN) {
+                throw new InvalidParameterValueException(String.format("Invalid value [%s] for parameter [%s]. Valid values are: %s.",
+                        value, ApiConstants.ACCOUNT_TYPE, getValidParameterValues()));
+            }
+
+            return type;
+        }
+
+        private static String getValidParameterValues() {
+            return Arrays.stream(Type.values())
+                    .filter(type -> type != UNKNOWN)
+                    .map(type -> String.format("%d or %s", type.ordinal(), type.name()))
+                    .collect(Collectors.joining(", "));
         }
     }
 

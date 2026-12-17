@@ -73,6 +73,7 @@ public class LinkAccountToLdapCmd extends BaseCmd {
 
     @Override
     public void execute() throws ServerApiException {
+        Account.Type.getFromParameter(accountType);
         try {
             LinkAccountToLdapResponse response = _ldapManager.linkAccountToLdap(this);
             if (admin != null) {
@@ -138,7 +139,7 @@ public class LinkAccountToLdapCmd extends BaseCmd {
         if (accountType == null) {
             return RoleType.getAccountTypeByRole(roleService.findRole(roleId), null);
         }
-        return RoleType.getAccountTypeByRole(roleService.findRole(roleId), Account.Type.getFromValue(accountType));
+        return RoleType.getAccountTypeByRole(roleService.findRole(roleId), Account.Type.getFromParameter(accountType));
     }
 
     public Long getRoleId() {

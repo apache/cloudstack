@@ -26,29 +26,3 @@ CALL `cloud`.`IDEMPOTENT_DROP_COLUMN`('cloud_usage.account', 'default_zone_id');
 
 DELETE FROM `cloud`.`configuration` WHERE name='enable.ec2.api';
 DELETE FROM `cloud`.`configuration` WHERE name='enable.s3.api';
-
---- Change accounts `type` column from integer to string
-ALTER TABLE `cloud`.`account` MODIFY COLUMN `type` varchar(100) NOT NULL;
-ALTER TABLE `cloud`.`ldap_trust_map` MODIFY COLUMN `account_type` varchar(100) NOT NULL;
-ALTER TABLE `cloud_usage`.`account` MODIFY COLUMN `type` varchar(100) NOT NULL;
-
-UPDATE `cloud`.`account` account SET account.`type` = 'NORMAL' WHERE account.`type` = '0';
-UPDATE `cloud`.`account` account SET account.`type` = 'ADMIN' WHERE account.`type` = '1';
-UPDATE `cloud`.`account` account SET account.`type` = 'DOMAIN_ADMIN' WHERE account.`type` = '2';
-UPDATE `cloud`.`account` account SET account.`type` = 'RESOURCE_DOMAIN_ADMIN' WHERE account.`type` = '3';
-UPDATE `cloud`.`account` account SET account.`type` = 'READ_ONLY_ADMIN' WHERE account.`type` = '4';
-UPDATE `cloud`.`account` account SET account.`type` = 'PROJECT' WHERE account.`type` = '5';
-
-UPDATE `cloud`.`ldap_trust_map` account SET account.`account_type` = 'NORMAL' WHERE account.`type` = '0';
-UPDATE `cloud`.`ldap_trust_map` account SET account.`account_type` = 'ADMIN' WHERE account.`type` = '1';
-UPDATE `cloud`.`ldap_trust_map` account SET account.`account_type` = 'DOMAIN_ADMIN' WHERE account.`type` = '2';
-UPDATE `cloud`.`ldap_trust_map` account SET account.`account_type` = 'RESOURCE_DOMAIN_ADMIN' WHERE account.`type` = '3';
-UPDATE `cloud`.`ldap_trust_map` account SET account.`account_type` = 'READ_ONLY_ADMIN' WHERE account.`type` = '4';
-UPDATE `cloud`.`ldap_trust_map` account SET account.`account_type` = 'PROJECT' WHERE account.`type` = '5';
-
-UPDATE `cloud_usage`.`account` account SET account.`type` = 'NORMAL' WHERE account.`type` = '0';
-UPDATE `cloud_usage`.`account` account SET account.`type` = 'ADMIN' WHERE account.`type` = '1';
-UPDATE `cloud_usage`.`account` account SET account.`type` = 'DOMAIN_ADMIN' WHERE account.`type` = '2';
-UPDATE `cloud_usage`.`account` account SET account.`type` = 'RESOURCE_DOMAIN_ADMIN' WHERE account.`type` = '3';
-UPDATE `cloud_usage`.`account` account SET account.`type` = 'READ_ONLY_ADMIN' WHERE account.`type` = '4';
-UPDATE `cloud_usage`.`account` account SET account.`type` = 'PROJECT' WHERE account.`type` = '5';

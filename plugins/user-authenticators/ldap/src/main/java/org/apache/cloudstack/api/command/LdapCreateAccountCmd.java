@@ -107,7 +107,7 @@ public class LdapCreateAccountCmd extends BaseCmd {
         if (accountType == null) {
             return RoleType.getAccountTypeByRole(roleService.findRole(roleId), null);
         }
-        return RoleType.getAccountTypeByRole(roleService.findRole(roleId), Account.Type.getFromValue(accountType));
+        return RoleType.getAccountTypeByRole(roleService.findRole(roleId), Account.Type.getFromParameter(accountType));
     }
 
     public Long getRoleId() {

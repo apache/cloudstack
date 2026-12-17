@@ -54,6 +54,10 @@ public class LoginCmdResponse extends AuthenticationCmdResponse {
     @Param(description = "The Account type (admin, domain-admin, read-only-admin, user)")
     private String type;
 
+    @SerializedName(value = ApiConstants.ACCOUNT_TYPE_NAME)
+    @Param(description = "The Account type name (NORMAL, ADMIN, DOMAIN_ADMIN, RESOURCE_DOMAIN_ADMIN, READ_ONLY_ADMIN, PROJECT)")
+    private String accountTypeName;
+
     @SerializedName(value = ApiConstants.TIMEZONE)
     @Param(description = "User time zone")
     private String timeZone;
@@ -156,6 +160,14 @@ public class LoginCmdResponse extends AuthenticationCmdResponse {
 
     public void setType(String type) {
         this.type = type;
+    }
+
+    public String getAccountTypeName() {
+        return accountTypeName;
+    }
+
+    public void setAccountTypeName(String accountTypeName) {
+        this.accountTypeName = accountTypeName;
     }
 
     public String getTimeZone() {

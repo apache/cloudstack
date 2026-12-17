@@ -75,7 +75,7 @@ public class ListUsersCmd extends BaseListAccountResourcesCmd implements UserCmd
     /////////////////////////////////////////////////////
 
     public Account.Type getAccountType() {
-        return Account.Type.getFromValue(accountType);
+        return Account.Type.getFromParameter(accountType);
     }
 
     public Long getId() {

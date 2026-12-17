@@ -23,10 +23,10 @@ INSERT INTO `cloud`.`domain` (id, uuid, name, parent, path, owner) VALUES
 
 -- Add system and admin accounts
 INSERT INTO `cloud`.`account` (id, uuid, account_name, type, domain_id, state) VALUES
-            (1, UUID(), 'system', 'ADMIN', 1, 'enabled');
+            (1, UUID(), 'system', 1, 1, 'enabled');
 
 INSERT INTO `cloud`.`account` (id, uuid, account_name, type, domain_id, state) VALUES
-            (2, UUID(), 'admin', 'ADMIN', 1, 'enabled');
+            (2, UUID(), 'admin', 1, 1, 'enabled');
 
 -- Add system user
 INSERT INTO `cloud`.`user` (id, uuid, username, password, account_id, firstname,

@@ -45,4 +45,4 @@ FROM
     cloud_usage.quota_account
         INNER JOIN cloud.account ON (cloud.account.id = cloud_usage.quota_account.account_id)
         INNER JOIN cloud.domain ON (cloud.domain.id = cloud.account.domain_id)
-        LEFT JOIN cloud.projects ON (cloud.account.type = 5 AND cloud.account.id = cloud.projects.project_account_id);
+        LEFT JOIN cloud.projects ON (cloud.account.type = 'PROJECT' AND cloud.account.id = cloud.projects.project_account_id);

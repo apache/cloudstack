@@ -110,7 +110,7 @@ public class CreateAccountCmd extends BaseCmd {
     }
 
     public Account.Type getAccountType() {
-        return RoleType.getAccountTypeByRole(roleService.findRole(roleId), Account.Type.getFromValue(accountType));
+        return RoleType.getAccountTypeByRole(roleService.findRole(roleId), Account.Type.getFromParameter(accountType));
     }
 
     public Long getRoleId() {

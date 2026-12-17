@@ -80,12 +80,13 @@ public class LinkDomainToLdapCmd extends BaseCmd {
     }
 
     public Account.Type getAccountType() {
-        return Account.Type.getFromValue(accountType);
+        return Account.Type.getFromParameter(accountType);
     }
 
 
     @Override
     public void execute() throws ServerApiException {
+        Account.Type.getFromParameter(accountType);
         try {
             LinkDomainToLdapResponse response = _ldapManager.linkDomainToLdap(this);
             if(admin!=null) {

@@ -17,6 +17,7 @@
 
 package org.apache.cloudstack.api.command;
 
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.user.Account;
 import com.cloud.user.AccountService;
 import com.cloud.user.DomainService;
@@ -34,9 +35,14 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -107,5 +113,17 @@ public class LinkAccountToLdapCmdTest implements LdapConfigurationChanger {
 
         setHiddenField(linkAccountToLdapCmd, "type", "OU");
         assertEquals("OU", linkAccountToLdapCmd.getType());
+    }
+
+    @Test
+    public void executeWithInvalidAccountTypeThrowsParameterError() throws Exception {
+        setHiddenField(linkAccountToLdapCmd, "accountType", "foo");
+        try {
+            linkAccountToLdapCmd.execute();
+            fail("Expected an InvalidParameterValueException");
+        } catch (InvalidParameterValueException e) {
+            assertTrue(e.getMessage().contains("[foo]"));
+        }
+        verify(ldapManager, never()).linkAccountToLdap(any());
     }
 }
