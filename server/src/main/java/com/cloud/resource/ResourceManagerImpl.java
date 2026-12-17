@@ -2476,6 +2476,31 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
         return filterHostsBasedOnStorageAccessGroups(allHosts, storageAccessGroups);
     }
 
+    @Override
+    public List<Long> getEligibleUpHostIdsInZoneForStorageConnection(DataStore dataStore, long zoneId, HypervisorType hypervisorType) {
+        List<Long> allHostIds = _hostDao.listIdsForUpByZoneAndHypervisor(zoneId, hypervisorType);
+        if (CollectionUtils.isEmpty(allHostIds)) {
+            return new ArrayList<>();
+        }
+
+        List<String> storageAccessGroups = _storagePoolAccessGroupMapDao.getStorageAccessGroups(dataStore.getId());
+        return filterHostIdsBasedOnStorageAccessGroups(allHostIds, storageAccessGroups);
+    }
+
+    protected List<Long> filterHostIdsBasedOnStorageAccessGroups(List<Long> allHostIds, List<String> storageAccessGroups) {
+        if (CollectionUtils.isEmpty(storageAccessGroups)) {
+            return allHostIds;
+        }
+        List<Long> hostIdsToConnect = new ArrayList<>();
+        for (Long hostId : allHostIds) {
+            List<String> storageAccessGroupsOnHost = Arrays.asList(_storageMgr.getStorageAccessGroups(null, null, null, hostId));
+            if (!Collections.disjoint(storageAccessGroupsOnHost, storageAccessGroups)) {
+                hostIdsToConnect.add(hostId);
+            }
+        }
+        return hostIdsToConnect;
+    }
+
     protected void checkIfAllHostsInUse(List<String> sagsToDelete, Long clusterId, Long podId, Long zoneId) {
         if (CollectionUtils.isEmpty(sagsToDelete)) {
             return;

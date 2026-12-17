@@ -1334,6 +1334,11 @@ public class HostDaoImpl extends GenericDaoBase<HostVO, Long> implements HostDao
     }
 
     @Override
+    public List<Long> listIdsForUpByZoneAndHypervisor(Long zoneId, HypervisorType hypervisorType) {
+        return listIdsBy(Type.Routing, Status.Up, null, hypervisorType, zoneId, null, null);
+    }
+
+    @Override
     public List<HostVO> findByClusterIdAndEncryptionSupport(Long clusterId) {
         SearchBuilder<DetailVO> hostCapabilitySearch = _detailsDao.createSearchBuilder();
         DetailVO tagEntity = hostCapabilitySearch.entity();
