@@ -562,7 +562,7 @@ public class ExtensionsManagerImpl extends ManagerBase implements ExtensionsMana
             return;
         }
         ConcurrentHashMap<Long, Future<Void>> futures = new ConcurrentHashMap<>();
-        ExecutorService executorService = Executors.newFixedThreadPool(3, new NamedThreadFactory("ExtensionHostUpdateWorker"));
+        ExecutorService executorService = Executors.newFixedThreadPool(3, new NamedThreadFactory("ExtensionHostUpdateWorker", true));
         for (Long hostId : hostIds) {
             futures.put(hostId, executorService.submit(() -> {
                 ExtensionRoutingUpdateCommand cmd = new ExtensionRoutingUpdateCommand(extension, remove);

@@ -44,6 +44,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import org.apache.cloudstack.annotation.dao.AnnotationDao;
 import org.apache.cloudstack.api.ResponseObject;
+import org.apache.cloudstack.api.response.AsyncJobResponse;
 import org.apache.cloudstack.api.response.AutoScaleVmGroupResponse;
 import org.apache.cloudstack.api.response.AutoScaleVmProfileResponse;
 import org.apache.cloudstack.api.response.ConsoleSessionResponse;
@@ -59,10 +60,12 @@ import org.apache.cloudstack.api.response.UnmanagedInstanceResponse;
 import org.apache.cloudstack.api.response.UsageRecordResponse;
 import org.apache.cloudstack.api.response.TrafficTypeResponse;
 import org.apache.cloudstack.context.CallContext;
+import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
 import org.apache.cloudstack.usage.UsageService;
 import org.apache.cloudstack.vm.UnmanagedInstanceTO;
 
 import com.cloud.api.query.dao.UserVmJoinDao;
+import com.cloud.api.query.vo.AsyncJobJoinVO;
 import com.cloud.capacity.Capacity;
 import com.cloud.configuration.Resource;
 import com.cloud.domain.DomainVO;
@@ -887,6 +890,25 @@ public class ApiResponseHelperTest {
 
             verify(ipResponse).setIsSystem(true);
             verify(ipResponse, Mockito.never()).setVirtualMachineId(Mockito.anyString());
+        }
+    }
+
+    @Test
+    public void createAsyncJobResponseReturnsTheTraceIdStoredWithTheJob() {
+        AsyncJobVO job = new AsyncJobVO();
+        job.setContextJson("{\"traceid\":\"request-trace\",\"traceparent\":\"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\"}");
+        AsyncJobJoinVO view = new AsyncJobJoinVO();
+        try (MockedStatic<ApiDBUtils> ignored = Mockito.mockStatic(ApiDBUtils.class)) {
+            when(ApiDBUtils.newAsyncJobView(job)).thenReturn(view);
+            when(ApiDBUtils.newAsyncJobResponse(view)).thenReturn(new AsyncJobResponse());
+
+            assertEquals("4bf92f3577b34da6a3ce929d0e0e4736", apiResponseHelper.createAsyncJobResponse(job).getTraceId());
+
+            job.setContextJson("{\"traceid\":\"request-trace\"}");
+            assertEquals("request-trace", apiResponseHelper.createAsyncJobResponse(job).getTraceId());
+
+            job.setContextJson(null);
+            assertNull(apiResponseHelper.createAsyncJobResponse(job).getTraceId());
         }
     }
 }

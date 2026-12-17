@@ -82,6 +82,11 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import javax.servlet.http.HttpSession;
 
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
+import io.opentelemetry.api.trace.TraceFlags;
+import io.opentelemetry.api.trace.TraceState;
+
 
 @RunWith(MockitoJUnitRunner.class)
 public class ApiServletTest {
@@ -915,5 +920,51 @@ public class ApiServletTest {
             }
         }
         Assert.assertEquals("Expected START, END and access records", 3, boundaries);
+    }
+
+    private static Span sampledSpan() {
+        Span span = Mockito.mock(Span.class);
+        Mockito.when(span.getSpanContext()).thenReturn(SpanContext.create("0af7651916cd43dd8448eb211c80319c",
+                "b7ad6b7169203331", TraceFlags.getSampled(), TraceState.getDefault()));
+        return span;
+    }
+
+    @Test
+    public void nameRequestSpanUsesTheKnownCommand() {
+        Mockito.doReturn(Object.class).when(apiServer).getCmdClass("deployVirtualMachine");
+        Span span = sampledSpan();
+        servlet.nameRequestSpan(span, "post", "deployVirtualMachine");
+        Mockito.verify(span).updateName("POST /client/api deployVirtualMachine");
+    }
+
+    @Test
+    public void nameRequestSpanUsesLoginAuthenticators() {
+        Span span = sampledSpan();
+        servlet.nameRequestSpan(span, "POST", "login");
+        Mockito.verify(span).updateName("POST /client/api login");
+    }
+
+    @Test
+    public void nameRequestSpanKeepsTheNameForUnknownCommands() {
+        Mockito.when(authManager.getAPIAuthenticator("noSuchCommand1")).thenReturn(null);
+        Span span = sampledSpan();
+        servlet.nameRequestSpan(span, "GET", "noSuchCommand1");
+        servlet.nameRequestSpan(span, "GET", null);
+        Mockito.verify(span, Mockito.never()).updateName(Mockito.anyString());
+    }
+
+    @Test
+    public void nameRequestSpanDoesNothingWithoutASpan() {
+        Span span = Span.getInvalid();
+        servlet.nameRequestSpan(span, "GET", "listZones");
+        Mockito.verifyNoInteractions(apiServer);
+    }
+
+    @Test
+    public void nameRequestSpanBoundsTheMethod() {
+        Mockito.doReturn(Object.class).when(apiServer).getCmdClass("listZones");
+        Span span = sampledSpan();
+        servlet.nameRequestSpan(span, "PROPFIND", "listZones");
+        Mockito.verify(span).updateName("HTTP /client/api listZones");
     }
 }
