@@ -757,4 +757,20 @@ public class LibvirtVMDefTest extends TestCase {
         assertEquals(DiskDef.DiskBus.SATA, cdrom.getBusType());
         assertEquals("sdf", cdrom.getDiskLabel());
     }
+
+    @Test
+    public void testEmptyIsoDiskDefHasCacheNone() {
+        DiskDef cdrom = new DiskDef();
+        cdrom.defISODisk(null, 3, false, DiskDef.DiskType.FILE);
+
+        assertTrue(cdrom.toString().contains("<driver name='qemu' type='raw' cache='none' />"));
+    }
+
+    @Test
+    public void testLoadedIsoDiskDefHasCacheNone() {
+        DiskDef cdrom = new DiskDef();
+        cdrom.defISODisk("/mnt/pool/configdrive/i-2-3-VM.iso", 5, false, DiskDef.DiskType.FILE);
+
+        assertTrue(cdrom.toString().contains("<driver name='qemu' type='raw' cache='none' />"));
+    }
 }
