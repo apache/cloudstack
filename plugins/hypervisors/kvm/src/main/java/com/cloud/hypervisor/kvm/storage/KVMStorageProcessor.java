@@ -177,18 +177,17 @@ public class KVMStorageProcessor implements StorageProcessor {
     private String _manageSnapshotPath;
     private int _cmdsTimeout;
 
+    /** librados reports a missing object as -ENOENT. */
+    private static final int RBD_ENOENT = -2;
+
     private static final String MANAGE_SNAPSTHOT_CREATE_OPTION = "-c";
     private static final String NAME_OPTION = "-n";
-    private static final String CEPH_MON_HOST = "mon_host";
-    private static final String CEPH_AUTH_KEY = "key";
-    private static final String CEPH_CLIENT_MOUNT_TIMEOUT = "client_mount_timeout";
-    private static final String CEPH_DEFAULT_MOUNT_TIMEOUT = "30";
 
     // libvirt < 10.1.0 has an object apply-order bug (fixed in 10.1.0) that breaks hot-plug of an encrypted
     // blockdev: on attach the disk is opened before its LUKS secret object is defined, so the attach fails with
     // "No secret with id '...-format-encryption-secret0'". Booting a VM from an encrypted disk is unaffected (the
     // QEMU command line resolves all -object before -blockdev). See qemuBlockStorageSourceAttachApply() in libvirt.
-    private static final long MIN_LIBVIRT_VERSION_FOR_RBD_ENCRYPTED_HOTPLUG = 10001000L; // libvirt 10.1.0
+    public static final long MIN_LIBVIRT_VERSION_FOR_RBD_ENCRYPTED_HOTPLUG = 10001000L; // libvirt 10.1.0
     /**
      * Time interval before rechecking virsh commands
      */
@@ -423,7 +422,8 @@ public class KVMStorageProcessor implements StorageProcessor {
                     StoragePoolType.Linstor,
                     StoragePoolType.FiberChannel,
                     StoragePoolType.CLVM,
-                    StoragePoolType.NVMeTCP).contains(primaryPool.getType())) {
+                    StoragePoolType.NVMeTCP,
+                        StoragePoolType.OntapiSCSI).contains(primaryPool.getType())) {
                     newTemplate.setFormat(ImageFormat.RAW);
                 } else {
                     newTemplate.setFormat(ImageFormat.QCOW2);
@@ -664,7 +664,8 @@ public class KVMStorageProcessor implements StorageProcessor {
 
             final KVMPhysicalDisk volume = secondaryStoragePool.getPhysicalDisk(srcVolumeName);
 
-            volume.setFormat(PhysicalDiskFormat.valueOf(srcFormat.toString()));
+            // the file tells the format: a volume from RBD or CLVM is RAW, but its copy on secondary storage is qcow2
+            volume.setFormat(srcVolumeName.endsWith(".qcow2") ? PhysicalDiskFormat.QCOW2 : PhysicalDiskFormat.valueOf(srcFormat.toString()));
             volume.setDispName(srcVol.getName());
             volume.setVmName(srcVol.getVmName());
 
@@ -714,10 +715,14 @@ public class KVMStorageProcessor implements StorageProcessor {
         final String secondaryStorageUrl = nfsStore.getUrl();
         KVMStoragePool secondaryStoragePool = null;
 
+        boolean srcConnected = false;
         try {
             final String volumeName = UUID.randomUUID().toString();
 
             final String destVolumeName = volumeName + "." + ImageFormat.QCOW2.getFileExtension();
+            // connect: a detached source volume may have no device yet on shared pools
+            srcConnected = storagePoolMgr.connectPhysicalDisk(
+                    primaryStore.getPoolType(), primaryStore.getUuid(), srcVolumePath, null);
             final KVMPhysicalDisk volume = storagePoolMgr.getPhysicalDisk(primaryStore.getPoolType(), primaryStore.getUuid(), srcVolumePath);
             volume.setFormat(PhysicalDiskFormat.valueOf(srcFormat.toString()));
 
@@ -736,6 +741,9 @@ public class KVMStorageProcessor implements StorageProcessor {
         } finally {
             srcVol.clearPassphrase();
             destVol.clearPassphrase();
+            if (srcConnected) {
+                storagePoolMgr.disconnectPhysicalDisk(primaryStore.getPoolType(), primaryStore.getUuid(), srcVolumePath);
+            }
             if (secondaryStoragePool != null) {
                 storagePoolMgr.deleteStoragePool(secondaryStoragePool.getType(), secondaryStoragePool.getUuid());
             }
@@ -1817,7 +1825,7 @@ public class KVMStorageProcessor implements StorageProcessor {
         if (poolType == StoragePoolType.RBD
                 && resource.getHypervisorLibvirtVersion() < MIN_LIBVIRT_VERSION_FOR_RBD_ENCRYPTED_HOTPLUG) {
             throw new CloudRuntimeException("Libvirt version 10.1.0 required to attach an encrypted RBD volume to a running VM, but version "
-                    + resource.getHypervisorLibvirtVersion() + " detected. Booting a VM from an encrypted RBD disk is not affected.");
+                    + LibvirtComputingResource.prettyVersion(resource.getHypervisorLibvirtVersion()) + " detected. Booting a VM from an encrypted RBD disk is not affected.");
         }
     }
 
@@ -1932,8 +1940,12 @@ public class KVMStorageProcessor implements StorageProcessor {
      * Create full clone volume from VM snapshot
      */
     protected KVMPhysicalDisk createFullCloneVolume(MigrationOptions migrationOptions, VolumeObjectTO volume, KVMStoragePool primaryPool, PhysicalDiskFormat format) {
-            logger.debug("For VM migration with full-clone volume: Creating empty stub disk for source disk " + migrationOptions.getSrcVolumeUuid() + " and size: " + toHumanReadableSize(volume.getSize()) + " and format: " + format);
-        return primaryPool.createPhysicalDisk(volume.getUuid(), format, volume.getProvisioningType(), volume.getSize(), volume.getPassphrase());
+        // The Instance sees the size of the volume on every pool type: an encrypted volume is created with room for its
+        // encryption header, on RBD as on a file based pool. So the declared size is the size of the source disk, which
+        // the host creating the destination may not even reach (a local pool, or a pool of another cluster).
+        long size = volume.getSize();
+        logger.debug("For VM migration with full-clone volume: Creating empty stub disk for source disk " + migrationOptions.getSrcVolumeUuid() + " and size: " + toHumanReadableSize(size) + " and format: " + format);
+        return primaryPool.createPhysicalDisk(volume.getUuid(), format, volume.getProvisioningType(), size, volume.getPassphrase());
     }
 
     @Override
@@ -2103,7 +2115,15 @@ public class KVMStorageProcessor implements StorageProcessor {
             String diskPath = disk.getPath();
             String snapshotPath = diskPath + File.separator + snapshotName;
             SnapshotObjectTO newSnapshot = new SnapshotObjectTO();
-            if (DomainInfo.DomainState.VIR_DOMAIN_RUNNING.equals(state) && !primaryPool.isExternalSnapshot()) {
+            boolean isClvmNgIncremental = primaryPool.getType() == StoragePoolType.CLVM_NG && snapshotTO.isKvmIncrementalSnapshot();
+            if (isClvmNgIncremental && secondaryPool == null) {
+                String errorMsg = String.format("Incremental snapshots for CLVM_NG require secondary storage. " +
+                        "Please configure secondary storage or disable incremental snapshots for volume [%s].", volume.getName());
+                logger.error(errorMsg);
+                return new CreateObjectAnswer(errorMsg);
+            }
+            boolean isLiveClvmNgIncremental = isClvmNgIncremental && (DomainInfo.DomainState.VIR_DOMAIN_RUNNING.equals(state) || DomainInfo.DomainState.VIR_DOMAIN_PAUSED.equals(state));
+            if ((DomainInfo.DomainState.VIR_DOMAIN_RUNNING.equals(state) && !primaryPool.isExternalSnapshot()) || isLiveClvmNgIncremental) {
                 if (snapshotTO.isKvmIncrementalSnapshot()) {
                     newSnapshot = takeIncrementalVolumeSnapshotOfRunningVm(snapshotTO, primaryPool, secondaryPool, imageStoreTo != null ? imageStoreTo.getUrl() : null, snapshotName, volume, vm, conn, cmd.getWait());
                 } else {
@@ -2117,13 +2137,7 @@ public class KVMStorageProcessor implements StorageProcessor {
                         newSnapshot.setPhysicalSize(snapshotSize);
                     }
                 } else if (primaryPool.getType() == StoragePoolType.CLVM || primaryPool.getType() == StoragePoolType.CLVM_NG) {
-                    if (primaryPool.getType() == StoragePoolType.CLVM_NG && snapshotTO.isKvmIncrementalSnapshot()) {
-                        if (secondaryPool == null) {
-                            String errorMsg = String.format("Incremental snapshots for CLVM_NG require secondary storage. " +
-                                    "Please configure secondary storage or disable incremental snapshots for volume [%s].", volume.getName());
-                            logger.error(errorMsg);
-                            return new CreateObjectAnswer(errorMsg);
-                        }
+                    if (isClvmNgIncremental) {
                         logger.info("Taking incremental snapshot of CLVM_NG volume [{}] using QCOW2 backup to secondary storage.", volume.getName());
                         newSnapshot = takeIncrementalVolumeSnapshotOfStoppedVm(snapshotTO, primaryPool, secondaryPool,
                                 imageStoreTo.getUrl(), snapshotName, volume, conn, cmd.getWait());
@@ -2626,6 +2640,7 @@ public class KVMStorageProcessor implements StorageProcessor {
         } finally {
             closeRbdImage(rbd, image, disk.getName());
             destroyRadosIoCtx(r, io, disk.getName());
+            shutDownRados(r);
         }
         return snapshotSize;
     }
@@ -2918,13 +2933,12 @@ public class KVMStorageProcessor implements StorageProcessor {
     }
 
     protected Rados radosConnect(final KVMStoragePool primaryPool) throws RadosException {
-        Rados r = new Rados(primaryPool.getAuthUserName());
-        r.confSet(CEPH_MON_HOST, primaryPool.getSourceHost() + ":" + primaryPool.getSourcePort());
-        r.confSet(CEPH_AUTH_KEY, primaryPool.getAuthSecret());
-        r.confSet(CEPH_CLIENT_MOUNT_TIMEOUT, CEPH_DEFAULT_MOUNT_TIMEOUT);
-        r.connect();
-        logger.debug("Successfully connected to Ceph cluster at " + r.confGet(CEPH_MON_HOST));
-        return r;
+        return LibvirtStorageAdaptor.connectToCeph(primaryPool);
+    }
+
+    /** Releases a RADOS cluster handle if it was opened; never throws. */
+    protected void shutDownRados(Rados r) {
+        CephUtil.shutDownQuietly(r);
     }
 
     /**
@@ -3135,11 +3149,7 @@ public class KVMStorageProcessor implements StorageProcessor {
 
         try {
 
-            r = new Rados(srcPool.getAuthUserName());
-            r.confSet("mon_host", srcPool.getSourceHost() + ":" + srcPool.getSourcePort());
-            r.confSet("key", srcPool.getAuthSecret());
-            r.confSet("client_mount_timeout", "30");
-            r.connect();
+            r = radosConnect(srcPool);
 
             io = r.ioCtxCreate(srcPool.getSourceDir());
             rbd = new Rbd(io);
@@ -3179,6 +3189,7 @@ public class KVMStorageProcessor implements StorageProcessor {
             unprotectRbdSnapshot(srcImage, snapshotName, snapProtected);
             closeRbdImage(rbd, srcImage, volume.getName());
             destroyRadosIoCtx(r, io, snapshotName);
+            shutDownRados(r);
         }
 
         return disk;
@@ -3198,25 +3209,52 @@ public class KVMStorageProcessor implements StorageProcessor {
             if (primaryPool.getType() == StoragePoolType.RBD) {
                 KVMPhysicalDisk disk = storagePoolMgr.getPhysicalDisk(primaryStore.getPoolType(), primaryStore.getUuid(), volume.getPath());
                 snapshotFullName = disk.getName() + "@" + snapshotName;
-                Rados r = radosConnect(primaryPool);
-                IoCTX io = r.ioCtxCreate(primaryPool.getSourceDir());
-                Rbd rbd = new Rbd(io);
-                RbdImage image = rbd.open(disk.getName());
+                Rados r = null;
+                IoCTX io = null;
+                Rbd rbd = null;
+                RbdImage image = null;
                 try {
-                    logger.info("Attempting to remove RBD snapshot " + snapshotFullName);
-                    if (image.snapIsProtected(snapshotName)) {
-                        logger.debug("Unprotecting RBD snapshot " + snapshotFullName);
-                        image.snapUnprotect(snapshotName);
+                    /*
+                     * Opening the image stays outside the inner catch. A failure here means the snapshot was
+                     * not removed, and it has to reach the caller rather than be logged and reported as a
+                     * successful delete.
+                     */
+                    r = radosConnect(primaryPool);
+                    io = r.ioCtxCreate(primaryPool.getSourceDir());
+                    rbd = new Rbd(io);
+                    image = rbd.open(disk.getName());
+
+                    try {
+                        logger.info("Attempting to remove RBD snapshot " + snapshotFullName);
+                        if (image.snapIsProtected(snapshotName)) {
+                            logger.debug("Unprotecting RBD snapshot " + snapshotFullName);
+                            image.snapUnprotect(snapshotName);
+                        }
+                        image.snapRemove(snapshotName);
+                        logger.info("Snapshot " + snapshotFullName + " successfully removed from " +
+                                primaryPool.getType().toString() + "  pool.");
+                    } catch (RbdException e) {
+                        if (e.getReturnValue() == RBD_ENOENT) {
+                            /*
+                             * Already gone. A delete whose end state is "the snapshot is not there" has
+                             * succeeded, and failing here would break a retried delete.
+                             */
+                            logger.info("RBD snapshot " + snapshotFullName + " was already gone.");
+                        } else {
+                            /*
+                             * Anything else means the snapshot is still on the cluster. Reporting success
+                             * would drop the record while it keeps pinning space, and one left protected
+                             * also blocks removal of its parent volume.
+                             */
+                            logger.error("Failed to remove snapshot " + snapshotFullName + ", with exception: " + e.toString() +
+                                ", RBD error: " + ErrorCode.getErrorMessage(e.getReturnValue()));
+                            throw e;
+                        }
                     }
-                    image.snapRemove(snapshotName);
-                    logger.info("Snapshot " + snapshotFullName + " successfully removed from " +
-                            primaryPool.getType().toString() + "  pool.");
-                } catch (RbdException e) {
-                    logger.error("Failed to remove snapshot " + snapshotFullName + ", with exception: " + e.toString() +
-                        ", RBD error: " + ErrorCode.getErrorMessage(e.getReturnValue()));
                 } finally {
-                    rbd.close(image);
-                    r.ioCtxDestroy(io);
+                    closeRbdImage(rbd, image, disk.getName());
+                    destroyRadosIoCtx(r, io, snapshotFullName);
+                    shutDownRados(r);
                 }
 
             } else if (storagePoolTypesToDeleteSnapshotFile.contains(primaryPool.getType())) {
@@ -3399,6 +3437,16 @@ public class KVMStorageProcessor implements StorageProcessor {
         return new DirectDownloadAnswer(true, template.getSize(), template.getName());
     }
 
+    /**
+     * CLVM and CLVM_NG volumes are named after the logical volume, without a file extension. The name of an RBD image
+     * survives an online migration to a file based pool, where the block copy writes a qcow2 file, so a ".raw"
+     * extension would outlive the format it names.
+     */
+    protected String generateVolumeName(StoragePoolType poolType, ImageFormat format) {
+        String volumeName = UUID.randomUUID().toString();
+        return ClvmPoolManager.isClvmPoolType(poolType) || StoragePoolType.RBD.equals(poolType) ? volumeName : volumeName + "." + format.getFileExtension();
+    }
+
     @Override
     public Answer copyVolumeFromPrimaryToPrimary(CopyCommand cmd) {
         final DataTO srcData = cmd.getSrcTO();
@@ -3452,8 +3500,7 @@ public class KVMStorageProcessor implements StorageProcessor {
             } else {
                 PhysicalDiskFormat destPoolDefaultFormat = destPool.getDefaultFormat();
                 destFormat = getFormat(destPoolDefaultFormat);
-                final String volumeName = UUID.randomUUID().toString();
-                destVolumeName = volumeName + "." + destFormat.getFileExtension();
+                destVolumeName = generateVolumeName(destPrimaryStore.getPoolType(), destFormat);
 
                 // Update path in the command for reconciliation
                 if (StringUtils.isBlank(destVolumePath)) {
@@ -3496,7 +3543,8 @@ public class KVMStorageProcessor implements StorageProcessor {
             newVol.setPath(path);
             ImageFormat newVolumeFormat = getFormat(newVolume.getFormat());
             newVol.setFormat(newVolumeFormat);
-            newVol.setEncryptFormat(destVol.getEncryptFormat());
+            // an encrypted volume copied to another kind of pool is encrypted differently (librbd LUKS2 on RBD, qemu LUKS otherwise)
+            newVol.setEncryptFormat(newVolume.getQemuEncryptFormat() != null ? newVolume.getQemuEncryptFormat().toString() : destVol.getEncryptFormat());
             return new CopyCmdAnswer(newVol);
         } catch (final CloudRuntimeException e) {
             logger.debug("Failed to copyVolumeFromPrimaryToPrimary: ", e);
@@ -3522,7 +3570,8 @@ public class KVMStorageProcessor implements StorageProcessor {
                 StoragePoolType.Linstor,
                 StoragePoolType.FiberChannel,
                 StoragePoolType.CLVM,
-                StoragePoolType.NVMeTCP).contains(poolType)) {
+                StoragePoolType.NVMeTCP,
+                StoragePoolType.OntapiSCSI).contains(poolType)) {
             return ImageFormat.RAW;
         } else {
             return ImageFormat.QCOW2;
