@@ -22,8 +22,12 @@ import com.cloud.utils.Pair;
 import com.cloud.utils.UriUtils;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.script.Script;
+import com.cloud.utils.storage.QCOW2Utils;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.List;
@@ -84,56 +88,100 @@ public class NfsDirectTemplateDownloader extends DirectTemplateDownloaderImpl {
 
     @Override
     public Pair<Boolean, String> downloadTemplate() {
-        String mountSrcUuid = UUID.randomUUID().toString();
-        String mountPoint = "/mnt/" + mountSrcUuid;
+        String mountPoint = "/mnt/" + UUID.randomUUID();
 
-        // Build each command from discrete arguments (no shell) so srcHost/srcPath cannot be
-        // interpreted as shell metacharacters even if they slip past validation. "--" separates
-        // options from positional arguments so a value cannot be mistaken for an option.
-        File mountDir = new File(mountPoint);
-        if (!mountDir.exists() && !mountDir.mkdirs()) {
-            throw new CloudRuntimeException("Failed to create mount point " + mountPoint);
-        }
-
-        // NFS can only mount an exported directory, never an individual file, so mount the
-        // parent directory of srcPath and copy the filename relative to the mount point.
-        int lastSlash = srcPath.lastIndexOf('/');
-        String parentPath = lastSlash > 0 ? srcPath.substring(0, lastSlash) : "/";
-        String fileName = srcPath.substring(lastSlash + 1);
-
-        Script mount = new Script("mount", logger);
-        mount.add("-t", "nfs");
-        mount.add("--");
-        mount.add(srcHost + ":" + parentPath);
-        mount.add(mountPoint);
-        String result = mount.execute();
-        if (result != null) {
-            throw new CloudRuntimeException(String.format("Failed to mount NFS source %s:%s : %s", srcHost, parentPath, result));
-        }
-
+        mount(mountPoint);
         try {
             String downloadDir = getDestPoolPath() + File.separator + getDirectDownloadTempPath(getTemplateId());
             setDownloadedFilePath(downloadDir + File.separator + getTemporaryFileName());
 
             Script copy = new Script("cp", logger);
             copy.add("--");
-            copy.add(mountPoint + "/" + fileName);
+            copy.add(mountPoint + "/" + getFileName());
             copy.add(getDownloadedFilePath());
             String copyResult = copy.execute();
             if (copyResult != null) {
                 throw new CloudRuntimeException(String.format("Failed to copy template from NFS source %s:%s : %s", srcHost, srcPath, copyResult));
             }
         } finally {
-            Script umount = new Script("umount", logger);
-            umount.add("--");
-            umount.add(mountPoint);
-            String umountResult = umount.execute();
-            if (umountResult != null) {
-                logger.warn(String.format("Failed to unmount %s : %s", mountPoint, umountResult));
-            }
+            unmount(mountPoint);
         }
 
         return new Pair<>(true, getDownloadedFilePath());
+    }
+
+    @Override
+    public Long getRemoteFileSize(String url, String format) {
+        String mountPoint = "/mnt/" + UUID.randomUUID();
+
+        boolean mounted = false;
+        try {
+            mount(mountPoint);
+            mounted = true;
+
+            File file = new File(mountPoint + "/" + getFileName());
+            if (!file.exists()) {
+                logger.error(String.format("NFS source %s:%s not found while obtaining its size", srcHost, srcPath));
+                return null;
+            }
+            if ("qcow2".equalsIgnoreCase(format)) {
+                try (InputStream in = new FileInputStream(file)) {
+                    return QCOW2Utils.getVirtualSize(in, UriUtils.isUrlForCompressedFile(getFileName()));
+                } catch (IOException e) {
+                    logger.error(String.format("Failed to read the qcow2 virtual size of %s:%s : %s", srcHost, srcPath, e.getMessage()));
+                    return null;
+                }
+            }
+            return file.length();
+        } catch (CloudRuntimeException e) {
+            logger.error(String.format("Cannot obtain the size of %s : %s", url, e.getMessage()));
+            return null;
+        } finally {
+            if (mounted) {
+                unmount(mountPoint);
+            }
+        }
+    }
+
+    private String getParentDir() {
+        // NFS can only mount an exported directory, never an individual file, so mount the
+        // parent directory of srcPath and address the file relative to the mount point.
+        int lastSlash = srcPath.lastIndexOf('/');
+        return lastSlash > 0 ? srcPath.substring(0, lastSlash) : "/";
+    }
+
+    private String getFileName() {
+        return srcPath.substring(srcPath.lastIndexOf('/') + 1);
+    }
+
+    private void mount(String mountPoint) {
+        File mountDir = new File(mountPoint);
+        if (!mountDir.exists() && !mountDir.mkdirs()) {
+            throw new CloudRuntimeException("Failed to create mount point " + mountPoint);
+        }
+
+        // Build each command from discrete arguments (no shell) so srcHost/srcPath cannot be
+        // interpreted as shell metacharacters even if they slip past validation. "--" separates
+        // options from positional arguments so a value cannot be mistaken for an option.
+        Script mount = new Script("mount", logger);
+        mount.add("-t", "nfs");
+        mount.add("--");
+        mount.add(srcHost + ":" + getParentDir());
+        mount.add(mountPoint);
+        String result = mount.execute();
+        if (result != null) {
+            throw new CloudRuntimeException(String.format("Failed to mount NFS source %s:%s : %s", srcHost, getParentDir(), result));
+        }
+    }
+
+    private void unmount(String mountPoint) {
+        Script umount = new Script("umount", logger);
+        umount.add("--");
+        umount.add(mountPoint);
+        String umountResult = umount.execute();
+        if (umountResult != null) {
+            logger.warn(String.format("Failed to unmount %s : %s", mountPoint, umountResult));
+        }
     }
 
     @Override
@@ -145,11 +193,6 @@ public class NfsDirectTemplateDownloader extends DirectTemplateDownloaderImpl {
             logger.error(String.format("Cannot check URL %s is reachable due to: %s", url, e.getMessage()), e);
             return false;
         }
-    }
-
-    @Override
-    public Long getRemoteFileSize(String url, String format) {
-        return null;
     }
 
     @Override

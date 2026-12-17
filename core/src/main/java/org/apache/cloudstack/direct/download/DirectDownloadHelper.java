@@ -80,14 +80,15 @@ public class DirectDownloadHelper {
     }
 
     private static DirectTemplateDownloader getCheckerDownloader(String url, Integer connectTimeout, Integer connectionRequestTimeout, Integer socketTimeout, boolean followRedirects) {
-        if (url.toLowerCase().startsWith("https:")) {
-            return new HttpsDirectTemplateDownloader(url, connectTimeout, connectionRequestTimeout, socketTimeout, followRedirects);
-        } else if (url.toLowerCase().startsWith("http:")) {
-            return new HttpDirectTemplateDownloader(url, connectTimeout, socketTimeout, followRedirects);
-        } else if (url.toLowerCase().startsWith("nfs:")) {
-            return new NfsDirectTemplateDownloader(url);
-        } else if (url.toLowerCase().endsWith(".metalink")) {
+        String lowerUrl = url.toLowerCase();
+        if (lowerUrl.endsWith(".metalink") && (lowerUrl.startsWith("http:") || lowerUrl.startsWith("https:"))) {
             return new MetalinkDirectTemplateDownloader(url, connectTimeout, socketTimeout, followRedirects);
+        } else if (lowerUrl.startsWith("https:")) {
+            return new HttpsDirectTemplateDownloader(url, connectTimeout, connectionRequestTimeout, socketTimeout, followRedirects);
+        } else if (lowerUrl.startsWith("http:")) {
+            return new HttpDirectTemplateDownloader(url, connectTimeout, socketTimeout, followRedirects);
+        } else if (lowerUrl.startsWith("nfs:")) {
+            return new NfsDirectTemplateDownloader(url);
         } else {
             throw new CloudRuntimeException(String.format("Cannot find a download checker for url: %s", url));
         }
