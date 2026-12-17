@@ -17,6 +17,7 @@
 package org.apache.cloudstack.network.tungsten.resource;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
@@ -1460,5 +1461,33 @@ public class TungstenResourceTest {
         final List<N> list = new ArrayList<>(Arrays.asList(values));
 
         return invocation -> list;
+    }
+
+    private static final String SECRET = "Sup3rS3cr3t";
+
+    /**
+     * Calls configure with only the parameters read before {@code missing} (and the password), and checks that the
+     * {@link ConfigurationException} names nothing from the parameter map.
+     */
+    private void assertConfigureFailsWithoutLeakingParams(TungstenResource resource, List<String> keysInOrder, String missing) {
+        Map<String, Object> params = new HashMap<>();
+        params.put("password", SECRET);
+        for (String key : keysInOrder.subList(0, keysInOrder.indexOf(missing))) {
+            params.put(key, "password".equals(key) ? SECRET : key + "-value");
+        }
+        params.remove(missing);
+
+        ConfigurationException e = assertThrows(ConfigurationException.class, () -> resource.configure("test", params));
+
+        assertFalse(e.getMessage().contains(SECRET));
+        assertFalse(e.getMessage().contains("-value"));
+    }
+
+    @Test
+    public void testConfigureMissingParamsDoNotLeakCredentials() {
+        List<String> keys = Arrays.asList("name", "guid", "zoneId", "hostname", "port", "vrouterPort", "introspectPort");
+        for (String missing : keys.subList(3, keys.size())) {
+            assertConfigureFailsWithoutLeakingParams(new TungstenResource(), keys, missing);
+        }
     }
 }

@@ -32,6 +32,9 @@ import org.apache.cloudstack.agent.api.DeleteNetrisVpcCommand;
 import org.apache.cloudstack.agent.api.ReleaseNatIpCommand;
 import org.apache.cloudstack.agent.api.SetupNetrisPublicRangeCommand;
 import org.apache.cloudstack.service.NetrisApiClient;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
+
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -43,7 +46,11 @@ import org.mockito.MockitoAnnotations;
 import org.mockito.Spy;
 
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+
+import javax.naming.ConfigurationException;
 
 public class NetrisResourceTest {
 
@@ -137,5 +144,33 @@ public class NetrisResourceTest {
         Mockito.when(netrisApiClient.releaseNatIp(releaseNatIpCommand)).thenReturn(value);
         Mockito.when(netrisApiClient.createOrUpdateLbRule(createOrUpdateNetrisLoadBalancerRuleCommand)).thenReturn(value);
         Mockito.when(netrisApiClient.deleteLbRule(deleteNetrisLoadBalancerRuleCommand)).thenReturn(value);
+    }
+
+    private static final String SECRET = "Sup3rS3cr3t";
+
+    /**
+     * Calls configure with only the parameters read before {@code missing} (and the password), and checks that the
+     * {@link ConfigurationException} names nothing from the parameter map.
+     */
+    private void assertConfigureFailsWithoutLeakingParams(NetrisResource resource, List<String> keysInOrder, String missing) {
+        Map<String, Object> params = new HashMap<>();
+        params.put("password", SECRET);
+        for (String key : keysInOrder.subList(0, keysInOrder.indexOf(missing))) {
+            params.put(key, "password".equals(key) ? SECRET : key + "-value");
+        }
+        params.remove(missing);
+
+        ConfigurationException e = assertThrows(ConfigurationException.class, () -> resource.configure("test", params));
+
+        assertFalse(e.getMessage().contains(SECRET));
+        assertFalse(e.getMessage().contains("-value"));
+    }
+
+    @Test
+    public void testConfigureMissingParamsDoNotLeakCredentials() {
+        List<String> keys = Arrays.asList("url", "username", "password");
+        for (String missing : keys) {
+            assertConfigureFailsWithoutLeakingParams(new NetrisResource(), keys, missing);
+        }
     }
 }
