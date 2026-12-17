@@ -202,6 +202,8 @@ public class ApiResponseHelperTest {
 
     static long autoScaleUserId = 7L;
 
+    private static final long NETWORK_ID = 10L;
+
     @BeforeEach
     public void injectMocks() {
         helper = new ApiResponseHelper();
