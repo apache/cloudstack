@@ -113,6 +113,9 @@ import java.util.Map;
 
 public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements RoutedIpv4Manager {
 
+    // The Linux TCP MD5 key limit (TCP_MD5SIG_MAXKEYLEN)
+    private static final int MAX_BGP_PEER_PASSWORD_LENGTH = 80;
+
     @Inject
     DataCenterIpv4GuestSubnetDao dataCenterIpv4GuestSubnetDao;
     @Inject
@@ -1048,6 +1051,9 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
         Map<String, String> detailsStr = createBgpPeerCmd.getDetails();
 
         checkIfRoutedNetworkVpcEnabled(zoneId);
+        if (password != null) {
+            validateBgpPeerPassword(password);
+        }
 
         if (ObjectUtils.allNull(ip4Address, ip6Address)) {
             throw new InvalidParameterValueException("At least one of IPv4 and IPv6 address must be specified.");
@@ -1190,6 +1196,10 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
         boolean isAsNumberChanged = (newAsNumber != null) && !newAsNumber.equals(bgpPeerVO.getAsNumber());
         boolean isIp4AddressChanged = StringUtils.isNotBlank(newIp4Address) && !newIp4Address.equals(bgpPeerVO.getIp4Address());
         boolean isIp6AddressChanged = StringUtils.isNotBlank(newIp6Address) && !newIp6Address.equals(bgpPeerVO.getIp6Address());
+
+        if (password != null) {
+            validateBgpPeerPassword(password);
+        }
 
         if (newAsNumber == null) {
             newAsNumber = bgpPeerVO.getAsNumber();
@@ -1493,6 +1503,15 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
         }
 
         return networkDao.findById(network.getId());
+    }
+
+    @Override
+    public void validateBgpPeerPassword(String password) {
+        if (password.isEmpty() || password.length() > MAX_BGP_PEER_PASSWORD_LENGTH
+                || !StringUtils.isAsciiPrintable(password) || StringUtils.containsWhitespace(password)) {
+            throw new InvalidParameterValueException(String.format(
+                    "The BGP peer password must be 1 to %d printable ASCII characters with no spaces.", MAX_BGP_PEER_PASSWORD_LENGTH));
+        }
     }
 
     @Override
