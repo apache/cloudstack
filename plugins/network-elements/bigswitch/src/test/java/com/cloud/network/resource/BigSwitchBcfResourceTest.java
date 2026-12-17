@@ -20,6 +20,7 @@
 package com.cloud.network.resource;
 
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
@@ -29,7 +30,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.Collections;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -428,4 +431,32 @@ public class BigSwitchBcfResourceTest {
         assertTrue(ans.getResult());
     }
 
+
+    private static final String SECRET = "Sup3rS3cr3t";
+
+    /**
+     * Calls configure with only the parameters read before {@code missing} (and the password), and checks that the
+     * {@link ConfigurationException} names nothing from the parameter map.
+     */
+    private void assertConfigureFailsWithoutLeakingParams(BigSwitchBcfResource resource, List<String> keysInOrder, String missing) {
+        Map<String, Object> params = new HashMap<>();
+        params.put("password", SECRET);
+        for (String key : keysInOrder.subList(0, keysInOrder.indexOf(missing))) {
+            params.put(key, "password".equals(key) ? SECRET : key + "-value");
+        }
+        params.remove(missing);
+
+        ConfigurationException e = assertThrows(ConfigurationException.class, () -> resource.configure("test", params));
+
+        assertFalse(e.getMessage().contains(SECRET));
+        assertFalse(e.getMessage().contains("-value"));
+    }
+
+    @Test
+    public void resourceConfigureMissingParamsDoNotLeakCredentials() {
+        List<String> keys = Arrays.asList("name", "guid", "zoneId", "hostname", "username", "password");
+        for (String missing : keys.subList(3, keys.size())) {
+            assertConfigureFailsWithoutLeakingParams(new BigSwitchBcfResource(), keys, missing);
+        }
+    }
 }
