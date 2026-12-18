@@ -119,6 +119,26 @@ public class CloudInitUserDataProviderTest {
     }
 
     @Test
+    public void testAppendJinjaCloudConfigWithShellScriptTypesJinjaPart() {
+        String multipartUserData = provider.appendUserData(Base64.encodeBase64String(CLOUD_CONFIG_USERDATA.getBytes()),
+                Base64.encodeBase64String(SHELL_SCRIPT_USERDATA.getBytes()));
+        MimeMultipart mimeMultipart = getCheckedMultipartFromMultipartData(multipartUserData, 2);
+        boolean jinjaPartFound = false;
+        try {
+            for (int i = 0; i < mimeMultipart.getCount(); ++i) {
+                BodyPart bodyPart = mimeMultipart.getBodyPart(i);
+                if (bodyPart.getContentType().startsWith("text/jinja2")) {
+                    jinjaPartFound = true;
+                    Assert.assertEquals(CLOUD_CONFIG_USERDATA, provider.getBodyPartContentAsString(bodyPart));
+                }
+            }
+        } catch (MessagingException | IOException | CloudRuntimeException e) {
+            Assert.fail(String.format("Failed with exception, %s", e.getMessage()));
+        }
+        Assert.assertTrue("Expected a text/jinja2 part for jinja-headed cloud-config", jinjaPartFound);
+    }
+
+    @Test
     public void testAppendUserDataSecondWithoutHeader() {
         String userdataWithHeader = Base64.encodeBase64String(SHELL_SCRIPT_USERDATA1.getBytes());
         String bashScriptWithoutHeader = "echo \"without header\"";

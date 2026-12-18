@@ -5408,6 +5408,9 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
         String userdata = cmd.getCniConfig();
         final String params = cmd.getParams();
 
+        if (StringUtils.isBlank(userdata)) {
+            throw new InvalidParameterValueException("CNI configuration content (cniconfig) must not be empty");
+        }
         userdata = userDataManager.validateUserData(userdata, cmd.getHttpMethod());
 
         return createAndSaveUserData(name, userdata, params, owner, true);
