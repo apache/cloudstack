@@ -493,3 +493,7 @@ UPDATE `cloud`.`kms_hsm_profiles` SET name = 'Database Provider' WHERE protocol 
 DELETE p FROM `cloud`.`passphrase` p
     LEFT JOIN `cloud`.`volumes` v ON v.passphrase_id = p.id
 WHERE v.id IS NULL;
+
+-- oauth2.plugins is now an allow-list and keycloak is part of the default.
+-- Add keycloak only where the value is still the old default, so values set by admins are kept.
+UPDATE `cloud`.`configuration` SET `value` = 'google,github,keycloak' WHERE `name` = 'oauth2.plugins' AND `value` = 'google,github';
