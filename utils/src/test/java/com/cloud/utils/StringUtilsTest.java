@@ -411,4 +411,11 @@ public class StringUtilsTest {
         assertFalse(StringUtils.isSensitiveCommandParameter("addAnnotation", "value"));
         assertFalse(StringUtils.isSensitiveCommandParameter(null, "value"));
     }
+
+    @Test
+    public void testToNullSafeString() {
+        assertEquals("null", StringUtils.toNullSafeString(null));
+        assertEquals("value", StringUtils.toNullSafeString("value"));
+        assertEquals("", StringUtils.toNullSafeString(""));
+    }
 }
