@@ -25,11 +25,13 @@ import com.cloud.utils.component.AdapterBase;
 import com.cloud.utils.component.ComponentLifecycle;
 import com.cloud.utils.component.SystemIntegrityChecker;
 import com.cloud.utils.exception.CloudRuntimeException;
-import com.cloud.utils.net.MacAddress;
 
+/**
+ * Holds the management server ID for use by other CloudStack components
+ */
 public class ManagementServerNode extends AdapterBase implements SystemIntegrityChecker {
 
-    private static final long s_nodeId = MacAddress.getMacAddress().toLong();
+    private static Long s_nodeId;
 
     public ManagementServerNode() {
         setRunLevel(ComponentLifecycle.RUN_LEVEL_FRAMEWORK_BOOTSTRAP);
@@ -37,22 +39,36 @@ public class ManagementServerNode extends AdapterBase implements SystemIntegrity
 
     @Override
     public void check() {
-        if (s_nodeId <= 0) {
+        if (getManagementServerId() <= 0) {
             throw new CloudRuntimeException("Unable to get the management server node id");
         }
     }
 
-    public static long getManagementServerId() {
+    /**
+     * Returns the ID loaded during startup
+     */
+    public static synchronized long getManagementServerId() {
+        if (s_nodeId == null) {
+            throw new CloudRuntimeException("Management server ID has not been initialized; start ManagementServerNode first");
+        }
         return s_nodeId;
     }
 
+    /**
+     * Loads and checks the ID before other components use it
+     */
     @Override
     public boolean start() {
-        try {
-            check();
-        } catch (Exception e) {
-            logger.error("System integrity check exception", e);
-            System.exit(1);
+        synchronized (ManagementServerNode.class) {
+            try {
+                if (s_nodeId == null) {
+                    s_nodeId = ManagementServerId.get();
+                }
+                check();
+            } catch (Exception e) {
+                logger.error("Unable to initialize the management server ID", e);
+                throw new CloudRuntimeException("Unable to initialize the management server ID", e);
+            }
         }
         return true;
     }
