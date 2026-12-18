@@ -17,10 +17,12 @@
 package com.cloud.kubernetes.cluster.actionworkers;
 
 import java.io.BufferedWriter;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -33,6 +35,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
+import java.util.zip.GZIPOutputStream;
 
 import javax.inject.Inject;
 
@@ -84,6 +87,7 @@ import com.cloud.dc.VlanVO;
 import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.dc.dao.VlanDao;
 import com.cloud.exception.InsufficientAddressCapacityException;
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.ResourceAllocationException;
 import com.cloud.exception.ResourceUnavailableException;
 import com.cloud.hypervisor.Hypervisor;
@@ -379,6 +383,9 @@ public class KubernetesClusterActionWorker {
         if (e == null) {
             throw new CloudRuntimeException(message);
         }
+        if (e instanceof InvalidParameterValueException && StringUtils.isNotBlank(e.getMessage()) && !message.contains(e.getMessage())) {
+            throw new CloudRuntimeException(String.format("%s: %s", message, e.getMessage()), e);
+        }
         throw new CloudRuntimeException(message, e);
     }
 
@@ -392,6 +399,131 @@ public class KubernetesClusterActionWorker {
 
     protected void logAndThrow(final Level logLevel, final String message, final Exception ex) throws CloudRuntimeException {
         logTransitStateAndThrow(logLevel, message, null, null, ex);
+    }
+
+    protected void validateNodeUserDataLength(final String base64UserData, final KubernetesClusterNodeType nodeType) {
+        int maxLength = UserDataManager.VM_USERDATA_MAX_LENGTH.value();
+        if (base64UserData.length() > maxLength) {
+            throw new InvalidParameterValueException(String.format("User data for %s node of Kubernetes cluster %s is %d bytes after base64 encoding, over %s (%d). Raise %s.",
+                    nodeType.name().toLowerCase(), kubernetesCluster.getName(), base64UserData.length(), UserDataManager.VM_USERDATA_MAX_LENGTH_STRING, maxLength,
+                    UserDataManager.VM_USERDATA_MAX_LENGTH_STRING));
+        }
+    }
+
+    /**
+     * Base64 user data of a node, with the literal content of its write_files entries encoded as gz+b64 where that is
+     * shorter. The node scripts shrink to about a third, which keeps the node user data under
+     * vm.userdata.max.length; certificates and keys barely compress.
+     */
+    protected static String encodeNodeUserData(final String cloudConfig) {
+        return Base64.encodeBase64String(compressWriteFilesContent(cloudConfig).getBytes(com.cloud.utils.StringUtils.getPreferredCharset()));
+    }
+
+    /**
+     * Replaces each "content: |" block of an entry in the top-level write_files list with "encoding: gz+b64" and the
+     * block's value, gzipped and base64 encoded, when that is shorter. A block that holds a jinja delimiter is left
+     * for cloud-init to render, and an entry that already sets its encoding is left as it is. Nothing outside
+     * write_files changes, nor any other block scalar, such as a script in runcmd that writes YAML itself.
+     */
+    static String compressWriteFilesContent(final String cloudConfig) {
+        List<String> lines = Arrays.asList(cloudConfig.split("\n", -1));
+        List<String> result = new ArrayList<>(lines.size());
+        boolean inWriteFiles = false;
+        int i = 0;
+        while (i < lines.size()) {
+            String line = lines.get(i);
+            int keyIndent = indentOf(line);
+            String text = line.substring(keyIndent);
+            if (keyIndent == 0 && !text.isEmpty() && !text.startsWith("-") && !text.startsWith("#") && !text.startsWith("{")) {
+                inWriteFiles = text.equals("write_files:");
+            }
+            int end = i + 1;
+            while (end < lines.size() && (lines.get(end).isBlank() || indentOf(lines.get(end)) > keyIndent)) {
+                end++;
+            }
+            if (!inWriteFiles || !text.equals("content: |")) {
+                // the whole block of any other block scalar is kept, so that a line in it is never taken for a key
+                boolean blockScalar = text.matches("(- )?[^\\s:#]+:\\s+[|>].*");
+                List<String> kept = blockScalar ? lines.subList(i, end) : lines.subList(i, i + 1);
+                result.addAll(kept);
+                i += kept.size();
+                continue;
+            }
+            String content = getLiteralBlockValue(lines.subList(i + 1, end));
+            String key = line.substring(0, keyIndent);
+            String encoded = content == null || hasEncodingKey(lines, i, end, keyIndent) ? null : gzipBase64(content);
+            String compressed = encoded == null ? null : key + "encoding: gz+b64\n" + key + "content: " + encoded;
+            if (compressed != null && compressed.length() < String.join("\n", lines.subList(i, end)).length()) {
+                result.add(compressed);
+            } else {
+                result.addAll(lines.subList(i, end));
+            }
+            i = end;
+        }
+        return String.join("\n", result);
+    }
+
+    private static int indentOf(final String line) {
+        int indent = 0;
+        while (indent < line.length() && line.charAt(indent) == ' ') {
+            indent++;
+        }
+        return indent;
+    }
+
+    /** The value of a literal block scalar with clip chomping, or null if it is empty or holds a jinja delimiter */
+    private static String getLiteralBlockValue(final List<String> block) {
+        int last = block.size() - 1;
+        while (last >= 0 && block.get(last).isBlank()) {
+            last--;
+        }
+        if (last < 0) {
+            return null;
+        }
+        int indent = indentOf(block.stream().filter(l -> !l.isBlank()).findFirst().orElse(""));
+        // left to cloud-init: line breaks YAML would normalize, and whitespace-only lines that carry content
+        if (block.stream().anyMatch(l -> l.indexOf('\r') >= 0 || (l.isBlank() && l.length() > indent))) {
+            return null;
+        }
+        StringBuilder value = new StringBuilder();
+        for (String l : block.subList(0, last + 1)) {
+            if (!l.isBlank() && indentOf(l) < indent) {
+                return null;
+            }
+            value.append(l.length() > indent ? l.substring(indent) : "").append('\n');
+        }
+        String content = value.toString();
+        return content.contains("{{") || content.contains("{%") || content.contains("{#") ? null : content;
+    }
+
+    /** Whether the write_files entry around the content key at line contentLine already has an encoding key */
+    private static boolean hasEncodingKey(final List<String> lines, final int contentLine, final int blockEnd, final int keyIndent) {
+        int j = contentLine - 1;
+        for (; j >= 0 && (lines.get(j).isBlank() || indentOf(lines.get(j)) >= keyIndent); j--) {
+            if (lines.get(j).startsWith("encoding:", keyIndent)) {
+                return true;
+            }
+        }
+        // the entry's first key, on its "- " line
+        if (j >= 0 && keyIndent >= 2 && lines.get(j).startsWith("- encoding:", keyIndent - 2)) {
+            return true;
+        }
+        for (j = blockEnd; j < lines.size() && (lines.get(j).isBlank() || indentOf(lines.get(j)) >= keyIndent); j++) {
+            if (lines.get(j).startsWith("encoding:", keyIndent)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String gzipBase64(final String content) {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(bytes)) {
+            gzip.write(content.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            throw new CloudRuntimeException("Failed to compress the node user data", e);
+        }
+        return Base64.encodeBase64String(bytes.toByteArray());
     }
 
     protected File getManagementServerSshPublicKeyFile() {
