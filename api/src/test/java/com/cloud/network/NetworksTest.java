@@ -128,15 +128,9 @@ public class NetworksTest {
         String uri1 = "https://1";
         String uri2 = "bla:0";
         BroadcastDomainType type = BroadcastDomainType.getTypeOf(uri1);
-        try {
-            /* URI result = */BroadcastDomainType.fromString(uri1);
-        } catch (CloudRuntimeException e) {
-            Assert.assertEquals("unexpected parameter exception", "string 'https://1' has an unknown BroadcastDomainType.", e.getMessage());
-        }
-        try {
-            /* URI result = */BroadcastDomainType.fromString(uri2);
-        } catch (CloudRuntimeException e) {
-            Assert.assertEquals("unexpected parameter exception", "string 'bla:0' has an unknown BroadcastDomainType.", e.getMessage());
-        }
+        CloudRuntimeException e1 = Assert.assertThrows(CloudRuntimeException.class, () -> BroadcastDomainType.fromString(uri1));
+        Assert.assertEquals("unexpected parameter exception", "string 'https://1' has an unknown BroadcastDomainType.", e1.getMessage());
+        CloudRuntimeException e2 = Assert.assertThrows(CloudRuntimeException.class, () -> BroadcastDomainType.fromString(uri2));
+        Assert.assertEquals("unexpected parameter exception", "string 'bla:0' has an unknown BroadcastDomainType.", e2.getMessage());
     }
 }
