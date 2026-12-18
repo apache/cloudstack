@@ -624,6 +624,9 @@ public class NetworkMigrationManagerImpl implements NetworkMigrationManager {
         List<NicDetailVO> nicDetails = _nicDetailsDao.listDetails(originalNicId);
 
         for (NicDetailVO nicDetail : nicDetails) {
+            if (NetworkOrchestrationService.NIC_DETAIL_RELEASED_BROADCAST_URI.equals(nicDetail.getName())) {
+                continue;
+            }
             _nicDetailsDao.persist(new NicDetailVO(dstNicId, nicDetail.getName(), nicDetail.getValue(), nicDetail.isDisplay()));
         }
     }

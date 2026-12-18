@@ -247,6 +247,7 @@ import com.cloud.utils.net.NetUtils;
 import com.cloud.vm.DomainRouterVO;
 import com.cloud.vm.Nic;
 import com.cloud.vm.Nic.ReservationStrategy;
+import com.cloud.vm.NicDetailVO;
 import com.cloud.vm.NicExtraDhcpOptionVO;
 import com.cloud.vm.NicIpAlias;
 import com.cloud.vm.NicProfile;
@@ -262,6 +263,7 @@ import com.cloud.vm.VirtualMachineManager;
 import com.cloud.vm.VirtualMachineProfile;
 import com.cloud.vm.dao.DomainRouterDao;
 import com.cloud.vm.dao.NicDao;
+import com.cloud.vm.dao.NicDetailsDao;
 import com.cloud.vm.dao.NicExtraDhcpOptionDao;
 import com.cloud.vm.dao.NicIpAliasDao;
 import com.cloud.vm.dao.NicIpAliasVO;
@@ -308,6 +310,8 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
     NetworkDetailsDao networkDetailsDao;
     @Inject
     NicDao _nicDao;
+    @Inject
+    NicDetailsDao nicDetailsDao;
     @Inject
     RulesManager _rulesMgr;
     @Inject
@@ -2224,6 +2228,55 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         }
     }
 
+    private boolean isNetworkReadyForNicReconcile(final NetworkVO network) {
+        return network != null && (network.getState() == Network.State.Implemented || network.getState() == Network.State.Setup);
+    }
+
+    protected void saveReleasedBroadcastUri(final NicVO nic) {
+        if (nic.getBroadcastUri() != null) {
+            nicDetailsDao.addDetail(nic.getId(), NIC_DETAIL_RELEASED_BROADCAST_URI, nic.getBroadcastUri().toString(), false);
+        } else {
+            clearReleasedBroadcastUri(nic.getId());
+        }
+    }
+
+    protected void clearReleasedBroadcastUri(final long nicId) {
+        nicDetailsDao.removeDetail(nicId, NIC_DETAIL_RELEASED_BROADCAST_URI);
+    }
+
+    private boolean isNicOnReleasedNetworkVlan(final NicVO nic, final NetworkVO network) {
+        if (nic.getBroadcastUri() != null) {
+            return true;
+        }
+        final NicDetailVO released = nicDetailsDao.findDetail(nic.getId(), NIC_DETAIL_RELEASED_BROADCAST_URI);
+        return released != null && network.getBroadcastUri() != null && released.getValue().equals(network.getBroadcastUri().toString());
+    }
+
+    @Override
+    public void reconcileNicsForRunningVm(final VirtualMachineProfile vmProfile, final DeployDestination dest, final ReservationContext context) {
+        for (final NicVO nic : _nicDao.listByVmId(vmProfile.getId())) {
+            if (nic.getState() != Nic.State.Allocated) {
+                continue;
+            }
+            final NetworkVO network = _networksDao.findById(nic.getNetworkId());
+            if (!isNetworkReadyForNicReconcile(network) || !isNicOnReleasedNetworkVlan(nic, network)) {
+                logger.warn("Network ID={} is not Implemented or Setup, or was re-implemented on a different VLAN than NIC {} of Running Instance {} was released from, leaving the NIC Allocated; the Instance needs a stop/start to be re-plugged", nic.getNetworkId(), nic, vmProfile);
+                continue;
+            }
+            try {
+                final Pair<NetworkGuru, NetworkVO> implemented = implementNetwork(nic.getNetworkId(), dest, context);
+                if (implemented == null || implemented.first() == null) {
+                    logger.warn("Unable to implement Network ID={} to reconcile NIC {} of Running Instance {}", nic.getNetworkId(), nic, vmProfile);
+                    continue;
+                }
+                prepareNic(vmProfile, dest, context, nic.getId(), implemented.second());
+                logger.info("Re-reserved NIC {} of Running Instance {}", nic, vmProfile);
+            } catch (final Exception e) {
+                logger.warn("Failed to reconcile NIC {} of Running Instance {}", nic, vmProfile, e);
+            }
+        }
+    }
+
     @Override
     public NicProfile prepareNic(final VirtualMachineProfile vmProfile, final DeployDestination dest, final ReservationContext context, final long nicId, final Network network)
             throws InsufficientVirtualNetworkCapacityException, InsufficientAddressCapacityException, ConcurrentOperationException, InsufficientCapacityException,
@@ -2277,6 +2330,7 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
             setMtuDetailsInVRNic(networks, network, nic);
         }
         updateNic(nic, network, 1);
+        clearReleasedBroadcastUri(nic.getId());
 
         final List<Provider> providersToImplement = getNetworkProviders(network.getId());
         for (final NetworkElement element : networkElements) {
@@ -2566,6 +2620,7 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
                                 .isSecurityGroupSupportedInNetwork(network), _networkModel.getNetworkTag(vmProfile.getHypervisorType(), network));
                         if (guru.release(profile, vmProfile, nic.getReservationId())) {
                             logger.debug("The nic {} on {} was released according to {} by guru {}, now updating record.", nic, profile, vmProfile, guru);
+                            saveReleasedBroadcastUri(nic);
                             applyProfileToNicForRelease(nic, profile);
                             nic.setState(Nic.State.Allocated);
                             if (originalState == Nic.State.Reserved) {
@@ -2713,6 +2768,7 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
             _nicDao.update(nic.getId(), nic);
         }
         if (BooleanUtils.isNotTrue(preserveNics)) {
+            clearReleasedBroadcastUri(nic.getId());
             _nicDao.remove(nic.getId());
         }
 
@@ -2782,6 +2838,7 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
     public void removeNics(final VirtualMachineProfile vm) {
         final List<NicVO> nics = _nicDao.listByVmId(vm.getId());
         for (final NicVO nic : nics) {
+            clearReleasedBroadcastUri(nic.getId());
             _nicDao.remove(nic.getId());
         }
     }
