@@ -206,17 +206,20 @@ public class SnapshotObject implements SnapshotInfo {
 
     @Override
     public long getPhysicalSize() {
-        long physicalSize = 0;
-        for (DataStoreRole role : List.of(DataStoreRole.Image, DataStoreRole.Primary)) {
-            logger.trace("Retrieving snapshot [{}] size from {} storage.", snapshot.getUuid(), role);
-            SnapshotDataStoreVO snapshotStore = snapshotStoreDao.findByStoreSnapshot(role, store.getId(), snapshot.getId());
-            if (snapshotStore != null) {
-                return snapshotStore.getPhysicalSize();
+        if (DataStoreRole.Primary.equals(store.getRole())) {
+            // the reference on primary storage may be stale after the backup, so the backup size takes precedence
+            SnapshotDataStoreVO imageStore = snapshotStoreDao.findBySnapshotIdAndDataStoreRoleAndState(snapshot.getId(), DataStoreRole.Image, ObjectInDataStoreStateMachine.State.Ready);
+            if (imageStore != null) {
+                return imageStore.getPhysicalSize();
             }
-            logger.trace("Snapshot [{}] size not found on {} storage.", snapshot.getUuid(), role);
         }
-        logger.warn("Snapshot [{}] reference not found in any storage. There may be an inconsistency on the database.", snapshot.getUuid());
-        return physicalSize;
+        logger.trace("Retrieving snapshot [{}] size from {} storage.", snapshot.getUuid(), store.getRole());
+        SnapshotDataStoreVO snapshotStore = snapshotStoreDao.findByStoreSnapshot(store.getRole(), store.getId(), snapshot.getId());
+        if (snapshotStore != null) {
+            return snapshotStore.getPhysicalSize();
+        }
+        logger.warn("Snapshot [{}] reference not found in {} storage. There may be an inconsistency on the database.", snapshot.getUuid(), store.getRole());
+        return 0;
     }
 
     @Override

@@ -27,6 +27,8 @@ import org.apache.cloudstack.engine.subsystem.api.storage.ObjectInDataStoreState
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotService;
+import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
+import org.apache.cloudstack.storage.datastore.PrimaryDataStoreImpl;
 import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreVO;
 import org.junit.Assert;
@@ -35,9 +37,12 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import com.cloud.event.EventTypes;
+import com.cloud.event.UsageEventUtils;
 import com.cloud.storage.DataStoreRole;
 import com.cloud.storage.Snapshot;
 import com.cloud.storage.SnapshotVO;
@@ -321,5 +326,109 @@ public class DefaultSnapshotStrategyTest {
         Mockito.when(volumeVO.getDataCenterId()).thenReturn(100L);
         prepareMocksForIsSnapshotStoredOnSameZoneStoreForQCOW2VolumeTest(100L);
         Assert.assertTrue(defaultSnapshotStrategySpy.isSnapshotStoredOnSameZoneStoreForQCOW2Volume(snapshot, volumeVO));
+    }
+
+    private PrimaryDataStoreImpl mockPrimaryPool(Storage.StoragePoolType poolType, boolean managed) {
+        PrimaryDataStoreImpl pool = Mockito.mock(PrimaryDataStoreImpl.class);
+        Mockito.when(pool.getPoolType()).thenReturn(poolType);
+        Mockito.when(pool.isManaged()).thenReturn(managed);
+        return pool;
+    }
+
+    private void prepareSnapshotOnPrimary(PrimaryDataStoreImpl pool, Hypervisor.HypervisorType hypervisorType, String typeDescription) {
+        Mockito.when(snapshotInfo1Mock.getDataStore()).thenReturn(pool);
+        Mockito.when(snapshotInfo1Mock.getId()).thenReturn(1L);
+        VolumeInfo volumeInfo = Mockito.mock(VolumeInfo.class);
+        Mockito.when(volumeInfo.getHypervisorType()).thenReturn(hypervisorType);
+        Mockito.when(snapshotInfo1Mock.getBaseVolume()).thenReturn(volumeInfo);
+        Mockito.when(snapshotVoMock.getTypeDescription()).thenReturn(typeDescription);
+        Mockito.when(snapshotDaoMock.findById(1L)).thenReturn(snapshotVoMock);
+    }
+
+    @Test
+    public void testIsCopyOnPrimaryDeletedAfterBackupKvmNfs() {
+        prepareSnapshotOnPrimary(mockPrimaryPool(Storage.StoragePoolType.NetworkFilesystem, false), Hypervisor.HypervisorType.KVM, null);
+        Assert.assertTrue(defaultSnapshotStrategySpy.isCopyOnPrimaryDeletedAfterBackup(snapshotInfo1Mock));
+    }
+
+    @Test
+    public void testIsCopyOnPrimaryDeletedAfterBackupRbd() {
+        PrimaryDataStoreImpl pool = mockPrimaryPool(Storage.StoragePoolType.RBD, false);
+        Mockito.when(snapshotInfo1Mock.getDataStore()).thenReturn(pool);
+        Assert.assertFalse(defaultSnapshotStrategySpy.isCopyOnPrimaryDeletedAfterBackup(snapshotInfo1Mock));
+    }
+
+    @Test
+    public void testIsCopyOnPrimaryDeletedAfterBackupManagedPool() {
+        PrimaryDataStoreImpl pool = mockPrimaryPool(Storage.StoragePoolType.NetworkFilesystem, true);
+        Mockito.when(snapshotInfo1Mock.getDataStore()).thenReturn(pool);
+        Assert.assertFalse(defaultSnapshotStrategySpy.isCopyOnPrimaryDeletedAfterBackup(snapshotInfo1Mock));
+    }
+
+    @Test
+    public void testIsCopyOnPrimaryDeletedAfterBackupNotKvm() {
+        prepareSnapshotOnPrimary(mockPrimaryPool(Storage.StoragePoolType.NetworkFilesystem, false), Hypervisor.HypervisorType.XenServer, null);
+        Assert.assertFalse(defaultSnapshotStrategySpy.isCopyOnPrimaryDeletedAfterBackup(snapshotInfo1Mock));
+    }
+
+    @Test
+    public void testIsCopyOnPrimaryDeletedAfterBackupSnapshotFromInstanceSnapshot() {
+        prepareSnapshotOnPrimary(mockPrimaryPool(Storage.StoragePoolType.NetworkFilesystem, false), Hypervisor.HypervisorType.KVM, Snapshot.Type.FROM_GROUP.name());
+        Assert.assertFalse(defaultSnapshotStrategySpy.isCopyOnPrimaryDeletedAfterBackup(snapshotInfo1Mock));
+    }
+
+    @Test
+    public void testIsCopyOnPrimaryDeletedAfterBackupNotPrimaryDataStoreImpl() {
+        Mockito.when(snapshotInfo1Mock.getDataStore()).thenReturn(dataStoreMock);
+        Assert.assertFalse(defaultSnapshotStrategySpy.isCopyOnPrimaryDeletedAfterBackup(snapshotInfo1Mock));
+    }
+
+    private void prepareRemoveReference(boolean deleted, SnapshotDataStoreVO primaryRef, SnapshotDataStoreVO imageRef) {
+        Mockito.doReturn(deleted).when(defaultSnapshotStrategySpy).isCopyOnPrimaryDeletedAfterBackup(snapshotInfo1Mock);
+        if (!deleted) {
+            return;
+        }
+        Mockito.when(snapshotInfo1Mock.getDataStore()).thenReturn(dataStoreMock);
+        Mockito.when(snapshotInfo1Mock.getId()).thenReturn(1L);
+        Mockito.when(dataStoreMock.getRole()).thenReturn(DataStoreRole.Primary);
+        Mockito.when(dataStoreMock.getId()).thenReturn(2L);
+        Mockito.when(snapshotDataStoreDao.findByStoreSnapshot(DataStoreRole.Primary, 2L, 1L)).thenReturn(primaryRef);
+        if (primaryRef != null) {
+            Mockito.when(snapshotDataStoreDao.findBySnapshotIdAndDataStoreRoleAndState(1L, DataStoreRole.Image, ObjectInDataStoreStateMachine.State.Ready)).thenReturn(imageRef);
+        }
+    }
+
+    @Test
+    public void testRemoveReferenceOnPrimaryIfCopyDeletedRemovesRef() {
+        SnapshotDataStoreVO primaryRef = Mockito.mock(SnapshotDataStoreVO.class);
+        Mockito.when(primaryRef.getId()).thenReturn(10L);
+        prepareRemoveReference(true, primaryRef, Mockito.mock(SnapshotDataStoreVO.class));
+        try (MockedStatic<UsageEventUtils> usageEvents = Mockito.mockStatic(UsageEventUtils.class)) {
+            defaultSnapshotStrategySpy.removeReferenceOnPrimaryIfCopyDeleted(snapshotInfo1Mock);
+            Mockito.verify(snapshotDataStoreDao).remove(10L);
+            usageEvents.verify(() -> UsageEventUtils.publishUsageEvent(Mockito.eq(EventTypes.EVENT_SNAPSHOT_OFF_PRIMARY), Mockito.anyLong(), Mockito.anyLong(), Mockito.anyLong(),
+                    Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyLong(), Mockito.anyLong(), Mockito.any(), Mockito.any()));
+        }
+    }
+
+    @Test
+    public void testRemoveReferenceOnPrimaryIfCopyDeletedKeepsRefWithoutReadyImageRef() {
+        prepareRemoveReference(true, Mockito.mock(SnapshotDataStoreVO.class), null);
+        defaultSnapshotStrategySpy.removeReferenceOnPrimaryIfCopyDeleted(snapshotInfo1Mock);
+        Mockito.verify(snapshotDataStoreDao, Mockito.never()).remove(Mockito.anyLong());
+    }
+
+    @Test
+    public void testRemoveReferenceOnPrimaryIfCopyDeletedKeepsRefWhenCopyNotDeleted() {
+        prepareRemoveReference(false, null, null);
+        defaultSnapshotStrategySpy.removeReferenceOnPrimaryIfCopyDeleted(snapshotInfo1Mock);
+        Mockito.verify(snapshotDataStoreDao, Mockito.never()).remove(Mockito.anyLong());
+    }
+
+    @Test
+    public void testRemoveReferenceOnPrimaryIfCopyDeletedNoPrimaryRef() {
+        prepareRemoveReference(true, null, null);
+        defaultSnapshotStrategySpy.removeReferenceOnPrimaryIfCopyDeleted(snapshotInfo1Mock);
+        Mockito.verify(snapshotDataStoreDao, Mockito.never()).remove(Mockito.anyLong());
     }
 }
