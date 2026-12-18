@@ -1551,6 +1551,7 @@ public class ApiConstants {
     public static final String SCHEDULED_DATE = "scheduleddate";
     public static final String BACKUP_PROVIDER = "backupprovider";
     public static final String COMPRESS_ASYNC = "compressasync";
+    public static final String MAX_SCHEDULES = "maxschedules";
 
     public static final String PRIVATE_MULTIQUEUE_NUMBER = "privatemultiqueuenumber";
     public static final String PUBLIC_MULTIQUEUE_NUMBER = "publicmultiqueuenumber";
