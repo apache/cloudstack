@@ -918,14 +918,8 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
             CallContext.current().setEventResourceType(ApiCommandResourceType.Cluster);
             CallContext.current().setEventResourceId(cluster.getId());
 
-            String eventUuid = null;
-            EventVO event = eventDao.findById(drsPlan.getEventId());
-            if (event != null) {
-                eventUuid = event.getUuid();
-            }
-
             return new ClusterDrsPlanResponse(
-                    cluster.getUuid(), drsPlan, eventUuid, getResponseObjectForMigrations(migrations));
+                    cluster.getUuid(), drsPlan, getEventUuid(drsPlan), getResponseObjectForMigrations(migrations));
         } catch (ConfigurationException e) {
             throw new CloudRuntimeException("Unable to schedule DRS", e);
         }
@@ -1029,14 +1023,20 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
             clusterLock.releaseRef();
         }
 
-        String eventId = null;
-        if (drsPlan != null) {
-            EventVO event = eventDao.findById(drsPlan.getEventId());
-            eventId = event.getUuid();
-        }
-
         return new ClusterDrsPlanResponse(
-                cluster.getUuid(), drsPlan, eventId, getResponseObjectForMigrations(migrations));
+                cluster.getUuid(), drsPlan, getEventUuid(drsPlan), getResponseObjectForMigrations(migrations));
+    }
+
+    /**
+     * Returns the UUID of the event that recorded the given plan, or null when there is no plan or the event
+     * has already been purged (events and plans are cleaned up independently).
+     */
+    protected String getEventUuid(ClusterDrsPlan plan) {
+        if (plan == null) {
+            return null;
+        }
+        EventVO event = eventDao.findById(plan.getEventId());
+        return event == null ? null : event.getUuid();
     }
 
     @Override
@@ -1064,10 +1064,9 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
                 cluster = clusterDao.findById(plan.getClusterId());
             }
             List<ClusterDrsPlanMigrationVO> migrations = drsPlanMigrationDao.listByPlanId(plan.getId());
-            EventVO event = eventDao.findById(plan.getEventId());
 
             responseList.add(new ClusterDrsPlanResponse(
-                    cluster.getUuid(), plan, event.getUuid(), getResponseObjectForMigrations(migrations)));
+                    cluster.getUuid(), plan, getEventUuid(plan), getResponseObjectForMigrations(migrations)));
         }
 
         response.setResponses(responseList, result.second());
