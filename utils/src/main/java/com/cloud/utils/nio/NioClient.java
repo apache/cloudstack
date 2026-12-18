@@ -71,16 +71,17 @@ public class NioClient extends NioConnection {
             sslEngine.setUseClientMode(true);
             sslEngine.setEnabledProtocols(SSLUtils.getSupportedProtocols(sslEngine.getEnabledProtocols()));
             sslEngine.beginHandshake();
-            if (!Link.doHandshake(clientConnection, sslEngine, getSslHandshakeTimeout())) {
+            final Link link = new Link(serverAddress, this);
+            if (!Link.doHandshake(clientConnection, sslEngine, getSslHandshakeTimeout(), link)) {
                 throw new IOException(String.format("SSL Handshake failed while connecting to host: %s", hostLog));
             }
-            logger.info("SSL: Handshake done");
+            logger.info("SSL: Handshake done with {} protocol: {}, cipher suite: {}",
+                    serverAddress, sslEngine.getSession().getProtocol(), sslEngine.getSession().getCipherSuite());
 
-            final Link link = new Link(serverAddress, this);
-            link.setSSLEngine(sslEngine);
             final SelectionKey key = clientConnection.register(_selector, SelectionKey.OP_READ);
             link.setKey(key);
             key.attach(link);
+            readPendingData(link, key);
             // Notice we've already connected due to the handshake, so let's get the
             // remaining task done
             task = _factory.create(Task.Type.CONNECT, link, null);
