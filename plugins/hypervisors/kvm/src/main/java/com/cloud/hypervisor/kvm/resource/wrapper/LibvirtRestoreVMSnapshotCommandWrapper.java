@@ -68,7 +68,7 @@ public final class LibvirtRestoreVMSnapshotCommandWrapper extends CommandWrapper
             for (VMSnapshotTO snapshot: snapshots) {
                 VMSnapshotTO parent = snapshotAndParents.get(snapshot.getId());
                 String vmSnapshotXML = libvirtUtilitiesHelper.generateVMSnapshotXML(snapshot, parent, xmlDesc);
-                logger.debug("Restoring Instance Snapshot " + snapshot.getSnapshotName() + " on " + vmName + " with XML:\n " + LibvirtMigrateCommandWrapper.maskSensitiveInfoInXML(vmSnapshotXML));
+                logger.debug("Restoring Instance Snapshot {} on {} with XML:\n {}", snapshot::getSnapshotName, () -> vmName, () -> LibvirtMigrateCommandWrapper.maskSensitiveInfoInXML(vmSnapshotXML));
                 try {
                     int flags = 1; // VIR_DOMAIN_SNAPSHOT_CREATE_REDEFINE = 1
                     if (snapshot.getCurrent()) {

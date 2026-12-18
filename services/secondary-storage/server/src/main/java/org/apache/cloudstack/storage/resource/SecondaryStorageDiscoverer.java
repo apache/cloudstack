@@ -78,7 +78,7 @@ public class SecondaryStorageDiscoverer extends DiscovererBase implements Discov
         find(long dcId, Long podId, Long clusterId, URI uri, String username, String password, List<String> hostTags) {
         if (!uri.getScheme().equalsIgnoreCase("nfs") && !uri.getScheme().equalsIgnoreCase("cifs") && !uri.getScheme().equalsIgnoreCase("file") &&
             !uri.getScheme().equalsIgnoreCase("iso") && !uri.getScheme().equalsIgnoreCase("dummy")) {
-            logger.debug("It's not NFS or file or ISO, so not a secondary storage server: " + StringUtils.cleanString(uri.toString()));
+            logger.debug("It's not NFS or file or ISO, so not a secondary storage server: {}", () -> StringUtils.cleanString(uri.toString()));
             return null;
         }
 
@@ -116,7 +116,7 @@ public class SecondaryStorageDiscoverer extends DiscovererBase implements Discov
         script.add(mountStr, mntPoint);
         String result = script.execute();
         if (result != null && !result.contains("already mounted")) {
-            logger.warn("Unable to mount " + StringUtils.cleanString(uri.toString()) + " due to " + result);
+            logger.warn("Unable to mount {} due to {}", () -> StringUtils.cleanString(uri.toString()), () -> result);
             file.delete();
             return null;
         }
