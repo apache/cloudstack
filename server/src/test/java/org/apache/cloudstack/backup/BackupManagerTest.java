@@ -22,7 +22,9 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doNothing;
@@ -76,6 +78,7 @@ import org.apache.cloudstack.backup.dao.BackupScheduleDao;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.impl.ConfigDepotImpl;
+import org.apache.cloudstack.framework.jobs.AsyncJobDispatcher;
 import org.apache.cloudstack.framework.jobs.AsyncJobManager;
 import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
 import org.apache.cloudstack.reservation.ReservationVO;
@@ -84,6 +87,7 @@ import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 
 import com.cloud.alert.AlertManager;
+import com.cloud.api.ApiDispatcher;
 import com.cloud.api.query.dao.UserVmJoinDao;
 import com.cloud.api.query.vo.UserVmJoinVO;
 import com.cloud.capacity.CapacityVO;
@@ -121,6 +125,7 @@ import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.Account;
 import com.cloud.user.AccountManager;
+import com.cloud.user.AccountService;
 import com.cloud.user.AccountVO;
 import com.cloud.user.DomainManager;
 import com.cloud.user.ResourceLimitService;
@@ -129,6 +134,7 @@ import com.cloud.user.dao.AccountDao;
 import com.cloud.utils.DateUtil;
 import com.cloud.utils.Pair;
 import com.cloud.utils.StringUtils;
+import com.cloud.utils.component.ComponentContext;
 import com.cloud.utils.db.DbUtil;
 import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
@@ -2431,5 +2437,137 @@ public class BackupManagerTest {
         verify(backupDao, times(1)).findById(backupId);
         verify(vmInstanceDao, times(1)).findByIdIncludingRemoved(vmId);
         verify(volumeDao, times(1)).findByInstance(vmId);
+    }
+
+    private void runScheduleBackupsForVmState(VirtualMachine.State vmState, boolean expectSubmission) {
+        Long vmId = 1L;
+        Long zoneId = 2L;
+        Long scheduleId = 3L;
+        Long offeringId = 4L;
+        Long accountId = 5L;
+        Date now = new Date();
+
+        ReflectionTestUtils.setField(backupManager, "currentTimestamp", now);
+        ApiDispatcher apiDispatcherMock = mock(ApiDispatcher.class);
+        AsyncJobDispatcher asyncJobDispatcherMock = mock(AsyncJobDispatcher.class);
+        AccountService accountServiceMock = mock(AccountService.class);
+        Mockito.lenient().when(asyncJobDispatcherMock.getName()).thenReturn("ApiAsyncJobDispatcher");
+        ReflectionTestUtils.setField(backupManager, "apiDispatcher", apiDispatcherMock);
+        ReflectionTestUtils.setField(backupManager, "asyncJobDispatcher", asyncJobDispatcherMock);
+        ReflectionTestUtils.setField(backupManager, "accountService", accountServiceMock);
+
+        BackupScheduleVO schedule = mock(BackupScheduleVO.class);
+        when(schedule.getId()).thenReturn(scheduleId);
+        when(schedule.getVmId()).thenReturn(vmId);
+        when(schedule.getQuiesceVM()).thenReturn(null);
+
+        when(backupScheduleDao.getSchedulesToExecute(now)).thenReturn(List.of(schedule));
+        Mockito.lenient().when(backupScheduleDao.acquireInLockTable(scheduleId)).thenReturn(schedule);
+
+        when(vmInstanceDao.findById(vmId)).thenReturn(vmInstanceVOMock);
+        when(vmInstanceVOMock.getBackupOfferingId()).thenReturn(offeringId);
+        when(vmInstanceVOMock.getDataCenterId()).thenReturn(zoneId);
+        when(vmInstanceVOMock.getAccountId()).thenReturn(accountId);
+        Mockito.lenient().when(vmInstanceVOMock.getUuid()).thenReturn("vm-uuid");
+        when(vmInstanceVOMock.getState()).thenReturn(vmState);
+
+        overrideBackupFrameworkConfigValue();
+        when(backupOfferingDao.findById(offeringId)).thenReturn(backupOfferingVOMock);
+        when(backupOfferingVOMock.isUserDrivenBackupAllowed()).thenReturn(true);
+
+        when(accountServiceMock.getAccount(accountId)).thenReturn(accountVOMock);
+        when(accountVOMock.getState()).thenReturn(Account.State.ENABLED);
+
+        Mockito.lenient().when(asyncJobManager.submitAsyncJob(any(AsyncJobVO.class))).thenReturn(100L);
+
+        try (MockedStatic<ActionEventUtils> mockedActionEventUtils = Mockito.mockStatic(ActionEventUtils.class);
+             MockedStatic<ComponentContext> mockedComponentContext = Mockito.mockStatic(ComponentContext.class)) {
+            mockedActionEventUtils.when(() -> ActionEventUtils.onScheduledActionEvent(
+                    anyLong(), anyLong(), anyString(), anyString(), anyLong(), anyString(), anyBoolean(), anyLong()))
+                    .thenReturn(1L);
+            mockedComponentContext.when(() -> ComponentContext.inject(any(CreateBackupCmd.class)))
+                    .thenAnswer(invocation -> invocation.getArgument(0));
+
+            backupManager.scheduleBackups();
+        }
+
+        if (expectSubmission) {
+            verify(asyncJobManager, times(1)).submitAsyncJob(any(AsyncJobVO.class));
+        } else {
+            verify(asyncJobManager, never()).submitAsyncJob(any(AsyncJobVO.class));
+            verify(backupScheduleDao, never()).remove(scheduleId);
+        }
+    }
+
+    @Test
+    public void scheduleBackupsTestSkipsDestroyedVmAndKeepsSchedule() {
+        runScheduleBackupsForVmState(VirtualMachine.State.Destroyed, false);
+    }
+
+    @Test
+    public void scheduleBackupsTestSkipsExpungingVmAndKeepsSchedule() {
+        runScheduleBackupsForVmState(VirtualMachine.State.Expunging, false);
+    }
+
+    @Test
+    public void scheduleBackupsTestSubmitsJobForRunningVm() {
+        runScheduleBackupsForVmState(VirtualMachine.State.Running, true);
+    }
+
+    private void assertCreateBackupRejectedForVmState(VirtualMachine.State vmState) throws ResourceAllocationException {
+        Long vmId = 1L;
+        Long zoneId = 2L;
+        Long backupOfferingId = 4L;
+        Long accountId = 5L;
+        Long backupId = 6L;
+        long domainId = 101L;
+
+        when(vmInstanceDao.findById(vmId)).thenReturn(vmInstanceVOMock);
+        when(vmInstanceVOMock.getDataCenterId()).thenReturn(zoneId);
+        when(vmInstanceVOMock.getBackupOfferingId()).thenReturn(backupOfferingId);
+        Mockito.lenient().when(vmInstanceVOMock.getAccountId()).thenReturn(accountId);
+        Mockito.lenient().when(vmInstanceVOMock.getUuid()).thenReturn("vm-uuid");
+        when(vmInstanceVOMock.getState()).thenReturn(vmState);
+
+        overrideBackupFrameworkConfigValue();
+        Mockito.lenient().when(backupOfferingDao.findById(backupOfferingId)).thenReturn(backupOfferingVOMock);
+        Mockito.lenient().when(backupOfferingVOMock.isUserDrivenBackupAllowed()).thenReturn(true);
+        Mockito.lenient().when(backupOfferingVOMock.getProvider()).thenReturn("testbackupprovider");
+
+        Mockito.lenient().doReturn(null).when(backupManager).getBackupScheduleId(asyncJobVOMock);
+        Mockito.lenient().when(accountManager.getAccount(accountId)).thenReturn(accountVOMock);
+        Mockito.lenient().when(accountVOMock.getDomainId()).thenReturn(domainId);
+        Mockito.lenient().when(volumeDao.findByInstance(vmId)).thenReturn(List.of());
+
+        Backup backup = mock(Backup.class);
+        Mockito.lenient().when(backup.getId()).thenReturn(backupId);
+        Mockito.lenient().when(backup.getSize()).thenReturn(0L);
+        Mockito.lenient().when(backupProvider.takeBackup(vmInstanceVOMock, null)).thenReturn(new Pair<>(true, backup));
+
+        BackupVO backupVO = mock(BackupVO.class);
+        Mockito.lenient().when(backupVO.getId()).thenReturn(backupId);
+        Mockito.lenient().when(backupDao.findById(backupId)).thenReturn(backupVO);
+
+        CreateBackupCmd cmd = Mockito.mock(CreateBackupCmd.class);
+        when(cmd.getVmId()).thenReturn(vmId);
+        Mockito.lenient().when(cmd.getQuiesceVM()).thenReturn(null);
+
+        try (MockedStatic<ActionEventUtils> ignored = Mockito.mockStatic(ActionEventUtils.class)) {
+            CloudRuntimeException exception = Assert.assertThrows(CloudRuntimeException.class,
+                    () -> backupManager.createBackup(cmd, asyncJobVOMock));
+            assertEquals(String.format("Cannot create backup as the Instance [vm-uuid] is in [%s] state", vmState),
+                    exception.getMessage());
+            verify(backupProvider, never()).takeBackup(any(), any());
+        }
+    }
+
+    @Test
+    public void createBackupTestRejectsDestroyedVm() throws ResourceAllocationException {
+        assertCreateBackupRejectedForVmState(VirtualMachine.State.Destroyed);
+    }
+
+    @Test
+    public void createBackupTestRejectsExpungingVm() throws ResourceAllocationException {
+        assertCreateBackupRejectedForVmState(VirtualMachine.State.Expunging);
     }
 }
