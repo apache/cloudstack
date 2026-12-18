@@ -147,6 +147,11 @@
           <div v-else-if="$route.meta.name === 'kubernetes' && item === 'cniconfigname'">
               <router-link :to="{ path: '/cniconfiguration/' + dataResource.cniconfigurationid }">{{ dataResource.cniconfigname }}</router-link>
           </div>
+          <div v-else-if="$route.meta.name === 'kubernetes' && ['apiserverargs', 'etcdargs', 'controllermanagerargs', 'schedulerargs'].includes(item)">
+            <object-list-table :data-map="dataResource[item]" />
+          </div>
+          <div v-else-if="$route.meta.name === 'kubernetes' && item === 'kubeletconfig'" style="white-space: pre-wrap;">{{ formatJson(dataResource[item]) }}</div>
+          <div v-else-if="$route.meta.name === 'kubernetes' && item === 'auditpolicy'" style="white-space: pre-wrap; max-height: 300px; overflow: auto;">{{ dataResource[item] }}</div>
           <div v-else-if="['allowedroletypes', 'webhooknames'].includes(item) && Array.isArray(dataResource[item])">
             {{ dataResource[item].join(', ') }}
           </div>
@@ -487,6 +492,13 @@ export default {
   },
   methods: {
     resourceAlertLabel,
+    formatJson (value) {
+      try {
+        return JSON.stringify(JSON.parse(value), null, 2)
+      } catch (e) {
+        return value
+      }
+    },
     decodeUserData (userdata) {
       const decodedData = Buffer.from(userdata, 'base64')
       return decodedData.toString('utf-8')

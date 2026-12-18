@@ -120,7 +120,7 @@ write_files:
         --listen-client-urls http://{{ etcd.node_ip }}:2379,http://127.0.0.1:2379 \
         --initial-cluster-token etcd-cluster-1 \
         --initial-cluster {{ etcd.initial_cluster_nodes }} \
-        --initial-cluster-state new
+        --initial-cluster-state new{{ etcd.extra_args }}
       Restart=on-failure
       RestartSec=5
 

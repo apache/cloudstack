@@ -212,6 +212,30 @@ public class KubernetesClusterResponse extends BaseResponseWithAnnotations imple
     @Param(description = "Indicates if the CloudStack CSI driver has been setup in the cluster")
     private Boolean isCsiEnabled;
 
+    @SerializedName(ApiConstants.API_SERVER_ARGS)
+    @Param(description = "Extra kube-apiserver arguments of the cluster", since = "24.0.0")
+    private Map<String, String> apiServerArgs;
+
+    @SerializedName(ApiConstants.ETCD_ARGS)
+    @Param(description = "Extra etcd arguments of the cluster", since = "24.0.0")
+    private Map<String, String> etcdArgs;
+
+    @SerializedName(ApiConstants.CONTROLLER_MANAGER_ARGS)
+    @Param(description = "Extra kube-controller-manager arguments of the cluster", since = "24.0.0")
+    private Map<String, String> controllerManagerArgs;
+
+    @SerializedName(ApiConstants.SCHEDULER_ARGS)
+    @Param(description = "Extra kube-scheduler arguments of the cluster", since = "24.0.0")
+    private Map<String, String> schedulerArgs;
+
+    @SerializedName(ApiConstants.KUBELET_CONFIG)
+    @Param(description = "KubeletConfiguration fields applied to the cluster nodes", since = "24.0.0")
+    private String kubeletConfig;
+
+    @SerializedName(ApiConstants.AUDIT_POLICY)
+    @Param(description = "kube-apiserver audit policy of the cluster", since = "24.0.0")
+    private String auditPolicy;
+
     @SerializedName(ApiConstants.CLUSTER_TYPE)
     @Param(description = "The type of the cluster")
     private KubernetesCluster.ClusterType clusterType;
@@ -558,6 +582,30 @@ public class KubernetesClusterResponse extends BaseResponseWithAnnotations imple
 
     public void setCsiEnabled(Boolean csiEnabled) {
         isCsiEnabled = csiEnabled;
+    }
+
+    public void setApiServerArgs(Map<String, String> apiServerArgs) {
+        this.apiServerArgs = apiServerArgs;
+    }
+
+    public void setEtcdArgs(Map<String, String> etcdArgs) {
+        this.etcdArgs = etcdArgs;
+    }
+
+    public void setControllerManagerArgs(Map<String, String> controllerManagerArgs) {
+        this.controllerManagerArgs = controllerManagerArgs;
+    }
+
+    public void setSchedulerArgs(Map<String, String> schedulerArgs) {
+        this.schedulerArgs = schedulerArgs;
+    }
+
+    public void setKubeletConfig(String kubeletConfig) {
+        this.kubeletConfig = kubeletConfig;
+    }
+
+    public void setAuditPolicy(String auditPolicy) {
+        this.auditPolicy = auditPolicy;
     }
 
     public void setControlAffinityGroupIds(String controlAffinityGroupIds) {
