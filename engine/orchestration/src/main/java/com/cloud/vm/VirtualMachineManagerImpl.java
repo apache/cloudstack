@@ -1366,11 +1366,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                                     try {
                                         final Certificate certificate = caManager.issueCertificate(null, Arrays.asList(vm.getHostName(), vm.getInstanceName()),
                                                 new ArrayList<>(ipAddressDetails.values()), CAManager.CertValidityPeriod.value(), null);
-                                        final boolean result = caManager.deployCertificate(vmHost, certificate, false, sshAccessDetails);
-                                        if (!result) {
-                                            logger.error("Failed to setup certificate for system vm: {}", vm.getInstanceName());
+                                        if (caManager.deployCertificate(vmHost, certificate, false, sshAccessDetails)) {
+                                            return;
                                         }
-                                        return;
+                                        logger.error("Failed to setup certificate for system vm: {}, retrying", vm.getInstanceName());
                                     } catch (final Exception e) {
                                         logger.error("Retrying after catching exception while trying to secure agent for systemvm {}", vm, e);
                                     }
