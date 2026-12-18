@@ -1551,4 +1551,18 @@ public class ConfigurationManagerImplTest {
     public void validateSpecificConfigurationValuesTestValidatesRouterNicMultiqueueNumber() {
         configurationManagerImplSpy.validateSpecificConfigurationValues(NetworkOrchestrationService.RouterNicMultiqueueNumber.key(), "0", Integer.class);
     }
+
+    @Test
+    public void testValidateNicMultiqueueNumberDetailAcceptsValidValues() {
+        for (String value : List.of("-1", "1", "256")) {
+            configurationManagerImplSpy.validateNicMultiqueueNumberDetail(value);
+        }
+    }
+
+    @Test
+    public void testValidateNicMultiqueueNumberDetailRefusesInvalidValues() {
+        for (String value : Arrays.asList("0", "-2", "257", "abc", "", null)) {
+            Assert.assertThrows(value, InvalidParameterValueException.class, () -> configurationManagerImplSpy.validateNicMultiqueueNumberDetail(value));
+        }
+    }
 }
