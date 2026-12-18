@@ -19,6 +19,7 @@
 package org.apache.cloudstack.storage.driver;
 
 import org.apache.cloudstack.storage.utils.OntapStorageConstants;
+import com.cloud.agent.api.to.DiskTO;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.to.DataObjectType;
 import com.cloud.agent.api.to.DataStoreTO;
@@ -26,11 +27,12 @@ import com.cloud.agent.api.to.DataTO;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
-import com.cloud.agent.api.to.DiskTO;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.storage.DataStoreRole;
 import com.cloud.storage.SnapshotVO;
+import com.cloud.storage.ResizeVolumePayload;
 import com.cloud.storage.Storage;
+import com.cloud.storage.StorageManager;
 import com.cloud.storage.StoragePool;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeDetailVO;
@@ -51,13 +53,13 @@ import org.apache.cloudstack.engine.subsystem.api.storage.CreateCmdResult;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataObject;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreCapabilities;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreProvider;
 import org.apache.cloudstack.engine.subsystem.api.storage.ObjectInDataStoreStateMachine;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreDriver;
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.TemplateInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
-import org.apache.commons.lang3.StringUtils;
 import org.apache.cloudstack.framework.async.AsyncCompletionCallback;
 import org.apache.cloudstack.storage.command.CommandResult;
 import org.apache.cloudstack.storage.command.CopyCmdAnswer;
@@ -71,6 +73,7 @@ import org.apache.cloudstack.storage.feign.model.FlexVolSnapshot;
 import org.apache.cloudstack.storage.feign.model.Lun;
 import org.apache.cloudstack.storage.feign.model.LunSpace;
 import org.apache.cloudstack.storage.feign.model.Svm;
+import org.apache.cloudstack.storage.feign.model.VolumeQosPolicy;
 import org.apache.cloudstack.storage.feign.model.response.JobResponse;
 import org.apache.cloudstack.storage.feign.model.response.OntapResponse;
 import org.apache.cloudstack.storage.service.SANStrategy;
@@ -80,19 +83,22 @@ import org.apache.cloudstack.storage.service.model.AccessGroup;
 import org.apache.cloudstack.storage.service.model.CloudStackVolume;
 import org.apache.cloudstack.storage.service.model.ProtocolType;
 import org.apache.cloudstack.storage.to.SnapshotObjectTO;
+import org.apache.cloudstack.storage.to.VolumeObjectTO;
 import org.apache.cloudstack.storage.utils.OntapStorageUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.Nullable;
 
 import javax.inject.Inject;
-import java.util.Arrays;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Primary datastore driver for NetApp ONTAP storage systems.
@@ -109,6 +115,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
     @Inject private SnapshotDetailsDao snapshotDetailsDao;
     @Inject private VMTemplatePoolDao vmTemplatePoolDao;
     @Inject private SnapshotDao snapshotDao;
+    @Inject private StorageManager storageManager;
 
     @Override
     public Map<String, String> getCapabilities() {
@@ -157,15 +164,13 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
     public void createAsync(DataStore dataStore, DataObject dataObject, AsyncCompletionCallback<CreateCmdResult> callback) {
         CreateCmdResult createCmdResult = null;
         String errMsg;
+        Exception createFailure = null;
 
         if (dataObject == null) {
             throw new InvalidParameterValueException("dataObject should not be null");
         }
         if (dataStore == null) {
             throw new InvalidParameterValueException("dataStore should not be null");
-        }
-        if (callback == null) {
-            throw new InvalidParameterValueException("callback should not be null");
         }
 
         try {
@@ -196,8 +201,10 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
                      *    - DATA or ROOT snapshot → new attachable data volume (ROOT is never bootable
                      *      via this path; bootable recovery is createTemplate(snapshotid) → deploy).
                      *    - Backend: iSCSI → POST /api/storage/luns (clone.source in .snapshot/);
-                     *      NFS → POST /api/storage/file/clone with snapshot.name.
-                     *    - IOPS: MIN_IOPS/MAX_IOPS may be on snapshot_details; apply is TODO below.
+                     *      NFS → POST /api/storage/file/clone with source_path
+                     *      ./.snapshot/<snapshot-name>/<source-file>.
+                     *    - IOPS: the new volume's min/max (snapshot values, or the root offering when one
+                     *      is supplied). Applied here; the temporary template clone does not get a policy.
                      *
                      * 2) cloneOfTemplate — deploy / create from cached template on this pool.
                      *
@@ -211,9 +218,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
                     CloudStackVolume clonedCloudStackVolume;
                     if (cloneOfSnapshotId != null) {
                         clonedCloudStackVolume = cloneCloudStackVolumeFromSnapshot(
-                                storagePool, volInfo, details, cloneOfSnapshotId);
-                        // TODO(CSTACKEX-306): apply persisted MIN_IOPS / MAX_IOPS from snapshot_details
-                        // onto this CloudStack volume (and ONTAP QoS if applicable) after successful clone.
+                                storagePool, volInfo, details, cloneOfSnapshotId, true);
                     } else if (cloneOfTemplateId != null) {
                         clonedCloudStackVolume = cloneCloudStackVolumeFromTemplate(
                                 storagePool, volInfo, details, cloneOfTemplateId);
@@ -231,15 +236,30 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
                 throw new CloudRuntimeException(errMsg);
             }
         } catch (Exception e) {
+            createFailure = e;
             errMsg = e.getMessage();
             logger.error("createAsync: Failed for dataObject name [{}]: {}", dataObject.getName(), errMsg);
             createCmdResult = new CreateCmdResult(null, new Answer(null, false, errMsg));
-            createCmdResult.setResult(e.toString());
+            createCmdResult.setResult(errMsg);
         } finally {
             if (createCmdResult != null && createCmdResult.isSuccess()) {
                 logger.info("createAsync: Operation completed successfully for {}", dataObject.getType());
             }
-            callback.complete(createCmdResult);
+            // Offline migration creates the destination volume with a null callback.
+            // A successful create still returns. A missing or failed result must not
+            // look like success to that caller, which has no callback to read.
+            if (callback != null) {
+                callback.complete(createCmdResult);
+            }
+        }
+        if (callback == null && (createCmdResult == null || !createCmdResult.isSuccess())) {
+            // Built from what failed, not from the result object, so it does not depend on how
+            // the catch block above populated it.
+            String message = "createAsync failed for [" + dataObject.getName() + "] on pool [" + dataStore.getName() + "]";
+            if (createFailure != null) {
+                message += ": " + createFailure.getMessage();
+            }
+            throw new CloudRuntimeException(message, createFailure);
         }
     }
 
@@ -282,8 +302,169 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
      * Creates a volume on the ONTAP backend.
      */
     private CloudStackVolume createCloudStackVolume(StoragePoolVO storagePool, VolumeInfo volumeObject, Map<String, String> details) {
+        verifySufficientIopsForStoragePool(storagePool, volumeObject.getMinIops(), volumeObject.getId());
         StorageStrategy storageStrategy = OntapStorageUtils.getStrategyByStoragePoolDetails(details);
-        return storageStrategy.createCloudStackVolume(createVolumeRequest(storagePool, details, volumeObject));
+        VolumeQosPolicy qosPolicy = null;
+        Volume.Type volumeType = volumeObject.getVolumeType();
+        if (volumeType == Volume.Type.DATADISK || volumeType == Volume.Type.ROOT) {
+            qosPolicy = createQosPolicyIfNeeded(storageStrategy, details,
+                    volumeObject.getMinIops(), volumeObject.getMaxIops(), storagePool.getId());
+        }
+        CloudStackVolume request = createCloudStackVolumeRequestByProtocol(
+                storagePool, details, volumeObject, qosPolicy);
+        try {
+            CloudStackVolume created = storageStrategy.createCloudStackVolume(request);
+            persistQosPolicyDetails(volumeObject.getId(), qosPolicy);
+            return created;
+        } catch (RuntimeException e) {
+            if (qosPolicy != null) {
+                storageStrategy.deleteVolumeQosPolicy(qosPolicy.getUuid());
+            }
+            throw e;
+        }
+    }
+
+    private VolumeQosPolicy createQosPolicyIfNeeded(StorageStrategy storageStrategy, Map<String, String> details,
+                                                    Long minIops, Long maxIops, Long poolId) {
+        if (!validateIops(storageStrategy, details, poolId, minIops, maxIops)) {
+            return null;
+        }
+        String policyName = getQosPolicyName(details.get(OntapStorageConstants.SVM_NAME), minIops, maxIops);
+        return storageStrategy.createVolumeQosPolicy(policyName, minIops, maxIops);
+    }
+
+    private boolean validateIops(StorageStrategy storageStrategy, Map<String, String> details,
+                                 Long poolId, Long minIops, Long maxIops) {
+        long min = minIops == null ? 0 : minIops;
+        long max = maxIops == null ? 0 : maxIops;
+        if (min <= 0 && max <= 0) {
+            return false;
+        }
+        if (min > 0 && max > 0 && min > max) {
+            throw new CloudRuntimeException("Minimum IOPS cannot be greater than maximum IOPS");
+        }
+        if (min > 0) {
+            String isAff = details.get(OntapStorageConstants.IS_AFF);
+            if (StringUtils.isBlank(isAff)) {
+                try {
+                    isAff = Boolean.toString(storageStrategy.isAff());
+                    details.put(OntapStorageConstants.IS_AFF, isAff);
+                    storagePoolDetailsDao.addDetail(poolId, OntapStorageConstants.IS_AFF, isAff, false);
+                } catch (Exception e) {
+                    logger.error("Unable to determine whether storage pool [{}] is AFF or FAS: {}",
+                            poolId, e.getMessage());
+                    return true;
+                }
+            }
+            if (!Boolean.parseBoolean(isAff)) {
+                throw new CloudRuntimeException(OntapStorageConstants.MIN_IOPS_NOT_SUPPORTED_ON_FAS);
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Builds a reusable SVM-scoped QoS policy name: cs_{min}_to_{max}_iops_{svmName}.
+     * Dots in the SVM name are replaced with underscores (ONTAP QoS names cannot contain '.').
+     */
+    private String getQosPolicyName(String svmName, Long minIops, Long maxIops) {
+        String sanitizedSvmName = svmName == null ? "" : svmName.replace(".", OntapStorageConstants.UNDERSCORE);
+        long min = minIops != null && minIops > 0 ? minIops : 0;
+        long max = maxIops != null && maxIops > 0 ? maxIops : 0;
+        return OntapStorageConstants.QOS_POLICY_NAME_PREFIX + min + OntapStorageConstants.UNDERSCORE
+                + OntapStorageConstants.QOS_POLICY_NAME_TO + max + OntapStorageConstants.UNDERSCORE
+                + OntapStorageConstants.QOS_POLICY_NAME_IOPS + sanitizedSvmName;
+    }
+
+    private void persistQosPolicyDetails(long volumeId, VolumeQosPolicy qosPolicy) {
+        volumeDetailsDao.removeDetail(volumeId, OntapStorageConstants.QOS_POLICY_UUID);
+        if (qosPolicy == null) {
+            return;
+        }
+        volumeDetailsDao.addDetail(volumeId, OntapStorageConstants.QOS_POLICY_UUID, qosPolicy.getUuid(), false);
+    }
+
+    /**
+     * Creates (or reuses) the SVM-scoped QoS policy for the volume's min/max IOPS and attaches it
+     * to the ONTAP file or LUN. Called after same-SVM iSCSI LUN copy (no policy on create) and
+     * after NFS content rewrite (qemu-img / live migrate clears file QoS).
+     */
+    public void applyQosPolicyToVolume(VolumeInfo volumeInfo) {
+        if (volumeInfo == null) {
+            return;
+        }
+        StoragePoolVO storagePool = storagePoolDao.findById(volumeInfo.getPoolId());
+        if (storagePool == null) {
+            return;
+        }
+        Volume.Type volumeType = volumeInfo.getVolumeType();
+        if (volumeType != Volume.Type.DATADISK && volumeType != Volume.Type.ROOT) {
+            return;
+        }
+        Map<String, String> details = storagePoolDetailsDao.listDetailsKeyPairs(storagePool.getId());
+        StorageStrategy storageStrategy = OntapStorageUtils.getStrategyByStoragePoolDetails(details);
+        Long minIops = volumeInfo.getMinIops();
+        Long maxIops = volumeInfo.getMaxIops();
+        if (!hasQosIops(minIops, maxIops)) {
+            // findById(id) can return the same cached object the volume already holds, with empty IOPS.
+            VolumeVO storedVolume = volumeDao.findById(volumeInfo.getId(), true);
+            if (storedVolume != null) {
+                minIops = storedVolume.getMinIops();
+                maxIops = storedVolume.getMaxIops();
+                if (hasQosIops(minIops, maxIops)) {
+                    logger.info("applyQosPolicyToVolume: volume [{}] reported no IOPS; using stored min [{}] max [{}]",
+                            volumeInfo.getId(), minIops, maxIops);
+                }
+            }
+        }
+        VolumeQosPolicy qosPolicy = createQosPolicyIfNeeded(storageStrategy, details,
+                minIops, maxIops, storagePool.getId());
+        if (qosPolicy == null) {
+            logger.warn("applyQosPolicyToVolume: volume [{}] has no IOPS (min [{}], max [{}]); ONTAP object keeps its current QoS",
+                    volumeInfo.getId(), minIops, maxIops);
+            return;
+        }
+        CloudStackVolume request = createCloudStackVolumeRequestByProtocol(
+                storagePool, details, volumeInfo, qosPolicy);
+        request.setVolumeInfo(volumeInfo);
+        if (isIscsi(details) && request.getLun() != null && request.getLun().getUuid() == null) {
+            VolumeDetailVO lunUuidDetail = volumeDetailsDao.findDetail(volumeInfo.getId(),
+                    OntapStorageConstants.LUN_DOT_UUID);
+            if (lunUuidDetail != null && StringUtils.isNotBlank(lunUuidDetail.getValue())) {
+                request.getLun().setUuid(lunUuidDetail.getValue());
+            }
+        }
+        storageStrategy.updateCloudStackVolume(request);
+        persistQosPolicyDetails(volumeInfo.getId(), qosPolicy);
+    }
+
+    /**
+     * The destination row is duplicated before the LUN copy. If that object has no IOPS, use the
+     * source volume's IOPS so the policy attached after {@code copy.source} matches the disk.
+     */
+    private void copyQosIopsFromSourceWhenDestinationHasNone(VolumeInfo srcVolumeInfo, VolumeInfo destVolumeInfo) {
+        if (srcVolumeInfo == null || destVolumeInfo == null
+                || hasQosIops(destVolumeInfo.getMinIops(), destVolumeInfo.getMaxIops())) {
+            return;
+        }
+        VolumeVO destVolume = volumeDao.findById(destVolumeInfo.getId());
+        if (destVolume != null && hasQosIops(destVolume.getMinIops(), destVolume.getMaxIops())) {
+            return;
+        }
+        if (!hasQosIops(srcVolumeInfo.getMinIops(), srcVolumeInfo.getMaxIops()) || destVolume == null) {
+            return;
+        }
+        destVolume.setMinIops(srcVolumeInfo.getMinIops());
+        destVolume.setMaxIops(srcVolumeInfo.getMaxIops());
+        volumeDao.update(destVolume.getId(), destVolume);
+        logger.info("copyAsync: destination volume [{}] had no IOPS; using source volume [{}] min [{}] max [{}] for QoS",
+                destVolumeInfo.getId(), srcVolumeInfo.getId(), srcVolumeInfo.getMinIops(), srcVolumeInfo.getMaxIops());
+    }
+
+    private boolean hasQosIops(Long minIops, Long maxIops) {
+        long min = minIops == null ? 0 : minIops;
+        long max = maxIops == null ? 0 : maxIops;
+        return min > 0 || max > 0;
     }
 
     /**
@@ -317,18 +498,34 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
     }
 
     /**
-     * Persists SAN cache identity on {@code template_spool_ref} when a LUN was created.
-     * NFS returns the template uuid as the create path; {@code install_path} is filled later.
+     * Persists the template virtual size on {@code template_spool_ref}.
+     * iSCSI also stores the cache LUN uuid in {@code local_download_path}.
+     * NFS has no LUN; {@code install_path} is filled later by the KVM copy.
+     *
+     * <p>The size is written here, before that copy, because the copy answer reports the
+     * qcow2's allocated size. {@code TemplateObject} stores that answer only while
+     * {@code template_size} is still 0.</p>
      */
     private String recordTemplateCacheOnSpoolRef(StoragePoolVO storagePool, TemplateInfo templateInfo,
                                                  CloudStackVolume created, long sizeInBytes) {
+        if (storagePool == null || storagePool.getId() <= 0) {
+            throw new CloudRuntimeException("Cannot record template cache: storage pool is null or has no id");
+        }
+        if (templateInfo == null || templateInfo.getId() <= 0) {
+            throw new CloudRuntimeException("Cannot record template cache: template info is null or has no id");
+        }
+        VMTemplateStoragePoolVO templatePoolRef = findTemplatePoolRef(storagePool.getId(), templateInfo.getId());
+        if (sizeInBytes > 0) {
+            templatePoolRef.setTemplateSize(sizeInBytes);
+        }
         if (created == null || created.getLun() == null) {
+            if (sizeInBytes > 0) {
+                vmTemplatePoolDao.update(templatePoolRef.getId(), templatePoolRef);
+            }
             return templateInfo.getUuid();
         }
         Lun lun = created.getLun();
-        VMTemplateStoragePoolVO templatePoolRef = findTemplatePoolRef(storagePool.getId(), templateInfo.getId());
         templatePoolRef.setLocalDownloadPath(lun.getUuid());
-        templatePoolRef.setTemplateSize(sizeInBytes);
         vmTemplatePoolDao.update(templatePoolRef.getId(), templatePoolRef);
         return lun.getName();
     }
@@ -345,36 +542,56 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         StorageStrategy storageStrategy = OntapStorageUtils.getStrategyByStoragePoolDetails(details);
         boolean iscsi = isIscsi(details);
 
-        long templateSize = templatePoolRef.getTemplateSize();
-        if (templateSize <= 0) {
-            throw new CloudRuntimeException("Template cache size is missing or invalid (" + templateSize
-                    + ") for template [" + templateId + "] on pool [" + storagePool.getId()
-                    + "]; cannot clone volume [" + volumeInfo.getId() + "]");
+        verifySufficientIopsForStoragePool(storagePool, volumeInfo.getMinIops(), volumeInfo.getId());
+        VolumeQosPolicy qosPolicy = null;
+        Volume.Type volumeType = volumeInfo.getVolumeType();
+        if (volumeType == Volume.Type.DATADISK || volumeType == Volume.Type.ROOT) {
+            qosPolicy = createQosPolicyIfNeeded(storageStrategy, details,
+                    volumeInfo.getMinIops(), volumeInfo.getMaxIops(), storagePool.getId());
         }
 
         CloudStackVolume request = iscsi
-                ? createCloneLunRequest(storagePool, details, volumeInfo, templatePoolRef, templateId)
+                ? createCloneLunRequest(storagePool, details, volumeInfo, templatePoolRef, templateId, qosPolicy)
                 : createCloneFileRequest(storagePool, volumeInfo, templatePoolRef, templateId);
 
-        CloudStackVolume cloned = storageStrategy.cloneCloudStackVolume(request);
-        // SAN cloneCloudStackVolume validates the Feign response (LUN name + uuid) before returning
-        if (cloned == null) {
-            throw new CloudRuntimeException("ONTAP returned nothing when cloning template [" + templateId
-                    + "] for volume [" + volumeInfo.getId() + "]");
+        try {
+            CloudStackVolume cloned = storageStrategy.cloneCloudStackVolume(request);
+            if (cloned == null) {
+                throw new CloudRuntimeException("ONTAP returned nothing when cloning template [" + templateId
+                        + "] for volume [" + volumeInfo.getId() + "]");
+            }
+
+            logger.info("cloneCloudStackVolumeFromTemplate: Cloned template [{}] for volume [{}] on pool [{}]",
+                    templateId, volumeInfo.getId(), storagePool.getId());
+
+            long requestedSize = getDataObjectSizeIncludingHypervisorSnapshotReserve(volumeInfo, storagePool);
+            long templateSize = templatePoolRef.getTemplateSize();
+            if (requestedSize > templateSize) {
+                logger.info("cloneCloudStackVolumeFromTemplate: Growing clone of template [{}] from {} to {} bytes for volume [{}]",
+                        templateId, templateSize, requestedSize, volumeInfo.getId());
+                if (templateSize > 0) {
+                    cloned.setCurrentSize(templateSize);
+                } else {
+                    logger.info("cloneCloudStackVolumeFromTemplate: Template [{}] size is {} for volume [{}]; leaving current size unset",
+                            templateId, templateSize, volumeInfo.getId());
+                }
+                resizeClonedVolumeOrCleanup(storageStrategy, cloned, requestedSize,
+                        "cloneCloudStackVolumeFromTemplate template [" + templateId + "] volume [" + volumeInfo.getId() + "]");
+            }
+
+            if (!iscsi && qosPolicy != null) {
+                CloudStackVolume cloudStackVolume = createCloudStackVolumeRequestByProtocol(
+                        storagePool, details, volumeInfo, qosPolicy);
+                storageStrategy.updateCloudStackVolume(cloudStackVolume);
+            }
+            persistQosPolicyDetails(volumeInfo.getId(), qosPolicy);
+            return cloned;
+        } catch (Exception e) {
+            if (qosPolicy != null) {
+                storageStrategy.deleteVolumeQosPolicy(qosPolicy.getUuid());
+            }
+            throw e;
         }
-
-        logger.info("cloneCloudStackVolumeFromTemplate: Cloned template [{}] for volume [{}] on pool [{}]",
-                templateId, volumeInfo.getId(), storagePool.getId());
-
-        long requestedSize = getDataObjectSizeIncludingHypervisorSnapshotReserve(volumeInfo, storagePool);
-        if (requestedSize > templateSize) {
-            logger.info("cloneCloudStackVolumeFromTemplate: Growing clone of template [{}] from {} to {} bytes for volume [{}]",
-                    templateId, templateSize, requestedSize, volumeInfo.getId());
-            resizeClonedVolumeOrCleanup(storageStrategy, cloned, requestedSize,
-                    "cloneCloudStackVolumeFromTemplate template [" + templateId + "] volume [" + volumeInfo.getId() + "]");
-        }
-
-        return cloned;
     }
 
     /**
@@ -424,16 +641,23 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
      *       {@code createTemplate(snapshotid)} then deploy.</li>
      *   <li><b>iSCSI</b> — {@code POST /api/storage/luns} with
      *       {@code clone.source.name=/vol/&lt;fv&gt;/.snapshot/&lt;snap&gt;/&lt;lun&gt;}</li>
-     *   <li><b>NFS3</b> — {@code POST /api/storage/file/clone} with {@code snapshot.name}</li>
+     *   <li><b>NFS3</b> — {@code POST /api/storage/file/clone} with
+     *       {@code source_path=./.snapshot/&lt;snapshot-name&gt;/&lt;source-file&gt;}</li>
      *   <li><b>Not this path</b> — in-place revert ({@code revertSnapshot}); VM/instance snapshots;
      *       secondary-storage archive restore.</li>
      * </ul>
      *
      * <p>Optional grow when the disk offering is larger than the snapshot size (same pattern as
      * clone-from-template).</p>
+     *
+     * <p>When {@code applyQos} is true, the new volume's min and max IOPS are applied the same way
+     * as a template clone: iSCSI carries the policy on the clone request, NFS attaches it after
+     * the file exists. The temporary volume used for {@code createTemplate(snapshotid)} passes
+     * false and is left without a policy.</p>
      */
     private CloudStackVolume cloneCloudStackVolumeFromSnapshot(StoragePoolVO storagePool, VolumeInfo volumeInfo,
-                                                               Map<String, String> details, long csSnapshotId) {
+                                                               Map<String, String> details, long csSnapshotId,
+                                                               boolean applyQos) {
         String snapshotName = requireSnapshotDetail(csSnapshotId, OntapStorageConstants.ONTAP_SNAP_NAME);
         String volumePath = requireSnapshotDetail(csSnapshotId, OntapStorageConstants.VOLUME_PATH);
         String primaryPoolId = requireSnapshotDetail(csSnapshotId, OntapStorageConstants.PRIMARY_POOL_ID);
@@ -452,35 +676,62 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         }
 
         StorageStrategy storageStrategy = OntapStorageUtils.getStrategyByStoragePoolDetails(details);
+        boolean iscsi = isIscsi(details);
+        VolumeQosPolicy qosPolicy = null;
 
         logger.info("cloneCloudStackVolumeFromSnapshot: Cloning from CS snapshot [{}] (ONTAP snap [{}], path [{}]) "
                         + "for volume [{}] on pool [{}] protocol [{}]",
                 csSnapshotId, snapshotName, volumePath, volumeInfo.getId(), storagePool.getId(), poolProtocol);
 
-        CloudStackVolume request = isIscsi(details)
-                ? createCloneLunFromSnapshotRequest(storagePool, details, volumeInfo, volumePath, snapshotName)
-                : createCloneFileFromSnapshotRequest(storagePool, details, volumeInfo, volumePath, snapshotName);
-        CloudStackVolume cloned = storageStrategy.cloneCloudStackVolume(request);
-        if (cloned == null) {
-            throw new CloudRuntimeException("ONTAP returned nothing when cloning snapshot [" + csSnapshotId
-                    + "] for volume [" + volumeInfo.getId() + "]");
-        }
+        try {
+            if (applyQos) {
+                verifySufficientIopsForStoragePool(storagePool, volumeInfo.getMinIops(), volumeInfo.getId());
+                Volume.Type volumeType = volumeInfo.getVolumeType();
+                if (volumeType == Volume.Type.DATADISK || volumeType == Volume.Type.ROOT) {
+                    qosPolicy = createQosPolicyIfNeeded(storageStrategy, details,
+                            volumeInfo.getMinIops(), volumeInfo.getMaxIops(), storagePool.getId());
+                }
+            }
 
-        long requestedSize = getDataObjectSizeIncludingHypervisorSnapshotReserve(volumeInfo, storagePool);
-        long snapshotSize = resolveSnapshotSizeBytes(csSnapshotId);
-        if (snapshotSize > 0 && requestedSize > snapshotSize) {
-            logger.info("cloneCloudStackVolumeFromSnapshot: Growing clone of snapshot [{}] from {} to {} bytes for volume [{}]",
-                    csSnapshotId, snapshotSize, requestedSize, volumeInfo.getId());
-            resizeClonedVolumeOrCleanup(storageStrategy, cloned, requestedSize,
-                    "cloneCloudStackVolumeFromSnapshot snapshot [" + csSnapshotId + "] volume [" + volumeInfo.getId() + "]");
-        }
+            CloudStackVolume request = iscsi
+                    ? createCloneLunFromSnapshotRequest(storagePool, details, volumeInfo, volumePath, snapshotName, qosPolicy)
+                    : createCloneFileFromSnapshotRequest(storagePool, details, volumeInfo, volumePath, snapshotName);
+            CloudStackVolume cloned = storageStrategy.cloneCloudStackVolume(request);
+            if (cloned == null) {
+                throw new CloudRuntimeException("ONTAP returned nothing when cloning snapshot [" + csSnapshotId
+                        + "] for volume [" + volumeInfo.getId() + "]");
+            }
 
-        return cloned;
+            long requestedSize = getDataObjectSizeIncludingHypervisorSnapshotReserve(volumeInfo, storagePool);
+            long snapshotSize = resolveSnapshotSizeBytes(csSnapshotId);
+            if (snapshotSize > 0 && requestedSize > snapshotSize) {
+                logger.info("cloneCloudStackVolumeFromSnapshot: Growing clone of snapshot [{}] from {} to {} bytes for volume [{}]",
+                        csSnapshotId, snapshotSize, requestedSize, volumeInfo.getId());
+                cloned.setCurrentSize(snapshotSize);
+                resizeClonedVolumeOrCleanup(storageStrategy, cloned, requestedSize,
+                        "cloneCloudStackVolumeFromSnapshot snapshot [" + csSnapshotId + "] volume [" + volumeInfo.getId() + "]");
+            }
+
+            if (!iscsi && qosPolicy != null) {
+                CloudStackVolume cloudStackVolume = createCloudStackVolumeRequestByProtocol(
+                        storagePool, details, volumeInfo, qosPolicy);
+                storageStrategy.updateCloudStackVolume(cloudStackVolume);
+            }
+            if (applyQos) {
+                persistQosPolicyDetails(volumeInfo.getId(), qosPolicy);
+            }
+            return cloned;
+        } catch (Exception e) {
+            if (qosPolicy != null) {
+                storageStrategy.deleteVolumeQosPolicy(qosPolicy.getUuid());
+            }
+            throw e;
+        }
     }
 
     /**
      * Grows a just-created ONTAP clone to the requested size. If resize fails, deletes the clone
-     * so the CloudStack create-failure path does not leave an orphaned LUN/file on the array.
+     * so the CloudStack create-failure path does not leave an orphaned LUN or file on the array.
      */
     private void resizeClonedVolumeOrCleanup(StorageStrategy storageStrategy, CloudStackVolume cloned,
                                              long requestedSize, String context) {
@@ -634,6 +885,28 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
     }
 
     /**
+     * Rejects the request when the minimum IOPS being asked for would push the pool past its
+     * configured IOPS capacity. Pools without an IOPS capacity enforce no ceiling.
+     *
+     * Used IOPS include volumes still in {@link Volume.State#Creating} so a second overlapping
+     * create sees the first reservation. The volume being checked is omitted so its own min IOPS
+     * are not counted twice (CloudStack has already moved it to Creating before this runs).
+     */
+    private void verifySufficientIopsForStoragePool(StoragePoolVO storagePool, Long requestedMinIops, long excludeVolumeId) {
+        Long capacityIops = storagePool.getCapacityIops();
+        if (capacityIops == null || requestedMinIops == null || requestedMinIops <= 0) {
+            return;
+        }
+
+        long requestedTotalIops = getAllocatedMinIops(storagePool, excludeVolumeId) + requestedMinIops;
+        if (requestedTotalIops > capacityIops) {
+            throw new CloudRuntimeException(String.format(
+                    "Insufficient IOPS capacity on storage pool %s: requested total of %d IOPS exceeds the pool IOPS capacity of %d",
+                    storagePool.getName(), requestedTotalIops, capacityIops));
+        }
+    }
+
+    /**
      * Deletes a volume or snapshot from the ONTAP storage system.
      *
      * <p>For volumes, deletes the backend storage object (LUN for iSCSI, file for NFS) via
@@ -663,8 +936,27 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
                 StorageStrategy storageStrategy = OntapStorageUtils.getStrategyByStoragePoolDetails(details);
                 logger.info("createCloudStackVolumeForTypeVolume: Connection to Ontap SVM [{}] successful, preparing CloudStackVolumeRequest", details.get(OntapStorageConstants.SVM_NAME));
                 VolumeInfo volumeInfo = (VolumeInfo) data;
-                CloudStackVolume cloudStackVolumeRequest = createDeleteCloudStackVolumeRequest(storagePool, details, volumeInfo);
-                storageStrategy.deleteCloudStackVolume(cloudStackVolumeRequest);
+                VolumeDetailVO qosPolicyDetail = volumeDetailsDao.findDetail(volumeInfo.getId(), OntapStorageConstants.QOS_POLICY_UUID);
+
+                // NFS file delete leaves the QoS assignment in place unless the file is set to none first.
+                // iSCSI LUN delete already drops object_count.
+                // TODO: revisit this NFS none-policy step when the file is deleted from ONTAP instead of KVM.
+                boolean qosCleared = false;
+                if (!isIscsi(details)) {
+                    qosCleared = clearQosPolicyBeforeDelete(storageStrategy, storagePool, details, volumeInfo, qosPolicyDetail);
+                }
+                try {
+                    CloudStackVolume cloudStackVolumeRequest = createDeleteCloudStackVolumeRequest(storagePool, details, volumeInfo);
+                    storageStrategy.deleteCloudStackVolume(cloudStackVolumeRequest);
+                } catch (Exception e) {
+                    if (qosCleared) {
+                        restoreQosPolicyAfterFailedDelete(storageStrategy, storagePool, details, volumeInfo, qosPolicyDetail);
+                    }
+                    throw e;
+                }
+                if (qosPolicyDetail != null) {
+                    deleteUnusedQosPolicy(storageStrategy, qosPolicyDetail.getValue());
+                }
                 logger.info("deleteAsync: Volume deleted: " + volumeInfo.getId());
                 removeTemporarySnapshotCopyRecord(volumeInfo.getId());
                 commandResult.setResult(null);
@@ -689,6 +981,51 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
             if (callback != null) {
                 callback.complete(commandResult);
             }
+        }
+    }
+
+    /**
+     * Sets the NFS file QoS policy to {@code none} before the file is deleted.
+     * Failure must not block volume delete.
+     *
+     * @return true when the file was moved off its policy
+     */
+    private boolean clearQosPolicyBeforeDelete(StorageStrategy storageStrategy, StoragePoolVO storagePool,
+                                               Map<String, String> details, VolumeInfo volumeInfo,
+                                               VolumeDetailVO qosPolicyDetail) {
+        if (qosPolicyDetail == null || qosPolicyDetail.getValue() == null) {
+            return false;
+        }
+        VolumeQosPolicy nonePolicy = new VolumeQosPolicy();
+        nonePolicy.setName(OntapStorageConstants.QOS_POLICY_NONE);
+        try {
+            CloudStackVolume request = createCloudStackVolumeRequestByProtocol(storagePool, details, volumeInfo, nonePolicy);
+            storageStrategy.updateCloudStackVolume(request);
+            return true;
+        } catch (Exception e) {
+            logger.warn("Could not clear QoS policy [{}] on volume [{}] before delete: {}",
+                    qosPolicyDetail.getValue(), volumeInfo.getId(), e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Puts the previous QoS policy back on an NFS file when delete fails after the policy was cleared.
+     */
+    private void restoreQosPolicyAfterFailedDelete(StorageStrategy storageStrategy, StoragePoolVO storagePool,
+                                                   Map<String, String> details, VolumeInfo volumeInfo,
+                                                   VolumeDetailVO qosPolicyDetail) {
+        if (qosPolicyDetail == null || qosPolicyDetail.getValue() == null) {
+            return;
+        }
+        VolumeQosPolicy previousPolicy = new VolumeQosPolicy();
+        previousPolicy.setUuid(qosPolicyDetail.getValue());
+        try {
+            CloudStackVolume request = createCloudStackVolumeRequestByProtocol(storagePool, details, volumeInfo, previousPolicy);
+            storageStrategy.updateCloudStackVolume(request);
+        } catch (Exception e) {
+            logger.warn("Could not restore QoS policy [{}] on volume [{}] after delete failed: {}",
+                    qosPolicyDetail.getValue(), volumeInfo.getId(), e.getMessage());
         }
     }
 
@@ -791,19 +1128,61 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
      */
     @Override
     public void copyAsync(DataObject srcData, DataObject destData, Host destHost, AsyncCompletionCallback<CopyCommandResult> callback) {
-        CopyCommandResult result;
         if (isSnapshotToTemporaryVolumeCopy(srcData, destData)) {
-            result = copySnapshotToTemporaryVolume(srcData, (VolumeInfo) destData);
-        } else {
+            CopyCommandResult result = copySnapshotToTemporaryVolume(srcData, (VolumeInfo) destData);
+            if (callback != null) {
+                callback.complete(result);
+            } else if (!result.isSuccess()) {
+                throw new CloudRuntimeException("Failed to copy " + srcData.getType() + " [" + srcData.getId() + "] to "
+                        + destData.getType() + " [" + destData.getId() + "]: " + result.getResult());
+            }
+            return;
+        }
+        if (!isCompatibleIscsiOfflineCopy(srcData, destData)) {
             throw new UnsupportedOperationException("Copy from " + describeForCopy(srcData) + " to "
                     + describeForCopy(destData) + " is not supported for ONTAP primary storage.");
         }
 
+        String errMsg = null;
+        VolumeObjectTO copiedVolumeTO = null;
+        StorageStrategy storageStrategy = null;
+        CloudStackVolume copiedVolume = null;
+        try {
+            VolumeInfo srcVolumeInfo = (VolumeInfo)srcData;
+            VolumeInfo destVolumeInfo = (VolumeInfo)destData;
+            StoragePoolVO destStoragePool = storagePoolDao.findById(destVolumeInfo.getPoolId());
+            Map<String, String> destDetails = storagePoolDetailsDao.listDetailsKeyPairs(destStoragePool.getId());
+            storageStrategy = OntapStorageUtils.getStrategyByStoragePoolDetails(destDetails);
+            copiedVolume = storageStrategy.copyCloudStackVolume(srcVolumeInfo, destVolumeInfo, destStoragePool,
+                    destDetails, StorageManager.KvmStorageOfflineMigrationWait.value());
+
+            String copiedPath = persistCopiedVolume(destVolumeInfo, destStoragePool, copiedVolume);
+            // Same-SVM iSCSI copy.source creates the LUN without a QoS policy. The destination
+            // volume object can report no IOPS even when the row (or the source volume) has them.
+            copyQosIopsFromSourceWhenDestinationHasNone(srcVolumeInfo, destVolumeInfo);
+            applyQosPolicyToVolume(destVolumeInfo);
+            copiedVolumeTO = (VolumeObjectTO)destVolumeInfo.getTO();
+            copiedVolumeTO.setPath(copiedPath);
+            copiedVolumeTO.setFormat(getImageFormat(destStoragePool));
+        } catch (Exception e) {
+            errMsg = e.getMessage();
+            if (storageStrategy != null && copiedVolume != null) {
+                try {
+                    storageStrategy.deleteCloudStackVolume(copiedVolume);
+                } catch (Exception cleanupException) {
+                    logger.warn("copyAsync: Failed to clean up copied ONTAP volume for [{}]: {}",
+                            destData != null ? destData.getId() : null, cleanupException.getMessage());
+                }
+            }
+            logger.error("copyAsync: Failed to copy ONTAP volume [{}] to [{}]: {}",
+                    srcData != null ? srcData.getId() : null, destData != null ? destData.getId() : null, errMsg, e);
+        }
+
+        CopyCmdAnswer answer = errMsg == null ? new CopyCmdAnswer(copiedVolumeTO) : new CopyCmdAnswer(errMsg);
+        CopyCommandResult result = new CopyCommandResult(null, answer);
+        result.setResult(errMsg);
         if (callback != null) {
             callback.complete(result);
-        } else if (!result.isSuccess()) {
-            throw new CloudRuntimeException("Failed to copy " + srcData.getType() + " [" + srcData.getId() + "] to "
-                    + destData.getType() + " [" + destData.getId() + "]: " + result.getResult());
         }
     }
 
@@ -820,7 +1199,77 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         if (srcData == null || destData == null || srcData.getDataStore() == null || destData.getDataStore() == null) {
             return false;
         }
-        return isSnapshotToTemporaryVolumeCopy(srcData, destData);
+        return isSnapshotToTemporaryVolumeCopy(srcData, destData) || isCompatibleIscsiOfflineCopy(srcData, destData);
+    }
+
+    private boolean isCompatibleIscsiOfflineCopy(DataObject srcData, DataObject destData) {
+        if (!(srcData instanceof VolumeInfo) || !(destData instanceof VolumeInfo)) {
+            return false;
+        }
+
+        VolumeInfo srcVolumeInfo = (VolumeInfo)srcData;
+        VolumeInfo destVolumeInfo = (VolumeInfo)destData;
+        if (srcVolumeInfo.getState() != Volume.State.Migrating
+                || srcVolumeInfo.getHypervisorType() != HypervisorType.KVM) {
+            return false;
+        }
+
+        StoragePoolVO srcStoragePool = storagePoolDao.findById(srcVolumeInfo.getPoolId());
+        StoragePoolVO destStoragePool = storagePoolDao.findById(destVolumeInfo.getPoolId());
+        if (srcStoragePool == null || destStoragePool == null
+                || srcStoragePool.getId() == destStoragePool.getId()
+                || !DataStoreProvider.ONTAP_PLUGIN_NAME.equals(srcStoragePool.getStorageProviderName())
+                || !DataStoreProvider.ONTAP_PLUGIN_NAME.equals(destStoragePool.getStorageProviderName())
+                || srcStoragePool.getPoolType() != Storage.StoragePoolType.OntapiSCSI
+                || destStoragePool.getPoolType() != Storage.StoragePoolType.OntapiSCSI) {
+            return false;
+        }
+
+        Map<String, String> srcDetails = storagePoolDetailsDao.listDetailsKeyPairs(srcStoragePool.getId());
+        Map<String, String> destDetails = storagePoolDetailsDao.listDetailsKeyPairs(destStoragePool.getId());
+        return areCompatibleIscsiCopyPools(srcDetails, destDetails);
+    }
+
+    private boolean areCompatibleIscsiCopyPools(Map<String, String> srcDetails, Map<String, String> destDetails) {
+        if (srcDetails == null || destDetails == null
+                || !isIscsi(srcDetails) || !isIscsi(destDetails)
+                || !StringUtils.equals(srcDetails.get(OntapStorageConstants.STORAGE_IP),
+                        destDetails.get(OntapStorageConstants.STORAGE_IP))) {
+            return false;
+        }
+
+        String srcSvmUuid = srcDetails.get(OntapStorageConstants.SVM_UUID);
+        String destSvmUuid = destDetails.get(OntapStorageConstants.SVM_UUID);
+        if (StringUtils.isNotBlank(srcSvmUuid) || StringUtils.isNotBlank(destSvmUuid)) {
+            return StringUtils.isNotBlank(srcSvmUuid) && srcSvmUuid.equals(destSvmUuid);
+        }
+        return StringUtils.isNotBlank(srcDetails.get(OntapStorageConstants.SVM_NAME))
+                && srcDetails.get(OntapStorageConstants.SVM_NAME).equals(destDetails.get(OntapStorageConstants.SVM_NAME));
+    }
+
+    private String persistCopiedVolume(VolumeInfo destVolumeInfo, StoragePoolVO destStoragePool, CloudStackVolume copiedVolume) {
+        VolumeVO destVolumeVO = volumeDao.findById(destVolumeInfo.getId());
+        if (destVolumeVO == null) {
+            throw new CloudRuntimeException("Destination volume [" + destVolumeInfo.getId() + "] was not found");
+        }
+
+        destVolumeVO.setPoolId(destStoragePool.getId());
+        destVolumeVO.setPoolType(destStoragePool.getPoolType());
+        destVolumeVO.setFormat(getImageFormat(destStoragePool));
+        String copiedPath = destVolumeVO.getPath();
+        if (copiedVolume.getLun() != null) {
+            Lun copiedLun = copiedVolume.getLun();
+            volumeDetailsDao.addDetail(destVolumeInfo.getId(), OntapStorageConstants.LUN_DOT_UUID, copiedLun.getUuid(), false);
+            volumeDetailsDao.addDetail(destVolumeInfo.getId(), OntapStorageConstants.LUN_DOT_NAME, copiedLun.getName(), false);
+            destVolumeVO.setFolder(copiedLun.getUuid());
+            destVolumeVO.set_iScsiName(null);
+            copiedPath = copiedLun.getName();
+        } else if (copiedVolume.getFile() != null && copiedVolume.getFile().getPath() != null) {
+            copiedPath = copiedVolume.getFile().getPath();
+        }
+        destVolumeVO.setPath(copiedPath);
+        volumeDao.update(destVolumeVO.getId(), destVolumeVO);
+        return copiedPath;
     }
 
     private String describeForCopy(DataObject data) {
@@ -863,7 +1312,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
             renameTemporarySnapshotCopy(volInfo, volumeVO, srcData.getId());
             logger.info("copySnapshotToTemporaryVolume: Cloning CS snapshot [{}] into temporary volume [{}] on pool [{}] for template creation",
                     srcData.getId(), volInfo.getId(), storagePool.getId());
-            CloudStackVolume cloned = cloneCloudStackVolumeFromSnapshot(storagePool, volInfo, details, srcData.getId());
+            CloudStackVolume cloned = cloneCloudStackVolumeFromSnapshot(storagePool, volInfo, details, srcData.getId(), false);
             if (ProtocolType.NFS3.name().equalsIgnoreCase(details.get(OntapStorageConstants.PROTOCOL))) {
                 volumeVO.setPath(volInfo.getUuid());
             }
@@ -918,8 +1367,107 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         logger.info("deleteAsync: Removed temporary snapshot copy volume record [{}]", volumeId);
     }
 
+    /**
+     * Resizes a volume. Size and QoS from the resize window are applied together by
+     * {@link StorageStrategy#resizeCloudStackVolume}.
+     */
     @Override
-    public void resize(DataObject data, AsyncCompletionCallback<CreateCmdResult> callback) {}
+    public void resize(DataObject data, AsyncCompletionCallback<CreateCmdResult> callback) {
+        CreateCmdResult result = null;
+        try {
+            if (data != null && data.getType() == DataObjectType.VOLUME) {
+                if (data instanceof VolumeInfo) {
+                    VolumeQosPolicy policyToApply = null;
+                    VolumeInfo volumeInfo = (VolumeInfo) data;
+                    Object rawPayload = volumeInfo.getpayload();
+                    ResizeVolumePayload payload = (rawPayload instanceof ResizeVolumePayload)
+                            ? (ResizeVolumePayload) rawPayload : null;
+                    if (payload == null || payload.newSize == null) {
+                        throw new CloudRuntimeException("Invalid resize payload for volume " + volumeInfo.getId());
+                    }
+                    if (volumeInfo.getDataStore() == null) {
+                        throw new CloudRuntimeException("Data store not found for volume " + volumeInfo.getId());
+                    }
+
+                    StoragePoolVO storagePool = storagePoolDao.findById(volumeInfo.getDataStore().getId());
+                    if (storagePool == null) {
+                        throw new CloudRuntimeException("Storage pool not found for volume " + volumeInfo.getId());
+                    }
+                    Map<String, String> details = storagePoolDetailsDao.listDetailsKeyPairs(storagePool.getId());
+
+                    VolumeVO volumeVO = volumeDao.findById(volumeInfo.getId());
+                    if (volumeVO == null) {
+                        throw new CloudRuntimeException("Volume not found for id " + volumeInfo.getId());
+                    }
+                    if (payload.newSize < volumeVO.getSize()) {
+                        throw new CloudRuntimeException("Unable to shrink volume.");
+                    }
+
+                    verifySufficientIopsForStoragePool(storagePool, payload.newMinIops, volumeVO.getId());
+                    StorageStrategy storageStrategy = OntapStorageUtils.getStrategyByStoragePoolDetails(details);
+                    VolumeDetailVO qosDetail = volumeDetailsDao.findDetail(volumeVO.getId(), OntapStorageConstants.QOS_POLICY_UUID);
+                    String previousUuid = qosDetail != null ? qosDetail.getValue() : null;
+                    VolumeQosPolicy qosPolicy = createQosPolicyIfNeeded(storageStrategy, details,
+                            payload.newMinIops, payload.newMaxIops, storagePool.getId());
+
+                    if (qosPolicy != null && !Objects.equals(previousUuid, qosPolicy.getUuid())) {
+                        policyToApply = qosPolicy;
+                    } else if (qosPolicy == null && previousUuid != null) {
+                        policyToApply = new VolumeQosPolicy();
+                        policyToApply.setName(OntapStorageConstants.QOS_POLICY_NONE);
+                    }
+
+                    try {
+                        CloudStackVolume cloudStackVolume = resizeCloudStackVolumeRequest(details, volumeInfo, policyToApply);
+                        storageStrategy.resizeCloudStackVolume(cloudStackVolume, payload.newSize);
+                    } catch (RuntimeException e) {
+                        if (qosPolicy != null && !Objects.equals(previousUuid, qosPolicy.getUuid())) {
+                            deleteUnusedQosPolicy(storageStrategy, qosPolicy.getUuid());
+                        }
+                        throw e;
+                    }
+                    if (policyToApply != null) {
+                        persistQosPolicyDetails(volumeVO.getId(), qosPolicy);
+                        deleteUnusedQosPolicy(storageStrategy, previousUuid);
+                    }
+
+                volumeVO.setSize(payload.newSize);
+                if (!volumeDao.update(volumeVO.getId(), volumeVO)) {
+                    throw new CloudRuntimeException("Failed to update volume " + volumeVO.getId()
+                            + " after resizing the ONTAP backing object");
+                }
+                result = new CreateCmdResult(volumeVO.getPath(), new Answer(null, true, null));
+                logger.info("resize: Successfully resized volume [{}] to [{}] bytes", volumeInfo.getId(), payload.newSize);
+                }else{
+                    String errorMessage = "Invalid DataObjectType (" + data.getType() + ") passed to resize";
+                    result = new CreateCmdResult(null, new Answer(null, false, errorMessage));
+                    result.setResult(errorMessage);
+                    return;
+                }
+            } else {
+                throw new CloudRuntimeException("Expected a VOLUME DataObject but received " +
+                        (data != null ? data.getType() : "null"));
+            }
+        } catch (Exception e) {
+            String errMsg = e.getMessage();
+            logger.error("resize: Failed for volume [{}]: {}", data != null ? data.getId() : null, errMsg, e);
+            result = new CreateCmdResult(null, new Answer(null, false, errMsg));
+            result.setResult(errMsg);
+        } finally {
+            callback.complete(result);
+        }
+    }
+
+    private void deleteUnusedQosPolicy(StorageStrategy storageStrategy, String policyUuid) {
+        if (policyUuid == null || policyUuid.isEmpty()) {
+            return;
+        }
+        try {
+            storageStrategy.deleteVolumeQosPolicy(policyUuid);
+        } catch (Exception e) {
+            logger.error("Unused QoS policy [{}] was not deleted: {}", policyUuid, e.getMessage());
+        }
+    }
 
     @Override
     public ChapInfo getChapInfo(DataObject dataObject) {
@@ -967,9 +1515,27 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
                 if (ProtocolType.ISCSI.name().equalsIgnoreCase(details.get(OntapStorageConstants.PROTOCOL))) {
                     // Only retrieve LUN name for iSCSI volumes
                     grantAccessIscsi(host, volumeVO, details, svmName, storagePool);
+                    // The LUN number can change on remap, and callers build commands from their in-memory volume after this call.
+                    if (dataObject instanceof VolumeInfo && ((VolumeInfo) dataObject).getVolume() instanceof VolumeVO) {
+                        VolumeVO callerVolumeVO = (VolumeVO) ((VolumeInfo) dataObject).getVolume();
+                        callerVolumeVO.setPath(volumeVO.getPath());
+                        callerVolumeVO.set_iScsiName(volumeVO.get_iScsiName());
+                    }
+                    if (shouldConnectHostForMigration(volumeVO)
+                            && !storageManager.connectHostToSharedPool(host, storagePool.getId())) {
+                        throw new CloudRuntimeException(String.format("Failed to connect host [%s] to iSCSI storage pool [%s]",
+                                host.getName(), storagePool.getName()));
+                    }
                 } else if (ProtocolType.NFS3.name().equalsIgnoreCase(details.get(OntapStorageConstants.PROTOCOL))) {
-                    // For NFS, no access grant needed - file is accessible via mount
-                    logger.debug("grantAccess: NFS volume [{}], no igroup mapping required", volumeVO.getUuid());
+                    if (shouldConnectHostForMigration(volumeVO)) {
+                        updateNfsExportPolicyForHost(storagePool, host, details, AccessGroup.HostRuleAction.ADD);
+                        if (!storageManager.connectHostToSharedPool(host, storagePool.getId())) {
+                            throw new CloudRuntimeException(String.format("Failed to connect host [%s] to NFS storage pool [%s]",
+                                    host.getName(), storagePool.getName()));
+                        }
+                    } else {
+                        logger.debug("grantAccess: NFS volume [{}] is not migrating, skipping export policy update", volumeVO.getUuid());
+                    }
                     return true;
                 }
                 volumeVO.setPoolType(storagePool.getPoolType());
@@ -1194,7 +1760,42 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
                 return;
             }
             unmapLunFromHost(storageStrategy, svmName, lunName, accessGroupName, host);
+        } else if (ProtocolType.NFS3.name().equalsIgnoreCase(details.get(OntapStorageConstants.PROTOCOL))) {
+            if (storagePool.getScope() == ScopeType.CLUSTER
+                    && host.getClusterId() != null
+                    && storagePool.getClusterId() != null
+                    && !host.getClusterId().equals(storagePool.getClusterId())) {
+                updateNfsExportPolicyForHost(storagePool, host, details, AccessGroup.HostRuleAction.REMOVE);
+            }
         }
+    }
+
+    /**
+     * True when this grant should connect the host for a migration.
+     * A live migration destination is already Migrating. An offline destination keeps its normal
+     * state, so OntapDataMotionStrategy tags it with the {@code ontap.migration.destination} volume
+     * detail while it holds access. Other unattached volumes are never treated as migration targets.
+     * iSCSI then connects the host to the pool. NFS updates the export policy and connects the host.
+     */
+    private boolean shouldConnectHostForMigration(VolumeVO volumeVO) {
+        if (Volume.State.Migrating.equals(volumeVO.getState())) {
+            return true;
+        }
+        return isTaggedMigrationDestination(volumeVO);
+    }
+
+    private boolean isTaggedMigrationDestination(VolumeVO volumeVO) {
+        return volumeDetailsDao.findDetail(volumeVO.getId(), OntapStorageConstants.MIGRATION_DESTINATION) != null;
+    }
+
+    private void updateNfsExportPolicyForHost(StoragePoolVO storagePool, Host host, Map<String, String> details,
+            AccessGroup.HostRuleAction action) {
+        AccessGroup accessGroup = new AccessGroup();
+        accessGroup.setStoragePoolId(storagePool.getId());
+        accessGroup.setHostsToConnect(List.of((HostVO) host));
+        accessGroup.setHostRuleAction(action);
+        StorageStrategy storageStrategy = OntapStorageUtils.getStrategyByStoragePoolDetails(details);
+        storageStrategy.updateAccessGroup(accessGroup);
     }
 
     /**
@@ -1357,14 +1958,86 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         return StringUtils.isNotBlank(templatePoolRef.getInstallPath());
     }
 
+    /**
+     * Returns the bytes used on the FlexVolume backing this pool, read directly from ONTAP
+     * ({@code space.used}).
+     *
+     * <p>Fails closed when ONTAP cannot provide trustworthy usage data. Returning zero for an
+     * unreachable or incomplete backend would make capacity checks treat an unknown pool as empty
+     * and could incorrectly authorize a volume grow.</p>
+     *
+     * @throws InvalidParameterValueException if {@code storagePool} is null
+     * @throws CloudRuntimeException if the pool has no FlexVolume UUID in its details, ONTAP
+     *         cannot be queried, or used-space data is missing
+     */
     @Override
     public long getUsedBytes(StoragePool storagePool) {
-        return 0;
+        if (storagePool == null) {
+            throw new InvalidParameterValueException("storagePool is null, ensure the pool exists and is fully initialised before querying used bytes");
+        }
+
+        Map<String, String> poolDetails = storagePoolDetailsDao.listDetailsKeyPairs(storagePool.getId());
+        String flexVolUuid = poolDetails != null ? poolDetails.get(OntapStorageConstants.VOLUME_UUID) : null;
+
+        if (StringUtils.isBlank(flexVolUuid)) {
+            throw new CloudRuntimeException("FlexVolume UUID not found in pool details for pool " + storagePool.getId());
+        }
+
+        try {
+            StorageStrategy strategy = OntapStorageUtils.getStrategyByStoragePoolDetails(poolDetails);
+            Map<String, Object> queryParams = new HashMap<>();
+            queryParams.put(OntapStorageConstants.FIELDS, OntapStorageConstants.SPACE_USED);
+            var flexVol = strategy.getStorageVolume(flexVolUuid, queryParams);
+
+            if (flexVol == null) {
+                throw new CloudRuntimeException(String.format(
+                        "FlexVolume [%s] backing pool [%s] was not found on ONTAP",
+                        flexVolUuid, storagePool.getId()));
+            }
+            if (flexVol.getSpace() == null) {
+                throw new CloudRuntimeException(String.format(
+                        "ONTAP returned no space information for FlexVolume [%s] backing pool [%s]",
+                        flexVolUuid, storagePool.getId()));
+            }
+
+            logger.debug("getUsedBytes: FlexVolume [{}] backing pool [{}] reports {} bytes used",
+                    flexVolUuid, storagePool.getId(), flexVol.getSpace().getUsed());
+            return flexVol.getSpace().getUsed();
+        } catch (CloudRuntimeException e) {
+            logger.error("getUsedBytes: Failed to get used bytes for pool [{}]", storagePool.getId(), e);
+            throw e;
+        } catch (Exception e) {
+            logger.error("getUsedBytes: Failed to get used bytes for pool [{}]", storagePool.getId(), e);
+            throw new CloudRuntimeException(
+                    String.format("Could not read used space for pool [%s]: %s", storagePool.getId(), e.getMessage()), e);
+        }
     }
 
+    /**
+     * Returns min IOPS reserved on the pool, including volumes still being created.
+     * Destroyed and expunged volumes are omitted by the DAO query.
+     */
     @Override
     public long getUsedIops(StoragePool storagePool) {
-        return 0;
+        return getAllocatedMinIops(storagePool, null);
+    }
+
+    private long getAllocatedMinIops(StoragePool storagePool, Long excludeVolumeId) {
+        long usedIops = 0;
+
+        List<VolumeVO> volumes = volumeDao.findNonDestroyedVolumesByPoolId(storagePool.getId(), null);
+        if (volumes != null) {
+            for (VolumeVO volume : volumes) {
+                if (excludeVolumeId != null && excludeVolumeId.equals(volume.getId())) {
+                    continue;
+                }
+                if (volume.getMinIops() != null) {
+                    usedIops += volume.getMinIops();
+                }
+            }
+        }
+
+        return usedIops;
     }
 
     /**
@@ -1712,34 +2385,96 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
     }
 
     /**
-     * Builds the request that creates a blank volume (LUN for iSCSI, qcow2 file for NFS).
+     * Resize request. Size is passed separately to {@code resizeCloudStackVolume}.
+     * When QoS changes, iSCSI carries the LUN uuid and policy, and NFS carries the FlexVol uuid and file policy.
      */
-    private CloudStackVolume createVolumeRequest(StoragePoolVO storagePool, Map<String, String> details, DataObject volumeObject) {
-        CloudStackVolume request = new CloudStackVolume();
-        String protocol = details.get(OntapStorageConstants.PROTOCOL);
-        if (ProtocolType.NFS3.name().equalsIgnoreCase(protocol)) {
-            request.setDatastoreId(String.valueOf(storagePool.getId()));
-            request.setVolumeInfo(volumeObject);
-        } else if (ProtocolType.ISCSI.name().equalsIgnoreCase(protocol)) {
-            Lun lunRequest = new Lun();
-            Svm svm = new Svm();
-            svm.setName(details.get(OntapStorageConstants.SVM_NAME));
-            String lunName = volumeObject.getName().replace(OntapStorageConstants.HYPHEN, OntapStorageConstants.UNDERSCORE);
-            if (!OntapStorageUtils.isValidName(lunName)) {
-                throw new InvalidParameterValueException("Invalid dataObject name [" + lunName
-                        + "]. It must start with a letter and can only contain letters, digits, and underscores, and be up to 200 characters long.");
-            }
-            lunRequest.setSvm(svm);
-            lunRequest.setName(OntapStorageUtils.getLunName(storagePool.getName(), lunName));
-            lunRequest.setOsType(Lun.OsTypeEnum.valueOf(OntapStorageUtils.getOSTypeFromHypervisor(storagePool.getHypervisor().name())));
-            LunSpace lunSpace = new LunSpace();
-            lunSpace.setSize(volumeObject.getSize());
-            lunRequest.setSpace(lunSpace);
-            request.setLun(lunRequest);
-        } else {
-            throw new CloudRuntimeException("Unsupported protocol " + protocol);
+    private CloudStackVolume resizeCloudStackVolumeRequest(Map<String, String> details, VolumeInfo volumeInfo,
+                                                           VolumeQosPolicy qosPolicy) {
+        CloudStackVolume resizeRequest = new CloudStackVolume();
+        resizeRequest.setVolumeInfo(volumeInfo);
+        if (qosPolicy == null) {
+            return resizeRequest;
         }
-        return request;
+        VolumeQosPolicy qosPolicyReference = new VolumeQosPolicy();
+        qosPolicyReference.setName(qosPolicy.getName());
+        qosPolicyReference.setUuid(qosPolicy.getUuid());
+
+        String protocol = details.get(OntapStorageConstants.PROTOCOL);
+        ProtocolType protocolType = ProtocolType.valueOf(protocol);
+        switch (protocolType) {
+            case NFS3:
+                FileInfo fileInfo = new FileInfo();
+                fileInfo.setQosPolicy(qosPolicyReference);
+                resizeRequest.setFile(fileInfo);
+                resizeRequest.setFlexVolumeUuid(details.get(OntapStorageConstants.VOLUME_UUID));
+                return resizeRequest;
+            case ISCSI:
+                VolumeDetailVO lunUuid = volumeDetailsDao.findDetail(volumeInfo.getId(), OntapStorageConstants.LUN_DOT_UUID);
+                if (lunUuid == null || lunUuid.getValue() == null) {
+                    throw new CloudRuntimeException("LUN UUID is missing for volume " + volumeInfo.getId());
+                }
+                Lun lun = new Lun();
+                lun.setUuid(lunUuid.getValue());
+                lun.setQosPolicy(qosPolicyReference);
+                resizeRequest.setLun(lun);
+                return resizeRequest;
+            default:
+                throw new CloudRuntimeException("Unsupported protocol " + protocol);
+        }
+    }
+
+    /**
+     * Builds the request that creates or updates a volume (LUN for iSCSI, qcow2 file for NFS),
+     * attaching a QoS policy reference when one is provided.
+     */
+    private CloudStackVolume createCloudStackVolumeRequestByProtocol(StoragePoolVO storagePool, Map<String, String> details,
+                                                                     DataObject volumeObject, VolumeQosPolicy qosPolicy) {
+        VolumeQosPolicy qosPolicyReference = null;
+        if (qosPolicy != null) {
+            qosPolicyReference = new VolumeQosPolicy();
+            qosPolicyReference.setName(qosPolicy.getName());
+            qosPolicyReference.setUuid(qosPolicy.getUuid());
+        }
+
+        String protocol = details.get(OntapStorageConstants.PROTOCOL);
+        ProtocolType protocolType = ProtocolType.valueOf(protocol);
+        switch (protocolType) {
+            case NFS3:
+                CloudStackVolume nfsRequest = new CloudStackVolume();
+                nfsRequest.setDatastoreId(String.valueOf(storagePool.getId()));
+                nfsRequest.setFlexVolumeUuid(details.get(OntapStorageConstants.VOLUME_UUID));
+                nfsRequest.setVolumeInfo(volumeObject);
+                if (qosPolicyReference != null) {
+                    FileInfo fileInfo = new FileInfo();
+                    fileInfo.setQosPolicy(qosPolicyReference);
+                    nfsRequest.setFile(fileInfo);
+                }
+                return nfsRequest;
+            case ISCSI:
+                Svm svm = new Svm();
+                svm.setName(details.get(OntapStorageConstants.SVM_NAME));
+                CloudStackVolume iscsiRequest = new CloudStackVolume();
+                iscsiRequest.setVolumeInfo(volumeObject);
+                Lun lunRequest = new Lun();
+                lunRequest.setSvm(svm);
+
+                LunSpace lunSpace = new LunSpace();
+                lunSpace.setSize(volumeObject.getSize());
+                lunRequest.setSpace(lunSpace);
+                String lunName = volumeObject.getName().replace(OntapStorageConstants.HYPHEN, OntapStorageConstants.UNDERSCORE);
+                if (!OntapStorageUtils.isValidName(lunName)) {
+                    throw new InvalidParameterValueException("Invalid dataObject name [" + lunName
+                            + "]. It must start with a letter and can only contain letters, digits, and underscores, and be up to 200 characters long.");
+                }
+                lunRequest.setName(OntapStorageUtils.getLunName(storagePool.getName(), lunName));
+                lunRequest.setOsType(Lun.OsTypeEnum.valueOf(
+                        OntapStorageUtils.getOSTypeFromHypervisor(storagePool.getHypervisor().name())));
+                lunRequest.setQosPolicy(qosPolicyReference);
+                iscsiRequest.setLun(lunRequest);
+                return iscsiRequest;
+            default:
+                throw new CloudRuntimeException("Unsupported protocol " + protocol);
+        }
     }
 
     /**
@@ -1762,7 +2497,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
      */
     private CloudStackVolume createCloneLunRequest(StoragePoolVO storagePool, Map<String, String> details,
                                                    VolumeInfo volumeObject, VMTemplateStoragePoolVO templatePoolRef,
-                                                   long templateId) {
+                                                   long templateId, VolumeQosPolicy qosPolicy) {
         String sourceLunUuid = templatePoolRef.getLocalDownloadPath();
         if (sourceLunUuid == null || sourceLunUuid.isEmpty()) {
             throw new CloudRuntimeException("Template [" + templateId + "] has no cached LUN on pool ["
@@ -1788,9 +2523,16 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         lunRequest.setSvm(svm);
         lunRequest.setName(OntapStorageUtils.getLunName(storagePool.getName(), lunName));
         lunRequest.setClone(clone);
+        if (qosPolicy != null) {
+            VolumeQosPolicy qosPolicyReference = new VolumeQosPolicy();
+            qosPolicyReference.setName(qosPolicy.getName());
+            qosPolicyReference.setUuid(qosPolicy.getUuid());
+            lunRequest.setQosPolicy(qosPolicyReference);
+        }
 
         CloudStackVolume request = new CloudStackVolume();
         request.setLun(lunRequest);
+        request.setVolumeInfo(volumeObject);
         return request;
     }
 
@@ -1825,7 +2567,7 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
      */
     private CloudStackVolume createCloneLunFromSnapshotRequest(StoragePoolVO storagePool, Map<String, String> details,
                                                                VolumeInfo volumeInfo, String sourceVolumePath,
-                                                               String snapshotName) {
+                                                               String snapshotName, VolumeQosPolicy qosPolicy) {
         String lunName = volumeInfo.getName().replace(OntapStorageConstants.HYPHEN, OntapStorageConstants.UNDERSCORE);
         if (!OntapStorageUtils.isValidName(lunName)) {
             throw new CloudRuntimeException("Invalid dataObject name [" + lunName
@@ -1849,9 +2591,16 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         lunRequest.setSvm(svm);
         lunRequest.setName(OntapStorageUtils.getLunName(storagePool.getName(), lunName));
         lunRequest.setClone(clone);
+        if (qosPolicy != null) {
+            VolumeQosPolicy qosPolicyReference = new VolumeQosPolicy();
+            qosPolicyReference.setName(qosPolicy.getName());
+            qosPolicyReference.setUuid(qosPolicy.getUuid());
+            lunRequest.setQosPolicy(qosPolicyReference);
+        }
 
         CloudStackVolume request = new CloudStackVolume();
         request.setLun(lunRequest);
+        request.setVolumeInfo(volumeInfo);
         return request;
     }
 
@@ -1865,14 +2614,17 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         String flexVolName = details.get(OntapStorageConstants.VOLUME_NAME);
 
         FileInfo file = new FileInfo();
-        file.setPath(OntapStorageUtils.toFlexVolRelativePath(sourceVolumePath, flexVolName));
+        // FlexVol-relative source path, for example "<source-file-uuid>".
+        String relativeSourcePath = OntapStorageUtils.toFlexVolRelativePath(sourceVolumePath, flexVolName);
+        // Path assigned to file.setPath(), for example "./.snapshot/<snapshot-name>/<source-file-uuid>".
+        file.setPath(OntapStorageConstants.DOT + OntapStorageConstants.SNAPSHOT_PATH_SEGMENT + snapshotName
+                + OntapStorageConstants.SLASH + relativeSourcePath);
 
         CloudStackVolume request = new CloudStackVolume();
         request.setDatastoreId(String.valueOf(storagePool.getId()));
         request.setVolumeInfo(volumeInfo);
         request.setFile(file);
         request.setDestinationPath(OntapStorageUtils.toFlexVolRelativePath(volumeInfo.getUuid(), flexVolName));
-        request.setSnapshotName(snapshotName);
         return request;
     }
 

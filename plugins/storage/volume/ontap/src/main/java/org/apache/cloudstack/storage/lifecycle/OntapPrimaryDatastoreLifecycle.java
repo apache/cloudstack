@@ -42,6 +42,7 @@ import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDetailsDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolDetailsDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.storage.datastore.lifecycle.BasePrimaryDataStoreLifeCycleImpl;
+import org.apache.cloudstack.storage.feign.model.Aggregate;
 import org.apache.cloudstack.storage.feign.model.OntapStorage;
 import org.apache.cloudstack.storage.feign.model.Volume;
 import org.apache.cloudstack.storage.provider.StorageProviderFactory;
@@ -57,6 +58,7 @@ import org.apache.logging.log4j.Logger;
 
 import com.cloud.agent.api.StoragePoolInfo;
 import com.cloud.alert.AlertManager;
+import com.cloud.capacity.CapacityManager;
 import com.cloud.dc.ClusterVO;
 import com.cloud.dc.dao.ClusterDao;
 import com.cloud.exception.InvalidParameterValueException;
@@ -67,7 +69,6 @@ import com.cloud.storage.Storage;
 import com.cloud.storage.StorageManager;
 import com.cloud.storage.StoragePool;
 import com.cloud.storage.StoragePoolAutomation;
-import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.google.common.base.Preconditions;
 
@@ -81,6 +82,7 @@ public class OntapPrimaryDatastoreLifecycle extends BasePrimaryDataStoreLifeCycl
     @Inject private PrimaryDataStoreDao storagePoolDao;
     @Inject private StoragePoolDetailsDao storagePoolDetailsDao;
     @Inject private AlertManager _alertMgr;
+    @Inject private CapacityManager _capacityMgr;
     private static final Logger logger = LogManager.getLogger(OntapPrimaryDatastoreLifecycle.class);
 
     private static final long ONTAP_MIN_VOLUME_SIZE_IN_BYTES = 20971520L;
@@ -101,6 +103,7 @@ public class OntapPrimaryDatastoreLifecycle extends BasePrimaryDataStoreLifeCycl
         String storagePoolName = (String) dsInfos.get("name");
         String providerName = (String) dsInfos.get("providerName");
         Long capacityBytes = (Long) dsInfos.get("capacityBytes");
+        Long capacityIops = (Long) dsInfos.get("capacityIops");
         boolean managed = (boolean) dsInfos.get("managed");
         String tags = (String) dsInfos.get("tags");
         Boolean isTagARule = (Boolean) dsInfos.get("isTagARule");
@@ -113,7 +116,7 @@ public class OntapPrimaryDatastoreLifecycle extends BasePrimaryDataStoreLifeCycl
         @SuppressWarnings("unchecked")
         Map<String, String> details = (Map<String, String>) dsInfos.get("details");
 
-        validateInitializeInputs(capacityBytes, podId, clusterId, zoneId, storagePoolName, providerName, managed, details);
+        validateInitializeInputs(capacityBytes, capacityIops, podId, clusterId, zoneId, storagePoolName, providerName, managed, details);
 
         PrimaryDataStoreParameters parameters = new PrimaryDataStoreParameters();
         if (clusterId != null) {
@@ -140,13 +143,34 @@ public class OntapPrimaryDatastoreLifecycle extends BasePrimaryDataStoreLifeCycl
         StorageStrategy storageStrategy = StorageProviderFactory.getStrategy(ontapStorage);
         boolean isValid = storageStrategy.connect();
         if (isValid) {
+            details.put(OntapStorageConstants.IS_AFF, Boolean.toString(storageStrategy.isAff()));
             if (storageStrategy.getResolvedSvmUuid() != null && !storageStrategy.getResolvedSvmUuid().isEmpty()) {
                 details.put(OntapStorageConstants.SVM_UUID, storageStrategy.getResolvedSvmUuid());
             }
+            Aggregate aggregate;
+            try {
+                aggregate = storageStrategy.chooseAggregate(storageStrategy.getAggregates(), capacityBytes);
+            } catch (Exception e) {
+                logger.error("Exception occurred while choosing aggregate for pool: " + storagePoolName, e);
+                throw new CloudRuntimeException("Failed to choose ONTAP aggregate for pool: " + storagePoolName
+                        + ". Error: " + e.getMessage(), e);
+            }
+
+            Map<String, String> lifResult;
+            try {
+                lifResult = storageStrategy.getNetworkInterface(aggregate);
+            } catch (Exception e) {
+                logger.error("Exception occurred while retrieving network interface for pool: " + storagePoolName, e);
+                throw new CloudRuntimeException("Failed to retrieve Data LIF from ONTAP: " + e.getMessage(), e);
+            }
+            String dataLif = lifResult.get(OntapStorageConstants.DATA_LIF);
+            String lifWarning = lifResult.get(OntapStorageConstants.LIF_WARNING);
+            processDataLifSelection(dataLif, lifWarning, details, storagePoolName, zoneId, podId);
+
             logger.info("Creating ONTAP volume '" + storagePoolName + "' with size: " + capacityBytes + " bytes (" +
                     (capacityBytes / (1024 * 1024 * 1024)) + " GB)");
             try {
-                Volume volume = storageStrategy.createStorageVolume(storagePoolName, capacityBytes);
+                Volume volume = storageStrategy.createStorageVolume(storagePoolName, capacityBytes, aggregate);
                 if (volume == null) {
                     logger.error("createStorageVolume returned null for volume: " + storagePoolName);
                     throw new CloudRuntimeException("Failed to create ONTAP volume: " + storagePoolName);
@@ -158,15 +182,6 @@ public class OntapPrimaryDatastoreLifecycle extends BasePrimaryDataStoreLifeCycl
                 logger.error("Exception occurred while creating ONTAP volume: " + storagePoolName, e);
                 throw new CloudRuntimeException("Failed to create ONTAP volume: " + storagePoolName + ". Error: " + e.getMessage(), e);
             }
-
-            Pair<String, String> lifResult;
-            try {
-                lifResult = storageStrategy.getNetworkInterface();
-            } catch (Exception e) {
-                logger.error("Exception occurred while retrieving network interface for pool: " + storagePoolName, e);
-                throw new CloudRuntimeException("Failed to retrieve Data LIF from ONTAP: " + e.getMessage(), e);
-            }
-            processDataLifSelection(lifResult, details, storagePoolName, zoneId, podId);
         } else {
             throw new CloudRuntimeException("ONTAP details validation failed, cannot create primary storage");
         }
@@ -207,12 +222,13 @@ public class OntapPrimaryDatastoreLifecycle extends BasePrimaryDataStoreLifeCycl
         parameters.setProviderName(providerName);
         parameters.setManaged(managed);
         parameters.setCapacityBytes(capacityBytes);
+        parameters.setCapacityIops(capacityIops);
         parameters.setUsedBytes(0);
 
         return _dataStoreHelper.createPrimaryDataStore(parameters);
     }
 
-    private void validateInitializeInputs(Long capacityBytes, Long podId, Long clusterId, Long zoneId,
+    private void validateInitializeInputs(Long capacityBytes, Long capacityIops, Long podId, Long clusterId, Long zoneId,
                                           String storagePoolName, String providerName, boolean managed, Map<String, String> details) {
 
         if (capacityBytes == null || capacityBytes <= 0) {
@@ -222,6 +238,10 @@ public class OntapPrimaryDatastoreLifecycle extends BasePrimaryDataStoreLifeCycl
         if (capacityBytes < ONTAP_MIN_VOLUME_SIZE_IN_BYTES) {
             throw new InvalidParameterValueException("Storage pool capacity " + capacityBytes + " bytes is below the ONTAP minimum volume size of "
                     + ONTAP_MIN_VOLUME_SIZE_IN_BYTES + " bytes (20 MB)");
+        }
+        // IOPS capacity is optional; when left blank no pool-level IOPS ceiling is enforced.
+        if (capacityIops != null && capacityIops <= 0) {
+            throw new InvalidParameterValueException("Storage pool IOPS capacity must be greater than 0");
         }
 
         // Validate scope
@@ -280,9 +300,8 @@ public class OntapPrimaryDatastoreLifecycle extends BasePrimaryDataStoreLifeCycl
         }
     }
 
-    private void processDataLifSelection(Pair<String, String> lifResult, Map<String, String> details,
+    private void processDataLifSelection(String dataLIF, String lifWarning, Map<String, String> details,
                                          String storagePoolName, Long zoneId, Long podId) {
-        String dataLIF = lifResult.first();
         if (dataLIF == null || dataLIF.isEmpty()) {
             throw new CloudRuntimeException("Failed to retrieve Data LIF from ONTAP, cannot create primary storage");
         }
@@ -290,8 +309,7 @@ public class OntapPrimaryDatastoreLifecycle extends BasePrimaryDataStoreLifeCycl
         details.put(OntapStorageConstants.DATA_LIF, dataLIF);
 
         // Persist LIF warning as a pool detail and fire a storage alert so the user is informed
-        if (lifResult.second() != null) {
-            String lifWarning = lifResult.second();
+        if (lifWarning != null) {
             details.put(OntapStorageConstants.LIF_WARNING, lifWarning);
             logger.warn("LIF selection warning for pool '" + storagePoolName + "': " + lifWarning);
             String alertSubject = "ONTAP Storage Pool '" + storagePoolName + "': "
@@ -551,6 +569,11 @@ public class OntapPrimaryDatastoreLifecycle extends BasePrimaryDataStoreLifeCycl
 
     @Override
     public void updateStoragePool(StoragePool storagePool, Map<String, String> details) {
+        String newCapacityIopsStr = details.get(PrimaryDataStoreLifeCycle.CAPACITY_IOPS);
+        if (newCapacityIopsStr != null) {
+            validateUpdatedCapacityIops(storagePool, newCapacityIopsStr);
+        }
+
         String newCapacityStr = details.get(PrimaryDataStoreLifeCycle.CAPACITY_BYTES);
         if (newCapacityStr == null) {
             logger.debug("No capacity change requested for pool: {}, skipping FlexVolume resize", storagePool.getName());
@@ -578,6 +601,29 @@ public class OntapPrimaryDatastoreLifecycle extends BasePrimaryDataStoreLifeCycl
         } catch (Exception e) {
             logger.error("Exception while resizing FlexVolume for pool: {}. Error: {}", storagePool.getName(), e.getMessage(), e);
             throw new CloudRuntimeException("Failed to resize ONTAP FlexVolume for pool: " + storagePool.getName() + ". " + e.getMessage(), e);
+        }
+    }
+
+    private void validateUpdatedCapacityIops(StoragePool storagePool, String newCapacityIopsStr) {
+        long newCapacityIops;
+        try {
+            newCapacityIops = Long.parseLong(newCapacityIopsStr);
+        } catch (NumberFormatException e) {
+            throw new InvalidParameterValueException("Invalid storage pool IOPS capacity: " + newCapacityIopsStr);
+        }
+        if (newCapacityIops <= 0) {
+            throw new InvalidParameterValueException("Storage pool IOPS capacity must be greater than 0");
+        }
+
+        StoragePoolVO storagePoolVO = storagePoolDao.findById(storagePool.getId());
+        if (storagePoolVO == null) {
+            throw new InvalidParameterValueException("Storage pool not found for id: " + storagePool.getId());
+        }
+        long allocatedIops = _capacityMgr.getUsedIops(storagePoolVO);
+        if (newCapacityIops < allocatedIops) {
+            throw new InvalidParameterValueException(String.format(
+                    "Cannot set IOPS capacity of storage pool %s to %d IOPS because %d IOPS are already allocated",
+                    storagePool.getName(), newCapacityIops, allocatedIops));
         }
     }
 
