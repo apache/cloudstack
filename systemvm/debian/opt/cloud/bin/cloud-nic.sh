@@ -25,44 +25,22 @@ plug_nic() {
 
 
 unplug_nic() {
-  sudo iptables -t mangle -D PREROUTING -i $dev -m state --state NEW -j CONNMARK --set-mark $tableNo 2>/dev/null
-
   sudo ip rule del fwmark $tableNo 2>/dev/null
   sudo ip route flush table $tableName
   sudo sed -i /"$tableNo $tableName"/d /etc/iproute2/rt_tables 2>/dev/null
   sudo ip route flush cache
-  # remove network usage rules
-  sudo iptables -F NETWORK_STATS_$dev 2>/dev/null
-  iptables-save | grep NETWORK_STATS_$dev | grep "\-A"  | while read rule
+  # remove the firewall, NAT and usage rules on this dev, then its usage counters, in one transaction
+  for table in vr_filter vr_nat vr_mangle vr_raw vr_stats
   do
-    rule=$(echo $rule | sed 's/\-A/\-D/')
-    sudo iptables $rule
-  done
-  sudo iptables -X NETWORK_STATS_$dev 2>/dev/null
-  # remove vpn network usage rules
-  sudo iptables -t mangle -F VPN_STATS_$dev 2>/dev/null
-  iptables-save -t mangle | grep VPN_STATS_$dev | grep "\-A"  | while read rule
-  do
-    rule=$(echo $rule | sed 's/\-A/\-D/')
-    sudo iptables -t mangle $rule
-  done
-  sudo iptables -t mangle -X VPN_STATS_$dev 2>/dev/null
-  # remove rules on this dev
-  iptables-save -t mangle | grep $dev | grep "\-A"  | while read rule
-  do
-    rule=$(echo $rule | sed 's/\-A/\-D/')
-    sudo iptables -t mangle $rule
-  done
-  iptables-save -t nat | grep $dev | grep "\-A"  | while read rule
-  do
-    rule=$(echo $rule | sed 's/\-A/\-D/')
-    sudo iptables -t nat $rule
-  done
-  iptables-save | grep $dev | grep "\-A"  | while read rule
-  do
-    rule=$(echo $rule | sed 's/\-A/\-D/')
-    sudo iptables $rule
-  done
+    sudo nft -a list table ip $table 2>/dev/null | awk -v table=$table -v dev=$dev '
+      $1 == "chain" { chain = $2; next }
+      /^\t}/ { chain = "" }
+      $1 == "counter" && index($2, "_" dev "__") { counters = counters "delete counter ip " table " " $2 "\n" }
+      chain != "" && $0 ~ "(^|[^a-zA-Z0-9])" dev "([^0-9]|$)" && $(NF-1) == "handle" {
+        print "delete rule ip " table " " chain " handle " $NF
+      }
+      END { printf "%s", counters }'
+  done | sudo nft -f - 2>/dev/null
   # remove apache config for this eth
   rm -f /etc/apache2/conf.d/vhost$dev.conf
 }

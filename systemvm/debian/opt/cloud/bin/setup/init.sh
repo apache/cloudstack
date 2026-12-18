@@ -153,14 +153,15 @@ config_guest() {
 
 setup_interface_sshd() {
 
-  if [ "$TYPE" != "cksnode" ] && [ "$TYPE" != "sharedfsvm" ]; then
-    log_it "Applying iptables rules"
-    if [ "$TYPE" != "dhcpsrvr" ]; then
+  case "$TYPE" in
+    cksnode|sharedfsvm) ;;
+    # postinit.sh loads the nftables rules of these
+    router|vpcrouter|dhcpsrvr|ilbvm) rm -f /etc/iptables/rules.v4 /etc/iptables/rules.v6 ;;
+    *)
+      log_it "Applying iptables rules"
       cp /etc/iptables/iptables-$TYPE /etc/iptables/rules.v4
-    else
-      cp /etc/iptables/iptables-router /etc/iptables/rules.v4
-    fi
-  fi
+      ;;
+  esac
 
   if [ "$TYPE" == "consoleproxy" ] || [ "$TYPE" == "secstorage" ]; then
     setup_common eth0 eth1 eth2

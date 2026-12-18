@@ -15,401 +15,448 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-from . import CsHelper
-from .CsDatabag import CsCmdLine
+"""
+The router's netfilter ruleset, built in full on every run and loaded with one
+"nft -f" transaction, so that packets never see a partly built ruleset.
+
+IPv4 rules for NAT'd networks are collected in config.get_fw() as
+[table, position, chain, rule] entries, rule being an nft rule statement.
+The tables and chains are those the router had under iptables. Position is
+"" to append, "front" to insert at the top, "top" to insert at the top and
+drop the rule from where it already was, a number to insert at that position
+(ACL chains: ahead of the chain's last rule), "delete" to remove an earlier
+rule, "policy" to set a base chain's policy (rule is the policy).
+A rule of None only creates the chain.
+
+The NETWORK_STATS and VPN_STATS counters live in their own table, as named
+counters, so that reloading the other tables keeps the traffic totals the
+network usage scripts read.
+"""
+from collections import OrderedDict
 import logging
+import os
+import re
+import subprocess
+
+from .CsDatabag import CsCmdLine
+
+RULES_FILE = "/etc/iptables/rules.nftables"
+OLD_IPTABLES_FILES = ["/etc/iptables/rules.v4", "/etc/iptables/rules.v6"]
+STATS_TABLE = "vr_stats"
+STATS_CHAINS = ("NETWORK_STATS", "VPN_STATS")
+
+# The tables iptables-nft creates. They are removed in the transaction that
+# loads ours, which converts a router running older scripts in place.
+IPTABLES_TABLES = [(family, name) for family in ("ip", "ip6")
+                   for name in ("filter", "nat", "mangle", "raw", "security")]
+
+# iptables table -> our table and its built-in chains (type, hook, priority)
+BUILTIN = OrderedDict([
+    ("filter", ("vr_filter", {"INPUT": ("filter", "input", 0),
+                              "FORWARD": ("filter", "forward", 0),
+                              "OUTPUT": ("filter", "output", 0)})),
+    ("nat", ("vr_nat", {"PREROUTING": ("nat", "prerouting", -100),
+                        "INPUT": ("nat", "input", 100),
+                        "OUTPUT": ("nat", "output", -100),
+                        "POSTROUTING": ("nat", "postrouting", 100)})),
+    ("mangle", ("vr_mangle", {"PREROUTING": ("filter", "prerouting", -150),
+                              "INPUT": ("filter", "input", -150),
+                              "FORWARD": ("filter", "forward", -150),
+                              "OUTPUT": ("route", "output", -150),
+                              "POSTROUTING": ("filter", "postrouting", -150)})),
+    # "ct helper set" needs the conntrack entry (priority -200) and has to see
+    # the public address before DNAT (-100)
+    ("raw", ("vr_raw", {"PREROUTING": ("filter", "prerouting", -160)})),
+])
+
+OWNED_TABLES = [("ip", t[0]) for t in BUILTIN.values()] + [("ip", STATS_TABLE)] + \
+    [("ip", "ip4_firewall"), ("ip", "ip4_acl"), ("ip6", "ip6_firewall"), ("ip6", "ip6_acl")]
 
 
-class CsChain(object):
+def base_rules(router_type, control=None):
+    """ The rules every router of this type keeps once configured; control
+    names the interface for SSH when it differs from the usual one """
+    ct_in = 'iifname "%s" ct state related,established accept'
+    ssh = 'iifname "%s" tcp dport 3922 ct state new,established accept'
+    if router_type == "vpcrouter":
+        return [
+            ["filter", "", "INPUT", "ip daddr 224.0.0.18 accept"],
+            ["filter", "", "INPUT", "ip daddr 225.0.0.50 accept"],
+            ["filter", "", "INPUT", "ip protocol icmp accept"],
+            ["filter", "", "INPUT", 'iifname "lo" accept'],
+            ["filter", "", "INPUT", ssh % (control or "eth0")],
+            ["filter", "", "INPUT", "ct state related,established accept"],
+            ["filter", "", "FORWARD", "ct state related,established accept"],
+        ]
+    if router_type == "ilbvm":
+        return [
+            ["filter", "", "INPUT", ct_in % "eth0"],
+            ["filter", "", "INPUT", ct_in % "eth1"],
+            ["filter", "", "INPUT", "ip protocol icmp accept"],
+            ["filter", "", "INPUT", 'iifname "lo" accept'],
+            ["filter", "", "INPUT", 'iifname "%s" tcp dport 3922 ct state new accept' % (control or "eth1")],
+        ]
+    rules = [
+        ["filter", "", "INPUT", "ip daddr 224.0.0.18 accept"],
+        ["filter", "", "INPUT", "ip daddr 225.0.0.50 accept"],
+        ["filter", "", "INPUT", ct_in % "eth0"],
+        ["filter", "", "INPUT", ct_in % "eth1"],
+        ["filter", "", "INPUT", ct_in % "eth2"],
+        ["filter", "", "INPUT", "ip protocol icmp accept"],
+        ["filter", "", "INPUT", 'iifname "lo" accept'],
+        ["filter", "", "INPUT", 'iifname "eth0" udp dport 67 accept'],
+        ["filter", "", "INPUT", ssh % (control or "eth1")],
+    ]
+    if router_type != "dhcpsrvr":
+        rules.append(["filter", "", "INPUT", 'iifname "eth0" tcp dport 80 ct state new accept'])
+    rules += [
+        ["filter", "", "FORWARD", 'iifname "eth0" oifname "eth1" ct state related,established accept'],
+        ["filter", "", "FORWARD", 'iifname "eth2" oifname "eth0" ct state related,established accept'],
+        ["filter", "", "FORWARD", 'iifname "eth0" oifname "eth0" ct state new accept'],
+        ["filter", "", "FORWARD", 'iifname "eth0" oifname "eth0" ct state related,established accept'],
+        ["filter", "", "FORWARD", 'iifname "eth0" oifname "eth2" jump FW_OUTBOUND'],
+        ["filter", "", "FW_EGRESS_RULES", None],
+        ["filter", "", "FW_OUTBOUND", "ct state related,established accept"],
+        ["filter", "", "FW_OUTBOUND", "jump FW_EGRESS_RULES"],
+        ["mangle", "", "PREROUTING", "ct state related,established meta mark set ct mark"],
+    ]
+    return rules
 
-    def __init__(self):
-        self.chain = {}
-        self.last_added = ''
-        self.count = {}
 
-    def add(self, table, chain):
-        if table not in list(self.chain.keys()):
-            self.chain.setdefault(table, []).append(chain)
+def ipv4_tables(base_entries, entries, sets):
+    """ Replay the entries as iptables would have run them on a fresh router """
+    tables = OrderedDict()
+
+    def chain(table, name):
+        if table not in tables:
+            tables[table] = NftTable("ip", BUILTIN[table][0])
+        c = tables[table].chain(name)
+        builtin = BUILTIN[table][1]
+        if name in builtin and c.base is None:
+            c.base = builtin[name]
+        return c
+
+    for name in ("INPUT", "FORWARD", "OUTPUT"):
+        chain("filter", name).policy = "accept" if name == "OUTPUT" else "drop"
+
+    base = set()
+    for table, _, name, rule in base_entries:
+        c = chain(table, name)
+        if rule is not None:
+            c.rules.append(rule)
+            base.add((table, name, rule))
+
+    done = set()
+    for entry in entries:
+        table, position, name, rule = entry
+        table = table or "filter"
+        key = (table, str(position), name, rule)
+        if key in done:
+            continue
+        done.add(key)
+        if position == "policy":
+            chain(table, name).policy = rule
+            continue
+        c = chain(table, name)
+        if rule is None:
+            continue
+        if position == "delete":
+            if rule in c.rules:
+                c.rules.remove(rule)
+            continue
+        if rule.startswith("jump ") or rule.startswith("goto "):
+            chain(table, rule.split()[1])
+        if not isinstance(position, int) and (table, name, rule) in base:
+            continue
+        if position == "top":
+            c.rules = [r for r in c.rules if r != rule]
+            c.rules.insert(0, rule)
+        elif position == "front":
+            c.rules.insert(0, rule)
+        elif isinstance(position, int):
+            if name.startswith("ACL_INBOUND") or name.startswith("ACL_OUTBOUND"):
+                # ahead of the chain's last rule (its DROP or RETURN)
+                c.rules.insert(max(len(c.rules) - 1, 0), rule)
+            elif position - 1 <= len(c.rules):
+                c.rules.insert(position - 1, rule)
+            else:
+                logging.error("Cannot insert rule at %s in chain %s: %s", position, name, rule)
         else:
-            self.chain[table].append(chain)
-        if self.last_added != chain:
-            self.last_added = chain
-            self.count[chain] = 0
+            c.rules.append(rule)
 
-    def add_rule(self, chain):
-        self.count[chain] += 1
-
-    def get(self, table):
-        if table not in list(self.chain.keys()):
-            return {}
-        return self.chain[table]
-
-    def get_count(self, chain):
-        return self.count[chain]
-
-    def last(self):
-        return self.last_added
-
-    def has_chain(self, table, chain):
-        if table not in list(self.chain.keys()):
-            return False
-        if chain not in self.chain[table]:
-            return False
-        return True
+    if "filter" in tables:
+        filter_table = tables["filter"]
+        for name, cidrs in sets.items():
+            filter_table.declarations.append(
+                "set %s { type ipv4_addr; flags interval; auto-merge; %s}" %
+                (name, "elements = { %s } " % ", ".join(cidrs) if cidrs else ""))
+    if "raw" in tables:
+        tables["raw"].declarations.append('ct helper ftp { type "ftp" protocol tcp; }')
+    return tables
 
 
-class CsTable(object):
+def transaction(replaced, desired):
+    """ nft input that removes the replaced tables and loads the desired ones """
+    lines = []
+    for family, name in replaced:
+        lines.append("table %s %s {}" % (family, name))
+        if (family, name) == ("ip", STATS_TABLE) and (family, name) in desired:
+            # flushed, not deleted: the named counters keep their totals
+            lines.append("flush table %s %s" % (family, name))
+        else:
+            lines.append("delete table %s %s" % (family, name))
+    for table_lines in desired.values():
+        lines += table_lines
+    return "\n".join(lines) + "\n"
 
-    def __init__(self):
-        self.table = []
-        self.last_added = ''
 
-    def add(self, name):
-        if name not in self.table:
-            self.table.append(name)
-            self.last_added = name
+def checksum_fill(router_type):
+    """ Fill in the checksum of DHCP replies, which older DHCP clients check. nft has
+    no such action, so this one rule stays in iptables, in the ip mangle table that
+    every load replaces """
+    chains = ["POSTROUTING", "OUTPUT"] if router_type == "vpcrouter" else ["POSTROUTING"]
+    for chain in chains:
+        try:
+            result = subprocess.run(["iptables", "-t", "mangle", "-A", chain, "-p", "udp", "-m", "udp", "--dport", "68",
+                                     "-j", "CHECKSUM", "--checksum-fill"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        except OSError as e:
+            logging.error("Cannot add the DHCP checksum rule: %s", e)
+            return
+        if result.returncode != 0:
+            logging.error("Cannot add the DHCP checksum rule to %s: %s", chain, result.stderr.decode().strip())
 
-    def get(self):
-        return self.table
 
-    def last(self):
-        return self.last_added
+def boot_ruleset(router_type, control):
+    """ The IPv4 rules a router starts with, until its configuration arrives """
+    tables = ipv4_tables(base_rules(router_type, control), [], {})
+    desired = OrderedDict(((t.family, t.name), t.render()) for t in tables.values())
+    replaced = IPTABLES_TABLES + [("ip", t[0]) for t in BUILTIN.values()] + [("ip", STATS_TABLE)]
+    return transaction(replaced, desired)
+
+
+class NftChain(object):
+
+    def __init__(self, name):
+        self.name = name
+        self.base = None
+        self.policy = None
+        self.rules = []
+
+    def unique_rules(self):
+        """ A rule repeated further down can never decide anything: keep the first """
+        seen = set()
+        rules = []
+        for rule in self.rules:
+            if rule not in seen:
+                seen.add(rule)
+                rules.append(rule)
+        return rules
+
+    def render(self, rules=None):
+        lines = ["\tchain %s {" % self.name]
+        if self.base:
+            line = "\t\ttype %s hook %s priority %d;" % self.base
+            if self.policy:
+                line += " policy %s;" % self.policy
+            lines.append(line)
+        for rule in self.unique_rules() if rules is None else rules:
+            lines.append("\t\t%s" % rule)
+        lines.append("\t}")
+        return lines
+
+
+class NftTable(object):
+
+    def __init__(self, family, name):
+        self.family = family
+        self.name = name
+        self.chains = OrderedDict()
+        self.declarations = []
+
+    def chain(self, name):
+        if name not in self.chains:
+            self.chains[name] = NftChain(name)
+        return self.chains[name]
+
+    def has_chain(self, name):
+        return name in self.chains
+
+    def render(self, skip_chains=(), skip_rule=None):
+        lines = ["table %s %s {" % (self.family, self.name)]
+        lines += ["\t%s" % d for d in self.declarations]
+        for chain in self.chains.values():
+            if chain.name in skip_chains:
+                continue
+            rules = [r for r in chain.unique_rules() if not (skip_rule and skip_rule(r))]
+            lines += chain.render(rules)
+        lines.append("}")
+        return lines
 
 
 class CsNetfilters(object):
+    """ Builds and loads the whole ruleset """
 
-    def __init__(self, load=True):
-        self.rules = []
-        self.table = CsTable()
-        self.chain = CsChain()
-        if load:
-            self.get_all_rules()
+    def __init__(self, config):
+        self.config = config
 
-    def get_all_rules(self):
-        for i in CsHelper.execute("iptables-save"):
-            if i.startswith('*'):  # Table
-                self.table.add(i[1:])
-            if i.startswith(':'):  # Chain
-                self.chain.add(self.table.last(), i[1:].split(' ')[0])
-            if i.startswith('-A'):  # Rule
-                self.chain.add_rule(i.split()[1])
-                rule = CsNetfilter()
-                rule.parse(i)
-                rule.set_table(self.table.last())
-                rule.set_chain(i.split()[1])
-                rule.set_count(self.chain.get_count(i.split()[1]))
-                self.save(rule)
+    def build_ipv4(self):
+        return ipv4_tables(base_rules(CsCmdLine("cmdline").get_type()), self.config.get_fw(), self.config.get_nft_sets())
 
-    def save(self, rule):
-        self.rules.append(rule)
-
-    def get(self):
-        return self.rules
-
-    def has_table(self, table):
-        return table in self.table.get()
-
-    def has_chain(self, table, chain):
-        return self.chain.has_chain(table, chain)
-
-    def has_rule(self, new_rule):
-        for r in self.get():
-            if new_rule == r:
-                if new_rule.get_count() > 0:
+    def build_stats(self, tables):
+        """ The counters the NETWORK_STATS and VPN_STATS chains held, attached where those chains were jumped to """
+        stats = NftTable("ip", STATS_TABLE)
+        for table_name, table in tables.items():
+            builtin = BUILTIN[table_name][1]
+            for chain in table.chains.values():
+                if chain.name not in builtin:
                     continue
-                r.mark_seen()
-                return True
-        return False
+                for rule in chain.unique_rules():
+                    target = rule.split()[1] if rule.startswith("jump ") else None
+                    if not target or not target.startswith(STATS_CHAINS) or target not in table.chains:
+                        continue
+                    hook = builtin[chain.name][1]
+                    hook_chain = stats.chain(hook.upper())
+                    hook_chain.base = ("filter", hook, -1)
+                    hook_chain.policy = "accept"
+                    for index, match in enumerate(table.chains[target].unique_rules(), 1):
+                        counter = "%s__%d" % (target, index)
+                        if 'counter %s {}' % counter not in stats.declarations:
+                            stats.declarations.append('counter %s {}' % counter)
+                        hook_chain.rules.append('%s counter name "%s"' % (match, counter))
+        return stats
 
-    def get_unseen(self):
-        del_list = [x for x in self.rules if x.unseen()]
-        for r in del_list:
-            cmd = "iptables -t %s %s" % (r.get_table(), r.to_str(True))
-            logging.debug("unseen cmd:  %s ", cmd)
-            CsHelper.execute(cmd)
-            # print "Delete rule %s from table %s" % (r.to_str(True), r.get_table())
-            logging.info("Delete rule %s from table %s", r.to_str(True), r.get_table())
+    def build_nft(self, family, name, default_chains, entries, icmp_rule, ct_hooks):
+        """ Replay the nft entries (routed IPv4, IPv6) as the "nft add" commands that loaded them before """
+        if len(entries) == 0:
+            return None
+        table = NftTable(family, name)
 
-    def compare(self, list):
-        """ Compare reality with what is needed """
-        # PASS 1:  Ensure all chains are present
-        for fw in list:
-            new_rule = CsNetfilter()
-            new_rule.parse(fw[2])
-            new_rule.set_table(fw[0])
-            self.add_chain(new_rule)
+        def add_chain(chain_name, hook, action):
+            chain = table.chain(chain_name)
+            if hook:
+                chain.base = ("filter", hook, 0)
+                if action:
+                    chain.policy = action
+            if hook in ("input", "output"):
+                chain.rules.append(icmp_rule)
+            if hook in ct_hooks:
+                chain.rules.append("ct state established,related accept")
 
-        ruleSet = set()
-        # PASS 2: Create rules
-        for fw in list:
-            tupledFw = tuple(fw)
-            if tupledFw in ruleSet:
-                logging.debug("Already processed : %s", tupledFw)
+        for chain_name, hook, action in default_chains:
+            add_chain(chain_name, hook, action)
+        for fw in entries:
+            chain_name = fw['chain']
+            rule = fw.get('rule')
+            if fw['type'] == "chain":
+                hook = ""
+                if "output" in chain_name:
+                    hook = "output"
+                elif "input" in chain_name:
+                    hook = "input"
+                add_chain(chain_name, hook, rule)
                 continue
+            jump = re.search(r"\b(?:jump|goto) (\S+)", rule)
+            if not table.has_chain(chain_name) or (jump and not table.has_chain(jump.group(1))):
+                logging.error("Skipping rule for a chain that does not exist: table=%s chain=%s rule=%s", name, chain_name, rule)
+                continue
+            logging.info("Add: rule=%s in address_family=%s table=%s, chain=%s", rule, family, name, chain_name)
+            table.chain(chain_name).rules.append(rule)
+        return table
 
-            new_rule = CsNetfilter()
-            new_rule.parse(fw[2])
-            new_rule.set_table(fw[0])
-            if isinstance(fw[1], int):
-                new_rule.set_count(fw[1])
+    def build(self):
+        """ The nft transaction that replaces every table the router owns """
+        desired = OrderedDict()
+        if not self.config.is_routed():
+            v4 = self.build_ipv4()
+            stats = self.build_stats(v4)
+            stats_chains = set()
+            for table in v4.values():
+                stats_chains.update(c for c in table.chains if c.startswith(STATS_CHAINS))
+            for table in v4.values():
+                desired[(table.family, table.name)] = table.render(
+                    skip_chains=stats_chains,
+                    skip_rule=lambda r: r.startswith("jump ") and r.split()[1] in stats_chains)
+            if stats.chains:
+                desired[("ip", STATS_TABLE)] = stats.render()
+        else:
+            raw = self.build_ipv4().get("raw")
+            if raw:
+                desired[("ip", raw.name)] = raw.render()
 
-            rule_chain = new_rule.get_chain()
+        ip4_defaults = [("INPUT", "input", "drop"), ("FORWARD", "forward", "accept"), ("OUTPUT", "output", "accept")]
+        icmp4 = "icmp type { echo-request, echo-reply } accept"
+        icmp6 = "icmpv6 type { echo-request, echo-reply, nd-neighbor-solicit, nd-router-advert, nd-neighbor-advert } accept"
+        for table in [
+                self.build_nft("ip", "ip4_firewall", ip4_defaults, self.config.get_nft_ipv4_fw(), icmp4, ("forward",)),
+                self.build_nft("ip", "ip4_acl", ip4_defaults, self.config.get_nft_ipv4_acl(), icmp4, ("forward",)),
+                self.build_nft("ip6", "ip6_acl", [("acl_input", "input", "drop"), ("acl_forward", "forward", "accept")],
+                               self.config.get_ipv6_acl(), icmp6, ("input", "forward")),
+                self.build_nft("ip6", "ip6_firewall", [("fw_input", "input", "drop"), ("fw_forward", "forward", "accept")],
+                               self.config.get_ipv6_fw(), icmp6, ("input", "forward"))]:
+            if table:
+                desired[(table.family, table.name)] = table.render()
 
-            logging.debug("Checking if the rule already exists: rule=%s table=%s chain=%s", new_rule.get_rule(), new_rule.get_table(), new_rule.get_chain())
-            if self.has_rule(new_rule):
-                logging.debug("Exists: rule=%s table=%s", fw[2], new_rule.get_table())
-            else:
-                # print "Add rule %s in table %s" % ( fw[2], new_rule.get_table())
-                logging.info("Add: rule=%s table=%s", fw[2], new_rule.get_table())
-                # front means insert instead of append
-                cpy = fw[2]
-                if fw[1] == "front":
-                    cpy = cpy.replace('-A', '-I')
-                if isinstance(fw[1], int):
-                    # if the rule is for ACLs, we want to insert them in order, right before the DROP all
-                    if rule_chain.startswith("ACL_INBOUND") or rule_chain.startswith("ACL_OUTBOUND"):
-                        rule_count = self.chain.get_count(rule_chain) if self.chain.get_count(rule_chain) > 0 else 1
-                        cpy = cpy.replace("-A %s" % new_rule.get_chain(), '-I %s %s' % (new_rule.get_chain(), rule_count))
-                    else:
-                        cpy = cpy.replace("-A %s" % new_rule.get_chain(), '-I %s %s' % (new_rule.get_chain(), fw[1]))
-                ret = CsHelper.execute2("iptables -t %s %s" % (new_rule.get_table(), cpy))
-                # There are some issues in this framework causing failures  .. like adding a chain without checking it is present causing
-                # the failures. Also some of the rule like removeFromLoadBalancerRule is deleting rule and deleteLoadBalancerRule
-                # trying to delete which causes the failure.
-                # For now raising the log.
-                # TODO: Need to fix in the framework.
-                if ret.returncode != 0:
-                    error = ret.communicate()[0].decode()
-                    logging.debug("iptables command got failed ... continuing")
-                ruleSet.add(tupledFw)
-                self.chain.add_rule(rule_chain)
-        self.del_standard()
-        self.get_unseen()
+        return transaction(IPTABLES_TABLES + OWNED_TABLES, desired)
 
-    def add_chain(self, rule):
-        """ Add the given chain if it is not already present """
-        if not self.has_chain(rule.get_table(), rule.get_chain()):
-            if rule.get_chain():
-                CsHelper.execute("iptables -t %s -N %s" % (rule.get_table(), rule.get_chain()))
-            self.chain.add(rule.get_table(), rule.get_chain())
+    def apply(self):
+        ruleset = self.build()
+        # each pass drops one line, so this ends
+        while True:
+            error = self.load(ruleset)
+            if error is None:
+                break
+            line = self.failed_rule_line(ruleset, error)
+            if line is None:
+                raise Exception("Failed to load the nftables ruleset: %s" % error)
+            # A rule nft rejects is left out, as a failed iptables command used to be
+            lines = ruleset.split("\n")
+            logging.error("Leaving out a rule nft rejects: %s (%s)", lines[line - 1].strip(), error.strip())
+            ruleset = "\n".join(lines[:line - 1] + lines[line:])
 
-    def del_standard(self):
-        """ Del rules that are there but should not be deleted
-        These standard firewall rules vary according to the device type
-        """
-        type = CsCmdLine("cmdline").get_type()
+        if not self.config.is_routed():
+            checksum_fill(CsCmdLine("cmdline").get_type())
+        with open(RULES_FILE, "w") as f:
+            f.write(ruleset)
+        for path in OLD_IPTABLES_FILES:
+            if os.path.exists(path):
+                os.remove(path)
+        self.destroy_ipsets()
 
+    @staticmethod
+    def load(ruleset):
+        proc = subprocess.run(["nft", "-f", "-"], input=ruleset.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if proc.returncode == 0:
+            return None
+        return proc.stderr.decode()
+
+    @staticmethod
+    def failed_rule_line(ruleset, error):
+        """ The line of the rule nft rejected, if it is a rule inside a chain """
+        match = re.search(r"^/dev/stdin:(\d+):", error, re.MULTILINE)
+        if not match:
+            return None
+        line = int(match.group(1))
+        lines = ruleset.split("\n")
+        if line < 1 or line > len(lines) or not lines[line - 1].startswith("\t\t") or \
+                lines[line - 1].strip().startswith("type "):
+            return None
+        return line
+
+    @staticmethod
+    def destroy_ipsets():
+        """ Remove the ipsets of older scripts; nothing references them once the iptables tables are gone """
         try:
-            table = ''
-            for i in open("/etc/iptables/iptables-%s" % type):
-                if i.startswith('*'):  # Table
-                    table = i[1:].strip()
-                if i.startswith('-A'):  # Rule
-                    self.del_rule(table, i.strip())
-        except IOError:
-            logging.debug("Exception in del_standard, returning")
-            # Nothing can be done
+            names = subprocess.run(["ipset", "list", "-n"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+        except OSError:
             return
-
-    def del_rule(self, table, rule):
-        nr = CsNetfilter()
-        nr.parse(rule)
-        nr.set_table(table)
-        self.delete(nr)
-
-    def delete(self, rule):
-        """ Delete a rule from the list of configured rules
-        The rule will not actually be removed on the host """
-        self.rules[:] = [x for x in self.rules if not x == rule]
-
-    def add_ip6_chain(self, address_family, table, chain, hook, action):
-        chain_policy = ""
-        if hook:
-            chain_policy = "type filter hook %s priority 0;" % hook
-        if chain_policy and action:
-            chain_policy = "%s policy %s;" % (chain_policy, action)
-        CsHelper.execute("nft add chain %s %s %s '{ %s }'" % (address_family, table, chain, chain_policy))
-        if hook == "input" or hook == "output":
-            CsHelper.execute("nft add rule %s %s %s icmpv6 type { echo-request, echo-reply, \
-                nd-neighbor-solicit, nd-router-advert, nd-neighbor-advert } accept" % (address_family, table, chain))
-        if hook == "input" or hook == "forward":
-            CsHelper.execute("nft add rule %s %s %s ct state established,related accept" % (address_family, table, chain))
-
-    def add_ip4_chain(self, address_family, table, chain, hook, action):
-        chain_policy = ""
-        if hook:
-            chain_policy = "type filter hook %s priority 0;" % hook
-        if chain_policy and action:
-            chain_policy = "%s policy %s;" % (chain_policy, action)
-        CsHelper.execute("nft add chain %s %s %s '{ %s }'" % (address_family, table, chain, chain_policy))
-        if hook == "input" or hook == "output":
-            CsHelper.execute("nft add rule %s %s %s icmp type { echo-request, echo-reply } accept" % (address_family, table, chain))
-        elif hook == "forward":
-            CsHelper.execute("nft add rule %s %s %s ct state established,related accept" % (address_family, table, chain))
-
-    def apply_nft_ipv4_rules(self, rules, type):
-        if len(rules) == 0:
-            return
-
-        address_family = 'ip'
-        table = 'ip4_firewall'
-        default_chains = [
-            {"chain": "INPUT", "hook": "input", "action": "drop"},
-            {"chain": "FORWARD", "hook": "forward", "action": "accept"},
-            {"chain": "OUTPUT", "hook": "output", "action": "accept"}
-        ]
-        if type == "acl":
-            table = 'ip4_acl'
-            default_chains = [
-                {"chain": "INPUT", "hook": "input", "action": "drop"},
-                {"chain": "FORWARD", "hook": "forward", "action": "accept"},
-                {"chain": "OUTPUT", "hook": "output", "action": "accept"}
-            ]
-        tables = CsHelper.execute("nft list tables %s | grep %s" % (address_family, table))
-        if any(table in t for t in tables):
-            CsHelper.execute("nft delete table %s %s" % (address_family, table))
-        CsHelper.execute("nft add table %s %s" % (address_family, table))
-        for chain in default_chains:
-            self.add_ip4_chain(address_family, table, chain['chain'], chain['hook'], chain['action'])
-        for fw in rules:
-            chain = fw['chain']
-            type = fw['type']
-            rule = None
-            if 'rule' in fw:
-                rule = fw['rule']
-            if type == "chain":
-                hook = ""
-                if "output" in chain:
-                    hook = "output"
-                elif "input" in chain:
-                    hook = "input"
-                self.add_ip4_chain(address_family, table, chain, hook, rule)
-            else:
-                logging.info("Add: rule=%s in address_family=%s table=%s, chain=%s", rule, address_family, table, chain)
-                CsHelper.execute("nft add rule %s %s %s %s" % (address_family, table, chain, rule))
-
-    def apply_ip6_rules(self, rules, type):
-        if len(rules) == 0:
-            return
-        address_family = 'ip6'
-        table = 'ip6_firewall'
-        default_chains = [
-            {"chain": "fw_input", "hook": "input", "action": "drop"},
-            {"chain": "fw_forward", "hook": "forward", "action": "accept"}
-        ]
-        if type == "acl":
-            table = 'ip6_acl'
-            default_chains = [
-                {"chain": "acl_input", "hook": "input", "action": "drop"},
-                {"chain": "acl_forward", "hook": "forward", "action": "accept"}
-            ]
-        CsHelper.execute("nft add table %s %s" % (address_family, table))
-        for chain in default_chains:
-            self.add_ip6_chain(address_family, table, chain['chain'], chain['hook'], chain['action'])
-        for fw in rules:
-            chain = fw['chain']
-            type = fw['type']
-            rule = None
-            if 'rule' in fw:
-                rule = fw['rule']
-            if type == "chain":
-                hook = ""
-                if "output" in chain:
-                    hook = "output"
-                elif "input" in chain:
-                    hook = "input"
-                self.add_ip6_chain(address_family, table, chain, hook, rule)
-            else:
-                logging.info("Add: rule=%s in address_family=%s table=%s, chain=%s", rule, address_family, table, chain)
-                CsHelper.execute("nft add rule %s %s %s %s" % (address_family, table, chain, rule))
+        if names.strip():
+            subprocess.run(["ipset", "destroy"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-class CsNetfilter(object):
-
-    def __init__(self):
-        self.rule = {}
-        self.table = ''
-        self.chain = ''
-        self.seen = False
-        self.count = 0
-
-    def parse(self, rule):
-        self.rule = self.__convert_to_dict(rule)
-
-    def unseen(self):
-        return self.seen is False
-
-    def mark_seen(self):
-        self.seen = True
-
-    def __convert_to_dict(self, rule):
-        rule = str(rule.lstrip())
-        rule = rule.replace('! -', '!_-')
-        rule = rule.replace('-p all', '')
-        rule = rule.replace('  ', ' ')
-        rule = rule.replace('bootpc', '68')
-        # Ugly hack no.23 split this or else I will have an odd number of parameters
-        rule = rule.replace('--checksum-fill', '--checksum fill')
-        # -m can appear twice in a string
-        rule = rule.replace('-m state', '-m2 state')
-        rule = rule.replace('ESTABLISHED,RELATED', 'RELATED,ESTABLISHED')
-        bits = rule.split(' ')
-        rule = dict(list(zip(bits[0::2], bits[1::2])))
-        if "-A" in list(rule.keys()):
-            self.chain = rule["-A"]
-        return rule
-
-    def set_table(self, table):
-        if table == '':
-            table = "filter"
-        self.table = table
-
-    def get_table(self):
-        return self.table
-
-    def set_chain(self, chain):
-        self.chain = chain
-
-    def set_count(self, count=0):
-        self.count = count
-
-    def get_count(self):
-        return self.count
-
-    def get_chain(self):
-        return self.chain
-
-    def get_rule(self):
-        return self.rule
-
-    def to_str(self, delete=False):
-        """ Convert the rule back into syntactically correct iptables command """
-        # Order is important
-        order = ['-A', '-s', '-d', '!_-d', '-i', '!_-i', '-p', '-m', '-m2', '--icmp-type', '--state',
-                 '--dport', '--destination-port', '-o', '!_-o', '-j', '--set-xmark', '--checksum',
-                 '--to-source', '--to-destination', '--mark']
-        str = ''
-        for k in order:
-            if k in list(self.rule.keys()):
-                printable = k.replace('-m2', '-m')
-                printable = printable.replace('!_-', '! -')
-                if delete:
-                    printable = printable.replace('-A', '-D')
-                if str == '':
-                    str = "%s %s" % (printable, self.rule[k])
-                else:
-                    str = "%s %s %s" % (str, printable, self.rule[k])
-        str = str.replace("--checksum fill", "--checksum-fill")
-        return str
-
-    def __eq__(self, rule):
-        if rule.get_table() != self.get_table():
-            return False
-        if rule.get_chain() != self.get_chain():
-            return False
-        if len(list(rule.get_rule().items())) != len(list(self.get_rule().items())):
-            return False
-        common = set(rule.get_rule().items()) & set(self.get_rule().items())
-        if len(common) != len(rule.get_rule()):
-            return False
-        return True
+if __name__ == "__main__":
+    # python3 -m cs.CsNetfilter <router type> <SSH interface>: load the boot rules
+    import sys
+    error = CsNetfilters.load(boot_ruleset(sys.argv[1], sys.argv[2]))
+    if error:
+        sys.exit("Failed to load the boot firewall: %s" % error)
+    checksum_fill(sys.argv[1])

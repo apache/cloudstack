@@ -27,52 +27,41 @@ def main():
         print("No portforwarding rules provided to check, skipping")
         exit(0)
 
+    fetchNatRulesCmd = "nft list table ip vr_nat"
+    pout = Popen(fetchNatRulesCmd, shell=True, stdout=PIPE)
+    stdout, _ = pout.communicate()
+    if pout.returncode != 0:
+        print("Unable to fetch the NAT rules with " + fetchNatRulesCmd)
+        exit(1)
+
+    # chain name -> its rules
+    natRules = {}
+    chain = None
+    for line in stdout.decode().split('\n'):
+        words = line.split()
+        if len(words) > 1 and words[0] == "chain":
+            chain = words[1]
+            natRules[chain] = []
+        elif chain is not None:
+            natRules[chain].append(line)
+
     failedCheck = False
-    failureMessage = "Missing port forwarding rules in Iptables-\n "
+    failureMessage = "Missing port forwarding rules in nftables-\n "
     for portForward in portForwards:
-        entriesExpected = []
-        destIp = portForward["destIp"]
-        srcIpText = "-d " + portForward["sourceIp"]
-        srcPortText = "--dport " + formatPort(portForward["sourcePortStart"], portForward["sourcePortEnd"], ":")
-        dstText = destIp + ":" + formatPort(portForward["destPortStart"], portForward["destPortEnd"], "-")
-        for algo in [["PREROUTING", "--to-destination"],
-                     ["OUTPUT", "--to-destination"]]:
-            entriesExpected.append([algo[0], srcIpText, srcPortText, algo[1] + " " + dstText])
-
-        fetchIpTableEntriesCmd = "iptables-save | grep " + destIp
-        pout = Popen(fetchIpTableEntriesCmd, shell=True, stdout=PIPE)
-        stdout, _ = pout.communicate()
-        if pout.returncode != 0:
-            failedCheck = True
-            failureMessage = failureMessage + "Unable to execute iptables-save command " \
-                                              "for fetching rules by " + fetchIpTableEntriesCmd + "\n"
-            continue
-
-        ipTablesMatchingEntries = stdout.decode().strip().split('\n')
-        for pfEntryListExpected in entriesExpected:
-            foundPfEntryList = False
-            for ipTableEntry in ipTablesMatchingEntries:
-                # Check if all expected parts of pfEntryList
-                # is present in this ipTableEntry
-                foundAll = True
-                for expectedEntry in pfEntryListExpected:
-                    if ipTableEntry.find(expectedEntry) == -1:
-                        foundAll = False
-                        break
-
-                if foundAll:
-                    foundPfEntryList = True
-                    break
-
-            if not foundPfEntryList:
+        srcIpText = "ip daddr " + portForward["sourceIp"] + " "
+        srcPortText = "dport " + formatPort(portForward["sourcePortStart"], portForward["sourcePortEnd"], "-") + " "
+        dstText = "dnat to " + portForward["destIp"] + ":" + formatPort(portForward["destPortStart"], portForward["destPortEnd"], "-")
+        for chain in ["PREROUTING", "OUTPUT"]:
+            expected = [srcIpText, srcPortText, dstText]
+            if not any(all(e in rule for e in expected) for rule in natRules.get(chain, [])):
                 failedCheck = True
-                failureMessage = failureMessage + str(pfEntryListExpected) + "\n"
+                failureMessage = failureMessage + str([chain] + expected) + "\n"
 
     if failedCheck:
         print(failureMessage)
         exit(1)
     else:
-        print("Found all entries (count " + str(len(portForwards)) + ") in iptables")
+        print("Found all entries (count " + str(len(portForwards)) + ") in nftables")
         exit(0)
 
 

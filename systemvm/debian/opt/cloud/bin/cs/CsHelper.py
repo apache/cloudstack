@@ -210,19 +210,6 @@ def execute(command):
     return list()
 
 
-def save_iptables(command, iptables_file):
-    """ Execute command """
-    logging.debug("Saving iptables for %s" % command)
-
-    result = execute(command)
-    fIptables = open(iptables_file, "w+")
-
-    for line in result:
-        fIptables.write(line)
-        fIptables.write("\n")
-    fIptables.close()
-
-
 def execute2(command, wait=True):
     """ Execute command """
     logging.info("Executing2: %s" % command)
