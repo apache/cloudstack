@@ -114,6 +114,16 @@ if [ -d "$BINARIES_DIR" ]; then
     cp "${BINARIES_DIR}/autoscaler.yaml" /opt/autoscaler/autoscaler_tmpl.yaml
   fi
 
+  if [ -e "${BINARIES_DIR}/snapshot-crds.yaml" ] && [ -e "${BINARIES_DIR}/manifest.yaml" ]; then
+    mkdir -p /opt/csi
+    cp "${BINARIES_DIR}/snapshot-crds.yaml" /opt/csi/snapshot-crds.yaml
+    cp "${BINARIES_DIR}/manifest.yaml" /opt/csi/manifest.yaml
+  fi
+  if [ -e /opt/csi/manifest.yaml ]; then
+    # The CSI driver v3.0.0 manifest ends a line with its document separator, which merges two documents
+    sed -i '/^[[:space:]]*#/!s/^\(.*[^-[:space:]]\)---$/\1\n---/' /opt/csi/manifest.yaml
+  fi
+
   PAUSE_IMAGE=`ctr -n k8s.io images ls -q | grep "pause" | sort | tail -n 1`
   echo $PAUSE_IMAGE
   if [ -n "$PAUSE_IMAGE" ]; then
