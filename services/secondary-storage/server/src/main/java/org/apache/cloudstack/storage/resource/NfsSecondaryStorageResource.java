@@ -1992,7 +1992,7 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
                 nfsIps.add(nfsHostIp);
                 answer = new SecStorageSetupAnswer(dir);
             } catch (Exception e) {
-                String msg = "GetRootDir for " + StringUtils.cleanString(secUrl) + " failed due to " + StringUtils.cleanString(e.toString());
+                String msg = getRootDirFailureMessage(secUrl, e);
                 logger.error(msg);
                 answer = new Answer(cmd, false, msg);
 
@@ -2698,7 +2698,7 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
             String dir = mountUri(uri, nfsVersion);
             return _parent + "/" + dir;
         } catch (Exception e) {
-            String msg = "GetRootDir for " + StringUtils.cleanString(secUrl) + " failed due to " + StringUtils.cleanString(e.toString());
+            String msg = getRootDirFailureMessage(secUrl, e);
             logger.error(msg, e);
             throw new CloudRuntimeException(msg);
         }
@@ -3078,8 +3078,23 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
         return dir;
     }
 
+    /**
+     * Returns the error message for a secondary storage URL whose root directory cannot be found, without the
+     * credentials a CIFS URL carries.
+     */
+    protected static String getRootDirFailureMessage(String secUrl, Exception e) {
+        return "GetRootDir for " + StringUtils.cleanString(secUrl) + " failed due to " + StringUtils.cleanString(e.toString());
+    }
+
+    /**
+     * Returns {@code uri} as it may be logged, without the credentials a CIFS URL carries.
+     */
+    private static String cleanUri(URI uri) {
+        return StringUtils.cleanString(uri.toString());
+    }
+
     protected void mount(String localRootPath, String remoteDevice, URI uri, String nfsVersion) {
-        logger.debug("mount {} on {}{}", () -> StringUtils.cleanString(uri.toString()), () -> localRootPath, () -> (nfsVersion != null) ? " nfsVersion=" + nfsVersion : "");
+        logger.debug("mount {} on {}{}", () -> cleanUri(uri), () -> localRootPath, () -> (nfsVersion != null) ? " nfsVersion=" + nfsVersion : "");
         ensureLocalRootPathExists(localRootPath, uri);
 
         if (mountExists(localRootPath, uri)) {
@@ -3096,7 +3111,7 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
 
     protected void attemptMount(String localRootPath, String remoteDevice, URI uri, String nfsVersion) {
         String result;
-        logger.debug("Make cmdline call to mount {} at {} based on uri {}{}", () -> remoteDevice, () -> localRootPath, () -> StringUtils.cleanString(uri.toString()),
+        logger.debug("Make cmdline call to mount {} at {} based on uri {}{}", () -> remoteDevice, () -> localRootPath, () -> cleanUri(uri),
                 () -> (nfsVersion != null) ? " nfsVersion=" + nfsVersion : "");
         Script command = new Script(!_inSystemVM, "mount", _timeout, logger);
 
@@ -3120,7 +3135,7 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
             // todo: allow security mode to be set.
             command.add("-o", extraOpts + "soft,actimeo=0");
         } else {
-            String errMsg = "Unsupported storage device scheme " + scheme + " in uri " + StringUtils.cleanString(uri.toString());
+            String errMsg = "Unsupported storage device scheme " + scheme + " in uri " + cleanUri(uri);
             logger.error(errMsg);
             throw new CloudRuntimeException(errMsg);
         }
@@ -3181,7 +3196,7 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
         res.addAll(parser.getPaths());
         for (String s : res) {
             if (s.contains(localRootPath)) {
-                logger.debug("Some device already mounted at {}, no need to mount {}", () -> localRootPath, () -> StringUtils.cleanString(uri.toString()));
+                logger.debug("Some device already mounted at {}, no need to mount {}", () -> localRootPath, () -> cleanUri(uri));
                 return true;
             }
         }
@@ -3189,7 +3204,7 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
     }
 
     protected void ensureLocalRootPathExists(String localRootPath, URI uri) {
-        logger.debug("making available {} on {}", () -> localRootPath, () -> StringUtils.cleanString(uri.toString()));
+        logger.debug("making available {} on {}", () -> localRootPath, () -> cleanUri(uri));
         File file = new File(localRootPath);
         logger.debug("local folder for mount will be " + file.getPath());
         if (!file.exists()) {
@@ -3198,7 +3213,7 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
 
             // Need to check after mkdir to allow O/S to complete operation
             if (!file.exists()) {
-                String errMsg = "Unable to create local folder for: " + localRootPath + " in order to mount " + StringUtils.cleanString(uri.toString());
+                String errMsg = "Unable to create local folder for: " + localRootPath + " in order to mount " + cleanUri(uri);
                 logger.error(errMsg);
                 throw new CloudRuntimeException(errMsg);
             }

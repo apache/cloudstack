@@ -51,10 +51,12 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 import javax.naming.ConfigurationException;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.apache.cloudstack.test.utils.ConfigureParamsAssert.assertConfigureFailsWithoutLeakingParams;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertThrows;
@@ -298,31 +300,10 @@ public class NsxResourceTest {
         assertTrue(answer.getResult());
     }
 
-    private static final String SECRET = "Sup3rS3cr3t";
-
-    /**
-     * Calls configure with only the parameters read before {@code missing} (and the password), and checks that the
-     * {@link ConfigurationException} names nothing from the parameter map.
-     */
-    private void assertConfigureFailsWithoutLeakingParams(NsxResource resource, List<String> keysInOrder, String missing) {
-        Map<String, Object> params = new HashMap<>();
-        params.put("password", SECRET);
-        for (String key : keysInOrder.subList(0, keysInOrder.indexOf(missing))) {
-            params.put(key, "password".equals(key) ? SECRET : key + "-value");
-        }
-        params.remove(missing);
-
-        ConfigurationException e = assertThrows(ConfigurationException.class, () -> resource.configure("test", params));
-
-        assertFalse(e.getMessage().contains(SECRET));
-        assertFalse(e.getMessage().contains("-value"));
-    }
-
     @Test
     public void testConfigureMissingParamsDoNotLeakCredentials() {
-        List<String> keys = Arrays.asList("hostname", "port", "username", "password");
-        for (String missing : keys) {
-            assertConfigureFailsWithoutLeakingParams(new NsxResource(), keys, missing);
-        }
+        assertConfigureFailsWithoutLeakingParams(NsxResource::new,
+                Collections.emptyList(),
+                Arrays.asList("hostname", "port", "username", "password"));
     }
 }

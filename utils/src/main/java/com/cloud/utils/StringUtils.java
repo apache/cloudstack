@@ -160,7 +160,7 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
 
     // the same, URL encoded, as in "rbd%3A%2F%2Fuser%3A<secret>%40monitor%2Fpool"
     private static final Pattern REGEX_ENCODED_URL_USER_INFO_PASSWORD =
-            Pattern.compile("(\\b[a-zA-Z][a-zA-Z0-9+.-]*%3[aA]%2[fF]%2[fF](?:(?!%3[aA]|%40|%2[fF])[^&\\s'\"/:@])+%3[aA])(?:(?!%40)[^&\\s'\"@])+%40");
+            Pattern.compile("(\\b[a-z][a-z0-9+.-]*%3A%2F%2F(?:(?!%3A|%40|%2F)[^&\\s'\"/:@])+%3A)(?:(?!%40)[^&\\s'\"@])+%40", Pattern.CASE_INSENSITIVE);
 
     // a Ceph key given as ":key=<key>" in an rbd: image URI, or as "--key <key>" to the rbd CLI
     private static final Pattern REGEX_CEPH_KEY = Pattern.compile("(rbd:[^'\"\\n]*?:key=|\\brbd [^'\"\\n]{0,512}?--key[ =])[^:;\\s'\",]+");
