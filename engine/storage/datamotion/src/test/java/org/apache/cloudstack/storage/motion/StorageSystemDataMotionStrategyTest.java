@@ -87,9 +87,6 @@ public class StorageSystemDataMotionStrategyTest {
     @Mock
     private PrimaryDataStoreDao primaryDataStoreDao;
     @Mock
-    private VolumeDao volumeDaoMock;
-
-    @Mock
     private VolumeDao volumeDao;
     @Mock
     private VolumeService volumeService;
@@ -787,7 +784,7 @@ public class StorageSystemDataMotionStrategyTest {
         strategy.deleteTemporaryVolumeCopyOfSnapshot(tempVolume);
 
         Mockito.verify(driver).deleteAsync(tempVolume.getDataStore(), tempVolume, null);
-        Mockito.verify(volumeDaoMock).remove(45L);
+        Mockito.verify(volumeDao).remove(45L);
     }
 
     @Test
@@ -798,6 +795,6 @@ public class StorageSystemDataMotionStrategyTest {
 
         strategy.deleteTemporaryVolumeCopyOfSnapshot(tempVolume);
 
-        Mockito.verify(volumeDaoMock).remove(45L);
+        Mockito.verify(volumeDao).remove(45L);
     }
 }
