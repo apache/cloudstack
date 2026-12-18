@@ -84,7 +84,8 @@ export default {
         component: shallowRef(defineAsyncComponent(() => import('@/components/view/DetailsTab.vue')))
       }, {
         name: 'zones',
-        component: shallowRef(defineAsyncComponent(() => import('@/views/image/TemplateZones.vue')))
+        component: shallowRef(defineAsyncComponent(() => import('@/views/image/TemplateZones.vue'))),
+        show: (record) => { return !record.removed }
       }, {
         name: 'settings',
         component: shallowRef(defineAsyncComponent(() => import('@/components/view/DetailSettings')))
@@ -133,7 +134,7 @@ export default {
             return (['Admin'].includes(store.userInfo.roletype) || // If admin or owner or belongs to current project
               (record.domainid === store.userInfo.domainid && record.account === store.userInfo.account) ||
               (record.domainid === store.userInfo.domainid && record.projectid && store.project && store.project.id && record.projectid === store.project.id)) &&
-              record.isready
+              record.isready && !record.removed
           },
           popup: true,
           component: shallowRef(defineAsyncComponent(() => import('@/views/image/UpdateTemplate.vue')))
@@ -155,7 +156,7 @@ export default {
               (record.domainid === store.userInfo.domainid && record.account === store.userInfo.account) ||
               (record.domainid === store.userInfo.domainid && record.projectid && store.project && store.project.id && record.projectid === store.project.id)) &&
               record.templatetype !== 'SYSTEM' &&
-              record.isready
+              record.isready && !record.removed
           }
         },
         {
@@ -171,7 +172,7 @@ export default {
               (record.domainid === store.userInfo.domainid && record.projectid && store.project && store.project.id && record.projectid === store.project.id)) &&
               record.templatetype !== 'SYSTEM' &&
               record.isextractable) &&
-              record.isready
+              record.isready && !record.removed
           },
           args: ['zoneid', 'mode'],
           mapping: {
@@ -196,7 +197,7 @@ export default {
               (record.domainid === store.userInfo.domainid && record.account === store.userInfo.account) ||
               (record.domainid === store.userInfo.domainid && record.projectid && store.project && store.project.id && record.projectid === store.project.id)) &&
               record.templatetype !== 'SYSTEM' &&
-              record.isready
+              record.isready && !record.removed
           },
           component: shallowRef(defineAsyncComponent(() => import('@/views/image/UpdateTemplateIsoPermissions')))
         }
@@ -252,7 +253,8 @@ export default {
         component: shallowRef(defineAsyncComponent(() => import('@/components/view/DetailsTab.vue')))
       }, {
         name: 'zones',
-        component: shallowRef(defineAsyncComponent(() => import('@/views/image/IsoZones.vue')))
+        component: shallowRef(defineAsyncComponent(() => import('@/views/image/IsoZones.vue'))),
+        show: (record) => { return !record.removed }
       },
       {
         name: 'events',
@@ -295,7 +297,7 @@ export default {
               (record.domainid === store.userInfo.domainid && record.account === store.userInfo.account) ||
               (record.domainid === store.userInfo.domainid && record.projectid && store.project && store.project.id && record.projectid === store.project.id)) &&
               !(record.account === 'system' && record.domainid === 1) &&
-              record.isready
+              record.isready && !record.removed
           },
           popup: true,
           component: shallowRef(defineAsyncComponent(() => import('@/views/image/UpdateISO.vue')))
@@ -317,7 +319,7 @@ export default {
               (record.domainid === store.userInfo.domainid && record.account === store.userInfo.account) ||
               (record.domainid === store.userInfo.domainid && record.projectid && store.project && store.project.id && record.projectid === store.project.id)) &&
               !(record.account === 'system' && record.domainid === 1) &&
-              record.isready
+              record.isready && !record.removed
           }
         },
         {
@@ -332,7 +334,7 @@ export default {
               (record.domainid === store.userInfo.domainid && record.account === store.userInfo.account && record.isextractable) ||
               (record.domainid === store.userInfo.domainid && record.projectid && store.project && store.project.id && record.projectid === store.project.id)) &&
               !(record.account === 'system' && record.domainid === 1) &&
-              record.isready
+              record.isready && !record.removed
           },
           args: ['zoneid', 'mode'],
           mapping: {
@@ -358,7 +360,7 @@ export default {
               (record.domainid === store.userInfo.domainid && record.account === store.userInfo.account) ||
               (record.domainid === store.userInfo.domainid && record.projectid && store.project && store.project.id && record.projectid === store.project.id)) &&
               !(record.account === 'system' && record.domainid === 1) &&
-              record.isready
+              record.isready && !record.removed
           },
           component: shallowRef(defineAsyncComponent(() => import('@/views/image/UpdateTemplateIsoPermissions')))
         }
