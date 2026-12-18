@@ -83,6 +83,17 @@ public class LinstorUtil {
     public static final String CLUSTER_DEFAULT_MIN_IOPS = "clusterDefaultMinIops";
     public static final String CLUSTER_DEFAULT_MAX_IOPS = "clusterDefaultMaxIops";
 
+    // extents source of a backup export: the CBT session of the snapshot of the resource, its extents mode and
+    // for mode dirty the CBT id the changes have to be relative to
+    public static final String CBT_EXTENTS_RESOURCE = "resource";
+    public static final String CBT_EXTENTS_SNAPSHOT = "snapshot";
+    public static final String CBT_EXTENTS_MODE = "mode";
+    public static final String CBT_EXTENTS_BASE_CBT_ID = "baseCbtId";
+    // the changed and the never written extents, of an incremental backup
+    public static final String CBT_EXTENTS_MODE_DIRTY = "dirty";
+    // only the never written extents, of a full backup
+    public static final String CBT_EXTENTS_MODE_ZERO = "zero";
+
     public static DevelopersApi getLinstorAPI(String linstorUrl) {
         return getLinstorAPI(linstorUrl, null, false);
     }
@@ -122,6 +133,15 @@ public class LinstorUtil {
      */
     public static boolean supportsLiveMigrateApi(DevelopersApi api) throws ApiException {
         return isVersionAtLeast(getRestApiVersion(api), 1, 29, 0);
+    }
+
+    /**
+     * Check if the connected controller has changed block tracking snapshots and sessions, added with
+     * REST API 1.30.0.
+     * @throws ApiException if the controller version could not be queried.
+     */
+    public static boolean supportsCbt(DevelopersApi api) throws ApiException {
+        return isVersionAtLeast(getRestApiVersion(api), 1, 30, 0);
     }
 
     static boolean isVersionAtLeast(String version, int major, int minor, int patch) {
