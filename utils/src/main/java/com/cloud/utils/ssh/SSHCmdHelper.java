@@ -246,7 +246,7 @@ public class SSHCmdHelper {
      * Reads stdout and stderr of the command running in {@code sshSession} until it exits or closes its output.
      * The return code of the result is left at -1, see {@link #waitForExitStatus(Session, SSHCmdResult)}.
      */
-    private static SSHCmdResult readCommandResult(Session sshSession) throws Exception {
+    private static SSHCmdResult readCommandResult(Session sshSession) throws IOException, SshException, InterruptedException {
         InputStream stdout = sshSession.getStdout();
         InputStream stderr = sshSession.getStderr();
         if (stdout == null || stderr == null) {
@@ -269,7 +269,7 @@ public class SSHCmdHelper {
      *
      * @return whether there may be more output to read
      */
-    private static boolean waitForOutput(Session sshSession) throws Exception {
+    private static boolean waitForOutput(Session sshSession) throws SshException, InterruptedException {
         int conditions = sshSession.waitForCondition(ChannelCondition.STDOUT_DATA
                 | ChannelCondition.STDERR_DATA | ChannelCondition.EOF | ChannelCondition.EXIT_STATUS,
                 120000);
@@ -277,7 +277,7 @@ public class SSHCmdHelper {
         if ((conditions & ChannelCondition.TIMEOUT) != 0) {
             String msg = "Timed out in waiting SSH execution result";
             LOGGER.error(msg);
-            throw new Exception(msg);
+            throw new SshException(msg);
         }
 
         boolean finished = (conditions & (ChannelCondition.EXIT_STATUS | ChannelCondition.EOF)) != 0;
