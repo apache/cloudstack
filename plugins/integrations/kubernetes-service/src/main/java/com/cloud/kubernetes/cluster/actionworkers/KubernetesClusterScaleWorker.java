@@ -219,7 +219,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
                                                                         final ServiceOffering newServiceOffering,
                                                                         final boolean updateNodeOffering, boolean updateClusterOffering) throws CloudRuntimeException {
         final ServiceOffering serviceOffering = newServiceOffering == null ?
-                serviceOfferingDao.findById(kubernetesCluster.getServiceOfferingId()) : newServiceOffering;
+                getCurrentServiceOfferingForNodeType(nodeType) : newServiceOffering;
         final Long serviceOfferingId = newServiceOffering == null ? null : serviceOffering.getId();
 
         Pair<Long, Long> clusterCountAndCapacity = calculateNewClusterCountAndCapacity(newWorkerSize, nodeType, serviceOffering);
@@ -235,6 +235,20 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         return kubernetesClusterVO;
     }
 
+    private ServiceOffering getCurrentServiceOfferingForNodeType(KubernetesClusterNodeType nodeType) {
+        Long offeringId = nodeType == DEFAULT ? kubernetesCluster.getServiceOfferingId() :
+                getExistingOfferingIdForNodeType(nodeType, kubernetesCluster);
+        if (offeringId == null) {
+            offeringId = kubernetesCluster.getServiceOfferingId();
+        }
+        ServiceOffering offering = offeringId == null ? null : serviceOfferingDao.findByIdIncludingRemoved(offeringId);
+        if (offering == null) {
+            logAndThrow(Level.ERROR, String.format("Cannot find the current service offering for node type %s of the Kubernetes cluster %s",
+                    nodeType.name(), kubernetesCluster.getName()));
+        }
+        return offering;
+    }
+
     protected Pair<Long, Long> calculateNewClusterCountAndCapacity(Long newWorkerSize, KubernetesClusterNodeType nodeType, ServiceOffering serviceOffering) {
         long cores;
         long memory;
@@ -244,7 +258,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
             cores = serviceOffering.getCpu() * totalClusterSize;
             memory = serviceOffering.getRamSize() * totalClusterSize;
         } else {
-            long nodeCount = getNodeCountForType(nodeType, kubernetesCluster);
+            long nodeCount = KubernetesClusterManagerImpl.getNodeCountForType(nodeType, kubernetesCluster);
             Long existingOfferingId = getExistingOfferingIdForNodeType(nodeType, kubernetesCluster);
             if (existingOfferingId == null) {
                 existingOfferingId = serviceOffering.getId();
@@ -260,17 +274,6 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
             memory = newClusterCapacity.second();
         }
         return new Pair<>(cores, memory);
-    }
-
-    private long getNodeCountForType(KubernetesClusterNodeType nodeType, KubernetesCluster kubernetesCluster) {
-        if (WORKER == nodeType) {
-            return kubernetesCluster.getNodeCount();
-        } else if (CONTROL == nodeType) {
-            return kubernetesCluster.getControlNodeCount();
-        } else if (ETCD == nodeType) {
-            return kubernetesCluster.getEtcdNodeCount();
-        }
-        return kubernetesCluster.getTotalNodeCount();
     }
 
     protected Pair<Long, Long> calculateClusterNewCapacity(KubernetesCluster kubernetesCluster,
@@ -356,7 +359,9 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         // Check capacity and transition state
         final long newVmRequiredCount = clusterSize - originalClusterSize;
         final ServiceOffering clusterServiceOffering = serviceOfferingDao.findById(kubernetesCluster.getServiceOfferingId());
-        if (clusterServiceOffering == null) {
+        final ServiceOffering existingWorkerOffering = serviceOfferingDao.findById(kubernetesCluster.getWorkerNodeServiceOfferingId());
+        final ServiceOffering effectiveOffering = existingWorkerOffering != null ? existingWorkerOffering : clusterServiceOffering;
+        if (effectiveOffering == null) {
             logTransitStateToFailedIfNeededAndThrow(Level.WARN, String.format("Scaling failed for Kubernetes cluster : %s, cluster service offering not found", kubernetesCluster.getName()));
         }
         if (newVmRequiredCount > 0) {
@@ -364,9 +369,9 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
             VMTemplateVO clusterTemplate = templateDao.findById(kubernetesCluster.getTemplateId());
             try {
                 if (originalState.equals(KubernetesCluster.State.Running)) {
-                    plan(newVmRequiredCount, zone, clusterServiceOffering, kubernetesCluster.getDomainId(), kubernetesCluster.getAccountId(), clusterTemplate.getHypervisorType(), clusterTemplate.getArch());
+                    plan(newVmRequiredCount, zone, effectiveOffering, kubernetesCluster.getDomainId(), kubernetesCluster.getAccountId(), clusterTemplate.getHypervisorType(), clusterTemplate.getArch());
                 } else {
-                    plan(kubernetesCluster.getTotalNodeCount() + newVmRequiredCount, zone, clusterServiceOffering, kubernetesCluster.getDomainId(), kubernetesCluster.getAccountId(), clusterTemplate.getHypervisorType(), clusterTemplate.getArch());
+                    plan(kubernetesCluster.getTotalNodeCount() + newVmRequiredCount, zone, effectiveOffering, kubernetesCluster.getDomainId(), kubernetesCluster.getAccountId(), clusterTemplate.getHypervisorType(), clusterTemplate.getArch());
                 }
             } catch (InsufficientCapacityException e) {
                 logTransitStateToFailedIfNeededAndThrow(Level.WARN, String.format("Scaling failed for Kubernetes cluster : %s in zone : %s, insufficient capacity", kubernetesCluster.getName(), zone.getName()));
@@ -389,7 +394,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
             kubernetesCluster = updateKubernetesClusterEntryForNodeType(null, nodeType, serviceOffering, updateNodeOffering, updateClusterOffering);
             return;
         }
-        final long size = getNodeCountForType(nodeType, kubernetesCluster);
+        final long size = KubernetesClusterManagerImpl.getNodeCountForType(nodeType, kubernetesCluster);
         List<KubernetesClusterVmMapVO> vmList = kubernetesClusterVmMapDao.listByClusterIdAndVmType(kubernetesCluster.getId(), nodeType);
         final long tobeScaledVMCount =  Math.min(vmList.size(), size);
         for (long i = 0; i < tobeScaledVMCount; i++) {
@@ -594,6 +599,10 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
             if (!scaleClusterDefaultOffering && !serviceOfferingNodeTypeMap.containsKey(nodeType.name()) && newVMRequired == 0) {
                 continue;
             }
+            if (!serviceOfferingNodeTypeMap.containsKey(nodeType.name()) && newVMRequired == 0 &&
+                    KubernetesClusterManagerImpl.getNodeCountForType(nodeType, kubernetesCluster) <= 0) {
+                continue;
+            }
 
             ServiceOffering existingServiceOffering = getExistingServiceOfferingForNodeType(nodeType, kubernetesCluster);
             ServiceOffering scalingServiceOffering = serviceOfferingNodeTypeMap.getOrDefault(nodeType.name(), defaultServiceOffering);
@@ -632,6 +641,9 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
     private ServiceOffering getExistingServiceOfferingForNodeType(KubernetesClusterNodeType nodeType, KubernetesCluster kubernetesCluster) {
         Long existingOfferingId = getExistingOfferingIdForNodeType(nodeType, kubernetesCluster);
         if (existingOfferingId == null) {
+            if (KubernetesClusterManagerImpl.getNodeCountForType(nodeType, kubernetesCluster) <= 0) {
+                return null;
+            }
             logAndThrow(Level.ERROR, String.format("The Kubernetes cluster %s does not have a service offering set for node type %s",
                     kubernetesCluster.getName(), nodeType.name()));
         }
