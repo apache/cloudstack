@@ -224,6 +224,13 @@ public class CreateKubernetesClusterCmd extends BaseAsyncCreateCmd {
     @Parameter(name=ApiConstants.AS_NUMBER, type=CommandType.LONG, description="the AS Number of the network")
     private Long asNumber;
 
+    @Parameter(name = ApiConstants.API_SERVER_SANS, type = CommandType.LIST, collectionType = CommandType.STRING,
+            description = "Comma-separated DNS names and IP addresses to add to the API server certificate, " +
+                    "for clients that reach the cluster through a name or address CloudStack does not know, " +
+                    "such as a DNS name in front of the load balancer or a NAT address. They can not be changed later.",
+            since = "24.0.0")
+    private List<String> apiServerSans;
+
     /////////////////////////////////////////////////////
     /////////////////// Accessors ///////////////////////
     /////////////////////////////////////////////////////
@@ -300,6 +307,10 @@ public class CreateKubernetesClusterCmd extends BaseAsyncCreateCmd {
 
     public String getDockerRegistryPassword() {
         return dockerRegistryPassword;
+    }
+
+    public List<String> getApiServerSans() {
+        return apiServerSans;
     }
 
     public String getDockerRegistryUrl() {
