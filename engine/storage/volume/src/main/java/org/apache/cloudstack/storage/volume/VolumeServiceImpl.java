@@ -646,9 +646,7 @@ public class VolumeServiceImpl implements VolumeService {
         if (templatePoolRef == null) {
             throw new CloudRuntimeException(String.format("Failed to find template %s in storage pool %s", template.getImage(), dataStore));
         } else {
-            if (logger.isDebugEnabled()) {
-                logger.debug("Found template {} in storage pool {} with VMTemplateStoragePool: {}", template.getImage(), dataStore, templatePoolRef);
-            }
+            logger.debug("Found template {} in storage pool {} with VMTemplateStoragePool: {}", template.getImage(), dataStore, templatePoolRef);
         }
         long templatePoolRefId = templatePoolRef.getId();
         CreateBaseImageContext<CreateCmdResult> context = new CreateBaseImageContext<>(null, volume, dataStore, template, future, templateOnPrimaryStoreObj, templatePoolRefId);
@@ -656,15 +654,13 @@ public class VolumeServiceImpl implements VolumeService {
         caller.setCallback(caller.getTarget().copyBaseImageCallback(null, null)).setContext(context);
 
         int storagePoolMaxWaitSeconds = NumbersUtil.parseInt(configDao.getValue(Config.StoragePoolMaxWaitSeconds.key()), 3600);
-        if (logger.isDebugEnabled()) {
-            logger.debug("Acquire lock on VMTemplateStoragePool " + templatePoolRefId + " with timeout " + storagePoolMaxWaitSeconds + " seconds");
-        }
+
+        logger.debug("Acquire lock on VMTemplateStoragePool {} with timeout {} seconds", templatePoolRefId, storagePoolMaxWaitSeconds);
+
         templatePoolRef = _tmpltPoolDao.acquireInLockTable(templatePoolRefId, storagePoolMaxWaitSeconds);
 
         if (templatePoolRef == null) {
-            if (logger.isDebugEnabled()) {
-                logger.info("Unable to acquire lock on VMTemplateStoragePool " + templatePoolRefId);
-            }
+            logger.debug("Unable to acquire lock on VMTemplateStoragePool {}", templatePoolRefId);
             templatePoolRef = _tmpltPoolDao.findByPoolTemplate(dataStore.getId(), template.getId(), deployAsIsConfiguration);
             if (templatePoolRef != null && templatePoolRef.getState() == ObjectInDataStoreStateMachine.State.Ready) {
                 logger.info("Unable to acquire lock on VMTemplateStoragePool {}, But " +
@@ -675,9 +671,8 @@ public class VolumeServiceImpl implements VolumeService {
             throw new CloudRuntimeException("Unable to acquire lock on VMTemplateStoragePool: " + templatePoolRefId);
         }
 
-        if (logger.isDebugEnabled()) {
-            logger.info("lock is acquired for VMTemplateStoragePool " + templatePoolRefId);
-        }
+        logger.debug("lock is acquired for VMTemplateStoragePool {}", templatePoolRefId);
+
         try {
             if (templatePoolRef.getState() == ObjectInDataStoreStateMachine.State.Ready) {
                 logger.info("Template {} is already copied to primary storage, skip copying", template.getImage());
@@ -694,9 +689,8 @@ public class VolumeServiceImpl implements VolumeService {
             result.setResult(e.toString());
             future.complete(result);
         } finally {
-            if (logger.isDebugEnabled()) {
-                logger.info("releasing lock for VMTemplateStoragePool " + templatePoolRefId);
-            }
+            logger.debug("releasing lock for VMTemplateStoragePool {}", templatePoolRefId);
+
             _tmpltPoolDao.releaseFromLockTable(templatePoolRefId);
         }
     }
