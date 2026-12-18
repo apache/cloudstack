@@ -33,6 +33,7 @@ public class ApiKeyPairDaoImpl extends GenericDaoBase<ApiKeyPairVO, Long> implem
     private static final String USER_ID = "userId";
     private static final String API_KEY = "apiKey";
     private static final String SECRET_KEY = "secretKey";
+    private static final String NAME = "name";
 
     private final SearchBuilder<ApiKeyPairVO> keyPairSearch;
 
@@ -44,6 +45,7 @@ public class ApiKeyPairDaoImpl extends GenericDaoBase<ApiKeyPairVO, Long> implem
         keyPairSearch.and(SECRET_KEY, keyPairSearch.entity().getSecretKey(), SearchCriteria.Op.EQ);
         keyPairSearch.and(ID, keyPairSearch.entity().getId(), SearchCriteria.Op.EQ);
         keyPairSearch.and(USER_ID, keyPairSearch.entity().getUserId(), SearchCriteria.Op.IN);
+        keyPairSearch.and(NAME, keyPairSearch.entity().getName(), SearchCriteria.Op.EQ);
         keyPairSearch.done();
     }
 
@@ -66,6 +68,13 @@ public class ApiKeyPairDaoImpl extends GenericDaoBase<ApiKeyPairVO, Long> implem
         sc.setParametersIfNotNull(ID, apiKeyId);
         final Filter searchFilter = new Filter(100);
         return searchAndCount(sc, searchFilter);
+    }
+
+    @Override
+    public List<ApiKeyPairVO> listByName(String name) {
+        SearchCriteria<ApiKeyPairVO> sc = keyPairSearch.create();
+        sc.setParameters(NAME, name);
+        return listBy(sc);
     }
 
     public ApiKeyPairVO getLastApiKeyCreatedByUser(Long userId) {
