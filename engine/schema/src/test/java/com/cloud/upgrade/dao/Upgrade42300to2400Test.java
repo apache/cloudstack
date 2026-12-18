@@ -70,6 +70,7 @@ public class Upgrade42300to2400Test {
     public void dataMigrationBackfillsNetworkRatesOnTheUpgradeConnection() throws SQLException {
         final Connection conn = Mockito.mock(Connection.class);
         Mockito.when(conn.prepareStatement(Mockito.anyString())).thenReturn(Mockito.mock(PreparedStatement.class, Mockito.RETURNS_DEEP_STUBS));
+        final Connection conn = mockConnection(Mockito.mock(PreparedStatement.class));
 
         final List<Object> constructorArgs = new ArrayList<>();
         try (MockedStatic<DbUpgradeUtils> ignored = Mockito.mockStatic(DbUpgradeUtils.class);
@@ -115,5 +116,49 @@ public class Upgrade42300to2400Test {
             upgrade.encryptBgpPeerPasswords(conn);
         }
         Mockito.verify(statement).setString(1, "re-encrypted");
+
+     /**
+     * KMS wrapped keys that were removed while a volume or snapshot still needed them are restored.
+     */
+    @Test
+    public void dataMigrationRestoresKmsWrappedKeysStillInUse() throws SQLException {
+        final PreparedStatement statement = Mockito.mock(PreparedStatement.class);
+        final Connection conn = mockConnection(statement);
+
+        try (MockedStatic<DbUpgradeUtils> ignored = Mockito.mockStatic(DbUpgradeUtils.class);
+             MockedConstruction<NetworkRateBackfill> ignoredBackfills = Mockito.mockConstruction(NetworkRateBackfill.class)) {
+            upgrade.performDataMigration(conn);
+        }
+
+        Mockito.verify(conn).prepareStatement(Mockito.startsWith("UPDATE `cloud`.`kms_wrapped_key` w SET w.removed = NULL"));
+        Mockito.verify(statement).executeUpdate();
+    }
+
+    /**
+     * A key whose KEK is in a deleted HSM profile can't be unwrapped anymore, so it isn't restored.
+     */
+    @Test
+    public void dataMigrationRestoresOnlyKeysWhoseHsmProfileExists() throws SQLException {
+        final Connection conn = mockConnection(Mockito.mock(PreparedStatement.class));
+
+        try (MockedStatic<DbUpgradeUtils> ignored = Mockito.mockStatic(DbUpgradeUtils.class);
+             MockedConstruction<NetworkRateBackfill> ignoredBackfills = Mockito.mockConstruction(NetworkRateBackfill.class)) {
+            upgrade.performDataMigration(conn);
+        }
+
+        Mockito.verify(conn).prepareStatement(Mockito.argThat((String sql) ->
+                sql.startsWith("UPDATE `cloud`.`kms_wrapped_key` w SET w.removed = NULL")
+                        && sql.contains("JOIN `cloud`.`kms_hsm_profiles` p ON p.id = k.hsm_profile_id")
+                        && sql.contains("AND p.removed IS NULL")));
+    }
+
+    /**
+     * A connection whose statements are all the given one, which finds no rows.
+     */
+    private Connection mockConnection(PreparedStatement statement) throws SQLException {
+        Mockito.when(statement.executeQuery()).thenReturn(Mockito.mock(ResultSet.class));
+        final Connection conn = Mockito.mock(Connection.class);
+        Mockito.when(conn.prepareStatement(Mockito.anyString())).thenReturn(statement);
+        return conn;
     }
 }
