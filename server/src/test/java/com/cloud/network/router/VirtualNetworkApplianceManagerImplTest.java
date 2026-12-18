@@ -20,6 +20,7 @@ import com.cloud.agent.AgentManager;
 import com.cloud.agent.api.CheckS2SVpnConnectionsAnswer;
 import com.cloud.agent.api.CheckS2SVpnConnectionsCommand;
 import com.cloud.agent.api.Command;
+import com.cloud.agent.api.routing.AggregationControlCommand;
 import com.cloud.agent.manager.Commands;
 import com.cloud.alert.AlertManager;
 import com.cloud.bgp.BGPService;
@@ -28,6 +29,7 @@ import com.cloud.dc.dao.ClusterDao;
 import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.dc.dao.HostPodDao;
 import com.cloud.dc.dao.VlanDao;
+import com.cloud.exception.AgentUnavailableException;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
 import com.cloud.host.Status;
@@ -102,6 +104,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
@@ -244,6 +247,9 @@ public class VirtualNetworkApplianceManagerImplTest {
 
     @Mock
     private RouterControlHelper _routerControlHelper;
+
+    @Mock
+    private NetworkHelper networkHelper;
 
     @InjectMocks
     private VirtualNetworkApplianceManagerImpl virtualNetworkApplianceManagerImpl;
@@ -414,5 +420,43 @@ public class VirtualNetworkApplianceManagerImplTest {
         virtualNetworkApplianceManagerImpl.updateWithLbRuleSslCertificates(loadBalancingData, loadBalancer, sourceIp);
 
         Assert.assertEquals(",sslcert=1_2_3_4-443.pem",  loadBalancingData.toString());
+    }
+
+    @Test
+    public void aggregationExecutionFinishesEveryRouterWhenOneFails() throws Exception {
+        DomainRouterVO failing = Mockito.mock(DomainRouterVO.class);
+        DomainRouterVO other = Mockito.mock(DomainRouterVO.class);
+        when(failing.getId()).thenReturn(1L);
+        when(other.getId()).thenReturn(2L);
+        Network network = Mockito.mock(Network.class);
+        when(network.getId()).thenReturn(10L);
+        when(_routerControlHelper.getRouterIpInNetwork(Mockito.eq(10L), anyLong())).thenReturn("10.1.1.1");
+        when(networkHelper.sendCommandsToRouter(Mockito.eq(failing), any(Commands.class))).thenReturn(false);
+        when(networkHelper.sendCommandsToRouter(Mockito.eq(other), any(Commands.class))).thenReturn(true);
+
+        Assert.assertFalse(virtualNetworkApplianceManagerImpl.aggregationExecution(AggregationControlCommand.Action.Finish, network, List.of(failing, other)));
+        verify(networkHelper).sendCommandsToRouter(Mockito.eq(other), any(Commands.class));
+    }
+
+    @Test
+    public void aggregationExecutionFinishesEveryRouterWhenOneThrows() throws Exception {
+        DomainRouterVO failing = Mockito.mock(DomainRouterVO.class);
+        DomainRouterVO other = Mockito.mock(DomainRouterVO.class);
+        when(failing.getId()).thenReturn(1L);
+        when(other.getId()).thenReturn(2L);
+        Network network = Mockito.mock(Network.class);
+        when(network.getId()).thenReturn(10L);
+        when(_routerControlHelper.getRouterIpInNetwork(Mockito.eq(10L), anyLong())).thenReturn("10.1.1.1");
+        AgentUnavailableException timeout = new AgentUnavailableException("timed out", 1L);
+        when(networkHelper.sendCommandsToRouter(Mockito.eq(failing), any(Commands.class))).thenThrow(timeout);
+        when(networkHelper.sendCommandsToRouter(Mockito.eq(other), any(Commands.class))).thenReturn(true);
+
+        try {
+            virtualNetworkApplianceManagerImpl.aggregationExecution(AggregationControlCommand.Action.Finish, network, List.of(failing, other));
+            Assert.fail("expected the send error");
+        } catch (AgentUnavailableException e) {
+            assertEquals(timeout, e);
+        }
+        verify(networkHelper).sendCommandsToRouter(Mockito.eq(other), any(Commands.class));
     }
 }

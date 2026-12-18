@@ -36,6 +36,10 @@ class CsLoadBalancer(CsDataBag):
             return
         if 'configuration' not in list(self.dbag['config'][0].keys()):
             return
+        add_rules = self.dbag['config'][0]['add_rules']
+        remove_rules = self.dbag['config'][0]['remove_rules']
+        stat_rules = self.dbag['config'][0]['stat_rules']
+        self._configure_firewall(add_rules, remove_rules, stat_rules)
         if 'ssl_certs' in list(self.dbag['config'][0].keys()):
             self._create_pem_for_sslcert(self.dbag['config'][0]['ssl_certs'])
 
@@ -62,11 +66,6 @@ class CsLoadBalancer(CsDataBag):
             else:
                 logging.debug("CsLoadBalancer:: will reload HAproxy!")
                 CsHelper.service("haproxy", "reload")
-
-        add_rules = self.dbag['config'][0]['add_rules']
-        remove_rules = self.dbag['config'][0]['remove_rules']
-        stat_rules = self.dbag['config'][0]['stat_rules']
-        self._configure_firewall(add_rules, remove_rules, stat_rules)
 
     def _configure_firewall(self, add_rules, remove_rules, stat_rules):
         firewall = self.config.get_fw()

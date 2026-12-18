@@ -78,6 +78,7 @@ class CsRedundant(object):
         CsHelper.umount_tmpfs(self.CS_RAMDISK_DIR)
         CsHelper.rmdir(self.CS_RAMDISK_DIR)
         CsHelper.rm(self.CONNTRACKD_CONF)
+        CsHelper.rm("%s.new" % self.CONNTRACKD_CONF)
         CsHelper.rm(self.KEEPALIVED_CONF)
 
     def _redundant_on(self):
@@ -150,11 +151,11 @@ class CsRedundant(object):
 
         # conntrackd configuration
         conntrackd_template_conf = "%s/%s" % (self.CS_TEMPLATES_DIR, "conntrackd.conf.templ")
-        conntrackd_temp_bkp = "%s/%s" % (self.CS_TEMPLATES_DIR, "conntrackd.conf.templ.bkp")
+        conntrackd_new_conf = "%s.new" % self.CONNTRACKD_CONF
 
-        CsHelper.copy(conntrackd_template_conf, conntrackd_temp_bkp)
+        CsHelper.copy(conntrackd_template_conf, conntrackd_new_conf)
 
-        conntrackd_tmpl = CsFile(conntrackd_template_conf)
+        conntrackd_tmpl = CsFile(conntrackd_new_conf)
         conntrackd_tmpl.section("Multicast {", "}", [
                       "IPv4_address 225.0.0.50\n",
                       "Group 3780\n",
@@ -174,13 +175,9 @@ class CsRedundant(object):
         proc = CsProcess(['/etc/conntrackd/conntrackd.conf'])
 
         if not proc.find() or not is_equals:
-            CsHelper.copy(conntrackd_template_conf, self.CONNTRACKD_CONF)
+            CsHelper.copy(conntrackd_new_conf, self.CONNTRACKD_CONF)
             CsHelper.service("conntrackd", "restart")
             force_keepalived_restart = True
-
-        # Restore the template file and remove the backup.
-        CsHelper.copy(conntrackd_temp_bkp, conntrackd_template_conf)
-        CsHelper.execute("rm -rf %s" % conntrackd_temp_bkp)
 
         # Configure heartbeat cron job - runs every 30 seconds
         heartbeat_cron = CsFile("/etc/cron.d/heartbeat")

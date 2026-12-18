@@ -25,6 +25,7 @@ import sys
 import os.path
 import re
 import shutil
+import tempfile
 from typing import Optional, TYPE_CHECKING
 from netaddr import *
 
@@ -266,14 +267,22 @@ def copy_if_needed(src, dest):
 
 def copy(src, dest):
     """
-    copy source to destination.
+    Copy source to destination. Raises OSError when the copy fails.
+    The copy goes to a temporary file that is renamed over destination,
+    so a failed copy (full disk, read-only file) leaves destination as it was.
     """
+    tmp = None
     try:
-        shutil.copy2(src, dest)
-    except IOError:
-        logging.error("Could not copy %s to %s" % (src, dest))
-    else:
-        logging.info("Copied %s to %s" % (src, dest))
+        fd, tmp = tempfile.mkstemp(prefix=".%s." % os.path.basename(dest), dir=os.path.dirname(dest))
+        os.close(fd)
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dest)
+    except OSError as e:
+        logging.error("Could not copy %s to %s: %s" % (src, dest, e))
+        if tmp and os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+    logging.info("Copied %s to %s" % (src, dest))
 
 
 def find_device_for_gateway(config: 'CsConfig', gateway_ip: str) -> Optional[str]:
