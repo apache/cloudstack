@@ -66,7 +66,7 @@ public final class IpmitoolOutOfBandManagementDriver extends AdapterBase impleme
                 options, "user", "list");
         final OutOfBandManagementDriverResponse output = IPMITOOL.executeCommands(ipmiToolCommands, timeOut);
         if (!output.isSuccess()) {
-            String oneLineCommand = StringUtils.join(ipmiToolCommands, " ");
+            String oneLineCommand = StringUtils.join(IPMITOOL.getSanatisedCommandStrings(ipmiToolCommands), " ");
             String message = String.format("Failed to find IPMI user [%s] to change password. Command [%s], error [%s].", username, oneLineCommand, output.getError());
             logger.debug(message);
             throw new CloudRuntimeException(message);

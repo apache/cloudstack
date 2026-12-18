@@ -142,7 +142,7 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
     }
 
     // removes a password request param and it's value, also considering password is in query parameter value which has been url encoded
-    private static final Pattern REGEX_PASSWORD_QUERYSTRING = Pattern.compile("(&|%26)?[^(&|%26)]*(([pP])assword|accesskey|secretkey)(=|%3D).*?(?=(%26|[&'\"]|$))");
+    private static final Pattern REGEX_PASSWORD_QUERYSTRING = Pattern.compile("(&|%26)?[^(&|%26)]*(([pP])assword|accesskey|secretkey|[sS]ignature)(=|%3D).*?(?=(%26|[&'\"]|$))");
 
     // removes a password/accesskey/ property from a response json object
     private static final Pattern REGEX_PASSWORD_JSON = Pattern.compile("\"(([pP])assword|privatekey|accesskey|secretkey)\":\\s?\".*?\",?");
@@ -155,6 +155,13 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
 
     private static final Pattern REGEX_REDUNDANT_AND = Pattern.compile("(&|%26)(&|%26)+");
 
+    // the password in the user info of a URL, as in "rbd://user:<secret>@monitor/pool"
+    private static final Pattern REGEX_URL_USER_INFO_PASSWORD = Pattern.compile("(\\b[a-zA-Z][a-zA-Z0-9+.-]*://[^/\\s:@'\"]+:)[^\\s@'\"]+@");
+
+    // the same, URL encoded, as in "rbd%3A%2F%2Fuser%3A<secret>%40monitor%2Fpool"
+    private static final Pattern REGEX_ENCODED_URL_USER_INFO_PASSWORD =
+            Pattern.compile("(\\b[a-z][a-z0-9+.-]*%3A%2F%2F(?:(?!%3A|%40|%2F)[^&\\s'\"/:@])+%3A)(?:(?!%40)[^&\\s'\"@])+%40", Pattern.CASE_INSENSITIVE);
+
     // a Ceph key given as ":key=<key>" in an rbd: image URI, or as "--key <key>" to the rbd CLI
     private static final Pattern REGEX_CEPH_KEY = Pattern.compile("(rbd:[^'\"\\n]*?:key=|\\brbd [^'\"\\n]{0,512}?--key[ =])[^:;\\s'\",]+");
 
@@ -165,6 +172,7 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
             cleanResult = REGEX_PASSWORD_QUERYSTRING.matcher(stringToClean).replaceAll("");
             cleanResult = REGEX_PASSWORD_JSON.matcher(cleanResult).replaceAll("");
             cleanResult = REGEX_SESSION_KEY.matcher(cleanResult).replaceAll("");
+            cleanResult = maskUrlUserInfoPassword(cleanResult);
             final Matcher detailsMatcher = REGEX_PASSWORD_DETAILS.matcher(cleanResult);
             while (detailsMatcher.find()) {
                 final Matcher detailsIndexMatcher = REGEX_PASSWORD_DETAILS_INDEX.matcher(detailsMatcher.group());
@@ -174,6 +182,19 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
             }
         }
         return cleanResult;
+    }
+
+    /**
+     * Masks the password in the user info of URLs ({@code scheme://user:password@host}), plain or URL encoded.
+     * The password may contain a '/' (a base64 Ceph key does), so text like {@code http://host:8080/path@tag} is
+     * masked as well; in a log that is preferable to leaking a key.
+     */
+    public static String maskUrlUserInfoPassword(final String text) {
+        if (text == null) {
+            return null;
+        }
+        String masked = REGEX_URL_USER_INFO_PASSWORD.matcher(text).replaceAll("$1******@");
+        return REGEX_ENCODED_URL_USER_INFO_PASSWORD.matcher(masked).replaceAll("$1******%40");
     }
 
     /**
