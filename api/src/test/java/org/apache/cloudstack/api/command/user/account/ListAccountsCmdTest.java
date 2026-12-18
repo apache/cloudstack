@@ -28,6 +28,8 @@ import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.user.Account;
 import com.cloud.user.ResourceLimitService;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -56,6 +58,29 @@ public class ListAccountsCmdTest {
         String tag = "ABC";
         ReflectionTestUtils.setField(cmd, "tag", tag);
         Assert.assertEquals(tag, cmd.getTag());
+    }
+
+    @Test
+    public void testGetAccountTypeAcceptsOrdinalAndName() {
+        ListAccountsCmd cmd = new ListAccountsCmd();
+        ReflectionTestUtils.setField(cmd, "accountType", "2");
+        Assert.assertEquals(Account.Type.DOMAIN_ADMIN, cmd.getAccountType());
+        ReflectionTestUtils.setField(cmd, "accountType", "domain_admin");
+        Assert.assertEquals(Account.Type.DOMAIN_ADMIN, cmd.getAccountType());
+    }
+
+    @Test
+    public void testGetAccountTypeIsNullWhenNotGiven() {
+        ListAccountsCmd cmd = new ListAccountsCmd();
+        ReflectionTestUtils.setField(cmd, "accountType", null);
+        Assert.assertNull(cmd.getAccountType());
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testGetAccountTypeThrowsForInvalidValue() {
+        ListAccountsCmd cmd = new ListAccountsCmd();
+        ReflectionTestUtils.setField(cmd, "accountType", "foo");
+        cmd.getAccountType();
     }
 
     @Test

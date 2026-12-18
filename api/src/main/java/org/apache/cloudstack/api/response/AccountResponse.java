@@ -40,8 +40,12 @@ public class AccountResponse extends BaseResponse implements ResourceLimitAndCou
     private String name;
 
     @SerializedName(ApiConstants.ACCOUNT_TYPE)
-    @Param(description = "Account type (admin, domain-admin, user)")
+    @Param(description = "Account type (0 (NORMAL), 1 (ADMIN), 2 (DOMAIN_ADMIN), 5 (PROJECT)")
     private Integer accountType;
+
+    @SerializedName(ApiConstants.ACCOUNT_TYPE_NAME)
+    @Param(description = "Account type name (NORMAL, ADMIN, DOMAIN-ADMIN, PROJECT)")
+    private String accountTypeName;
 
     @SerializedName(ApiConstants.ROLE_ID)
     @Param(description = "The ID of the role")
@@ -346,6 +350,10 @@ public class AccountResponse extends BaseResponse implements ResourceLimitAndCou
 
     public void setAccountType(Integer accountType) {
         this.accountType = accountType;
+    }
+
+    public void setAccountTypeName(String accountTypeName) {
+        this.accountTypeName = accountTypeName;
     }
 
     public void setRoleId(String roleId) {

@@ -65,8 +65,8 @@ public class LdapImportUsersCmd extends BaseListCmd {
     @Parameter(name = ApiConstants.TIMEZONE, type = CommandType.STRING, description = "Specifies a timezone for this command. For more information on the timezone parameter, see Time Zone Format.")
     private String timezone;
 
-    @Parameter(name = ApiConstants.ACCOUNT_TYPE, type = CommandType.INTEGER, description = "Type of the account.  Specify 0 for user, 1 for root admin, and 2 for domain admin")
-    private Integer accountType;
+    @Parameter(name = ApiConstants.ACCOUNT_TYPE, type = CommandType.STRING, description = "Type of the account. Specify 0 or 'normal' for user, 1 or 'admin' for root admin, and 2 or 'domain_admin' for domain admin.")
+    private String accountType;
 
     @Parameter(name = ApiConstants.ROLE_ID, type = CommandType.UUID, entityType = RoleResponse.class, description = "Creates the account under the specified role.")
     private Long roleId;
@@ -168,7 +168,7 @@ public class LdapImportUsersCmd extends BaseListCmd {
         if (accountType == null) {
             return RoleType.getAccountTypeByRole(roleService.findRole(roleId), null);
         }
-        return RoleType.getAccountTypeByRole(roleService.findRole(roleId), Account.Type.getFromValue(accountType));
+        return RoleType.getAccountTypeByRole(roleService.findRole(roleId), Account.Type.getFromParameter(accountType));
     }
 
     public Long getRoleId() {

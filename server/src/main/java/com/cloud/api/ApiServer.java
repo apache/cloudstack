@@ -1238,6 +1238,9 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
                 if (ApiConstants.TYPE.equalsIgnoreCase(attrName)) {
                     response.setType((attrObj.toString()));
                 }
+                if (ApiConstants.ACCOUNT_TYPE_NAME.equalsIgnoreCase(attrName)) {
+                    response.setAccountTypeName(attrObj.toString());
+                }
                 if (ApiConstants.TIMEZONE.equalsIgnoreCase(attrName)) {
                     response.setTimeZone(attrObj.toString());
                 }
@@ -1330,6 +1333,7 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
             }
 
             session.setAttribute("type", account.getType().ordinal());
+            session.setAttribute(ApiConstants.ACCOUNT_TYPE_NAME, account.getType().name());
             session.setAttribute("registrationtoken", userAcct.getRegistrationToken());
             session.setAttribute("registered", Boolean.toString(userAcct.isRegistered()));
 

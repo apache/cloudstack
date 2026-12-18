@@ -16,13 +16,18 @@
 // under the License.
 package com.cloud.user;
 
+import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.utils.StringUtils;
 import org.apache.cloudstack.acl.ControlledEntity;
+import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.Identity;
 import org.apache.cloudstack.api.InternalIdentity;
+import org.apache.commons.lang3.ArrayUtils;
+import org.apache.commons.lang3.EnumUtils;
 
+import java.util.Arrays;
 import java.util.Date;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.stream.Collectors;
 
 public interface Account extends ControlledEntity, InternalIdentity, Identity {
 
@@ -56,17 +61,45 @@ public interface Account extends ControlledEntity, InternalIdentity, Identity {
     enum Type {
         NORMAL, ADMIN, DOMAIN_ADMIN, RESOURCE_DOMAIN_ADMIN, READ_ONLY_ADMIN, PROJECT, UNKNOWN;
 
-        private static Map<Integer,Type> ACCOUNT_TYPE_MAP = new HashMap<>();
+        public static Type getFromValue(Integer type){
+            Type[] types = Type.values();
 
-        static {
-            for (Type t: Type.values()) {
-                ACCOUNT_TYPE_MAP.put(t.ordinal(),t);
+            if (type == null || !ArrayUtils.isArrayIndexValid(types, type) || type.equals(Type.UNKNOWN.ordinal())) {
+                return null;
             }
-            ACCOUNT_TYPE_MAP.remove(6);
+
+            return types[type];
         }
 
-        public static Type getFromValue(Integer type){
-            return ACCOUNT_TYPE_MAP.get(type);
+        public static Type getFromParameter(String value) {
+            if (StringUtils.isBlank(value)) {
+                return null;
+            }
+
+            Type type = null;
+            if (StringUtils.isNumeric(value)) {
+                try {
+                    type = getFromValue(Integer.parseInt(value));
+                } catch (NumberFormatException e) {
+                    // Too large to be an ordinal; reported as an invalid value below.
+                }
+            } else {
+                type = EnumUtils.getEnumIgnoreCase(Type.class, value);
+            }
+
+            if (type == null || type == UNKNOWN) {
+                throw new InvalidParameterValueException(String.format("Invalid value [%s] for parameter [%s]. Valid values are: %s.",
+                        value, ApiConstants.ACCOUNT_TYPE, getValidParameterValues()));
+            }
+
+            return type;
+        }
+
+        private static String getValidParameterValues() {
+            return Arrays.stream(Type.values())
+                    .filter(type -> type != UNKNOWN)
+                    .map(type -> String.format("%d or %s", type.ordinal(), type.name()))
+                    .collect(Collectors.joining(", "));
         }
     }
 

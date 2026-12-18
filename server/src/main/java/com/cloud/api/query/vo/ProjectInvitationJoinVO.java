@@ -61,7 +61,7 @@ public class ProjectInvitationJoinVO extends BaseViewVO implements ControlledVie
     private String accountName;
 
     @Column(name = "account_type")
-    @Enumerated(value = EnumType.ORDINAL)
+    @Enumerated(value = EnumType.STRING)
     private Account.Type accountType;
 
     @Column(name = "domain_id")

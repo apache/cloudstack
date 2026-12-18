@@ -55,7 +55,7 @@ public class SecurityGroupJoinVO extends BaseViewVO implements ControlledViewEnt
     private String accountName = null;
 
     @Column(name = "account_type")
-    @Enumerated(value = EnumType.ORDINAL)
+    @Enumerated(value = EnumType.STRING)
     private Account.Type accountType;
 
     @Column(name = "domain_id")

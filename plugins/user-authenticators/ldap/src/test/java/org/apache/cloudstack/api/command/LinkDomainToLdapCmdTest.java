@@ -16,6 +16,7 @@
 // under the License.
 package org.apache.cloudstack.api.command;
 
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.user.Account;
 import com.cloud.user.AccountService;
 import com.cloud.user.DomainService;
@@ -33,9 +34,14 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -75,9 +81,9 @@ public class LinkDomainToLdapCmdTest implements LdapConfigurationChanger
         setHiddenField(linkDomainToLdapCmd, "admin", username);
         setHiddenField(linkDomainToLdapCmd, "type", type);
         setHiddenField(linkDomainToLdapCmd, "domainId", domainId);
-        setHiddenField(linkDomainToLdapCmd, "accountType", accountType.ordinal());
+        setHiddenField(linkDomainToLdapCmd, "accountType", accountType.name());
 
-        LinkDomainToLdapResponse response = new LinkDomainToLdapResponse(domainId.toString(), type, ldapDomain, accountType.ordinal());
+        LinkDomainToLdapResponse response = new LinkDomainToLdapResponse(domainId.toString(), type, ldapDomain, accountType.ordinal(), accountType.name());
         when(ldapManager.linkDomainToLdap(linkDomainToLdapCmd)).thenReturn(response);
         when(ldapManager.getUser(username, type, ldapDomain, 1L)).thenReturn(new LdapUser(username, "admin@ccp.citrix.com", "Admin", "Admin", ldapDomain, "ccp", false, null));
 
@@ -99,4 +105,15 @@ public class LinkDomainToLdapCmdTest implements LdapConfigurationChanger
         assertEquals("accountId", String.valueOf(accountId), result.getAdminId());
     }
 
+    @Test
+    public void executeWithInvalidAccountTypeThrowsParameterError() throws Exception {
+        setHiddenField(linkDomainToLdapCmd, "accountType", "foo");
+        try {
+            linkDomainToLdapCmd.execute();
+            fail("Expected an InvalidParameterValueException");
+        } catch (InvalidParameterValueException e) {
+            assertTrue(e.getMessage().contains("[foo]"));
+        }
+        verify(ldapManager, never()).linkDomainToLdap(any());
+    }
 }

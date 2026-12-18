@@ -56,9 +56,9 @@ public class CreateAccountCmd extends BaseCmd {
     private String accountName;
 
     @Parameter(name = ApiConstants.ACCOUNT_TYPE,
-               type = CommandType.INTEGER,
-               description = "Type of the account. Specify 0 for user, 1 for root admin, and 2 for domain admin")
-    private Integer accountType;
+               type = CommandType.STRING,
+               description = "Type of the account. Specify 0 or 'normal' for user, 1 or 'admin' for root admin, 2 or 'domain_admin' for domain admin and 5 or 'project' for project account. This field is case insensitive.")
+    private String accountType;
 
     @Parameter(name = ApiConstants.ROLE_ID, type = CommandType.UUID, entityType = RoleResponse.class, description = "Creates the account under the specified role.")
     private Long roleId;
@@ -110,7 +110,7 @@ public class CreateAccountCmd extends BaseCmd {
     }
 
     public Account.Type getAccountType() {
-        return RoleType.getAccountTypeByRole(roleService.findRole(roleId), Account.Type.getFromValue(accountType));
+        return RoleType.getAccountTypeByRole(roleService.findRole(roleId), Account.Type.getFromParameter(accountType));
     }
 
     public Long getRoleId() {

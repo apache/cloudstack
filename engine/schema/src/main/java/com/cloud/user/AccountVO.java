@@ -43,7 +43,7 @@ public class AccountVO implements Account {
     private String accountName = null;
 
     @Column(name = "type")
-    @Enumerated(value = EnumType.ORDINAL)
+    @Enumerated(value = EnumType.STRING)
     private Type type;
 
     @Column(name = "role_id")
