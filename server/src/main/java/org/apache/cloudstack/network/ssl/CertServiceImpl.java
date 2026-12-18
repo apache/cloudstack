@@ -374,7 +374,7 @@ public class CertServiceImpl implements CertService {
         }
 
         // No encryption for DSA
-        if (pubKey.getAlgorithm() != "RSA") {
+        if (!"RSA".equals(pubKey.getAlgorithm())) {
             return;
         }
 
