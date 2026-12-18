@@ -328,6 +328,7 @@ public class OpenLdapUserManagerImpl implements LdapUserManager {
         return searchUsers(username, context, domainId, true);
     }
 
+    @SuppressWarnings("BanJNDI")
     private List<LdapUser> searchUsers(final String username, final LdapContext context, Long domainId, final boolean restrictToLinkedGroups) throws NamingException, IOException {
 
         final SearchControls searchControls = new SearchControls();
