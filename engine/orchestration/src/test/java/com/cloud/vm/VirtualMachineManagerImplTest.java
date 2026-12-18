@@ -2514,7 +2514,6 @@ public class VirtualMachineManagerImplTest {
 
     @Test
     public void checkVmOnHostIgnoresPlainAnswerToRestoreVMSnapshotCommand() throws Exception {
-        // The agent answers with a plain Answer when the command throws (apache/cloudstack#12998)
         VMInstanceVO vm = prepareCheckVmOnHostWithVmSnapshots(1L);
         when(agentManagerMock.send(eq(1L), any(RestoreVMSnapshotCommand.class)))
                 .thenReturn(new com.cloud.agent.api.Answer(null, false, "java.lang.NullPointerException"));

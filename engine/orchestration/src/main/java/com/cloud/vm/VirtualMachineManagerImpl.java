@@ -2875,25 +2875,34 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             }
         }
 
-        UserVmVO userVm = _userVmDao.findById(vm.getId());
-        if (userVm != null) {
-            List<VMSnapshotVO> vmSnapshots = _vmSnapshotDao.findByVm(vm.getId());
-            RestoreVMSnapshotCommand command = _vmSnapshotMgr.createRestoreCommand(userVm, vmSnapshots);
-            if (command != null) {
-                // The Instance is already running on the destination host: a failure here must not fail the migration,
-                // whose cleanup would stop it there.
-                try {
-                    Answer restoreAnswer = _agentMgr.send(hostId, command);
-                    if (!(restoreAnswer instanceof RestoreVMSnapshotAnswer) || !restoreAnswer.getResult()) {
-                        logger.warn("Unable to restore the Instance Snapshot from image file after live migration of Instance with vmsnapshots: {}", restoreAnswer == null ? "null answer" : restoreAnswer.getDetails());
-                    }
-                } catch (AgentUnavailableException | OperationTimedoutException e) {
-                    logger.warn("Unable to restore the Instance Snapshots of {} on host {} after live migration: {}", vm, hostId, e.getMessage());
-                }
-            }
-        }
+        restoreVmSnapshotsAfterMigration(vm, hostId);
 
         return true;
+    }
+
+    /**
+     * Restores the Instance Snapshots of a live-migrated Instance on its destination host.
+     * The Instance is already running on that host: a failure here must not fail the migration,
+     * whose cleanup would stop it there.
+     */
+    private void restoreVmSnapshotsAfterMigration(final VirtualMachine vm, final long hostId) {
+        UserVmVO userVm = _userVmDao.findById(vm.getId());
+        if (userVm == null) {
+            return;
+        }
+        List<VMSnapshotVO> vmSnapshots = _vmSnapshotDao.findByVm(vm.getId());
+        RestoreVMSnapshotCommand command = _vmSnapshotMgr.createRestoreCommand(userVm, vmSnapshots);
+        if (command == null) {
+            return;
+        }
+        try {
+            Answer restoreAnswer = _agentMgr.send(hostId, command);
+            if (!(restoreAnswer instanceof RestoreVMSnapshotAnswer) || !restoreAnswer.getResult()) {
+                logger.warn("Unable to restore the Instance Snapshot from image file after live migration of Instance with vmsnapshots: {}", restoreAnswer == null ? "null answer" : restoreAnswer.getDetails());
+            }
+        } catch (AgentUnavailableException | OperationTimedoutException e) {
+            logger.warn("Unable to restore the Instance Snapshots of {} on host {} after live migration: {}", vm, hostId, e.getMessage());
+        }
     }
 
     @Override
