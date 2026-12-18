@@ -56,8 +56,8 @@
                     <h4 class="name">
                       {{ name }}
                     </h4>
-                    <span v-if="resource.removed && $route.path.split('/')[1] === 'template'" class="info-state-template">
-                      {{ $t('label.templateremoved') }}
+                    <span v-if="resource.removed && ['template', 'iso'].includes($route.path.split('/')[1])" class="info-state-template">
+                      {{ $route.path.split('/')[1] === 'iso' ? $t('label.isoremoved') : $t('label.templateremoved') }}
                     </span>
                   </div>
                 </slot>

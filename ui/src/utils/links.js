@@ -79,10 +79,13 @@ export async function validateLinksAsync (router, isStatic, resource) {
   }
 
   if (resource.templateid) {
-    const templatePath = (resource.templateformat === 'ISO' ? '/iso/' : '/template/') + resource.templateid
+    const isIso = resource.templateformat === 'ISO'
+    const templatePath = (isIso ? '/iso/' : '/template/') + resource.templateid
     if (router.resolve(templatePath).matched[0].redirect !== '/exception/404') {
+      const apiName = isIso ? 'listIsos' : 'listTemplates'
+      const params = isIso ? { isofilter: 'executable' } : { templatefilter: 'executable' }
       pendingChecks.push(
-        findObject('listTemplates', resource.templateid, { templatefilter: 'executable' }).then(template => {
+        findObject(apiName, resource.templateid, params).then(template => {
           validLinks.template = Boolean(template)
           validLinks.templateRemoved = Boolean(template?.removed)
         })

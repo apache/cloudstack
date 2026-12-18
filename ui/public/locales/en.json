@@ -1256,6 +1256,7 @@
 "label.isolationmethods": "Isolation method",
 "label.isolationuri": "Isolation URI",
 "label.isoname": "Attached ISO",
+"label.isoremoved": "This ISO has been removed",
 "label.isos": "ISOs",
 "label.isostate": "ISO state",
 "label.isourl": "ISO URL",

@@ -872,6 +872,7 @@
 "label.isolationmethods": "M\u00e9todo de isolamento",
 "label.isolationuri": "URI de isolamento",
 "label.isoname": "Imagem ISO plugada",
+"label.isoremoved": "Esta ISO foi removida",
 "label.isos": "ISOs",
 "label.isostate": "Estado da ISO",
 "label.isourl": "URL da ISO",
