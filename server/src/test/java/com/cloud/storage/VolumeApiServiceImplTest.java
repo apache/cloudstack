@@ -2132,6 +2132,38 @@ public class VolumeApiServiceImplTest {
         }
     }
 
+    @Test
+    public void changeDiskOfferingForVolumeInternalTestMigrationRequiredMigratesOnce() throws ResourceAllocationException {
+        when(volumeDaoMock.findById(volumeMockId)).thenReturn(volumeVoMock);
+        when(volumeVoMock.getId()).thenReturn(volumeMockId);
+        when(volumeVoMock.getState()).thenReturn(Volume.State.Ready);
+        when(volumeVoMock.getSize()).thenReturn(newVolumeSizeMock);
+        when(volumeVoMock.getDiskOfferingId()).thenReturn(diskOfferingMockId);
+        when(_diskOfferingDao.findByIdIncludingRemoved(diskOfferingMockId)).thenReturn(diskOfferingMock);
+        when(_diskOfferingDao.findById(newDiskOfferingMockId)).thenReturn(newDiskOfferingMock);
+        when(newDiskOfferingMock.getId()).thenReturn(newDiskOfferingMockId);
+        doNothing().when(volumeApiServiceImpl).validateVolumeResizeWithNewDiskOfferingAndLoad(any(), any(), any(), any(), any(), any(), any());
+        when(volumeDataFactoryMock.getVolume(volumeMockId)).thenReturn(Mockito.mock(VolumeInfo.class));
+
+        Long currentPoolId = 11L;
+        when(volumeVoMock.getPoolId()).thenReturn(currentPoolId);
+        StoragePoolVO currentPool = Mockito.mock(StoragePoolVO.class);
+        when(currentPool.getId()).thenReturn(currentPoolId);
+        when(primaryDataStoreDaoMock.findById(currentPoolId)).thenReturn(currentPool);
+        StoragePoolVO suitablePool = Mockito.mock(StoragePoolVO.class);
+        when(suitablePool.getId()).thenReturn(12L);
+        Pair<List<? extends StoragePool>, List<? extends StoragePool>> poolsPair = new Pair<>(List.of(suitablePool), List.of(suitablePool));
+        when(managementService.listStoragePoolsForSystemMigrationOfVolume(anyLong(), anyLong(), anyLong(), nullable(Long.class), nullable(Long.class), anyBoolean(), anyBoolean())).thenReturn(poolsPair);
+        when(storageMgr.storagePoolHasEnoughSpaceForResize(any(), nullable(Long.class), nullable(Long.class))).thenReturn(true);
+        doReturn(volumeVoMock).when(volumeApiServiceImpl).migrateVolume(any());
+
+        Volume result = volumeApiServiceImpl.changeDiskOfferingForVolumeInternal(volumeMockId, newDiskOfferingMockId, newVolumeSizeMock, null, null, true, false);
+
+        Assert.assertSame(volumeVoMock, result);
+        verify(volumeApiServiceImpl, times(1)).migrateVolume(any());
+        verify(volumeServiceMock, times(0)).resize(any(VolumeInfo.class));
+    }
+
     private UserVmVO getMockedVm() {
         UserVmVO vm = Mockito.mock(UserVmVO.class);
         Mockito.when(vm.getId()).thenReturn(1L);
