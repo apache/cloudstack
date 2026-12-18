@@ -16,40 +16,9 @@
 // under the License.
 package com.cloud.storage.snapshot;
 
-import com.cloud.dc.DataCenter;
-import com.cloud.dc.DataCenterVO;
-import com.cloud.dc.dao.DataCenterDao;
-import com.cloud.event.ActionEventUtils;
-import com.cloud.hypervisor.Hypervisor;
-import com.cloud.exception.InvalidParameterValueException;
-import com.cloud.exception.PermissionDeniedException;
-import com.cloud.exception.ResourceUnavailableException;
-import com.cloud.hypervisor.Hypervisor.HypervisorType;
-import com.cloud.org.Grouping;
-import com.cloud.storage.DataStoreRole;
-import com.cloud.storage.ScopeType;
-import com.cloud.storage.Snapshot;
-import com.cloud.storage.Storage.StoragePoolType;
-import com.cloud.storage.SnapshotPolicyVO;
-import com.cloud.storage.SnapshotVO;
-import com.cloud.storage.VolumeVO;
-import com.cloud.server.TaggedResourceService;
-import com.cloud.storage.dao.SnapshotDao;
-import com.cloud.storage.dao.SnapshotDetailsDao;
-import com.cloud.storage.dao.SnapshotDetailsVO;
-import com.cloud.storage.dao.SnapshotPolicyDao;
-import com.cloud.storage.dao.SnapshotZoneDao;
-import com.cloud.storage.dao.VolumeDao;
-import com.cloud.user.Account;
-import com.cloud.user.AccountManager;
-import com.cloud.user.AccountVO;
-import com.cloud.user.ResourceLimitService;
-import com.cloud.user.User;
-import com.cloud.user.dao.AccountDao;
-import com.cloud.utils.Pair;
-import com.cloud.utils.db.SearchBuilder;
-import com.cloud.utils.db.SearchCriteria;
-import com.cloud.vm.dao.UserVmDao;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutionException;
 
 import org.apache.cloudstack.api.command.user.snapshot.DeleteSnapshotPoliciesCmd;
 import org.apache.cloudstack.api.command.user.snapshot.ListSnapshotPoliciesCmd;
@@ -68,13 +37,11 @@ import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreVO;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
-
-import org.junit.Assert;
 import org.junit.After;
+import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -82,9 +49,40 @@ import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.mockito.stubbing.Answer;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.concurrent.ExecutionException;
+import com.cloud.dc.DataCenter;
+import com.cloud.dc.DataCenterVO;
+import com.cloud.dc.dao.DataCenterDao;
+import com.cloud.event.ActionEventUtils;
+import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.exception.PermissionDeniedException;
+import com.cloud.exception.ResourceUnavailableException;
+import com.cloud.hypervisor.Hypervisor;
+import com.cloud.hypervisor.Hypervisor.HypervisorType;
+import com.cloud.org.Grouping;
+import com.cloud.server.TaggedResourceService;
+import com.cloud.storage.DataStoreRole;
+import com.cloud.storage.ScopeType;
+import com.cloud.storage.Snapshot;
+import com.cloud.storage.Storage.StoragePoolType;
+import com.cloud.storage.SnapshotPolicyVO;
+import com.cloud.storage.SnapshotVO;
+import com.cloud.storage.VolumeVO;
+import com.cloud.storage.dao.SnapshotDao;
+import com.cloud.storage.dao.SnapshotDetailsDao;
+import com.cloud.storage.dao.SnapshotDetailsVO;
+import com.cloud.storage.dao.SnapshotPolicyDao;
+import com.cloud.storage.dao.SnapshotZoneDao;
+import com.cloud.storage.dao.VolumeDao;
+import com.cloud.user.Account;
+import com.cloud.user.AccountManager;
+import com.cloud.user.AccountVO;
+import com.cloud.user.ResourceLimitService;
+import com.cloud.user.User;
+import com.cloud.user.dao.AccountDao;
+import com.cloud.utils.Pair;
+import com.cloud.utils.db.SearchBuilder;
+import com.cloud.utils.db.SearchCriteria;
+import com.cloud.vm.dao.UserVmDao;
 
 @RunWith(MockitoJUnitRunner.class)
 public class SnapshotManagerImplTest {
@@ -326,7 +324,7 @@ public class SnapshotManagerImplTest {
         DataCenterVO zone1 = Mockito.mock(DataCenterVO.class);
         Mockito.when(zone1.getAllocationState()).thenReturn(Grouping.AllocationState.Disabled);
         Mockito.when(dataCenterDao.findById(2L)).thenReturn(zone1);
-        Mockito.when(accountManager.isRootAdmin(Mockito.any())).thenReturn(false);
+        Mockito.when(accountManager.isRootAdmin(Mockito.anyLong())).thenReturn(false);
         snapshotManager.validatePolicyZones(List.of(2L), null, volumeVO, Mockito.mock(Account.class));
     }
 
@@ -825,6 +823,64 @@ public class SnapshotManagerImplTest {
         snapshotManager.endCurrentChainIfNeeded(6L, zoneId);
 
         Mockito.verify(snapshotStoreDao, Mockito.never()).update(Mockito.anyLong(), Mockito.any(SnapshotDataStoreVO.class));
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validateClvmSnapshotBackupToSecondaryRejectsClvmNgWithoutBackup() {
+        snapshotManager.validateClvmSnapshotBackupToSecondary(StoragePoolType.CLVM_NG, false);
+    }
+
+    @Test
+    public void validateClvmSnapshotBackupToSecondaryAllowsClvmNgWithBackup() {
+        snapshotManager.validateClvmSnapshotBackupToSecondary(StoragePoolType.CLVM_NG, true);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validateClvmSnapshotBackupToSecondaryRejectsClvmWithoutBackup() {
+        snapshotManager.validateClvmSnapshotBackupToSecondary(StoragePoolType.CLVM, false);
+    }
+
+    @Test
+    public void validateClvmSnapshotBackupToSecondaryAllowsOtherPoolsWithoutBackup() {
+        snapshotManager.validateClvmSnapshotBackupToSecondary(StoragePoolType.NetworkFilesystem, false);
+        snapshotManager.validateClvmSnapshotBackupToSecondary(StoragePoolType.RBD, false);
+    }
+
+    private SnapshotManagerImpl spyWithPolicyVolume(VolumeVO volume, StoragePoolType poolType, boolean backupToSecondary) {
+        StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
+        Mockito.when(pool.getPoolType()).thenReturn(poolType);
+        Mockito.when(volume.getPoolId()).thenReturn(2L);
+        Mockito.when(volume.getDataCenterId()).thenReturn(1L);
+        Mockito.when(primaryDataStoreDao.findById(2L)).thenReturn(pool);
+        SnapshotManagerImpl spy = Mockito.spy(snapshotManager);
+        Mockito.doReturn(backupToSecondary).when(spy).isBackupSnapshotToSecondaryForZone(1L);
+        return spy;
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validateClvmSnapshotPolicyBackupToSecondaryRejectsClvmNgWithoutBackup() {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        spyWithPolicyVolume(volume, StoragePoolType.CLVM_NG, false).validateClvmSnapshotPolicyBackupToSecondary(volume);
+    }
+
+    @Test
+    public void validateClvmSnapshotPolicyBackupToSecondaryAllowsClvmNgWithBackup() {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        spyWithPolicyVolume(volume, StoragePoolType.CLVM_NG, true).validateClvmSnapshotPolicyBackupToSecondary(volume);
+    }
+
+    @Test
+    public void validateClvmSnapshotPolicyBackupToSecondaryAllowsNfsWithoutBackup() {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        spyWithPolicyVolume(volume, StoragePoolType.NetworkFilesystem, false).validateClvmSnapshotPolicyBackupToSecondary(volume);
+    }
+
+    @Test
+    public void validateClvmSnapshotPolicyBackupToSecondarySkipsVolumeWithoutPool() {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        Mockito.when(volume.getPoolId()).thenReturn(null);
+        snapshotManager.validateClvmSnapshotPolicyBackupToSecondary(volume);
+        Mockito.verifyNoInteractions(primaryDataStoreDao);
     }
 
     private SnapshotVO mockNoCopySnapshot(long id, Snapshot.State state, boolean noCopy) {

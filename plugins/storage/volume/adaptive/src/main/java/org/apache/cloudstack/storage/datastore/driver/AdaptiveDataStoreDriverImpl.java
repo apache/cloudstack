@@ -326,16 +326,18 @@ public class AdaptiveDataStoreDriverImpl extends CloudStackPrimaryDataStoreDrive
             }
 
             try {
-                StoragePoolVO storagePool = _storagePoolDao.findById(srcdata.getDataStore().getId());
-                Map<String, String> details = _storagePoolDao.getDetails(storagePool.getId());
-                ProviderAdapter api = getAPI(storagePool, details);
+                StoragePoolVO srcPool = _storagePoolDao.findById(srcdata.getDataStore().getId());
+                StoragePoolVO destPool = _storagePoolDao.findById(destdata.getDataStore().getId());
+                Map<String, String> details = _storagePoolDao.getDetails(destPool.getId());
+                // The destination pool's adapter decides where the new volume is created
+                ProviderAdapter api = getAPI(destPool, details);
 
                 logger.info("Copy volume {} to {}", srcdata, destdata);
 
                 ProviderVolume outVolume;
                 ProviderAdapterContext context = newManagedVolumeContext(destdata);
-                ProviderAdapterDataObject sourceIn = newManagedDataObject(srcdata, storagePool);
-                ProviderAdapterDataObject destIn = newManagedDataObject(destdata, storagePool);
+                ProviderAdapterDataObject sourceIn = newManagedDataObject(srcdata, srcPool);
+                ProviderAdapterDataObject destIn = newManagedDataObject(destdata, destPool);
 
                 // Call provider adapter copy method with destination size parameter for resize-during-copy support
                 outVolume = api.copy(context, sourceIn, destIn, destdata.getSize());
@@ -354,7 +356,7 @@ public class AdaptiveDataStoreDriverImpl extends CloudStackPrimaryDataStoreDrive
 
                 // initial volume info does not have connection map yet.  That is added when grantAccess is called later.
                 String finalPath = generatePathInfo(outVolume, null);
-                persistVolumeData(storagePool, details, destdata, outVolume, null);
+                persistVolumeData(destPool, details, destdata, outVolume, null);
                 logger.info("Copy completed from [{}] to [{}]", srcdata, destdata);
 
                 VolumeObjectTO voto = new VolumeObjectTO();
@@ -906,17 +908,24 @@ public class AdaptiveDataStoreDriverImpl extends CloudStackPrimaryDataStoreDrive
 
     ProviderAdapterContext newManagedVolumeContext(DataObject obj) {
         ProviderAdapterContext ctx = new ProviderAdapterContext();
+        // Include removed rows: the record may already be marked removed when its copy on the array is cleaned up
         if (obj instanceof VolumeInfo) {
-            VolumeVO vol = _volumeDao.findById(obj.getId());
-            ctx.setAccountId(vol.getAccountId());
-            ctx.setDomainId(vol.getDomainId());
+            VolumeVO vol = _volumeDao.findByIdIncludingRemoved(obj.getId());
+            if (vol != null) {
+                ctx.setAccountId(vol.getAccountId());
+                ctx.setDomainId(vol.getDomainId());
+            }
         } else if (obj instanceof SnapshotInfo) {
-            SnapshotVO snap = _snapshotDao.findById(obj.getId());
-            ctx.setAccountId(snap.getAccountId());
-            ctx.setDomainId(snap.getDomainId());
+            SnapshotVO snap = _snapshotDao.findByIdIncludingRemoved(obj.getId());
+            if (snap != null) {
+                ctx.setAccountId(snap.getAccountId());
+                ctx.setDomainId(snap.getDomainId());
+            }
         } else if (obj instanceof TemplateInfo) {
-            VMTemplateVO template = _vmTemplateDao.findById(obj.getId());
-            ctx.setAccountId(template.getAccountId());
+            VMTemplateVO template = _vmTemplateDao.findByIdIncludingRemoved(obj.getId());
+            if (template != null) {
+                ctx.setAccountId(template.getAccountId());
+            }
             // templates don't have a domain ID so always set to 0
             ctx.setDomainId(0L);
         }
