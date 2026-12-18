@@ -316,8 +316,14 @@ public class HostResponse extends BaseResponseWithAnnotations {
     private Boolean instanceConversionSupported;
 
     @SerializedName(ApiConstants.VLAN_FILTERING_ENABLED)
-    @Param(description = "true if vlan_filtering is enabled on this host's guest bridge, so it can accept multi-VLAN trunk nics", since = "24.0.0")
+    @Param(description = "true only if vlan_filtering is enabled on every one of this host's Guest physical networks; "
+            + "see vlanfilteringenabledbyphysicalnetwork for the state of each one", since = "24.0.0")
     private Boolean vlanFilteringEnabled;
+
+    @SerializedName(ApiConstants.VLAN_FILTERING_ENABLED_BY_PHYSICAL_NETWORK)
+    @Param(description = "whether vlan_filtering is enabled on this host's guest bridge for each Guest physical network, "
+            + "keyed by physical network id - a host can have it enabled on one physical network and not another", since = "24.0.0")
+    private Map<String, Boolean> vlanFilteringEnabledByPhysicalNetwork;
 
     @SerializedName(ApiConstants.VLAN_TRUNK_XML_SUPPORTED)
     @Param(description = "true if this host's libvirt version supports trunk vlan tap membership natively", since = "24.0.0")
@@ -916,6 +922,10 @@ public class HostResponse extends BaseResponseWithAnnotations {
         this.vlanFilteringEnabled = vlanFilteringEnabled;
     }
 
+    public void setVlanFilteringEnabledByPhysicalNetwork(Map<String, Boolean> vlanFilteringEnabledByPhysicalNetwork) {
+        this.vlanFilteringEnabledByPhysicalNetwork = vlanFilteringEnabledByPhysicalNetwork;
+    }
+
     public void setVlanTrunkXmlSupported(Boolean vlanTrunkXmlSupported) {
         this.vlanTrunkXmlSupported = vlanTrunkXmlSupported;
     }
@@ -1018,6 +1028,10 @@ public class HostResponse extends BaseResponseWithAnnotations {
 
     public Boolean getVlanFilteringEnabled() {
         return vlanFilteringEnabled;
+    }
+
+    public Map<String, Boolean> getVlanFilteringEnabledByPhysicalNetwork() {
+        return vlanFilteringEnabledByPhysicalNetwork;
     }
 
     public Boolean getVlanTrunkXmlSupported() {

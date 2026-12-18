@@ -127,6 +127,8 @@ public class LinstorDataMotionStrategy implements DataMotionStrategy {
     @Inject
     private NicDao nicDao;
     @Inject
+    private com.cloud.network.dao.NetworkDao networkDao;
+    @Inject
     private PrimaryDataStoreDao _storagePoolDao;
 
     @Override
@@ -560,7 +562,7 @@ public class LinstorDataMotionStrategy implements DataMotionStrategy {
                 throw new CloudRuntimeException(errMsg);
             }
 
-            VlanTrunkMigrationHelper.sendPostMigrationVlanTrunkMembershipIfNeeded(vmTO, destHost.getId(), nicDao, hostDetailsDao, _agentManager::send, logger);
+            VlanTrunkMigrationHelper.sendPostMigrationVlanTrunkMembershipIfNeeded(vmTO, destHost.getId(), nicDao, networkDao, hostDetailsDao, _agentManager::send, logger);
         } catch (AgentUnavailableException | OperationTimedoutException | CloudRuntimeException ex) {
             errMsg = String.format(
                     "Copy volume(s) of VM [%s] to storage(s) [%s] and VM to host [%s] failed in LinstorDataMotionStrategy.copyAsync. Error message: [%s].",

@@ -1522,7 +1522,7 @@ public class NetworkServiceImplTest {
         Mockito.when(userVmDao.findById(5L)).thenReturn(vm);
         DetailVO readyDetail = Mockito.mock(DetailVO.class);
         Mockito.when(readyDetail.getValue()).thenReturn("true");
-        Mockito.when(hostDetailsDao.findDetail(1L, Host.HOST_VLAN_FILTERING_ENABLED)).thenReturn(readyDetail);
+        Mockito.when(hostDetailsDao.findDetail(1L, Host.HOST_VLAN_FILTERING_ENABLED_PREFIX + 1L)).thenReturn(readyDetail);
         return vm;
     }
 
@@ -1687,7 +1687,9 @@ public class NetworkServiceImplTest {
         Mockito.when(nicDao.findById(11L)).thenReturn(nic);
         UserVmVO vm = mockVm(VirtualMachine.State.Running, 1L);
         Mockito.when(userVmDao.findById(5L)).thenReturn(vm);
-        Mockito.when(hostDetailsDao.findDetail(1L, Host.HOST_VLAN_FILTERING_ENABLED)).thenReturn(null);
+        NetworkVO primaryNetwork = mockNetwork(205L, Network.GuestType.Isolated, 1L, 1L, null, Networks.BroadcastDomainType.Vlan, vlanUri(1174));
+        Mockito.when(networkDao.findById(205L)).thenReturn(primaryNetwork);
+        Mockito.when(hostDetailsDao.findDetail(1L, Host.HOST_VLAN_FILTERING_ENABLED_PREFIX + 1L)).thenReturn(null);
 
         service.associateNetworkToNic(mockAssociateCmd(11L, Arrays.asList(206L)));
     }
@@ -1793,7 +1795,7 @@ public class NetworkServiceImplTest {
         Mockito.when(userVmDao.findById(5L)).thenReturn(vm);
         DetailVO readyDetail = Mockito.mock(DetailVO.class);
         Mockito.when(readyDetail.getValue()).thenReturn("true");
-        Mockito.when(hostDetailsDao.findDetail(1L, Host.HOST_VLAN_FILTERING_ENABLED)).thenReturn(readyDetail);
+        Mockito.when(hostDetailsDao.findDetail(1L, Host.HOST_VLAN_FILTERING_ENABLED_PREFIX + 1L)).thenReturn(readyDetail);
         NetworkVO primaryNetwork = mockNetwork(205L, Network.GuestType.Isolated, 1L, 1L, null, Networks.BroadcastDomainType.Vlan, vlanUri(1174));
         Mockito.when(networkDao.findById(205L)).thenReturn(primaryNetwork);
         Mockito.when(nicNetworkMapDao.listByNicId(11L)).thenReturn(new ArrayList<>());
@@ -2042,7 +2044,7 @@ public class NetworkServiceImplTest {
         Mockito.when(userVmDao.findById(5L)).thenReturn(vm);
         DetailVO readyDetail = Mockito.mock(DetailVO.class);
         Mockito.when(readyDetail.getValue()).thenReturn("true");
-        Mockito.when(hostDetailsDao.findDetail(1L, Host.HOST_VLAN_FILTERING_ENABLED)).thenReturn(readyDetail);
+        Mockito.when(hostDetailsDao.findDetail(1L, Host.HOST_VLAN_FILTERING_ENABLED_PREFIX + 1L)).thenReturn(readyDetail);
         NetworkVO primaryNetwork = mockNetwork(205L, Network.GuestType.Isolated, 1L, 1L, null, Networks.BroadcastDomainType.Vlan, vlanUri(1174));
         Mockito.when(networkDao.findById(205L)).thenReturn(primaryNetwork);
         Mockito.when(nicNetworkMapDao.listByNicId(11L)).thenReturn(new ArrayList<>());
@@ -2383,9 +2385,11 @@ public class NetworkServiceImplTest {
         Mockito.when(vm.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
         Mockito.when(vm.getInstanceName()).thenReturn("i-2-11-VM");
         Mockito.when(userVmDao.findById(5L)).thenReturn(vm);
+        NetworkVO primaryNetwork = mockNetwork(205L, Network.GuestType.Isolated, 1L, 1L, null, Networks.BroadcastDomainType.Vlan, vlanUri(1174));
+        Mockito.when(networkDao.findById(205L)).thenReturn(primaryNetwork);
         DetailVO readyDetail = Mockito.mock(DetailVO.class);
         Mockito.when(readyDetail.getValue()).thenReturn("true");
-        Mockito.when(hostDetailsDao.findDetail(1L, Host.HOST_VLAN_FILTERING_ENABLED)).thenReturn(readyDetail);
+        Mockito.when(hostDetailsDao.findDetail(1L, Host.HOST_VLAN_FILTERING_ENABLED_PREFIX + 1L)).thenReturn(readyDetail);
         NicNetworkMapVO association = new NicNetworkMapVO(11L, 206L, "10.1.1.50", null);
         Mockito.when(nicNetworkMapDao.findByNicIdAndNetworkId(11L, 206L)).thenReturn(association);
         Mockito.when(networkModel.getNicProfile(Mockito.eq(vm), Mockito.eq(nic), Mockito.any())).thenReturn(null);
@@ -2413,9 +2417,11 @@ public class NetworkServiceImplTest {
         Mockito.when(vm.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
         Mockito.when(vm.getInstanceName()).thenReturn("i-2-11-VM");
         Mockito.when(userVmDao.findById(5L)).thenReturn(vm);
+        NetworkVO primaryNetwork = mockNetwork(205L, Network.GuestType.Isolated, 1L, 1L, null, Networks.BroadcastDomainType.Vlan, vlanUri(1174));
+        Mockito.when(networkDao.findById(205L)).thenReturn(primaryNetwork);
         DetailVO readyDetail = Mockito.mock(DetailVO.class);
         Mockito.when(readyDetail.getValue()).thenReturn("true");
-        Mockito.when(hostDetailsDao.findDetail(1L, Host.HOST_VLAN_FILTERING_ENABLED)).thenReturn(readyDetail);
+        Mockito.when(hostDetailsDao.findDetail(1L, Host.HOST_VLAN_FILTERING_ENABLED_PREFIX + 1L)).thenReturn(readyDetail);
         NicNetworkMapVO association = new NicNetworkMapVO(11L, 206L, "10.1.1.50", null);
         Mockito.when(nicNetworkMapDao.findByNicIdAndNetworkId(11L, 206L)).thenReturn(association);
         NetworkVO associatedNetwork = mockNetwork(206L, Network.GuestType.Isolated, 1L, 1L, null, Networks.BroadcastDomainType.Vlan, vlanUri(1180));
@@ -2459,9 +2465,11 @@ public class NetworkServiceImplTest {
         Mockito.when(vm.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
         Mockito.when(vm.getInstanceName()).thenReturn("i-2-11-VM");
         Mockito.when(userVmDao.findById(5L)).thenReturn(vm);
+        NetworkVO primaryNetwork = mockNetwork(205L, Network.GuestType.Isolated, 1L, 1L, null, Networks.BroadcastDomainType.Vlan, vlanUri(1174));
+        Mockito.when(networkDao.findById(205L)).thenReturn(primaryNetwork);
         DetailVO readyDetail = Mockito.mock(DetailVO.class);
         Mockito.when(readyDetail.getValue()).thenReturn("true");
-        Mockito.when(hostDetailsDao.findDetail(1L, Host.HOST_VLAN_FILTERING_ENABLED)).thenReturn(readyDetail);
+        Mockito.when(hostDetailsDao.findDetail(1L, Host.HOST_VLAN_FILTERING_ENABLED_PREFIX + 1L)).thenReturn(readyDetail);
         NicNetworkMapVO association = new NicNetworkMapVO(11L, 206L, "10.1.1.50", null);
         Mockito.when(nicNetworkMapDao.findByNicIdAndNetworkId(11L, 206L)).thenReturn(association);
         Mockito.when(networkModel.getNicProfile(Mockito.eq(vm), Mockito.eq(nic), Mockito.any())).thenReturn(null);

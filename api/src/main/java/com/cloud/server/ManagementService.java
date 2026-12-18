@@ -480,11 +480,13 @@ public interface ManagementService {
     String getMultiNetworkNicUnsuitableReason(VirtualMachine vm, Host host);
 
     /**
-     * If host's guest bridge has STP enabled, returns a human-readable caution about the forward-delay outage
-     * every new port on it incurs (migration, nic plug, vm start); null otherwise. Applies to every VM, not
-     * just ones with a multi-VLAN trunk NIC - unlike getMultiNetworkNicUnsuitableReason, never excludes the host.
+     * Returns a human-readable migration caution for this VM on this host, checked per nic against its own
+     * network's physical network: either that the nic's bridge has STP enabled (forward-delay outage on migrate,
+     * nic plug, vm start), or that the VM has a multi-VLAN trunk NIC but this host's libvirt version doesn't
+     * support native VLAN trunk XML (VLAN membership is applied manually after migration instead). Null if
+     * neither applies. Unlike getMultiNetworkNicUnsuitableReason, never excludes the host.
      */
-    String getGuestBridgeStpMigrationCaution(Host host);
+    String getGuestBridgeStpMigrationCaution(VirtualMachine vm, Host host);
 
     /**
      * Apply affinity group constraints and other exclusion rules for VM migration.

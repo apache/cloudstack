@@ -19,9 +19,19 @@
 
 package com.cloud.agent.api;
 
+import java.util.Map;
+
 public class CheckNetworkAnswer extends Answer {
     // indicate if agent reconnect is needed after setupNetworkNames command
     private boolean _reconnect;
+
+    // Each Guest physical network's own guest bridge may or may not have vlan_filtering enabled,
+    // independent of any other physical network on this host, so this is reported per physical
+    // network rather than once for the whole host.
+    private Map<Long, Boolean> vlanFilteringEnabledByPhysicalNetwork;
+
+    // Same per-physical-network reasoning as above: STP is a property of one bridge, not the whole host.
+    private Map<Long, Boolean> stpEnabledByPhysicalNetwork;
 
     public CheckNetworkAnswer() {
     }
@@ -37,6 +47,22 @@ public class CheckNetworkAnswer extends Answer {
 
     public boolean needReconnect() {
         return _reconnect;
+    }
+
+    public Map<Long, Boolean> getVlanFilteringEnabledByPhysicalNetwork() {
+        return vlanFilteringEnabledByPhysicalNetwork;
+    }
+
+    public void setVlanFilteringEnabledByPhysicalNetwork(Map<Long, Boolean> vlanFilteringEnabledByPhysicalNetwork) {
+        this.vlanFilteringEnabledByPhysicalNetwork = vlanFilteringEnabledByPhysicalNetwork;
+    }
+
+    public Map<Long, Boolean> getStpEnabledByPhysicalNetwork() {
+        return stpEnabledByPhysicalNetwork;
+    }
+
+    public void setStpEnabledByPhysicalNetwork(Map<Long, Boolean> stpEnabledByPhysicalNetwork) {
+        this.stpEnabledByPhysicalNetwork = stpEnabledByPhysicalNetwork;
     }
 
 }

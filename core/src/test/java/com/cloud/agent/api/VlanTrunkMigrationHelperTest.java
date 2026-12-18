@@ -57,6 +57,8 @@ public class VlanTrunkMigrationHelperTest {
 
     private static final long VM_ID = 1L;
     private static final long DEST_HOST_ID = 2L;
+    private static final long NETWORK_ID = 5L;
+    private static final long PHYSICAL_NETWORK_ID = 10L;
 
     private HostDetailsDao hostDetailsDao;
     private NicDao nicDao;
@@ -80,11 +82,22 @@ public class VlanTrunkMigrationHelperTest {
         return new MigrateCommand("i-2-3-VM", "10.0.0.2", false, vmTO, false);
     }
 
+    // multiNetwork nics still resolve a network/physical-network id in the current code (nicNeedsManualVlanMembership
+    // only skips that lookup for broadcast-URI-less nics), so this is stubbed regardless of the multiNetwork flag.
     private NicVO vlanNic(boolean multiNetwork) {
         NicVO nic = mock(NicVO.class);
         when(nic.getBroadcastUri()).thenReturn(Networks.BroadcastDomainType.Vlan.toUri(123));
         when(nic.getMultiNetwork()).thenReturn(multiNetwork);
+        lenient().when(nic.getNetworkId()).thenReturn(NETWORK_ID);
+        NetworkVO network = mock(NetworkVO.class);
+        lenient().when(network.getPhysicalNetworkId()).thenReturn(PHYSICAL_NETWORK_ID);
+        lenient().when(networkDao.findById(NETWORK_ID)).thenReturn(network);
         return nic;
+    }
+
+    private void givenHostVlanFiltering(boolean enabled) {
+        String key = Host.HOST_VLAN_FILTERING_ENABLED_PREFIX + PHYSICAL_NETWORK_ID;
+        when(hostDetailsDao.findDetail(DEST_HOST_ID, key)).thenReturn(new DetailVO(DEST_HOST_ID, key, Boolean.toString(enabled)));
     }
 
     // -- populateVlanTrunkMigrationDetails --
@@ -113,28 +126,28 @@ public class VlanTrunkMigrationHelperTest {
     }
 
     @Test
-    public void populateVlanTrunkMigrationDetailsParsesDestHostDetails() {
+    public void populateVlanTrunkMigrationDetailsCopiesNicVlanFilteringMappingAndParsesDestTrunkXmlSupport() {
         MigrateCommand migrateCommand = newMigrateCommand();
         PrepareForMigrationAnswer answer = mock(PrepareForMigrationAnswer.class);
-        when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED))
-                .thenReturn(new DetailVO(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED, "true"));
+        Map<String, Boolean> nicVlanFilteringMapping = Collections.singletonMap("02:00:00:00:00:01", true);
+        when(answer.getNicVlanFilteringMapping()).thenReturn(nicVlanFilteringMapping);
         when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_TRUNK_XML_SUPPORTED))
                 .thenReturn(new DetailVO(DEST_HOST_ID, Host.HOST_VLAN_TRUNK_XML_SUPPORTED, "false"));
 
         VlanTrunkMigrationHelper.populateVlanTrunkMigrationDetails(migrateCommand, answer, hostDetailsDao, DEST_HOST_ID);
 
-        assertTrue(migrateCommand.getDestVlanFilteringEnabled());
+        assertEquals(nicVlanFilteringMapping, migrateCommand.getNicVlanFilteringMapping());
         assertFalse(migrateCommand.getDestVlanTrunkXmlSupported());
     }
 
     @Test
-    public void populateVlanTrunkMigrationDetailsLeavesFieldsNullWhenNoHostDetails() {
+    public void populateVlanTrunkMigrationDetailsLeavesFieldsEmptyOrNullWhenNothingProvided() {
         MigrateCommand migrateCommand = newMigrateCommand();
         PrepareForMigrationAnswer answer = mock(PrepareForMigrationAnswer.class);
 
         VlanTrunkMigrationHelper.populateVlanTrunkMigrationDetails(migrateCommand, answer, hostDetailsDao, DEST_HOST_ID);
 
-        assertNull(migrateCommand.getDestVlanFilteringEnabled());
+        assertTrue(migrateCommand.getNicVlanFilteringMapping().isEmpty());
         assertNull(migrateCommand.getDestVlanTrunkXmlSupported());
     }
 
@@ -145,65 +158,57 @@ public class VlanTrunkMigrationHelperTest {
         when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_TRUNK_XML_SUPPORTED))
                 .thenReturn(new DetailVO(DEST_HOST_ID, Host.HOST_VLAN_TRUNK_XML_SUPPORTED, "true"));
 
-        assertFalse(VlanTrunkMigrationHelper.vmNeedsPostMigrationVlanTrunkMembership(VM_ID, DEST_HOST_ID, nicDao, hostDetailsDao));
+        assertFalse(VlanTrunkMigrationHelper.vmNeedsPostMigrationVlanTrunkMembership(VM_ID, DEST_HOST_ID, nicDao, networkDao, hostDetailsDao));
         verify(nicDao, never()).listByVmId(VM_ID);
     }
 
     @Test
-    public void vmNeedsPostMigrationVlanTrunkMembershipTrueForTrunkNicOnManualFallbackHostEvenWithoutDestFiltering() {
+    public void vmNeedsPostMigrationVlanTrunkMembershipTrueForTrunkNicRegardlessOfDestFiltering() {
         when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_TRUNK_XML_SUPPORTED)).thenReturn(null);
-        when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED))
-                .thenReturn(new DetailVO(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED, "false"));
         List<NicVO> nics = Collections.singletonList(vlanNic(true));
         when(nicDao.listByVmId(VM_ID)).thenReturn(nics);
 
-        assertTrue(VlanTrunkMigrationHelper.vmNeedsPostMigrationVlanTrunkMembership(VM_ID, DEST_HOST_ID, nicDao, hostDetailsDao));
+        assertTrue(VlanTrunkMigrationHelper.vmNeedsPostMigrationVlanTrunkMembership(VM_ID, DEST_HOST_ID, nicDao, networkDao, hostDetailsDao));
     }
 
     @Test
     public void vmNeedsPostMigrationVlanTrunkMembershipTrueForOrdinaryVlanNicWhenDestFilteringEnabled() {
         when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_TRUNK_XML_SUPPORTED)).thenReturn(null);
-        when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED))
-                .thenReturn(new DetailVO(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED, "true"));
+        givenHostVlanFiltering(true);
         List<NicVO> nics = Collections.singletonList(vlanNic(false));
         when(nicDao.listByVmId(VM_ID)).thenReturn(nics);
 
-        assertTrue(VlanTrunkMigrationHelper.vmNeedsPostMigrationVlanTrunkMembership(VM_ID, DEST_HOST_ID, nicDao, hostDetailsDao));
+        assertTrue(VlanTrunkMigrationHelper.vmNeedsPostMigrationVlanTrunkMembership(VM_ID, DEST_HOST_ID, nicDao, networkDao, hostDetailsDao));
     }
 
     @Test
     public void vmNeedsPostMigrationVlanTrunkMembershipFalseForOrdinaryVlanNicWhenDestNotFiltering() {
         when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_TRUNK_XML_SUPPORTED)).thenReturn(null);
-        when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED)).thenReturn(null);
         List<NicVO> nics = Collections.singletonList(vlanNic(false));
         when(nicDao.listByVmId(VM_ID)).thenReturn(nics);
 
-        assertFalse(VlanTrunkMigrationHelper.vmNeedsPostMigrationVlanTrunkMembership(VM_ID, DEST_HOST_ID, nicDao, hostDetailsDao));
+        assertFalse(VlanTrunkMigrationHelper.vmNeedsPostMigrationVlanTrunkMembership(VM_ID, DEST_HOST_ID, nicDao, networkDao, hostDetailsDao));
     }
 
     @Test
     public void vmNeedsPostMigrationVlanTrunkMembershipIgnoresNicsWithoutBroadcastUri() {
         when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_TRUNK_XML_SUPPORTED)).thenReturn(null);
-        when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED))
-                .thenReturn(new DetailVO(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED, "true"));
         NicVO nic = mock(NicVO.class);
         when(nic.getBroadcastUri()).thenReturn(null);
         when(nicDao.listByVmId(VM_ID)).thenReturn(Collections.singletonList(nic));
 
-        assertFalse(VlanTrunkMigrationHelper.vmNeedsPostMigrationVlanTrunkMembership(VM_ID, DEST_HOST_ID, nicDao, hostDetailsDao));
+        assertFalse(VlanTrunkMigrationHelper.vmNeedsPostMigrationVlanTrunkMembership(VM_ID, DEST_HOST_ID, nicDao, networkDao, hostDetailsDao));
     }
 
     @Test
     public void vmNeedsPostMigrationVlanTrunkMembershipIgnoresNonVlanBroadcastType() {
         when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_TRUNK_XML_SUPPORTED)).thenReturn(null);
-        when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED))
-                .thenReturn(new DetailVO(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED, "true"));
         NicVO nic = mock(NicVO.class);
         URI vxlanUri = Networks.BroadcastDomainType.Vxlan.toUri(555);
         when(nic.getBroadcastUri()).thenReturn(vxlanUri);
         when(nicDao.listByVmId(VM_ID)).thenReturn(Collections.singletonList(nic));
 
-        assertFalse(VlanTrunkMigrationHelper.vmNeedsPostMigrationVlanTrunkMembership(VM_ID, DEST_HOST_ID, nicDao, hostDetailsDao));
+        assertFalse(VlanTrunkMigrationHelper.vmNeedsPostMigrationVlanTrunkMembership(VM_ID, DEST_HOST_ID, nicDao, networkDao, hostDetailsDao));
     }
 
     // -- sendPostMigrationVlanTrunkMembershipIfNeeded --
@@ -213,7 +218,7 @@ public class VlanTrunkMigrationHelperTest {
         when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_TRUNK_XML_SUPPORTED))
                 .thenReturn(new DetailVO(DEST_HOST_ID, Host.HOST_VLAN_TRUNK_XML_SUPPORTED, "true"));
 
-        VlanTrunkMigrationHelper.sendPostMigrationVlanTrunkMembershipIfNeeded(vmTO, DEST_HOST_ID, nicDao, hostDetailsDao, commandSender, logger);
+        VlanTrunkMigrationHelper.sendPostMigrationVlanTrunkMembershipIfNeeded(vmTO, DEST_HOST_ID, nicDao, networkDao, hostDetailsDao, commandSender, logger);
 
         verify(commandSender, never()).send(any(), any());
     }
@@ -221,15 +226,13 @@ public class VlanTrunkMigrationHelperTest {
     @Test
     public void sendPostMigrationVlanTrunkMembershipIfNeededSendsAndLogsNothingOnSuccess() throws Exception {
         when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_TRUNK_XML_SUPPORTED)).thenReturn(null);
-        when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED))
-                .thenReturn(new DetailVO(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED, "false"));
         List<NicVO> trunkNics = Collections.singletonList(vlanNic(true));
         when(nicDao.listByVmId(VM_ID)).thenReturn(trunkNics);
         Answer successAnswer = mock(Answer.class);
         when(successAnswer.getResult()).thenReturn(true);
         when(commandSender.send(eq(DEST_HOST_ID), any(PostMigrationCommand.class))).thenReturn(successAnswer);
 
-        VlanTrunkMigrationHelper.sendPostMigrationVlanTrunkMembershipIfNeeded(vmTO, DEST_HOST_ID, nicDao, hostDetailsDao, commandSender, logger);
+        VlanTrunkMigrationHelper.sendPostMigrationVlanTrunkMembershipIfNeeded(vmTO, DEST_HOST_ID, nicDao, networkDao, hostDetailsDao, commandSender, logger);
 
         verify(commandSender, times(1)).send(eq(DEST_HOST_ID), any(PostMigrationCommand.class));
         verify(logger, never()).warn(any(String.class), any(Object.class), any(Object.class), any(Object.class));
@@ -238,13 +241,11 @@ public class VlanTrunkMigrationHelperTest {
     @Test
     public void sendPostMigrationVlanTrunkMembershipIfNeededWarnsOnNullAnswer() throws Exception {
         when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_TRUNK_XML_SUPPORTED)).thenReturn(null);
-        when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED))
-                .thenReturn(new DetailVO(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED, "false"));
         List<NicVO> trunkNics = Collections.singletonList(vlanNic(true));
         when(nicDao.listByVmId(VM_ID)).thenReturn(trunkNics);
         when(commandSender.send(eq(DEST_HOST_ID), any(PostMigrationCommand.class))).thenReturn(null);
 
-        VlanTrunkMigrationHelper.sendPostMigrationVlanTrunkMembershipIfNeeded(vmTO, DEST_HOST_ID, nicDao, hostDetailsDao, commandSender, logger);
+        VlanTrunkMigrationHelper.sendPostMigrationVlanTrunkMembershipIfNeeded(vmTO, DEST_HOST_ID, nicDao, networkDao, hostDetailsDao, commandSender, logger);
 
         verify(logger, times(1)).warn(any(String.class), eq(vmTO), eq(DEST_HOST_ID), any());
     }
@@ -252,8 +253,6 @@ public class VlanTrunkMigrationHelperTest {
     @Test
     public void sendPostMigrationVlanTrunkMembershipIfNeededWarnsOnFailedAnswer() throws Exception {
         when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_TRUNK_XML_SUPPORTED)).thenReturn(null);
-        when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED))
-                .thenReturn(new DetailVO(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED, "false"));
         List<NicVO> trunkNics = Collections.singletonList(vlanNic(true));
         when(nicDao.listByVmId(VM_ID)).thenReturn(trunkNics);
         Answer failedAnswer = mock(Answer.class);
@@ -261,7 +260,7 @@ public class VlanTrunkMigrationHelperTest {
         when(failedAnswer.getDetails()).thenReturn("bridge vlan add failed");
         when(commandSender.send(eq(DEST_HOST_ID), any(PostMigrationCommand.class))).thenReturn(failedAnswer);
 
-        VlanTrunkMigrationHelper.sendPostMigrationVlanTrunkMembershipIfNeeded(vmTO, DEST_HOST_ID, nicDao, hostDetailsDao, commandSender, logger);
+        VlanTrunkMigrationHelper.sendPostMigrationVlanTrunkMembershipIfNeeded(vmTO, DEST_HOST_ID, nicDao, networkDao, hostDetailsDao, commandSender, logger);
 
         verify(logger, times(1)).warn(any(String.class), eq(vmTO), eq(DEST_HOST_ID), eq("bridge vlan add failed"));
     }
@@ -269,14 +268,12 @@ public class VlanTrunkMigrationHelperTest {
     @Test
     public void sendPostMigrationVlanTrunkMembershipIfNeededWarnsOnSendException() throws Exception {
         when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_TRUNK_XML_SUPPORTED)).thenReturn(null);
-        when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED))
-                .thenReturn(new DetailVO(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED, "false"));
         List<NicVO> trunkNics = Collections.singletonList(vlanNic(true));
         when(nicDao.listByVmId(VM_ID)).thenReturn(trunkNics);
         when(commandSender.send(eq(DEST_HOST_ID), any(PostMigrationCommand.class)))
                 .thenThrow(new AgentUnavailableException("agent down", DEST_HOST_ID));
 
-        VlanTrunkMigrationHelper.sendPostMigrationVlanTrunkMembershipIfNeeded(vmTO, DEST_HOST_ID, nicDao, hostDetailsDao, commandSender, logger);
+        VlanTrunkMigrationHelper.sendPostMigrationVlanTrunkMembershipIfNeeded(vmTO, DEST_HOST_ID, nicDao, networkDao, hostDetailsDao, commandSender, logger);
 
         verify(logger, times(1)).warn(any(String.class), eq(vmTO), eq(DEST_HOST_ID), any(String.class), any(AgentUnavailableException.class));
     }
@@ -287,23 +284,18 @@ public class VlanTrunkMigrationHelperTest {
         return nicOnVlan(vlan, multiNetwork, Networks.TrafficType.Guest);
     }
 
+    // The physical network is resolved for every nic (not just non-trunk ones), so it is stubbed unconditionally here.
     private NicVO nicOnVlan(int vlan, boolean multiNetwork, Networks.TrafficType trafficType) {
         URI broadcastUri = Networks.BroadcastDomainType.Vlan.toUri(vlan);
         NicVO nic = mock(NicVO.class);
         when(nic.getBroadcastUri()).thenReturn(broadcastUri);
         when(nic.getMultiNetwork()).thenReturn(multiNetwork);
-        if (!multiNetwork) {
-            lenient().when(nic.getNetworkId()).thenReturn(5L);
-            NetworkVO network = mock(NetworkVO.class);
-            lenient().when(network.getTrafficType()).thenReturn(trafficType);
-            lenient().when(networkDao.findById(5L)).thenReturn(network);
-        }
+        lenient().when(nic.getNetworkId()).thenReturn(NETWORK_ID);
+        NetworkVO network = mock(NetworkVO.class);
+        lenient().when(network.getTrafficType()).thenReturn(trafficType);
+        lenient().when(network.getPhysicalNetworkId()).thenReturn(PHYSICAL_NETWORK_ID);
+        lenient().when(networkDao.findById(NETWORK_ID)).thenReturn(network);
         return nic;
-    }
-
-    private void givenHostVlanFiltering(boolean enabled) {
-        when(hostDetailsDao.findDetail(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED))
-                .thenReturn(new DetailVO(DEST_HOST_ID, Host.HOST_VLAN_FILTERING_ENABLED, Boolean.toString(enabled)));
     }
 
     @Test
@@ -344,7 +336,7 @@ public class VlanTrunkMigrationHelperTest {
     @Test
     public void getVlanFilteringUnsuitableReasonUsesNetworkVlanForStoppedNicWithoutBroadcastUri() {
         NicVO nic = mock(NicVO.class);
-        when(nic.getNetworkId()).thenReturn(5L);
+        when(nic.getNetworkId()).thenReturn(NETWORK_ID);
         when(nic.getBroadcastUri()).thenReturn(null);
         List<NicVO> nics = Collections.singletonList(nic);
         when(nicDao.listByVmId(VM_ID)).thenReturn(nics);
@@ -352,7 +344,8 @@ public class VlanTrunkMigrationHelperTest {
         URI vlanOne = Networks.BroadcastDomainType.Vlan.toUri(1);
         when(network.getBroadcastUri()).thenReturn(vlanOne);
         when(network.getTrafficType()).thenReturn(Networks.TrafficType.Guest);
-        when(networkDao.findById(5L)).thenReturn(network);
+        when(network.getPhysicalNetworkId()).thenReturn(PHYSICAL_NETWORK_ID);
+        when(networkDao.findById(NETWORK_ID)).thenReturn(network);
         givenHostVlanFiltering(true);
 
         assertTrue(VlanTrunkMigrationHelper.getVlanFilteringUnsuitableReason(VM_ID, DEST_HOST_ID, nicDao, networkDao, hostDetailsDao).contains("VLAN 1"));
@@ -364,6 +357,7 @@ public class VlanTrunkMigrationHelperTest {
         URI vlanOne = Networks.BroadcastDomainType.Vlan.toUri(1);
         when(network.getBroadcastUri()).thenReturn(vlanOne);
         when(network.getTrafficType()).thenReturn(Networks.TrafficType.Guest);
+        when(network.getPhysicalNetworkId()).thenReturn(PHYSICAL_NETWORK_ID);
         givenHostVlanFiltering(true);
         assertTrue(VlanTrunkMigrationHelper.getNativeVlanUnsuitableReason(network, DEST_HOST_ID, hostDetailsDao).contains("VLAN 1"));
 
@@ -413,12 +407,11 @@ public class VlanTrunkMigrationHelperTest {
     }
 
     @Test
-    public void getVlanFilteringUnsuitableReasonDoesNotLookUpNetworksOrHostForNicsOnOtherVlans() {
+    public void getVlanFilteringUnsuitableReasonReturnsNullForNicOnOtherVlanRegardlessOfHostFiltering() {
         List<NicVO> nics = Collections.singletonList(nicOnVlan(100, false));
         when(nicDao.listByVmId(VM_ID)).thenReturn(nics);
+        givenHostVlanFiltering(true);
 
         assertNull(VlanTrunkMigrationHelper.getVlanFilteringUnsuitableReason(VM_ID, DEST_HOST_ID, nicDao, networkDao, hostDetailsDao));
-        verify(networkDao, never()).findById(any(Long.class));
-        verify(hostDetailsDao, never()).findDetail(any(Long.class), any(String.class));
     }
 }

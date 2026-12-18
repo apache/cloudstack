@@ -213,8 +213,12 @@ public class BridgeVifDriver extends VifDriverBase {
     }
 
     protected boolean usesSharedVlanAwareBridge(final NicTO nic) {
-        return nic.getBroadcastType() == Networks.BroadcastDomainType.Vlan && _libvirtComputingResource.hostSupportsVlanFiltering()
-                && !isUntaggedBroadcast(nic);
+        if (nic.getBroadcastType() != Networks.BroadcastDomainType.Vlan || isUntaggedBroadcast(nic)) {
+            return false;
+        }
+        String trafficLabel = nic.getName();
+        String brName = trafficLabel != null && !trafficLabel.isEmpty() ? trafficLabel : _bridges.get("guest");
+        return _libvirtComputingResource.isBridgeVlanFilteringEnabled(brName);
     }
 
     protected void plugTrunkVlanNic(LibvirtVMDef.InterfaceDef intf, NicTO nic, String trafficLabel, String guestOsType, String nicAdapter,
@@ -222,12 +226,12 @@ public class BridgeVifDriver extends VifDriverBase {
         if (nic.getBroadcastType() != Networks.BroadcastDomainType.Vlan) {
             throw new InternalErrorException("Multi-VLAN trunk nics are only supported on VLAN-isolated guest networks");
         }
-        if (!_libvirtComputingResource.hostSupportsVlanFiltering()) {
-            throw new InternalErrorException("vlan_filtering is not enabled on this host's guest bridge; "
-                    + "this host cannot accept a multi-VLAN trunk nic");
-        }
-
         String brName = trafficLabel != null && !trafficLabel.isEmpty() ? trafficLabel : _bridges.get("guest");
+
+        if (!_libvirtComputingResource.isBridgeVlanFilteringEnabled(brName)) {
+            throw new InternalErrorException("vlan_filtering is not enabled on guest bridge " + brName
+                    + "; this host cannot accept a multi-VLAN trunk nic on this physical network");
+        }
 
         Integer primaryVlanTag = parseVlanTag(nic.getBroadcastUri(), "primary network of nic " + nic.getMac());
         List<Integer> vlanTags = collectTrunkVlanTags(nic);
@@ -337,8 +341,9 @@ public class BridgeVifDriver extends VifDriverBase {
         if (!usesSharedBridge) {
             throw new InternalErrorException("Nic " + nic.getMac() + " does not use the shared VLAN-aware bridge; cannot update its VLAN membership live");
         }
-        if (!_libvirtComputingResource.hostSupportsVlanFiltering()) {
-            throw new InternalErrorException("vlan_filtering is not enabled on this host's guest bridge; cannot update multi-VLAN trunk membership live");
+        if (!_libvirtComputingResource.isBridgeVlanFilteringEnabled(iface.getBrName())) {
+            throw new InternalErrorException("vlan_filtering is not enabled on guest bridge " + iface.getBrName()
+                    + "; cannot update multi-VLAN trunk membership live");
         }
 
         Integer primaryVlanTag = parseVlanTag(nic.getBroadcastUri(), "primary network of nic " + nic.getMac());

@@ -935,7 +935,7 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
 
         boolean vmRunning = vm.getState() == VirtualMachine.State.Running;
         if (vmRunning) {
-            checkHostReadyForVlanTrunk(vm);
+            checkHostReadyForVlanTrunk(vm, nic);
         }
 
         boolean nicWasAlreadyMultiNetwork = nic.getMultiNetwork();
@@ -1143,7 +1143,7 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
 
                 boolean vmRunning = vm.getState() == VirtualMachine.State.Running;
                 if (vmRunning) {
-                    checkHostReadyForVlanTrunk(vm);
+                    checkHostReadyForVlanTrunk(vm, nic);
                 }
 
                 NetworkVO targetNetwork = _networksDao.findById(targetNetworkId);
@@ -1310,13 +1310,11 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
     @Override
     public void reapplyLiveVlanMembership(VirtualMachine vm) throws ResourceUnavailableException {
         if (vm.getHostId() == null
-                || !VlanTrunkMigrationHelper.vmNeedsPostMigrationVlanTrunkMembership(vm.getId(), vm.getHostId(), _nicDao, _hostDetailsDao)) {
+                || !VlanTrunkMigrationHelper.vmNeedsPostMigrationVlanTrunkMembership(vm.getId(), vm.getHostId(), _nicDao, _networksDao, _hostDetailsDao)) {
             return;
         }
-        DetailVO vlanFilteringDetail = _hostDetailsDao.findDetail(vm.getHostId(), Host.HOST_VLAN_FILTERING_ENABLED);
-        boolean vlanFilteringEnabled = vlanFilteringDetail != null && Boolean.parseBoolean(vlanFilteringDetail.getValue());
         for (NicVO nic : _nicDao.listByVmId(vm.getId())) {
-            if (VlanTrunkMigrationHelper.nicNeedsManualVlanMembership(nic, vlanFilteringEnabled)) {
+            if (VlanTrunkMigrationHelper.nicNeedsManualVlanMembership(nic, vm.getHostId(), _networksDao, _hostDetailsDao)) {
                 updateLiveVlanTrunkMembership(vm, nic);
             }
         }
@@ -1633,16 +1631,20 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
         }
     }
 
-    private void checkHostReadyForVlanTrunk(VirtualMachine vm) {
+    private void checkHostReadyForVlanTrunk(VirtualMachine vm, NicVO nic) {
         if (vm.getHostId() == null) {
             throw new CloudRuntimeException(String.format("Instance %s is Running but has no host assigned", vm.getUuid()));
         }
-        DetailVO vlanFilteringDetail = _hostDetailsDao.findDetail(vm.getHostId(), Host.HOST_VLAN_FILTERING_ENABLED);
+        NetworkVO network = _networksDao.findById(nic.getNetworkId());
+        Long physicalNetworkId = network == null ? null : network.getPhysicalNetworkId();
+        DetailVO vlanFilteringDetail = physicalNetworkId == null ? null
+                : _hostDetailsDao.findDetail(vm.getHostId(), Host.HOST_VLAN_FILTERING_ENABLED_PREFIX + physicalNetworkId);
         if (vlanFilteringDetail == null || !Boolean.parseBoolean(vlanFilteringDetail.getValue())) {
             HostVO host = _hostDao.findById(vm.getHostId());
             throw new InvalidParameterValueException(String.format(
-                    "Host %s does not have VLAN filtering enabled on its guest bridge, so a multi-VLAN trunk nic cannot be associated on this Instance while it is running",
-                    host != null ? host.getUuid() : vm.getHostId()));
+                    "Host %s does not have VLAN filtering enabled on the guest bridge for nic %s's physical network, "
+                            + "so a multi-VLAN trunk nic cannot be associated on this Instance while it is running",
+                    host != null ? host.getUuid() : vm.getHostId(), nic.getUuid()));
         }
     }
 
