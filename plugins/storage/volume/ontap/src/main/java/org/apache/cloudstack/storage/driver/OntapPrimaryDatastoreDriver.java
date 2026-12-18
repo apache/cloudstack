@@ -542,13 +542,6 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
         StorageStrategy storageStrategy = OntapStorageUtils.getStrategyByStoragePoolDetails(details);
         boolean iscsi = isIscsi(details);
 
-        long templateSize = templatePoolRef.getTemplateSize();
-        if (templateSize <= 0) {
-            throw new CloudRuntimeException("Template cache size is missing or invalid (" + templateSize
-                    + ") for template [" + templateId + "] on pool [" + storagePool.getId()
-                    + "]; cannot clone volume [" + volumeInfo.getId() + "]");
-        }
-
         verifySufficientIopsForStoragePool(storagePool, volumeInfo.getMinIops(), volumeInfo.getId());
         VolumeQosPolicy qosPolicy = null;
         Volume.Type volumeType = volumeInfo.getVolumeType();
@@ -572,10 +565,16 @@ public class OntapPrimaryDatastoreDriver implements PrimaryDataStoreDriver {
                     templateId, volumeInfo.getId(), storagePool.getId());
 
             long requestedSize = getDataObjectSizeIncludingHypervisorSnapshotReserve(volumeInfo, storagePool);
+            long templateSize = templatePoolRef.getTemplateSize();
             if (requestedSize > templateSize) {
                 logger.info("cloneCloudStackVolumeFromTemplate: Growing clone of template [{}] from {} to {} bytes for volume [{}]",
                         templateId, templateSize, requestedSize, volumeInfo.getId());
-                cloned.setCurrentSize(templateSize);
+                if (templateSize > 0) {
+                    cloned.setCurrentSize(templateSize);
+                } else {
+                    logger.info("cloneCloudStackVolumeFromTemplate: Template [{}] size is {} for volume [{}]; leaving current size unset",
+                            templateId, templateSize, volumeInfo.getId());
+                }
                 resizeClonedVolumeOrCleanup(storageStrategy, cloned, requestedSize,
                         "cloneCloudStackVolumeFromTemplate template [" + templateId + "] volume [" + volumeInfo.getId() + "]");
             }
