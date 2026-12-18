@@ -48,6 +48,7 @@ public class ManagementServerHostDaoImpl extends GenericDaoBase<ManagementServer
     private final SearchBuilder<ManagementServerHostVO> InactiveSearch;
     private final SearchBuilder<ManagementServerHostVO> StateSearch;
     protected GenericSearchBuilder<ManagementServerHostVO, String> NonUpStateMsSearch;
+    protected GenericSearchBuilder<ManagementServerHostVO, String> UpStateMsIpSearch;
 
     @Override
     public void invalidateRunSession(long id, long runid) {
@@ -234,6 +235,11 @@ public class ManagementServerHostDaoImpl extends GenericDaoBase<ManagementServer
         NonUpStateMsSearch.selectFields(NonUpStateMsSearch.entity().getServiceIP());
         NonUpStateMsSearch.and("state", NonUpStateMsSearch.entity().getState(), SearchCriteria.Op.NLIKE);
         NonUpStateMsSearch.done();
+
+        UpStateMsIpSearch = createSearchBuilder(String.class);
+        UpStateMsIpSearch.selectFields(UpStateMsIpSearch.entity().getServiceIP());
+        UpStateMsIpSearch.and("state", UpStateMsIpSearch.entity().getState(), SearchCriteria.Op.EQ);
+        UpStateMsIpSearch.done();
     }
 
     @Override
@@ -271,7 +277,16 @@ public class ManagementServerHostDaoImpl extends GenericDaoBase<ManagementServer
     public List<String> listNonUpStateMsIPs() {
         SearchCriteria<String> sc = NonUpStateMsSearch.create();
         sc.addAnd("state", SearchCriteria.Op.NLIKE, State.Up);
-        return customSearch(sc, null);
+        List<String> nonUpMsIps = new ArrayList<>(customSearch(sc, null));
+        if (nonUpMsIps.isEmpty()) {
+            return nonUpMsIps;
+        }
+        // A management server that is not Up can have the same service IP as one that is Up (for example a
+        // management server re-installed with a new msid on the same address); agents must not avoid that address.
+        SearchCriteria<String> upSc = UpStateMsIpSearch.create();
+        upSc.setParameters("state", State.Up);
+        nonUpMsIps.removeAll(customSearch(upSc, null));
+        return nonUpMsIps;
     }
 
     @Override

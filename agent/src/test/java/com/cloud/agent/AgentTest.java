@@ -19,6 +19,7 @@ package com.cloud.agent;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.any;
@@ -32,6 +33,7 @@ import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.util.List;
 
 import javax.naming.ConfigurationException;
 
@@ -253,5 +255,27 @@ public class AgentTest {
         verify(mockConnection).stop();
         verify(mockConnection).cleanUp();
         verify(mockBackoff, times(3)).waitBeforeRetry();
+    }
+
+    @Test
+    public void testGetAvoidMsHostsForReconnectIgnoresAvoidListWhenAllHostsAreInIt() {
+        when(shell.getAvoidHosts()).thenReturn(List.of("10.1.1.1"));
+        when(shell.getHosts()).thenReturn(new String[] {"10.1.1.1"});
+        List<String> result = agent.getAvoidMsHostsForReconnect();
+        assertTrue(result.isEmpty());
+        verify(logger).warn(eq("All configured management servers {} are in the avoid list {}, ignoring the avoid list to reconnect"), eq(List.of("10.1.1.1")), eq(List.of("10.1.1.1")));
+    }
+
+    @Test
+    public void testGetAvoidMsHostsForReconnectKeepsAvoidListWhenAnotherHostIsAvailable() {
+        when(shell.getAvoidHosts()).thenReturn(List.of("10.1.1.1"));
+        when(shell.getHosts()).thenReturn(new String[] {"10.1.1.1", "10.1.1.2"});
+        assertEquals(List.of("10.1.1.1"), agent.getAvoidMsHostsForReconnect());
+    }
+
+    @Test
+    public void testGetAvoidMsHostsForReconnectWithoutAvoidList() {
+        when(shell.getAvoidHosts()).thenReturn(null);
+        assertNull(agent.getAvoidMsHostsForReconnect());
     }
 }
