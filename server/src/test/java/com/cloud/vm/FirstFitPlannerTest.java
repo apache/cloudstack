@@ -246,6 +246,61 @@ public class FirstFitPlannerTest {
         assertTrue("Reordered cluster list does not have clusters exceeding threshold", (clusterList.containsAll(clustersCrossingThreshold)));
     }
 
+    @Test
+    public void checkHAFailoverReserveExcludesClusterOnDeploy() throws InsufficientServerCapacityException {
+        VirtualMachineProfileImpl vmProfile = mock(VirtualMachineProfileImpl.class);
+        DataCenterDeployment plan = mock(DataCenterDeployment.class);
+        ExcludeList avoids = mock(ExcludeList.class);
+        initializeForTest(vmProfile, plan, avoids);
+        List<Long> haReserved = initializeForHAFailoverReserve();
+
+        Map<String, String> details = new HashMap<String, String>();
+        details.put("deployvm", "true");
+        when(vmDetailsDao.listDetailsKeyPairs(vmProfile.getVirtualMachine().getId())).thenReturn(details);
+
+        try {
+            List<Long> clusterList = planner.orderClusters(vmProfile, plan, avoids);
+            assertTrue("HA failover reserve must exclude the reserved cluster from deployment", (!clusterList.containsAll(haReserved)));
+        } finally {
+            Mockito.reset(vmDetailsDao);
+        }
+    }
+
+    @Test
+    public void checkHAFailoverReserveDisabledByDefault() throws InsufficientServerCapacityException {
+        VirtualMachineProfileImpl vmProfile = mock(VirtualMachineProfileImpl.class);
+        DataCenterDeployment plan = mock(DataCenterDeployment.class);
+        ExcludeList avoids = mock(ExcludeList.class);
+        initializeForTest(vmProfile, plan, avoids);
+        when(configDepot.getConfigStringValue("cluster.threshold.enabled", ConfigKey.Scope.Global, null)).thenReturn(Boolean.FALSE.toString());
+        when(capacityDao.listClustersCrossingThreshold(Mockito.anyShort(), Mockito.anyLong(),
+                Mockito.anyString(), Mockito.anyLong())).thenReturn(new ArrayList<Long>());
+
+        Map<String, String> details = new HashMap<String, String>();
+        details.put("deployvm", "true");
+        when(vmDetailsDao.listDetailsKeyPairs(vmProfile.getVirtualMachine().getId())).thenReturn(details);
+
+        try {
+            List<Long> clusterList = planner.orderClusters(vmProfile, plan, avoids);
+            assertTrue("With HA reserve disabled (default), cluster 3 is not excluded", clusterList.contains(3L));
+        } finally {
+            Mockito.reset(vmDetailsDao);
+        }
+    }
+
+    private List<Long> initializeForHAFailoverReserve() {
+        when(configDepot.getConfigStringValue("cluster.threshold.enabled", ConfigKey.Scope.Global, null)).thenReturn(Boolean.FALSE.toString());
+        when(capacityDao.listClustersCrossingThreshold(Mockito.anyShort(), Mockito.anyLong(),
+                Mockito.eq("cluster.cpu.allocated.capacity.disablethreshold"), Mockito.anyLong())).thenReturn(new ArrayList<Long>());
+        when(capacityDao.listClustersCrossingThreshold(Mockito.anyShort(), Mockito.anyLong(),
+                Mockito.eq("cluster.memory.allocated.capacity.disablethreshold"), Mockito.anyLong())).thenReturn(new ArrayList<Long>());
+        List<Long> haReserved = new ArrayList<Long>();
+        haReserved.add(3L);
+        when(capacityDao.listClustersCrossingThreshold(Mockito.anyShort(), Mockito.anyLong(),
+                Mockito.eq("cluster.ha.failover.capacity.reservethreshold"), Mockito.anyLong())).thenReturn(haReserved);
+        return haReserved;
+    }
+
 
     @Test
     public void testGetClusterOrderCapacityType() {
@@ -639,5 +694,10 @@ public class FirstFitPlannerTest {
         when(memCapacity2.getUsedCapacity()).thenReturn(1073741824L);
         when(memCapacity2.getCapacityType()).thenReturn(CapacityVO.CAPACITY_TYPE_MEMORY);
         return Arrays.asList(cpuCapacity1, memCapacity1, cpuCapacity2, memCapacity2);
+    }
+
+    @Test
+    public void testGetConfigKeysRegistersTheHAFailoverReserveThreshold() {
+        assertTrue(Arrays.asList(planner.getConfigKeys()).contains(DeploymentClusterPlanner.ClusterHAFailoverReserveThreshold));
     }
 }
