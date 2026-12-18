@@ -20,18 +20,22 @@
 package org.apache.cloudstack.storage.service;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import org.apache.cloudstack.engine.subsystem.api.storage.TemplateInfo;
+import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.storage.feign.FeignClientFactory;
 import org.apache.cloudstack.storage.feign.client.AggregateFeignClient;
 import org.apache.cloudstack.storage.feign.client.ClusterFeignClient;
 import org.apache.cloudstack.storage.feign.client.JobFeignClient;
 import org.apache.cloudstack.storage.feign.client.NASFeignClient;
 import org.apache.cloudstack.storage.feign.client.NetworkFeignClient;
+import org.apache.cloudstack.storage.feign.client.QosFeignClient;
 import org.apache.cloudstack.storage.feign.client.SANFeignClient;
 import org.apache.cloudstack.storage.feign.client.SnapshotFeignClient;
 import org.apache.cloudstack.storage.feign.client.EmsFeignClient;
@@ -49,14 +53,15 @@ import org.apache.cloudstack.storage.feign.model.OntapStorage;
 import org.apache.cloudstack.storage.feign.model.Svm;
 import org.apache.cloudstack.storage.feign.model.Version;
 import org.apache.cloudstack.storage.feign.model.Volume;
+import org.apache.cloudstack.storage.feign.model.VolumeQosPolicy;
 import org.apache.cloudstack.storage.feign.model.response.JobResponse;
 import org.apache.cloudstack.storage.feign.model.response.OntapResponse;
-import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.storage.service.model.AccessGroup;
 import org.apache.cloudstack.storage.service.model.CloudStackVolume;
 import org.apache.cloudstack.storage.service.model.ProtocolType;
 import org.apache.cloudstack.storage.utils.OntapStorageConstants;
 import org.apache.cloudstack.storage.utils.OntapStorageUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -65,7 +70,6 @@ import com.cloud.utils.exception.CloudRuntimeException;
 
 import feign.FeignException;
 
-import org.apache.cloudstack.engine.subsystem.api.storage.TemplateInfo;
 /**
  * Storage Strategy represents the communication path for all the ONTAP storage options
  *
@@ -81,6 +85,7 @@ public abstract class StorageStrategy {
     protected SvmFeignClient svmFeignClient;
     protected JobFeignClient jobFeignClient;
     protected NetworkFeignClient networkFeignClient;
+    protected QosFeignClient qosFeignClient;
     protected SANFeignClient sanFeignClient;
     protected NASFeignClient nasFeignClient;
     protected SnapshotFeignClient snapshotFeignClient;
@@ -114,6 +119,7 @@ public abstract class StorageStrategy {
         this.svmFeignClient = feignClientFactory.createClient(SvmFeignClient.class, baseURL);
         this.jobFeignClient = feignClientFactory.createClient(JobFeignClient.class, baseURL);
         this.networkFeignClient = feignClientFactory.createClient(NetworkFeignClient.class, baseURL);
+        this.qosFeignClient = feignClientFactory.createClient(QosFeignClient.class, baseURL);
         this.sanFeignClient = feignClientFactory.createClient(SANFeignClient.class, baseURL);
         this.nasFeignClient = feignClientFactory.createClient(NASFeignClient.class, baseURL);
         this.snapshotFeignClient = feignClientFactory.createClient(SnapshotFeignClient.class, baseURL);
@@ -258,6 +264,27 @@ public abstract class StorageStrategy {
             logger.error("sendAsupMessage: failed to send ASUP EMS message [event-id={}] to ONTAP cluster at {}: {}",
                     message.getEventId(), storage.getStorageIP(), e.getMessage());
         }
+    }
+
+    /**
+     * True when every cluster node reports {@code is_all_flash_optimized} (AFF, including C-series).
+     * A FAS node, or a node that omits the flag, makes this false. Used for min-throughput QoS support.
+     */
+    public boolean isAff() {
+        Map<String, Object> query = new HashMap<>();
+        query.put(OntapStorageConstants.FIELDS, OntapStorageConstants.CLUSTER_NODE_ASUP_FIELDS);
+        OntapResponse<ClusterNode> response = clusterFeignClient.getClusterNodes(getAuthHeader(), query);
+        if (response == null || response.getRecords() == null
+                || response.getRecords().stream().allMatch(node -> node == null)) {
+            throw new CloudRuntimeException(
+                    "Unable to determine whether the ONTAP cluster is AFF or FAS");
+        }
+        for (ClusterNode node : response.getRecords()) {
+            if (node == null || !Boolean.TRUE.equals(node.getAllFlashOptimized())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -590,15 +617,38 @@ public abstract class StorageStrategy {
     }
 
     /**
-     * Gets ONTAP Flex-Volume
-     * Eligible only for Unified ONTAP storage
-     * throw exception in case of disaggregated ONTAP storage
+     * Gets an ONTAP FlexVolume by UUID.
+     * Eligible only for Unified ONTAP storage.
+     * Throws exception in case of disaggregated ONTAP storage.
      *
-     * @param volume the volume to retrieve
-     * @return the retrieved Volume object
+     * <p>Callers pass ONTAP query parameters when they need a partial record. For example,
+     * {@code fields=space.used} returns only used space instead of the full volume.
+     * A null or empty map returns the default volume representation.</p>
+     *
+     * @param uuid the UUID of the volume to retrieve
+     * @param queryParams ONTAP query parameters applied to {@code GET /storage/volumes/{uuid}};
+     *                    may be null
+     * @return the retrieved Volume object, or null if not found
      */
-    public Volume getStorageVolume(Volume volume) {
-        return null;
+    public Volume getStorageVolume(String uuid, Map<String, Object> queryParams) {
+        if (StringUtils.isBlank(uuid)) {
+            throw new CloudRuntimeException("Cannot fetch ONTAP volume: UUID is null or empty");
+        }
+        Map<String, Object> params = queryParams != null ? queryParams : Collections.emptyMap();
+        logger.info("getStorageVolume: Fetching ONTAP volume [{}] with query params {}", uuid, params);
+        String authHeader = OntapStorageUtils.generateAuthHeader(storage.getUsername(), storage.getPassword());
+        try {
+            Volume fetchedVolume = volumeFeignClient.getVolumeByUUID(authHeader, uuid, params);
+            logger.info("getStorageVolume: Volume [{}] fetched successfully", uuid);
+            return fetchedVolume;
+        } catch (FeignException e) {
+            if (OntapStorageUtils.isOntapObjectNotFoundError(e)) {
+                logger.warn("getStorageVolume: Volume [{}] not found in ONTAP", uuid);
+                return null;
+            }
+            logger.error("getStorageVolume: Exception while fetching volume [{}]: ", uuid, e);
+            throw new CloudRuntimeException("Failed to fetch volume: " + e.getMessage());
+        }
     }
 
     /**
@@ -790,19 +840,26 @@ public abstract class StorageStrategy {
      * into the mounted FlexVolume.</p>
      *
      * <p>Returns a {@link CloudStackVolume} so the driver can map it to {@code CreateCmdResult}
-     * and update {@code template_spool_ref}. SAN populates {@code lun}. NAS does not pre-create
-     * an object on the array and returns {@code null}; the driver treats that as no LUN and
-     * records the template uuid as the create path.</p>
+     * and update {@code template_spool_ref}. SAN populates {@code lun}; NAS returns an empty
+     * volume (no LUN / file yet).</p>
      *
      * @param storagePool   CloudStack primary storage pool (one FlexVolume)
      * @param templateInfo  template being cached
      * @param details       pool details (SVM, protocol, etc.)
      * @param sizeInBytes   virtual size for the cache object (required for SAN; ignored for NAS)
-     * @return SAN cache identity with {@code lun} set, or {@code null} when nothing is
-     *         pre-created on the array (NAS)
+     * @return created cache identity, or an empty {@link CloudStackVolume} when nothing is
+     *         pre-created on the array
      */
     abstract public CloudStackVolume createTemplateCache(StoragePoolVO storagePool, TemplateInfo templateInfo,
             Map<String, String> details, long sizeInBytes);
+
+    /**
+     * Deletes a file inside a FlexVolume by path. Strategies that do not support this throw.
+     */
+    public void deleteFileByPath(String flexVolUuid, String filePath) {
+        throw new CloudRuntimeException("Deleting a file by path is not supported by storage strategy "
+                + getClass().getSimpleName());
+    }
 
     /**
      * Method encapsulates the behavior based on the opted protocol in subclasses.
@@ -814,7 +871,7 @@ public abstract class StorageStrategy {
      * @param cloudstackVolume the CloudStack volume to update
      * @return the updated CloudStackVolume object
      */
-    abstract CloudStackVolume updateCloudStackVolume(CloudStackVolume cloudstackVolume);
+    public abstract CloudStackVolume updateCloudStackVolume(CloudStackVolume cloudstackVolume);
 
     /**
      * Method encapsulates the behavior based on the opted protocol in subclasses.
@@ -856,19 +913,13 @@ public abstract class StorageStrategy {
      *
      * <p>Needed after cloning a cached template, because a clone inherits the size of its source
      * while the service offering may ask for a larger disk.</p>
+     *
+     * <p>When the request already carries a QoS policy on the LUN or file, that policy is applied
+     * as part of this resize. iSCSI sends one LUN update with the new size and the policy.
+     * NFS grows the file on the host, then updates the file policy. A request with no policy
+     * changes size only.</p>
      */
     abstract public void resizeCloudStackVolume(CloudStackVolume cloudstackVolume, long sizeInBytes);
-
-    /**
-     * Deletes a file from a FlexVolume by path.
-     *
-     * <p>NFS strategies override this. Other strategies fail with the strategy type in the error
-     * so callers can invoke it without casting to a concrete NAS implementation.</p>
-     */
-    public void deleteFileByPath(String flexVolUuid, String filePath) {
-        throw new CloudRuntimeException("Deleting a file by path is not supported by storage strategy "
-                + getClass().getSimpleName());
-    }
 
     /**
      * Method encapsulates the behavior based on the opted protocol in subclasses.
@@ -988,6 +1039,112 @@ public abstract class StorageStrategy {
      */
     public String getAuthHeader() {
         return OntapStorageUtils.generateAuthHeader(storage.getUsername(), storage.getPassword());
+    }
+
+    public VolumeQosPolicy createVolumeQosPolicy(String policyName, Long minIops, Long maxIops) {
+        VolumeQosPolicy policy = buildVolumeQosPolicy(policyName, minIops, maxIops);
+        Svm svm = new Svm();
+        svm.setName(storage.getSvmName());
+        policy.setSvm(svm);
+        try {
+            JobResponse response = qosFeignClient.createPolicy(getAuthHeader(), policy);
+            pollJobIfPresent(response, "create QoS policy [" + policyName + "]");
+        } catch (FeignException e) {
+            if (e.status() != 409) {
+                throw new CloudRuntimeException("Failed to create ONTAP QoS policy [" + policyName + "]: "
+                        + e.getMessage(), e);
+            }
+            logger.info("QoS policy [{}] already exists; using the existing policy", policyName);
+        }
+
+        VolumeQosPolicy createdPolicy = getVolumeQosPolicy(policyName);
+        return createdPolicy;
+    }
+
+    public void deleteVolumeQosPolicy(String policyUuid) {
+        if (policyUuid == null || policyUuid.isEmpty()) {
+            return;
+        }
+        VolumeQosPolicy policy = getVolumeQosPolicyByUuid(policyUuid);
+        if (policy == null) {
+            logger.info("QoS policy [{}] not found on ONTAP; skipping delete", policyUuid);
+            return;
+        }
+        if (policy.getObjectCount() != null && policy.getObjectCount() > 0) {
+            logger.info("QoS policy [{}] still has object_count={}; skipping delete",
+                    policyUuid, policy.getObjectCount());
+            return;
+        }
+        try {
+            JobResponse response = qosFeignClient.deletePolicy(getAuthHeader(), policyUuid);
+            pollJobIfPresent(response, "delete QoS policy [" + policyUuid + "]");
+        } catch (Exception e) {
+            if ((e instanceof FeignException && ((FeignException) e).status() == 409)
+                    || OntapStorageUtils.isOntapObjectNotFoundError(e)) {
+                logger.info("QoS policy [{}] was not deleted on ONTAP (already absent or conflict): {}",
+                        policyUuid, e.getMessage());
+                return;
+            }
+            throw new CloudRuntimeException("Failed to delete ONTAP QoS policy [" + policyUuid + "]: "
+                    + e.getMessage(), e);
+        }
+    }
+
+    private VolumeQosPolicy getVolumeQosPolicyByUuid(String policyUuid) {
+        Map<String, Object> queryParams = new HashMap<>();
+        queryParams.put(OntapStorageConstants.FIELDS, OntapStorageConstants.QOS_POLICY_OBJECT_COUNT_FIELDS);
+        try {
+            VolumeQosPolicy policy = qosFeignClient.getPolicy(getAuthHeader(), policyUuid, queryParams);
+            if (policy == null || StringUtils.isEmpty(policy.getUuid())) {
+                throw new CloudRuntimeException("Failed to fetch ONTAP QoS policy [" + policyUuid
+                        + "]: empty response");
+            }
+            return policy;
+        } catch (FeignException e) {
+            if (OntapStorageUtils.isOntapObjectNotFoundError(e)) {
+                return null;
+            }
+            throw new CloudRuntimeException("Failed to fetch ONTAP QoS policy [" + policyUuid + "]: "
+                    + e.getMessage(), e);
+        }
+    }
+
+    private VolumeQosPolicy getVolumeQosPolicy(String policyName) {
+        Map<String, Object> queryParams = new HashMap<>();
+        queryParams.put(OntapStorageConstants.NAME, policyName);
+        queryParams.put(OntapStorageConstants.SVM_DOT_NAME, storage.getSvmName());
+        try {
+            OntapResponse<VolumeQosPolicy> response = qosFeignClient.getPolicies(getAuthHeader(), queryParams);
+            if (response == null || response.getRecords() == null || response.getRecords().size() <= 0) {
+                throw new CloudRuntimeException("Unable to get ONTAP QoS policy [" + policyName + "] after creation");
+            }
+            VolumeQosPolicy policy = response.getRecords().get(0);
+            if (policy == null || StringUtils.isEmpty(policy.getUuid())) {
+                throw new CloudRuntimeException("Failed to fetch ONTAP QoS policy [" + policyName
+                        + "]: empty response");
+            }
+            return policy;
+        } catch (FeignException e) {
+            throw new CloudRuntimeException("Failed to fetch ONTAP QoS policy [" + policyName + "]: "
+                    + e.getMessage(), e);
+        }
+    }
+
+    private VolumeQosPolicy buildVolumeQosPolicy(String policyName, Long minIops, Long maxIops) {
+        VolumeQosPolicy.Fixed fixed = new VolumeQosPolicy.Fixed();
+        fixed.setCapacityShared(false);
+        // ONTAP rejects a policy whose throughput limit is zero, so only unlimited-side values are omitted.
+        if (minIops != null && minIops > 0) {
+            fixed.setMinThroughputIops(minIops);
+        }
+        if (maxIops != null && maxIops > 0) {
+            fixed.setMaxThroughputIops(maxIops);
+        }
+
+        VolumeQosPolicy policy = new VolumeQosPolicy();
+        policy.setName(policyName);
+        policy.setFixed(fixed);
+        return policy;
     }
 
     /**
@@ -1154,5 +1311,4 @@ public abstract class StorageStrategy {
                     + e.getMessage(), e);
         }
     }
-
 }

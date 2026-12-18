@@ -81,19 +81,6 @@ public class OntapStorageUtilsTest {
 
         assertEquals(OntapStorageConstants.IGROUP_NAME_MAX_LENGTH, result.length());
     }
-
-    @Test
-    public void isOntapSnapshotNotFoundError_matchesEntryDoesNotExist() {
-        CloudRuntimeException ex = new CloudRuntimeException("Job failed with error: entry doesn't exist");
-        assertTrue(OntapStorageUtils.isOntapObjectNotFoundError(ex));
-    }
-
-    @Test
-    public void isOntapSnapshotNotFoundError_rejectsUnrelatedErrors() {
-        assertFalse(OntapStorageUtils.isOntapObjectNotFoundError(
-                new CloudRuntimeException("Job failed with error: permission denied")));
-    }
-
     @Test
     public void toFlexVolRelativePath_stripsVolPrefix() {
         assertEquals("lun1", OntapStorageUtils.toFlexVolRelativePath("/vol/vol1/lun1", "vol1"));
@@ -117,5 +104,17 @@ public class OntapStorageUtilsTest {
                 () -> OntapStorageUtils.toLunCloneSourcePathInSnapshot("/vol/vol1/lun", "", "snap"));
         org.junit.jupiter.api.Assertions.assertThrows(com.cloud.exception.InvalidParameterValueException.class,
                 () -> OntapStorageUtils.toLunCloneSourcePathInSnapshot("", "vol1", "snap"));
+    }
+
+    @Test
+    public void isOntapSnapshotNotFoundError_matchesEntryDoesNotExist() {
+        CloudRuntimeException ex = new CloudRuntimeException("Job failed with error: entry doesn't exist");
+        assertTrue(OntapStorageUtils.isOntapObjectNotFoundError(ex));
+    }
+
+    @Test
+    public void isOntapSnapshotNotFoundError_rejectsUnrelatedErrors() {
+        assertFalse(OntapStorageUtils.isOntapObjectNotFoundError(
+                new CloudRuntimeException("Job failed with error: permission denied")));
     }
 }
