@@ -146,6 +146,7 @@ import org.apache.cloudstack.storage.datastore.db.StoragePoolDetailsDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.userdata.UserDataManager;
 import org.apache.cloudstack.utils.jsinterpreter.GenericRuleHelper;
+import org.apache.cloudstack.utils.numa.NumaSettings;
 import org.apache.cloudstack.utils.reflectiontostringbuilderutils.ReflectionToStringBuilderUtils;
 import org.apache.cloudstack.vm.UnmanagedVMsManager;
 import org.apache.cloudstack.vm.lease.VMLeaseManager;
@@ -3656,6 +3657,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
             if ((entry1 || entry2) && !(entry1 && entry2)) {
                 throw new InvalidParameterValueException("Please specify the pciDevice and vgpuType correctly.");
             }
+            validateNumaSettingsInServiceOfferingDetails(details, dynamicScalingEnabled);
             for (final Entry<String, String> detailEntry : details.entrySet()) {
                 String detailEntryValue = detailEntry.getValue();
                 if (detailEntry.getKey().equals(GPU.Keys.pciDevice.toString())) {
@@ -3774,6 +3776,23 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         }
 
         return cmdExpiryAction;
+    }
+
+    /**
+     * Checks the NUMA settings of a compute offering. A NUMA-aware instance gets all of its vCPUs and memory at
+     * start, so the offering cannot have dynamic scaling enabled.
+     */
+    protected void validateNumaSettingsInServiceOfferingDetails(Map<String, String> details, boolean dynamicScalingEnabled) {
+        NumaSettings numaSettings;
+        try {
+            numaSettings = NumaSettings.fromDetails(details);
+        } catch (IllegalArgumentException e) {
+            throw new InvalidParameterValueException(e.getMessage());
+        }
+        if (numaSettings.isEnabled() && dynamicScalingEnabled) {
+            throw new InvalidParameterValueException(String.format("A compute offering with %s=%s cannot have dynamic scaling enabled. Set %s to false.",
+                    NumaSettings.POLICY, numaSettings.getPolicy(), ApiConstants.DYNAMIC_SCALING_ENABLED));
+        }
     }
 
     @Override
