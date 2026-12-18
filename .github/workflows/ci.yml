@@ -115,6 +115,7 @@ jobs:
                   smoke/test_host_maintenance
                   smoke/test_hostha_kvm
                   smoke/test_hostha_simulator
+                  smoke/test_instance_boot_group
                   smoke/test_internal_lb
                   smoke/test_ipv6_infra
                   smoke/test_iso

@@ -31,9 +31,9 @@ def emit(stdout, stderr, exit_code):
     print('%s' % exit_code)
 
 
-def check_ping(host, count=4):
+def check_ping(host, count=1, deadline=2):
     try:
-        p = subprocess.Popen(['ping', '-c', str(count), host], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p = subprocess.Popen(['ping', '-c', str(count), '-W', str(deadline), host], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         stdout, stderr = p.communicate()
         emit(stdout.decode().strip(), stderr.decode().strip(), p.returncode)
     except OSError as e:

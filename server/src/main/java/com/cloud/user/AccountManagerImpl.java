@@ -120,6 +120,7 @@ import org.apache.cloudstack.region.gslb.GlobalLoadBalancerRuleDao;
 import org.apache.cloudstack.resourcedetail.UserDetailVO;
 import org.apache.cloudstack.resourcedetail.dao.UserDetailsDao;
 import org.apache.cloudstack.utils.baremetal.BaremetalUtils;
+import org.apache.cloudstack.vm.bootgroup.InstanceBootGroupService;
 import org.apache.cloudstack.webhook.WebhookHelper;
 import org.apache.commons.codec.binary.Base64;
 import org.apache.commons.collections.CollectionUtils;
@@ -336,6 +337,8 @@ public class AccountManagerImpl extends ManagerBase implements AccountManager, M
     private Site2SiteVpnManager _vpnMgr;
     @Inject
     private AutoScaleManager _autoscaleMgr;
+    @Inject
+    private InstanceBootGroupService instanceBootGroupService;
     @Inject
     private VolumeApiService volumeService;
     @Inject
@@ -1008,6 +1011,11 @@ public class AccountManagerImpl extends ManagerBase implements AccountManager, M
                 accountCleanupNeeded = true;
             }
 
+            // delete instance boot groups
+            if (!instanceBootGroupService.deleteInstanceBootGroupsByAccount(accountId)) {
+                accountCleanupNeeded = true;
+            }
+
 
             // delete global load balancer rules for the account.
             List<org.apache.cloudstack.region.gslb.GlobalLoadBalancerRuleVO> gslbRules = _gslbRuleDao.listByAccount(accountId);
@@ -1029,8 +1037,17 @@ public class AccountManagerImpl extends ManagerBase implements AccountManager, M
             // delete all vm groups belonging to account
             List<InstanceGroupVO> groups = _vmGroupDao.listByAccountId(accountId);
             for (InstanceGroupVO group : groups) {
-                if (!_vmMgr.deleteVmGroup(group.getId())) {
-                    logger.error("Unable to delete group: {}", group);
+                // deleteVmGroup can throw (e.g. its boot-group membership guard refusing to proceed
+                // while an orchestration run holds that boot group's lock) rather than returning
+                // false. Caught per-group so one busy group doesn't abort the remaining groups, or
+                // the rest of this account's cleanup (snapshot dirs, templates, etc.) below.
+                try {
+                    if (!_vmMgr.deleteVmGroup(group.getId())) {
+                        logger.error("Unable to delete group: {}", group);
+                        accountCleanupNeeded = true;
+                    }
+                } catch (RuntimeException e) {
+                    logger.warn("Unable to delete group: {}; it will be retried on a later cleanup pass: {}", group, e.getMessage());
                     accountCleanupNeeded = true;
                 }
             }
