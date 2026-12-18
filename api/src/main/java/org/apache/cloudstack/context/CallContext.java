@@ -72,6 +72,7 @@ public class CallContext {
     private final Map<String, Object> errorContext = new HashMap<>();
     private Project project;
     private String apiName;
+    private String requestAuthority;
 
     static EntityManager s_entityMgr;
 
@@ -424,6 +425,14 @@ public class CallContext {
 
     public Map<Object, Object> getContextParameters() {
         return context;
+    }
+
+    public String getRequestAuthority() {
+        return requestAuthority;
+    }
+
+    public void setRequestAuthority(String authority) {
+        this.requestAuthority = authority;
     }
 
     public void putContextParameters(Map<Object, Object> details){

@@ -25,6 +25,8 @@ import java.util.List;
 public interface GuiThemeJoinDao extends GenericDao<GuiThemeJoinVO, Long> {
     GuiThemeJoinVO findDefaultTheme();
 
+    List<GuiThemeJoinVO> listNonRemovedGuiThemesByCommonName(String commonName);
+
     Pair<List<GuiThemeJoinVO>, Integer> listGuiThemesWithNoAuthentication(String commonName);
 
     Pair<List<GuiThemeJoinVO>, Integer> listGuiThemes(Long id, String name, String commonName, String domainUuid, String accountUuid, boolean listAll, boolean showRemoved, Boolean showPublic);

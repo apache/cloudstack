@@ -21,16 +21,21 @@ import com.cloud.user.AccountManager;
 import com.cloud.user.UserAccount;
 import com.cloud.user.UserVO;
 import com.cloud.user.dao.UserDao;
+import com.cloud.utils.Pair;
 import com.cloud.utils.StringUtils;
 import com.cloud.utils.component.ManagerBase;
+import com.cloud.utils.net.NetUtils;
 import com.cloud.utils.server.ServerProperties;
 import com.github.mustachejava.DefaultMustacheFactory;
 import com.github.mustachejava.Mustache;
 import com.github.mustachejava.MustacheFactory;
 import org.apache.cloudstack.api.ApiErrorCode;
 import org.apache.cloudstack.api.ServerApiException;
+import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.Configurable;
+import org.apache.cloudstack.gui.theme.GuiThemeJoinVO;
+import org.apache.cloudstack.gui.theme.dao.GuiThemeJoinDao;
 import org.apache.cloudstack.resourcedetail.UserDetailVO;
 import org.apache.cloudstack.resourcedetail.dao.UserDetailsDao;
 import org.apache.cloudstack.utils.mailing.MailAddress;
@@ -45,9 +50,11 @@ import java.io.StringWriter;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static org.apache.cloudstack.config.ApiServiceConfiguration.ManagementServerAddresses;
 import static org.apache.cloudstack.resourcedetail.UserDetailVO.PasswordChangeRequired;
@@ -64,6 +71,9 @@ public class UserPasswordResetManagerImpl extends ManagerBase implements UserPas
 
     @Inject
     private UserDao userDao;
+
+    @Inject
+    private GuiThemeJoinDao guiThemeJoinDao;
 
     private SMTPMailSender mailSender;
 
@@ -182,26 +192,12 @@ public class UserPasswordResetManagerImpl extends ManagerBase implements UserPas
         final String email = userAccount.getEmail();
         final String username = userAccount.getUsername();
         final String subject = "Password Reset Request";
-        String domainUrl = UserPasswordResetDomainURL.value();
-        if (StringUtils.isBlank(domainUrl)) {
-            String mgmtServerAddr = ManagementServerAddresses.value().split(",")[0];
-            if (ServerProperties.isHttpsEnabled()) {
-                domainUrl = "https://" + mgmtServerAddr + ":" + ServerProperties.getHttpsPort();
-            } else {
-                domainUrl = "http://" + mgmtServerAddr + ":" + ServerProperties.getHttpPort();
-            }
-        } else if (!domainUrl.startsWith("http://") && !domainUrl.startsWith("https://")) {
-            if (ServerProperties.isHttpsEnabled()) {
-                domainUrl = "https://" + domainUrl;
-            } else {
-                domainUrl = "http://" + domainUrl;
-            }
-        }
 
-        domainUrl = domainUrl.replaceAll("/+$", "");
-
+        String requestAuthority = CallContext.current().getRequestAuthority();
+        String resetLinkDomain = getResetLinkDomain(requestAuthority);
+        String formattedResetLinkDomain = formatResetLinkDomain(resetLinkDomain);
         String resetLink = String.format("%s/client/#/user/resetPassword?username=%s&token=%s",
-                domainUrl, username, resetToken);
+                formattedResetLinkDomain, username, resetToken);
         String content = getMessageBody(userAccount, resetToken, resetLink);
 
         SMTPMailProperties mailProperties = new SMTPMailProperties();
@@ -220,6 +216,128 @@ public class UserPasswordResetManagerImpl extends ManagerBase implements UserPas
         mailSender.sendMail(mailProperties);
         logger.debug("User password reset email for user {} account id: {} domain id: {} sent to {} with token expiry at {}",
                 userAccount, userAccount.getAccountId(), userAccount.getDomainId(), email, resetTokenExpiryTime);
+    }
+
+    private String getResetLinkDomain(String requestAuthority) {
+        return getResetLinkDomain(requestAuthority, UserPasswordResetDomainURL.value());
+    }
+
+    protected String getResetLinkDomain(String requestAuthority, String configurationDomain) {
+        String validAuthority = sanitizeRequestAuthority(requestAuthority);
+
+        if (validAuthority != null) {
+            Pair<String, String> hostAndPort = parseAuthority(validAuthority);
+            String requestHost = hostAndPort.first();
+            logger.debug("Searching for GUI theme with common name that matches the request's domain: [{}]", requestHost);
+            List<GuiThemeJoinVO> guiThemes = guiThemeJoinDao.listNonRemovedGuiThemesByCommonName(requestHost).stream()
+                    .filter(guiTheme -> StringUtils.isNotBlank(guiTheme.getCommonNames()))
+                    .collect(Collectors.toList());
+
+            if (!guiThemes.isEmpty()) {
+                logger.debug("Found a GUI theme that matches domain {}; using its domain for password reset link.", validAuthority);
+                return getThemeCommonNameWithRequestPort(guiThemes, hostAndPort, validAuthority);
+            } else {
+                logger.debug("No GUI theme was found with a common name that matches the request's domain.");
+            }
+        }
+
+        if (StringUtils.isNotBlank(configurationDomain)) {
+            logger.debug("Defaulting reset link's domain to the [{}] configuration value: [{}].", UserPasswordResetDomainURL.key(), configurationDomain);
+            return configurationDomain;
+        }
+
+        logger.debug("Using the first address in the [{}] configuration for the reset password email domain because the [{}] configuration is not defined.", ManagementServerAddresses.key(), UserPasswordResetDomainURL.key());
+        return appendServerPortIfMissing(ManagementServerAddresses.value().split(",")[0].trim());
+    }
+
+    protected String getThemeCommonNameWithRequestPort(List<GuiThemeJoinVO> guiThemes, Pair<String, String> requestHostAndPort, String validAuthority) {
+        String requestHost = requestHostAndPort.first();
+        String port = requestHostAndPort.second() == null ? "" : ":" + requestHostAndPort.second();
+
+        for (GuiThemeJoinVO guiTheme : guiThemes) {
+            for (String commonName : guiTheme.getCommonNames().split(",")) {
+                if (commonName.trim().equalsIgnoreCase(requestHost)) {
+                    return commonName.trim() + port;
+                }
+            }
+        }
+
+        return validAuthority;
+    }
+
+    protected String sanitizeRequestAuthority(String authority) {
+        if (StringUtils.isBlank(authority)) {
+            return null;
+        }
+
+        Pair<String, String> hostAndPort = parseAuthority(authority);
+        String host = hostAndPort.first();
+        String port = hostAndPort.second();
+
+        boolean isValidHost = authority.startsWith("[") ? NetUtils.isValidIp6(host) : NetUtils.verifyDomainName(host);
+        boolean isValidPort = port == null || NetUtils.isValidPort(port);
+
+        if (!isValidHost || !isValidPort) {
+            return null;
+        }
+
+        return authority;
+    }
+
+    protected Pair<String, String> parseAuthority(String authority) {
+        if (authority.startsWith("[")) {
+            int closingBracketIndex = authority.indexOf(']');
+            if (closingBracketIndex <= 0) {
+                return new Pair<>(authority, null);
+            }
+
+            String host = authority.substring(1, closingBracketIndex);
+            String remainder = authority.substring(closingBracketIndex + 1);
+
+            if (remainder.isEmpty()) {
+                return new Pair<>(host, null);
+            }
+
+            return remainder.startsWith(":") ? new Pair<>(host, remainder.substring(1)) : new Pair<>(authority, null);
+        }
+
+        int firstColon = authority.indexOf(':');
+        if (firstColon > 0 && firstColon == authority.lastIndexOf(':')) {
+            String host = authority.substring(0, firstColon);
+            String port = authority.substring(firstColon + 1);
+
+            return new Pair<>(host, port);
+        }
+
+        return new Pair<>(authority, null);
+    }
+
+    protected String appendServerPortIfMissing(String address) {
+        int port = ServerProperties.isHttpsEnabled() ? ServerProperties.getHttpsPort() : ServerProperties.getHttpPort();
+
+        if (address.startsWith("[")) {
+            return address.contains("]:") ? address : address + ":" + port;
+        }
+
+        int colons = address.length() - address.replace(":", "").length();
+        if (colons == 1) {
+            return address;
+        }
+
+        if (colons > 1) {
+            return "[" + address + "]:" + port;
+        }
+
+        return address + ":" + port;
+    }
+
+    protected String formatResetLinkDomain(String resetLinkDomain) {
+        if (!resetLinkDomain.startsWith("http://") && !resetLinkDomain.startsWith("https://")) {
+            String protocol = ServerProperties.isHttpsEnabled() ? "https" : "http";
+            resetLinkDomain = protocol + "://" + resetLinkDomain;
+        }
+
+        return resetLinkDomain.replaceAll("/+$", "");
     }
 
     @Override
