@@ -187,6 +187,46 @@ public interface PrimaryDataStoreDriver extends DataStoreDriver {
     boolean isStorageSupportHA(StoragePoolType type);
 
     void detachVolumeFromAllStorageNodes(Volume volume);
+
+    /**
+     * Whether a volume on this managed storage must be detached from every storage node (array-side)
+     * before the HA framework restarts its VM on another host. For host-exclusive managed block storage
+     * (e.g. StorPool, Pure FlashArray/FiberChannel), this is the storage fence that stops the failed host
+     * from writing the LUN once the VM is running elsewhere. File-based pools do not need it.
+     * @return true if {@link #detachVolumeFromAllStorageNodes(Volume)} should be invoked during HA restart
+     */
+    default boolean requiresDetachVolumeFromAllStorageNodesForHA() {
+        return false;
+    }
+
+    /**
+     * Management-side liveness signal for host-exclusive managed block storage (e.g. Pure FlashArray /
+     * FiberChannel), used by HA investigation when the host's agent is unreachable and the storage type cannot
+     * answer the agent-side heartbeat/activity check. It asks the storage array directly whether the host is
+     * still writing to its volumes (no agent involved) over the given look-back window. Writes are the risk HA
+     * fencing guards against, so their absence over the window - together with the agent already being
+     * unreachable - is evidence the host is dead.
+     * @param activityCheckWindowInSeconds how far back to look for write activity on the array (e.g. the HA
+     *        activity-check interval), so a momentary I/O lull on a busy host is not mistaken for death.
+     * @return Boolean.TRUE if the array shows write activity (host alive), Boolean.FALSE if it positively
+     *         shows none (host assumed dead), or null if it cannot be determined (caller must not conclude
+     *         death) or the driver does not support this check.
+     */
+    default Boolean isHostActiveOnStorage(Host host, StoragePool pool, long activityCheckWindowInSeconds) {
+        return null;
+    }
+
+    /**
+     * Whether this driver can answer {@link #isHostActiveOnStorage(Host, StoragePool, long)} by querying the
+     * storage array for a host's write activity. HA uses this to tell array-checkable pools apart from other
+     * storage (NFS, RBD, local, ...): a host is only declared dead from the array check when every pool it uses
+     * is array-checkable and positively inactive; any non-array pool means the host could be alive on that
+     * storage and the array verdict must not be trusted as death.
+     */
+    default boolean supportsHostStorageActivityCheck() {
+        return false;
+    }
+
     /**
      * Data store driver needs its grantAccess() method called for volumes in order for them to be used with a host.
      * @return true if we should call grantAccess() to use a volume

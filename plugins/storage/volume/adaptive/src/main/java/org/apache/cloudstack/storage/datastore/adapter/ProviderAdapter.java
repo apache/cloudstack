@@ -79,6 +79,26 @@ public interface ProviderAdapter {
     public void detach(ProviderAdapterContext context, ProviderAdapterDataObject request, String hostname);
 
     /**
+     * Detach the volume from every host/host-group connection on the storage provider. Used as the storage
+     * fence during HA restart so a failed host can no longer write the volume once it is started elsewhere.
+     * @param context
+     * @param request
+     */
+    public void disconnectAll(ProviderAdapterContext context, ProviderAdapterDataObject request);
+
+    /**
+     * Management-side liveness signal: ask the storage provider whether the given host wrote to its volumes
+     * at any point within the given look-back window, used by HA investigation when the host's agent is
+     * unreachable. Writes are the risk HA fencing guards against, so their absence over the window is evidence
+     * the host is not actively using the storage. Using a window (rather than one instantaneous sample) avoids
+     * mistaking a momentary I/O lull on a busy host for death.
+     * @param windowInSeconds how far back from now to look for write activity.
+     * @return Boolean.TRUE if write activity is observed in the window, Boolean.FALSE if none is observed, or
+     *         null if it cannot be determined (the caller must not conclude the host is dead).
+     */
+    public Boolean isHostWritingToStorage(ProviderAdapterContext context, String hostname, long windowInSeconds);
+
+    /**
      * Delete the provided volume/object
      * @param context
      * @param request

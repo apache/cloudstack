@@ -290,6 +290,24 @@ public class PrimeraAdapter implements ProviderAdapter {
         }
     }
 
+    @Override
+    public void disconnectAll(ProviderAdapterContext context, ProviderAdapterDataObject request) {
+        assert request.getExternalName() != null : "External name not provided internally on volume disconnectAll";
+
+        PrimeraVlunList list = getVluns(request.getExternalName());
+        if (list != null && list.getMembers() != null) {
+            for (PrimeraVlun vlun : list.getMembers()) {
+                removeVlun(request.getExternalName(), vlun.getLun(), vlun.getHostname());
+            }
+        }
+    }
+
+    @Override
+    public Boolean isHostWritingToStorage(ProviderAdapterContext context, String hostname, long windowInSeconds) {
+        // Not implemented for Primera: report unknown so HA investigation never concludes a host is dead from here.
+        return null;
+    }
+
     private Integer hasVlun(String externalName, String hostname) {
         PrimeraVlunList list = getVluns(externalName);
         if (list != null && list.getMembers().size() > 0) {
