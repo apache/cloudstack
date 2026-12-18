@@ -117,7 +117,7 @@ public class PhysicalNetworkTrafficTypeDaoImpl extends GenericDaoBase<PhysicalNe
         SearchCriteria<String> sc = null;
         if (hType == HypervisorType.XenServer) {
             sc = xenAllFieldsSearch.create();
-        } else if (hType == HypervisorType.KVM) {
+        } else if (hType == HypervisorType.KVM || hType == HypervisorType.LXD) {
             sc = kvmAllFieldsSearch.create();
         } else if (hType == HypervisorType.VMware) {
             sc = vmWareAllFieldsSearch.create();

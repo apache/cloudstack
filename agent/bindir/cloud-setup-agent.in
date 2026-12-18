@@ -85,7 +85,7 @@ def getUserInputs():
     if oldHypervisor == "":
         oldHypervisor = "kvm"
 
-    hypervisor = input("Please input the Hypervisor type kvm/lxc:[%s]" % oldHypervisor)
+    hypervisor = input("Please input the Hypervisor type kvm/lxc/lxd:[%s]" % oldHypervisor)
     if hypervisor == "":
         hypervisor = oldHypervisor
 

@@ -53,6 +53,16 @@
             <artifactId>jetty-util</artifactId>
         </dependency>
         <dependency>
+            <groupId>org.eclipse.jetty.websocket</groupId>
+            <artifactId>websocket-servlet</artifactId>
+            <version>${cs.jetty.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.eclipse.jetty.websocket</groupId>
+            <artifactId>websocket-server</artifactId>
+            <version>${cs.jetty.version}</version>
+        </dependency>
+        <dependency>
             <groupId>com.mysql</groupId>
             <artifactId>mysql-connector-j</artifactId>
         </dependency>
@@ -355,6 +365,11 @@
         <dependency>
             <groupId>org.apache.cloudstack</groupId>
             <artifactId>cloud-plugin-hypervisor-external</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.cloudstack</groupId>
+            <artifactId>cloud-plugin-hypervisor-lxd</artifactId>
             <version>${project.version}</version>
         </dependency>
         <dependency>
@@ -774,7 +789,7 @@
                     <webAppSourceDirectory>${project.build.directory}/classes/META-INF/webapp/</webAppSourceDirectory>
                     <webApp>
                         <contextPath>/client</contextPath>
-                        <extraClasspath>${project.build.directory}/conf/;${project.build.directory}/common;${project.build.directory}/utilities/scripts/db/;${project.build.directory}/utilities/scripts/db/db/;${project.build.directory}/cloud-client-ui-${project.version}.jar</extraClasspath>
+                        <extraClasspath>${project.build.directory}/conf/,${project.build.directory}/common,${project.build.directory}/utilities/scripts/db/,${project.build.directory}/utilities/scripts/db/db/,${project.build.directory}/cloud-client-ui-${project.version}.jar</extraClasspath>
                         <webInfIncludeJarPattern>.*/cloud.*jar$|.*/classes/.*</webInfIncludeJarPattern>
                     </webApp>
                     <systemProperties>
@@ -872,6 +887,11 @@
                                             <param type="propertiesfile" value="${cs.replace.properties}" />
                                         </filterreader>
                                     </filterchain>
+                                </copy>
+                                <copy todir="${basedir}/target/classes/META-INF/webapp/resource/noVNC">
+                                    <fileset dir="${basedir}/../systemvm/agent/noVNC">
+                                        <include name="**/*" />
+                                    </fileset>
                                 </copy>
                             </target>
                         </configuration>

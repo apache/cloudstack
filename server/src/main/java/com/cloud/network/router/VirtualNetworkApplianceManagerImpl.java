@@ -3396,6 +3396,7 @@ Configurable, StateListener<VirtualMachine.State, VirtualMachine.Event, VirtualM
                 RouterTemplateVmware,
                 RouterTemplateHyperV,
                 RouterTemplateLxc,
+                RouterTemplateLxd,
                 RouterTemplateOvm3,
                 UseExternalDnsServers,
                 RouterVersionCheckEnabled,
