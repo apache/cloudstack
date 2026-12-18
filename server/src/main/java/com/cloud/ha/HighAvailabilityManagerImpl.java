@@ -1276,6 +1276,11 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
         return false;
     }
 
+    @Override
+    public boolean hasUnattemptedMigrationWork(long vmId) {
+        return _haDao.listPendingMigrationsForVm(vmId).stream().anyMatch(work -> work.getTimesTried() == 0);
+    }
+
     /**
      * @return The name of the component that provided this configuration
      * variable.  This value is saved in the database so someone can easily

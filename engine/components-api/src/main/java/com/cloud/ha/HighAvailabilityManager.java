@@ -161,6 +161,12 @@ public interface HighAvailabilityManager extends Manager {
     boolean hasPendingHaWork(long vmId);
 
     boolean hasPendingMigrationsWork(long vmId);
+
+    /**
+     * @return true if the VM has pending migration work that has not been attempted yet, i.e. the migration is only queued
+     */
+    boolean hasUnattemptedMigrationWork(long vmId);
+
     /**
      * @return
      */
