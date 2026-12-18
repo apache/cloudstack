@@ -37,6 +37,7 @@ from .CsFile import CsFile
 from .CsProcess import CsProcess
 from .CsApp import CsPasswdSvc
 from .CsAddress import CsDevice
+from .CsBgpPeers import FRR_CONFIG
 from .CsRoute import CsRoute
 from .CsStaticRoutes import CsStaticRoutes
 import socket
@@ -237,6 +238,7 @@ class CsRedundant(object):
         self.set_lock()
         logging.info("Setting router to fault")
 
+        self._reset_bgp_sessions()
         interfaces = [interface for interface in self.address.get_interfaces() if interface.is_public()]
         for interface in interfaces:
             CsHelper.execute("ifconfig %s down" % interface.get_device())
@@ -269,6 +271,7 @@ class CsRedundant(object):
         self.set_lock()
         logging.debug("Setting router to backup")
 
+        self._reset_bgp_sessions()
         dev = ''
         interfaces = [interface for interface in self.address.get_interfaces() if interface.is_public()]
         for interface in interfaces:
@@ -395,6 +398,20 @@ class CsRedundant(object):
                         CsHelper.execute("arping -I %s -U %s -c 1" % (device, interface.get_ip()))
 
         logging.info("Router switched to primary mode")
+
+    def _reset_bgp_sessions(self):
+        """
+        Both routers peer from the same public IP, so a peer sees one neighbor. Unless the
+        sessions are closed before the public interface goes down, the peer keeps them until
+        the hold time and refuses the new primary's.
+        """
+        try:
+            with open(FRR_CONFIG) as f:
+                if "router bgp" not in f.read():
+                    return
+        except IOError:
+            return
+        CsHelper.execute('timeout 5 vtysh -c "clear bgp *"')
 
     def _collect_ignore_ips(self):
         """
