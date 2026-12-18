@@ -105,6 +105,10 @@ import com.cloud.agent.api.StopCommand;
 import com.cloud.agent.api.routing.NetworkElementCommand;
 import com.cloud.agent.api.to.NicTO;
 import com.cloud.agent.api.to.VirtualMachineTO;
+import com.cloud.agent.api.CheckVirtualMachineAnswer;
+import com.cloud.agent.api.CheckVirtualMachineCommand;
+import com.cloud.agent.api.RestoreVMSnapshotAnswer;
+import com.cloud.agent.api.RestoreVMSnapshotCommand;
 import com.cloud.api.query.dao.UserVmJoinDao;
 import com.cloud.api.query.vo.UserVmJoinVO;
 import com.cloud.dc.ClusterDetailsDao;
@@ -174,6 +178,8 @@ import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.UserVmDao;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.cloud.vm.dao.VMInstanceDao;
+import com.cloud.vm.snapshot.VMSnapshotManager;
+import com.cloud.vm.snapshot.dao.VMSnapshotDao;
 
 @RunWith(MockitoJUnitRunner.class)
 public class VirtualMachineManagerImplTest {
@@ -249,6 +255,10 @@ public class VirtualMachineManagerImplTest {
     private UserVmJoinDao userVmJoinDaoMock;
     @Mock
     private UserVmDao userVmDaoMock;
+    @Mock
+    private VMSnapshotManager vmSnapshotManagerMock;
+    @Mock
+    private VMSnapshotDao vmSnapshotDaoMock;
     @Mock
     private UserVmVO userVmMock;
     @Mock
@@ -2487,5 +2497,54 @@ public class VirtualMachineManagerImplTest {
         work = VmWorkSerializer.deserialize(VmWorkStop.class, VmWorkSerializer.serialize(new VmWorkStop(base, true)));
         assertTrue(work.isCleanup());
         assertFalse(work.isReleaseOnlyIfHostIsGone());
+    }
+
+    private VMInstanceVO prepareCheckVmOnHostWithVmSnapshots(long hostId) throws Exception {
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        CheckVirtualMachineAnswer checkAnswer = mock(CheckVirtualMachineAnswer.class);
+        when(checkAnswer.getResult()).thenReturn(true);
+        when(checkAnswer.getState()).thenReturn(VirtualMachine.PowerState.PowerOn);
+        when(agentManagerMock.send(eq(hostId), any(CheckVirtualMachineCommand.class))).thenReturn(checkAnswer);
+        UserVmVO userVm = mock(UserVmVO.class);
+        when(userVmDaoMock.findById(anyLong())).thenReturn(userVm);
+        when(vmSnapshotManagerMock.createRestoreCommand(eq(userVm), anyList())).thenReturn(mock(RestoreVMSnapshotCommand.class));
+        return vm;
+    }
+
+    @Test
+    public void checkVmOnHostIgnoresPlainAnswerToRestoreVMSnapshotCommand() throws Exception {
+        VMInstanceVO vm = prepareCheckVmOnHostWithVmSnapshots(1L);
+        when(agentManagerMock.send(eq(1L), any(RestoreVMSnapshotCommand.class)))
+                .thenReturn(new com.cloud.agent.api.Answer(null, false, "java.lang.NullPointerException"));
+
+        assertTrue(virtualMachineManagerImpl.checkVmOnHost(vm, 1L));
+    }
+
+    @Test
+    public void checkVmOnHostIgnoresFailedRestoreVMSnapshotAnswer() throws Exception {
+        VMInstanceVO vm = prepareCheckVmOnHostWithVmSnapshots(1L);
+        when(agentManagerMock.send(eq(1L), any(RestoreVMSnapshotCommand.class)))
+                .thenReturn(new RestoreVMSnapshotAnswer(null, false, "failed"));
+
+        assertTrue(virtualMachineManagerImpl.checkVmOnHost(vm, 1L));
+    }
+
+    @Test
+    public void checkVmOnHostIgnoresTimeoutOfRestoreVMSnapshotCommand() throws Exception {
+        VMInstanceVO vm = prepareCheckVmOnHostWithVmSnapshots(1L);
+        when(agentManagerMock.send(eq(1L), any(RestoreVMSnapshotCommand.class)))
+                .thenThrow(new OperationTimedoutException(null, 1L, 0L, 1800, false));
+
+        assertTrue(virtualMachineManagerImpl.checkVmOnHost(vm, 1L));
+    }
+
+    @Test
+    public void checkVmOnHostIsFalseWhenVmIsNotOnHost() throws Exception {
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        when(agentManagerMock.send(eq(1L), any(CheckVirtualMachineCommand.class)))
+                .thenReturn(new com.cloud.agent.api.Answer(null, false, "not found"));
+
+        assertFalse(virtualMachineManagerImpl.checkVmOnHost(vm, 1L));
+        verify(agentManagerMock, never()).send(eq(1L), any(RestoreVMSnapshotCommand.class));
     }
 }
