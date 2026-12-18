@@ -37,6 +37,14 @@ public final class NASBackupChainKeys {
     public static final String CHAIN_POSITION = "nas.chain_position";
 
     /**
+     * Content method only: what identifies, to the primary storage, the snapshot of each volume this backup was
+     * read from. Comma separated, one entry per backed up volume in their order, an entry is empty if the storage
+     * does not track the changes of that volume. Only present if the backup was read from a storage snapshot. The
+     * next incremental hands them to the agent, which then asks the storage for the extents changed since.
+     */
+    public static final String CHANGE_IDS = "nas.change_ids";
+
+    /**
      * In-memory chain-mode sentinels used by {@code ChainDecision.mode}. The persisted
      * full-vs-incremental backup type lives on the {@code backup.type} column (set in
      * {@code takeBackup}) — single source of truth. Not duplicated into backup_details.

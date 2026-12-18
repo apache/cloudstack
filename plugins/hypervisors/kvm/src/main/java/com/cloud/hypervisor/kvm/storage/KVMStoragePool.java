@@ -158,4 +158,16 @@ public interface KVMStoragePool {
         throw new CloudRuntimeException(String.format("Storage pool %s of type %s cannot provide backup scratch space",
                 getUuid(), getType()));
     }
+
+    /**
+     * Prepares a snapshot of volumes for a backup of them, see {@link KVMBackupSnapshot}. Nothing is taken or
+     * created yet.
+     *
+     * @param volumes the volumes with their storage pools, named like for
+     *                {@link KVMStoragePoolManager#connectPhysicalDisk}
+     * @return null if the storage cannot take such a snapshot of all these volumes
+     */
+    default KVMBackupSnapshot prepareBackupSnapshot(List<Pair<KVMStoragePool, String>> volumes) {
+        return null;
+    }
 }
