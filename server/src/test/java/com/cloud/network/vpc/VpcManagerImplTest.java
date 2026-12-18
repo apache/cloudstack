@@ -249,7 +249,7 @@ public class VpcManagerImplTest {
         manager.routedIpv4Manager = routedIpv4Manager;
         CallContext.register(Mockito.mock(User.class), Mockito.mock(Account.class));
         registerCallContext();
-        overrideDefaultConfigValue(NetworkService.AllowUsersToSpecifyVRMtu, "_defaultValue", "false");
+        overrideDefaultConfigValue(NetworkService.AllowUsersToSpecifyVRMtu, "_defaultValue", "true");
     }
 
     @After
@@ -512,6 +512,32 @@ public class VpcManagerImplTest {
 
         Integer mtu = manager.validateMtu(vpcVO, publicMtu);
         Assert.assertEquals(expectedMtu, mtu);
+    }
+
+    @Test
+    public void testValidateMtuReturnsRequestedMtuWhenUsersAllowedToSpecifyVRMtu() {
+        Integer publicMtu = 1400;
+        VpcVO vpcVO = new VpcVO();
+        vpcVO.setPublicMtu(1450);
+
+        Assert.assertEquals(publicMtu, manager.validateMtu(vpcVO, publicMtu));
+    }
+
+    @Test
+    public void testValidateMtuIgnoresMtuWhenUsersNotAllowedToSpecifyVRMtu() throws Exception {
+        overrideDefaultConfigValue(NetworkService.AllowUsersToSpecifyVRMtu, "_defaultValue", "false");
+        VpcVO vpcVO = new VpcVO();
+        vpcVO.setPublicMtu(1450);
+
+        Assert.assertNull(manager.validateMtu(vpcVO, 1400));
+    }
+
+    @Test
+    public void testValidateMtuReturnsNullWhenMtuUnchanged() {
+        VpcVO vpcVO = new VpcVO();
+        vpcVO.setPublicMtu(1450);
+
+        Assert.assertNull(manager.validateMtu(vpcVO, 1450));
     }
 
     @Test(expected = InvalidParameterValueException.class)
