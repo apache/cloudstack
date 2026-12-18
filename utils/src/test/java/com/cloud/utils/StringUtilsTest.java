@@ -375,6 +375,8 @@ public class StringUtilsTest {
                 StringUtils.cleanString("command=createStoragePool&url=rbd://cloudstack:" + CEPH_KEY + "@10.0.0.1/pool"));
         assertEquals("command=createStoragePool&url=rbd%3A%2F%2Fcloudstack%3A******%4010.0.0.1%2Fpool",
                 StringUtils.cleanString("command=createStoragePool&url=rbd%3A%2F%2Fcloudstack%3AAQDk%2Bk%2Fx%3D%3D%4010.0.0.1%2Fpool"));
+        assertEquals("url=rbd%3a%2f%2fcloudstack%3a******%4010.0.0.1%2fpool",
+                StringUtils.cleanString("url=rbd%3a%2f%2fcloudstack%3aAQDk%2bk%2fx%3d%3d%4010.0.0.1%2fpool"));
     }
 
     @Test

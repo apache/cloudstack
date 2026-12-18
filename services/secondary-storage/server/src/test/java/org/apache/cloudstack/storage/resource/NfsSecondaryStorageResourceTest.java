@@ -23,7 +23,9 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 import java.io.File;
 import java.net.URI;
@@ -327,14 +329,15 @@ public class NfsSecondaryStorageResourceTest {
 
     @Test
     public void ensureLocalRootPathExistsDoesNotExposeCifsPasswordWhenFolderCannotBeCreated() throws Exception {
-        StorageLayer storage = Mockito.mock(StorageLayer.class);
+        StorageLayer storage = mock(StorageLayer.class);
         resource._storage = storage;
         String localRootPath = Files.createTempDirectory("nfs-sec-storage-test").resolve("missing").toString();
+        URI uri = new URI(CIFS_URL);
 
-        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class, () -> resource.ensureLocalRootPathExists(localRootPath, new URI(CIFS_URL)));
+        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class, () -> resource.ensureLocalRootPathExists(localRootPath, uri));
 
         Assert.assertFalse(e.getMessage().contains(CIFS_PASSWORD));
-        Mockito.verify(storage).mkdir(localRootPath);
+        verify(storage).mkdir(localRootPath);
     }
 
     @Test
@@ -345,6 +348,6 @@ public class NfsSecondaryStorageResourceTest {
 
         resource.mount("/mnt/local", "//10.1.1.1/share", uri, "3");
 
-        Mockito.verify(resource, times(0)).attemptMount(anyString(), anyString(), any(URI.class), anyString());
+        verify(resource, times(0)).attemptMount(anyString(), anyString(), any(URI.class), anyString());
     }
 }

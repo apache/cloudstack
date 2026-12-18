@@ -60,8 +60,10 @@ public class IpmitoolOutOfBandManagementDriverTest {
                 OutOfBandManagement.Option.USERNAME, "admin",
                 OutOfBandManagement.Option.PASSWORD, IPMI_PASSWORD);
 
+        Duration timeout = Duration.standardSeconds(10);
+
         CloudRuntimeException e = assertThrows(CloudRuntimeException.class,
-                () -> ReflectionTestUtils.invokeMethod(driver, "getIpmiUserId", options, Duration.standardSeconds(10)));
+                () -> ReflectionTestUtils.invokeMethod(driver, "getIpmiUserId", options, timeout));
 
         assertFalse(e.getMessage().contains(IPMI_PASSWORD));
         assertTrue(e.getMessage().contains("Failed to find IPMI user [admin]"));

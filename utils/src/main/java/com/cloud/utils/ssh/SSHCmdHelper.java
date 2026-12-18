@@ -210,7 +210,7 @@ public class SSHCmdHelper {
 
     public static SSHCmdResult sshExecuteCmdOneShot(com.trilead.ssh2.Connection sshConnection, String cmd, List<String> sensitiveValues) throws SshException {
         final String cmdForLogging = getCmdForLogging(cmd, sensitiveValues);
-        LOGGER.debug("Executing cmd: " + cmdForLogging);
+        LOGGER.debug("Executing cmd: {}", cmdForLogging);
         Session sshSession = null;
         try {
             sshSession = sshConnection.openSession();
@@ -224,68 +224,14 @@ public class SSHCmdHelper {
 
             sshSession.execCommand(cmd);
 
-            InputStream stdout = sshSession.getStdout();
-            InputStream stderr = sshSession.getStderr();
-
-            byte[] buffer = new byte[8192];
-            StringBuffer sbStdoutResult = new StringBuffer();
-            StringBuffer sbStdErrResult = new StringBuffer();
-
-            int currentReadBytes = 0;
-            while (true) {
-                if (stdout == null || stderr == null) {
-                    throw new SshException("stdout or stderr of SSH session is null");
-                }
-                if ((stdout.available() == 0) && (stderr.available() == 0)) {
-                    int conditions = sshSession.waitForCondition(ChannelCondition.STDOUT_DATA
-                                | ChannelCondition.STDERR_DATA | ChannelCondition.EOF | ChannelCondition.EXIT_STATUS,
-                                120000);
-
-                    if ((conditions & ChannelCondition.TIMEOUT) != 0) {
-                        String msg = "Timed out in waiting SSH execution result";
-                        LOGGER.error(msg);
-                        throw new Exception(msg);
-                    }
-
-                    if ((conditions & ChannelCondition.EXIT_STATUS) != 0) {
-                        if ((conditions & (ChannelCondition.STDOUT_DATA | ChannelCondition.STDERR_DATA)) == 0) {
-                            break;
-                        }
-                    }
-
-                    if ((conditions & ChannelCondition.EOF) != 0) {
-                        if ((conditions & (ChannelCondition.STDOUT_DATA | ChannelCondition.STDERR_DATA)) == 0) {
-                            break;
-                        }
-                    }
-                }
-
-                while (stdout.available() > 0) {
-                    currentReadBytes = stdout.read(buffer);
-                    sbStdoutResult.append(new String(buffer, 0, currentReadBytes));
-                }
-
-                while (stderr.available() > 0) {
-                    currentReadBytes = stderr.read(buffer);
-                    sbStdErrResult.append(new String(buffer, 0, currentReadBytes));
-                }
-            }
-
-            final SSHCmdResult result = new SSHCmdResult(-1, sbStdoutResult.toString(), sbStdErrResult.toString());
+            final SSHCmdResult result = readCommandResult(sshSession);
             if (!StringUtils.isAllEmpty(result.getStdOut(), result.getStdErr())) {
-                LOGGER.debug("SSH command: " + cmdForLogging + "\nSSH command output:" + maskSensitiveValues(result.getStdOut().split("-----BEGIN")[0], sensitiveValues)
-                        + "\n" + maskSensitiveValues(result.getStdErr(), sensitiveValues));
+                LOGGER.debug("SSH command: {}\nSSH command output:{}\n{}", () -> cmdForLogging,
+                        () -> maskSensitiveValues(result.getStdOut().split("-----BEGIN")[0], sensitiveValues),
+                        () -> maskSensitiveValues(result.getStdErr(), sensitiveValues));
             }
 
-            // exit status delivery might get delayed
-            for(int i = 0 ; i<10 ; i++ ) {
-                Integer status = sshSession.getExitStatus();
-                if( status != null ) {
-                    result.setReturnCode(status);
-                    return result;
-                }
-                Thread.sleep(100);
-            }
+            waitForExitStatus(sshSession, result);
             return result;
         } catch (Exception e) {
             LOGGER.debug("SSH execution of [{}] failed", cmdForLogging, e);
@@ -293,6 +239,71 @@ public class SSHCmdHelper {
         } finally {
             if (sshSession != null)
                 sshSession.close();
+        }
+    }
+
+    /**
+     * Reads stdout and stderr of the command running in {@code sshSession} until it exits or closes its output.
+     * The return code of the result is left at -1, see {@link #waitForExitStatus(Session, SSHCmdResult)}.
+     */
+    private static SSHCmdResult readCommandResult(Session sshSession) throws Exception {
+        InputStream stdout = sshSession.getStdout();
+        InputStream stderr = sshSession.getStderr();
+        if (stdout == null || stderr == null) {
+            throw new SshException("stdout or stderr of SSH session is null");
+        }
+
+        byte[] buffer = new byte[8192];
+        StringBuilder sbStdoutResult = new StringBuilder();
+        StringBuilder sbStdErrResult = new StringBuilder();
+
+        while ((stdout.available() > 0 || stderr.available() > 0) || waitForOutput(sshSession)) {
+            readAvailable(stdout, buffer, sbStdoutResult);
+            readAvailable(stderr, buffer, sbStdErrResult);
+        }
+        return new SSHCmdResult(-1, sbStdoutResult.toString(), sbStdErrResult.toString());
+    }
+
+    /**
+     * Waits for the command running in {@code sshSession} to produce output, exit or close its output.
+     *
+     * @return whether there may be more output to read
+     */
+    private static boolean waitForOutput(Session sshSession) throws Exception {
+        int conditions = sshSession.waitForCondition(ChannelCondition.STDOUT_DATA
+                | ChannelCondition.STDERR_DATA | ChannelCondition.EOF | ChannelCondition.EXIT_STATUS,
+                120000);
+
+        if ((conditions & ChannelCondition.TIMEOUT) != 0) {
+            String msg = "Timed out in waiting SSH execution result";
+            LOGGER.error(msg);
+            throw new Exception(msg);
+        }
+
+        boolean finished = (conditions & (ChannelCondition.EXIT_STATUS | ChannelCondition.EOF)) != 0;
+        boolean hasData = (conditions & (ChannelCondition.STDOUT_DATA | ChannelCondition.STDERR_DATA)) != 0;
+        return !finished || hasData;
+    }
+
+    private static void readAvailable(InputStream stream, byte[] buffer, StringBuilder result) throws IOException {
+        while (stream.available() > 0) {
+            int currentReadBytes = stream.read(buffer);
+            result.append(new String(buffer, 0, currentReadBytes));
+        }
+    }
+
+    /**
+     * Sets the return code of {@code result} to the exit status of the command, waiting up to a second for its
+     * delivery, which might get delayed.
+     */
+    private static void waitForExitStatus(Session sshSession, SSHCmdResult result) throws InterruptedException {
+        for (int i = 0; i < 10; i++) {
+            Integer status = sshSession.getExitStatus();
+            if (status != null) {
+                result.setReturnCode(status);
+                return;
+            }
+            Thread.sleep(100);
         }
     }
 }
