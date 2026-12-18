@@ -17,22 +17,22 @@
 
 import { api } from '@/api'
 
-async function isValidObject (apiName, id, params) {
+async function findObject (apiName, id, params) {
   try {
-    const allParams = { ...params, listAll: true, id }
+    const allParams = { ...params, listAll: true, showremoved: true, id }
     const json = await api(apiName, allParams)
     const responseName = Object.keys(json).find(key => key.endsWith('response')) || apiName.toLowerCase() + 'response'
     const response = json?.[responseName]
     if (!response) {
-      return false
+      return null
     }
     const objectName = Object.keys(response).find(key => key !== 'count')
     if (!objectName || !Array.isArray(response[objectName])) {
-      return false
+      return null
     }
-    return response[objectName].some(item => item.id === id)
+    return response[objectName].find(item => item.id === id) || null
   } catch (e) {
-    return false
+    return null
   }
 }
 
@@ -60,7 +60,9 @@ export async function validateLinksAsync (router, isStatic, resource) {
   const validLinks = {
     volume: false,
     template: false,
-    iso: false
+    templateRemoved: false,
+    iso: false,
+    isoRemoved: false
   }
   const pendingChecks = []
 
@@ -80,8 +82,9 @@ export async function validateLinksAsync (router, isStatic, resource) {
     const templatePath = (resource.templateformat === 'ISO' ? '/iso/' : '/template/') + resource.templateid
     if (router.resolve(templatePath).matched[0].redirect !== '/exception/404') {
       pendingChecks.push(
-        isValidObject('listTemplates', resource.templateid, { templatefilter: 'executable' }).then(result => {
-          validLinks.template = result
+        findObject('listTemplates', resource.templateid, { templatefilter: 'executable' }).then(template => {
+          validLinks.template = Boolean(template)
+          validLinks.templateRemoved = Boolean(template?.removed)
         })
       )
     }
@@ -91,8 +94,9 @@ export async function validateLinksAsync (router, isStatic, resource) {
     const isoPath = '/iso/' + resource.isoid
     if (router.resolve(isoPath).matched[0].redirect !== '/exception/404') {
       pendingChecks.push(
-        isValidObject('listIsos', resource.isoid, { isofilter: 'executable' }).then(result => {
-          validLinks.iso = result
+        findObject('listIsos', resource.isoid, { isofilter: 'executable' }).then(iso => {
+          validLinks.iso = Boolean(iso)
+          validLinks.isoRemoved = Boolean(iso?.removed)
         })
       )
     }

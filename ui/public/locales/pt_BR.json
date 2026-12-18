@@ -1622,6 +1622,7 @@
 "label.templateiso": "Template/ISO",
 "label.templatelimit": "Limites de templates",
 "label.templatename": "Template",
+"label.templateremoved": "Este template foi removido",
 "label.templates": "Templates",
 "label.templatesubject": "Assunto",
 "label.templatetype": "Tipo de template",
