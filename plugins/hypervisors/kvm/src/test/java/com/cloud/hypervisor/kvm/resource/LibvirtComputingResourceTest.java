@@ -87,6 +87,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.libvirt.Connect;
 import org.libvirt.Domain;
+import org.libvirt.DomainBlockJobInfo;
 import org.libvirt.DomainBlockStats;
 import org.libvirt.DomainInfo;
 import org.libvirt.DomainInfo.DomainState;
@@ -179,6 +180,7 @@ import com.cloud.agent.api.storage.PrimaryStorageDownloadCommand;
 import com.cloud.agent.api.storage.ResizeVolumeAnswer;
 import com.cloud.agent.api.storage.ResizeVolumeCommand;
 import com.cloud.agent.api.to.DataStoreTO;
+import com.cloud.agent.api.to.DataTO;
 import com.cloud.agent.api.to.DiskTO;
 import com.cloud.agent.api.to.NicTO;
 import com.cloud.agent.api.to.StorageFilerTO;
@@ -6914,7 +6916,7 @@ public class LibvirtComputingResourceTest {
             String baseFilePath = "/file";
             String snapshotName = "snap";
 
-            libvirtComputingResourceSpy.mergeDeltaIntoBaseFile(domainMock, diskLabel, baseFilePath, null, true, snapshotName, volumeObjectToMock, connMock);
+            libvirtComputingResourceSpy.mergeDeltaIntoBaseFile(domainMock, diskLabel, baseFilePath, null, true, snapshotName, volumeObjectToMock, connMock, 10000L);
 
             Mockito.verify(domainMock, Mockito.times(1)).blockCommit(diskLabel, baseFilePath, null, 0, Domain.BlockCommitFlags.ACTIVE | Domain.BlockCommitFlags.DELETE);
             Mockito.verify(libvirtComputingResourceSpy, Mockito.times(1)).manuallyDeleteUnusedSnapshotFile(true, "/" + snapshotName);
@@ -6941,7 +6943,7 @@ public class LibvirtComputingResourceTest {
             String baseFilePath = "/file";
             String snapshotName = "snap";
 
-            libvirtComputingResourceSpy.mergeDeltaIntoBaseFile(domainMock, diskLabel, baseFilePath, null, true, snapshotName, volumeObjectToMock, connMock);
+            libvirtComputingResourceSpy.mergeDeltaIntoBaseFile(domainMock, diskLabel, baseFilePath, null, true, snapshotName, volumeObjectToMock, connMock, 10000L);
 
             Mockito.verify(domainMock, Mockito.times(1)).blockCommit(diskLabel, baseFilePath, null, 0, Domain.BlockCommitFlags.ACTIVE);
             Mockito.verify(libvirtComputingResourceSpy, Mockito.times(1)).manuallyDeleteUnusedSnapshotFile(false, "/" + snapshotName);
@@ -6967,7 +6969,7 @@ public class LibvirtComputingResourceTest {
             String baseFilePath = "/file";
             String snapshotName = "snap";
 
-            libvirtComputingResourceSpy.mergeDeltaIntoBaseFile(domainMock, diskLabel, baseFilePath, null, false, snapshotName, volumeObjectToMock, connMock);
+            libvirtComputingResourceSpy.mergeDeltaIntoBaseFile(domainMock, diskLabel, baseFilePath, null, false, snapshotName, volumeObjectToMock, connMock, 10000L);
 
             Mockito.verify(domainMock, Mockito.times(1)).blockCommit(diskLabel, baseFilePath, null, 0, Domain.BlockCommitFlags.DELETE);
             Mockito.verify(libvirtComputingResourceSpy, Mockito.times(1)).manuallyDeleteUnusedSnapshotFile(true, "/" + snapshotName);
@@ -6993,7 +6995,7 @@ public class LibvirtComputingResourceTest {
             String baseFilePath = "/file";
             String snapshotName = "snap";
 
-            libvirtComputingResourceSpy.mergeDeltaIntoBaseFile(domainMock, diskLabel, baseFilePath, null, false, snapshotName, volumeObjectToMock, connMock);
+            libvirtComputingResourceSpy.mergeDeltaIntoBaseFile(domainMock, diskLabel, baseFilePath, null, false, snapshotName, volumeObjectToMock, connMock, 10000L);
 
             Mockito.verify(domainMock, Mockito.times(1)).blockCommit(diskLabel, baseFilePath, null, 0, 0);
             Mockito.verify(libvirtComputingResourceSpy, Mockito.times(1)).manuallyDeleteUnusedSnapshotFile(false, "/" + snapshotName);
@@ -7019,8 +7021,83 @@ public class LibvirtComputingResourceTest {
             String baseFilePath = "/file";
             String snapshotName = "snap";
 
-            libvirtComputingResourceSpy.mergeDeltaIntoBaseFile(domainMock, diskLabel, baseFilePath, null, false, snapshotName, volumeObjectToMock, connMock);
+            libvirtComputingResourceSpy.mergeDeltaIntoBaseFile(domainMock, diskLabel, baseFilePath, null, false, snapshotName, volumeObjectToMock, connMock, 10000L);
         }
+    }
+
+    @Test
+    public void isVolumeAlreadyMergedTestChildIsDiskPath() {
+        DiskDef diskDef = Mockito.mock(DiskDef.class);
+        DataTO childTO = Mockito.mock(DataTO.class);
+        Mockito.doReturn("/path").when(diskDef).getDiskPath();
+        Mockito.doReturn("path").when(childTO).getPath();
+
+        assertFalse(libvirtComputingResourceSpy.isVolumeAlreadyMerged(diskDef, childTO));
+    }
+
+    @Test
+    public void isVolumeAlreadyMergedTestChildIsBackingFile() {
+        DiskDef diskDef = Mockito.mock(DiskDef.class);
+        DataTO childTO = Mockito.mock(DataTO.class);
+        Mockito.doReturn("/aaaaaaaa").when(diskDef).getDiskPath();
+        Mockito.doReturn(List.of("/aba/bab", "/aaadadad/path", "no")).when(diskDef).getBackingStoreList();
+        Mockito.doReturn("path").when(childTO).getPath();
+
+        assertFalse(libvirtComputingResourceSpy.isVolumeAlreadyMerged(diskDef, childTO));
+    }
+
+    @Test
+    public void isVolumeAlreadyMergedTestVolumeAlreadyMerged() {
+        DiskDef diskDef = Mockito.mock(DiskDef.class);
+        DataTO childTO = Mockito.mock(DataTO.class);
+        Mockito.doReturn("/aaaaaaaa").when(diskDef).getDiskPath();
+        Mockito.doReturn(List.of("/aba/bab", "/aaadadad/nope", "no")).when(diskDef).getBackingStoreList();
+        Mockito.doReturn("path").when(childTO).getPath();
+
+        assertTrue(libvirtComputingResourceSpy.isVolumeAlreadyMerged(diskDef, childTO));
+    }
+
+    @Test
+    public void getDeltaMergeTimeoutInMillisTestUsesCommandWait() {
+        libvirtComputingResourceSpy.qcow2DeltaMergeTimeout = 10;
+
+        assertEquals(30000L, libvirtComputingResourceSpy.getDeltaMergeTimeoutInMillis(30));
+    }
+
+    @Test
+    public void getDeltaMergeTimeoutInMillisTestFallsBackToAgentTimeoutWhenWaitNotSet() {
+        libvirtComputingResourceSpy.qcow2DeltaMergeTimeout = 10;
+
+        assertEquals(10000L, libvirtComputingResourceSpy.getDeltaMergeTimeoutInMillis(0));
+    }
+
+    @Test
+    public void abortLeftoverCommitBlockJobTestNoJob() throws Exception {
+        Mockito.doReturn(null).when(domainMock).getBlockJobInfo("vda", 0);
+
+        libvirtComputingResourceSpy.abortLeftoverCommitBlockJob(domainMock, "vda", "vm");
+
+        Mockito.verify(domainMock, Mockito.never()).blockJobAbort(Mockito.anyString(), Mockito.anyInt());
+    }
+
+    @Test
+    public void abortLeftoverCommitBlockJobTestAbortsCommitJob() throws Exception {
+        DomainBlockJobInfo jobInfo = new DomainBlockJobInfo();
+        jobInfo.type = 4;
+        Mockito.doReturn(jobInfo).when(domainMock).getBlockJobInfo("vda", 0);
+
+        libvirtComputingResourceSpy.abortLeftoverCommitBlockJob(domainMock, "vda", "vm");
+
+        Mockito.verify(domainMock).blockJobAbort("vda", 0);
+    }
+
+    @Test (expected = CloudRuntimeException.class)
+    public void abortLeftoverCommitBlockJobTestOtherJobThrows() throws Exception {
+        DomainBlockJobInfo jobInfo = new DomainBlockJobInfo();
+        jobInfo.type = 1;
+        Mockito.doReturn(jobInfo).when(domainMock).getBlockJobInfo("vda", 0);
+
+        libvirtComputingResourceSpy.abortLeftoverCommitBlockJob(domainMock, "vda", "vm");
     }
 
     @Test (expected = CloudRuntimeException.class)
