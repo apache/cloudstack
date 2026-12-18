@@ -160,7 +160,7 @@ write_files:
         PAUSE_IMAGE=`ctr -n k8s.io images ls -q | grep "pause" | sort | tail -n 1`
         echo $PAUSE_IMAGE
         if [ -n "$PAUSE_IMAGE" ]; then
-          sed -i "s|sandbox_image = .*|sandbox_image = \"$PAUSE_IMAGE\"|g" /etc/containerd/config.toml
+          sed -i -e "s|sandbox_image = .*|sandbox_image = \"$PAUSE_IMAGE\"|g" -e "s|^\(\s*\)sandbox = .*|\1sandbox = \"$PAUSE_IMAGE\"|" /etc/containerd/config.toml
         fi
         systemctl daemon-reload
         systemctl restart containerd
@@ -251,13 +251,36 @@ write_files:
     content: |
       #!/bin/bash -e
 
-      export registryConfig="\\        [plugins.\"io.containerd.grpc.v1.cri\".registry.mirrors.\"{{registry.url.endpoint}}\"]\n \\         endpoint = [\"{{registry.url}}\"]"
-      export registryCredentials="\\      [plugins.\"io.containerd.grpc.v1.cri\".registry.configs.\"{{registry.url.endpoint}}\".auth]\n\tusername = \"{{registry.username}}\" \n\tpassword = \"{{registry.password}}\" \n\tidentitytoken = \"{{registry.token}}\""
+      config=/etc/containerd/config.toml
+      url='{{registry.url}}'
+      host='{{registry.url.endpoint}}'
+      host="${host%%/*}"
+      root="${url#*://"$host"}"
+      root="${root%/}"
 
-      echo "creating config file for containerd"
-      containerd config default > /etc/containerd/config.toml
-      sed  -i '/\[plugins."io.containerd.grpc.v1.cri".registry\]/a '"${registryCredentials}"'' /etc/containerd/config.toml
-      sed  -i '/\[plugins."io.containerd.grpc.v1.cri".registry.mirrors\]/a '"${registryConfig}"'' /etc/containerd/config.toml
+      echo "Adding registry ${url} to containerd"
+      hosts_file="/etc/containerd/certs.d/${host}/hosts.toml"
+      mkdir -p "$(dirname "$hosts_file")"
+      printf '[host."%s"]\n  capabilities = ["pull", "resolve"]\n' "${url%%://*}://${host}${root}" > "$hosts_file"
+      # A path in the registry URL is its API root, as it was for the old mirror endpoint
+      if [ -n "$root" ]; then
+        echo "  override_path = true" >> "$hosts_file"
+      fi
+      registry_table="^\s*\[plugins\.[\"'](io\.containerd\.grpc\.v1\.cri|io\.containerd\.cri\.v1\.images)[\"']\.registry\]"
+      sed -i -E "/${registry_table}/,/^\s*\[/ s#^(\s*config_path\s*=\s*)(\"\"|'')#\1\"/etc/containerd/certs.d\"#" "$config"
+      if ! grep -qE "^\s*config_path\s*=\s*[\"']/etc/containerd/certs.d[\"']" "$config"; then
+        echo "Warning: containerd already has its own config_path, ${hosts_file} is not used"
+      fi
+
+      # The CRI image plugin was renamed in config version 3 (containerd 2.x)
+      if grep -qE '^version\s*=\s*2\b' "$config"; then
+        auth_table="plugins.\"io.containerd.grpc.v1.cri\".registry.configs.\"${host}\".auth"
+      else
+        auth_table="plugins.'io.containerd.cri.v1.images'.registry.configs.'${host}'.auth"
+      fi
+      if ! grep -qF -e ".configs.\"${host}\".auth]" -e ".configs.'${host}'.auth]" "$config"; then
+        printf '\n[%s]\n  auth = "%s"\n' "$auth_table" "{{registry.token}}" >> "$config"
+      fi
 
       echo "Restarting containerd service"
       systemctl daemon-reload
@@ -280,7 +303,7 @@ write_files:
 
 runcmd:
   - chown -R cloud:cloud /home/cloud/.ssh
-  - containerd config default > /etc/containerd/config.toml
+  - if ! grep -qsE '^\s*SystemdCgroup\s*=\s*true' /etc/containerd/config.toml || grep -qE '^\s*disabled_plugins\s*=.*cri' /etc/containerd/config.toml; then containerd config default > /etc/containerd/config.toml; fi
   - sed -i 's/SystemdCgroup = false/SystemdCgroup = true/g' /etc/containerd/config.toml
   - until [ -f /opt/bin/setup-kube-system ]; do sleep 5; done
   - /opt/bin/setup-kube-system
