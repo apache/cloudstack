@@ -65,6 +65,9 @@ public interface VpcManager {
             true,
             ConfigKey.Scope.Global);
 
+    ConfigKey<Integer> VpcCleanupInterval = new ConfigKey<>("Advanced", Integer.class, "vpc.cleanup.interval", "3600",
+            "The interval (in seconds) between cleanup for Inactive VPCs", true);
+
     /**
      * Returns all the Guest networks that are part of VPC
      *
