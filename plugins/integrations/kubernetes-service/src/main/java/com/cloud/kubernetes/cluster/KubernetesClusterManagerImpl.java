@@ -25,7 +25,8 @@ import static com.cloud.vm.UserVmManager.AllowUserExpungeRecoverVm;
 
 import java.lang.reflect.InvocationTargetException;
 import java.net.MalformedURLException;
-import java.net.URL;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -668,9 +669,9 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
     }
 
-    private void validateDockerRegistryParams(final String dockerRegistryUserName,
-                                              final String dockerRegistryPassword,
-                                              final String dockerRegistryUrl) {
+    protected void validateDockerRegistryParams(final String dockerRegistryUserName,
+                                                final String dockerRegistryPassword,
+                                                final String dockerRegistryUrl) {
         // if no params related to docker registry specified then nothing to validate so return true
         if ((dockerRegistryUserName == null || dockerRegistryUserName.isEmpty()) &&
                 (dockerRegistryPassword == null || dockerRegistryPassword.isEmpty()) &&
@@ -687,8 +688,9 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
 
         try {
-            URL url = new URL(dockerRegistryUrl);
-        } catch (MalformedURLException e) {
+            // URI refuses characters such as double quotes, backslashes and whitespace, which would break the containerd config
+            new URI(dockerRegistryUrl).toURL();
+        } catch (URISyntaxException | MalformedURLException | IllegalArgumentException e) {
             throw new InvalidParameterValueException("Invalid docker registry url specified");
         }
     }
