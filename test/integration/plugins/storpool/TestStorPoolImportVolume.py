@@ -30,11 +30,13 @@ boots - not just that the import API calls succeeded.
 import math
 import uuid
 
-from marvin.cloudstackAPI import unmanageVolume, listVolumesForImport, importVolume, importVm
+from marvin.cloudstackAPI import (unmanageVolume, listVolumesForImport, importVolume, importVm, updateVirtualMachine,
+                                  authorizeSecurityGroupIngress)
 from marvin.cloudstackTestCase import cloudstackTestCase, unittest
 from marvin.codes import FAILED
 from marvin.lib.base import (Account,
                              DiskOffering,
+                             SecurityGroup,
                              ServiceOffering,
                              Snapshot,
                              Tag,
@@ -95,6 +97,14 @@ class TestStorPoolImportVolume(cloudstackTestCase):
         )
         cls._cleanup.append(cls.account)
 
+        # In a security-group zone (e.g. basic) the account's default group blocks all ingress,
+        # so the imported VMs couldn't be reached over SSH.
+        cls.security_group = None
+        if cls.zone.securitygroupsenabled:
+            cls.security_group = SecurityGroup.list(cls.apiclient, account=cls.account.name, domainid=cls.account.domainid)[0]
+            cls.authorize_ingress(protocol="TCP", startport=22, endport=22)
+            cls.authorize_ingress(protocol="ICMP", icmptype=-1, icmpcode=-1)
+
         cls.disk_offering = DiskOffering.create(
             cls.apiclient,
             sp_testdata[TestData.diskOfferingSmall]
@@ -109,15 +119,22 @@ class TestStorPoolImportVolume(cloudstackTestCase):
         )
         cls._cleanup.append(cls.disk_offering_qos)
 
-        service_offering_data = dict(cls.testdata["service_offerings"]["tiny"])
-        service_offering_data["name"] = "StorPoolImportTest-%s" % uuid.uuid4()
-        service_offering_data["tags"] = cls.pool_tag
+        # Not based on the "tiny" offering: its 128 MB isn't enough for the test template's kernel to unpack
+        # its initramfs, so the VMs panic with "Out of memory" before booting.
+        service_offering_data = {
+            "name": "StorPoolImportTest-%s" % uuid.uuid4(),
+            "displaytext": "StorPool import test",
+            "cpunumber": 1,
+            "cpuspeed": 500,
+            "memory": 512,
+            "tags": cls.pool_tag
+        }
         cls.service_offering = ServiceOffering.create(cls.apiclient, service_offering_data)
         cls._cleanup.append(cls.service_offering)
 
-        service_offering_qos_data = dict(cls.testdata["service_offerings"]["tiny"])
+        service_offering_qos_data = dict(service_offering_data)
         service_offering_qos_data["name"] = "StorPoolImportQosTest-%s" % uuid.uuid4()
-        service_offering_qos_data["tags"] = cls.pool_tag
+        service_offering_qos_data["displaytext"] = "StorPool import QoS test"
         cls.service_offering_qos = ServiceOffering.create(
             cls.apiclient,
             service_offering_qos_data,
@@ -133,6 +150,7 @@ class TestStorPoolImportVolume(cloudstackTestCase):
         )
         if template == FAILED:
             assert False, "get_suitable_test_template() failed to return a template"
+        cls.template = template
 
         cls.virtual_machine = VirtualMachine.create(
             cls.apiclient,
@@ -159,13 +177,24 @@ class TestStorPoolImportVolume(cloudstackTestCase):
 
         disk_offering_boot_data = dict(sp_testdata[TestData.diskOfferingSmall])
         disk_offering_boot_data["name"] = "StorPoolImportBootTest"
-        disk_offering_boot_data["disksize"] = int(math.ceil(cls.root_snapshot.virtualsize / (1024.0 ** 3)))
+        disk_offering_boot_data["disksize"] = int(math.ceil(cls.root_snapshot.virtualsize / (1024 ** 3)))
         cls.disk_offering_boot = DiskOffering.create(cls.apiclient, disk_offering_boot_data)
         cls._cleanup.append(cls.disk_offering_boot)
 
     @classmethod
     def tearDownClass(cls):
         super(TestStorPoolImportVolume, cls).tearDownClass()
+
+    @classmethod
+    def authorize_ingress(cls, **rule):
+        cmd = authorizeSecurityGroupIngress.authorizeSecurityGroupIngressCmd()
+        cmd.securitygroupid = cls.security_group.id
+        cmd.account = cls.account.name
+        cmd.domainid = cls.account.domainid
+        cmd.cidrlist = "0.0.0.0/0"
+        for key, value in rule.items():
+            setattr(cmd, key, value)
+        cls.apiclient.authorizeSecurityGroupIngress(cmd)
 
     def setUp(self):
         self.apiclient = self.testClient.getApiClient()
@@ -207,6 +236,13 @@ class TestStorPoolImportVolume(cloudstackTestCase):
     def assert_vm_boots_over_ssh(self, vm):
         """ Starts the (powered-off, just-imported) VM and runs a command over SSH, to prove it
         actually boots the cloned OS disk - not just that the import API calls succeeded. """
+        if self.security_group:
+            # importVm doesn't put the VM in any security group, and one without a group gets no
+            # ingress at all. The VM is still stopped, so it can be added to the default group here.
+            cmd = updateVirtualMachine.updateVirtualMachineCmd()
+            cmd.id = vm.id
+            cmd.securitygroupids = [self.security_group.id]
+            self.apiclient.updateVirtualMachine(cmd)
         vm.start(self.apiclient)
         ssh_client = vm.get_ssh_client(ipaddress=vm.ipaddress, retries=30)
         result = ssh_client.execute("echo storpool-import-boot-check")
@@ -340,6 +376,9 @@ class TestStorPoolImportVolume(cloudstackTestCase):
         cmd.name = "StorPoolImportVm-%s" % uuid.uuid4()
         cmd.serviceofferingid = self.service_offering.id
         cmd.diskpath = volume.path
+        # Without a template the VM gets the dummy import template's "Other Linux" guest OS, so
+        # its disk is attached over IDE, which the cloned OS's initramfs can't boot from.
+        cmd.templateid = self.template.id
         cmd.networkid = networks[0].id
         cmd.storageid = self.primary_storage.id
         cmd.account = self.account.name
@@ -419,6 +458,9 @@ class TestStorPoolImportVolume(cloudstackTestCase):
         cmd.name = "StorPoolImportVmQos-%s" % uuid.uuid4()
         cmd.serviceofferingid = self.service_offering_qos.id
         cmd.diskpath = volume.path
+        # Without a template the VM gets the dummy import template's "Other Linux" guest OS, so
+        # its disk is attached over IDE, which the cloned OS's initramfs can't boot from.
+        cmd.templateid = self.template.id
         cmd.networkid = networks[0].id
         cmd.storageid = self.primary_storage.id
         cmd.account = self.account.name
