@@ -18,6 +18,7 @@ package com.cloud.hypervisor.kvm.storage;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.util.List;
 
 import org.apache.cloudstack.utils.qemu.QemuImg.PhysicalDiskFormat;
 import org.junit.Test;
@@ -30,6 +31,7 @@ import org.mockito.Mockito;
 import com.cloud.agent.api.to.HostTO;
 import com.cloud.agent.api.to.NetworkTO;
 import com.cloud.hypervisor.kvm.resource.KVMHABase.HAStoragePool;
+import com.cloud.hypervisor.kvm.storage.clvm.ClvmSanlockHaChecker;
 import com.cloud.storage.Storage.StoragePoolType;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.script.OutputInterpreter;
@@ -118,14 +120,15 @@ public class LibvirtStoragePoolTest extends TestCase {
         StorageAdaptor adapter = Mockito.mock(LibvirtStorageAdaptor.class);
         StoragePool storage = Mockito.mock(StoragePool.class);
 
-        // NetworkFilesystem, SharedMountPoint and RBD all support the KVM Host-HA
+        // NetworkFilesystem, SharedMountPoint, RBD, CLVM and CLVM_NG all support the KVM Host-HA
         // heartbeat/VM-activity check mechanism.
         assertTrue(new LibvirtStoragePool(uuid, name, StoragePoolType.NetworkFilesystem, adapter, storage).isPoolSupportHA());
         assertTrue(new LibvirtStoragePool(uuid, name, StoragePoolType.SharedMountPoint, adapter, storage).isPoolSupportHA());
         assertTrue(new LibvirtStoragePool(uuid, name, StoragePoolType.RBD, adapter, storage).isPoolSupportHA());
+        assertTrue(new LibvirtStoragePool(uuid, name, StoragePoolType.CLVM, adapter, storage).isPoolSupportHA());
+        assertTrue(new LibvirtStoragePool(uuid, name, StoragePoolType.CLVM_NG, adapter, storage).isPoolSupportHA());
 
         // Other pool types have no HA support.
-        assertFalse(new LibvirtStoragePool(uuid, name, StoragePoolType.CLVM, adapter, storage).isPoolSupportHA());
         assertFalse(new LibvirtStoragePool(uuid, name, StoragePoolType.Filesystem, adapter, storage).isPoolSupportHA());
     }
 
@@ -465,5 +468,33 @@ public class LibvirtStoragePoolTest extends TestCase {
 
         Mockito.verify(cmd).add("-t", "60");
         Mockito.verify(cmd, Mockito.never()).add(Mockito.eq("-w"), Mockito.anyString());
+    }
+
+    @Test
+    public void testHasVmActivityOfClvmPoolReadsTheVolumeLeasesOfThePool() {
+        LibvirtStoragePool clvmPool = new LibvirtStoragePool("uuid", "name", StoragePoolType.CLVM_NG, Mockito.mock(LibvirtStorageAdaptor.class), Mockito.mock(StoragePool.class));
+        clvmPool.setLocalPath("/dev/testvg");
+        HostTO host = Mockito.mock(HostTO.class);
+        Mockito.when(host.getSanlockHostId()).thenReturn(3L);
+
+        try (MockedStatic<ClvmSanlockHaChecker> checker = Mockito.mockStatic(ClvmSanlockHaChecker.class)) {
+            checker.when(() -> ClvmSanlockHaChecker.areHostVolumeLeasesAlive("testvg", 3L, List.of("/dev/testvg/a", "/dev/testvg/b"))).thenReturn(false);
+
+            assertFalse(clvmPool.hasVmActivity(null, host, null, "/dev/testvg/a,/dev/testvg/b", null, 0));
+        }
+    }
+
+    @Test
+    public void testHasVmActivityOfClvmPoolWithoutVolumesFallsBackToTheHostLease() {
+        LibvirtStoragePool clvmPool = new LibvirtStoragePool("uuid", "name", StoragePoolType.CLVM, Mockito.mock(LibvirtStorageAdaptor.class), Mockito.mock(StoragePool.class));
+        clvmPool.setLocalPath("/dev/testvg");
+        HostTO host = Mockito.mock(HostTO.class);
+        Mockito.when(host.getSanlockHostId()).thenReturn(3L);
+
+        try (MockedStatic<ClvmSanlockHaChecker> checker = Mockito.mockStatic(ClvmSanlockHaChecker.class)) {
+            checker.when(() -> ClvmSanlockHaChecker.areHostVolumeLeasesAlive("testvg", 3L, null)).thenReturn(true);
+
+            assertTrue(clvmPool.hasVmActivity(null, host, null, "", null, 0));
+        }
     }
 }
