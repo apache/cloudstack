@@ -26,8 +26,10 @@ from marvin.cloudstackAPI import (stopRouter,
                                   getRouterHealthCheckResults)
 from marvin.lib.utils import (cleanup_resources,
                               get_process_status,
-                              get_host_credentials)
+                              get_host_credentials,
+                              wait_until)
 from marvin.lib.base import (Account,
+                             Alert,
                              ServiceOffering,
                              VirtualMachine)
 from marvin.lib.common import (get_domain,
@@ -933,3 +935,114 @@ class TestRouterServices(cloudstackTestCase):
             "Router response after force reboot is either invalid\
                     or router in stopped state")
         return
+
+    def getRouterControlNic(self, routerDbId):
+        rows = self.dbclient.execute(
+            "SELECT n.id, n.ip4_address FROM nics n JOIN networks w ON n.network_id = w.id "
+            "WHERE n.instance_id = %s AND w.traffic_type = 'Control' AND n.removed IS NULL",
+            (routerDbId,))
+        self.assertEqual(len(rows), 1, "Router should have exactly one control NIC")
+        return rows[0]
+
+    def releaseControlNicLikeForcedStop(self, routerDbId, hostDbId, controlNicId):
+        """Puts the router in the DB in the state a forced stop by HA leaves it in while its host is
+        unreachable: Stopped without a host, with the control NIC and its link-local IP released.
+        The router itself keeps running on the host, so the next VM power report syncs it back."""
+        self.dbclient.execute(
+            "UPDATE op_dc_link_local_ip_address_alloc SET nic_id = NULL, reservation_id = NULL, taken = NULL "
+            "WHERE nic_id = %s", (controlNicId,))
+        self.dbclient.execute(
+            "UPDATE nics SET ip4_address = NULL, netmask = NULL, gateway = NULL, mac_address = NULL, "
+            "broadcast_uri = NULL, isolation_uri = NULL, state = 'Allocated' WHERE id = %s", (controlNicId,))
+        self.dbclient.execute(
+            "UPDATE vm_instance SET state = 'Stopped', host_id = NULL, last_host_id = %s, "
+            "update_count = update_count + 1, update_time = UTC_TIMESTAMP() WHERE id = %s",
+            (hostDbId, routerDbId))
+
+    def rebootRouterIfControlIpMissing(self, routerId):
+        """Leaves the router usable for the other tests when the control IP was not restored."""
+        routers = list_routers(self.apiclient, id=routerId)
+        if isinstance(routers, list) and routers[0].state == "Running" and not routers[0].linklocalip:
+            cmd = rebootRouter.rebootRouterCmd()
+            cmd.id = routerId
+            self.apiclient.rebootRouter(cmd)
+
+    @attr(tags=["advanced", "advancedns", "smoke"], required_hardware="false")
+    def test_11_router_control_ip_restored_after_power_on_sync(self):
+        """Test a router synced back to Running by a power report gets its control IP back
+
+        A forced stop by HA while the router's host is unreachable releases the control NIC,
+        but the router keeps running on that host. Once the host reports the router as powered
+        on, the power state sync moves it back to Running without a control IP, which leaves
+        the management server unable to reach it.
+        """
+
+        # Validate the following
+        # 1. After the power state sync, an alert says the router lost its control IP
+        # 2. The router is rebooted to Running with a control IP (linklocalip) again
+        # 3. On a real hypervisor, fresh health checks pass, so the router is reachable
+
+        if self.hypervisor.lower() not in ("kvm", "xenserver", "simulator"):
+            self.skipTest("Routers on %s do not get a link-local control IP" % self.hypervisor)
+        self.dbclient = self.testClient.getDbConnection()
+
+        list_router_response = list_routers(
+            self.apiclient,
+            account=self.account.name,
+            domainid=self.account.domainid
+        )
+        self.assertEqual(
+            isinstance(list_router_response, list),
+            True,
+            "Check list response returns a valid list"
+        )
+        router = list_router_response[0]
+        self.assertEqual(router.state, "Running", "Router should be Running before the test")
+        self.assertTrue(router.linklocalip, "Router should have a control IP before the test")
+
+        routerDbId, hostDbId = self.dbclient.execute(
+            "SELECT id, host_id FROM vm_instance WHERE uuid = %s", (router.id,))[0]
+        controlNicId, controlIp = self.getRouterControlNic(routerDbId)
+        self.assertEqual(controlIp, router.linklocalip, "linklocalip should be the control NIC's IP")
+        self.addCleanup(self.rebootRouterIfControlIpMissing, router.id)
+
+        def listControlIpAlertIds():
+            alerts = Alert.list(self.apiclient, keyword="%s lost its control IP" % router.name)
+            return set(alert.id for alert in alerts) if isinstance(alerts, list) else set()
+
+        earlierAlertIds = listControlIpAlertIds()
+
+        self.debug("Releasing control IP %s of router %s as a forced stop would" % (controlIp, router.id))
+        self.releaseControlNicLikeForcedStop(routerDbId, hostDbId, controlNicId)
+
+        def routerRunningWithControlIp():
+            routers = list_routers(self.apiclient, id=router.id)
+            if not isinstance(routers, list) or len(routers) == 0:
+                return False, None
+            return routers[0].state == "Running" and bool(routers[0].linklocalip), routers[0]
+
+        def controlIpAlertSent():
+            newAlertIds = listControlIpAlertIds() - earlierAlertIds
+            return len(newAlertIds) > 0, newAlertIds
+
+        alerted, _ = wait_until(10, 60, controlIpAlertSent)
+        self.assertTrue(alerted,
+            "An alert should say router %s lost its control IP after the power state sync" % router.name)
+
+        restored, restoredRouter = wait_until(10, 60, routerRunningWithControlIp)
+        self.assertTrue(restored,
+            "Router %s should be Running with a control IP again, but is %s with control IP '%s'" % (
+                router.id,
+                restoredRouter.state if restoredRouter else "missing",
+                restoredRouter.linklocalip if restoredRouter else None))
+        self.assertEqual(self.getRouterControlNic(routerDbId)[1], restoredRouter.linklocalip,
+            "The control NIC in the DB should hold the restored control IP")
+
+        if self.hypervisor.lower() != "simulator":
+            cmd = getRouterHealthCheckResults.getRouterHealthCheckResultsCmd()
+            cmd.routerid = router.id
+            cmd.performfreshchecks = True
+            healthData = self.apiclient.getRouterHealthCheckResults(cmd)
+            self.assertEqual(isinstance(healthData.healthchecks, list), True,
+                "Router should return health check results once it is reachable again")
+            self.verifyCheckResults([check for check in healthData.healthchecks if check.checktype == "basic"])
