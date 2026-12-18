@@ -121,7 +121,7 @@ router.beforeEach((to, from, next) => {
                 project = {}
                 store.commit('SET_PROJECT', project)
               }
-              store.dispatch('ToggleTheme', project.id === undefined ? 'light' : 'dark')
+              store.dispatch('ToggleTheme', project.id ? 'dark' : 'light')
             })
           })
           .catch(() => {
