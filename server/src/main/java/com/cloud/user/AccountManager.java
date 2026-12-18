@@ -208,6 +208,13 @@ public interface AccountManager extends AccountService, Configurable {
 
     void checkApiAccess(Account caller, String command);
 
+    /**
+     * Checks the API the way a request by this user would be checked, including the role of the project in the
+     * call context and the permissions of the API key the request used, if any. A key that is not the user's is
+     * refused.
+     */
+    void checkApiAccess(User user, String command, String apiKey);
+
     UserAccount clearUserTwoFactorAuthenticationInSetupStateOnLogin(UserAccount user);
 
     void verifyCallerPrivilegeForUserOrAccountOperations(Account userAccount);
