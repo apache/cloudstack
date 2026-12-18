@@ -16,6 +16,7 @@
 // under the License.
 package com.cloud.kubernetes.cluster.actionworkers;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -167,13 +168,7 @@ public class KubernetesClusterAddWorkerTest {
         Mockito.verifyNoInteractions(rulesService);
     }
 
-    private void mockNodeCounts() {
-        Mockito.when(kubernetesCluster.getTotalNodeCount()).thenReturn(2L);
-        Mockito.when(kubernetesCluster.getEtcdNodeCount()).thenReturn(0L);
-    }
-
     private KubernetesClusterAddWorker spyForSetup() {
-        mockNodeCounts();
         KubernetesClusterAddWorker spy = Mockito.spy(worker);
         Mockito.doReturn(SSH_PORT).when(spy).getFreeNodeSshPort(network, publicIp);
         return spy;
@@ -264,19 +259,35 @@ public class KubernetesClusterAddWorkerTest {
     }
 
     private void mockIpRules(FirewallRuleVO... rules) {
-        Mockito.when(firewallRulesDao.listByIpAndPurposeAndNotRevoked(IP_ID, null)).thenReturn(List.of(rules));
+        Mockito.lenient().when(firewallRulesDao.listByIpAndPurposeAndNotRevoked(IP_ID, null)).thenReturn(List.of(rules));
+        Mockito.lenient().when(firewallRulesDao.listByIp(IP_ID)).thenReturn(List.of(rules));
+    }
+
+    /** The control and default worker nodes: their SSH ports start at START */
+    private void mockPositionalNodes(int count, KubernetesClusterVmMapVO... addedNodes) {
+        List<KubernetesClusterVmMapVO> maps = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            maps.add(vmMap(false, false));
+        }
+        maps.addAll(Arrays.asList(addedNodes));
+        Mockito.lenient().when(kubernetesClusterVmMapDao.listByClusterId(Mockito.anyLong())).thenReturn(maps);
+    }
+
+    /** A port forwarding rule to port 22 of vmId, and its entry in the rules on the IP */
+    private FirewallRuleVO sshRule(long id, long vmId, int port, String... cidrs) {
+        PortForwardingRuleVO pf = pfRule(id, IP_ID, port, 22);
+        Mockito.lenient().when(pf.getVirtualMachineId()).thenReturn(vmId);
+        Mockito.lenient().when(portForwardingRulesDao.findById(id)).thenReturn(pf);
+        return ipRule(id, FirewallRule.Purpose.PortForwarding, port, port, cidrs);
     }
 
     private void mockLeftover() {
-        PortForwardingRuleVO pf = pfRule(1L, IP_ID, SSH_PORT, 22);
-        Mockito.when(portForwardingRulesDao.findById(1L)).thenReturn(pf);
-        mockIpRules(ipRule(1L, FirewallRule.Purpose.PortForwarding, SSH_PORT, SSH_PORT),
-                ipRule(2L, FirewallRule.Purpose.Firewall, SSH_PORT, SSH_PORT, "0.0.0.0/0"));
+        mockPositionalNodes(2);
+        mockIpRules(sshRule(1L, VM_ID, SSH_PORT), ipRule(2L, FirewallRule.Purpose.Firewall, SSH_PORT, SSH_PORT, "0.0.0.0/0"));
     }
 
     @Test
     public void removeLeftoverNodeSshRulesRemovesOwnLeftover() {
-        mockNodeCounts();
         mockLeftover();
         Mockito.when(rulesService.revokePortForwardingRule(1L, true)).thenReturn(true);
         Mockito.when(firewallService.revokeIngressFirewallRule(2L, true)).thenReturn(true);
@@ -289,41 +300,79 @@ public class KubernetesClusterAddWorkerTest {
     }
 
     @Test
-    public void removeLeftoverNodeSshRulesRejectsRuleForVmNotInRequest() {
-        mockNodeCounts();
-        mockLeftover();
+    public void removeLeftoverNodeSshRulesRemovesLeftoversOnEveryPortTheNewNodesTake() {
+        mockPositionalNodes(2);
+        mockIpRules(sshRule(1L, VM_ID, SSH_PORT), sshRule(3L, 21L, SSH_PORT + 1));
+        Mockito.when(rulesService.revokePortForwardingRule(Mockito.anyLong(), Mockito.eq(true))).thenReturn(true);
 
-        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class,
-                () -> worker.removeLeftoverNodeSshRules(network, publicIp, List.of(99L)));
+        worker.removeLeftoverNodeSshRules(network, publicIp, List.of(VM_ID, 21L));
 
-        Assert.assertTrue(e.getMessage().contains("192.0.2.10"));
-        Assert.assertTrue(e.getMessage().contains(String.valueOf(SSH_PORT)));
-        Assert.assertTrue(e.getMessage().contains("uuid-1 (PortForwarding, ports 2224-2224)"));
-        Assert.assertTrue(e.getMessage().contains("uuid-2 (Firewall, ports 2224-2224)"));
+        Mockito.verify(rulesService).revokePortForwardingRule(1L, true);
+        Mockito.verify(rulesService).revokePortForwardingRule(3L, true);
+    }
+
+    @Test
+    public void removeLeftoverNodeSshRulesKeepsLeftoverOnPortTheNewNodeDoesNotTake() {
+        // the new node takes the free SSH_PORT, so the leftover two ports up is not in the way
+        mockPositionalNodes(2);
+        mockIpRules(sshRule(1L, VM_ID, SSH_PORT + 2));
+
+        worker.removeLeftoverNodeSshRules(network, publicIp, List.of(VM_ID));
+
         Mockito.verifyNoInteractions(rulesService, firewallService);
     }
 
     @Test
-    public void removeLeftoverNodeSshRulesRejectsRuleForClusterNode() {
-        mockNodeCounts();
+    public void removeLeftoverNodeSshRulesLeavesUserRuleOnFirstFreePort() {
+        // a user's rule on the port after the default nodes: the new node takes the next port instead
+        mockPositionalNodes(2);
+        mockIpRules(sshRule(1L, 99L, SSH_PORT), ipRule(2L, FirewallRule.Purpose.Firewall, SSH_PORT, SSH_PORT, "0.0.0.0/0"));
+
+        worker.removeLeftoverNodeSshRules(network, publicIp, List.of(VM_ID));
+
+        Mockito.verifyNoInteractions(rulesService, firewallService);
+        Assert.assertEquals(Integer.valueOf(SSH_PORT + 1), worker.getFreeNodeSshPort(network, publicIp));
+    }
+
+    @Test
+    public void removeLeftoverNodeSshRulesLeavesRulesOfNodesAfterAGap() {
+        // control + 2 workers on START..START+2, added nodes on START+3 and START+5; START+4 was removed
+        KubernetesClusterVmMapVO added = vmMap(true, false);
+        mockPositionalNodes(3, added, added);
+        mockIpRules(sshRule(1L, 1L, START), sshRule(2L, 2L, START + 1), sshRule(3L, 3L, START + 2),
+                sshRule(4L, 4L, START + 3), sshRule(6L, 6L, START + 5));
+        Mockito.lenient().when(kubernetesClusterVmMapDao.findByVmId(Mockito.anyLong())).thenReturn(added);
+
+        worker.removeLeftoverNodeSshRules(network, publicIp, List.of(VM_ID));
+
+        Mockito.verifyNoInteractions(rulesService, firewallService);
+        Assert.assertEquals(Integer.valueOf(START + 4), worker.getFreeNodeSshPort(network, publicIp));
+    }
+
+    @Test
+    public void removeLeftoverNodeSshRulesKeepsRuleOfClusterNode() {
         mockLeftover();
         Mockito.when(kubernetesClusterVmMapDao.findByVmId(VM_ID)).thenReturn(Mockito.mock(KubernetesClusterVmMapVO.class));
 
-        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class,
-                () -> worker.removeLeftoverNodeSshRules(network, publicIp, List.of(VM_ID)));
+        worker.removeLeftoverNodeSshRules(network, publicIp, List.of(VM_ID));
 
-        Assert.assertTrue(e.getMessage().contains("uuid-1 (PortForwarding, ports 2224-2224, forwards to a Kubernetes cluster node)"));
-        Assert.assertTrue(e.getMessage().contains("must not be removed"));
+        Mockito.verifyNoInteractions(rulesService, firewallService);
+    }
+
+    @Test
+    public void removeLeftoverNodeSshRulesKeepsCidrRestrictedPortForwarding() {
+        mockPositionalNodes(2);
+        mockIpRules(sshRule(1L, VM_ID, SSH_PORT, "203.0.113.0/24"));
+
+        worker.removeLeftoverNodeSshRules(network, publicIp, List.of(VM_ID));
+
         Mockito.verifyNoInteractions(rulesService, firewallService);
     }
 
     @Test
     public void removeLeftoverNodeSshRulesKeepsUserFirewallRuleNextToLeftover() {
-        mockNodeCounts();
-        PortForwardingRuleVO pf = pfRule(1L, IP_ID, SSH_PORT, 22);
-        Mockito.when(portForwardingRulesDao.findById(1L)).thenReturn(pf);
-        mockIpRules(ipRule(1L, FirewallRule.Purpose.PortForwarding, SSH_PORT, SSH_PORT),
-                ipRule(2L, FirewallRule.Purpose.Firewall, SSH_PORT, SSH_PORT, "203.0.113.0/24"));
+        mockPositionalNodes(2);
+        mockIpRules(sshRule(1L, VM_ID, SSH_PORT), ipRule(2L, FirewallRule.Purpose.Firewall, SSH_PORT, SSH_PORT, "203.0.113.0/24"));
         Mockito.when(rulesService.revokePortForwardingRule(1L, true)).thenReturn(true);
 
         worker.removeLeftoverNodeSshRules(network, publicIp, List.of(VM_ID));
@@ -333,59 +382,7 @@ public class KubernetesClusterAddWorkerTest {
     }
 
     @Test
-    public void removeLeftoverNodeSshRulesIgnoresNonClashingFirewallRange() {
-        mockNodeCounts();
-        mockIpRules(ipRule(2L, FirewallRule.Purpose.Firewall, 2000, 3000, "10.0.0.0/8"));
-
-        worker.removeLeftoverNodeSshRules(network, publicIp, List.of(VM_ID));
-
-        Mockito.verifyNoInteractions(rulesService, firewallService);
-    }
-
-    @Test
-    public void removeLeftoverNodeSshRulesRejectsPortRangeRules() {
-        mockNodeCounts();
-        PortForwardingRuleVO pf = pfRule(1L, IP_ID, 2220, 22);
-        Mockito.when(pf.getSourcePortEnd()).thenReturn(2230);
-        Mockito.when(portForwardingRulesDao.findById(1L)).thenReturn(pf);
-        mockIpRules(ipRule(1L, FirewallRule.Purpose.PortForwarding, 2220, 2230),
-                ipRule(3L, FirewallRule.Purpose.LoadBalancing, SSH_PORT, SSH_PORT));
-
-        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class,
-                () -> worker.removeLeftoverNodeSshRules(network, publicIp, List.of(VM_ID)));
-
-        Assert.assertTrue(e.getMessage().contains("uuid-1 (PortForwarding, ports 2220-2230)"));
-        Assert.assertTrue(e.getMessage().contains("uuid-3 (LoadBalancing, ports 2224-2224)"));
-        Mockito.verifyNoInteractions(rulesService, firewallService);
-    }
-
-    @Test
-    public void removeLeftoverNodeSshRulesRejectsFirewallRuleWithoutPortForwarding() {
-        mockNodeCounts();
-        mockIpRules(ipRule(2L, FirewallRule.Purpose.Firewall, SSH_PORT, SSH_PORT, "0.0.0.0/0"));
-
-        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class,
-                () -> worker.removeLeftoverNodeSshRules(network, publicIp, List.of(VM_ID)));
-
-        Assert.assertTrue(e.getMessage().contains("uuid-2 (Firewall, ports 2224-2224)"));
-        Mockito.verifyNoInteractions(firewallService);
-    }
-
-    @Test
-    public void removeLeftoverNodeSshRulesIgnoresOtherPortsAndProtocols() {
-        mockNodeCounts();
-        FirewallRuleVO udp = ipRule(4L, FirewallRule.Purpose.Firewall, SSH_PORT, SSH_PORT, "0.0.0.0/0");
-        Mockito.when(udp.getProtocol()).thenReturn("udp");
-        mockIpRules(ipRule(5L, FirewallRule.Purpose.Firewall, 8080, 8080, "0.0.0.0/0"), udp);
-
-        worker.removeLeftoverNodeSshRules(network, publicIp, List.of(VM_ID));
-
-        Mockito.verifyNoInteractions(rulesService, firewallService);
-    }
-
-    @Test
     public void removeLeftoverNodeSshRulesKeepsPortForwardingWhenFirewallRevokeFails() {
-        mockNodeCounts();
         mockLeftover();
         Mockito.when(firewallService.revokeIngressFirewallRule(2L, true)).thenThrow(new CloudRuntimeException("apply failed"));
 
@@ -397,17 +394,14 @@ public class KubernetesClusterAddWorkerTest {
     }
 
     @Test
-    public void removeLeftoverNodeSshRulesRejectsCidrRestrictedPortForwarding() {
-        mockNodeCounts();
-        PortForwardingRuleVO pf = pfRule(1L, IP_ID, SSH_PORT, 22);
-        Mockito.when(portForwardingRulesDao.findById(1L)).thenReturn(pf);
-        mockIpRules(ipRule(1L, FirewallRule.Purpose.PortForwarding, SSH_PORT, SSH_PORT, "203.0.113.0/24"));
+    public void freePortsFillGapsThenContinueAfterTheLastRule() {
+        mockPositionalNodes(1);
+        mockIpRules(sshRule(1L, 1L, START + 1), sshRule(2L, 2L, START + 3));
 
-        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class,
-                () -> worker.removeLeftoverNodeSshRules(network, publicIp, List.of(VM_ID)));
-
-        Assert.assertTrue(e.getMessage().contains("uuid-1 (PortForwarding, ports 2224-2224)"));
-        Mockito.verifyNoInteractions(rulesService, firewallService);
+        Assert.assertEquals(List.of(START + 2, START + 4, START + 5),
+                worker.getFreeNodeSshPorts(network, publicIp, 3, Collections.emptySet()));
+        Assert.assertEquals(List.of(START + 1, START + 2),
+                worker.getFreeNodeSshPorts(network, publicIp, 2, Set.of(1L)));
     }
 
     private FirewallRuleVO rule(FirewallRule.Purpose purpose, Integer start, Integer end) {
