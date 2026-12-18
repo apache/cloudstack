@@ -78,11 +78,11 @@ get_ipv6_usage () {
 }
 
 reset_ipv6_usage () {
-  nft -f - > /dev/null 2>&1 <<NFT
-reset counter ip6 cloudstack_usage $1_out
-reset counter ip6 cloudstack_usage $1_in
-reset counter ip6 cloudstack_usage $1_tcp_out
-reset counter ip6 cloudstack_usage $1_tcp_in
-NFT
+  local direction
+  # one command per counter: nftables 1.1 resets only the last counter of a batch
+  for direction in out in tcp_out tcp_in
+  do
+    nft reset counter ip6 cloudstack_usage $1_$direction > /dev/null 2>&1
+  done
   return 0
 }
