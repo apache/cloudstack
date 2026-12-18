@@ -37,6 +37,11 @@ systemctl is-active multipathd || systemctl restart multipathd || {
 
 echo "$(date): Looking for ${WWID} on lun ${LUN}"
 
+if ! command -v lsscsi >/dev/null 2>&1; then
+   echo "$(date): lsscsi is not installed, devices left behind by an earlier use of lun ${LUN} will not be cleaned up"
+   logger -t "CS_SCSI_VOL_FIND" "${WWID} lsscsi is not installed, skipping cleanup of devices left on lun ${LUN}"
+fi
+
 # get vendor OUI.  we will only delete a device on the designated lun if it matches the
 # incoming WWN OUI value.  This is because multiple storage arrays may be mapped to the
 # host on different fiber channel hosts with the same LUN
@@ -70,6 +75,12 @@ for fchost in $(ls /sys/class/fc_host | sed -e 's/host//g'); do
      sleep 3
    fi
 done
+
+## a map left behind with no working paths would stop the scan below, so flush it first
+if [ -b /dev/mapper/3${WWID} ] && ! multipath -ll 3${WWID} 2>/dev/null | grep -q "active ready"; then
+   logger -t "CS_SCSI_VOL_FIND" "${WWID} has a multipath map with no active paths, flushing it before scanning"
+   multipath -f 3${WWID} || logger -t "CS_SCSI_VOL_FIND" "${WWID} stale multipath map could not be flushed, it may be in use"
+fi
 
 logger -t "CS_SCSI_VOL_FIND" "${WWID} awaiting disk path at /dev/mapper/3${WWID}"
 

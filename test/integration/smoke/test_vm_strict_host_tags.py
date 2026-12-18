@@ -22,6 +22,7 @@ from marvin.lib.base import (Account, ServiceOffering, Template, Host, VirtualMa
 from marvin.lib.common import (get_domain, get_zone)
 from nose.plugins.attrib import attr
 
+import time
 
 class TestVMDeploymentPlannerStrictTags(cloudstackTestCase):
 
@@ -170,14 +171,14 @@ class TestVMDeploymentPlannerStrictTags(cloudstackTestCase):
             self.cleanup.append(vm)
             self.fail("VM should not be deployed")
         except Exception as e:
-            self.assertTrue("Cannot deploy VM, destination host" in str(e))
+            self.assertTrue("Cannot deploy Instance, destination host" in str(e))
 
         try:
             vm = self.deploy_vm(self.host_h1.id, self.template_t2.id, self.service_offering_h2.id)
             self.cleanup.append(vm)
             self.fail("VM should not be deployed")
         except Exception as e:
-            self.assertTrue("Cannot deploy VM, destination host" in str(e))
+            self.assertTrue("Cannot deploy Instance, destination host" in str(e))
 
     @attr(tags=["advanced", "advancedns", "ssh", "smoke"], required_hardware="false")
     def test_06_deploy_vm_on_any_host_with_strict_tags_failure(self):
@@ -310,7 +311,7 @@ class TestScaleVMStrictTags(cloudstackTestCase):
             vm.start(self.apiclient)
             self.fail("VM should not be be able scale and start")
         except Exception as e:
-            self.assertTrue("Unable to orchestrate the start of VM instance" in str(e))
+            self.assertTrue("vm.start.orchestrate.failed" in str(e))
 
 
 class TestRestoreVMStrictTags(cloudstackTestCase):
@@ -423,7 +424,7 @@ class TestRestoreVMStrictTags(cloudstackTestCase):
             vm.restore(self.apiclient, templateid=self.template_t2.id, expunge=True)
             self.fail("VM should not be restored")
         except Exception as e:
-            self.assertTrue("Unable to create a deployment for " in str(e))
+            self.assertTrue("vm.restore.start.failed" in str(e))
 
 
 class TestMigrateVMStrictTags(cloudstackTestCase):
@@ -529,6 +530,8 @@ class TestMigrateVMStrictTags(cloudstackTestCase):
         self.cleanup.append(vm)
         self.assertEqual(self.host_h1.id, vm.hostid, "VM instance was not deployed on target host ID")
         Host.update(self.apiclient, id=self.host_h2.id, hosttags="h1,t1,v1")
+
+        time.sleep(10)  # Wait for VM to boot into OS before migrating the VM
         vm.migrate(self.apiclient, self.host_h2.id)
         migrated_vm = VirtualMachine.list(self.apiclient, id=vm.id, listall=True)[0]
         self.assertEqual(migrated_vm.hostid, self.host_h2.id, "VM was not migratd")
@@ -545,8 +548,9 @@ class TestMigrateVMStrictTags(cloudstackTestCase):
         self.assertEqual(self.host_h1.id, vm.hostid, "VM instance was not deployed on target host ID")
         Host.update(self.apiclient, id=self.host_h2.id, hosttags="h2,t2,v2")
         try:
+            time.sleep(10)  # Wait for VM to boot into OS before migrating the VM
             vm.migrate(self.apiclient, self.host_h2.id)
             VirtualMachine.list(self.apiclient, id=vm.id, listall=True)[0]
             self.fail("VM should not be migrated")
         except Exception as e:
-            self.assertTrue("Cannot deploy VM, destination host:" in str(e))
+            self.assertTrue("Cannot deploy Instance, destination host" in str(e))

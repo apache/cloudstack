@@ -17,6 +17,73 @@
 
 package org.apache.cloudstack.vm;
 
+import static org.apache.cloudstack.api.ApiConstants.MAX_IOPS;
+import static org.apache.cloudstack.api.ApiConstants.MIN_IOPS;
+import static org.apache.cloudstack.storage.volume.VolumeImportUnmanageService.AllowImportVolumeWithBackingFile;
+import static org.apache.cloudstack.vm.ImportVmTask.Step.CloningInstance;
+import static org.apache.cloudstack.vm.ImportVmTask.Step.Completed;
+import static org.apache.cloudstack.vm.ImportVmTask.Step.ConvertingInstance;
+import static org.apache.cloudstack.vm.ImportVmTask.Step.Importing;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Random;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+import javax.inject.Inject;
+
+import org.apache.cloudstack.acl.ControlledEntity;
+import org.apache.cloudstack.api.ApiCommandResourceType;
+import org.apache.cloudstack.api.ApiConstants;
+import org.apache.cloudstack.api.ApiErrorCode;
+import org.apache.cloudstack.api.ResponseGenerator;
+import org.apache.cloudstack.api.ResponseObject;
+import org.apache.cloudstack.api.ServerApiException;
+import org.apache.cloudstack.api.command.admin.vm.ImportUnmanagedInstanceCmd;
+import org.apache.cloudstack.api.command.admin.vm.ImportVmCmd;
+import org.apache.cloudstack.api.command.admin.vm.ListImportVMTasksCmd;
+import org.apache.cloudstack.api.command.admin.vm.ListUnmanagedInstancesCmd;
+import org.apache.cloudstack.api.command.admin.vm.ListVmsForImportCmd;
+import org.apache.cloudstack.api.command.admin.vm.UnmanageVMInstanceCmd;
+import org.apache.cloudstack.api.response.ListResponse;
+import org.apache.cloudstack.api.response.UnmanagedInstanceResponse;
+import org.apache.cloudstack.api.response.UserVmResponse;
+import org.apache.cloudstack.context.CallContext;
+import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
+import org.apache.cloudstack.engine.orchestration.service.VolumeOrchestrationService;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreManager;
+import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreDriver;
+import org.apache.cloudstack.error.Exceptions;
+import org.apache.cloudstack.framework.config.ConfigKey;
+import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
+import org.apache.cloudstack.reservation.dao.ReservationDao;
+import org.apache.cloudstack.resourcelimit.Reserver;
+import org.apache.cloudstack.storage.datastore.db.ImageStoreDao;
+import org.apache.cloudstack.storage.datastore.db.ImageStoreVO;
+import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
+import org.apache.cloudstack.storage.volume.VolumeImportUnmanageService;
+import org.apache.cloudstack.storage.volume.VolumeOnStorageTO;
+import org.apache.cloudstack.utils.volume.VirtualMachineDiskInfo;
+import org.apache.commons.collections.CollectionUtils;
+import org.apache.commons.collections.MapUtils;
+import org.apache.commons.lang3.BooleanUtils;
+import org.apache.commons.lang3.ObjectUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import com.cloud.agent.AgentManager;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.CheckConvertInstanceAnswer;
@@ -39,6 +106,7 @@ import com.cloud.agent.api.PrepareUnmanageVMInstanceCommand;
 import com.cloud.agent.api.to.DataStoreTO;
 import com.cloud.agent.api.to.RemoteInstanceTO;
 import com.cloud.agent.api.to.StorageFilerTO;
+import com.cloud.agent.api.to.VmwareVddkSourceDiskTO;
 import com.cloud.configuration.Config;
 import com.cloud.configuration.Resource;
 import com.cloud.dc.DataCenter;
@@ -60,7 +128,6 @@ import com.cloud.exception.AgentUnavailableException;
 import com.cloud.exception.InsufficientAddressCapacityException;
 import com.cloud.exception.InsufficientCapacityException;
 import com.cloud.exception.InsufficientVirtualNetworkCapacityException;
-import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.OperationTimedoutException;
 import com.cloud.exception.PermissionDeniedException;
 import com.cloud.exception.ResourceAllocationException;
@@ -108,6 +175,8 @@ import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeApiService;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.DiskOfferingDao;
+import com.cloud.storage.GuestOSVO;
+import com.cloud.storage.GuestOSHypervisorVO;
 import com.cloud.storage.dao.GuestOSDao;
 import com.cloud.storage.dao.GuestOSHypervisorDao;
 import com.cloud.storage.dao.SnapshotDao;
@@ -141,68 +210,9 @@ import com.cloud.vm.VirtualMachineProfileImpl;
 import com.cloud.vm.VmDetailConstants;
 import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.UserVmDao;
-import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.cloud.vm.dao.VMInstanceDao;
+import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.google.gson.Gson;
-import org.apache.cloudstack.acl.ControlledEntity;
-import org.apache.cloudstack.api.ApiCommandResourceType;
-import org.apache.cloudstack.api.ApiConstants;
-import org.apache.cloudstack.api.ApiErrorCode;
-import org.apache.cloudstack.api.ResponseGenerator;
-import org.apache.cloudstack.api.ResponseObject;
-import org.apache.cloudstack.api.ServerApiException;
-import org.apache.cloudstack.api.command.admin.vm.ImportUnmanagedInstanceCmd;
-import org.apache.cloudstack.api.command.admin.vm.ImportVmCmd;
-import org.apache.cloudstack.api.command.admin.vm.ListImportVMTasksCmd;
-import org.apache.cloudstack.api.command.admin.vm.ListUnmanagedInstancesCmd;
-import org.apache.cloudstack.api.command.admin.vm.ListVmsForImportCmd;
-import org.apache.cloudstack.api.command.admin.vm.UnmanageVMInstanceCmd;
-import org.apache.cloudstack.api.response.ListResponse;
-import org.apache.cloudstack.api.response.UnmanagedInstanceResponse;
-import org.apache.cloudstack.api.response.UserVmResponse;
-import org.apache.cloudstack.context.CallContext;
-import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
-import org.apache.cloudstack.engine.orchestration.service.VolumeOrchestrationService;
-import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
-import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreManager;
-import org.apache.cloudstack.framework.config.ConfigKey;
-import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
-import org.apache.cloudstack.reservation.dao.ReservationDao;
-import org.apache.cloudstack.resourcelimit.Reserver;
-import org.apache.cloudstack.storage.datastore.db.ImageStoreDao;
-import org.apache.cloudstack.storage.datastore.db.ImageStoreVO;
-import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
-import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
-import org.apache.cloudstack.storage.volume.VolumeOnStorageTO;
-import org.apache.cloudstack.utils.volume.VirtualMachineDiskInfo;
-import org.apache.commons.collections.CollectionUtils;
-import org.apache.commons.collections.MapUtils;
-import org.apache.commons.lang3.BooleanUtils;
-import org.apache.commons.lang3.ObjectUtils;
-import org.apache.commons.lang3.StringUtils;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-
-import javax.inject.Inject;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Random;
-import java.util.Set;
-import java.util.stream.Collectors;
-
-import static org.apache.cloudstack.api.ApiConstants.MAX_IOPS;
-import static org.apache.cloudstack.api.ApiConstants.MIN_IOPS;
-import static org.apache.cloudstack.storage.volume.VolumeImportUnmanageService.AllowImportVolumeWithBackingFile;
-import static org.apache.cloudstack.vm.ImportVmTask.Step.CloningInstance;
-import static org.apache.cloudstack.vm.ImportVmTask.Step.Completed;
-import static org.apache.cloudstack.vm.ImportVmTask.Step.ConvertingInstance;
-import static org.apache.cloudstack.vm.ImportVmTask.Step.Importing;
 
 public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
     protected Logger logger = LogManager.getLogger(UnmanagedVMsManagerImpl.class);
@@ -213,6 +223,13 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
     private static final List<Storage.StoragePoolType> forceConvertToPoolAllowedTypes =
             Arrays.asList(Storage.StoragePoolType.NetworkFilesystem, Storage.StoragePoolType.Filesystem,
                     Storage.StoragePoolType.SharedMountPoint);
+    private static final List<Storage.StoragePoolType> vddkDirectConvertToPoolAllowedTypes =
+            Arrays.asList(Storage.StoragePoolType.NetworkFilesystem, Storage.StoragePoolType.Filesystem,
+                    Storage.StoragePoolType.SharedMountPoint, Storage.StoragePoolType.RBD,
+                    Storage.StoragePoolType.Linstor);
+    private static final List<Storage.StoragePoolType> stagedConversionDestinationPoolTypes =
+            Arrays.asList(Storage.StoragePoolType.NetworkFilesystem, Storage.StoragePoolType.RBD,
+                    Storage.StoragePoolType.Linstor);
     private static final String DETAIL_VDDK_TRANSPORTS = "vddk.transports";
     private static final String DETAIL_VDDK_THUMBPRINT = "vddk.thumbprint";
 
@@ -318,6 +335,8 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
     private ImageStoreDao imageStoreDao;
     @Inject
     private DataStoreManager dataStoreManager;
+    @Inject
+    private VolumeImportUnmanageService volumeImportUnmanageService;
     @Inject
     private ImportVmTasksManager importVmTasksManager;
 
@@ -442,10 +461,10 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
     private ServiceOfferingVO getUnmanagedInstanceServiceOffering(final UnmanagedInstanceTO instance, ServiceOfferingVO serviceOffering, final Account owner, final DataCenter zone, final Map<String, String> details, Hypervisor.HypervisorType hypervisorType)
             throws ServerApiException, PermissionDeniedException, ResourceAllocationException {
         if (instance == null) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, "Cannot find VM to import.");
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.vm.not.found", Collections.emptyMap());
         }
         if (serviceOffering == null) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Cannot find service offering used to import VM [%s].", instance.getName()));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.service.offering.not.found", Map.of("instanceName", instance.getName()));
         }
         accountService.checkAccess(owner, serviceOffering, zone);
         final Integer cpu = instance.getCpuCores();
@@ -453,10 +472,10 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         Integer cpuSpeed = instance.getCpuSpeed() == null ? 0 : instance.getCpuSpeed();
 
         if (cpu == null || cpu == 0) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("CPU cores [%s] is not valid for importing VM [%s].", cpu, instance.getName()));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.invalid.cpu", Map.of("cpu", String.valueOf(cpu), "instanceName", instance.getName()));
         }
         if (memory == null || memory == 0) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Memory [%s] is not valid for importing VM [%s].", memory, instance.getName()));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.invalid.memory", Map.of("memory", String.valueOf(memory), "instanceName", instance.getName()));
         }
 
         if (serviceOffering.isDynamic()) {
@@ -478,13 +497,13 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             serviceOffering = serviceOfferingDao.getComputeOffering(serviceOffering, parameters);
         } else {
             if (!cpu.equals(serviceOffering.getCpu()) && !instance.getPowerState().equals(UnmanagedInstanceTO.PowerState.PowerOff)) {
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Service offering (%s) %d CPU cores do not match VM CPU cores %d and VM is not in powered off state (Power state: %s)", serviceOffering.getUuid(), serviceOffering.getCpu(), cpu, instance.getPowerState()));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.cpu.mismatch", Map.of("cpu", cpu, "serviceOffering", serviceOffering));
             }
             if (!memory.equals(serviceOffering.getRamSize()) && !instance.getPowerState().equals(UnmanagedInstanceTO.PowerState.PowerOff)) {
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Service offering (%s) %dMB memory does not match VM memory %dMB and VM is not in powered off state (Power state: %s)", serviceOffering.getUuid(), serviceOffering.getRamSize(), memory, instance.getPowerState()));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.memory.mismatch", Map.of("memory", memory, "serviceOffering", serviceOffering));
             }
             if (hypervisorType == Hypervisor.HypervisorType.VMware && cpuSpeed != null && cpuSpeed > 0 && !cpuSpeed.equals(serviceOffering.getSpeed()) && !instance.getPowerState().equals(UnmanagedInstanceTO.PowerState.PowerOff)) {
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Service offering (%s) %dMHz CPU speed does not match VM CPU speed %dMHz and VM is not in powered off state (Power state: %s)", serviceOffering.getUuid(), serviceOffering.getSpeed(), cpuSpeed, instance.getPowerState()));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.cpu.speed.mismatch", Map.of("cpuSpeed", cpuSpeed, "serviceOffering", serviceOffering));
             }
         }
         return serviceOffering;
@@ -500,7 +519,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             // If IP is set to auto-assign, check NIC doesn't have more that one IP from SDK
             if (ipAddresses != null && ipAddresses.getIp4Address() != null && ipAddresses.getIp4Address().equals("auto") && !CollectionUtils.isEmpty(nic.getIpAddress())) {
                 if (nic.getIpAddress().size() > 1) {
-                    throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Multiple IP addresses (%s, %s) present for nic ID: %s. IP address cannot be assigned automatically, only single IP address auto-assigning supported", nic.getIpAddress().get(0), nic.getIpAddress().get(1), nic.getNicId()));
+                    throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.nic.multiple.ips", Map.of("ip1", nic.getIpAddress().get(0), "ip2", nic.getIpAddress().get(1), "nic", nic.getNicId()));
                 }
                 String address = nic.getIpAddress().get(0);
                 if (NetUtils.isValidIp4(address)) {
@@ -514,7 +533,32 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         return nicIpAddresses;
     }
 
-    private StoragePool getStoragePool(final UnmanagedInstanceTO.Disk disk, final DataCenter zone, final Cluster cluster, DiskOffering diskOffering) {
+    private StoragePool getStoragePool(final String instanceName, final UnmanagedInstanceTO.Disk disk, final DataCenter zone, final Cluster cluster, DiskOffering diskOffering) {
+        return getStoragePool(instanceName, disk, zone, cluster, diskOffering, null);
+    }
+
+    private StoragePool getStoragePool(final String instanceName, final UnmanagedInstanceTO.Disk disk, final DataCenter zone, final Cluster cluster, DiskOffering diskOffering,
+                                       Long storagePoolId) {
+        if (storagePoolId != null) {
+            StoragePoolVO storagePool = primaryDataStoreDao.findById(storagePoolId);
+            if (storagePool == null) {
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.disk.storage.pool.id.not.found",
+                        Map.of("instanceName", instanceName, "storagePoolId", storagePoolId, "diskId", disk.getDiskId()));
+            }
+            if (storagePool.getDataCenterId() != zone.getId()) {
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.disk.storage.pool.zone.mismatch",
+                        Map.of("instanceName", instanceName, "storagePool", storagePool, "zone", zone));
+            }
+            if (storagePool.getClusterId() != null && !storagePool.getClusterId().equals(cluster.getId())) {
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.disk.storage.pool.cluster.mismatch",
+                        Map.of("instanceName", instanceName, "storagePool", storagePool, "cluster", cluster));
+            }
+            if (!volumeApiService.doesStoragePoolSupportDiskOffering(storagePool, diskOffering)) {
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.disk.offering.pool.incompatible",
+                        Map.of("instanceName", instanceName, "diskOffering", diskOffering, "diskId", disk.getDiskId(), "storagePool", storagePool));
+            }
+            return storagePool;
+        }
         StoragePool storagePool = null;
         final String dsHost = disk.getDatastoreHost();
         final String dsPath = disk.getDatastorePath();
@@ -546,12 +590,13 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             }
         }
         if (storagePool == null) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Storage pool for disk %s(%s) with datastore: %s not found in zone ID: %s", disk.getLabel(), disk.getDiskId(), disk.getDatastoreName(), zone.getUuid()));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.disk.storage.pool.not.found", Map.of("instanceName", instanceName, "diskId", disk.getDiskId()));
         }
         return storagePool;
     }
 
     private Pair<UnmanagedInstanceTO.Disk, List<UnmanagedInstanceTO.Disk>> getRootAndDataDisks(
+            final String instanceName,
             List<UnmanagedInstanceTO.Disk> disks,
             final Map<String, Long> dataDiskOfferingMap) {
         UnmanagedInstanceTO.Disk rootDisk = null;
@@ -559,9 +604,9 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
         Set<String> callerDiskIds = dataDiskOfferingMap.keySet();
         if (callerDiskIds.size() != disks.size() - 1) {
-            String msg = String.format("VM has total %d disks for which %d disk offering mappings provided. %d disks need a disk offering for import", disks.size(), callerDiskIds.size(), disks.size() - 1);
-            logger.error(String.format("%s. %s parameter can be used to provide disk offerings for the disks", msg, ApiConstants.DATADISK_OFFERING_LIST));
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, msg);
+            logger.error("VM has total {} disks for which {} disk offering mappings provided. {} disks need a disk offering for import. {} parameter can be used to provide disk offerings for the disks",
+                    disks.size(), callerDiskIds.size(), disks.size() - 1, ApiConstants.DATADISK_OFFERING_LIST);
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.disk.offering.mapping.mismatch", Map.of("instanceName", instanceName, "total", disks.size(), "provided", callerDiskIds.size(), "needed", disks.size() - 1));
         }
         List<String> diskIdsWithoutOffering = new ArrayList<>();
         for (UnmanagedInstanceTO.Disk disk : disks) {
@@ -578,7 +623,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             }
         }
         if (diskIdsWithoutOffering.size() > 1 || rootDisk == null) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("VM has total %d disks, disk offering mapping not provided for %d disks. Disk IDs that may need a disk offering - %s", disks.size(), diskIdsWithoutOffering.size() - 1, String.join(", ", diskIdsWithoutOffering)));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.disk.missing.offering", Map.of("total", disks.size(), "missing", diskIdsWithoutOffering.size() - 1, "diskIds", String.join(", ", diskIdsWithoutOffering)));
         }
 
         return new Pair<>(rootDisk, dataDisks);
@@ -586,54 +631,64 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
     private void checkUnmanagedDiskAndOfferingForImport(String instanceName, UnmanagedInstanceTO.Disk disk, DiskOffering diskOffering, ServiceOffering serviceOffering, final Account owner, final DataCenter zone, final Cluster cluster, final boolean migrateAllowed, List<Reserver> reservations)
             throws ServerApiException, PermissionDeniedException, ResourceAllocationException {
+        checkUnmanagedDiskAndOfferingForImport(instanceName, disk, diskOffering, serviceOffering, owner, zone, cluster, migrateAllowed, reservations, null);
+    }
+
+    private void checkUnmanagedDiskAndOfferingForImport(String instanceName, UnmanagedInstanceTO.Disk disk, DiskOffering diskOffering, ServiceOffering serviceOffering, final Account owner, final DataCenter zone, final Cluster cluster, final boolean migrateAllowed, List<Reserver> reservations, Long storagePoolId)
+            throws ServerApiException, PermissionDeniedException, ResourceAllocationException {
         if (serviceOffering == null && diskOffering == null) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Disk offering for disk ID [%s] not found during VM [%s] import.", disk.getDiskId(), instanceName));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.disk.offering.not.found", Map.of("diskId", disk.getDiskId(), "instanceName", instanceName));
         }
         if (diskOffering != null) {
             accountService.checkAccess(owner, diskOffering, zone);
         }
         if (disk.getCapacity() == null || disk.getCapacity() == 0) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Size of disk(ID: %s) is found invalid during VM import", disk.getDiskId()));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.disk.size.invalid", Map.of("instanceName", instanceName, "diskId", disk.getDiskId()));
         }
         if (diskOffering != null && !diskOffering.isCustomized() && diskOffering.getDiskSize() == 0) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Size of fixed disk offering(ID: %s) is found invalid during VM import", diskOffering.getUuid()));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.disk.offering.size.invalid", Map.of("instanceName", instanceName, "diskOffering", diskOffering, "size", diskOffering.getDiskSize()));
         }
         if (diskOffering != null && !diskOffering.isCustomized() && diskOffering.getDiskSize() < disk.getCapacity()) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Size of disk offering(ID: %s) %dGB is found less than the size of disk(ID: %s) %dGB during VM import", diskOffering.getUuid(), (diskOffering.getDiskSize() / Resource.ResourceType.bytesToGiB), disk.getDiskId(), (disk.getCapacity() / (Resource.ResourceType.bytesToGiB))));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.disk.offering.too.small", Map.of("instanceName", instanceName, "diskOffering", diskOffering, "offeringSize", diskOffering.getDiskSize() / Resource.ResourceType.bytesToGiB, "diskId", disk.getDiskId(), "diskSize", disk.getCapacity() / Resource.ResourceType.bytesToGiB));
         }
         diskOffering = diskOffering != null ? diskOffering : diskOfferingDao.findById(serviceOffering.getDiskOfferingId());
-        StoragePool storagePool = getStoragePool(disk, zone, cluster, diskOffering);
+        StoragePool storagePool = getStoragePool(instanceName, disk, zone, cluster, diskOffering, storagePoolId);
         if (diskOffering != null && !migrateAllowed && !storagePoolSupportsDiskOffering(storagePool, diskOffering)) {
-            throw new InvalidParameterValueException(String.format("Disk offering: %s is not compatible with storage pool: %s of unmanaged disk: %s", diskOffering.getUuid(), storagePool.getUuid(), disk.getDiskId()));
+            throw Exceptions.invalidParameterValueException("vm.import.disk.offering.pool.incompatible", Map.of("instanceName", instanceName, "diskOffering", diskOffering, "storagePool", storagePool, "diskId", disk.getDiskId()));
         }
         resourceLimitService.checkVolumeResourceLimit(owner, true, disk.getCapacity(), diskOffering, reservations);
     }
 
     private void checkUnmanagedDiskAndOfferingForImport(String intanceName, List<UnmanagedInstanceTO.Disk> disks, final Map<String, Long> diskOfferingMap, final Account owner, final DataCenter zone, final Cluster cluster, final boolean migrateAllowed, List<Reserver> reservations)
             throws ServerApiException, PermissionDeniedException, ResourceAllocationException {
+        checkUnmanagedDiskAndOfferingForImport(intanceName, disks, diskOfferingMap, owner, zone, cluster, migrateAllowed, reservations, null);
+    }
+
+    private void checkUnmanagedDiskAndOfferingForImport(String intanceName, List<UnmanagedInstanceTO.Disk> disks, final Map<String, Long> diskOfferingMap, final Account owner, final DataCenter zone, final Cluster cluster, final boolean migrateAllowed, List<Reserver> reservations, Long storagePoolId)
+            throws ServerApiException, PermissionDeniedException, ResourceAllocationException {
         String diskController = null;
         for (UnmanagedInstanceTO.Disk disk : disks) {
             if (disk == null) {
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Unable to retrieve disk details for VM [%s].", intanceName));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.disk.details.not.found", Map.of("instanceName", intanceName));
             }
             if (!diskOfferingMap.containsKey(disk.getDiskId())) {
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Disk offering for disk ID [%s] not found during VM import.", disk.getDiskId()));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.disk.offering.not.found", Map.of("diskId", disk.getDiskId(), "instanceName", intanceName));
             }
             if (StringUtils.isEmpty(diskController)) {
                 diskController = disk.getController();
             } else {
                 if (!diskController.equals(disk.getController())) {
-                    throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Multiple data disk controllers of different type (%s, %s) are not supported for import. Please make sure that all data disk controllers are of the same type", diskController, disk.getController()));
+                    throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.disk.controller.mismatch", Map.of("disk", disk.getDiskId(), "controller", diskController));
                 }
             }
-            checkUnmanagedDiskAndOfferingForImport(intanceName, disk, diskOfferingDao.findById(diskOfferingMap.get(disk.getDiskId())), null, owner, zone, cluster, migrateAllowed, reservations);
+            checkUnmanagedDiskAndOfferingForImport(intanceName, disk, diskOfferingDao.findById(diskOfferingMap.get(disk.getDiskId())), null, owner, zone, cluster, migrateAllowed, reservations, storagePoolId);
         }
     }
 
     private void checkUnmanagedNicAndNetworkForImport(String instanceName, UnmanagedInstanceTO.Nic nic, Network network, final DataCenter zone, final Account owner, final boolean autoAssign, Hypervisor.HypervisorType hypervisorType) throws ServerApiException {
         basicNetworkChecks(instanceName, nic, network);
         if (network.getDataCenterId() != zone.getId()) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Network(ID: %s) for nic(ID: %s) belongs to a different zone than VM to be imported", network.getUuid(), nic.getNicId()));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.nic.network.zone.mismatch", Map.of("network", network.getUuid(), "nic", nic.getNicId()));
         }
         networkModel.checkNetworkPermissions(owner, network);
         if (!autoAssign && network.getGuestType().equals(Network.GuestType.Isolated)) {
@@ -648,22 +703,22 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             if (nic.getVlan() != null && nic.getVlan() != 0 && nic.getPvlan() == null &&
                     (StringUtils.isEmpty(networkBroadcastUri) ||
                             !networkBroadcastUri.equals(String.format("vlan://%d", nic.getVlan())))) {
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("VLAN of network(ID: %s) %s is found different from the VLAN of nic(ID: %s) vlan://%d during VM import", network.getUuid(), networkBroadcastUri, nic.getNicId(), nic.getVlan()));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.nic.vlan.mismatch", Map.of("network", network.getUuid(), "networkVlan", networkBroadcastUri, "nic", nic.getNicId(), "nicVlan", nic.getVlan()));
             }
             String pvLanType = nic.getPvlanType() == null ? "" : nic.getPvlanType().toLowerCase().substring(0, 1);
             if (nic.getVlan() != null && nic.getVlan() != 0 && nic.getPvlan() != null && nic.getPvlan() != 0 &&
                     (StringUtils.isEmpty(networkBroadcastUri) || !String.format("pvlan://%d-%s%d", nic.getVlan(), pvLanType, nic.getPvlan()).equals(networkBroadcastUri))) {
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("PVLAN of network(ID: %s) %s is found different from the VLAN of nic(ID: %s) pvlan://%d-%s%d during VM import", network.getUuid(), networkBroadcastUri, nic.getNicId(), nic.getVlan(), pvLanType, nic.getPvlan()));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.nic.pvlan.mismatch", Map.of("network", network.getUuid(), "networkPvlan", networkBroadcastUri, "nic", nic.getNicId(), "nicVlan", nic.getVlan(), "pvlanType", pvLanType, "nicPvlan", nic.getPvlan()));
             }
         }
     }
 
     private void basicNetworkChecks(String instanceName, UnmanagedInstanceTO.Nic nic, Network network) {
         if (nic == null) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Unable to retrieve the NIC details used by VM [%s] from VMware. Please check if this VM have NICs in VMWare.", instanceName));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.nic.details.not.found", Map.of("instanceName", instanceName));
         }
         if (network == null) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Network for nic ID: %s not found during VM import.", nic.getNicId()));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.nic.network.not.found", Map.of("nic", nic.getNicId()));
         }
     }
 
@@ -672,7 +727,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         // Check for duplicate hostname in network, get all vms hostNames in the network
         List<String> hostNames = vmDao.listDistinctHostNames(network.getId());
         if (CollectionUtils.isNotEmpty(hostNames) && hostNames.contains(hostName)) {
-            throw new InvalidParameterValueException(String.format("VM with Name [%s] already exists in the network [%s] domain [%s]. Cannot import another VM with the same name. Please try again with a different name.", hostName, network, network.getNetworkDomain()));
+            throw Exceptions.invalidParameterValueException("vm.import.hostname.duplicate", Map.of("hostname", hostName, "zone", dataCenterDao.findById(network.getDataCenterId()), "network", network.toString(), "domain", network.getNetworkDomain()));
         }
     }
 
@@ -680,13 +735,13 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         basicNetworkChecks(instanceName, nic, network);
         // Check IP is assigned for non L2 networks
         if (!network.getGuestType().equals(Network.GuestType.L2) && (ipAddresses == null || StringUtils.isEmpty(ipAddresses.getIp4Address()))) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("NIC(ID: %s) needs a valid IP address for it to be associated with network(ID: %s). %s parameter of API can be used for this", nic.getNicId(), network.getUuid(), ApiConstants.NIC_IP_ADDRESS_LIST));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.nic.ip.required", Map.of("nic", nic.getNicId(), "network", network.getUuid(), "param", ApiConstants.NIC_IP_ADDRESS_LIST));
         }
         // If network is non L2, IP v4 is assigned and not set to auto-assign, check it is available for network
         if (!network.getGuestType().equals(Network.GuestType.L2) && ipAddresses != null && StringUtils.isNotEmpty(ipAddresses.getIp4Address()) && !ipAddresses.getIp4Address().equals("auto")) {
             Set<Long> ips = networkModel.getAvailableIps(network, ipAddresses.getIp4Address());
             if (CollectionUtils.isEmpty(ips) || !ips.contains(NetUtils.ip2Long(ipAddresses.getIp4Address()))) {
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("IP address %s for NIC(ID: %s) is not available in network(ID: %s)", ipAddresses.getIp4Address(), nic.getNicId(), network.getUuid()));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.nic.ip.not.available", Map.of("ip", ipAddresses.getIp4Address(), "nic", nic.getNicId(), "network", network.getUuid()));
             }
         }
     }
@@ -702,7 +757,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 nicAdapter = nic.getAdapterType();
             } else {
                 if (!nicAdapter.equals(nic.getAdapterType())) {
-                    throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Multiple network adapter of different type (%s, %s) are not supported for import. Please make sure that all network adapters are of the same type", nicAdapter, nic.getAdapterType()));
+                    throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.nic.adapter.mismatch", Map.of("nic", nic.getNicId(), "adapter1", nicAdapter, "adapter2", nic.getAdapterType()));
                 }
             }
             Network network = null;
@@ -742,7 +797,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 checkUnmanagedNicIpAndNetworkForImport(instanceName, nic, network, ipAddresses);
             }
             if (network == null) {
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Suitable network for nic(ID: %s) not found during VM import", nic.getNicId()));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.nic.network.suitable.not.found", Map.of("nic", nic.getNicId()));
             }
             nicNetworkMap.put(nic.getNicId(), network.getId());
         }
@@ -788,50 +843,93 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         logger.error(String.format("Initiating copy remote volume %s from %s, timeout %d secs", path, remoteUrl, copyTimeoutInSecs));
         Answer answer = agentManager.easySend(dest.getHost().getId(), copyRemoteVolumeCommand);
         if (!(answer instanceof CopyRemoteVolumeAnswer)) {
-            throw new CloudRuntimeException("Error while copying volume of remote instance: " + answer.getDetails());
+            throw Exceptions.cloudRuntimeException("vm.import.remote.volume.copy.error", Map.of("error", answer.getDetails()));
         }
         CopyRemoteVolumeAnswer copyRemoteVolumeAnswer = (CopyRemoteVolumeAnswer) answer;
         checkVolume(copyRemoteVolumeAnswer.getVolumeDetails());
         if (!copyRemoteVolumeAnswer.getResult()) {
-            throw new CloudRuntimeException("Unable to copy volume of remote instance");
+            throw Exceptions.cloudRuntimeException("vm.import.remote.volume.copy.failed");
         }
         diskProfile.setSize(copyRemoteVolumeAnswer.getSize());
         DiskProfile profile = volumeManager.updateImportedVolume(type, diskOffering, vm, template, deviceId,
-                storagePool.getId(), storagePool.getPoolType(), copyRemoteVolumeAnswer.getFilename(), chainInfo, diskProfile);
+                storagePool.getId(), storagePool.getPoolType(), copyRemoteVolumeAnswer.getFilename(), chainInfo, diskProfile,
+                getImageFormatFromVolumeDetails(copyRemoteVolumeAnswer.getVolumeDetails()));
 
         return new Pair<>(profile, storagePool);
     }
 
     private Pair<DiskProfile, StoragePool> importKVMLocalDisk(VirtualMachine vm, DiskOffering diskOffering,
                                                               Volume.Type type, VirtualMachineTemplate template,
-                                                              Long deviceId, Long hostId, String diskPath, DiskProfile diskProfile) {
+                                                              Long deviceId, Long hostId, String diskPath, DiskProfile diskProfile,
+                                                              Storage.ImageFormat format) {
         List<StoragePoolVO> storagePools = primaryDataStoreDao.findLocalStoragePoolsByHostAndTags(hostId, null);
         if(storagePools.size() < 1) {
-            throw new CloudRuntimeException("Local Storage not found for host");
+            throw Exceptions.cloudRuntimeException("vm.import.local.storage.not.found");
         }
 
         StoragePool storagePool = storagePools.get(0);
 
         DiskProfile profile = volumeManager.updateImportedVolume(type, diskOffering, vm, template, deviceId,
-                storagePool.getId(), storagePool.getPoolType(), diskPath, null, diskProfile);
+                storagePool.getId(), storagePool.getPoolType(), diskPath, null, diskProfile, format);
+
+        notifyStorageDriverOfVolumeImport(storagePool, profile.getVolumeId());
 
         return new Pair<>(profile, storagePool);
     }
 
     private Pair<DiskProfile, StoragePool> importKVMSharedDisk(VirtualMachine vm, DiskOffering diskOffering,
-                                                               Volume.Type type, VirtualMachineTemplate template,
-                                                               Long deviceId, Long poolId, String diskPath, DiskProfile diskProfile) {
+                                                              Volume.Type type, VirtualMachineTemplate template,
+                                                              Long deviceId, Long poolId, String diskPath, DiskProfile diskProfile,
+                                                              Storage.ImageFormat format) {
         StoragePool storagePool = primaryDataStoreDao.findById(poolId);
 
         DiskProfile profile = volumeManager.updateImportedVolume(type, diskOffering, vm, template, deviceId,
-                poolId, storagePool.getPoolType(), diskPath, null, diskProfile);
+                poolId, storagePool.getPoolType(), diskPath, null, diskProfile, format);
+
+        notifyStorageDriverOfVolumeImport(storagePool, profile.getVolumeId());
 
         return new Pair<>(profile, storagePool);
+    }
+
+    private void notifyStorageDriverOfVolumeImport(StoragePool pool, long volumeId) {
+        Volume volume = volumeDao.findById(volumeId);
+        if (volume == null) {
+            logger.warn(String.format("Could not find volume with id [%s] to notify storage driver after import", volumeId));
+            return;
+        }
+        volumeImportUnmanageService.notifyStorageDriverOfVolumeManagementChange(pool, volume, true);
+    }
+
+    /**
+     * Reads the image format the hypervisor reported for an existing volume, so that the imported
+     * volume records what is actually on the pool (raw on RBD, qcow2 on file based pools) instead of
+     * the cluster default for the hypervisor. Returns null when the agent did not report a format.
+     */
+    protected Storage.ImageFormat getImageFormatFromVolumeDetails(Map<VolumeOnStorageTO.Detail, String> volumeDetails) {
+        if (MapUtils.isEmpty(volumeDetails)) {
+            return null;
+        }
+        String fileFormat = volumeDetails.get(VolumeOnStorageTO.Detail.FILE_FORMAT);
+        if (StringUtils.isBlank(fileFormat)) {
+            return null;
+        }
+        try {
+            return Storage.ImageFormat.valueOf(fileFormat.toUpperCase());
+        } catch (IllegalArgumentException e) {
+            logger.warn("Unrecognised image format {} reported for the volume being imported, falling back to the hypervisor default", fileFormat);
+            return null;
+        }
     }
 
     private Pair<DiskProfile, StoragePool> importDisk(UnmanagedInstanceTO.Disk disk, VirtualMachine vm, Cluster cluster, DiskOffering diskOffering,
                                                       Volume.Type type, String name, Long diskSize, Long minIops, Long maxIops, VirtualMachineTemplate template,
                                                       Account owner, Long deviceId) {
+        return importDisk(disk, vm, cluster, diskOffering, type, name, diskSize, minIops, maxIops, template, owner, deviceId, null);
+    }
+
+    private Pair<DiskProfile, StoragePool> importDisk(UnmanagedInstanceTO.Disk disk, VirtualMachine vm, Cluster cluster, DiskOffering diskOffering,
+                                                      Volume.Type type, String name, Long diskSize, Long minIops, Long maxIops, VirtualMachineTemplate template,
+                                                      Account owner, Long deviceId, Long storagePoolId) {
         final DataCenter zone = dataCenterDao.findById(vm.getDataCenterId());
         final String path = StringUtils.isEmpty(disk.getFileBaseName()) ? disk.getImagePath() : disk.getFileBaseName();
         String chainInfo = disk.getChainInfo();
@@ -841,18 +939,33 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             diskInfo.setDiskChain(new String[]{disk.getImagePath()});
             chainInfo = gson.toJson(diskInfo);
         }
-        StoragePool storagePool = getStoragePool(disk, zone, cluster, diskOffering);
+        StoragePool storagePool = getStoragePool(vm.getInstanceName(), disk, zone, cluster, diskOffering, storagePoolId);
         DiskProfile profile = volumeManager.importVolume(type, name, diskOffering, diskSize,
-                minIops, maxIops, vm.getDataCenterId(), vm.getHypervisorType(), vm, template, owner, deviceId, storagePool.getId(), storagePool.getPoolType(), path, chainInfo);
+                minIops, maxIops, vm.getDataCenterId(), vm.getHypervisorType(), vm, template, owner, deviceId, storagePool.getId(), storagePool.getPoolType(), path, chainInfo, null);
 
         return new Pair<DiskProfile, StoragePool>(profile, storagePool);
+    }
+
+    /**
+     * Returns the device ids which cannot be used by the volumes of the imported Instance: the ones of the CD-ROM devices,
+     * and the one of the config drive ISO (always kept free, as the NICs of the Instance are not imported yet at this point).
+     */
+    private Set<Long> getReservedDeviceIds(VirtualMachine vm) {
+        return volumeApiService.getReservedDeviceIds(vm, true);
+    }
+
+    private long getNextDeviceId(long deviceId, Set<Long> reservedDeviceIds) {
+        do {
+            deviceId++;
+        } while (reservedDeviceIds.contains(deviceId));
+        return deviceId;
     }
 
     private NicProfile importNic(UnmanagedInstanceTO.Nic nic, VirtualMachine vm, Network network, Network.IpAddresses ipAddresses, int deviceId, boolean isDefaultNic, boolean forced) throws InsufficientVirtualNetworkCapacityException, InsufficientAddressCapacityException {
         DataCenterVO dataCenterVO = dataCenterDao.findById(network.getDataCenterId());
         Pair<NicProfile, Integer> result = networkOrchestrationService.importNic(nic.getMacAddress(), deviceId, network, isDefaultNic, vm, ipAddresses, dataCenterVO, forced);
         if (result == null) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("NIC ID: %s import failed", nic.getNicId()));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.nic.import.failed", Map.of("nic", nic.getNicId()));
         }
         return result.first();
     }
@@ -878,13 +991,13 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
     private UserVm migrateImportedVM(HostVO sourceHost, VirtualMachineTemplate template, ServiceOfferingVO serviceOffering, UserVm userVm, final Account owner, List<Pair<DiskProfile, StoragePool>> diskProfileStoragePoolList) {
         UserVm vm = userVm;
         if (vm == null) {
-            logger.error(String.format("Failed to check migrations need during VM import"));
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Failed to check migrations need during VM import"));
+            logger.error("Failed to check migrations need during VM import");
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.migration.check.failed", Collections.emptyMap());
         }
         if (sourceHost == null || serviceOffering == null || diskProfileStoragePoolList == null) {
             logger.error(String.format("Failed to check migrations need during import, VM: %s", userVm));
             cleanupFailedImportVM(vm);
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Failed to check migrations need during import, VM: %s", userVm.getInstanceName()));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.migration.check.failed.vm", Map.of("instance", userVm));
         }
         if (!hostSupportsServiceOfferingAndTemplate(sourceHost, serviceOffering, template)) {
             logger.debug("VM {} needs to be migrated", vm);
@@ -900,11 +1013,11 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 String errorMsg = String.format("VM import failed for Unmanaged VM [%s] during VM migration, cannot find deployment destination due to [%s].", vm, e.getMessage());
                 logger.warn(errorMsg, e);
                 cleanupFailedImportVM(vm);
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, errorMsg);
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.migration.destination.error", Map.of("instance", vm, "error", e.getMessage()));
             }
             if (dest == null) {
                 cleanupFailedImportVM(vm);
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("VM import failed for unmanaged vm: %s during vm migration, no deployment destination found", vm.getInstanceName()));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.migration.destination.not.found", Map.of("instance", vm));
             }
             try {
                 if (vm.getState().equals(VirtualMachine.State.Stopped)) {
@@ -920,7 +1033,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 String errorMsg = String.format("VM import failed for Unmanaged VM [%s] during VM migration due to [%s].", vm, e.getMessage());
                 logger.error(errorMsg, e);
                 cleanupFailedImportVM(vm);
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, errorMsg);
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.migration.failed", Map.of("instance", vm, "error", e.getMessage()));
             }
         }
         for (Pair<DiskProfile, StoragePool> diskProfileStoragePool : diskProfileStoragePoolList) {
@@ -946,7 +1059,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             Pair<List<? extends StoragePool>, List<? extends StoragePool>> poolsPair = managementService.listStoragePoolsForSystemMigrationOfVolume(profile.getVolumeId(), null, null, null, null, false, true);
             if (CollectionUtils.isEmpty(poolsPair.first()) && CollectionUtils.isEmpty(poolsPair.second())) {
                 cleanupFailedImportVM(vm);
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("VM import failed for unmanaged vm: %s during volume ID: %s migration as no suitable pool(s) found", userVm.getInstanceName(), volumeVO.getUuid()));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.volume.migration.no.pool", Map.of("instanceName", userVm.getInstanceName(), "volume", volumeVO.getUuid()));
             }
             List<? extends StoragePool> storagePools = poolsPair.second();
             StoragePool storagePool = null;
@@ -974,7 +1087,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             }
             if (storagePool == null) {
                 cleanupFailedImportVM(vm);
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("VM import failed for unmanaged vm: %s during volume ID: %s migration as no suitable pool found", userVm.getInstanceName(), volumeVO.getUuid()));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.volume.migration.no.pool.found", Map.of("instanceName", userVm.getInstanceName(), "volume", volumeVO.getUuid()));
             } else {
                 logger.debug("Found storage pool {} for migrating the volume {} to", storagePool, volumeVO);
             }
@@ -998,7 +1111,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             } catch (Exception e) {
                 logger.error("VM import failed for unmanaged vm: {} during volume migration", vm, e);
                 cleanupFailedImportVM(vm);
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("VM import failed for unmanaged vm: %s during volume migration. %s", userVm.getInstanceName(), StringUtils.defaultString(e.getMessage())));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.volume.migration.failed", Map.of("instanceName", userVm.getInstanceName(), "error", StringUtils.defaultString(e.getMessage())));
             }
         }
         return userVm;
@@ -1008,7 +1121,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         if (userVm == null || serviceOfferingVO == null) {
             logger.error("Failed to publish usage records during VM import because VM [{}] or ServiceOffering [{}] is null.", userVm, serviceOfferingVO);
             cleanupFailedImportVM(userVm);
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, "VM import failed for Unmanaged VM during publishing Usage Records.");
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.usage.publish.failed", Collections.emptyMap());
         }
         try {
             if (!serviceOfferingVO.isDynamic()) {
@@ -1025,7 +1138,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         } catch (Exception e) {
             logger.error("Failed to publish usage records during VM import for unmanaged VM [{}] due to [{}].", userVm, e.getMessage(), e);
             cleanupFailedImportVM(userVm);
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("VM import failed for unmanaged vm %s during publishing usage records", userVm.getInstanceName()));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.usage.publish.failed.vm", Map.of("instance", userVm, "error", e.getMessage()));
         }
         resourceLimitService.incrementVmResourceCount(userVm.getAccountId(), userVm.isDisplayVm(), serviceOfferingVO, templateVO, null);
         // Save usage event and update resource count for user vm volumes
@@ -1044,9 +1157,8 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         List<NicVO> nics = nicDao.listByVmId(userVm.getId());
         for (NicVO nic : nics) {
             try {
-                NetworkVO network = networkDao.findById(nic.getNetworkId());
-                UsageEventUtils.publishUsageEvent(EventTypes.EVENT_NETWORK_OFFERING_ASSIGN, userVm.getAccountId(), userVm.getDataCenterId(), userVm.getId(),
-                        Long.toString(nic.getId()), network.getNetworkOfferingId(), null, 1L, VirtualMachine.class.getName(), userVm.getUuid(), userVm.isDisplay());
+                UsageEventUtils.publishNicNetworkOfferingUsageEvents(EventTypes.EVENT_NETWORK_OFFERING_ASSIGN, userVm.getAccountId(), userVm.getDataCenterId(),
+                        userVm.getId(), VirtualMachine.class.getName(), userVm.getUuid(), nic, 1L, userVm.isDisplay());
             } catch (Exception e) {
                 logger.error(String.format("Failed to publish network usage records during VM import. %s", StringUtils.defaultString(e.getMessage())));
             }
@@ -1058,6 +1170,17 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                                                 final ServiceOfferingVO serviceOffering, final Map<String, Long> dataDiskOfferingMap,
                                                 final Map<String, Long> nicNetworkMap, final Map<String, Network.IpAddresses> callerNicIpAddressMap, final Long guestOsId,
                                                 final Map<String, String> details, final boolean migrateAllowed, final boolean forced, final boolean isImportUnmanagedFromSameHypervisor) {
+        return importVirtualMachineInternal(unmanagedInstance, instanceNameInternal, zone, cluster, host, template, displayName, hostName, caller, owner,
+                userId, serviceOffering, dataDiskOfferingMap, nicNetworkMap, callerNicIpAddressMap, guestOsId, details, migrateAllowed,
+                forced, isImportUnmanagedFromSameHypervisor, null);
+    }
+
+    private UserVm importVirtualMachineInternal(final UnmanagedInstanceTO unmanagedInstance, final String instanceNameInternal, final DataCenter zone, final Cluster cluster, final HostVO host,
+                                                final VirtualMachineTemplate template, final String displayName, final String hostName, final Account caller, final Account owner, final Long userId,
+                                                final ServiceOfferingVO serviceOffering, final Map<String, Long> dataDiskOfferingMap,
+                                                final Map<String, Long> nicNetworkMap, final Map<String, Network.IpAddresses> callerNicIpAddressMap, final Long guestOsId,
+                                                final Map<String, String> details, final boolean migrateAllowed, final boolean forced, final boolean isImportUnmanagedFromSameHypervisor,
+                                                final Long storagePoolId) {
         logger.debug(LogUtils.logGsonWithoutException("Trying to import VM [%s] with name [%s], in zone [%s], cluster [%s], and host [%s], using template [%s], service offering [%s], disks map [%s], NICs map [%s] and details [%s].",
                 unmanagedInstance, displayName, zone, cluster, host, template, serviceOffering, dataDiskOfferingMap, nicNetworkMap, details));
         UserVm userVm = null;
@@ -1067,7 +1190,8 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         } catch (Exception e) {
             String errorMsg = String.format("Failed to import Unmanaged VM [%s] because the service offering [%s] is not compatible due to [%s].", unmanagedInstance, serviceOffering, StringUtils.defaultIfEmpty(e.getMessage(), ""));
             logger.error(errorMsg, e);
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, errorMsg);
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.service.offering.incompatible",
+                    Map.of("instanceName", unmanagedInstance.getName(), "serviceOffering", serviceOffering, "error", StringUtils.defaultIfEmpty(e.getMessage(), "")));
         }
 
         String internalCSName = unmanagedInstance.getInternalCSName();
@@ -1084,18 +1208,18 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         }
 
         if (!migrateAllowed && host != null && !hostSupportsServiceOfferingAndTemplate(host, validatedServiceOffering, template)) {
-            throw new InvalidParameterValueException(String.format("Service offering: %s or template: %s is not compatible with host: %s of unmanaged VM: %s", serviceOffering.getUuid(), template.getUuid(), host.getUuid(), displayName));
+            throw Exceptions.invalidParameterValueException("vm.import.host.offering.template.incompatible", Map.of("offering", serviceOffering.getUuid(), "template", template.getUuid(), "host", host.getUuid(), "instanceName", displayName));
         }
         // Check disks and supplied disk offerings
         List<UnmanagedInstanceTO.Disk> unmanagedInstanceDisks = unmanagedInstance.getDisks();
         if (CollectionUtils.isEmpty(unmanagedInstanceDisks)) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("No attached disks found for the unmanaged VM: %s", displayName));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.no.disks.found", Map.of("instanceName", displayName));
         }
-        Pair<UnmanagedInstanceTO.Disk, List<UnmanagedInstanceTO.Disk>> rootAndDataDisksPair = getRootAndDataDisks(unmanagedInstanceDisks, dataDiskOfferingMap);
+        Pair<UnmanagedInstanceTO.Disk, List<UnmanagedInstanceTO.Disk>> rootAndDataDisksPair = getRootAndDataDisks(displayName, unmanagedInstanceDisks, dataDiskOfferingMap);
         final UnmanagedInstanceTO.Disk rootDisk = rootAndDataDisksPair.first();
         final List<UnmanagedInstanceTO.Disk> dataDisks = rootAndDataDisksPair.second();
         if (rootDisk == null || StringUtils.isEmpty(rootDisk.getController())) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("VM import failed. Unable to retrieve root disk details for VM: %s ", displayName));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.root.disk.not.found", Map.of("instanceName", displayName));
         }
         if (cluster.getHypervisorType() == Hypervisor.HypervisorType.KVM) {
             Long rootDiskOfferingId = validatedServiceOffering.getDiskOfferingId();
@@ -1112,9 +1236,9 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
         List<Reserver> reservations = new ArrayList<>();
         try {
-            checkUnmanagedDiskAndOfferingForImport(unmanagedInstance.getName(), rootDisk, null, validatedServiceOffering, owner, zone, cluster, migrateAllowed, reservations);
+            checkUnmanagedDiskAndOfferingForImport(unmanagedInstance.getName(), rootDisk, null, validatedServiceOffering, owner, zone, cluster, migrateAllowed, reservations, storagePoolId);
             if (CollectionUtils.isNotEmpty(dataDisks)) { // Data disk(s) present
-                checkUnmanagedDiskAndOfferingForImport(unmanagedInstance.getName(), dataDisks, dataDiskOfferingMap, owner, zone, cluster, migrateAllowed, reservations);
+                checkUnmanagedDiskAndOfferingForImport(unmanagedInstance.getName(), dataDisks, dataDiskOfferingMap, owner, zone, cluster, migrateAllowed, reservations, storagePoolId);
                 allDetails.put(VmDetailConstants.DATA_DISK_CONTROLLER, dataDisks.get(0).getController());
             }
 
@@ -1144,16 +1268,16 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             } catch (InsufficientCapacityException ice) {
                 String errorMsg = String.format("Failed to import VM [%s] due to [%s].", displayName, ice.getMessage());
                 logger.error(errorMsg, ice);
-                throw new ServerApiException(ApiErrorCode.INSUFFICIENT_CAPACITY_ERROR, errorMsg);
+                throw Exceptions.serverApiException(ApiErrorCode.INSUFFICIENT_CAPACITY_ERROR, "vm.import.insufficient.capacity", Map.of("instanceName", displayName, "error", ice.getMessage()));
             }
 
             if (userVm == null) {
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Failed to import vm name: %s", displayName));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.vm.create.failed", Map.of("instanceName", displayName));
             }
             List<Pair<DiskProfile, StoragePool>> diskProfileStoragePoolList = new ArrayList<>();
             try {
                 if (rootDisk.getCapacity() == null || rootDisk.getCapacity() == 0) {
-                    throw new InvalidParameterValueException(String.format("Root disk ID: %s size is invalid", rootDisk.getDiskId()));
+                    throw Exceptions.invalidParameterValueException("vm.import.root.disk.size.invalid", Map.of("id", rootDisk.getDiskId()));
                 }
                 Long minIops = null;
                 if (details.containsKey(MIN_IOPS)) {
@@ -1165,22 +1289,23 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 }
                 DiskOfferingVO diskOffering = diskOfferingDao.findById(serviceOffering.getDiskOfferingId());
                 diskProfileStoragePoolList.add(importDisk(rootDisk, userVm, cluster, diskOffering, Volume.Type.ROOT, String.format("ROOT-%d", userVm.getId()),
-                        rootDisk.getCapacity(), minIops, maxIops, template, owner, null));
-                long deviceId = 1L;
+                        rootDisk.getCapacity(), minIops, maxIops, template, owner, null, storagePoolId));
+                Set<Long> reservedDeviceIds = getReservedDeviceIds(userVm);
+                long deviceId = getNextDeviceId(0L, reservedDeviceIds);
                 for (UnmanagedInstanceTO.Disk disk : dataDisks) {
                     if (disk.getCapacity() == null || disk.getCapacity() == 0) {
-                        throw new InvalidParameterValueException(String.format("Disk ID: %s size is invalid", rootDisk.getDiskId()));
+                        throw Exceptions.invalidParameterValueException("vm.import.data.disk.size.invalid", Map.of("id", disk.getDiskId()));
                     }
                     DiskOffering offering = diskOfferingDao.findById(dataDiskOfferingMap.get(disk.getDiskId()));
                     diskProfileStoragePoolList.add(importDisk(disk, userVm, cluster, offering, Volume.Type.DATADISK, String.format("DATA-%d-%s", userVm.getId(), disk.getDiskId()),
                             disk.getCapacity(), offering.getMinIops(), offering.getMaxIops(),
-                            template, owner, deviceId));
-                    deviceId++;
+                            template, owner, deviceId, storagePoolId));
+                    deviceId = getNextDeviceId(deviceId, reservedDeviceIds);
                 }
             } catch (Exception e) {
                 logger.error(String.format("Failed to import volumes while importing vm: %s", displayName), e);
                 cleanupFailedImportVM(userVm);
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Failed to import volumes while importing vm: %s. %s", displayName, StringUtils.defaultString(e.getMessage())));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.volumes.failed", Map.of("instanceName", displayName, "error", StringUtils.defaultString(e.getMessage())));
             }
             try {
                 int nicIndex = 0;
@@ -1193,7 +1318,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             } catch (Exception e) {
                 logger.error(String.format("Failed to import NICs while importing vm: %s", displayName), e);
                 cleanupFailedImportVM(userVm);
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Failed to import NICs while importing vm: %s. %s", displayName, StringUtils.defaultString(e.getMessage())));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.nics.failed", Map.of("instanceName", displayName, "error", StringUtils.defaultString(e.getMessage())));
             }
             if (migrateAllowed) {
                 userVm = migrateImportedVM(host, template, validatedServiceOffering, userVm, owner, diskProfileStoragePoolList);
@@ -1203,7 +1328,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
         } catch (ResourceAllocationException e) { // This will be thrown by checkUnmanagedDiskAndOfferingForImport, so the VM was not imported yet
             logger.error("Volume resource allocation error for owner: {}", owner, e);
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Volume resource allocation error for owner: %s. %s", owner.getUuid(), StringUtils.defaultString(e.getMessage())));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.volume.allocation.error", Map.of("owner", owner.getUuid(), "error", StringUtils.defaultString(e.getMessage())));
         } finally {
             ReservationHelper.closeAll(reservations);
         }
@@ -1236,20 +1361,27 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
     protected Cluster basicAccessChecks(Long clusterId) {
         final Account caller = CallContext.current().getCallingAccount();
         if (caller.getType() != Account.Type.ADMIN) {
-            throw new PermissionDeniedException(String.format("Cannot perform this operation, caller account [%s] is not ROOT Admin.", caller.getUuid()));
+            throw Exceptions.permissionDeniedException("vm.import.permission.denied", Map.of("caller", caller));
         }
         if (clusterId == null) {
-            throw new InvalidParameterValueException("Cluster ID cannot be null.");
+            throw Exceptions.invalidParameterValueException("vm.import.cluster.id.null");
         }
         final Cluster cluster = clusterDao.findById(clusterId);
         if (cluster == null) {
-            throw new InvalidParameterValueException(String.format("Cluster with ID [%d] cannot be found.", clusterId));
+            throw Exceptions.invalidParameterValueException("vm.import.cluster.not.found", Map.of("clusterId", clusterId));
         }
 
         if (!importUnmanagedInstancesSupportedHypervisors.contains(cluster.getHypervisorType())) {
-            throw new InvalidParameterValueException(String.format("VM import is currently not supported for hypervisor [%s].", cluster.getHypervisorType().toString()));
+            throw Exceptions.invalidParameterValueException("vm.import.hypervisor.not.supported", Map.of("hypervisor", cluster.getHypervisorType().toString()));
         }
         return cluster;
+    }
+
+    protected void validateStorageVolumeForImport(StoragePool pool, String path) {
+        if (pool.getPoolType() == Storage.StoragePoolType.Linstor) {
+            ((PrimaryDataStoreDriver) dataStoreManager.getPrimaryDataStore(pool.getId()).getDriver())
+                    .validateVolumeForImport(pool, path);
+        }
     }
 
     @Override
@@ -1300,7 +1432,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         Cluster cluster = basicAccessChecks(clusterId);
 
         if (!cluster.getAllocationState().equals(Cluster.AllocationState.Enabled)) {
-            throw new InvalidParameterValueException(String.format("Cluster [%s] is not enabled.", cluster));
+            throw Exceptions.invalidParameterValueException("vm.import.cluster.not.enabled", Map.of("cluster", cluster));
         }
 
         final Account caller = CallContext.current().getCallingAccount();
@@ -1334,7 +1466,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             if (cmd instanceof ImportVmCmd) {
                 ImportVmCmd importVmCmd = (ImportVmCmd) cmd;
                 if (StringUtils.isBlank(importVmCmd.getImportSource())) {
-                    throw new CloudRuntimeException("Please provide an import source for importing the VM");
+                    throw Exceptions.cloudRuntimeException("vm.import.source.required");
                 }
                 String source = importVmCmd.getImportSource().toUpperCase();
                 ImportSource importSource = Enum.valueOf(ImportSource.class, source);
@@ -1357,13 +1489,13 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
         } catch (ResourceAllocationException e) {
             logger.error(String.format("VM resource allocation error for account: %s", owner.getUuid()), e);
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("VM resource allocation error for account: %s. %s", owner.getUuid(), StringUtils.defaultString(e.getMessage())));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.vm.allocation.error", Map.of("owner", owner.getUuid(), "error", StringUtils.defaultString(e.getMessage())));
         }
 
         if (userVm == null) {
             ActionEventUtils.onCompletedActionEvent(userId, owner.getId(), EventVO.LEVEL_ERROR, EventTypes.EVENT_VM_IMPORT,
                     cmd.getEventDescription(), null, null, 0);
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Failed to find unmanaged vm with name: %s in cluster: %s", instanceName, cluster.getUuid()));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.unmanaged.vm.not.found", Map.of("instanceName", instanceName, "cluster", cluster.getUuid()));
         }
         ActionEventUtils.onCompletedActionEvent(userId, owner.getId(), EventVO.LEVEL_INFO, EventTypes.EVENT_VM_IMPORT,
                 cmd.getEventDescription(), userVm.getId(), ApiCommandResourceType.VirtualMachine.toString(), 0);
@@ -1375,13 +1507,13 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             return;
         }
         if (BooleanUtils.isFalse(ConvertVmwareInstanceToKvmExtraParamsAllowed.value())) {
-            throw new ServerApiException(ApiErrorCode.PARAM_ERROR,
-                    "Extra parameters for Vmware to KVM conversion are disabled by the administrator");
+            throw Exceptions.serverApiException(ApiErrorCode.PARAM_ERROR,
+                    "vm.import.extra.params.disabled", Collections.emptyMap());
         }
         String allowedParamsStr = ConvertVmwareInstanceToKvmExtraParamsAllowedList.value();
         if (StringUtils.isBlank(allowedParamsStr)) {
-            throw new ServerApiException(ApiErrorCode.PARAM_ERROR,
-                    "Extra parameters for Vmware to KVM conversion are enabled but the allowed list of parameters is empty");
+            throw Exceptions.serverApiException(ApiErrorCode.PARAM_ERROR,
+                    "vm.import.extra.params.list.empty", Collections.emptyMap());
         }
         List<String> allowedParams = Arrays.asList(allowedParamsStr.split(","));
         List<String> sanitizedParams = Arrays.asList(extraParams.split(" "))
@@ -1391,8 +1523,8 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 .collect(Collectors.toList());
         for (String param : sanitizedParams) {
             if (!allowedParams.contains(param)) {
-                throw new ServerApiException(ApiErrorCode.PARAM_ERROR,
-                        String.format("The parameter %s is not allowed by the administrator", param));
+                throw Exceptions.serverApiException(ApiErrorCode.PARAM_ERROR,
+                        "vm.import.extra.param.not.allowed", Map.of("param", param));
             }
         }
     }
@@ -1408,10 +1540,10 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
     protected void basicParametersCheckForImportInstance(String name, Long domainId, String accountName) {
         if (StringUtils.isEmpty(name)) {
-            throw new InvalidParameterValueException("Instance name cannot be empty");
+            throw Exceptions.invalidParameterValueException("vm.import.instance.name.empty");
         }
         if (domainId != null && StringUtils.isEmpty(accountName)) {
-            throw new InvalidParameterValueException(String.format("%s parameter must be specified with %s parameter", ApiConstants.DOMAIN_ID, ApiConstants.ACCOUNT));
+            throw Exceptions.invalidParameterValueException("vm.import.domain.account.required", Map.of("domainParam", ApiConstants.DOMAIN_ID, "accountParam", ApiConstants.ACCOUNT));
         }
     }
 
@@ -1422,7 +1554,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             // In case of VMware since VM name must be unique within a DC, check if VM with the same hostname already exists in the zone.
             VMInstanceVO vmByHostName = vmDao.findVMByHostNameInZone(hostName, zone.getId());
             if (vmByHostName != null && vmByHostName.getState() != VirtualMachine.State.Expunging) {
-                throw new InvalidParameterValueException(String.format("Failed to import VM: %s. There already exists a VM by the hostname: %s in zone: %s", instanceName, hostName, zone.getUuid()));
+                throw Exceptions.invalidParameterValueException("vm.import.hostname.exists", Map.of("instanceName", instanceName, "hostname", hostName, "zone", zone.getUuid()));
             }
         }
     }
@@ -1432,12 +1564,11 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         if (StringUtils.isEmpty(hostName)) {
             hostName = hypervisorType == Hypervisor.HypervisorType.VMware ? instanceName : displayName;
             if (!NetUtils.verifyDomainNameLabel(hostName, true)) {
-                throw new InvalidParameterValueException("Please provide a valid hostname for the VM. VM name contains unsupported characters that cannot be used as hostname.");
+                throw Exceptions.invalidParameterValueException("vm.import.hostname.invalid.chars", Map.of("instanceName", instanceName, "hostname", hostName));
             }
         }
         if (!NetUtils.verifyDomainNameLabel(hostName, true)) {
-            throw new InvalidParameterValueException("Invalid VM hostname. VM hostname can contain ASCII letters 'a' through 'z', the digits '0' through '9', "
-                    + "and the hyphen ('-'), must be between 1 and 63 characters long, and can't start or end with \"-\" and can't start with digit");
+            throw Exceptions.invalidParameterValueException("vm.import.hostname.invalid", Map.of("instanceName", instanceName, "hostname", hostName));
         }
         return hostName;
     }
@@ -1448,11 +1579,11 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
     private ServiceOfferingVO getServiceOfferingForImportInstance(Long serviceOfferingId, Account owner, DataCenter zone) {
         if (serviceOfferingId == null) {
-            throw new InvalidParameterValueException("Service offering ID cannot be null");
+            throw Exceptions.invalidParameterValueException("vm.import.service.offering.id.null");
         }
         final ServiceOfferingVO serviceOffering = serviceOfferingDao.findById(serviceOfferingId);
         if (serviceOffering == null) {
-            throw new InvalidParameterValueException(String.format("Service offering ID: %d cannot be found", serviceOfferingId));
+            throw Exceptions.invalidParameterValueException("vm.import.service.offering.id.not.found", Map.of("id", serviceOfferingId));
         }
         accountService.checkAccess(owner, serviceOffering, zone);
         return serviceOffering;
@@ -1467,14 +1598,14 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             if (template == null) {
                 template = createDefaultDummyVmImportTemplate(isKVMHypervisor);
                 if (template == null) {
-                    throw new InvalidParameterValueException(String.format("Default VM import template with unique name: %s for hypervisor: %s cannot be created. Please use templateid parameter for import", templateName, hypervisorType.toString()));
+                    throw Exceptions.invalidParameterValueException("vm.import.default.template.create.failed", Map.of("templateName", templateName, "hypervisor", hypervisorType.toString()));
                 }
             }
         } else {
             template = templateDao.findById(templateId);
         }
         if (template == null) {
-            throw new InvalidParameterValueException(String.format("Template ID: %d cannot be found", templateId));
+            throw Exceptions.invalidParameterValueException("vm.import.template.not.found", Map.of("id", templateId));
         }
         return template;
     }
@@ -1512,11 +1643,11 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 }
                 UnmanagedInstanceTO unmanagedInstance = unmanagedInstances.get(name);
                 if (unmanagedInstance == null) {
-                    throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Unable to retrieve details for unmanaged VM: %s", name));
+                    throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.unmanaged.vm.details.not.found", Map.of("instanceName", name));
                 }
 
                 if (template.getName().equals(VM_IMPORT_DEFAULT_TEMPLATE_NAME) && cluster.getHypervisorType().equals(Hypervisor.HypervisorType.KVM)) {
-                    throw new InvalidParameterValueException("Template is needed and unable to use default template for hypervisor " + host.getHypervisorType().toString());
+                    throw Exceptions.invalidParameterValueException("vm.import.kvm.default.template.incompatible", Map.of("hypervisor", host.getHypervisorType().toString()));
                 }
 
                 if (template.getName().equals(VM_IMPORT_DEFAULT_TEMPLATE_NAME)) {
@@ -1535,9 +1666,17 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                     }
                     if (guestOSHypervisor == null) {
                         if (guestOS != null) {
-                            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Unable to find hypervisor guest OS ID: %s details for unmanaged VM: %s for hypervisor: %s version: %s. templateid parameter can be used to assign template for VM", guestOS.getUuid(), name, host.getHypervisorType().toString(), host.getHypervisorVersion()));
+                            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR,
+                                    "vm.import.guest.os.hypervisor.not.found",
+                                    Map.of("os", guestOS, "instanceName", name,
+                                            "hypervisor", host.getHypervisorType().toString(),
+                                            "version", host.getHypervisorVersion()));
                         }
-                        throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Unable to retrieve guest OS details for unmanaged VM: %s with OS name: %s, OS ID: %s for hypervisor: %s version: %s. templateid parameter can be used to assign template for VM", name, osName, unmanagedInstance.getOperatingSystemId(), host.getHypervisorType().toString(), host.getHypervisorVersion()));
+                        throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.guest.os.not.found",
+                                Map.of("instanceName", name,
+                                        "os", StringUtils.isNotEmpty(osName) ? osName : unmanagedInstance.getOperatingSystemId(),
+                                        "hypervisor", host.getHypervisorType().toString(),
+                                        "version", host.getHypervisorVersion()));
                     }
 
                     template.setGuestOSId(guestOSHypervisor.getGuestOsId());
@@ -1575,10 +1714,10 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         }
 
         if (cpu == null || cpu == 0) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("CPU cores [%s] is not valid for importing VM [%s].", cpu, unmanagedInstance.getName()));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.invalid.cpu", Map.of("cpu", String.valueOf(cpu), "instanceName", unmanagedInstance.getName()));
         }
         if (memory == null || memory == 0) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Memory [%s] is not valid for importing VM [%s].", memory, unmanagedInstance.getName()));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.invalid.memory", Map.of("memory", String.valueOf(memory), "instanceName", unmanagedInstance.getName()));
         }
 
         List<String> resourceLimitHostTags = resourceLimitService.getResourceLimitHostTags(serviceOffering, template);
@@ -1595,12 +1734,13 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
     private Pair<UnmanagedInstanceTO, Boolean> getSourceVmwareUnmanagedInstance(String vcenter, String datacenterName, String username,
                                                                                 String password, String clusterName, String sourceHostName,
-                                                                                String sourceVM, ServiceOfferingVO serviceOffering) {
+                                                                                String sourceVM, ServiceOfferingVO serviceOffering,
+                                                                                Map<String, String> details) {
         HypervisorGuru vmwareGuru = hypervisorGuruManager.getGuru(Hypervisor.HypervisorType.VMware);
 
         Map<String, String> params = createParamsForTemplateFromVmwareVmMigration(vcenter, datacenterName,
                 username, password, clusterName, sourceHostName, sourceVM);
-        addServiceOfferingDetailsToParams(params, serviceOffering);
+        addServiceOfferingDetailsToParams(params, serviceOffering, details);
 
         return vmwareGuru.getHypervisorVMOutOfBandAndCloneIfRequired(sourceHostName, sourceVM, params);
     }
@@ -1611,22 +1751,33 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
      * @param serviceOffering service offering for the converted VM
      */
     protected void addServiceOfferingDetailsToParams(Map<String, String> params, ServiceOfferingVO serviceOffering) {
+        addServiceOfferingDetailsToParams(params, serviceOffering, null);
+    }
+
+    protected void addServiceOfferingDetailsToParams(Map<String, String> params, ServiceOfferingVO serviceOffering, Map<String, String> callerDetails) {
         if (serviceOffering != null) {
             serviceOfferingDao.loadDetails(serviceOffering);
             Map<String, String> serviceOfferingDetails = serviceOffering.getDetails();
+            Map<String, String> details = MapUtils.isEmpty(callerDetails) ? new HashMap<>() : callerDetails;
 
             if (serviceOffering.getCpu() != null) {
                 params.put(VmDetailConstants.CPU_NUMBER, String.valueOf(serviceOffering.getCpu()));
+            } else if (details.containsKey(VmDetailConstants.CPU_NUMBER)) {
+                params.put(VmDetailConstants.CPU_NUMBER, details.get(VmDetailConstants.CPU_NUMBER));
             } else if (MapUtils.isNotEmpty(serviceOfferingDetails) && serviceOfferingDetails.containsKey(ApiConstants.MIN_CPU_NUMBER)) {
                 params.put(VmDetailConstants.CPU_NUMBER, serviceOfferingDetails.get(ApiConstants.MIN_CPU_NUMBER));
             }
 
             if (serviceOffering.getSpeed() != null) {
                 params.put(VmDetailConstants.CPU_SPEED, String.valueOf(serviceOffering.getSpeed()));
+            } else if (details.containsKey(VmDetailConstants.CPU_SPEED)) {
+                params.put(VmDetailConstants.CPU_SPEED, details.get(VmDetailConstants.CPU_SPEED));
             }
 
             if (serviceOffering.getRamSize() != null) {
                 params.put(VmDetailConstants.MEMORY, String.valueOf(serviceOffering.getRamSize()));
+            } else if (details.containsKey(VmDetailConstants.MEMORY)) {
+                params.put(VmDetailConstants.MEMORY, details.get(VmDetailConstants.MEMORY));
             } else if (MapUtils.isNotEmpty(serviceOfferingDetails) && serviceOfferingDetails.containsKey(ApiConstants.MIN_MEMORY)) {
                 params.put(VmDetailConstants.MEMORY, serviceOfferingDetails.get(ApiConstants.MIN_MEMORY));
             }
@@ -1664,33 +1815,42 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         boolean forceConvertToPool = cmd.getForceConvertToPool();
         Long guestOsId = cmd.getGuestOsId();
         boolean forceMsToImportVmFiles = Boolean.TRUE.equals(cmd.getForceMsToImportVmFiles());
-        boolean useVddk = cmd.getUseVddk();
+        ImportVmCmd.VmwareMigrationMode vmwareMigrationMode = getVmwareMigrationMode(cmd, cmd.getUseVddk());
+        if (ImportVmCmd.VmwareMigrationMode.CBT == vmwareMigrationMode) {
+            throw new ServerApiException(ApiErrorCode.UNSUPPORTED_ACTION_ERROR,
+                    "VMware CBT warm migration is not executable yet. Use OVF or VDDK migration mode until CBT replication support is implemented.");
+        }
+        boolean useVddk = ImportVmCmd.VmwareMigrationMode.VDDK == vmwareMigrationMode;
 
         if ((existingVcenterId == null && vcenter == null) || (existingVcenterId != null && vcenter != null)) {
-            throw new ServerApiException(ApiErrorCode.PARAM_ERROR,
-                    "Please provide an existing vCenter ID or a vCenter IP/Name, parameters are mutually exclusive");
+            throw Exceptions.serverApiException(ApiErrorCode.PARAM_ERROR,
+                    "vm.import.vcenter.param.exclusive", Collections.emptyMap());
         }
         if (existingVcenterId == null && StringUtils.isAnyBlank(vcenter, datacenterName, username, password)) {
-            throw new ServerApiException(ApiErrorCode.PARAM_ERROR,
-                    "Please set all the information for a vCenter IP/Name, datacenter, username and password");
+            throw Exceptions.serverApiException(ApiErrorCode.PARAM_ERROR,
+                    "vm.import.vcenter.params.incomplete", Collections.emptyMap());
         }
         if (forceMsToImportVmFiles && useVddk) {
-            throw new ServerApiException(ApiErrorCode.PARAM_ERROR,
-                    String.format("Parameters %s and %s are mutually exclusive",
-                            ApiConstants.FORCE_MS_TO_IMPORT_VM_FILES, ApiConstants.USE_VDDK));
+            throw Exceptions.serverApiException(ApiErrorCode.PARAM_ERROR,
+                    "vm.import.force.ms.vddk.exclusive", Map.of("param1", ApiConstants.FORCE_MS_TO_IMPORT_VM_FILES, "param2", ApiConstants.USE_VDDK));
         }
 
-        checkConversionStoragePool(convertStoragePoolId, forceConvertToPool);
-        validateSelectedConversionStoragePoolForVddk(useVddk, convertStoragePoolId, serviceOffering, dataDiskOfferingMap);
+        StoragePoolVO selectedConversionStoragePool = convertStoragePoolId == null ? null : primaryDataStoreDao.findById(convertStoragePoolId);
+        boolean directRbdVddkImport = useVddk && forceConvertToPool && selectedConversionStoragePool != null &&
+                selectedConversionStoragePool.getPoolType() == Storage.StoragePoolType.RBD;
+        StoragePoolVO directLinstorVddkImportPool = (useVddk && forceConvertToPool && selectedConversionStoragePool != null &&
+                selectedConversionStoragePool.getPoolType() == Storage.StoragePoolType.Linstor) ? selectedConversionStoragePool : null;
+        boolean directLinstorVddkImport = directLinstorVddkImportPool != null;
+
+        checkConversionStoragePool(convertStoragePoolId, forceConvertToPool, useVddk);
+        validateSelectedConversionStoragePoolForVddk(useVddk, forceConvertToPool, convertStoragePoolId, serviceOffering, dataDiskOfferingMap);
 
         checkExtraParamsAllowed(extraParams);
 
         if (existingVcenterId != null) {
             VmwareDatacenterVO existingDC = vmwareDatacenterDao.findById(existingVcenterId);
             if (existingDC == null) {
-                String err = String.format("Cannot find any existing VMware DC with ID %s", existingVcenterId);
-                logger.error(err);
-                throw new CloudRuntimeException(err);
+                throw Exceptions.cloudRuntimeException("vm.import.vmware.dc.not.found", Map.of("id", existingVcenterId));
             }
             vcenter = existingDC.getVcenterHost();
             datacenterName = existingDC.getVmwareDatacenterName();
@@ -1705,13 +1865,13 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         ImportVmTask importVMTask = null;
         List<Reserver> reservations = new ArrayList<>();
         try {
-            HostVO convertHost = selectKVMHostForConversionInCluster(destinationCluster, convertInstanceHostId, useVddk);
+            HostVO convertHost = selectKVMHostForConversionInCluster(destinationCluster, convertInstanceHostId, useVddk, directRbdVddkImport, directLinstorVddkImportPool);
             HostVO importHost = (useVddk && importInstanceHostId == null)
                     ? convertHost
                     : selectKVMHostForImportingInCluster(destinationCluster, importInstanceHostId);
 
             boolean isOvfExportSupported = false;
-            CheckConvertInstanceAnswer conversionSupportAnswer = checkConversionSupportOnHost(convertHost, sourceVMName, false, useVddk, details);
+            CheckConvertInstanceAnswer conversionSupportAnswer = checkConversionSupportOnHost(convertHost, sourceVMName, false, useVddk, details, directRbdVddkImport, directLinstorVddkImport);
             if (!useVddk) {
                 isOvfExportSupported = conversionSupportAnswer.isOvfExportSupported();
             }
@@ -1731,18 +1891,21 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             // sourceVMwareInstance could be a cloned instance from sourceVMName, of the sourceVMName itself if its powered off.
             // isClonedInstance indicates if the VM is a clone of sourceVMName
 
-            Pair<UnmanagedInstanceTO, Boolean> sourceInstanceDetails = getSourceVmwareUnmanagedInstance(vcenter, datacenterName, username, password, clusterName, sourceHostName, sourceVMName, serviceOffering);
+            Pair<UnmanagedInstanceTO, Boolean> sourceInstanceDetails = getSourceVmwareUnmanagedInstance(vcenter, datacenterName, username, password, clusterName, sourceHostName, sourceVMName, serviceOffering, details);
             sourceVMwareInstance = sourceInstanceDetails.first();
             isClonedInstance = sourceInstanceDetails.second();
+            validateDirectVddkImportSourceVm(directRbdVddkImport || directLinstorVddkImport, sourceVMName, sourceVMwareInstance, isClonedInstance);
+            checkDataDiskOfferingsBeforeConvertingVmwareInstance(sourceVMName, sourceVMwareInstance, dataDiskOfferingMap);
 
             // Ensure that the configured resource limits will not be exceeded before beginning the conversion process
             checkVmResourceLimitsForUnmanagedInstanceImport(owner, sourceVMwareInstance, serviceOffering, template, reservations);
 
-            boolean isWindowsVm = sourceVMwareInstance.getOperatingSystem().toLowerCase().contains("windows");
+            boolean isWindowsVm = isWindowsGuest(sourceVMwareInstance);
             if (isWindowsVm) {
-                checkConversionSupportOnHost(convertHost, sourceVMName, true, useVddk, details);
+                checkConversionSupportOnHost(convertHost, sourceVMName, true, useVddk, details, directRbdVddkImport, directLinstorVddkImport);
             }
 
+            nicIpAddressMap = autoFillStaticNicIpAddresses(nicNetworkMap, nicIpAddressMap, buildSourceNicCidrMap(sourceVMwareInstance));
             checkNetworkingBeforeConvertingVmwareInstance(zone, owner, displayName, hostName, sourceVMwareInstance, nicNetworkMap, nicIpAddressMap, forced);
             UnmanagedInstanceTO convertedInstance;
             if (!useVddk && (forceMsToImportVmFiles || !isOvfExportSupported)) {
@@ -1767,11 +1930,14 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
             sanitizeConvertedInstance(convertedInstance, sourceVMwareInstance);
             importVmTasksManager.updateImportVMTaskStep(importVMTask, zone, owner, convertHost, importHost, null, Importing);
+            if (guestOsId == null) {
+                guestOsId = resolveGuestOsIdForVmwareImport(sourceVMwareInstance.getOperatingSystem(), sourceVMwareInstance.getOperatingSystemId());
+            }
             UserVm userVm = importVirtualMachineInternal(convertedInstance, null, zone, destinationCluster, null,
                     template, displayName, hostName, caller, owner, userId,
                     serviceOffering, dataDiskOfferingMap,
                     nicNetworkMap, nicIpAddressMap, guestOsId,
-                    details, false, forced, false);
+                    applyVmwareSourceHardwareDetails(details, sourceVMwareInstance), false, forced, false);
             long timeElapsedInSecs = (System.currentTimeMillis() - importStartTime) / 1000;
             logger.debug(String.format("VMware VM %s imported successfully to CloudStack instance %s (%s), Time taken: %d secs, OVF files imported from %s, Source VMware VM details - OS: %s, PowerState: %s, Disks: %s, NICs: %s",
                     sourceVMName, displayName, displayName, timeElapsedInSecs, (ovfTemplateOnConvertLocation != null)? "MS" : "KVM Host", sourceVMwareInstance.getOperatingSystem(), sourceVMwareInstance.getPowerState(), sourceVMwareInstance.getDisks(), sourceVMwareInstance.getNics()));
@@ -1779,10 +1945,12 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             return userVm;
         } catch (CloudRuntimeException e) {
             logger.error(String.format("Error importing VM: %s", e.getMessage()), e);
-            importVmTasksManager.updateImportVMTaskErrorState(importVMTask, ImportVmTask.TaskState.Failed, e.getMessage());
+            if (importVMTask != null) {
+                importVmTasksManager.updateImportVMTaskErrorState(importVMTask, ImportVmTask.TaskState.Failed, e.getMessage());
+            }
             ActionEventUtils.onCompletedActionEvent(userId, owner.getId(), EventVO.LEVEL_ERROR, EventTypes.EVENT_VM_IMPORT,
                     cmd.getEventDescription(), null, null, 0);
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, e.getMessage());
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.error", Map.of("error", e.getMessage()));
         } finally {
             if (isClonedInstance && sourceVMwareInstance != null) {
                 removeClonedInstance(vcenter, datacenterName, username, password, sourceHostName, sourceVMwareInstance.getName(), sourceVMName);
@@ -1794,6 +1962,68 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         }
     }
 
+    @Override
+    public UserVm importConvertedVmwareCbtInstanceToKvm(String vcenter, String datacenterName, String username, String password,
+                                                        String clusterName, String sourceHostName, String sourceVMName,
+                                                        UnmanagedInstanceTO convertedInstance, DataCenter zone,
+                                                        Cluster destinationCluster, String displayName, String hostName,
+                                                        Account caller, Account owner, long userId, Long templateId,
+                                                        Long serviceOfferingId, Map<String, Long> dataDiskOfferingMap,
+                                                        Map<String, Long> nicNetworkMap,
+                                                        Map<String, Network.IpAddresses> nicIpAddressMap,
+                                                        Long guestOsId, Map<String, String> details, boolean forced,
+                                                        Long storagePoolId) {
+        VMTemplateVO template = getTemplateForImportInstance(templateId, Hypervisor.HypervisorType.KVM);
+        ServiceOfferingVO serviceOffering = getServiceOfferingForImportInstance(serviceOfferingId, owner, zone);
+        String resolvedDisplayName = getDisplayNameForImportInstance(displayName, sourceVMName);
+        String resolvedHostName = getHostNameForImportInstance(hostName, Hypervisor.HypervisorType.KVM,
+                sourceVMName, resolvedDisplayName);
+        checkVmwareInstanceNameForImportInstance(Hypervisor.HypervisorType.KVM, sourceVMName, resolvedHostName, zone);
+
+        boolean isClonedInstance = false;
+        UnmanagedInstanceTO sourceVMwareInstance = null;
+        List<Reserver> reservations = new ArrayList<>();
+        try {
+            Pair<UnmanagedInstanceTO, Boolean> sourceInstanceDetails = getSourceVmwareUnmanagedInstance(vcenter, datacenterName,
+                    username, password, clusterName, sourceHostName, sourceVMName, serviceOffering, details);
+            sourceVMwareInstance = sourceInstanceDetails.first();
+            isClonedInstance = sourceInstanceDetails.second();
+
+            checkVmResourceLimitsForUnmanagedInstanceImport(owner, sourceVMwareInstance, serviceOffering, template, reservations);
+            Map<String, Network.IpAddresses> effectiveNicIpAddressMap = autoFillStaticNicIpAddresses(nicNetworkMap,
+                    nicIpAddressMap, buildSourceNicCidrMap(sourceVMwareInstance));
+            checkNetworkingBeforeConvertingVmwareInstance(zone, owner, resolvedDisplayName, resolvedHostName,
+                    sourceVMwareInstance, nicNetworkMap, effectiveNicIpAddressMap, forced);
+
+            sanitizeConvertedInstance(convertedInstance, sourceVMwareInstance);
+            if (guestOsId == null) {
+                guestOsId = resolveGuestOsIdForVmwareImport(sourceVMwareInstance.getOperatingSystem(), sourceVMwareInstance.getOperatingSystemId());
+            }
+            return importVirtualMachineInternal(convertedInstance, null, zone, destinationCluster, null, template,
+                    resolvedDisplayName, resolvedHostName, caller, owner, userId, serviceOffering, dataDiskOfferingMap,
+                    nicNetworkMap, effectiveNicIpAddressMap, guestOsId,
+                    applyVmwareSourceHardwareDetails(details, sourceVMwareInstance), false, forced, false, storagePoolId);
+        } catch (CloudRuntimeException e) {
+            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, e.getMessage());
+        } catch (ResourceAllocationException e) {
+            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, StringUtils.defaultString(e.getMessage()));
+        } finally {
+            if (isClonedInstance && sourceVMwareInstance != null) {
+                removeClonedInstance(vcenter, datacenterName, username, password, sourceHostName,
+                        sourceVMwareInstance.getName(), sourceVMName);
+            }
+            ReservationHelper.closeAll(reservations);
+        }
+    }
+
+    protected ImportVmCmd.VmwareMigrationMode getVmwareMigrationMode(ImportVmCmd cmd, boolean useVddkFallback) {
+        try {
+            return ImportVmCmd.VmwareMigrationMode.fromValue(cmd.getVmwareMigrationMode(), useVddkFallback);
+        } catch (IllegalArgumentException e) {
+            throw new ServerApiException(ApiErrorCode.PARAM_ERROR, e.getMessage());
+        }
+    }
+
     /**
      * Check whether the conversion storage pool exists and is suitable for the conversion or not.
      * Secondary storage is only allowed when forceConvertToPool is false.
@@ -1802,25 +2032,39 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
      * @throws CloudRuntimeException in case these requirements are not met
      */
     protected void checkConversionStoragePool(Long convertStoragePoolId, boolean forceConvertToPool) {
+        checkConversionStoragePool(convertStoragePoolId, forceConvertToPool, false);
+    }
+
+    protected void checkConversionStoragePool(Long convertStoragePoolId, boolean forceConvertToPool, boolean useVddk) {
         if (forceConvertToPool && convertStoragePoolId == null) {
-            String msg = "The parameter forceconverttopool is set to true, but a primary storage pool has not been provided for conversion";
-            logFailureAndThrowException(msg);
+            logFailureAndThrowException("vm.import.convert.force.pool.required", Collections.emptyMap());
         }
         if (convertStoragePoolId != null) {
             StoragePoolVO selectedStoragePool = primaryDataStoreDao.findById(convertStoragePoolId);
             if (selectedStoragePool == null) {
-                logFailureAndThrowException(String.format("Cannot find a storage pool with ID %s", convertStoragePoolId));
+                logFailureAndThrowException("vm.import.convert.storage.pool.not.found", Map.of("id", convertStoragePoolId));
             }
-            if (forceConvertToPool && !forceConvertToPoolAllowedTypes.contains(selectedStoragePool.getPoolType())) {
-                logFailureAndThrowException(String.format("The selected storage pool %s does not support direct conversion " +
-                        "as its type %s", selectedStoragePool.getName(), selectedStoragePool.getPoolType().name()));
+            List<Storage.StoragePoolType> allowedTypes = useVddk ? vddkDirectConvertToPoolAllowedTypes : forceConvertToPoolAllowedTypes;
+            if (forceConvertToPool && !allowedTypes.contains(selectedStoragePool.getPoolType())) {
+                logFailureAndThrowException("vm.import.convert.storage.pool.type.not.supported",
+                        Map.of("pool", selectedStoragePool, "poolType", selectedStoragePool.getPoolType()));
+            }
+            if (forceConvertToPool && !useVddk &&
+                    (selectedStoragePool.getPoolType() == Storage.StoragePoolType.RBD || selectedStoragePool.getPoolType() == Storage.StoragePoolType.Linstor)) {
+                logFailureAndThrowException("vm.import.convert.storage.pool.vddk.required",
+                        Map.of("pool", selectedStoragePool, "poolType", selectedStoragePool.getPoolType(), "useVddkKey", ApiConstants.USE_VDDK));
             }
         }
     }
 
     protected void validateSelectedConversionStoragePoolForVddk(boolean useVddk, Long convertStoragePoolId,
                                                                 ServiceOfferingVO serviceOffering, Map<String, Long> dataDiskOfferingMap) {
-        if (!useVddk || convertStoragePoolId == null) {
+        validateSelectedConversionStoragePoolForVddk(useVddk, true, convertStoragePoolId, serviceOffering, dataDiskOfferingMap);
+    }
+
+    protected void validateSelectedConversionStoragePoolForVddk(boolean useVddk, boolean forceConvertToPool, Long convertStoragePoolId,
+                                                                ServiceOfferingVO serviceOffering, Map<String, Long> dataDiskOfferingMap) {
+        if (!useVddk || !forceConvertToPool || convertStoragePoolId == null) {
             return;
         }
 
@@ -1832,26 +2076,24 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         if (serviceOffering.getDiskOfferingId() != null) {
             DiskOfferingVO rootDiskOffering = diskOfferingDao.findById(serviceOffering.getDiskOfferingId());
             if (rootDiskOffering == null) {
-                throw new InvalidParameterValueException(String.format("Cannot find disk offering with ID %s that belongs to the service offering %s",
-                        serviceOffering.getDiskOfferingId(), serviceOffering.getName()));
+                throw Exceptions.invalidParameterValueException("vm.import.vddk.root.disk.offering.not.found", Map.of("id", serviceOffering.getDiskOfferingId(), "serviceOffering", serviceOffering));
             }
             if (!volumeApiService.doesStoragePoolSupportDiskOffering(selectedStoragePool, rootDiskOffering)) {
-                throw new InvalidParameterValueException(String.format("The root disk offering '%s' is not supported by the selected conversion storage pool '%s'. " +
-                                "When using VDDK, all selected disk offerings must be compatible with the conversion storage pool, as it will become the primary storage for the imported volumes.",
-                        rootDiskOffering.getName(), selectedStoragePool.getName()));
+                throw Exceptions.invalidParameterValueException("vm.import.vddk.root.disk.offering.incompatible",
+                        Map.of("diskOffering", rootDiskOffering, "storagePool", selectedStoragePool));
             }
         }
 
         if (MapUtils.isNotEmpty(dataDiskOfferingMap)) {
-            for (Long diskOfferingId : dataDiskOfferingMap.values()) {
+            for (Map.Entry<String, Long> dataDiskOffering : dataDiskOfferingMap.entrySet()) {
+                Long diskOfferingId = dataDiskOffering.getValue();
                 DiskOfferingVO diskOffering = diskOfferingDao.findById(diskOfferingId);
                 if (diskOffering == null) {
-                    throw new InvalidParameterValueException(String.format("Cannot find disk offering with ID %s", diskOfferingId));
+                    throw Exceptions.invalidParameterValueException("vm.import.vddk.data.disk.offering.not.found", Map.of("id", diskOfferingId, "disk", dataDiskOffering.getKey()));
                 }
                 if (!volumeApiService.doesStoragePoolSupportDiskOffering(selectedStoragePool, diskOffering)) {
-                    throw new InvalidParameterValueException(String.format("The data disk offering '%s' is not supported by the selected conversion storage pool '%s'. " +
-                                    "When using VDDK, all selected disk offerings must be compatible with the conversion storage pool, as it will become the primary storage for the imported volumes.",
-                            diskOffering.getName(), selectedStoragePool.getName()));
+                    throw Exceptions.invalidParameterValueException("vm.import.vddk.data.disk.offering.incompatible",
+                            Map.of("diskOffering", diskOffering, "storagePool", selectedStoragePool));
                 }
             }
         }
@@ -1865,19 +2107,15 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         List<UnmanagedInstanceTO.Nic> nics = sourceVMwareInstance.getNics();
         List<Long> networkIds = new ArrayList<>(nicNetworkMap.values());
         if (nics.size() != networkIds.size()) {
-            String msg = String.format("Different number of nics found on instance %s: %s vs %s nics provided",
-                    sourceVMwareInstance.getName(), nics.size(), networkIds.size());
-            logger.error(msg);
-            throw new CloudRuntimeException(msg);
+            throw Exceptions.cloudRuntimeException("vm.import.convert.nic.count.mismatch",
+                    Map.of("instance", sourceVMwareInstance, "nicCount", nics.size(), "networkCount", networkIds.size()));
         }
 
         for (UnmanagedInstanceTO.Nic nic : nics) {
             Long networkId = nicNetworkMap.get(nic.getNicId());
             NetworkVO network = networkDao.findById(networkId);
             if (network == null) {
-                String err = String.format("Cannot find a network with id = %s", networkId);
-                logger.error(err);
-                throw new CloudRuntimeException(err);
+                throw Exceptions.cloudRuntimeException("vm.import.convert.network.not.found", Map.of("id", networkId));
             }
             Network.IpAddresses ipAddresses = null;
             if (MapUtils.isNotEmpty(nicIpAddressMap) && nicIpAddressMap.containsKey(nic.getNicId())) {
@@ -1894,11 +2132,225 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
     private void checkUnmanagedNicAndNetworkMacAddressForImport(NetworkVO network, UnmanagedInstanceTO.Nic nic, boolean forced) {
         NicVO existingNic = nicDao.findByNetworkIdAndMacAddress(network.getId(), nic.getMacAddress());
         if (existingNic != null && !forced) {
-            String err = String.format("NIC %s with MAC address %s already exists on network %s and forced flag is disabled. " +
-                    "Retry with forced flag enabled if a new MAC address to be generated.", nic, nic.getMacAddress(), network);
-            logger.error(err);
-            throw new CloudRuntimeException(err);
+            throw Exceptions.cloudRuntimeException("vm.import.convert.nic.mac.exists",
+                    Map.of("nic", nic, "macAddress", nic.getMacAddress(), "network", network));
         }
+    }
+
+    protected boolean isWindowsGuest(UnmanagedInstanceTO sourceVMwareInstance) {
+        return sourceVMwareInstance != null
+                && StringUtils.isNotBlank(sourceVMwareInstance.getOperatingSystem())
+                && sourceVMwareInstance.getOperatingSystem().toLowerCase().contains("windows");
+    }
+
+    private static final Pattern OS_RELEASE_YEAR_PATTERN = Pattern.compile("(19|20)\\d{2}");
+
+    @Override
+    public Long resolveGuestOsIdForVmwareImport(String osName, String osId) {
+        if (StringUtils.isNotBlank(osName)) {
+            // VMware reports e.g. "Microsoft Windows Server 2022 (64-bit)" while the CloudStack
+            // guest OS catalog names it "Windows Server 2022 (64-bit)" - try both forms.
+            for (String candidate : new String[] {osName, osName.replaceFirst("(?i)^Microsoft\\s+", "")}) {
+                GuestOSVO guestOS = guestOSDao.findOneByDisplayName(candidate);
+                if (guestOS != null) {
+                    return guestOS.getId();
+                }
+            }
+        }
+        if (StringUtils.isNotBlank(osId)) {
+            GuestOSHypervisorVO mapping = guestOSHypervisorDao.findByOsNameAndHypervisorOrderByCreatedDesc(osId,
+                    Hypervisor.HypervisorType.VMware.toString(), null);
+            if (mapping != null) {
+                return mapping.getGuestOsId();
+            }
+        }
+        return resolveWindowsGuestOsIdByYear(osName, osId);
+    }
+
+    /**
+     * Last-resort match for Windows guests whose exact release is newer than the guest OS catalog
+     * (e.g. "Microsoft Windows Server 2025 ..." on a catalog that ends at 2022): pick the newest
+     * catalog entry of the same family not newer than the source. The returned display name must
+     * start with "Windows" - the KVM agent keys Windows guest behaviour (localtime clock, hyperv
+     * enlightenments) off that prefix, and a generic non-Windows type would break the guest clock.
+     */
+    private Long resolveWindowsGuestOsIdByYear(String osName, String osId) {
+        String reference = StringUtils.isNotBlank(osName) ? osName : StringUtils.defaultString(osId);
+        if (!reference.toLowerCase().contains("win")) {
+            return null;
+        }
+        boolean server = reference.toLowerCase().contains("server") || reference.toLowerCase().contains("srv");
+        Matcher yearMatcher = OS_RELEASE_YEAR_PATTERN.matcher(reference);
+        int sourceYear = yearMatcher.find() ? Integer.parseInt(yearMatcher.group()) : Integer.MAX_VALUE;
+        List<GuestOSVO> candidates = guestOSDao.listLikeDisplayName(server ? "Windows Server" : "Windows");
+        GuestOSVO best = null;
+        int bestYear = -1;
+        for (GuestOSVO candidate : candidates) {
+            String name = candidate.getDisplayName();
+            if (name == null || !name.startsWith("Windows") || !name.contains("64-bit")) {
+                continue;
+            }
+            Matcher candidateYear = OS_RELEASE_YEAR_PATTERN.matcher(name);
+            if (!candidateYear.find()) {
+                continue;
+            }
+            int year = Integer.parseInt(candidateYear.group());
+            if (year <= sourceYear && year > bestYear) {
+                bestYear = year;
+                best = candidate;
+            }
+        }
+        if (best != null) {
+            logger.info("Mapped VMware guest OS [{} / {}] to nearest catalog entry [{}] for import", osName, osId, best.getDisplayName());
+            return best.getId();
+        }
+        return null;
+    }
+
+    /**
+     * Copies the source VM's firmware and (for Windows) console-hardware requirements into the
+     * imported VM's details, so the guest boots the way it booted on VMware. Without this every
+     * import lands on the KVM defaults - BIOS firmware and libvirt's legacy cirrus video - which
+     * leaves a UEFI source unbootable and a Windows Server Core console blank. Caller-provided
+     * details always win; only absent keys are filled in.
+     */
+    @Override
+    public Map<String, String> applyVmwareImportHardwareDetails(Map<String, String> details, String bootType, String bootMode, String osName) {
+        Map<String, String> merged = details == null ? new HashMap<>() : new HashMap<>(details);
+        if ("UEFI".equalsIgnoreCase(bootType)) {
+            merged.putIfAbsent("UEFI", "SECURE".equalsIgnoreCase(bootMode) ? "SECURE" : "LEGACY");
+            merged.putIfAbsent(VmDetailConstants.KVM_GUEST_OS_MACHINE_TYPE, "q35");
+        }
+        if (StringUtils.isNotBlank(osName) && osName.toLowerCase().contains("windows")) {
+            merged.putIfAbsent(VmDetailConstants.VIDEO_HARDWARE, "vga");
+            merged.putIfAbsent(VmDetailConstants.VIDEO_RAM, "32768");
+        }
+        return merged;
+    }
+
+    protected Map<String, String> applyVmwareSourceHardwareDetails(Map<String, String> details, UnmanagedInstanceTO sourceVMwareInstance) {
+        if (sourceVMwareInstance == null) {
+            return details == null ? new HashMap<>() : new HashMap<>(details);
+        }
+        return applyVmwareImportHardwareDetails(details, sourceVMwareInstance.getBootType(),
+                sourceVMwareInstance.getBootMode(), sourceVMwareInstance.getOperatingSystem());
+    }
+
+    protected Map<String, List<String>> buildSourceNicCidrMap(UnmanagedInstanceTO sourceVMwareInstance) {
+        Map<String, List<String>> nicIdToCidrs = new HashMap<>();
+        if (sourceVMwareInstance == null || CollectionUtils.isEmpty(sourceVMwareInstance.getNics())) {
+            return nicIdToCidrs;
+        }
+        for (UnmanagedInstanceTO.Nic nic : sourceVMwareInstance.getNics()) {
+            if (StringUtils.isBlank(nic.getNicId())) {
+                continue;
+            }
+            if (CollectionUtils.isNotEmpty(nic.getIpv4Cidrs())) {
+                nicIdToCidrs.put(nic.getNicId(), nic.getIpv4Cidrs());
+            } else if (CollectionUtils.isNotEmpty(nic.getIpAddress())) {
+                // Older or limited VMware Tools report only the bare address list without
+                // ipConfig; there is no prefix, but IP preservation only needs the address
+                // itself (the fit test runs against the target network's CIDR).
+                nicIdToCidrs.put(nic.getNicId(), nic.getIpAddress());
+            }
+        }
+        return nicIdToCidrs;
+    }
+
+    @Override
+    public Map<String, Network.IpAddresses> autoFillStaticNicIpAddresses(Map<String, Long> nicNetworkMap,
+            Map<String, Network.IpAddresses> nicIpAddressMap, Map<String, List<String>> nicIdToIpv4Cidrs) {
+        Map<String, Network.IpAddresses> effective = nicIpAddressMap == null ? new HashMap<>() : new HashMap<>(nicIpAddressMap);
+        if (MapUtils.isEmpty(nicNetworkMap)) {
+            return effective;
+        }
+        for (Map.Entry<String, Long> mapping : nicNetworkMap.entrySet()) {
+            String nicId = mapping.getKey();
+            if (effective.containsKey(nicId)) {
+                continue;
+            }
+            NetworkVO network = networkDao.findById(mapping.getValue());
+            if (network == null || network.getGuestType() == Network.GuestType.L2 || StringUtils.isBlank(network.getCidr())) {
+                continue;
+            }
+            String preservedIp = null;
+            List<String> sourceCidrs = nicIdToIpv4Cidrs == null ? null : nicIdToIpv4Cidrs.get(nicId);
+            if (CollectionUtils.isNotEmpty(sourceCidrs)) {
+                for (String sourceCidr : sourceCidrs) {
+                    String sourceIp = sourceCidr.contains("/") ? sourceCidr.substring(0, sourceCidr.indexOf('/')) : sourceCidr;
+                    if (!NetUtils.isValidIp4(sourceIp) || !NetUtils.isIpWithInCidrRange(sourceIp, network.getCidr())) {
+                        continue;
+                    }
+                    if (sourceIp.equals(network.getGateway())) {
+                        logger.warn("Not preserving source IP {} for NIC {}: it is the gateway of network {}", sourceIp, nicId, network.getUuid());
+                        continue;
+                    }
+                    if (nicDao.findByIp4AddressAndNetworkId(sourceIp, network.getId()) != null) {
+                        logger.warn("Not preserving source IP {} for NIC {}: it is already in use in network {}; the NIC falls back to automatic allocation",
+                                sourceIp, nicId, network.getUuid());
+                        continue;
+                    }
+                    preservedIp = sourceIp;
+                    break;
+                }
+            }
+            if (preservedIp != null) {
+                logger.info("Preserving static source IP {} for NIC {} in network {}", preservedIp, nicId, network.getUuid());
+                effective.put(nicId, new Network.IpAddresses(preservedIp, null));
+            } else {
+                // Isolated/shared networks reject import NICs without an IP; "auto" makes the
+                // network orchestrator pick a free address instead (see allocateNic import path).
+                logger.info("No preservable source IP for NIC {}; falling back to automatic allocation in network {}", nicId, network.getUuid());
+                effective.put(nicId, new Network.IpAddresses("auto", null));
+            }
+        }
+        return effective;
+    }
+
+    // Matches the creation position embedded in a direct-to-pool converted disk image name:
+    // RBD "<uuid>-disk-NNN" (see buildRbdImageName) and Linstor "<uuid>-dNN" (see buildLinstorDiskName).
+    private static final Pattern CONVERTED_POOL_DISK_POSITION_PATTERN = Pattern.compile("-(?:disk-|d)(\\d+)");
+
+    /**
+     * Extracts the creation position encoded in a direct-to-pool converted disk's image path, or
+     * {@code null} when the path carries no such position (e.g. OVF-converted qcow2 images). When a
+     * path contains multiple candidate matches, the last one wins so that digits inside the conversion
+     * UUID are not mistaken for the position.
+     */
+    protected Integer extractConvertedPoolDiskPosition(String imagePath) {
+        if (StringUtils.isBlank(imagePath)) {
+            return null;
+        }
+        Matcher matcher = CONVERTED_POOL_DISK_POSITION_PATTERN.matcher(imagePath);
+        Integer position = null;
+        while (matcher.find()) {
+            position = Integer.parseInt(matcher.group(1));
+        }
+        return position;
+    }
+
+    /**
+     * Resolves, for each converted disk, the index of the source VMware disk whose ID it should adopt.
+     * Direct-to-pool (RBD/Linstor) converted disks are matched to source disks by the creation position
+     * embedded in their image name; this is used only when every converted disk yields a distinct, valid
+     * position for the given source disk count. Otherwise (OVF path) it falls back to list-index pairing.
+     */
+    protected int[] resolveConvertedToSourceDiskIndexes(List<UnmanagedInstanceTO.Disk> convertedDisks, int sourceDiskCount) {
+        int[] indexes = new int[convertedDisks.size()];
+        Integer[] positions = new Integer[convertedDisks.size()];
+        boolean usePositions = convertedDisks.size() == sourceDiskCount;
+        Set<Integer> seenPositions = new HashSet<>();
+        for (int i = 0; i < convertedDisks.size(); i++) {
+            Integer position = extractConvertedPoolDiskPosition(convertedDisks.get(i).getImagePath());
+            positions[i] = position;
+            if (position == null || position < 0 || position >= sourceDiskCount || !seenPositions.add(position)) {
+                usePositions = false;
+            }
+        }
+        for (int i = 0; i < convertedDisks.size(); i++) {
+            indexes[i] = usePositions ? positions[i] : i;
+        }
+        return indexes;
     }
 
     private void sanitizeConvertedInstance(UnmanagedInstanceTO convertedInstance, UnmanagedInstanceTO sourceVMwareInstance) {
@@ -1909,9 +2361,17 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         convertedInstance.setPowerState(UnmanagedInstanceTO.PowerState.PowerOff);
         List<UnmanagedInstanceTO.Disk> convertedInstanceDisks = convertedInstance.getDisks();
         List<UnmanagedInstanceTO.Disk> sourceVMwareInstanceDisks = sourceVMwareInstance.getDisks();
+        // The source disk IDs (which drive the root-vs-data classification during import) must be
+        // copied onto the matching converted disk. Direct-to-pool conversions (RBD/Linstor) discover
+        // the converted disks from the finalized libvirt domain, whose device order (vda, vdb, ...) need
+        // not match the source disk order, so pairing purely by list index would swap root and data on
+        // multi-disk imports. Their image names embed the creation position (<uuid>-disk-NNN for RBD,
+        // <uuid>-dNN for Linstor), which follows the source order, so pair by that position when present
+        // and fall back to index pairing for OVF conversions (whose image names carry no such position).
+        int[] sourceIndexForConvertedDisk = resolveConvertedToSourceDiskIndexes(convertedInstanceDisks, sourceVMwareInstanceDisks.size());
         for (int i = 0; i < convertedInstanceDisks.size(); i++) {
             UnmanagedInstanceTO.Disk disk = convertedInstanceDisks.get(i);
-            disk.setDiskId(sourceVMwareInstanceDisks.get(i).getDiskId());
+            disk.setDiskId(sourceVMwareInstanceDisks.get(sourceIndexForConvertedDisk[i]).getDiskId());
         }
         List<UnmanagedInstanceTO.Nic> convertedInstanceNics = convertedInstance.getNics();
         List<UnmanagedInstanceTO.Nic> sourceVMwareInstanceNics = sourceVMwareInstance.getNics();
@@ -1977,32 +2437,17 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
     HostVO selectKVMHostForImportingInCluster(Cluster destinationCluster, Long importInstanceHostId) {
         if (importInstanceHostId != null) {
-            String err = null;
             HostVO selectedHost = hostDao.findById(importInstanceHostId);
             if (selectedHost == null) {
-                err = String.format("Cannot find host with ID %s to import the instance",
-                        importInstanceHostId);
+                throw Exceptions.cloudRuntimeException("vm.import.convert.import.host.not.found", Map.of("id", importInstanceHostId));
             } else if (selectedHost.getResourceState() != ResourceState.Enabled) {
-                err = String.format(
-                        "Cannot import the converted instance on the host %s as it is not in Enabled state",
-                        selectedHost);
+                throw Exceptions.cloudRuntimeException("vm.import.convert.import.host.not.enabled", Map.of("host", selectedHost));
             } else if (selectedHost.getStatus() != Status.Up) {
-                err = String.format(
-                        "Cannot import the converted instance on the host %s as it is not running",
-                        selectedHost);
+                throw Exceptions.cloudRuntimeException("vm.import.convert.import.host.not.running", Map.of("host", selectedHost));
             } else if (selectedHost.getType() != Host.Type.Routing) {
-                err = String.format(
-                        "Cannot import the converted instance on the host %s as it is not a routing host",
-                        selectedHost);
+                throw Exceptions.cloudRuntimeException("vm.import.convert.import.host.not.routing", Map.of("host", selectedHost));
             } else if (destinationCluster.getId() != selectedHost.getClusterId()) {
-                err = String.format(
-                        "Cannot import the converted instance on the host %s as it is not in the same cluster as the destination cluster",
-                        selectedHost);
-            }
-
-            if (err != null) {
-                logger.error(err);
-                throw new CloudRuntimeException(err);
+                throw Exceptions.cloudRuntimeException("vm.import.convert.import.host.cluster.mismatch", Map.of("host", selectedHost));
             }
             return selectedHost;
         }
@@ -2012,40 +2457,37 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             return hosts.get(new Random().nextInt(hosts.size()));
         }
 
-        String err = String.format(
-                "Could not find any suitable %s host in cluster %s to import the converted instance",
-                destinationCluster.getHypervisorType(), destinationCluster);
-        logger.error(err);
-        throw new CloudRuntimeException(err);
+        throw Exceptions.cloudRuntimeException("vm.import.convert.import.host.none.available",
+                Map.of("hypervisorType", Objects.toString(destinationCluster.getHypervisorType(), "Unknown"), "cluster", destinationCluster));
     }
 
     HostVO selectKVMHostForConversionInCluster(Cluster destinationCluster, Long convertInstanceHostId, boolean useVddk) {
+        return selectKVMHostForConversionInCluster(destinationCluster, convertInstanceHostId, useVddk, false);
+    }
+
+    HostVO selectKVMHostForConversionInCluster(Cluster destinationCluster, Long convertInstanceHostId, boolean useVddk, boolean requireVddkRbdDirectImportSupport) {
+        return selectKVMHostForConversionInCluster(destinationCluster, convertInstanceHostId, useVddk, requireVddkRbdDirectImportSupport, null);
+    }
+
+    HostVO selectKVMHostForConversionInCluster(Cluster destinationCluster, Long convertInstanceHostId, boolean useVddk, boolean requireVddkRbdDirectImportSupport,
+                                               StoragePoolVO linstorDirectImportPool) {
         if (convertInstanceHostId != null) {
             HostVO selectedHost = hostDao.findById(convertInstanceHostId);
-            String err = null;
             if (selectedHost == null) {
-                err = String.format("Cannot find host with ID %s for conversion",
-                        convertInstanceHostId);
+                throw Exceptions.cloudRuntimeException("vm.import.convert.host.not.found", Map.of("id", convertInstanceHostId));
             } else if (!List.of(ResourceState.Enabled, ResourceState.Disabled).contains(selectedHost.getResourceState())) {
-                err = String.format(
-                        "Cannot perform the conversion on the host %s as the host is in %s state",
-                        selectedHost, selectedHost.getResourceState());
+                throw Exceptions.cloudRuntimeException("vm.import.convert.host.invalid.state",
+                        Map.of("host", selectedHost, "state", selectedHost.getResourceState()));
             } else if (selectedHost.getStatus() != Status.Up) {
-                err = String.format(
-                        "Cannot perform the conversion on the host %s as it is not running",
-                        selectedHost);
+                throw Exceptions.cloudRuntimeException("vm.import.convert.host.not.running", Map.of("host", selectedHost));
             } else if (selectedHost.getType() != Host.Type.Routing) {
-                err = String.format(
-                        "Cannot perform the conversion on the host %s as it is not a routing host",
-                        selectedHost);
+                throw Exceptions.cloudRuntimeException("vm.import.convert.host.not.routing", Map.of("host", selectedHost));
             } else if (destinationCluster.getDataCenterId() != selectedHost.getDataCenterId()) {
-                err = String.format(
-                        "Cannot perform the conversion on the host %s as it is not in the same zone as the destination cluster",
-                        selectedHost);
-            }
-            if (err != null) {
-                logger.error(err);
-                throw new CloudRuntimeException(err);
+                throw Exceptions.cloudRuntimeException("vm.import.convert.host.zone.mismatch", Map.of("host", selectedHost));
+            } else if (linstorDirectImportPool != null &&
+                    storagePoolHostDao.findByPoolHost(linstorDirectImportPool.getId(), selectedHost.getId()) == null) {
+                throw Exceptions.cloudRuntimeException("vm.import.convert.host.linstor.pool.not.accessible",
+                        Map.of("host", selectedHost, "storagePool", linstorDirectImportPool));
             }
             return selectedHost;
         }
@@ -2058,6 +2500,13 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 if (CollectionUtils.isNotEmpty(vddkHosts)) {
                     hosts = vddkHosts;
                 }
+            }
+            if (requireVddkRbdDirectImportSupport) {
+                List<HostVO> directRbdHosts = filterHostsWithVddkRbdDirectImportSupport(hosts);
+                hosts = directRbdHosts;
+            }
+            if (linstorDirectImportPool != null) {
+                hosts = filterHostsForLinstorDirectImport(hosts, linstorDirectImportPool);
             }
             if (CollectionUtils.isNotEmpty(hosts)) {
                 return hosts.get(new Random().nextInt(hosts.size()));
@@ -2073,18 +2522,41 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                     hosts = vddkHosts;
                 }
             }
+            if (requireVddkRbdDirectImportSupport) {
+                List<HostVO> directRbdHosts = filterHostsWithVddkRbdDirectImportSupport(hosts);
+                hosts = directRbdHosts;
+            }
+            if (linstorDirectImportPool != null) {
+                hosts = filterHostsForLinstorDirectImport(hosts, linstorDirectImportPool);
+            }
             if (CollectionUtils.isNotEmpty(hosts)) {
                 return hosts.get(new Random().nextInt(hosts.size()));
             }
         }
 
-        String err = useVddk
-                ? String.format("Could not find any suitable %s host in cluster %s with '%s' configured to perform the VDDK-based instance conversion",
-                destinationCluster.getHypervisorType(), destinationCluster, Host.HOST_VDDK_SUPPORT)
-                : String.format("Could not find any suitable %s host in cluster %s to perform the instance conversion",
-                destinationCluster.getHypervisorType(), destinationCluster);
-        logger.error(err);
-        throw new CloudRuntimeException(err);
+        if (requireVddkRbdDirectImportSupport) {
+            throw Exceptions.cloudRuntimeException("vm.import.convert.host.none.available.vddk.rbd",
+                    Map.of("hypervisorType", Objects.toString(destinationCluster.getHypervisorType(), "Unknown"), "cluster", destinationCluster, "capability", Host.HOST_VDDK_RBD_DIRECT_IMPORT_SUPPORT));
+        }
+        if (linstorDirectImportPool != null) {
+            throw Exceptions.cloudRuntimeException("vm.import.convert.host.none.available.linstor",
+                    Map.of("hypervisorType", Objects.toString(destinationCluster.getHypervisorType(), "Unknown"), "cluster", destinationCluster, "capability", Host.HOST_VIRTV2V_INPLACE_SUPPORT,
+                            "storagePool", linstorDirectImportPool));
+        }
+        if (useVddk) {
+            throw Exceptions.cloudRuntimeException("vm.import.convert.host.none.available.vddk",
+                    Map.of("hypervisorType", Objects.toString(destinationCluster.getHypervisorType(), "Unknown"), "cluster", destinationCluster, "capability", Host.HOST_VDDK_SUPPORT));
+        }
+        throw Exceptions.cloudRuntimeException("vm.import.convert.host.none.available",
+                Map.of("hypervisorType", Objects.toString(destinationCluster.getHypervisorType(), "Unknown"), "cluster", destinationCluster));
+    }
+
+    private List<HostVO> filterHostsForLinstorDirectImport(List<HostVO> hosts, StoragePoolVO linstorPool) {
+        return hosts.stream().filter(h -> {
+            hostDao.loadDetails(h);
+            return Boolean.parseBoolean(h.getDetail(Host.HOST_VIRTV2V_INPLACE_SUPPORT)) &&
+                    storagePoolHostDao.findByPoolHost(linstorPool.getId(), h.getId()) != null;
+        }).collect(Collectors.toList());
     }
 
     private List<HostVO> filterHostsWithVddkSupport(List<HostVO> hosts) {
@@ -2094,14 +2566,31 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         }).collect(Collectors.toList());
     }
 
+    private List<HostVO> filterHostsWithVddkRbdDirectImportSupport(List<HostVO> hosts) {
+        return hosts.stream().filter(h -> {
+            hostDao.loadDetails(h);
+            return Boolean.parseBoolean(h.getDetail(Host.HOST_VDDK_RBD_DIRECT_IMPORT_SUPPORT));
+        }).collect(Collectors.toList());
+    }
+
     private CheckConvertInstanceAnswer checkConversionSupportOnHost(HostVO convertHost, String sourceVM,
                                                                     boolean checkWindowsGuestConversionSupport,
                                                                     boolean useVddk, Map<String, String> details) {
+        return checkConversionSupportOnHost(convertHost, sourceVM, checkWindowsGuestConversionSupport, useVddk, details, false, false);
+    }
+
+    private CheckConvertInstanceAnswer checkConversionSupportOnHost(HostVO convertHost, String sourceVM,
+                                                                    boolean checkWindowsGuestConversionSupport,
+                                                                    boolean useVddk, Map<String, String> details,
+                                                                    boolean checkVddkRbdDirectImportSupport,
+                                                                    boolean checkVddkInPlaceFinalizationSupport) {
         logger.debug(String.format("Checking the %s%s conversion support on the host %s",
                 useVddk ? "VDDK " : "",
                 checkWindowsGuestConversionSupport ? "windows guest " : "",
                 convertHost));
         CheckConvertInstanceCommand cmd = new CheckConvertInstanceCommand(checkWindowsGuestConversionSupport, useVddk);
+        cmd.setCheckVddkRbdDirectImportSupport(checkVddkRbdDirectImportSupport);
+        cmd.setCheckVddkInPlaceFinalizationSupport(checkVddkInPlaceFinalizationSupport);
         if (MapUtils.isNotEmpty(details)) {
             cmd.setVddkLibDir(StringUtils.trimToNull(details.get(Host.HOST_VDDK_LIB_DIR)));
         }
@@ -2112,17 +2601,13 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         try {
             checkConvertInstanceAnswer = (CheckConvertInstanceAnswer) agentManager.send(convertHost.getId(), cmd);
         } catch (AgentUnavailableException | OperationTimedoutException e) {
-            String err = String.format("Failed to check %s conversion support on the host %s for converting instance %s from VMware to KVM due to: %s",
-                    checkWindowsGuestConversionSupport? "windows guest" : "", convertHost, sourceVM, e.getMessage());
-            logger.error(err);
-            throw new CloudRuntimeException(err);
+            throw Exceptions.cloudRuntimeException("vm.import.convert.support.check.failed",
+                    Map.of("host", convertHost, "instanceName", sourceVM, "error", StringUtils.defaultString(e.getMessage())));
         }
 
         if (!checkConvertInstanceAnswer.getResult()) {
-            String err = String.format("The host %s doesn't support conversion of instance %s from VMware to KVM due to: %s",
-                    convertHost, sourceVM, checkConvertInstanceAnswer.getDetails());
-            logger.error(err);
-            throw new CloudRuntimeException(err);
+            throw Exceptions.cloudRuntimeException("vm.import.convert.not.supported.on.host",
+                    Map.of("host", convertHost, "instanceName", sourceVM, "error", checkConvertInstanceAnswer.getDetails()));
         }
 
         return checkConvertInstanceAnswer;
@@ -2139,18 +2624,21 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 sourceVM, convertHost, ovfTemplateDirConvertLocation);
 
         RemoteInstanceTO remoteInstanceTO = new RemoteInstanceTO(sourceVM, sourceVMwareInstance.getClusterName(), sourceVMwareInstance.getHostName());
-        List<String> destinationStoragePools = selectInstanceConversionStoragePools(convertStoragePools, sourceVMwareInstance.getDisks(), serviceOffering, dataDiskOfferingMap);
+        List<StoragePoolVO> destinationStoragePools = selectInstanceConversionDestinationStoragePools(convertStoragePools, sourceVMwareInstance.getDisks(), serviceOffering, dataDiskOfferingMap);
+        validateStagedImportHostSupport(forceConvertToPool, destinationStoragePools, importHost);
         ConvertInstanceCommand cmd = new ConvertInstanceCommand(remoteInstanceTO,
                 Hypervisor.HypervisorType.KVM, temporaryConvertLocation,
                 ovfTemplateDirConvertLocation, false, false, sourceVM);
         if (StringUtils.isNotBlank(extraParams)) {
             cmd.setExtraParams(extraParams);
         }
+        cmd.setWindowsGuest(isWindowsGuest(sourceVMwareInstance));
         int timeoutSeconds = UnmanagedVMsManager.ConvertVmwareInstanceToKvmTimeout.value() * 60 * 60;
         cmd.setWait(timeoutSeconds);
 
         return convertAndImportToKVM(cmd, convertHost, importHost, sourceVM,
-                remoteInstanceTO, destinationStoragePools, temporaryConvertLocation, forceConvertToPool);
+                remoteInstanceTO, getStoragePoolUuids(destinationStoragePools), getStoragePoolTypes(destinationStoragePools),
+                temporaryConvertLocation, forceConvertToPool);
     }
 
     private UnmanagedInstanceTO convertVmwareInstanceToKVMUsingVDDKOrAfterExportingOVFToConvertLocation(
@@ -2163,7 +2651,9 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         logger.debug("Delegating the conversion of instance {} from VMware to KVM to the host {} after OVF export through ovftool", sourceVM, convertHost);
 
         RemoteInstanceTO remoteInstanceTO = new RemoteInstanceTO(sourceVMwareInstance.getName(), sourceVMwareInstance.getPath(), vcenterHost, vcenterUsername, vcenterPassword, datacenterName, sourceVMwareInstance.getClusterName(), sourceVMwareInstance.getHostName());
-        List<String> destinationStoragePools = selectInstanceConversionStoragePools(convertStoragePools, sourceVMwareInstance.getDisks(), serviceOffering, dataDiskOfferingMap);
+        remoteInstanceTO.setVmwareMoref(sourceVMwareInstance.getVmwareMoref());
+        List<StoragePoolVO> destinationStoragePools = selectInstanceConversionDestinationStoragePools(convertStoragePools, sourceVMwareInstance.getDisks(), serviceOffering, dataDiskOfferingMap);
+        validateStagedImportHostSupport(forceConvertToPool, destinationStoragePools, importHost);
         ConvertInstanceCommand cmd = new ConvertInstanceCommand(remoteInstanceTO,
                 Hypervisor.HypervisorType.KVM, temporaryConvertLocation, null, false, true, sourceVM);
         int timeoutSeconds = UnmanagedVMsManager.ConvertVmwareInstanceToKvmTimeout.value() * 60 * 60;
@@ -2178,9 +2668,27 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             cmd.setExtraParams(extraParams);
         }
         cmd.setUseVddk(useVddk);
+        if (useVddk) {
+            cmd.setVmwareVddkSourceDisks(toVmwareVddkSourceDisks(sourceVMwareInstance.getDisks()));
+        }
+        cmd.setWindowsGuest(isWindowsGuest(sourceVMwareInstance));
         applyVddkOverridesFromDetails(cmd, details);
         return convertAndImportToKVM(cmd, convertHost, importHost, sourceVM,
-                remoteInstanceTO, destinationStoragePools, temporaryConvertLocation, forceConvertToPool);
+                remoteInstanceTO, getStoragePoolUuids(destinationStoragePools), getStoragePoolTypes(destinationStoragePools),
+                temporaryConvertLocation, forceConvertToPool);
+    }
+
+    private List<VmwareVddkSourceDiskTO> toVmwareVddkSourceDisks(List<UnmanagedInstanceTO.Disk> disks) {
+        if (CollectionUtils.isEmpty(disks)) {
+            return Collections.emptyList();
+        }
+        List<VmwareVddkSourceDiskTO> sourceDisks = new ArrayList<>(disks.size());
+        for (int i = 0; i < disks.size(); i++) {
+            UnmanagedInstanceTO.Disk disk = disks.get(i);
+            sourceDisks.add(new VmwareVddkSourceDiskTO(disk.getDiskId(), disk.getImagePath(),
+                    disk.getCapacity() == null ? 0L : disk.getCapacity(), i));
+        }
+        return sourceDisks;
     }
 
     private void applyVddkOverridesFromDetails(ConvertInstanceCommand cmd, Map<String, String> details) {
@@ -2193,27 +2701,74 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         cmd.setVddkThumbprint(StringUtils.trimToNull(details.get(DETAIL_VDDK_THUMBPRINT)));
     }
 
+    /**
+     * Pre-conversion twin of the getRootAndDataDisks() disk-offering requirement:
+     * the same mismatch used to surface only AFTER every byte of the source disks
+     * had been copied and converted. Fail before the conversion starts instead.
+     */
+    protected void checkDataDiskOfferingsBeforeConvertingVmwareInstance(String sourceVMName, UnmanagedInstanceTO sourceVMwareInstance,
+                                                                        Map<String, Long> dataDiskOfferingMap) {
+        int diskCount = sourceVMwareInstance == null || CollectionUtils.isEmpty(sourceVMwareInstance.getDisks()) ?
+                0 : sourceVMwareInstance.getDisks().size();
+        int mappedCount = dataDiskOfferingMap == null ? 0 : dataDiskOfferingMap.size();
+        if (diskCount > 0 && mappedCount != diskCount - 1) {
+            String msg = String.format("Source VM %s has total %d disks for which %d disk offering mappings were provided; %d disk(s) need a disk offering. " +
+                    "%s parameter can be used to provide disk offerings for the data disks", sourceVMName, diskCount, mappedCount, diskCount - 1,
+                    ApiConstants.DATADISK_OFFERING_LIST);
+            logger.error(msg);
+            throw new ServerApiException(ApiErrorCode.PARAM_ERROR, msg);
+        }
+    }
+
+    private void validateDirectVddkImportSourceVm(boolean directBlockVddkImport, String sourceVM,
+                                               UnmanagedInstanceTO sourceVMwareInstance, boolean isClonedInstance) {
+        if (!directBlockVddkImport) {
+            return;
+        }
+        if (isClonedInstance || sourceVMwareInstance == null || sourceVMwareInstance.getPowerState() != UnmanagedInstanceTO.PowerState.PowerOff) {
+            throw Exceptions.cloudRuntimeException("vm.import.convert.vddk.direct.block.vm.not.powered.off",
+                    Map.of("instanceName", sourceVM, "forceConvertToPoolKey", ApiConstants.FORCE_CONVERT_TO_POOL));
+        }
+    }
+
+    protected void validateStagedImportHostSupport(boolean forceConvertToPool, List<StoragePoolVO> destinationStoragePools, HostVO importHost) {
+        if (forceConvertToPool) {
+            return;
+        }
+        if (destinationStoragePools.stream().anyMatch(pool -> pool.getPoolType() == Storage.StoragePoolType.RBD)) {
+            hostDao.loadDetails(importHost);
+            if (!Boolean.parseBoolean(importHost.getDetail(Host.HOST_QEMU_RBD_SUPPORT))) {
+                throw Exceptions.cloudRuntimeException("vm.import.convert.import.host.rbd.not.supported",
+                        Map.of("host", importHost, "capability", Host.HOST_QEMU_RBD_SUPPORT));
+            }
+        }
+        for (StoragePoolVO pool : destinationStoragePools) {
+            if (pool.getPoolType() == Storage.StoragePoolType.Linstor &&
+                    storagePoolHostDao.findByPoolHost(pool.getId(), importHost.getId()) == null) {
+                throw Exceptions.cloudRuntimeException("vm.import.convert.import.host.linstor.pool.not.accessible",
+                        Map.of("host", importHost, "storagePool", pool));
+            }
+        }
+    }
+
     private UnmanagedInstanceTO convertAndImportToKVM(ConvertInstanceCommand convertInstanceCommand, HostVO convertHost, HostVO importHost,
                                                       String sourceVM,
                                                       RemoteInstanceTO remoteInstanceTO,
                                                       List<String> destinationStoragePools,
+                                                      List<Storage.StoragePoolType> destinationStoragePoolTypes,
                                                       DataStoreTO temporaryConvertLocation,
                                                       boolean forceConvertToPool) {
         Answer convertAnswer;
         try {
             convertAnswer = agentManager.send(convertHost.getId(), convertInstanceCommand);
         } catch (AgentUnavailableException | OperationTimedoutException e) {
-            String err = String.format("Could not send the convert instance command to host %s due to: %s",
-                    convertHost, e.getMessage());
-            logger.error(err, e);
-            throw new CloudRuntimeException(err);
+            throw Exceptions.cloudRuntimeException("vm.import.convert.command.send.failed",
+                    Map.of("host", convertHost, "error", StringUtils.defaultString(e.getMessage())));
         }
 
         if (!convertAnswer.getResult()) {
-            String err = String.format("The convert process failed for instance %s from VMware to KVM on host %s: %s",
-                    sourceVM, convertHost, convertAnswer.getDetails());
-            logger.error(err);
-            throw new CloudRuntimeException(err);
+            throw Exceptions.cloudRuntimeException("vm.import.convert.process.failed",
+                    Map.of("instanceName", sourceVM, "host", convertHost, "error", convertAnswer.getDetails()));
         }
 
         boolean cleanupConvertedDisks = false;
@@ -2222,25 +2777,19 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         try {
             convertedDisksPrefix = ((ConvertInstanceAnswer)convertAnswer).getTemporaryConvertUuid();
             ImportConvertedInstanceCommand importCmd = new ImportConvertedInstanceCommand(
-                    remoteInstanceTO, destinationStoragePools, temporaryConvertLocation,
+                    remoteInstanceTO, destinationStoragePools, destinationStoragePoolTypes, temporaryConvertLocation,
                     convertedDisksPrefix, forceConvertToPool);
             importAnswer = agentManager.send(importHost.getId(), importCmd);
 
             if (!importAnswer.getResult()) {
                 cleanupConvertedDisks = true;
-                String err = String.format(
-                        "The import process failed for instance %s from VMware to KVM on host %s: %s",
-                        sourceVM, importHost, importAnswer.getDetails());
-                logger.error(err);
-                throw new CloudRuntimeException(err);
+                throw Exceptions.cloudRuntimeException("vm.import.convert.import.process.failed",
+                        Map.of("instanceName", sourceVM, "host", importHost, "error", StringUtils.defaultString(importAnswer.getDetails())));
             }
         } catch (AgentUnavailableException | OperationTimedoutException e) {
             cleanupConvertedDisks = true;
-            String err = String.format(
-                    "Could not send the import converted instance command to host %s due to: %s",
-                    importHost, e.getMessage());
-            logger.error(err, e);
-            throw new CloudRuntimeException(err);
+            throw Exceptions.cloudRuntimeException("vm.import.convert.import.command.send.failed",
+                    Map.of("host", importHost, "error", StringUtils.defaultString(e.getMessage())), e);
         } finally {
             if (cleanupConvertedDisks) {
                 cleanupConvertedDisks(sourceVM, convertHost, temporaryConvertLocation, convertedDisksPrefix);
@@ -2272,12 +2821,14 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             DataStoreTO temporaryConvertLocation, boolean forceConvertToPool) {
         List<StoragePoolVO> poolsList;
         if (!forceConvertToPool) {
-            Set<StoragePoolVO> pools = new HashSet<>(primaryDataStoreDao.findClusterWideStoragePoolsByHypervisorAndPoolType(destinationCluster.getId(), Hypervisor.HypervisorType.KVM, Storage.StoragePoolType.NetworkFilesystem));
-            pools.addAll(primaryDataStoreDao.findZoneWideStoragePoolsByHypervisorAndPoolType(destinationCluster.getDataCenterId(), Hypervisor.HypervisorType.KVM, Storage.StoragePoolType.NetworkFilesystem));
+            List<StoragePoolVO> pools = new ArrayList<>();
+            for (Storage.StoragePoolType poolType : stagedConversionDestinationPoolTypes) {
+                Set<StoragePoolVO> poolsForType = new HashSet<>(primaryDataStoreDao.findClusterWideStoragePoolsByHypervisorAndPoolType(destinationCluster.getId(), Hypervisor.HypervisorType.KVM, poolType));
+                poolsForType.addAll(primaryDataStoreDao.findZoneWideStoragePoolsByHypervisorAndPoolType(destinationCluster.getDataCenterId(), Hypervisor.HypervisorType.KVM, poolType));
+                pools.addAll(poolsForType);
+            }
             if (pools.isEmpty()) {
-                String msg = String.format("Cannot find suitable storage pools in the cluster %s for the conversion", destinationCluster.getName());
-                logger.error(msg);
-                throw new CloudRuntimeException(msg);
+                throw Exceptions.cloudRuntimeException("vm.import.convert.no.suitable.storage.pools", Map.of("cluster", destinationCluster));
             }
             poolsList = new ArrayList<>(pools);
         } else {
@@ -2288,27 +2839,21 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         if (serviceOffering.getDiskOfferingId() != null) {
             DiskOfferingVO diskOffering = diskOfferingDao.findById(serviceOffering.getDiskOfferingId());
             if (diskOffering == null) {
-                String msg = String.format("Cannot find disk offering with ID %s that belongs to the service offering %s", serviceOffering.getDiskOfferingId(), serviceOffering.getName());
-                logger.error(msg);
-                throw new CloudRuntimeException(msg);
+                throw Exceptions.cloudRuntimeException("vm.import.convert.service.offering.disk.offering.not.found",
+                        Map.of("id", serviceOffering.getDiskOfferingId(), "serviceOffering", serviceOffering));
             }
             if (getStoragePoolWithTags(poolsList, diskOffering.getTags()) == null) {
-                String msg = String.format("Cannot find suitable storage pool for disk offering %s that belongs to the service offering %s", diskOffering.getName(), serviceOffering.getName());
-                logger.error(msg);
-                throw new CloudRuntimeException(msg);
+                throw Exceptions.cloudRuntimeException("vm.import.convert.service.offering.storage.pool.not.found",
+                        Map.of("diskOffering", diskOffering, "serviceOffering", serviceOffering));
             }
         }
         for (Long diskOfferingId : dataDiskOfferingMap.values()) {
             DiskOfferingVO diskOffering = diskOfferingDao.findById(diskOfferingId);
             if (diskOffering == null) {
-                String msg = String.format("Cannot find disk offering with ID %s", diskOfferingId);
-                logger.error(msg);
-                throw new CloudRuntimeException(msg);
+                throw Exceptions.cloudRuntimeException("vm.import.convert.data.disk.offering.not.found", Map.of("id", diskOfferingId));
             }
             if (getStoragePoolWithTags(poolsList, diskOffering.getTags()) == null) {
-                String msg = String.format("Cannot find suitable storage pool for disk offering %s", diskOffering.getName());
-                logger.error(msg);
-                throw new CloudRuntimeException(msg);
+                throw Exceptions.cloudRuntimeException("vm.import.convert.data.disk.storage.pool.not.found", Map.of("diskOffering", diskOffering));
             }
         }
 
@@ -2331,7 +2876,14 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             List<StoragePoolVO> pools, List<UnmanagedInstanceTO.Disk> disks,
             ServiceOfferingVO serviceOffering, Map<String, Long> dataDiskOfferingMap
     ) {
-        List<String> storagePools = new ArrayList<>(disks.size());
+        return getStoragePoolUuids(selectInstanceConversionDestinationStoragePools(pools, disks, serviceOffering, dataDiskOfferingMap));
+    }
+
+    private List<StoragePoolVO> selectInstanceConversionDestinationStoragePools(
+            List<StoragePoolVO> pools, List<UnmanagedInstanceTO.Disk> disks,
+            ServiceOfferingVO serviceOffering, Map<String, Long> dataDiskOfferingMap
+    ) {
+        List<StoragePoolVO> storagePools = new ArrayList<>(disks.size());
         Set<String> dataDiskIds = dataDiskOfferingMap.keySet();
         for (UnmanagedInstanceTO.Disk disk : disks) {
             Long diskOfferingId = null;
@@ -2343,45 +2895,53 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
             //TODO: Choose pools by capacity
             if (diskOfferingId == null) {
-                storagePools.add(pools.get(0).getUuid());
+                storagePools.add(pools.get(0));
             } else {
                 DiskOfferingVO diskOffering = diskOfferingDao.findById(diskOfferingId);
                 StoragePoolVO pool = getStoragePoolWithTags(pools, diskOffering.getTags());
-                storagePools.add(pool.getUuid());
+                storagePools.add(pool);
             }
         }
         return storagePools;
     }
 
-    private void logFailureAndThrowException(String msg) {
-        logger.error(msg);
-        throw new CloudRuntimeException(msg);
+    private List<String> getStoragePoolUuids(List<StoragePoolVO> pools) {
+        return pools.stream().map(StoragePoolVO::getUuid).collect(Collectors.toList());
+    }
+
+    private List<Storage.StoragePoolType> getStoragePoolTypes(List<StoragePoolVO> pools) {
+        return pools.stream().map(StoragePoolVO::getPoolType).collect(Collectors.toList());
+    }
+
+    private void logFailureAndThrowException(String errorKey, Map<String, Object> metadata) {
+        CloudRuntimeException ex = Exceptions.cloudRuntimeException(errorKey, metadata);
+        logger.error(ex.getMessage());
+        throw ex;
     }
 
     private void checkBeforeSelectingTemporaryConversionStoragePool(StoragePoolVO selectedStoragePool, Long convertStoragePoolId, Cluster destinationCluster, HostVO convertHost) {
         if (selectedStoragePool == null) {
-            logFailureAndThrowException(String.format("Cannot find a storage pool with ID %s", convertStoragePoolId));
+            logFailureAndThrowException("vm.import.convert.storage.pool.not.found", Map.of("id", convertStoragePoolId));
         }
         if ((selectedStoragePool.getScope() == ScopeType.CLUSTER && selectedStoragePool.getClusterId() != destinationCluster.getId()) ||
                 (selectedStoragePool.getScope() == ScopeType.ZONE && selectedStoragePool.getDataCenterId() != destinationCluster.getDataCenterId())) {
-            logFailureAndThrowException(String.format("Cannot use the storage pool %s for the instance conversion as " +
-                    "it is not in the scope of the cluster %s", selectedStoragePool.getName(), destinationCluster.getName()));
+            logFailureAndThrowException("vm.import.convert.storage.pool.scope.mismatch",
+                    Map.of("pool", selectedStoragePool, "cluster", destinationCluster));
         }
         if (convertHost != null && selectedStoragePool.getScope() == ScopeType.CLUSTER && !selectedStoragePool.getClusterId().equals(convertHost.getClusterId())) {
-            logFailureAndThrowException(String.format("Cannot use the storage pool %s for the instance conversion as " +
-                    "the host %s for conversion is in a different cluster", selectedStoragePool.getName(), convertHost.getName()));
+            logFailureAndThrowException("vm.import.convert.storage.pool.host.cluster.mismatch",
+                    Map.of("pool", selectedStoragePool, "host", convertHost));
         }
     }
 
     private DataStoreTO getImageStoreOnDestinationZoneForTemporaryConversion(Cluster destinationCluster, boolean forceConvertToPool) {
         if (forceConvertToPool) {
-            logFailureAndThrowException("Please select a primary storage pool when the parameter forceconverttopool is set to true");
+            logFailureAndThrowException("vm.import.convert.force.pool.required", Collections.emptyMap());
         }
         long zoneId = destinationCluster.getDataCenterId();
         ImageStoreVO imageStore = imageStoreDao.findOneByZoneAndProtocol(zoneId, "nfs");
         if (imageStore == null) {
-            logFailureAndThrowException(String.format("Could not find an NFS secondary storage pool on zone %s to use as a temporary location " +
-                    "for instance conversion", zoneId));
+            logFailureAndThrowException("vm.import.convert.temp.storage.not.found", Map.of("zoneId", zoneId));
         }
         DataStore dataStore = dataStoreManager.getDataStore(imageStore.getId(), DataStoreRole.Image);
         return dataStore.getTO();
@@ -2391,12 +2951,10 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         if (selectedStoragePool.getScope() == ScopeType.HOST && (ObjectUtils.anyNull(convertHost, importHost) ||
                 ObjectUtils.allNotNull(convertHost, importHost) && convertHost.getId() != importHost.getId() ||
                 !forceConvertToPool) ) {
-            logFailureAndThrowException("Please select the same host as convert and importing host and " +
-                    "set forceconvertopool to true to use a local storage pool for conversion");
+            logFailureAndThrowException("vm.import.convert.temp.pool.same.host.required", Collections.emptyMap());
         }
         if (!forceConvertToPool && selectedStoragePool.getPoolType() != Storage.StoragePoolType.NetworkFilesystem) {
-            logFailureAndThrowException(String.format("The storage pool %s is not supported for temporary conversion location," +
-                    "only NFS storage pools are supported when forceconverttopool is set to false", selectedStoragePool.getName()));
+            logFailureAndThrowException("vm.import.convert.temp.pool.nfs.required", Map.of("pool", selectedStoragePool));
         }
     }
 
@@ -2453,18 +3011,15 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
      */
     void performUnmanageVMInstancePrechecks(VMInstanceVO vmVO) {
         if (hasVolumeSnapshotsPriorToUnmanageVM(vmVO)) {
-            throw new UnsupportedServiceException("Cannot unmanage VM with id = " + vmVO.getUuid() +
-                    " as there are volume snapshots for its volume(s). Please remove snapshots before unmanaging.");
+            throw Exceptions.unsupportedServiceException("vm.unmanage.volume.snapshots.exist", Map.of("instance", vmVO));
         }
 
         if (hasISOAttached(vmVO)) {
-            throw new UnsupportedServiceException("Cannot unmanage VM with id = " + vmVO.getUuid() +
-                    " as there is an ISO attached. Please detach ISO before unmanaging.");
+            throw Exceptions.unsupportedServiceException("vm.unmanage.iso.attached", Map.of("instance", vmVO));
         }
 
         if (userVmManager.isVMPartOfAnyCKSCluster(vmVO)) {
-            throw new UnsupportedServiceException("Cannot unmanage VM with id = " + vmVO.getUuid() +
-                    " as it belongs to a CKS cluster. Please remove the VM from the CKS cluster before unmanaging.");
+            throw Exceptions.unsupportedServiceException("vm.unmanage.cks.not.supported", Map.of("instance", vmVO));
         }
     }
 
@@ -2486,7 +3041,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
     private boolean hasISOAttached(VMInstanceVO vmVO) {
         UserVmVO userVM = userVmDao.findById(vmVO.getId());
         if (userVM == null) {
-            throw new InvalidParameterValueException("Could not find user VM with ID = " + vmVO.getUuid());
+            throw Exceptions.invalidParameterValueException("vm.unmanage.user.vm.not.found", Map.of("id", vmVO.getUuid()));
         }
         return userVM.getIsoId() != null;
     }
@@ -2509,7 +3064,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         }
 
         if (hostId == null) {
-            throw new CloudRuntimeException(String.format("Cannot find a host to verify if the VM [%s] exists. Thus we are unable to unmanage it.", vmVO.getUuid()));
+            throw Exceptions.cloudRuntimeException("vm.unmanage.host.not.found", Map.of("instance", vmVO));
         }
         return hostId;
     }
@@ -2519,26 +3074,26 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
     public Pair<Boolean, String> unmanageVMInstance(long vmId, Long paramHostId, boolean isForced) {
         VMInstanceVO vmVO = vmDao.findById(vmId);
         if (vmVO == null || vmVO.getRemoved() != null) {
-            throw new InvalidParameterValueException("Could not find VM to unmanage, it is either removed or not existing VM");
+            throw Exceptions.invalidParameterValueException("vm.unmanage.vm.not.found");
         } else if (vmVO.getState() != VirtualMachine.State.Running && vmVO.getState() != VirtualMachine.State.Stopped) {
-            throw new InvalidParameterValueException("VM with id = " + vmVO.getUuid() + " must be running or stopped to be unmanaged");
+            throw Exceptions.invalidParameterValueException("vm.unmanage.vm.invalid.state", Map.of("instance", vmVO, "state", vmVO.getState()));
         } else if (!UnmanagedVMsManager.isSupported(vmVO.getHypervisorType())) {
-            throw new UnsupportedServiceException("Unmanage VM is currently not allowed for hypervisor " +
-                    vmVO.getHypervisorType().toString());
+            throw Exceptions.unsupportedServiceException("vm.unmanage.hypervisor.not.supported",
+                    Map.of("instance", vmVO, "hypervisorType", vmVO.getHypervisorType().toString()));
         } else if (vmVO.getType() != VirtualMachine.Type.User) {
-            throw new UnsupportedServiceException("Unmanage VM is currently allowed for guest VMs only");
+            throw Exceptions.unsupportedServiceException("vm.unmanage.guest.vm.only");
         } else if (paramHostId != null &&
                 (vmVO.getHypervisorType() != Hypervisor.HypervisorType.KVM || vmVO.getState() != VirtualMachine.State.Stopped)) {
-            throw new UnsupportedServiceException("Param hostid is only supported for KVM hypervisor for stopped Instances.");
+            throw Exceptions.unsupportedServiceException("vm.unmanage.hostid.kvm.stopped.only");
         } else if (!isForced && vmVO.getHypervisorType() == Hypervisor.HypervisorType.KVM
                 && vmInstanceDetailsDao.findDetail(vmId, VmDetailConstants.CONFIG_DRIVE_LOCATION) != null) {
-            throw new UnsupportedServiceException("Config drive is attached to Instance, use forced param true from API to unmanage it.");
+            throw Exceptions.unsupportedServiceException("vm.unmanage.config.drive.attached");
         }
 
         if (vmVO.getType().equals(VirtualMachine.Type.User)) {
             UserVmVO userVm = userVmDao.findById(vmId);
             if (UserVmManager.SHAREDFSVM.equals(userVm.getUserVmType())) {
-                throw new InvalidParameterValueException("Operation not supported on Shared FileSystem Instance");
+                throw Exceptions.invalidParameterValueException("vm.unmanage.sharedfs.not.supported", Map.of("instance", userVm));
             }
         }
 
@@ -2549,7 +3104,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         String instanceName = vmVO.getInstanceName();
 
         if (!isKvmVmStopped && !existsVMToUnmanage(instanceName, hostId)) {
-            throw new CloudRuntimeException(String.format("VM %s is not found in the hypervisor", vmVO));
+            throw Exceptions.cloudRuntimeException("vm.unmanage.vm.not.found.hypervisor", Map.of("instance", vmVO));
         }
 
         return userVmManager.unmanageUserVM(vmId, paramHostId);
@@ -2563,7 +3118,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         command.setInstanceName(instanceName);
         Answer ans = agentManager.easySend(hostId, command);
         if (!(ans instanceof PrepareUnmanageVMInstanceAnswer)) {
-            throw new CloudRuntimeException(String.format("Error communicating with host %s", hostDao.findById(hostId)));
+            throw Exceptions.cloudRuntimeException("vm.unmanage.host.communication.failed", Map.of("host", hostDao.findById(hostId)));
         }
         PrepareUnmanageVMInstanceAnswer answer = (PrepareUnmanageVMInstanceAnswer) ans;
         if (!answer.getResult()) {
@@ -2575,24 +3130,24 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
     private UserVmResponse importKvmInstance(ImportVmCmd cmd) {
         final Account caller = CallContext.current().getCallingAccount();
         if (caller.getType() != Account.Type.ADMIN) {
-            throw new PermissionDeniedException(String.format("Cannot perform this operation, Calling account is not root admin: %s", caller.getUuid()));
+            throw Exceptions.permissionDeniedException("vm.import.permission.denied", Map.of("caller", caller));
         }
         final Long zoneId = cmd.getZoneId();
         final DataCenterVO zone = dataCenterDao.findById(zoneId);
         if (zone == null) {
-            throw new InvalidParameterValueException("Please specify a valid zone.");
+            throw Exceptions.invalidParameterValueException("vm.import.zone.invalid");
         }
         final String hypervisorType = cmd.getHypervisor();
         if (!Hypervisor.HypervisorType.KVM.toString().equalsIgnoreCase(hypervisorType)) {
-            throw new InvalidParameterValueException(String.format("VM import is currently not supported for hypervisor: %s", hypervisorType));
+            throw Exceptions.invalidParameterValueException("vm.import.kvm.hypervisor.not.supported", Map.of("hypervisor", hypervisorType));
         }
 
         final String instanceName = cmd.getName();
         if (StringUtils.isEmpty(instanceName)) {
-            throw new InvalidParameterValueException(String.format("Instance name cannot be empty"));
+            throw Exceptions.invalidParameterValueException("vm.import.instance.name.empty");
         }
         if (cmd.getDomainId() != null && StringUtils.isEmpty(cmd.getAccountName())) {
-            throw new InvalidParameterValueException("domainid parameter must be specified with account parameter");
+            throw Exceptions.invalidParameterValueException("vm.import.kvm.domain.account.required");
         }
         final Account owner = accountService.getActiveAccountById(cmd.getEntityOwnerId());
         long userId = CallContext.current().getCallingUserId();
@@ -2603,11 +3158,11 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         VMTemplateVO template = getTemplateForImportInstance(cmd.getTemplateId(), Hypervisor.HypervisorType.KVM);
         final Long serviceOfferingId = cmd.getServiceOfferingId();
         if (serviceOfferingId == null) {
-            throw new InvalidParameterValueException(String.format("Service offering ID cannot be null"));
+            throw Exceptions.invalidParameterValueException("vm.import.service.offering.id.null");
         }
         final ServiceOfferingVO serviceOffering = serviceOfferingDao.findById(serviceOfferingId);
         if (serviceOffering == null) {
-            throw new InvalidParameterValueException(String.format("Service offering ID: %d cannot be found", serviceOfferingId));
+            throw Exceptions.invalidParameterValueException("vm.import.service.offering.id.not.found", Map.of("id", serviceOfferingId));
         }
         accountService.checkAccess(owner, serviceOffering, zone);
         String displayName = cmd.getDisplayName();
@@ -2617,13 +3172,12 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         String hostName = cmd.getHostName();
         if (StringUtils.isEmpty(hostName)) {
             if (!NetUtils.verifyDomainNameLabel(instanceName, true)) {
-                throw new InvalidParameterValueException(String.format("Please provide hostname for the VM. VM name contains unsupported characters for it to be used as hostname"));
+                throw Exceptions.invalidParameterValueException("vm.import.kvm.hostname.invalid.chars", Map.of("hostname", instanceName));
             }
             hostName = instanceName;
         }
         if (!NetUtils.verifyDomainNameLabel(hostName, true)) {
-            throw new InvalidParameterValueException("Invalid VM hostname. VM hostname can contain ASCII letters 'a' through 'z', the digits '0' through '9', "
-                    + "and the hyphen ('-'), must be between 1 and 63 characters long, and can't start or end with \"-\" and can't start with digit");
+            throw Exceptions.invalidParameterValueException("vm.import.hostname.invalid", Map.of("instanceName", instanceName, "hostname", hostName));
         }
 
         final Map<String, Long> nicNetworkMap = cmd.getNicNetworkList();
@@ -2642,56 +3196,71 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         UnmanagedInstanceTO unmanagedInstanceTO = null;
         if (ImportSource.EXTERNAL == importSource) {
             if (StringUtils.isBlank(cmd.getUsername())) {
-                throw new InvalidParameterValueException("Username need to be provided.");
+                throw Exceptions.invalidParameterValueException("vm.import.kvm.username.required");
             }
 
             HashMap<String, UnmanagedInstanceTO> instancesMap = getRemoteVmsOnKVMHost(zoneId, remoteUrl, cmd.getUsername(), cmd.getPassword());
             unmanagedInstanceTO = instancesMap.get(cmd.getName());
             if (unmanagedInstanceTO == null) {
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("VM with name: %s not found on remote host %s", instanceName, remoteUrl));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.kvm.remote.vm.not.found", Map.of("instanceName", instanceName, "host", remoteUrl));
             }
         }
 
         if (ImportSource.SHARED == importSource || ImportSource.LOCAL == importSource) {
             if (diskPath == null) {
-                throw new InvalidParameterValueException("Disk Path is required for Import from shared/local storage");
+                throw Exceptions.invalidParameterValueException("vm.import.kvm.disk.path.required");
+            }
+
+            if (MapUtils.isNotEmpty(dataDiskOfferingMap)) {
+                // The shared/local path only ever adopts the single root disk; silently accepting
+                // the parameter would let callers believe their data disks were imported.
+                throw Exceptions.invalidParameterValueException("vm.import.kvm.datadiskofferinglist.not.supported",
+                        Map.of("dataDiskOfferingListKey", ApiConstants.DATADISK_OFFERING_LIST));
             }
 
             if (networkId == null) {
-                throw new InvalidParameterValueException("Network is required for Import from shared/local storage");
+                throw Exceptions.invalidParameterValueException("vm.import.kvm.network.required");
             }
 
             if (poolId == null) {
-                throw new InvalidParameterValueException("Storage Pool is required for Import from shared/local storage");
+                throw Exceptions.invalidParameterValueException("vm.import.kvm.storage.pool.required");
             }
 
             StoragePool storagePool = primaryDataStoreDao.findById(poolId);
             if (storagePool == null) {
-                throw new InvalidParameterValueException("Storage Pool not found");
+                throw Exceptions.invalidParameterValueException("vm.import.kvm.storage.pool.not.found");
             }
 
             if (volumeDao.findByPoolIdAndPath(poolId, diskPath) != null) {
-                throw new InvalidParameterValueException("Disk image is already in use");
+                throw Exceptions.invalidParameterValueException("vm.import.kvm.disk.in.use", Map.of("disk", diskPath));
+            }
+
+            validateStorageVolumeForImport(storagePool, diskPath);
+
+            // A host the planner is pinned to must be able to see the pool, otherwise the volume check
+            // runs on a host that cannot reach the image and reports it as missing.
+            if (ImportSource.SHARED == importSource && hostId != null && storagePoolHostDao.findByPoolHost(poolId, hostId) == null) {
+                throw Exceptions.invalidParameterValueException("vm.import.kvm.host.cannot.access.storage.pool", Map.of("storagePool", storagePool));
             }
 
             DiskOffering diskOffering = diskOfferingDao.findById(serviceOffering.getDiskOfferingId());
 
             if (diskOffering != null && !storagePoolSupportsDiskOffering(storagePool, diskOffering)) {
-                throw new InvalidParameterValueException(String.format("Service offering: %s storage tags are not compatible with selected storage pool: %s", serviceOffering.getUuid(), storagePool.getUuid()));
+                throw Exceptions.invalidParameterValueException("vm.import.kvm.offering.pool.incompatible", Map.of("offering", serviceOffering.getUuid(), "pool", storagePool.getUuid()));
             }
         }
 
         if (ImportSource.LOCAL == importSource) {
             if (hostId == null) {
-                throw new InvalidParameterValueException("Host is required for Import from local storage");
+                throw Exceptions.invalidParameterValueException("vm.import.kvm.host.required");
             }
 
             if (hostDao.findById(hostId) == null) {
-                throw new InvalidParameterValueException("Host not found");
+                throw Exceptions.invalidParameterValueException("vm.import.kvm.host.not.found");
             }
 
             if(storagePoolHostDao.findByPoolHost(poolId, hostId) == null) {
-                throw new InvalidParameterValueException("Specified Local Storage Pool not found on Host");
+                throw Exceptions.invalidParameterValueException("vm.import.kvm.local.pool.not.found");
             }
         }
 
@@ -2722,11 +3291,11 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
         } catch (ResourceAllocationException e) {
             logger.error(String.format("VM resource allocation error for account: %s", owner.getUuid()), e);
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("VM resource allocation error for account: %s. %s", owner.getUuid(), StringUtils.defaultString(e.getMessage())));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.vm.allocation.error", Map.of("owner", owner.getUuid(), "error", StringUtils.defaultString(e.getMessage())));
         }
 
         if (userVm == null) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Failed to import Vm with name: %s ", instanceName));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.vm.create.failed", Map.of("instanceName", instanceName));
         }
 
         CallContext.current().setEventResourceId(userVm.getId());
@@ -2746,15 +3315,15 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         List<UnmanagedInstanceTO.Disk> unmanagedInstanceDisks = unmanagedInstance.getDisks();
 
         if (CollectionUtils.isEmpty(unmanagedInstanceDisks)) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("No attached disks found for the unmanaged VM: %s", instanceName));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.no.disks.found", Map.of("instanceName", instanceName));
         }
 
         DiskOfferingVO diskOffering = diskOfferingDao.findById(serviceOffering.getDiskOfferingId());
-        Pair<UnmanagedInstanceTO.Disk, List<UnmanagedInstanceTO.Disk>> rootAndDataDisksPair = getRootAndDataDisks(unmanagedInstanceDisks, dataDiskOfferingMap);
+        Pair<UnmanagedInstanceTO.Disk, List<UnmanagedInstanceTO.Disk>> rootAndDataDisksPair = getRootAndDataDisks(instanceName, unmanagedInstanceDisks, dataDiskOfferingMap);
         final UnmanagedInstanceTO.Disk rootDisk = rootAndDataDisksPair.first();
         final List<UnmanagedInstanceTO.Disk> dataDisks = rootAndDataDisksPair.second();
         if (rootDisk == null || StringUtils.isEmpty(rootDisk.getController())) {
-            throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("VM import failed. Unable to retrieve root disk details for VM: %s ", instanceName));
+            throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.root.disk.not.found", Map.of("instanceName", instanceName));
         }
         allDetails.put(VmDetailConstants.ROOT_DISK_CONTROLLER, rootDisk.getController());
 
@@ -2781,7 +3350,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 throw new ServerApiException(ApiErrorCode.INSUFFICIENT_CAPACITY_ERROR, ice.getMessage());
             }
             if (userVm == null) {
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Failed to import vm name: %s", instanceName));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.vm.create.failed", Map.of("instanceName", instanceName));
             }
             String rootVolumeName = String.format("ROOT-%s", userVm.getId());
             DiskProfile diskProfile = volumeManager.allocateRawVolume(Volume.Type.ROOT, rootVolumeName, diskOffering, null, null, null, userVm, template, owner, null, null, false);
@@ -2805,10 +3374,10 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             } catch (Exception e) {
                 logger.warn("Import failed for Vm: {} while finding deployment destination", userVm, e);
                 cleanupFailedImportVM(userVm);
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Import failed for Vm: %s while finding deployment destination", userVm.getInstanceName()));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.kvm.deployment.destination.error", Map.of("instanceName", userVm.getInstanceName()));
             }
             if(dest == null) {
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Import failed for Vm: %s. Suitable deployment destination not found", userVm.getInstanceName()));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.kvm.deployment.destination.not.found", Map.of("instanceName", userVm.getInstanceName()));
             }
 
             List<Pair<DiskProfile, StoragePool>> diskProfileStoragePoolList = new ArrayList<>();
@@ -2816,7 +3385,8 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 diskProfileStoragePoolList.add(importExternalDisk(rootDisk, userVm, dest, diskOffering, Volume.Type.ROOT,
                         template, null, remoteUrl, username, password, tmpPath, diskProfile));
 
-                long deviceId = 1L;
+                Set<Long> reservedDeviceIds = getReservedDeviceIds(userVm);
+                long deviceId = getNextDeviceId(0L, reservedDeviceIds);
                 diskSeq = 0;
                 for (UnmanagedInstanceTO.Disk disk : dataDisks) {
                     DiskProfile dataDiskProfile = dataDiskProfiles[diskSeq++];
@@ -2824,12 +3394,12 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
                     diskProfileStoragePoolList.add(importExternalDisk(disk, userVm, dest, offering, Volume.Type.DATADISK,
                             template, deviceId, remoteUrl, username, password, tmpPath, dataDiskProfile));
-                    deviceId++;
+                    deviceId = getNextDeviceId(deviceId, reservedDeviceIds);
                 }
             } catch (Exception e) {
                 logger.error(String.format("Failed to import volumes while importing vm: %s", instanceName), e);
                 cleanupFailedImportVM(userVm);
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Failed to import volumes while importing vm: %s. %s", instanceName, StringUtils.defaultString(e.getMessage())));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.volumes.failed", Map.of("instanceName", instanceName, "error", StringUtils.defaultString(e.getMessage())));
             }
             try {
                 int nicIndex = 0;
@@ -2842,7 +3412,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             } catch (Exception e) {
                 logger.error(String.format("Failed to import NICs while importing vm: %s", instanceName), e);
                 cleanupFailedImportVM(userVm);
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Failed to import NICs while importing vm: %s. %s", instanceName, StringUtils.defaultString(e.getMessage())));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.nics.failed", Map.of("instanceName", instanceName, "error", StringUtils.defaultString(e.getMessage())));
             }
             publishVMUsageUpdateResourceCount(userVm, dummyOffering, template);
             return userVm;
@@ -2856,7 +3426,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                                                                    List<UnmanagedInstanceTO.Disk> dataDisks, DiskOfferingVO rootDiskOffering,
                                                                    Map<String, Long> dataDiskOfferingMap, List<Reserver> reservations) throws ResourceAllocationException {
         if (rootDisk.getCapacity() == null || rootDisk.getCapacity() == 0) {
-            throw new InvalidParameterValueException(String.format("Root disk ID: %s size is invalid", rootDisk.getDiskId()));
+            throw Exceptions.invalidParameterValueException("vm.import.root.disk.size.invalid", Map.of("id", rootDisk.getDiskId()));
         }
         resourceLimitService.checkVolumeResourceLimit(owner, true, rootDisk.getCapacity(), rootDiskOffering, reservations);
 
@@ -2865,7 +3435,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         }
         for (UnmanagedInstanceTO.Disk disk : dataDisks) {
             if (disk.getCapacity() == null || disk.getCapacity() == 0) {
-                throw new InvalidParameterValueException(String.format("Data disk ID: %s size is invalid", disk.getDiskId()));
+                throw Exceptions.invalidParameterValueException("vm.import.data.disk.size.invalid", Map.of("id", disk.getDiskId()));
             }
             DiskOffering offering = diskOfferingDao.findById(dataDiskOfferingMap.get(disk.getDiskId()));
             resourceLimitService.checkVolumeResourceLimit(owner, true, disk.getCapacity(), offering, reservations);
@@ -2885,7 +3455,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
         NetworkVO network = networkDao.findById(networkId);
         if (network == null) {
-            throw new InvalidParameterValueException("Unable to find network by id " + networkId);
+            throw Exceptions.invalidParameterValueException("vm.import.kvm.network.by.id.not.found", Map.of("id", networkId));
         }
 
         networkModel.checkNetworkPermissions(owner, network);
@@ -2893,15 +3463,14 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         // don't allow to use system networks
         NetworkOffering networkOffering = entityMgr.findById(NetworkOffering.class, network.getNetworkOfferingId());
         if (networkOffering.isSystemOnly()) {
-            throw new InvalidParameterValueException("Network id=" + networkId + " is system only and can't be used for vm deployment");
+            throw Exceptions.invalidParameterValueException("vm.import.kvm.network.system.only", Map.of("id", networkId));
         }
 
         LinkedHashMap<String, List<NicProfile>> networkNicMap = new LinkedHashMap<>();
 
         if ((network.getDataCenterId() != zone.getId())) {
             if (!network.isStrechedL2Network()) {
-                throw new InvalidParameterValueException("Network id=" + network.getId() +
-                        " doesn't belong to zone " + zone.getId());
+                throw Exceptions.invalidParameterValueException("vm.import.kvm.network.zone.mismatch", Map.of("id", network.getId(), "zone", zone.getId()));
             }
         }
 
@@ -2934,7 +3503,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                     Hypervisor.HypervisorType.KVM, allDetails, powerState, networkNicMap);
 
             if (userVm == null) {
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Failed to import vm name: %s", instanceName));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.vm.create.failed", Map.of("instanceName", instanceName));
             }
 
             DiskOfferingVO diskOffering = diskOfferingDao.findById(serviceOffering.getDiskOfferingId());
@@ -2950,22 +3519,39 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             ServiceOfferingVO dummyOffering = serviceOfferingDao.findById(userVm.getId(), serviceOffering.getId());
             profile.setServiceOffering(dummyOffering);
             DeploymentPlanner.ExcludeList excludeList = new DeploymentPlanner.ExcludeList();
-            final DataCenterDeployment plan = new DataCenterDeployment(zone.getId(), null, null, hostId, poolId, null);
+            // Confine the plan to the pod and cluster of the pool the caller asked for. Otherwise the
+            // planner is free to pick a host in another cluster that cannot see the pool, and the volume
+            // check then runs against whichever pool that cluster does have. Both are null for a zone
+            // wide pool, which every host can see.
+            StoragePoolVO importStoragePool = primaryDataStoreDao.findById(poolId);
+            if (importStoragePool == null) {
+                cleanupFailedImportVM(userVm);
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.kvm.storage.pool.id.not.found",
+                        Map.of("instanceName", userVm.getInstanceName(), "storagePoolId", poolId));
+            }
+            final DataCenterDeployment plan = new DataCenterDeployment(zone.getId(), importStoragePool.getPodId(),
+                    importStoragePool.getClusterId(), hostId, poolId, null);
             DeployDestination dest = null;
             try {
                 dest = deploymentPlanningManager.planDeployment(profile, plan, excludeList, null);
             } catch (Exception e) {
                 logger.warn("Import failed for Vm: {} while finding deployment destination", userVm, e);
                 cleanupFailedImportVM(userVm);
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Import failed for Vm: %s while finding deployment destination", userVm.getInstanceName()));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.kvm.deployment.destination.error", Map.of("instanceName", userVm.getInstanceName()));
             }
             if(dest == null) {
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Import failed for Vm: %s. Suitable deployment destination not found", userVm.getInstanceName()));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.kvm.deployment.destination.not.found", Map.of("instanceName", userVm.getInstanceName()));
             }
 
             Map<Volume, StoragePool> storage = dest.getStorageForDisks();
             Volume volume = volumeDao.findById(diskProfile.getVolumeId());
             StoragePool storagePool = storage.get(volume);
+            try {
+                validateStorageVolumeForImport(storagePool, diskPath);
+            } catch (RuntimeException e) {
+                cleanupFailedImportVM(userVm);
+                throw e;
+            }
             CheckVolumeCommand checkVolumeCommand = new CheckVolumeCommand();
             checkVolumeCommand.setSrcFile(diskPath);
             StorageFilerTO storageTO = new StorageFilerTO(storagePool);
@@ -2973,20 +3559,19 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             Answer answer = agentManager.easySend(dest.getHost().getId(), checkVolumeCommand);
             if (!(answer instanceof CheckVolumeAnswer)) {
                 cleanupFailedImportVM(userVm);
-                throw new CloudRuntimeException("Disk not found or is invalid");
+                throw Exceptions.cloudRuntimeException("vm.import.kvm.disk.invalid", Map.of("instanceName", userVm.getInstanceName()));
             }
             CheckVolumeAnswer checkVolumeAnswer = (CheckVolumeAnswer) answer;
+
+            Pair<Map<VolumeOnStorageTO.Detail, String>, Long> volumeDetailsAndSize;
             try {
-                checkVolume(checkVolumeAnswer.getVolumeDetails());
+                volumeDetailsAndSize = getVolumeDetailsAndSize(storagePool, diskPath, dest.getHost().getId());
             } catch (CloudRuntimeException e) {
                 cleanupFailedImportVM(userVm);
                 throw e;
             }
-            if (!checkVolumeAnswer.getResult()) {
-                cleanupFailedImportVM(userVm);
-                throw new CloudRuntimeException("Disk not found or is invalid");
-            }
-            diskProfile.setSize(checkVolumeAnswer.getSize());
+            Map<VolumeOnStorageTO.Detail, String> volumeDetails = volumeDetailsAndSize.first();
+            diskProfile.setSize(volumeDetailsAndSize.second());
 
             CheckedReservation primaryStorageReservation = new CheckedReservation(owner, Resource.ResourceType.primary_storage, resourceLimitStorageTags,
                     CollectionUtils.isNotEmpty(resourceLimitStorageTags) ? diskProfile.getSize() : 0L, reservationDao, resourceLimitService);
@@ -2995,17 +3580,22 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             List<Pair<DiskProfile, StoragePool>> diskProfileStoragePoolList = new ArrayList<>();
             try {
                 long deviceId = 1L;
+                Storage.ImageFormat diskFormat = getImageFormatFromVolumeDetails(volumeDetails);
+                if (storagePool.getPoolType() == Storage.StoragePoolType.StorPool) {
+                    diskFormat = Storage.ImageFormat.QCOW2;
+                }
                 if(ImportSource.SHARED == importSource) {
                     diskProfileStoragePoolList.add(importKVMSharedDisk(userVm, diskOffering, Volume.Type.ROOT,
-                            template, deviceId, poolId, diskPath, diskProfile));
+                            template, deviceId, poolId, diskPath, diskProfile, diskFormat));
                 } else if(ImportSource.LOCAL == importSource) {
                     diskProfileStoragePoolList.add(importKVMLocalDisk(userVm, diskOffering, Volume.Type.ROOT,
-                            template, deviceId, hostId, diskPath, diskProfile));
+                            template, deviceId, hostId, diskPath, diskProfile, diskFormat));
                 }
             } catch (Exception e) {
                 logger.error(String.format("Failed to import volumes while importing vm: %s", instanceName), e);
                 cleanupFailedImportVM(userVm);
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Failed to import volumes while importing vm: %s. %s", instanceName, StringUtils.defaultString(e.getMessage())));
+                throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.volumes.failed",
+                        Map.of("instanceName", instanceName, "error", StringUtils.defaultString(e.getMessage())));
             }
             networkOrchestrationService.importNic(macAddress, 0, network, true, userVm, requestedIpPair, zone, true);
             publishVMUsageUpdateResourceCount(userVm, dummyOffering, template);
@@ -3013,7 +3603,9 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
         } catch (InsufficientCapacityException ice) { // This will be thrown by com.cloud.vm.UserVmService.importVM
             logger.error(String.format("Failed to import vm name: %s", instanceName), ice);
-            throw new ServerApiException(ApiErrorCode.INSUFFICIENT_CAPACITY_ERROR, ice.getMessage());
+            throw Exceptions.serverApiException(ApiErrorCode.INSUFFICIENT_CAPACITY_ERROR,
+                    "vm.import.insufficient.capacity.error",
+                    Map.of("instanceName", instanceName, "error", ice.getMessage()));
         } catch (ResourceAllocationException e) {
             cleanupFailedImportVM(userVm);
             throw e;
@@ -3048,13 +3640,59 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
     protected Integer getDetailAsInteger(String key, Map<String, String> details) {
         String detail = details.get(key);
         if (detail == null) {
-            throw new InvalidParameterValueException(String.format("Detail '%s' must be provided.", key));
+            throw Exceptions.invalidParameterValueException("vm.import.kvm.detail.missing", Map.of("key", key));
         }
         try {
             return Integer.valueOf(detail);
         } catch (NumberFormatException e) {
-            throw new InvalidParameterValueException(String.format("Please provide a valid integer value for detail '%s'.", key));
+            throw Exceptions.invalidParameterValueException("vm.import.kvm.detail.invalid", Map.of("key", key));
         }
+    }
+
+    /**
+     * @return null if the pool's storage driver does not support enumerating its own volumes
+     * (the caller should fall back to a host agent command), otherwise the (possibly empty)
+     * list of volumes the driver found at volumePath.
+     */
+    private List<VolumeOnStorageTO> listVolumesForImportFromDriver(StoragePool pool, String volumePath) {
+        DataStore dataStore = dataStoreManager.getPrimaryDataStore(pool.getId());
+        if (dataStore == null || !(dataStore.getDriver() instanceof PrimaryDataStoreDriver)) {
+            return null;
+        }
+        return ((PrimaryDataStoreDriver) dataStore.getDriver()).listVolumesForImport(pool, volumePath, null, false);
+    }
+
+    /**
+     * Retrieves the details and the virtual size of the disk at diskPath, either from the pool's
+     * storage driver (if it can enumerate its own volumes) or from the host agent.
+     * @throws CloudRuntimeException if the disk is not found, is invalid or fails the volume checks
+     */
+    private Pair<Map<VolumeOnStorageTO.Detail, String>, Long> getVolumeDetailsAndSize(StoragePool storagePool, String diskPath, long hostId) {
+        List<VolumeOnStorageTO> volumesFromDriver = listVolumesForImportFromDriver(storagePool, diskPath);
+        if (volumesFromDriver != null) {
+            // The storage driver can enumerate its own volumes (e.g. StorPool, via its
+            // management API), so there is no need to reach the host agent just to read size.
+            if (CollectionUtils.isEmpty(volumesFromDriver)) {
+                throw Exceptions.cloudRuntimeException("vm.import.disk.not.found.or.invalid");
+            }
+            VolumeOnStorageTO volumeOnStorage = volumesFromDriver.get(0);
+            checkVolume(volumeOnStorage.getDetails());
+            return new Pair<>(volumeOnStorage.getDetails(), volumeOnStorage.getVirtualSize());
+        }
+
+        CheckVolumeCommand checkVolumeCommand = new CheckVolumeCommand();
+        checkVolumeCommand.setSrcFile(diskPath);
+        checkVolumeCommand.setStorageFilerTO(new StorageFilerTO(storagePool));
+        Answer answer = agentManager.easySend(hostId, checkVolumeCommand);
+        if (!(answer instanceof CheckVolumeAnswer)) {
+            throw Exceptions.cloudRuntimeException("vm.import.disk.not.found.or.invalid");
+        }
+        CheckVolumeAnswer checkVolumeAnswer = (CheckVolumeAnswer) answer;
+        checkVolume(checkVolumeAnswer.getVolumeDetails());
+        if (!checkVolumeAnswer.getResult()) {
+            throw Exceptions.cloudRuntimeException("vm.import.disk.not.found.or.invalid");
+        }
+        return new Pair<>(checkVolumeAnswer.getVolumeDetails(), checkVolumeAnswer.getSize());
     }
 
     private void checkVolume(Map<VolumeOnStorageTO.Detail, String> volumeDetails) {
@@ -3065,19 +3703,19 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         if (volumeDetails.containsKey(VolumeOnStorageTO.Detail.IS_LOCKED)) {
             String isLocked = volumeDetails.get(VolumeOnStorageTO.Detail.IS_LOCKED);
             if (Boolean.parseBoolean(isLocked)) {
-                logFailureAndThrowException("Locked volume cannot be imported or unmanaged.");
+                logFailureAndThrowException("vm.import.volume.locked", Collections.emptyMap());
             }
         }
         if (volumeDetails.containsKey(VolumeOnStorageTO.Detail.IS_ENCRYPTED)) {
             String isEncrypted = volumeDetails.get(VolumeOnStorageTO.Detail.IS_ENCRYPTED);
             if (Boolean.parseBoolean(isEncrypted)) {
-                logFailureAndThrowException("Encrypted volume cannot be imported or unmanaged.");
+                logFailureAndThrowException("vm.import.volume.encrypted", Collections.emptyMap());
             }
         }
         if (volumeDetails.containsKey(VolumeOnStorageTO.Detail.BACKING_FILE)) {
             String backingFile = volumeDetails.get(VolumeOnStorageTO.Detail.BACKING_FILE);
             if (StringUtils.isNotBlank(backingFile) && !AllowImportVolumeWithBackingFile.value()) {
-                logFailureAndThrowException("Volume with backing file cannot be imported or unmanaged.");
+                logFailureAndThrowException("vm.import.volume.backing.file", Collections.emptyMap());
             }
         }
     }
@@ -3095,25 +3733,24 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
         List<NetworkOfferingVO> requiredOfferings = networkOfferingDao.listByAvailability(NetworkOffering.Availability.Required, false);
         if (requiredOfferings.size() < 1) {
-            throw new InvalidParameterValueException("Unable to find network offering with availability=" + NetworkOffering.Availability.Required
-                    + " to automatically create the network as a part of vm creation");
+            throw Exceptions.invalidParameterValueException("vm.import.kvm.required.network.offering.not.found", Map.of("availability", NetworkOffering.Availability.Required));
         }
 
         if (requiredOfferings.get(0).getState() == NetworkOffering.State.Enabled) {
             // get Virtual networks
             List<? extends Network> virtualNetworks = networkModel.listNetworksForAccount(owner.getId(), zone.getId(), Network.GuestType.Isolated);
             if (virtualNetworks == null) {
-                throw new InvalidParameterValueException("No (virtual) networks are found for account " + owner);
+                throw Exceptions.invalidParameterValueException("vm.import.kvm.no.virtual.network", Map.of("owner", owner));
             }
             if (virtualNetworks.isEmpty()) {
                 defaultNetwork = createDefaultNetworkForAccount(zone, owner, requiredOfferings);
             } else if (virtualNetworks.size() > 1 && !selectAny) {
-                throw new InvalidParameterValueException("More than 1 default Isolated networks are found for account " + owner + "; please specify networkIds");
+                throw Exceptions.invalidParameterValueException("vm.import.kvm.multiple.default.networks", Map.of("owner", owner));
             } else {
                 defaultNetwork = networkDao.findById(virtualNetworks.get(0).getId());
             }
         } else {
-            throw new InvalidParameterValueException("Required network offering id=" + requiredOfferings.get(0).getId() + " is not in " + NetworkOffering.State.Enabled);
+            throw Exceptions.invalidParameterValueException("vm.import.kvm.required.network.offering.disabled", Map.of("id", requiredOfferings.get(0).getId(), "state", NetworkOffering.State.Enabled));
         }
 
         return defaultNetwork;
@@ -3126,8 +3763,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         // Validate physical network
         PhysicalNetwork physicalNetwork = physicalNetworkDao.findById(physicalNetworkId);
         if (physicalNetwork == null) {
-            throw new InvalidParameterValueException("Unable to find physical network with id: " + physicalNetworkId + " and tag: "
-                    + requiredOfferings.get(0).getTags());
+            throw Exceptions.invalidParameterValueException("vm.import.kvm.physical.network.not.found", Map.of("id", physicalNetworkId, "tag", requiredOfferings.get(0).getTags()));
         }
         logger.debug("Creating network for account {} from the network offering {} as a part of deployVM process", owner, requiredOfferings.get(0));
         Network newNetwork = networkMgr.createGuestNetwork(requiredOfferings.get(0).getId(), owner.getAccountName() + "-network", owner.getAccountName() + "-network",
@@ -3142,16 +3778,17 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
     public ListResponse<UnmanagedInstanceResponse> listVmsForImport(ListVmsForImportCmd cmd) {
         final Account caller = CallContext.current().getCallingAccount();
         if (caller.getType() != Account.Type.ADMIN) {
-            throw new PermissionDeniedException(String.format("Cannot perform this operation, Calling account is not root admin: %s", caller.getUuid()));
+            throw Exceptions.permissionDeniedException("vm.import.permission.denied", Map.of("caller", caller));
         }
         final Long zoneId = cmd.getZoneId();
         final DataCenterVO zone = dataCenterDao.findById(zoneId);
         if (zone == null) {
-            throw new InvalidParameterValueException("Please specify a valid zone.");
+            throw Exceptions.invalidParameterValueException("vm.import.zone.invalid");
         }
         final String hypervisorType = cmd.getHypervisor();
         if (!Hypervisor.HypervisorType.KVM.toString().equalsIgnoreCase(hypervisorType)) {
-            throw new InvalidParameterValueException(String.format("VM Import is currently not supported for hypervisor: %s", hypervisorType));
+            throw Exceptions.invalidParameterValueException("vm.import.kvm.list.hypervisor.not.supported",
+                    Map.of("hypervisor", StringUtils.defaultIfEmpty(hypervisorType, "null")));
         }
 
         String keyword = cmd.getKeyword();
@@ -3178,13 +3815,13 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         //ToDo: add option to list one Vm by name
         List<HostVO> hosts = resourceManager.listAllUpAndEnabledHostsInOneZoneByHypervisor(Hypervisor.HypervisorType.KVM, zoneId);
         if (hosts.size() < 1) {
-            throw new CloudRuntimeException("No hosts available to list VMs on remote host " + remoteHostUrl);
+            throw Exceptions.cloudRuntimeException("vm.import.kvm.list.no.hosts", Map.of("remoteHost", remoteHostUrl));
         }
         HostVO host = hosts.get(0);
         GetRemoteVmsCommand getRemoteVmsCommand = new GetRemoteVmsCommand(remoteHostUrl, username, password);
         Answer answer = agentManager.easySend(host.getId(), getRemoteVmsCommand);
         if (!(answer instanceof GetRemoteVmsAnswer)) {
-            throw new CloudRuntimeException("Failed to list VMs, due to: " + answer.getDetails());
+            throw Exceptions.cloudRuntimeException("vm.import.kvm.list.failed", Map.of("error", answer.getDetails()));
         }
         GetRemoteVmsAnswer getRemoteVmsAnswer = (GetRemoteVmsAnswer) answer;
         return getRemoteVmsAnswer.getUnmanagedInstances();

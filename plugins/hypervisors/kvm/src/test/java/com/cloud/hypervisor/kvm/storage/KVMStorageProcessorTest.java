@@ -18,16 +18,33 @@
  */
 package com.cloud.hypervisor.kvm.storage;
 
+import com.ceph.rados.IoCTX;
+import com.ceph.rados.Rados;
+import com.ceph.rbd.Rbd;
+import com.ceph.rbd.RbdException;
+import com.ceph.rbd.RbdImage;
 import com.cloud.exception.InternalErrorException;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.hypervisor.kvm.resource.LibvirtDomainXMLParser;
+import com.cloud.storage.Storage.StoragePoolType;
 import com.cloud.hypervisor.kvm.resource.LibvirtVMDef;
+import com.cloud.storage.MigrationOptions;
+import com.cloud.storage.ScopeType;
 import com.cloud.storage.Storage;
+import org.apache.cloudstack.utils.qemu.QemuImg.PhysicalDiskFormat;
+import org.mockito.ArgumentCaptor;
+import org.apache.cloudstack.storage.to.PrimaryDataStoreTO;
+import org.apache.cloudstack.storage.command.CopyCommand;
+import org.apache.cloudstack.storage.command.CopyCmdAnswer;
+import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.to.NfsTO;
+import com.cloud.storage.StorageLayer;
 import com.cloud.storage.template.TemplateConstants;
 import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.script.Script;
 import org.apache.cloudstack.storage.to.SnapshotObjectTO;
+import org.apache.cloudstack.storage.to.TemplateObjectTO;
 import org.apache.cloudstack.storage.to.VolumeObjectTO;
 import org.apache.cloudstack.utils.qemu.QemuImageOptions;
 import org.apache.cloudstack.utils.qemu.QemuImg;
@@ -46,6 +63,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.mockito.Spy;
@@ -54,6 +72,7 @@ import org.mockito.junit.MockitoJUnitRunner;
 import javax.naming.ConfigurationException;
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -109,6 +128,11 @@ public class KVMStorageProcessorTest {
 
     private static final String directDownloadTemporaryPath = "/var/lib/libvirt/images/dd";
     private static final long templateSize = 80000L;
+
+    private static final String RBD_POOL_NAME = "cloudstack";
+    private static final String RBD_IMAGE_NAME = "b7a1f0a9-0f0e-4a1a-9a35-1c1a2e0f1b5e";
+    private static final String SNAPSHOT_NAME = "8f1c1f0b-9d3e-4c2a-8a3d-6f0b2c9e1d47";
+    private static final long SNAPSHOT_SIZE = 196624L;
 
     private AutoCloseable closeable;
 
@@ -191,6 +215,50 @@ public class KVMStorageProcessorTest {
 
         storageProcessor.validateAvailableSizeOnPoolToTakeVolumeSnapshot(kvmStoragePoolMock, kvmPhysicalDiskMock);
         storageProcessor.validateAvailableSizeOnPoolToTakeVolumeSnapshot(kvmStoragePoolMock, kvmPhysicalDiskMock);
+    }
+
+    /**
+     * The destination of a full clone migration gets the declared size of the volume, whatever the pools are: the
+     * storage adaptor makes the room the encryption header of an encrypted volume needs, on RBD as on a file based
+     * pool. The source pool is not looked up, as the host creating the destination may not reach it.
+     */
+    private void verifyCreateFullCloneVolumeUsesTheDeclaredSize(StoragePoolType srcPoolType, ScopeType srcPoolScope, PhysicalDiskFormat format, byte[] passphrase) {
+        long declaredSize = 1073741824L;
+        Mockito.doReturn(declaredSize).when(volumeObjectToMock).getSize();
+        Mockito.doReturn("volumeUuid").when(volumeObjectToMock).getUuid();
+        Mockito.doReturn(Storage.ProvisioningType.THIN).when(volumeObjectToMock).getProvisioningType();
+        Mockito.doReturn(passphrase).when(volumeObjectToMock).getPassphrase();
+        MigrationOptions migrationOptions = new MigrationOptions("srcPoolUuid", srcPoolType, "srcVolumeUuid", srcPoolScope, 1L);
+
+        storageProcessor.createFullCloneVolume(migrationOptions, volumeObjectToMock, kvmStoragePoolMock, format);
+
+        Mockito.verify(kvmStoragePoolMock).createPhysicalDisk("volumeUuid", format, Storage.ProvisioningType.THIN, declaredSize, passphrase);
+        Mockito.verify(storagePoolManager, Mockito.never()).getStoragePool(Mockito.any(), Mockito.any());
+    }
+
+    @Test
+    public void createFullCloneVolumeNotEncryptedUsesTheDeclaredSize() {
+        verifyCreateFullCloneVolumeUsesTheDeclaredSize(StoragePoolType.NetworkFilesystem, ScopeType.CLUSTER, PhysicalDiskFormat.RAW, null);
+    }
+
+    @Test
+    public void createFullCloneVolumeEncryptedRbdToFileBasedPoolUsesTheDeclaredSize() {
+        verifyCreateFullCloneVolumeUsesTheDeclaredSize(StoragePoolType.RBD, ScopeType.CLUSTER, PhysicalDiskFormat.QCOW2, new byte[] {1, 2, 3});
+    }
+
+    @Test
+    public void createFullCloneVolumeEncryptedNfsToRbdUsesTheDeclaredSize() {
+        verifyCreateFullCloneVolumeUsesTheDeclaredSize(StoragePoolType.NetworkFilesystem, ScopeType.ZONE, PhysicalDiskFormat.RAW, new byte[] {1, 2, 3});
+    }
+
+    @Test
+    public void createFullCloneVolumeEncryptedLocalToRbdUsesTheDeclaredSize() {
+        verifyCreateFullCloneVolumeUsesTheDeclaredSize(StoragePoolType.Filesystem, ScopeType.HOST, PhysicalDiskFormat.RAW, new byte[] {1, 2, 3});
+    }
+
+    @Test
+    public void createFullCloneVolumeEncryptedSharedMountPointToRbdUsesTheDeclaredSize() {
+        verifyCreateFullCloneVolumeUsesTheDeclaredSize(StoragePoolType.SharedMountPoint, ScopeType.CLUSTER, PhysicalDiskFormat.RAW, new byte[] {1, 2, 3});
     }
 
     private List<LibvirtVMDef.DiskDef> createDiskDefs(int iterations, boolean duplicatePath) {
@@ -502,6 +570,151 @@ public class KVMStorageProcessorTest {
         Assert.assertEquals("vda", result);
     }
 
+    /**
+     * Wires a mocked Ceph stack for {@link KVMStorageProcessor#takeRbdVolumeSnapshotOfStoppedVm} and returns the
+     * mocked disk. The Rbd instance is created inside the method under test, so it is mocked by construction.
+     */
+    private KVMPhysicalDisk prepareRbdSnapshotMocks(Rados radosMock, IoCTX ioCtxMock) throws Exception {
+        KVMPhysicalDisk diskMock = Mockito.mock(KVMPhysicalDisk.class);
+        Mockito.lenient().doReturn(RBD_IMAGE_NAME).when(diskMock).getName();
+
+        Mockito.lenient().doReturn(RBD_POOL_NAME).when(kvmStoragePoolMock).getSourceDir();
+        Mockito.lenient().doReturn("10.0.0.1").when(kvmStoragePoolMock).getSourceHost();
+        Mockito.lenient().doReturn("cloudstack").when(kvmStoragePoolMock).getAuthUserName();
+        Mockito.lenient().doReturn("secret").when(kvmStoragePoolMock).getAuthSecret();
+
+        Mockito.doReturn(ioCtxMock).when(radosMock).ioCtxCreate(RBD_POOL_NAME);
+        Mockito.lenient().doReturn(SNAPSHOT_SIZE).when(storageProcessorSpy).getRbdSnapshotSize(Mockito.anyString(), Mockito.anyString(),
+                Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.anyString());
+
+        return diskMock;
+    }
+
+    /**
+     * A duplicated snapCreate call used to throw "snapshot already exists" on every single RBD snapshot, which then
+     * skipped the cleanup below and leaked the image's exclusive-lock.
+     */
+    @Test
+    public void takeRbdVolumeSnapshotOfStoppedVmTestCreatesSnapshotExactlyOnce() throws Exception {
+        Rados radosMock = Mockito.mock(Rados.class);
+        IoCTX ioCtxMock = Mockito.mock(IoCTX.class);
+        RbdImage rbdImageMock = Mockito.mock(RbdImage.class);
+        KVMPhysicalDisk diskMock = prepareRbdSnapshotMocks(radosMock, ioCtxMock);
+
+        try (MockedStatic<LibvirtStorageAdaptor> adaptor = Mockito.mockStatic(LibvirtStorageAdaptor.class);
+                MockedConstruction<Rbd> rbd = Mockito.mockConstruction(Rbd.class, ((mock, context) ->
+                Mockito.doReturn(rbdImageMock).when(mock).open(RBD_IMAGE_NAME)))) {
+            adaptor.when(() -> LibvirtStorageAdaptor.connectToCeph(kvmStoragePoolMock)).thenReturn(radosMock);
+
+            Long result = storageProcessorSpy.takeRbdVolumeSnapshotOfStoppedVm(kvmStoragePoolMock, diskMock, SNAPSHOT_NAME);
+
+            Assert.assertEquals(Long.valueOf(SNAPSHOT_SIZE), result);
+            Mockito.verify(rbdImageMock, Mockito.times(1)).snapCreate(SNAPSHOT_NAME);
+
+            /*
+             * Order matters: Rados.shutDown() releases the native cluster handle, so destroying the IO
+             * context after it would be a use after free.
+             */
+            InOrder unwind = Mockito.inOrder(rbd.constructed().get(0), radosMock);
+            unwind.verify(rbd.constructed().get(0)).close(rbdImageMock);
+            unwind.verify(radosMock).ioCtxDestroy(ioCtxMock);
+            unwind.verify(radosMock).shutDown();
+        }
+    }
+
+    /**
+     * While the image stays open this client holds the RBD exclusive-lock, and a later 'rbd snap rollback'
+     * (revertSnapshot) from another host fails with EROFS. The handles must be released even when the snapshot fails.
+     */
+    @Test
+    public void takeRbdVolumeSnapshotOfStoppedVmTestReleasesHandlesWhenSnapshotFails() throws Exception {
+        Rados radosMock = Mockito.mock(Rados.class);
+        IoCTX ioCtxMock = Mockito.mock(IoCTX.class);
+        RbdImage rbdImageMock = Mockito.mock(RbdImage.class);
+        KVMPhysicalDisk diskMock = prepareRbdSnapshotMocks(radosMock, ioCtxMock);
+        Mockito.doThrow(new RbdException("Failed to create snapshot")).when(rbdImageMock).snapCreate(SNAPSHOT_NAME);
+
+        try (MockedStatic<LibvirtStorageAdaptor> adaptor = Mockito.mockStatic(LibvirtStorageAdaptor.class);
+                MockedConstruction<Rbd> rbd = Mockito.mockConstruction(Rbd.class, ((mock, context) ->
+                Mockito.doReturn(rbdImageMock).when(mock).open(RBD_IMAGE_NAME)))) {
+            adaptor.when(() -> LibvirtStorageAdaptor.connectToCeph(kvmStoragePoolMock)).thenReturn(radosMock);
+
+            Long result = storageProcessorSpy.takeRbdVolumeSnapshotOfStoppedVm(kvmStoragePoolMock, diskMock, SNAPSHOT_NAME);
+
+            Assert.assertNull(result);
+            Mockito.verify(rbd.constructed().get(0)).close(rbdImageMock);
+            Mockito.verify(radosMock).ioCtxDestroy(ioCtxMock);
+            Mockito.verify(radosMock).shutDown();
+        }
+    }
+
+    /**
+     * The cluster handle is only released from Rados.finalize() otherwise, so a path that opens one and
+     * fails has to shut it down itself rather than leave it for the garbage collector.
+     */
+    @Test
+    public void takeRbdVolumeSnapshotOfStoppedVmTestReleasesClusterHandleWhenOpenFails() throws Exception {
+        Rados radosMock = Mockito.mock(Rados.class);
+        IoCTX ioCtxMock = Mockito.mock(IoCTX.class);
+        KVMPhysicalDisk diskMock = prepareRbdSnapshotMocks(radosMock, ioCtxMock);
+        Mockito.doReturn(radosMock).when(storageProcessorSpy).radosConnect(kvmStoragePoolMock);
+
+        try (MockedConstruction<Rbd> rbd = Mockito.mockConstruction(Rbd.class, ((mock, context) ->
+                Mockito.doThrow(new RbdException("Failed to open image")).when(mock).open(RBD_IMAGE_NAME)))) {
+
+            Long result = storageProcessorSpy.takeRbdVolumeSnapshotOfStoppedVm(kvmStoragePoolMock, diskMock, SNAPSHOT_NAME);
+
+            Assert.assertNull(result);
+            Mockito.verify(radosMock).ioCtxDestroy(ioCtxMock);
+            Mockito.verify(radosMock).shutDown();
+        }
+    }
+
+    @Test
+    public void createTemplateFromVolumeOnRbdMasksCephKeyInAnswer() throws Exception {
+        String cephKey = "AQBfake+key/ForUnitTests0000000000000000==";
+        CopyCommand cmd = Mockito.mock(CopyCommand.class);
+        VolumeObjectTO volume = Mockito.mock(VolumeObjectTO.class);
+        PrimaryDataStoreTO primaryStore = Mockito.mock(PrimaryDataStoreTO.class);
+        TemplateObjectTO template = Mockito.mock(TemplateObjectTO.class);
+        NfsTO nfsStore = Mockito.mock(NfsTO.class);
+        KVMStoragePool secondaryPool = Mockito.mock(KVMStoragePool.class);
+        KVMStoragePool rbdPool = Mockito.mock(KVMStoragePool.class);
+        KVMPhysicalDisk disk = Mockito.mock(KVMPhysicalDisk.class);
+
+        Mockito.when(cmd.getSrcTO()).thenReturn(volume);
+        Mockito.when(cmd.getDestTO()).thenReturn(template);
+        Mockito.when(template.getDataStore()).thenReturn(nfsStore);
+        Mockito.when(template.getPath()).thenReturn("template/tmpl/2/201");
+        Mockito.when(volume.getDataStore()).thenReturn(primaryStore);
+        Mockito.when(volume.getPath()).thenReturn("vol-1");
+        Mockito.when(primaryStore.getPoolType()).thenReturn(StoragePoolType.RBD);
+        Mockito.when(primaryStore.getUuid()).thenReturn("pool-uuid");
+        Mockito.when(nfsStore.getUrl()).thenReturn("nfs://secondary/export");
+        Mockito.when(storagePoolManager.getStoragePoolByURI("nfs://secondary/export")).thenReturn(secondaryPool);
+        Mockito.when(storagePoolManager.getStoragePool(StoragePoolType.RBD, "pool-uuid")).thenReturn(rbdPool);
+        Mockito.when(storagePoolManager.getPhysicalDisk(StoragePoolType.RBD, "pool-uuid", "vol-1")).thenReturn(disk);
+        Mockito.when(secondaryPool.getLocalPath()).thenReturn("/mnt/secondary");
+        Mockito.when(disk.getPath()).thenReturn("cloudstack/vol-1");
+        Mockito.when(rbdPool.getType()).thenReturn(StoragePoolType.RBD);
+        Mockito.when(rbdPool.getSourceHost()).thenReturn("10.0.0.1");
+        Mockito.when(rbdPool.getAuthUserName()).thenReturn("cloudstack");
+        Mockito.when(rbdPool.getAuthSecret()).thenReturn(cephKey);
+        Field storageLayerField = KVMStorageProcessor.class.getDeclaredField("storageLayer");
+        storageLayerField.setAccessible(true);
+        storageLayerField.set(storageProcessor, Mockito.mock(StorageLayer.class));
+
+        try (MockedConstruction<QemuImg> ignored = Mockito.mockConstruction(QemuImg.class, (mock, context) ->
+                Mockito.doThrow(new QemuImgException("convert failed")).when(mock).convert(Mockito.any(QemuImgFile.class), Mockito.any(QemuImgFile.class)))) {
+            Answer answer = storageProcessor.createTemplateFromVolume(cmd);
+
+            Assert.assertFalse(answer.getResult());
+            Assert.assertTrue(answer.getDetails().contains("rbd:cloudstack/vol-1:"));
+            Assert.assertTrue(answer.getDetails().contains(":key=******:"));
+            Assert.assertFalse(answer.getDetails().contains(cephKey));
+        }
+    }
+
     @Test
     public void testParseClvmSnapshotPath_ValidPath() {
         String snapshotPath = "/dev/vg-storage/volume-uuid-123/snapshot-uuid-456";
@@ -664,6 +877,85 @@ public class KVMStorageProcessorTest {
             Assert.assertEquals("Same input should produce same hash", result1, result2);
         } catch (Exception e) {
             Assert.fail("Failed to test computeMd5Hash: " + e.getMessage());
+        }
+    }
+
+    @Test
+    public void ensureLibvirtSupportsEncryptedRbdHotplugRejectsOldLibvirt() {
+        Mockito.when(resource.getHypervisorLibvirtVersion()).thenReturn(10000000L); // libvirt 10.0.0
+        CloudRuntimeException ex = Assert.assertThrows(CloudRuntimeException.class,
+                () -> storageProcessor.ensureLibvirtSupportsEncryptedRbdHotplug(StoragePoolType.RBD));
+        Assert.assertTrue(ex.getMessage(), ex.getMessage().contains("Libvirt version 10.1.0 required"));
+        Assert.assertTrue(ex.getMessage(), ex.getMessage().contains("but version 10.0.0 detected"));
+    }
+
+    @Test
+    public void ensureLibvirtSupportsEncryptedRbdHotplugAllowsNewLibvirt() {
+        Mockito.when(resource.getHypervisorLibvirtVersion()).thenReturn(10001000L); // libvirt 10.1.0
+        storageProcessor.ensureLibvirtSupportsEncryptedRbdHotplug(StoragePoolType.RBD); // must not throw
+    }
+
+    @Test
+    public void ensureLibvirtSupportsEncryptedRbdHotplugIgnoresNonRbd() {
+        // The libvirt hot-plug apply-order bug is RBD-specific; other pool types are not gated, and the libvirt
+        // version is not even consulted for them.
+        storageProcessor.ensureLibvirtSupportsEncryptedRbdHotplug(StoragePoolType.NetworkFilesystem);
+    }
+
+    private String copyVolumeFromPrimaryToPrimaryTo(StoragePoolType destType, PhysicalDiskFormat destFormat, ArgumentCaptor<String> destNameCaptor) {
+        CopyCommand command = Mockito.mock(CopyCommand.class);
+        VolumeObjectTO srcVolume = Mockito.mock(VolumeObjectTO.class);
+        VolumeObjectTO destVolume = Mockito.mock(VolumeObjectTO.class);
+        Mockito.doReturn(srcVolume).when(command).getSrcTO();
+        Mockito.doReturn(destVolume).when(command).getDestTO();
+        Mockito.doReturn(Storage.ImageFormat.RAW).when(srcVolume).getFormat();
+        Mockito.doReturn("src-volume").when(srcVolume).getPath();
+        Mockito.doReturn(Storage.ImageFormat.QCOW2).when(destVolume).getFormat();
+        Mockito.doReturn(null).when(destVolume).getPath();
+
+        PrimaryDataStoreTO srcStore = Mockito.mock(PrimaryDataStoreTO.class);
+        PrimaryDataStoreTO destStore = Mockito.mock(PrimaryDataStoreTO.class);
+        Mockito.doReturn(srcStore).when(srcVolume).getDataStore();
+        Mockito.doReturn(destStore).when(destVolume).getDataStore();
+        Mockito.doReturn(StoragePoolType.NetworkFilesystem).when(srcStore).getPoolType();
+        Mockito.doReturn("src-pool").when(srcStore).getUuid();
+        Mockito.doReturn(destType).when(destStore).getPoolType();
+        Mockito.doReturn("dest-pool").when(destStore).getUuid();
+
+        KVMPhysicalDisk srcDisk = Mockito.mock(KVMPhysicalDisk.class);
+        KVMStoragePool destPool = Mockito.mock(KVMStoragePool.class);
+        KVMPhysicalDisk newDisk = Mockito.mock(KVMPhysicalDisk.class);
+        Mockito.doReturn(destFormat).when(newDisk).getFormat();
+        Mockito.doReturn(destFormat).when(destPool).getDefaultFormat();
+        Mockito.doReturn(srcDisk).when(storagePoolManager).getPhysicalDisk(StoragePoolType.NetworkFilesystem, "src-pool", "src-volume");
+        Mockito.doReturn(destPool).when(storagePoolManager).getStoragePool(destType, "dest-pool");
+        Mockito.doReturn(newDisk).when(storagePoolManager).copyPhysicalDisk(Mockito.eq(srcDisk), destNameCaptor.capture(), Mockito.eq(destPool), Mockito.anyInt());
+
+        CopyCmdAnswer answer = (CopyCmdAnswer) storageProcessor.copyVolumeFromPrimaryToPrimary(command);
+
+        Assert.assertTrue(answer.getResult());
+        return ((VolumeObjectTO) answer.getNewData()).getPath();
+    }
+
+    @Test
+    public void testCopyVolumeFromPrimaryToPrimaryNamesAnRbdVolumeAfterItsUuidOnly() {
+        ArgumentCaptor<String> destName = ArgumentCaptor.forClass(String.class);
+
+        String path = copyVolumeFromPrimaryToPrimaryTo(StoragePoolType.RBD, PhysicalDiskFormat.RAW, destName);
+
+        Assert.assertEquals(path, destName.getValue());
+        Assert.assertTrue("a plain UUID, without the extension of a format: " + path, path.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"));
+    }
+
+    @Test
+    public void testCopyVolumeFromPrimaryToPrimaryNamesAVolumeOfAFileBasedPoolAfterItsFormat() {
+        for (StoragePoolType fileBased : new StoragePoolType[] {StoragePoolType.NetworkFilesystem, StoragePoolType.SharedMountPoint, StoragePoolType.Filesystem}) {
+            ArgumentCaptor<String> destName = ArgumentCaptor.forClass(String.class);
+
+            String path = copyVolumeFromPrimaryToPrimaryTo(fileBased, PhysicalDiskFormat.QCOW2, destName);
+
+            Assert.assertEquals(path, destName.getValue());
+            Assert.assertTrue(fileBased + ": a UUID with the extension of the qcow2 format: " + path, path.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.qcow2"));
         }
     }
 }

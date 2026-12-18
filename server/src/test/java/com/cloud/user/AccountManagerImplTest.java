@@ -43,6 +43,7 @@ import org.apache.cloudstack.acl.RolePermission;
 import org.apache.cloudstack.acl.RolePermissionEntity;
 import org.apache.cloudstack.acl.RolePermissionVO;
 import org.apache.cloudstack.acl.RoleVO;
+import org.apache.cloudstack.acl.SecurityChecker;
 import org.apache.cloudstack.acl.SecurityChecker.AccessType;
 import org.apache.cloudstack.api.command.admin.account.UpdateAccountCmd;
 
@@ -75,6 +76,7 @@ import org.mockito.Mockito;
 import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 
 import com.cloud.acl.DomainChecker;
+import com.cloud.api.ApiDBUtils;
 import com.cloud.api.auth.SetupUserTwoFactorAuthenticationCmd;
 import com.cloud.domain.Domain;
 import com.cloud.domain.DomainVO;
@@ -92,6 +94,7 @@ import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.UserVmManagerImpl;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.VMInstanceVO;
+import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.snapshot.VMSnapshotVO;
 
 public class AccountManagerImplTest extends AccountManagentImplTestBase {
@@ -449,6 +452,80 @@ public class AccountManagerImplTest extends AccountManagentImplTestBase {
         Mockito.lenient().when(securityChecker.checkAccess(Mockito.any(Account.class),
                 Mockito.nullable(ControlledEntity.class), Mockito.nullable(AccessType.class), Mockito.anyString())).thenReturn(true);
         accountManagerImpl.preventRootDomainAdminAccessToRootAdminKeys(user, entity);
+    }
+
+    @Test
+    public void checkAccessResolvesDomainIdFromAccountWhenEntityDomainIdMissing() {
+        Account caller = Mockito.mock(Account.class);
+        Mockito.when(caller.getId()).thenReturn(999L);
+        Mockito.doReturn(false).when(accountManagerImpl).isRootAdmin(Mockito.anyLong());
+
+        ControlledEntity entity = Mockito.mock(ControlledEntity.class);
+        Mockito.when(entity.getDomainId()).thenReturn(-1L);
+        Mockito.when(entity.getAccountId()).thenReturn(10L);
+
+        Account resolvedAccount = Mockito.mock(Account.class);
+        Mockito.when(resolvedAccount.getDomainId()).thenReturn(7L);
+
+        Domain domain = Mockito.mock(Domain.class);
+        Mockito.when(_domainMgr.getDomain(7L)).thenReturn(domain);
+
+        Mockito.when(securityChecker.checkAccess(caller, entity, AccessType.ListEntry, "someApi")).thenReturn(true);
+        Mockito.when(securityChecker.checkAccess(caller, domain)).thenReturn(true);
+
+        try (MockedStatic<ApiDBUtils> apiDBUtilsMocked = Mockito.mockStatic(ApiDBUtils.class)) {
+            apiDBUtilsMocked.when(() -> ApiDBUtils.findAccountById(10L)).thenReturn(resolvedAccount);
+
+            accountManagerImpl.checkAccess(caller, AccessType.ListEntry, false, "someApi", entity);
+        }
+
+        // domainId for the entity had to be resolved via its account (entity.getDomainId() == -1),
+        // so the domain-level check must have run against the account's domain, not against -1.
+        Mockito.verify(_domainMgr).getDomain(7L);
+        Mockito.verify(_domainMgr, Mockito.never()).getDomain(-1L);
+    }
+
+    @Test
+    public void checkAccessKeepsAllEntitiesGroupedUnderResolvedDomainId() {
+        Account caller = Mockito.mock(Account.class);
+        Mockito.when(caller.getId()).thenReturn(999L);
+        Mockito.doReturn(false).when(accountManagerImpl).isRootAdmin(Mockito.anyLong());
+
+        // Both entities are missing their own domainId and resolve, via different accounts, to the same domain.
+        ControlledEntity entity1 = Mockito.mock(ControlledEntity.class);
+        Mockito.when(entity1.getDomainId()).thenReturn(-1L);
+        Mockito.when(entity1.getAccountId()).thenReturn(10L);
+
+        ControlledEntity entity2 = Mockito.mock(ControlledEntity.class);
+        Mockito.when(entity2.getDomainId()).thenReturn(-1L);
+        Mockito.when(entity2.getAccountId()).thenReturn(20L);
+
+        Account resolvedAccount1 = Mockito.mock(Account.class);
+        Mockito.when(resolvedAccount1.getDomainId()).thenReturn(7L);
+        Account resolvedAccount2 = Mockito.mock(Account.class);
+        Mockito.when(resolvedAccount2.getDomainId()).thenReturn(7L);
+
+        Domain domain = Mockito.mock(Domain.class);
+        Mockito.when(_domainMgr.getDomain(7L)).thenReturn(domain);
+
+        Mockito.when(securityChecker.checkAccess(caller, entity1, AccessType.ListEntry, "someApi")).thenReturn(true);
+        Mockito.when(securityChecker.checkAccess(caller, entity2, AccessType.ListEntry, "someApi")).thenReturn(true);
+        Mockito.when(securityChecker.checkAccess(caller, domain))
+                .thenThrow(new PermissionDeniedException("denied", caller, Collections.emptyList()));
+
+        PermissionDeniedException thrown;
+        try (MockedStatic<ApiDBUtils> apiDBUtilsMocked = Mockito.mockStatic(ApiDBUtils.class)) {
+            apiDBUtilsMocked.when(() -> ApiDBUtils.findAccountById(10L)).thenReturn(resolvedAccount1);
+            apiDBUtilsMocked.when(() -> ApiDBUtils.findAccountById(20L)).thenReturn(resolvedAccount2);
+
+            thrown = Assert.assertThrows(PermissionDeniedException.class,
+                    () -> accountManagerImpl.checkAccess(caller, AccessType.ListEntry, false, "someApi", entity1, entity2));
+        }
+
+        // Both entities resolve to the same domain, so they must both be grouped under that single domain
+        // key and both show up as violations, instead of the second entity silently displacing the first.
+        Assert.assertEquals(2, thrown.getEntitiesInViolation().size());
+        Assert.assertTrue(thrown.getEntitiesInViolation().containsAll(Arrays.asList(entity1, entity2)));
     }
 
     @Test
@@ -2288,5 +2365,114 @@ public class AccountManagerImplTest extends AccountManagentImplTestBase {
         setPrivateField(accountManagerImpl, "apiNameList", new ArrayList<>(allApis));
 
         accountManagerImpl.checkRoleEscalation(caller, requested);
+    }
+
+    @Test
+    public void deleteUserAccountDoesNotExpungeAnInstanceStillOnItsHost() throws Exception {
+        AccountVO account = new AccountVO();
+        account.setId(42L);
+        DomainVO domain = new DomainVO();
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.when(vm.getId()).thenReturn(7L);
+        Mockito.when(vm.getState()).thenReturn(VirtualMachine.State.Running);
+        Mockito.when(_accountDao.findById(42L)).thenReturn(account);
+        Mockito.doNothing().when(accountManagerImpl).checkAccess(Mockito.any(Account.class), Mockito.isNull(), Mockito.anyBoolean(), Mockito.any(Account.class));
+        Mockito.when(_accountDao.remove(42L)).thenReturn(true);
+        Mockito.when(_userVmDao.listByAccountId(42L)).thenReturn(Arrays.asList(vm));
+        Mockito.when(_vmMgr.destroyVm(7L, false)).thenThrow(new CloudRuntimeException("host is Disconnected"));
+        Mockito.doReturn(true).when(accountManagerImpl).isStillOnItsHost(7L);
+        Mockito.lenient().when(_domainMgr.getDomain(Mockito.anyLong())).thenReturn(domain);
+        Mockito.lenient().when(securityChecker.checkAccess(Mockito.any(Account.class), Mockito.any(Domain.class))).thenReturn(true);
+        Mockito.doNothing().when(accountManagerImpl).verifyCallerPrivilegeForUserOrAccountOperations((Account) any());
+
+        Assert.assertTrue(accountManagerImpl.deleteUserAccount(42L));
+
+        Mockito.verify(_vmMgr, Mockito.never()).expunge(vm);
+        // the rest of the account is left alone while the instance may still be running
+        Mockito.verify(_volumeDao, Mockito.never()).findDetachedByAccount(42L);
+        Mockito.verify(_configMgr, Mockito.never()).releaseAccountSpecificVirtualRanges(account);
+        Mockito.verify(accountManagerImpl, Mockito.never()).deleteWebhooksForAccount(42L);
+        Mockito.verify(_accountDao, Mockito.atLeastOnce()).markForCleanup(Mockito.eq(42L));
+    }
+
+    @Test
+    public void isStillOnItsHostOnlyForAnInstanceWithAHostThatIsNotStopped() {
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.when(_userVmDao.findById(7L)).thenReturn(vm);
+        Mockito.when(vm.getHostId()).thenReturn(3L);
+        for (VirtualMachine.State state : VirtualMachine.State.values()) {
+            Mockito.when(vm.getState()).thenReturn(state);
+            boolean stopped = state == VirtualMachine.State.Stopped || state == VirtualMachine.State.Destroyed
+                    || state == VirtualMachine.State.Expunging || state == VirtualMachine.State.Error;
+            Assert.assertEquals(state.toString(), !stopped, accountManagerImpl.isStillOnItsHost(7L));
+        }
+        Mockito.when(vm.getHostId()).thenReturn(null);
+        Assert.assertFalse(accountManagerImpl.isStillOnItsHost(7L));
+        Mockito.when(_userVmDao.findById(7L)).thenReturn(null);
+        Assert.assertFalse(accountManagerImpl.isStillOnItsHost(7L));
+    }
+
+    @Test
+    public void testIsRootAdminAccountReturnsFalseForNullAccount() {
+        Assert.assertFalse(accountManagerImpl.isRootAdmin((Account) null));
+        Mockito.verifyNoInteractions(securityChecker);
+    }
+
+    @Test
+    public void testIsRootAdminAccountReturnsTrueWhenACheckerGrantsAccess() throws Exception {
+        Account account = Mockito.mock(Account.class);
+        Mockito.when(securityChecker.checkAccess(account, null, null, "SystemCapability")).thenReturn(true);
+
+        Assert.assertTrue(accountManagerImpl.isRootAdmin(account));
+    }
+
+    @Test
+    public void testIsRootAdminAccountReturnsFalseWhenNoCheckerGrantsAccess() throws Exception {
+        Account account = Mockito.mock(Account.class);
+        Mockito.when(securityChecker.checkAccess(account, null, null, "SystemCapability")).thenReturn(false);
+
+        Assert.assertFalse(accountManagerImpl.isRootAdmin(account));
+    }
+
+    @Test
+    public void testIsRootAdminAccountReturnsFalseWhenCheckerThrowsPermissionDenied() throws Exception {
+        Account account = Mockito.mock(Account.class);
+        Mockito.when(securityChecker.checkAccess(account, null, null, "SystemCapability"))
+                .thenThrow(new PermissionDeniedException("denied"));
+
+        Assert.assertFalse(accountManagerImpl.isRootAdmin(account));
+    }
+
+    @Test
+    public void testIsRootAdminAccountStopsAtFirstGrantingChecker() throws Exception {
+        Account account = Mockito.mock(Account.class);
+        SecurityChecker secondChecker = Mockito.mock(SecurityChecker.class);
+        Mockito.when(securityChecker.checkAccess(account, null, null, "SystemCapability")).thenReturn(true);
+        accountManagerImpl.setSecurityCheckers(Arrays.asList(securityChecker, secondChecker));
+
+        Assert.assertTrue(accountManagerImpl.isRootAdmin(account));
+        Mockito.verifyNoInteractions(secondChecker);
+    }
+
+    @Test
+    public void testIsRootAdminLongReturnsFalseForNullAccountId() {
+        Assert.assertFalse(accountManagerImpl.isRootAdmin((Long) null));
+        Mockito.verifyNoInteractions(_accountDao);
+    }
+
+    @Test
+    public void testIsRootAdminLongReturnsFalseWhenAccountNotFound() {
+        Mockito.when(_accountDao.findById(99L)).thenReturn(null);
+
+        Assert.assertFalse(accountManagerImpl.isRootAdmin(99L));
+    }
+
+    @Test
+    public void testIsRootAdminLongDelegatesToAccountOverload() throws Exception {
+        AccountVO account = Mockito.mock(AccountVO.class);
+        Mockito.when(_accountDao.findById(1L)).thenReturn(account);
+        Mockito.when(securityChecker.checkAccess(account, null, null, "SystemCapability")).thenReturn(true);
+
+        Assert.assertTrue(accountManagerImpl.isRootAdmin(1L));
     }
 }

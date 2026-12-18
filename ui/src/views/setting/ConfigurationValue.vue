@@ -190,10 +190,46 @@
           :disabled="(!('resetConfiguration' in $store.getters.apis) || configDisabled || valueLoading || configrecord.value === configrecord.defaultvalue)" />
       </span>
     </a-list-item>
+    <a-modal
+      v-if="!suppressRelatedPrompt"
+      v-model:visible="relatedModalVisible"
+      :title="$t('label.related.settings')"
+      :footer="null"
+      :maskClosable="false"
+      :width="'60vw'"
+      @cancel="closeRelatedModal">
+      <p>{{ $t('message.related.settings.changed').replace('%x', relatedSourceConfigName) }}</p>
+      <a-alert
+        type="info"
+        showIcon
+        style="margin-bottom: 12px"
+        :message="$t('message.related.settings.may.not.be.exhaustive')" />
+      <a-table
+        size="small"
+        :showHeader="false"
+        :pagination="false"
+        :loading="relatedLoading"
+        :columns="relatedColumns"
+        :dataSource="relatedConfigs"
+        :rowKey="record => record.name">
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'name'">
+            <b>{{ record.displaytext }}</b> {{ ' (' + record.name + ')' }} <br/> {{ record.description }}
+          </template>
+          <template v-if="column.key === 'value'">
+            <ConfigurationValue
+              :configrecord="record"
+              :resource="resource"
+              :suppressRelatedPrompt="true"
+              @refresh="handleRelatedConfigRefresh" />
+          </template>
+        </template>
+      </a-table>
+    </a-modal>
   </a-list>
 </template>
 <script>
-import { postAPI } from '@/api'
+import { getAPI, postAPI } from '@/api'
 import TooltipButton from '@/components/widgets/TooltipButton'
 
 export default {
@@ -221,6 +257,10 @@ export default {
     resource: {
       type: Object,
       required: false
+    },
+    suppressRelatedPrompt: {
+      type: Boolean,
+      default: false
     }
   },
   data () {
@@ -229,7 +269,24 @@ export default {
       scopeKey: '',
       actualValue: null,
       editableValue: null,
-      editableValueKey: null
+      editableValueKey: null,
+      relatedModalVisible: false,
+      relatedLoading: false,
+      relatedConfigs: [],
+      relatedSourceConfigName: '',
+      relatedColumns: [
+        {
+          title: 'name',
+          dataIndex: 'name',
+          key: 'name'
+        },
+        {
+          title: 'value',
+          dataIndex: 'value',
+          key: 'value',
+          width: '35%'
+        }
+      ]
     }
   },
   created () {
@@ -252,6 +309,9 @@ export default {
       case 'imagestore':
         this.scopeKey = 'imagestoreuuid'
         break
+      case 'managementserver':
+        this.scopeKey = 'managementserverid'
+        break
       default:
         this.scopeKey = ''
     }
@@ -259,8 +319,12 @@ export default {
   },
   watch: {
     configrecord: {
-      handler () {
+      handler (newRecord) {
         this.setConfigData()
+        if (newRecord && newRecord.type === 'Boolean' && !this.suppressRelatedPrompt &&
+            this.$route.meta.name === 'globalsetting' && this.isConfigNowActive(newRecord)) {
+          this.fetchRelatedConfigurations(newRecord)
+        }
       },
       deep: true
     }
@@ -287,12 +351,18 @@ export default {
         newValue = newValue.join(' ')
       }
       const params = {
-        [this.scopeKey]: this.$route.params?.id,
         name: configrecord.name,
         value: newValue
       }
-      if (this.scopeKey === 'domainid' && !params[this.scopeKey]) {
-        params[this.scopeKey] = this.resource?.id
+      if (this.scopeKey) {
+        const scopeId = this.resource?.id
+        if (!scopeId) {
+          this.editableValue = this.actualValue
+          this.valueLoading = false
+          this.$message.error(this.$t('message.error.save.setting'))
+          return
+        }
+        params[this.scopeKey] = scopeId
       }
       postAPI('updateConfiguration', params).then(json => {
         // The updateConfiguration response can return a stale value for
@@ -319,16 +389,96 @@ export default {
         this.$emit('refresh', configrecord.name, configRecordEntry)
       })
     },
+    isConfigNowActive (configrecord) {
+      const name = configrecord.name || ''
+      if (name.endsWith('.disabled')) {
+        return configrecord.value === 'false'
+      }
+      return configrecord.value === 'true'
+    },
+    getRelatedConfigPrefix (configrecord) {
+      const name = configrecord.name || ''
+      const segments = name.split('.')
+      if (segments.length < 2) {
+        return null
+      }
+      let prefixSegments = segments.slice(0, -1)
+      if ((name.endsWith('.service.enabled') || name.endsWith('.service.disabled')) && prefixSegments.length > 1) {
+        prefixSegments = prefixSegments.slice(0, -1)
+      }
+      return prefixSegments.join('.')
+    },
+    fetchRelatedConfigurations (configrecord) {
+      const prefix = this.getRelatedConfigPrefix(configrecord)
+      const scopeParams = {
+        [this.scopeKey]: this.$route.params?.id,
+        pagesize: -1,
+        listAll: true
+      }
+      if (this.scopeKey === 'domainid' && !scopeParams[this.scopeKey]) {
+        scopeParams[this.scopeKey] = this.resource?.id
+      }
+      const requests = []
+      if (prefix) {
+        requests.push(
+          getAPI('listConfigurations', { ...scopeParams, keyword: prefix }).then(json => {
+            const list = json?.listconfigurationsresponse?.configuration || []
+            return list.filter(c => c.name.startsWith(prefix + '.'))
+          })
+        )
+      }
+      requests.push(
+        getAPI('listConfigurations', { ...scopeParams, parent: configrecord.name }).then(json => {
+          return json?.listconfigurationsresponse?.configuration || []
+        })
+      )
+      this.relatedLoading = true
+      Promise.all(requests).then(results => {
+        const merged = new Map()
+        results.flat().forEach(c => {
+          if (c.name !== configrecord.name) {
+            merged.set(c.name, c)
+          }
+        })
+        this.relatedConfigs = Array.from(merged.values())
+        if (this.relatedConfigs.length > 0) {
+          this.relatedSourceConfigName = configrecord.name
+          this.relatedModalVisible = true
+        }
+      }).catch(error => {
+        console.error(error)
+      }).finally(() => {
+        this.relatedLoading = false
+      })
+    },
+    handleRelatedConfigRefresh (name, updatedRecord) {
+      if (!name || !updatedRecord) return
+      const index = this.relatedConfigs.findIndex(item => item.name === name)
+      if (index !== -1) {
+        this.relatedConfigs.splice(index, 1, updatedRecord)
+      }
+      this.$emit('refresh', name, updatedRecord)
+    },
+    closeRelatedModal () {
+      this.relatedModalVisible = false
+      this.relatedConfigs = []
+      this.relatedSourceConfigName = ''
+    },
     resetConfigurationValue (configrecord) {
       let configRecordEntry = this.configrecord
       this.valueLoading = true
       this.editableValueKey = null
       const params = {
-        [this.scopeKey]: this.$route.params?.id,
         name: configrecord.name
       }
-      if (this.scopeKey === 'domainid' && !params[this.scopeKey]) {
-        params[this.scopeKey] = this.resource?.id
+      if (this.scopeKey) {
+        const scopeId = this.resource?.id
+        if (!scopeId) {
+          this.valueLoading = false
+          this.$message.error(this.$t('message.error.reset.config'))
+          return
+        }
+        params[this.scopeKey] = scopeId
       }
       postAPI('resetConfiguration', params).then(json => {
         configRecordEntry = json.resetconfigurationresponse.configuration

@@ -180,6 +180,11 @@ public class MockProjectManagerImpl extends ManagerBase implements ProjectManage
     }
 
     @Override
+    public boolean canModifyProjectAccount(Account caller, User user, long projectAccountId) {
+        return false;
+    }
+
+    @Override
     public boolean deleteAccountFromProject(long projectId, Account account) {
         // TODO Auto-generated method stub
         return false;

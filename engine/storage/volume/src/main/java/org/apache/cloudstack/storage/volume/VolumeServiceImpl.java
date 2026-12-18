@@ -342,7 +342,7 @@ public class VolumeServiceImpl implements VolumeService {
             vo.processEvent(Event.OperationFailed);
             errMsg = result.getResult();
             VolumeVO volume = volDao.findById(vo.getId());
-            if (volume != null && volume.getState() == State.Allocated && volume.getPodId() != null) {
+            if (volume != null && volume.getState() == State.Allocated && volume.getPoolId() != null) {
                 volume.setPoolId(null);
                 volDao.update(volume.getId(), volume);
             }
@@ -389,6 +389,30 @@ public class VolumeServiceImpl implements VolumeService {
             return false;
         }
 
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>
+     * Tries every removed volume that still has a key: releasing a key keeps it while another volume or a snapshot
+     * still needs it.
+     */
+    @Override
+    public void releaseKeysOfRemovedVolumes() {
+        for (VolumeVO volume : volDao.listRemovedOrExpungedWithKmsWrappedKey()) {
+            try {
+                kmsManager.deleteKMSWrappedKey(volume);
+            } catch (Exception e) {
+                logger.warn("Failed to release the KMS wrapped key of volume {}: {}", volume, e.getMessage(), e);
+            }
+        }
+        for (VolumeVO volume : volDao.listRemovedOrExpungedWithPassphrase()) {
+            try {
+                ((VolumeObject) volFactory.getVolume(volume.getId())).deletePassphrase();
+            } catch (Exception e) {
+                logger.warn("Failed to release the passphrase of volume {}: {}", volume, e.getMessage(), e);
+            }
+        }
     }
 
     @DB
@@ -765,7 +789,11 @@ public class VolumeServiceImpl implements VolumeService {
             volume.setPath(templateObjectTo.getPath());
 
             if (templateObjectTo.getFormat() != null) {
-                volume.setFormat(templateObjectTo.getFormat());
+                PrimaryDataStore primaryDataStore = context.getPrimaryDataStore();
+                boolean isOntapDataStore = primaryDataStore != null && DataStoreProvider.ONTAP_PLUGIN_NAME.equals(primaryDataStore.getStorageProviderName());
+                if (!isOntapDataStore || volume.getFormat() == null) {
+                    volume.setFormat(templateObjectTo.getFormat());
+                }
             }
 
             volDao.update(volume.getId(), volume);
@@ -1003,7 +1031,6 @@ public class VolumeServiceImpl implements VolumeService {
                 } else {
                     errMesg = callback.result.getResult();
                 }
-                templateOnPrimary.processEvent(Event.OperationFailed);
                 throw new CloudRuntimeException(String.format("Unable to create template %s on primary storage %s: %s", templateOnPrimary.getImage(), destPrimaryDataStore, errMesg));
             }
 
@@ -1011,8 +1038,12 @@ public class VolumeServiceImpl implements VolumeService {
 
         } catch (Throwable e) {
             logger.debug("Failed to create template volume on storage", e);
-            templateOnPrimary.processEvent(Event.OperationFailed);
-            throw new CloudRuntimeException(e.getMessage());
+            try {
+                templateOnPrimary.processEvent(Event.OperationFailed);
+            } catch (Exception stateEx) {
+                logger.warn("Unable to mark template {} as failed on primary storage {}: {}", templateOnPrimary.getImage(), destPrimaryDataStore, stateEx.getMessage());
+            }
+            throw new CloudRuntimeException(e.getMessage(), e);
         } finally {
             _tmpltPoolDao.releaseFromLockTable(templatePoolRefId);
         }
@@ -1294,7 +1325,7 @@ public class VolumeServiceImpl implements VolumeService {
         }
 
         if (volume.getState() == State.Allocated) { // Possible states here: Allocated, Ready & Creating
-            if (volume.getPodId() != null) {
+            if (volume.getPoolId() != null) {
                 volume.setPoolId(null);
                 volDao.update(volume.getId(), volume);
             }

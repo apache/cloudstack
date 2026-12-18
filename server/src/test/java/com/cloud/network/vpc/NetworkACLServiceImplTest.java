@@ -498,6 +498,9 @@ public class NetworkACLServiceImplTest {
 
     @Test
     public void validateSourceStartAndEndPortsTestBothPortsNull() {
+        Mockito.when(networkAclItemVoMock.getSourcePortStart()).thenReturn(null);
+        Mockito.when(networkAclItemVoMock.getSourcePortEnd()).thenReturn(null);
+
         networkAclServiceImpl.validateSourceStartAndEndPorts(networkAclItemVoMock);
     }
 
@@ -533,6 +536,23 @@ public class NetworkACLServiceImplTest {
         networkAclServiceImpl.validateSourceStartAndEndPorts(networkAclItemVoMock);
     }
 
+    @Test(expected = InvalidParameterValueException.class)
+    public void validateSourceStartAndEndPortsTestPortZeroAlone() {
+        Mockito.when(networkAclItemVoMock.getSourcePortStart()).thenReturn(0);
+        Mockito.when(networkAclItemVoMock.getSourcePortEnd()).thenReturn(0);
+
+        networkAclServiceImpl.validateSourceStartAndEndPorts(networkAclItemVoMock);
+    }
+
+    @Test
+    public void validateSourceStartAndEndPortsTestRangeStartingAtZero() {
+        Mockito.when(networkAclItemVoMock.getSourcePortStart()).thenReturn(0);
+        Mockito.when(networkAclItemVoMock.getSourcePortEnd()).thenReturn(1024);
+        Mockito.when(networkAclItemVoMock.getProtocol()).thenReturn("tcp");
+
+        networkAclServiceImpl.validateSourceStartAndEndPorts(networkAclItemVoMock);
+    }
+
     @Test
     public void validateSourceStartAndEndPortsTestPortsWithTcpProtocol() {
         Mockito.when(networkAclItemVoMock.getSourcePortStart()).thenReturn(1);
@@ -540,6 +560,58 @@ public class NetworkACLServiceImplTest {
         Mockito.when(networkAclItemVoMock.getProtocol()).thenReturn("tcp");
 
         networkAclServiceImpl.validateSourceStartAndEndPorts(networkAclItemVoMock);
+    }
+
+    @Test
+    public void validatePortsAreUsableWithProtocolTestTcpAndUdpByNameOrNumber() {
+        for (String protocol : new String[] {"tcp", "udp", "6", "17"}) {
+            networkAclServiceImpl.validatePortsAreUsableWithProtocol(protocol, 22, 23);
+        }
+    }
+
+    @Test
+    public void validatePortsAreUsableWithProtocolTestOtherProtocolNumberWithoutPorts() {
+        networkAclServiceImpl.validatePortsAreUsableWithProtocol("47", null, null);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validatePortsAreUsableWithProtocolTestOtherProtocolNumberWithPorts() {
+        networkAclServiceImpl.validatePortsAreUsableWithProtocol("132", 22, 22);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validatePortsAreUsableWithProtocolTestOtherProtocolNumberWithStartPortOnly() {
+        networkAclServiceImpl.validatePortsAreUsableWithProtocol("47", 22, null);
+    }
+
+    @Test
+    public void validatePortsAreUsableWithProtocolOnUpdateTestStoredPortsKeptWhenProtocolNotGiven() {
+        Mockito.when(updateNetworkACLItemCmdMock.getProtocol()).thenReturn(null);
+        Mockito.when(updateNetworkACLItemCmdMock.getSourcePortStart()).thenReturn(null);
+        Mockito.when(updateNetworkACLItemCmdMock.getSourcePortEnd()).thenReturn(null);
+        Mockito.when(networkAclItemVoMock.getProtocol()).thenReturn("47");
+
+        networkAclServiceImpl.validatePortsAreUsableWithProtocolOnUpdate(updateNetworkACLItemCmdMock, networkAclItemVoMock);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validatePortsAreUsableWithProtocolOnUpdateTestProtocolChangedOntoStoredPorts() {
+        Mockito.when(updateNetworkACLItemCmdMock.getProtocol()).thenReturn("47");
+        Mockito.when(networkAclItemVoMock.getProtocol()).thenReturn("47");
+        Mockito.when(networkAclItemVoMock.getSourcePortStart()).thenReturn(22);
+        Mockito.when(networkAclItemVoMock.getSourcePortEnd()).thenReturn(22);
+
+        networkAclServiceImpl.validatePortsAreUsableWithProtocolOnUpdate(updateNetworkACLItemCmdMock, networkAclItemVoMock);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validatePortsAreUsableWithProtocolOnUpdateTestPortsPassedWithProtocol() {
+        Mockito.when(updateNetworkACLItemCmdMock.getProtocol()).thenReturn("47");
+        Mockito.when(updateNetworkACLItemCmdMock.getSourcePortStart()).thenReturn(22);
+        Mockito.when(updateNetworkACLItemCmdMock.getSourcePortEnd()).thenReturn(22);
+        Mockito.when(networkAclItemVoMock.getProtocol()).thenReturn("47");
+
+        networkAclServiceImpl.validatePortsAreUsableWithProtocolOnUpdate(updateNetworkACLItemCmdMock, networkAclItemVoMock);
     }
 
     @Test
@@ -610,6 +682,32 @@ public class NetworkACLServiceImplTest {
     public void validateProtocolTestProtocolIsStringInvalid() {
         Mockito.when(networkAclItemVoMock.getProtocol()).thenReturn("invalid");
         networkAclServiceImpl.validateProtocol(networkAclItemVoMock);
+    }
+
+    @Test
+    public void validateProtocolTestProtocolIsPartOfTheSupportedList() {
+        for (String protocol : new String[] {"cp", "t", "dp,ic", ",", "tcp,udp"}) {
+            Mockito.when(networkAclItemVoMock.getProtocol()).thenReturn(protocol);
+            try {
+                networkAclServiceImpl.validateProtocol(networkAclItemVoMock);
+                Assert.fail("protocol [" + protocol + "] should have been rejected");
+            } catch (InvalidParameterValueException e) {
+                // expected
+            }
+        }
+    }
+
+    @Test
+    public void validateProtocolTestProtocolNameInAnyCase() {
+        Mockito.doNothing().when(networkAclServiceImpl).validateIcmpTypeAndCode(networkAclItemVoMock);
+        Mockito.when(networkAclItemVoMock.getIcmpCode()).thenReturn(null);
+        Mockito.when(networkAclItemVoMock.getIcmpType()).thenReturn(null);
+        Mockito.when(networkAclItemVoMock.getSourcePortStart()).thenReturn(null);
+        Mockito.when(networkAclItemVoMock.getSourcePortEnd()).thenReturn(null);
+        for (String protocol : new String[] {"TCP", "Udp", "ICMP", "All"}) {
+            Mockito.when(networkAclItemVoMock.getProtocol()).thenReturn(protocol);
+            networkAclServiceImpl.validateProtocol(networkAclItemVoMock);
+        }
     }
 
     @Test

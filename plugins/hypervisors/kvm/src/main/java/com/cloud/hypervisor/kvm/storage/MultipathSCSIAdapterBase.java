@@ -58,7 +58,7 @@ public abstract class MultipathSCSIAdapterBase implements StorageAdaptor {
      */
     static String[] SUPPORTED_OUI_LIST = {
         "0002ac", // HPE Primera 3PAR
-        "24a937"  // Pure Flasharray
+        "24a937"  // Pure Storage FlashArray
     };
 
     /**
@@ -228,21 +228,21 @@ public abstract class MultipathSCSIAdapterBase implements StorageAdaptor {
 
     @Override
     public boolean disconnectPhysicalDisk(String volumePath, KVMStoragePool pool) {
-        if (LOGGER.isDebugEnabled()) LOGGER.debug(String.format("disconnectPhysicalDisk(volumePath,pool) called with args (%s, %s) START", volumePath, pool.getUuid()));
+        if (LOGGER.isDebugEnabled()) LOGGER.debug("disconnectPhysicalDisk(volumePath,pool) called with args ({}, {}) START", volumePath, pool.getUuid());
         AddressInfo address = this.parseAndValidatePath(volumePath);
         if (address.getAddress() == null) {
-            if (LOGGER.isDebugEnabled()) LOGGER.debug(String.format("disconnectPhysicalDisk(volumePath,pool) returning FALSE, volume path has no address field", volumePath, pool.getUuid()));
+            if (LOGGER.isDebugEnabled()) LOGGER.debug("disconnectPhysicalDisk(volumePath,pool) called with args ({}, {}) returning FALSE, volume path has no address field", volumePath, pool.getUuid());
             return false;
         }
         ScriptResult result = runScript(disconnectScript, 60000L, address.getAddress().toLowerCase());
 
         if (result.getExitCode() != 0) {
-            LOGGER.warn(String.format("Disconnect failed for path [%s] with return code [%s]", address.getAddress().toLowerCase(), result.getExitCode()));
+            LOGGER.warn("Disconnect failed for path {} with return code {}", address.getAddress().toLowerCase(), result.getExitCode());
         }
 
         if (LOGGER.isDebugEnabled()) {
-            LOGGER.debug("multipath flush output: " + result.getResult());
-            LOGGER.debug(String.format("disconnectPhysicalDisk(volumePath,pool) called with args (%s, %s) COMPLETE [rc=%s]", volumePath, pool.getUuid(), result.getResult()));
+            LOGGER.debug("multipath flush output: {}", result.getResult());
+            LOGGER.debug("disconnectPhysicalDisk(volumePath,pool) called with args ({}, {}) COMPLETE [rc={}]", volumePath, pool.getUuid(), result.getResult());
         }
 
         return (result.getExitCode() == 0);
@@ -250,7 +250,7 @@ public abstract class MultipathSCSIAdapterBase implements StorageAdaptor {
 
     @Override
     public boolean disconnectPhysicalDisk(Map<String, String> volumeToDisconnect) {
-        LOGGER.debug(String.format("disconnectPhysicalDisk(volumeToDisconnect) called with arg bag [not implemented]:") + " " + volumeToDisconnect);
+        LOGGER.debug("disconnectPhysicalDisk(volumeToDisconnect) called with arg bag [not implemented]: {}", volumeToDisconnect);
         return false;
     }
 
@@ -434,7 +434,6 @@ public abstract class MultipathSCSIAdapterBase implements StorageAdaptor {
         if (waitTimeInSec < 60) {
             waitTimeInSec = 60;
         }
-        KVMPhysicalDisk physicalDisk = null;
 
         // Rescan before checking for the physical disk
         int tries = 0;
@@ -463,13 +462,12 @@ public abstract class MultipathSCSIAdapterBase implements StorageAdaptor {
                             output.append(" ");
                         }
 
-                        physicalDisk = getPhysicalDisk(address, pool);
-                        if (physicalDisk != null && physicalDisk.getSize() > 0) {
+                        // check the device directly, going through getPhysicalDisk would start another connect
+                        if (isConnected(address.getPath()) && getPhysicalDiskSize(address.getPath()) > 0) {
                             LOGGER.debug("Found the volume using id: " + address.getPath() + " of the storage pool: " + pool.getUuid());
                             return true;
                         }
-
-                        break;
+                        LOGGER.debug("Volume " + address.getPath() + " is not usable yet after discovery - try " + tries);
                     } else {
                         LOGGER.warn("Failure discovering LUN via " + connectScript);
                         BufferedReader error = new BufferedReader(new InputStreamReader(p.getErrorStream()));
@@ -504,15 +502,34 @@ public abstract class MultipathSCSIAdapterBase implements StorageAdaptor {
     }
 
     boolean isConnected(String path) {
-        // run a command to test if this is a binary device at this path
+        if (!isBlockDevice(path)) {
+            return false;
+        }
+        // A multipath map whose paths have all failed still exists as a block device but cannot be read
+        if (!hasActivePath(path)) {
+            LOGGER.warn("Device {} exists but has no active paths, treating it as not connected", path);
+            return false;
+        }
+        return true;
+    }
+
+    boolean isBlockDevice(String path) {
         Script blockTest = new Script("/bin/test", LOGGER);
         blockTest.add("-b", path);
         blockTest.execute();
-        int rc = blockTest.getExitValue();
-        if (rc == 0) {
-            return true;
+        return blockTest.getExitValue() == 0;
+    }
+
+    boolean hasActivePath(String path) {
+        // Run multipath directly, not through a shell, so the path is passed as a single argument
+        Script pathTest = new Script("multipath", LOGGER);
+        pathTest.add("-ll", path);
+        OutputInterpreter.AllLinesParser parser = new OutputInterpreter.AllLinesParser();
+        String result = pathTest.execute(parser);
+        if (result != null || parser.getLines() == null) {
+            return false;
         }
-        return false;
+        return parser.getLines().contains("active ready");
     }
 
     long getPhysicalDiskSize(String diskPath) {
