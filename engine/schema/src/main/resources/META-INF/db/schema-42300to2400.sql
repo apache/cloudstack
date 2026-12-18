@@ -453,6 +453,10 @@ WHERE   sp.`storage_provider_name` = 'NetApp ONTAP'
 -- Rename persisted FlashArray provider name (plugin getName() changed from 'Flash Array' to 'FlashArray')
 UPDATE `cloud`.`storage_pool` SET `storage_provider_name` = 'FlashArray' WHERE `storage_provider_name` = 'Flash Array';
 
+-- Collect the FRR log and the frr.conf copy with masked passwords in router diagnostics
+UPDATE `cloud`.`configuration` SET `value`=CONCAT(`value`, ',/var/log/frr/frr.log,/var/cache/cloud/frr.conf.masked')
+WHERE `name`='diagnostics.data.router.defaults' AND `value` IS NOT NULL;
+
 -- Multiqueue for VRs
 -- Add 'public_multiqueue_number' and 'private_multiqueue_number' columns to the 'cloud.network_offerings' table
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.network_offerings', 'public_multiqueue_number', 'INT DEFAULT NULL');
