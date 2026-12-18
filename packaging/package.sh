@@ -168,6 +168,11 @@ function packaging() {
 
     echo ". preparing source tarball"
     (cd $PWD/../; tar -c --exclude .git --exclude dist . | tar -C "$RPMDIR/SOURCES/$PACK_PROJECT-$VERSION" -x )
+    BUILD_TIMESTAMP=$(cd $PWD/../; git log -1 --format=%cI 2>/dev/null)
+    if [ -n "$BUILD_TIMESTAMP" ]; then
+        echo ". pinning reproducible build timestamp to $BUILD_TIMESTAMP"
+        (cd "$RPMDIR/SOURCES/$PACK_PROJECT-$VERSION"; sed -i "s/\${git\.commit\.time}/$BUILD_TIMESTAMP/" pom.xml tools/checkstyle/pom.xml)
+    fi
     (cd "$RPMDIR/SOURCES/"; tar -czf "$PACK_PROJECT-$VERSION.tgz" "$PACK_PROJECT-$VERSION")
 
     echo ". executing rpmbuild"
