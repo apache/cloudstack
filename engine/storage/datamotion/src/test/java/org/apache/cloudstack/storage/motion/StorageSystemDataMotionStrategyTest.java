@@ -31,6 +31,7 @@ import java.util.Map;
 
 import org.apache.cloudstack.engine.subsystem.api.storage.DataObject;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
+import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreDriver;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreProvider;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.StrategyPriority;
@@ -86,7 +87,6 @@ public class StorageSystemDataMotionStrategyTest {
     private ImageStore destinationStore;
     @Mock
     private PrimaryDataStoreDao primaryDataStoreDao;
-
     @Mock
     private VolumeDao volumeDao;
     @Mock
@@ -810,5 +810,36 @@ public class StorageSystemDataMotionStrategyTest {
         VolumeVO result = invokeDuplicateVolumeOnAnotherStorage(sourceVolume, destinationStoragePoolVoMock);
 
         Assert.assertNull(result.getEncryptFormat());
+    }
+
+    private VolumeInfo temporaryVolume(PrimaryDataStoreDriver driver) {
+        PrimaryDataStore store = mock(PrimaryDataStore.class);
+        Mockito.when(store.getDriver()).thenReturn(driver);
+        VolumeInfo tempVolume = mock(VolumeInfo.class);
+        Mockito.when(tempVolume.getDataStore()).thenReturn(store);
+        Mockito.when(tempVolume.getId()).thenReturn(45L);
+        return tempVolume;
+    }
+
+    @Test
+    public void deleteTemporaryVolumeCopyOfSnapshotRemovesArrayVolumeAndRecord() {
+        PrimaryDataStoreDriver driver = mock(PrimaryDataStoreDriver.class);
+        VolumeInfo tempVolume = temporaryVolume(driver);
+
+        strategy.deleteTemporaryVolumeCopyOfSnapshot(tempVolume);
+
+        Mockito.verify(driver).deleteAsync(tempVolume.getDataStore(), tempVolume, null);
+        Mockito.verify(volumeDao).remove(45L);
+    }
+
+    @Test
+    public void deleteTemporaryVolumeCopyOfSnapshotRemovesRecordWhenArrayDeleteFails() {
+        PrimaryDataStoreDriver driver = mock(PrimaryDataStoreDriver.class);
+        VolumeInfo tempVolume = temporaryVolume(driver);
+        Mockito.doThrow(new RuntimeException("array unreachable")).when(driver).deleteAsync(Mockito.any(), Mockito.any(), Mockito.any());
+
+        strategy.deleteTemporaryVolumeCopyOfSnapshot(tempVolume);
+
+        Mockito.verify(volumeDao).remove(45L);
     }
 }

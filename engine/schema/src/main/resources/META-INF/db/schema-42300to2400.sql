@@ -305,6 +305,38 @@ CREATE TABLE IF NOT EXISTS `cloud`.`instance_boot_group_details` (
     CONSTRAINT `fk_instance_boot_group_details__group_id` FOREIGN KEY (`boot_group_id`) REFERENCES `instance_boot_group` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- Set the guest OS of the built-in Debian 13 templates to 'Debian GNU/Linux 12 (64-bit)', which is only added by later upgrade scripts and is not available in templates.sql
+UPDATE `cloud`.`vm_template` SET `guest_os_id` = (SELECT `id` FROM `cloud`.`guest_os` WHERE `display_name` = 'Debian GNU/Linux 12 (64-bit)' AND `removed` IS NULL LIMIT 1)
+    WHERE `id` = 4 AND `unique_name` = 'debian13-x86_64-kvm' AND `type` = 'BUILTIN'
+    AND EXISTS (SELECT 1 FROM `cloud`.`guest_os` WHERE `display_name` = 'Debian GNU/Linux 12 (64-bit)' AND `removed` IS NULL);
+UPDATE `cloud`.`vm_template` SET `guest_os_id` = (SELECT `id` FROM `cloud`.`guest_os` WHERE `display_name` = 'Debian GNU/Linux 12 (64-bit)' AND `removed` IS NULL LIMIT 1)
+    WHERE `id` = 5 AND `unique_name` = 'debian13-x86_64-xen' AND `type` = 'BUILTIN'
+    AND EXISTS (SELECT 1 FROM `cloud`.`guest_os` WHERE `display_name` = 'Debian GNU/Linux 12 (64-bit)' AND `removed` IS NULL);
+UPDATE `cloud`.`vm_template` SET `guest_os_id` = (SELECT `id` FROM `cloud`.`guest_os` WHERE `display_name` = 'Debian GNU/Linux 12 (64-bit)' AND `removed` IS NULL LIMIT 1)
+    WHERE `id` = 7 AND `unique_name` = 'debian13-x86_64-vmware' AND `type` = 'BUILTIN'
+    AND EXISTS (SELECT 1 FROM `cloud`.`guest_os` WHERE `display_name` = 'Debian GNU/Linux 12 (64-bit)' AND `removed` IS NULL);
+
+-- Use the NIC and disk controller of the built-in Debian 13 VMware template image (vmxnet3, pvscsi), as the guest kernel has no driver for the default e1000 NIC
+INSERT INTO `cloud`.`vm_template_details` (`template_id`, `name`, `value`)
+    SELECT `id`, 'nicAdapter', 'Vmxnet3' FROM `cloud`.`vm_template`
+    WHERE `id` = 7 AND `unique_name` = 'debian13-x86_64-vmware' AND `type` = 'BUILTIN'
+    AND NOT EXISTS (SELECT 1 FROM `cloud`.`vm_template_details` WHERE `template_id` = 7 AND `name` = 'nicAdapter');
+INSERT INTO `cloud`.`vm_template_details` (`template_id`, `name`, `value`)
+    SELECT `id`, 'rootDiskController', 'pvscsi' FROM `cloud`.`vm_template`
+    WHERE `id` = 7 AND `unique_name` = 'debian13-x86_64-vmware' AND `type` = 'BUILTIN'
+    AND NOT EXISTS (SELECT 1 FROM `cloud`.`vm_template_details` WHERE `template_id` = 7 AND `name` = 'rootDiskController');
+
+-- Debian 12 (64-bit) XenServer dynamic memory defaults: min 1 GiB, max 1.5 TiB
+INSERT INTO `cloud`.`guest_os_details` (`guest_os_id`, `name`, `value`, `display`)
+    SELECT `id`, 'xenserver.dynamicMin', '1073741824', 0 FROM `cloud`.`guest_os`
+    WHERE `display_name` = 'Debian GNU/Linux 12 (64-bit)'
+    AND NOT EXISTS (SELECT 1 FROM `cloud`.`guest_os_details` d JOIN `cloud`.`guest_os` g ON d.`guest_os_id` = g.`id`
+        WHERE g.`display_name` = 'Debian GNU/Linux 12 (64-bit)' AND d.`name` = 'xenserver.dynamicMin');
+INSERT INTO `cloud`.`guest_os_details` (`guest_os_id`, `name`, `value`, `display`)
+    SELECT `id`, 'xenserver.dynamicMax', '1649267441664', 0 FROM `cloud`.`guest_os`
+    WHERE `display_name` = 'Debian GNU/Linux 12 (64-bit)'
+    AND NOT EXISTS (SELECT 1 FROM `cloud`.`guest_os_details` d JOIN `cloud`.`guest_os` g ON d.`guest_os_id` = g.`id`
+        WHERE g.`display_name` = 'Debian GNU/Linux 12 (64-bit)' AND d.`name` = 'xenserver.dynamicMax');
 -- resource_alert_rules: stores per-resource or generic metric threshold rules
 CREATE TABLE IF NOT EXISTS `cloud`.`resource_alert_rules` (
     `id` bigint unsigned NOT NULL AUTO_INCREMENT,
@@ -428,3 +460,36 @@ CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.network_offerings', 'private_multiqu
 -- Add 'public_multiqueue_number' and 'private_gateway_multiqueue_number' columns to the 'cloud.vpc_offerings' table
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'public_multiqueue_number', 'INT DEFAULT NULL');
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'private_gateway_multiqueue_number', 'INT DEFAULT NULL');
+
+-- KMS: record the algorithm each key was wrapped with. Keys of the PKCS#11 provider were wrapped with
+-- AES/CBC/PKCS5Padding (the column default), keys of the database provider with AES/GCM/NoPadding.
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.kms_wrapped_key', 'wrap_algorithm', 'VARCHAR(64) NOT NULL DEFAULT ''AES/CBC/PKCS5Padding'' COMMENT ''Algorithm the key was wrapped with''');
+UPDATE `cloud`.`kms_wrapped_key` w
+    JOIN `cloud`.`kms_kek_versions` v ON v.id = w.kek_version_id
+    JOIN `cloud`.`kms_hsm_profiles` p ON p.id = v.hsm_profile_id
+SET w.wrap_algorithm = 'AES/GCM/NoPadding'
+WHERE LOWER(p.protocol) = 'database';
+
+-- KMS: migrateVolumesToKMS wrapped legacy volume passphrases as their base64 text instead of their raw bytes. Flag
+-- every existing key for a one-time check by the management server, which repairs the affected ones.
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.kms_wrapped_key', 'format_check_pending', 'TINYINT(1) NOT NULL DEFAULT 0 COMMENT ''1 if the key still has to be checked for a legacy passphrase wrapped as its base64 text''');
+UPDATE `cloud`.`kms_wrapped_key` SET format_check_pending = 1;
+
+-- KMS: existing PKCS#11 HSM profiles keep wrapping keys with AES/CBC/PKCS5Padding. New profiles default to
+-- AES/GCM/NoPadding.
+INSERT INTO `cloud`.`kms_hsm_profile_details` (profile_id, name, value)
+    SELECT p.id, 'wrap_algorithm', 'AES/CBC/PKCS5Padding' FROM `cloud`.`kms_hsm_profiles` p
+    WHERE LOWER(p.protocol) = 'pkcs11'
+      AND NOT EXISTS (SELECT 1 FROM `cloud`.`kms_hsm_profile_details` d WHERE d.profile_id = p.id AND d.name = 'wrap_algorithm');
+UPDATE `cloud`.`kms_keys` k
+    JOIN `cloud`.`kms_hsm_profiles` p ON p.id = k.hsm_profile_id
+SET k.algorithm = 'AES/CBC/PKCS5Padding'
+WHERE LOWER(p.protocol) = 'pkcs11';
+
+-- KMS: the database provider doesn't use an HSM
+UPDATE `cloud`.`kms_hsm_profiles` SET name = 'Database Provider' WHERE protocol = 'database' AND name = 'HSM Database Provider';
+
+-- KMS: remove legacy passphrases no volume refers to anymore, e.g. those migrateVolumesToKMS left behind
+DELETE p FROM `cloud`.`passphrase` p
+    LEFT JOIN `cloud`.`volumes` v ON v.passphrase_id = p.id
+WHERE v.id IS NULL;
