@@ -59,8 +59,9 @@ import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -399,16 +400,38 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
      * take on the public IP, or null if there is none. A gap left by a removed node is reused.
      */
     protected Integer getFreeNodeSshPort(Network network, IpAddress publicIp) {
+        List<Integer> ports = getFreeNodeSshPorts(network, publicIp, 1, Collections.emptySet());
+        return ports.isEmpty() ? null : ports.get(0);
+    }
+
+    /**
+     * Returns the ports that {@link #getFreeNodeSshPort} gives the next count nodes added one after another, as if
+     * the rules in ignoredRuleIds were gone. Fewer if the public IP runs out of ports.
+     */
+    protected List<Integer> getFreeNodeSshPorts(Network network, IpAddress publicIp, int count, Set<Long> ignoredRuleIds) {
         boolean vpc = Objects.nonNull(network.getVpcId());
         long positionalNodes = kubernetesClusterVmMapDao.listByClusterId(kubernetesCluster.getId()).stream()
                 .filter(map -> !map.isExternalNode() && !map.isEtcdNode()).count();
         List<FirewallRuleVO> rules = firewallRulesDao.listByIp(publicIp.getId()).stream()
+                .filter(rule -> !ignoredRuleIds.contains(rule.getId()))
                 .filter(rule -> Objects.nonNull(rule.getSourcePortStart()) && Objects.nonNull(rule.getSourcePortEnd())
                         && rule.getSourcePortEnd() >= CLUSTER_NODES_DEFAULT_START_SSH_PORT)
                 .sorted(Comparator.comparingInt(FirewallRuleVO::getSourcePortStart))
                 .collect(Collectors.toList());
+        List<Integer> ports = new ArrayList<>();
         int port = CLUSTER_NODES_DEFAULT_START_SSH_PORT + (int) positionalNodes;
-        for (FirewallRuleVO rule : rules) {
+        while (ports.size() < count) {
+            port = getFreeNodeSshPortFrom(rules, port, vpc);
+            if (port > NetUtils.PORT_RANGE_MAX) {
+                break;
+            }
+            ports.add(port++);
+        }
+        return ports;
+    }
+
+    private int getFreeNodeSshPortFrom(List<FirewallRuleVO> sortedRules, int port, boolean vpc) {
+        for (FirewallRuleVO rule : sortedRules) {
             if (rule.getSourcePortStart() > port) {
                 break;
             }
@@ -420,7 +443,7 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
             }
             port = Math.max(port, rule.getSourcePortEnd() + 1);
         }
-        return port > NetUtils.PORT_RANGE_MAX ? null : port;
+        return port;
     }
 
     /**
@@ -497,68 +520,51 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
         }
     }
 
-    private int getNodeSshStartPort() {
-        return CLUSTER_NODES_DEFAULT_START_SSH_PORT + (int) kubernetesCluster.getTotalNodeCount() - kubernetesCluster.getEtcdNodeCount().intValue();
-    }
-
     /**
-     * Checks the SSH ports the new nodes will use before anything is created. A port-forwarding rule of the shape
-     * CKS creates for a VM in this request that is in no cluster yet, plus the 0.0.0.0/0 firewall rule on the same
-     * port, is a leftover of an earlier failed add-node and is removed. Any other rule that would clash with the
-     * node's SSH rules may belong to the user, so the add fails without touching it.
+     * Frees the SSH ports the new nodes will take of rules left over from an earlier failed add-node. A leftover is a
+     * port-forwarding rule of the shape CKS creates, open to all, for a VM in this request that is in no cluster yet,
+     * plus the 0.0.0.0/0 firewall rule on the same port. Only those on the ports {@link #getFreeNodeSshPort} will
+     * pick once they are gone are removed. Any other rule is left alone: the picker steps past it.
      */
     protected void removeLeftoverNodeSshRules(Network network, IpAddress publicIp, List<Long> nodeIds) {
-        int startPort = getNodeSshStartPort();
-        int endPort = startPort + nodeIds.size() - 1;
-        List<FirewallRuleVO> rules = firewallRulesDao.listByIpAndPurposeAndNotRevoked(publicIp.getId(), null).stream()
-                .filter(rule -> NetUtils.TCP_PROTO.equalsIgnoreCase(rule.getProtocol()) && Objects.nonNull(rule.getSourcePortStart())
-                        && Objects.nonNull(rule.getSourcePortEnd()) && Math.max(startPort, rule.getSourcePortStart()) <= Math.min(endPort, rule.getSourcePortEnd())
-                        && clashesWithNodeSshRules(network, rule))
-                .collect(Collectors.toList());
-        if (rules.isEmpty()) {
-            return;
-        }
-        List<FirewallRuleVO> leftovers = new ArrayList<>();
-        List<FirewallRuleVO> leftoverFirewallRules = new ArrayList<>();
-        Set<Integer> leftoverPorts = new HashSet<>();
-        Set<Long> clusterNodeRuleIds = new HashSet<>();
+        List<FirewallRuleVO> rules = firewallRulesDao.listByIpAndPurposeAndNotRevoked(publicIp.getId(), null);
+        List<PortForwardingRuleVO> candidates = new ArrayList<>();
         for (FirewallRuleVO rule : rules) {
             if (rule.getPurpose() != FirewallRule.Purpose.PortForwarding) {
                 continue;
             }
             PortForwardingRuleVO pfRule = portForwardingRulesDao.findById(rule.getId());
-            if (Objects.isNull(pfRule)) {
-                continue;
-            }
-            if (Objects.nonNull(kubernetesClusterVmMapDao.findByVmId(pfRule.getVirtualMachineId()))) {
-                clusterNodeRuleIds.add(pfRule.getId());
-            } else if (nodeIds.contains(pfRule.getVirtualMachineId()) && hasNodeSshPfShape(pfRule) && isOpenToAll(rule)) {
-                leftovers.add(pfRule);
-                leftoverPorts.add(pfRule.getSourcePortStart());
+            if (Objects.nonNull(pfRule) && nodeIds.contains(pfRule.getVirtualMachineId()) && hasNodeSshPfShape(pfRule)
+                    && isOpenToAll(rule) && Objects.isNull(kubernetesClusterVmMapDao.findByVmId(pfRule.getVirtualMachineId()))) {
+                candidates.add(pfRule);
             }
         }
-        for (FirewallRuleVO rule : rules) {
-            if (rule.getPurpose() == FirewallRule.Purpose.Firewall && isSinglePort(rule) && leftoverPorts.contains(rule.getSourcePortStart())
-                    && List.of(NetUtils.ALL_IP4_CIDRS).equals(rule.getSourceCidrList())) {
-                leftoverFirewallRules.add(rule);
-            }
+        if (candidates.isEmpty()) {
+            return;
         }
+        Set<Integer> candidatePorts = candidates.stream().map(PortForwardingRuleVO::getSourcePortStart).collect(Collectors.toSet());
+        List<FirewallRuleVO> candidateFirewallRules = rules.stream()
+                .filter(rule -> rule.getPurpose() == FirewallRule.Purpose.Firewall && isSinglePort(rule)
+                        && NetUtils.TCP_PROTO.equalsIgnoreCase(rule.getProtocol()) && candidatePorts.contains(rule.getSourcePortStart())
+                        && isOpenToAllOnly(rule))
+                .collect(Collectors.toList());
+        Set<Long> candidateIds = new HashSet<>();
+        candidates.forEach(rule -> candidateIds.add(rule.getId()));
+        candidateFirewallRules.forEach(rule -> candidateIds.add(rule.getId()));
+        Set<Integer> neededPorts = new HashSet<>(getFreeNodeSshPorts(network, publicIp, nodeIds.size(), candidateIds));
+        List<FirewallRuleVO> leftovers = candidates.stream()
+                .filter(rule -> neededPorts.contains(rule.getSourcePortStart())).collect(Collectors.toList());
+        List<FirewallRuleVO> leftoverFirewallRules = candidateFirewallRules.stream()
+                .filter(rule -> neededPorts.contains(rule.getSourcePortStart())).collect(Collectors.toList());
+        if (leftovers.isEmpty()) {
+            return;
+        }
+        String ip = publicIp.getAddress().addr();
         Set<Long> leftoverIds = new HashSet<>();
         leftovers.forEach(rule -> leftoverIds.add(rule.getId()));
         leftoverFirewallRules.forEach(rule -> leftoverIds.add(rule.getId()));
-        String ip = publicIp.getAddress().addr();
-        List<String> conflicts = rules.stream().filter(rule -> !leftoverIds.contains(rule.getId()))
-                .map(rule -> String.format("%s (%s, ports %s-%s%s)", rule.getUuid(), rule.getPurpose(), rule.getSourcePortStart(), rule.getSourcePortEnd(),
-                        clusterNodeRuleIds.contains(rule.getId()) ? ", forwards to a Kubernetes cluster node" : ""))
-                .collect(Collectors.toList());
-        if (!conflicts.isEmpty()) {
-            String advice = clusterNodeRuleIds.isEmpty() ? "They may be left over from a failed add-node; if so, remove them and retry"
-                    : "Rules that forward to a Kubernetes cluster node are in use and must not be removed; others may be left over from a failed add-node";
-            throw new CloudRuntimeException(String.format("Public IP %s ports %s-%s are needed for SSH to the new nodes of Kubernetes cluster %s, " +
-                    "but these network rules use them: %s. %s", ip, startPort, endPort, kubernetesCluster.getName(), conflicts, advice));
-        }
-        logger.info(String.format("Removing network rules %s on %s ports %s-%s left over from an earlier failed add-node to Kubernetes cluster %s",
-                leftoverIds, ip, startPort, endPort, kubernetesCluster.getName()));
+        logger.info(String.format("Removing network rules %s on %s ports %s left over from an earlier failed add-node to Kubernetes cluster %s",
+                leftoverIds, ip, neededPorts, kubernetesCluster.getName()));
         List<String> failed = revokeNodeSshRules(leftoverFirewallRules, leftovers);
         if (!failed.isEmpty()) {
             throw new CloudRuntimeException(String.format("Failed to remove network rules %s on %s left over from an earlier failed " +
@@ -566,22 +572,9 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
         }
     }
 
-    /**
-     * Port-forwarding and load balancing rules both claim the public port. A firewall rule only clashes with the
-     * node's rule when it lists 0.0.0.0/0 among its source CIDRs and has no destination CIDRs, matching the string
-     * comparison in FirewallManagerImpl#detectRulesConflict.
-     */
-    private boolean clashesWithNodeSshRules(Network network, FirewallRuleVO rule) {
-        if (rule.getPurpose() == FirewallRule.Purpose.PortForwarding || rule.getPurpose() == FirewallRule.Purpose.LoadBalancing) {
-            return true;
-        }
-        if (rule.getPurpose() != FirewallRule.Purpose.Firewall || Objects.nonNull(network.getVpcId())) {
-            return false;
-        }
+    private boolean isOpenToAllOnly(FirewallRuleVO rule) {
         firewallRulesDao.loadSourceCidrs(rule);
-        firewallRulesDao.loadDestinationCidrs(rule);
-        return Objects.nonNull(rule.getSourceCidrList()) && rule.getSourceCidrList().contains(NetUtils.ALL_IP4_CIDRS)
-                && CollectionUtils.isEmpty(rule.getDestinationCidrList());
+        return List.of(NetUtils.ALL_IP4_CIDRS).equals(rule.getSourceCidrList());
     }
 
     private boolean isOpenToAll(FirewallRuleVO rule) {
