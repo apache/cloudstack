@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -51,6 +52,7 @@ import com.cloud.configuration.Resource;
 import com.cloud.user.ResourceLimitService;
 import org.apache.cloudstack.acl.ControlledEntity;
 import org.apache.cloudstack.acl.Role;
+import org.apache.cloudstack.acl.RolePermission;
 import org.apache.cloudstack.acl.RolePermissionEntity;
 import org.apache.cloudstack.acl.RoleService;
 import org.apache.cloudstack.acl.RoleType;
@@ -70,6 +72,7 @@ import org.apache.cloudstack.api.ServerApiException;
 import org.apache.cloudstack.api.command.user.address.AssociateIPAddrCmd;
 import org.apache.cloudstack.api.command.user.address.DisassociateIPAddrCmd;
 import org.apache.cloudstack.api.command.user.address.ListPublicIpAddressesCmd;
+import org.apache.cloudstack.api.command.user.config.ListCapabilitiesCmd;
 import org.apache.cloudstack.api.command.user.firewall.CreateFirewallRuleCmd;
 import org.apache.cloudstack.api.command.user.firewall.DeleteFirewallRuleCmd;
 import org.apache.cloudstack.api.command.user.firewall.ListFirewallRulesCmd;
@@ -88,16 +91,21 @@ import org.apache.cloudstack.api.command.user.kubernetes.cluster.StartKubernetes
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.StopKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.UpgradeKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.AssignToLoadBalancerRuleCmd;
+import org.apache.cloudstack.api.command.user.loadbalancer.CreateLBStickinessPolicyCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.CreateLoadBalancerRuleCmd;
+import org.apache.cloudstack.api.command.user.loadbalancer.DeleteLBStickinessPolicyCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.DeleteLoadBalancerRuleCmd;
+import org.apache.cloudstack.api.command.user.loadbalancer.ListLBStickinessPoliciesCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.ListLoadBalancerRuleInstancesCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.ListLoadBalancerRulesCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.RemoveFromLoadBalancerRuleCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.UpdateLoadBalancerRuleCmd;
 import org.apache.cloudstack.api.command.user.network.CreateNetworkACLCmd;
 import org.apache.cloudstack.api.command.user.network.DeleteNetworkACLCmd;
+import org.apache.cloudstack.api.command.user.network.ListNetworkACLListsCmd;
 import org.apache.cloudstack.api.command.user.network.ListNetworkACLsCmd;
 import org.apache.cloudstack.api.command.user.network.ListNetworksCmd;
+import org.apache.cloudstack.api.command.user.network.UpdateNetworkACLItemCmd;
 import org.apache.cloudstack.api.command.user.snapshot.CreateSnapshotCmd;
 import org.apache.cloudstack.api.command.user.snapshot.DeleteSnapshotCmd;
 import org.apache.cloudstack.api.command.user.snapshot.ListSnapshotsCmd;
@@ -108,6 +116,7 @@ import org.apache.cloudstack.api.command.user.volume.DeleteVolumeCmd;
 import org.apache.cloudstack.api.command.user.volume.DetachVolumeCmd;
 import org.apache.cloudstack.api.command.user.volume.ListVolumesCmd;
 import org.apache.cloudstack.api.command.user.volume.ResizeVolumeCmd;
+import org.apache.cloudstack.api.command.user.vpc.ListVPCsCmd;
 import org.apache.cloudstack.api.response.KubernetesClusterConfigResponse;
 import org.apache.cloudstack.api.response.KubernetesClusterResponse;
 import org.apache.cloudstack.api.response.KubernetesUserVmResponse;
@@ -260,8 +269,11 @@ import com.cloud.vm.dao.VMInstanceDao;
 public class KubernetesClusterManagerImpl extends ManagerBase implements KubernetesClusterService {
 
     private static final String DEFAULT_NETWORK_OFFERING_FOR_KUBERNETES_SERVICE_NAME = "DefaultNetworkOfferingforKubernetesService";
-    private static final List<Class<?>> PROJECT_KUBERNETES_ACCOUNT_ROLE_ALLOWED_APIS = Arrays.asList(
+    // Called with the keys of the project's Kubernetes service account by the CloudStack Kubernetes provider
+    // (cloud controller manager), the cluster autoscaler and the volume and snapshot operations of the CSI driver
+    protected static final List<Class<?>> PROJECT_KUBERNETES_ACCOUNT_ROLE_ALLOWED_APIS = Collections.unmodifiableList(Arrays.asList(
             QueryAsyncJobResultCmd.class,
+            ListCapabilitiesCmd.class,
             ListVMsCmd.class,
             ListVolumesCmd.class,
             CreateVolumeCmd.class,
@@ -270,6 +282,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             DetachVolumeCmd.class,
             ResizeVolumeCmd.class,
             ListNetworksCmd.class,
+            ListVPCsCmd.class,
             CreateSnapshotCmd.class,
             ListSnapshotsCmd.class,
             DeleteSnapshotCmd.class,
@@ -283,16 +296,21 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             AssignToLoadBalancerRuleCmd.class,
             RemoveFromLoadBalancerRuleCmd.class,
             ListLoadBalancerRuleInstancesCmd.class,
+            ListLBStickinessPoliciesCmd.class,
+            CreateLBStickinessPolicyCmd.class,
+            DeleteLBStickinessPolicyCmd.class,
             ListFirewallRulesCmd.class,
             CreateFirewallRuleCmd.class,
             UpdateFirewallRuleCmd.class,
             DeleteFirewallRuleCmd.class,
+            ListNetworkACLListsCmd.class,
             ListNetworkACLsCmd.class,
             CreateNetworkACLCmd.class,
+            UpdateNetworkACLItemCmd.class,
             DeleteNetworkACLCmd.class,
             ListKubernetesClustersCmd.class,
             ScaleKubernetesClusterCmd.class
-    );
+    ));
     private static final String PROJECT_KUBERNETES_ACCOUNT_FIRST_NAME = "Kubernetes";
     private static final String PROJECT_KUBERNETES_ACCOUNT_LAST_NAME = "Service User";
     private static final String DEFAULT_NETWORK_OFFERING_FOR_KUBERNETES_SERVICE_DISPLAY_TEXT = "Network Offering used for CloudStack Kubernetes service";
@@ -1925,14 +1943,17 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         Role role = roleService.createRole(PROJECT_KUBEADMIN_ACCOUNT_ROLE_NAME, RoleType.User,
                 PROJECT_KUBEADMIN_ACCOUNT_ROLE_NAME, false);
         for (Class<?> allowedApi : PROJECT_KUBERNETES_ACCOUNT_ROLE_ALLOWED_APIS) {
-            final String apiName = BaseCmd.getCommandNameByClass(allowedApi);
-            roleService.createRolePermission(role, new Rule(apiName), RolePermissionEntity.Permission.ALLOW,
-                    String.format("Allow %s", apiName));
+            createAllowedApiPermission(role, BaseCmd.getCommandNameByClass(allowedApi));
         }
         roleService.createRolePermission(role, new Rule("*"), RolePermissionEntity.Permission.DENY,
                 "Deny all");
         logger.debug(String.format("Created default role for Kubernetes service account in projects: %s", role));
         return role;
+    }
+
+    private RolePermission createAllowedApiPermission(Role role, String apiName) {
+        return roleService.createRolePermission(role, new Rule(apiName), RolePermissionEntity.Permission.ALLOW,
+                String.format("Allow %s", apiName));
     }
 
     public Role getProjectKubernetesAccountRole() {
@@ -1943,6 +1964,48 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             return role;
         }
         return createProjectKubernetesAccountRole();
+    }
+
+    /**
+     * Adds the allowed APIs that a role created by an older version lacks, in front of its "*" rule.
+     * Rules already present, whatever their permission, are left alone, so an explicit DENY keeps an API out.
+     */
+    protected void addMissingProjectKubernetesAccountRolePermissions(Role role) {
+        if (role == null || !roleService.isEnabled()) {
+            return;
+        }
+        if (!PROJECT_KUBEADMIN_ACCOUNT_ROLE_NAME.equals(role.getDescription())) {
+            logger.warn("Not adding missing APIs to role {}: its description is not \"{}\", as the Kubernetes service sets it",
+                    role, PROJECT_KUBEADMIN_ACCOUNT_ROLE_NAME);
+            return;
+        }
+        List<RolePermission> permissions = roleService.findAllPermissionsBy(role.getId());
+        Set<String> existingRules = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        permissions.forEach(p -> existingRules.add(p.getRule().toString()));
+        List<RolePermission> added = new ArrayList<>();
+        for (Class<?> allowedApi : PROJECT_KUBERNETES_ACCOUNT_ROLE_ALLOWED_APIS) {
+            final String apiName = BaseCmd.getCommandNameByClass(allowedApi);
+            if (existingRules.add(apiName)) {
+                added.add(createAllowedApiPermission(role, apiName));
+            }
+        }
+        if (added.isEmpty()) {
+            return;
+        }
+        List<RolePermission> newOrder = new ArrayList<>();
+        boolean inserted = false;
+        for (RolePermission permission : permissions) {
+            if (!inserted && "*".equals(permission.getRule().toString())) {
+                newOrder.addAll(added);
+                inserted = true;
+            }
+            newOrder.add(permission);
+        }
+        if (inserted && !roleService.updateRolePermission(role, newOrder)) {
+            throw new CloudRuntimeException(String.format("Unable to move the added APIs in front of the \"*\" rule of role %s", role));
+        }
+        logger.info("Added missing APIs {} to role for Kubernetes service account in projects: {}",
+                added.stream().map(p -> p.getRule().toString()).collect(Collectors.toList()), role);
     }
 
     protected Account createProjectKubernetesAccount(final Project project, final String accountName) {
@@ -2726,7 +2789,17 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         createNetworkOfferingForKubernetes(DEFAULT_NETRIS_VPC_TIER_NETWORK_OFFERING_FOR_KUBERNETES_SERVICE_NAME,
                 DEFAULT_NETRIS_VPC_NETWORK_OFFERING_FOR_KUBERNETES_SERVICE_DISPLAY_TEXT , Network.Provider.Netris, true);
 
-        getProjectKubernetesAccountRole();
+        Role projectKubernetesAccountRole = getProjectKubernetesAccountRole();
+        try {
+            Transaction.execute(new TransactionCallbackNoReturn() {
+                @Override
+                public void doInTransactionWithoutResult(TransactionStatus status) {
+                    addMissingProjectKubernetesAccountRolePermissions(projectKubernetesAccountRole);
+                }
+            });
+        } catch (RuntimeException e) {
+            logger.warn("Unable to add missing APIs to role for Kubernetes service account in projects: {}", projectKubernetesAccountRole, e);
+        }
 
         _gcExecutor.scheduleWithFixedDelay(new KubernetesClusterGarbageCollector(), 300, 300, TimeUnit.SECONDS);
         _stateScanner.scheduleWithFixedDelay(new KubernetesClusterStatusScanner(), 300, 30, TimeUnit.SECONDS);
