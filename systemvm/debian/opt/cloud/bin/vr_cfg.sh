@@ -90,6 +90,7 @@ deferred_config() {
     if [ $? -ne 0 ]; then
         log_it "VR config: executing failed: configure.py $1"
         echo "VR config: execution failed: \"configure.py $1\", check $log in VR for details " 1>&2
+        tail -n 5 $log 1>&2
         status=1
     fi
 }

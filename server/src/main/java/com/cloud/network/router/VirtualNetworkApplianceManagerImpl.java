@@ -3435,6 +3435,7 @@ Configurable, StateListener<VirtualMachine.State, VirtualMachine.Event, VirtualM
         int errors = 0;
         boolean result = true;
         ResourceUnavailableException sendError = null;
+        final List<DomainRouterVO> started = new ArrayList<>();
 
         for (final DomainRouterVO router : routers) {
 
@@ -3450,9 +3451,11 @@ Configurable, StateListener<VirtualMachine.State, VirtualMachine.Event, VirtualM
 
             final AggregationControlCommand cmd = new AggregationControlCommand(action, router.getInstanceName(), routerControlIp, routerIpInNetwork);
             final Commands cmds = new Commands(cmd);
-            // Go on to the other routers: a router that got Start but no Finish keeps queueing, and answering, commands it never applies
+            // After a failed Finish, go on to the other routers: a router that got Start but no Finish keeps queueing, and answering, commands it never applies
             try {
-                if (!_nwHelper.sendCommandsToRouter(router, cmds)) {
+                if (_nwHelper.sendCommandsToRouter(router, cmds)) {
+                    started.add(router);
+                } else {
                     logger.warn("Command aggregation {} failed on router {}", action, router);
                     result = false;
                 }
@@ -3461,6 +3464,27 @@ Configurable, StateListener<VirtualMachine.State, VirtualMachine.Event, VirtualM
                 if (sendError == null) {
                     sendError = e;
                 }
+                result = false;
+                // A Start that timed out may still have reached the agent
+                if (e.getCause() instanceof OperationTimedoutException) {
+                    started.add(router);
+                }
+            }
+            if (!result && action == Action.Start) {
+                break;
+            }
+        }
+        if (!result && action == Action.Start) {
+            // The caller sends no Finish after a failed Start. Commands sent to a started router since were answered without being applied.
+            if (!started.isEmpty()) {
+                try {
+                    aggregationExecution(Action.Finish, network, started);
+                } catch (ResourceUnavailableException e) {
+                    logger.warn("Command aggregation Finish after a failed Start failed on the routers of {}", network, e);
+                }
+            }
+            if (sendError == null) {
+                sendError = new ResourceUnavailableException("Unable to start command aggregation on the routers of " + network, DataCenter.class, network.getDataCenterId());
             }
         }
         if (sendError != null) {

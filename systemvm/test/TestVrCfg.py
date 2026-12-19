@@ -100,6 +100,8 @@ class TestVrCfg(unittest.TestCase):
         result = self.run_cfg(["true"])
         self.assertEqual(1, result.returncode)
         self.assertIn('VR config: execution failed: "configure.py vm_dhcp_entry.json"', result.stderr)
+        # The end of the router's log follows the error
+        self.assertIn("VR config: executing failed: configure.py vm_dhcp_entry.json", result.stderr)
         self.assertEqual("vm_dhcp_entry.json\nvm_metadata.json\n", self.read("configured"))
 
 

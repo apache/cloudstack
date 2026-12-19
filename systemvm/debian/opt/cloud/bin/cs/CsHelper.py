@@ -280,7 +280,10 @@ def copy(src, dest):
     except OSError as e:
         logging.error("Could not copy %s to %s: %s" % (src, dest, e))
         if tmp and os.path.exists(tmp):
-            os.remove(tmp)
+            try:
+                os.remove(tmp)
+            except OSError as remove_error:
+                logging.error("Could not remove %s: %s" % (tmp, remove_error))
         raise
     logging.info("Copied %s to %s" % (src, dest))
 

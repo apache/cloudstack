@@ -30,6 +30,8 @@ import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.dc.dao.HostPodDao;
 import com.cloud.dc.dao.VlanDao;
 import com.cloud.exception.AgentUnavailableException;
+import com.cloud.exception.OperationTimedoutException;
+import com.cloud.exception.ResourceUnavailableException;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
 import com.cloud.host.Status;
@@ -458,5 +460,80 @@ public class VirtualNetworkApplianceManagerImplTest {
             assertEquals(timeout, e);
         }
         verify(networkHelper).sendCommandsToRouter(Mockito.eq(other), any(Commands.class));
+    }
+
+    private static Commands aggregation(AggregationControlCommand.Action action) {
+        return Mockito.argThat(cmds -> cmds != null && cmds.getCommand(AggregationControlCommand.class).getAction() == action);
+    }
+
+    @Test
+    public void aggregationExecutionFinishesStartedRoutersWhenStartFails() throws Exception {
+        DomainRouterVO started = Mockito.mock(DomainRouterVO.class);
+        DomainRouterVO failing = Mockito.mock(DomainRouterVO.class);
+        DomainRouterVO notReached = Mockito.mock(DomainRouterVO.class);
+        when(started.getId()).thenReturn(1L);
+        when(failing.getId()).thenReturn(2L);
+        Network network = Mockito.mock(Network.class);
+        when(network.getId()).thenReturn(10L);
+        when(_routerControlHelper.getRouterIpInNetwork(Mockito.eq(10L), anyLong())).thenReturn("10.1.1.1");
+        when(networkHelper.sendCommandsToRouter(Mockito.eq(started), any(Commands.class))).thenReturn(true);
+        when(networkHelper.sendCommandsToRouter(Mockito.eq(failing), any(Commands.class))).thenReturn(false);
+
+        Assert.assertThrows(ResourceUnavailableException.class,
+                () -> virtualNetworkApplianceManagerImpl.aggregationExecution(AggregationControlCommand.Action.Start, network, List.of(started, failing, notReached)));
+        verify(networkHelper).sendCommandsToRouter(Mockito.eq(started), aggregation(AggregationControlCommand.Action.Finish));
+        verify(networkHelper, Mockito.never()).sendCommandsToRouter(Mockito.eq(failing), aggregation(AggregationControlCommand.Action.Finish));
+        verify(networkHelper, Mockito.never()).sendCommandsToRouter(Mockito.eq(notReached), any(Commands.class));
+    }
+
+    @Test
+    public void aggregationExecutionFinishesStartedRoutersWhenStartThrows() throws Exception {
+        DomainRouterVO started = Mockito.mock(DomainRouterVO.class);
+        DomainRouterVO failing = Mockito.mock(DomainRouterVO.class);
+        when(started.getId()).thenReturn(1L);
+        when(failing.getId()).thenReturn(2L);
+        Network network = Mockito.mock(Network.class);
+        when(network.getId()).thenReturn(10L);
+        when(_routerControlHelper.getRouterIpInNetwork(Mockito.eq(10L), anyLong())).thenReturn("10.1.1.1");
+        ResourceUnavailableException upgrade = new ResourceUnavailableException("Router requires upgrade", DomainRouterVO.class, 2L);
+        when(networkHelper.sendCommandsToRouter(Mockito.eq(started), aggregation(AggregationControlCommand.Action.Start))).thenReturn(true);
+        when(networkHelper.sendCommandsToRouter(Mockito.eq(started), aggregation(AggregationControlCommand.Action.Finish)))
+                .thenThrow(new AgentUnavailableException("disconnected", 1L));
+        when(networkHelper.sendCommandsToRouter(Mockito.eq(failing), any(Commands.class))).thenThrow(upgrade);
+
+        ResourceUnavailableException e = Assert.assertThrows(ResourceUnavailableException.class,
+                () -> virtualNetworkApplianceManagerImpl.aggregationExecution(AggregationControlCommand.Action.Start, network, List.of(started, failing)));
+        assertEquals(upgrade, e);
+        verify(networkHelper).sendCommandsToRouter(Mockito.eq(started), aggregation(AggregationControlCommand.Action.Finish));
+    }
+
+    @Test
+    public void aggregationExecutionStartSendsNoFinishOnSuccess() throws Exception {
+        DomainRouterVO router = Mockito.mock(DomainRouterVO.class);
+        when(router.getId()).thenReturn(1L);
+        Network network = Mockito.mock(Network.class);
+        when(network.getId()).thenReturn(10L);
+        when(_routerControlHelper.getRouterIpInNetwork(Mockito.eq(10L), anyLong())).thenReturn("10.1.1.1");
+        when(networkHelper.sendCommandsToRouter(Mockito.eq(router), any(Commands.class))).thenReturn(true);
+
+        Assert.assertTrue(virtualNetworkApplianceManagerImpl.aggregationExecution(AggregationControlCommand.Action.Start, network, List.of(router)));
+        verify(networkHelper, Mockito.never()).sendCommandsToRouter(Mockito.eq(router), aggregation(AggregationControlCommand.Action.Finish));
+    }
+
+    @Test
+    public void aggregationExecutionFinishesARouterWhoseStartTimedOut() throws Exception {
+        DomainRouterVO timedOut = Mockito.mock(DomainRouterVO.class);
+        when(timedOut.getId()).thenReturn(1L);
+        Network network = Mockito.mock(Network.class);
+        when(network.getId()).thenReturn(10L);
+        when(_routerControlHelper.getRouterIpInNetwork(Mockito.eq(10L), anyLong())).thenReturn("10.1.1.1");
+        AgentUnavailableException timeout = new AgentUnavailableException("Unable to send commands to virtual router ", 1L,
+                new OperationTimedoutException(null, 1L, 1L, 60, false));
+        when(networkHelper.sendCommandsToRouter(Mockito.eq(timedOut), aggregation(AggregationControlCommand.Action.Start))).thenThrow(timeout);
+        when(networkHelper.sendCommandsToRouter(Mockito.eq(timedOut), aggregation(AggregationControlCommand.Action.Finish))).thenReturn(true);
+
+        Assert.assertThrows(AgentUnavailableException.class,
+                () -> virtualNetworkApplianceManagerImpl.aggregationExecution(AggregationControlCommand.Action.Start, network, List.of(timedOut)));
+        verify(networkHelper).sendCommandsToRouter(Mockito.eq(timedOut), aggregation(AggregationControlCommand.Action.Finish));
     }
 }

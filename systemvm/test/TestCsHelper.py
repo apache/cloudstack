@@ -74,6 +74,14 @@ class TestCsHelper(unittest.TestCase):
         self.assertEqual("old\n", self.read_dest())
         self.assertEqual(["dest", "src"], sorted(os.listdir(self.tmpdir)))
 
+    @mock.patch("os.remove", side_effect=PermissionError(errno.EPERM, "Operation not permitted"))
+    @mock.patch("shutil.copy2", side_effect=OSError(errno.ENOSPC, "No space left on device"))
+    def test_copy_raises_the_copy_error_when_the_temp_file_cannot_be_removed(self, mock_copy, mock_remove):
+        with self.assertRaises(OSError) as ctx:
+            CsHelper.copy(self.src, self.dest)
+        self.assertEqual(errno.ENOSPC, ctx.exception.errno)
+        mock_remove.assert_called_once()
+
     def test_copy_raises_when_destination_directory_is_missing(self):
         with self.assertRaises(FileNotFoundError):
             CsHelper.copy(self.src, os.path.join(self.tmpdir, "missing", "dest"))
