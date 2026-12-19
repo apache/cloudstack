@@ -54,6 +54,9 @@ public final class IpmitoolOutOfBandManagementDriver extends AdapterBase impleme
     public final ConfigKey<String> IpmiToolRetries = new ConfigKey<>("Advanced", String.class, "outofbandmanagement.ipmitool.retries", "1",
             "The out of band management IpmiTool driver retries option -R. Default 1.", true, ConfigKey.Scope.Global);
 
+    public final ConfigKey<String> IpmiToolPrivilegeLevel = new ConfigKey<>("Advanced", String.class, "outofbandmanagement.ipmitool.privilege.level", "ADMINISTRATOR",
+            "IPMI session privilege level for power operations (-L). Valid values: CALLBACK, USER, OPERATOR, ADMINISTRATOR, OEM. Default: ADMINISTRATOR.", true, ConfigKey.Scope.Global);
+
     private String getIpmiUserId(ImmutableMap<OutOfBandManagement.Option, String> options, final Duration timeOut) {
         final String username = options.get(OutOfBandManagement.Option.USERNAME);
         if (StringUtils.isEmpty(username)) {
@@ -116,6 +119,7 @@ public final class IpmitoolOutOfBandManagementDriver extends AdapterBase impleme
         List<String> ipmiToolCommands = IPMITOOL.getIpmiToolCommandArgs(IpmiToolPath.value(),
                 IpmiToolInterface.value(),
                 IpmiToolRetries.value(),
+                IpmiToolPrivilegeLevel.value(),
                 cmd.getOptions(), "chassis", "power", IPMITOOL.parsePowerCommand(cmd.getPowerOperation()));
 
         final OutOfBandManagementDriverResponse response = IPMITOOL.executeCommands(ipmiToolCommands, cmd.getTimeout());
@@ -179,6 +183,6 @@ public final class IpmitoolOutOfBandManagementDriver extends AdapterBase impleme
 
     @Override
     public ConfigKey<?>[] getConfigKeys() {
-        return new ConfigKey<?>[] {IpmiToolPath, IpmiToolInterface, IpmiToolRetries};
+        return new ConfigKey<?>[] {IpmiToolPath, IpmiToolInterface, IpmiToolRetries, IpmiToolPrivilegeLevel};
     }
 }
