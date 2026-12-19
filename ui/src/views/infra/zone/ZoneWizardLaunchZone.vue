@@ -1795,7 +1795,17 @@ export default {
       this.loading = true
 
       try {
-        await this.enableZone(params)
+        const zone = await this.enableZone(params)
+        // Resource actions use the same cached zone list as the login flow.
+        const cached = this.$store.getters.zones
+        const zones = Array.isArray(cached) ? [...cached] : []
+        const index = zones.findIndex(item => item.id === zone.id)
+        if (index === -1) {
+          zones.push(zone)
+        } else {
+          zones[index] = zone
+        }
+        this.$store.commit('SET_ZONES', zones)
         await this.$message.success('Success')
         this.loading = false
         this.steps = []
