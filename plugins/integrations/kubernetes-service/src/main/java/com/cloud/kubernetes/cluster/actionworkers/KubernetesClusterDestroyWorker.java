@@ -19,6 +19,8 @@ package com.cloud.kubernetes.cluster.actionworkers;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import javax.inject.Inject;
@@ -49,6 +51,7 @@ import com.cloud.network.IpAddress;
 import com.cloud.network.Network;
 import com.cloud.network.dao.NetworkVO;
 import com.cloud.network.rules.FirewallRule;
+import com.cloud.network.rules.PortForwardingRuleVO;
 import com.cloud.user.Account;
 import com.cloud.user.AccountManager;
 import com.cloud.user.User;
@@ -72,7 +75,8 @@ public class KubernetesClusterDestroyWorker extends KubernetesClusterResourceMod
     @Inject
     private BGPService bgpService;
 
-    private List<KubernetesClusterVmMapVO> clusterVMs;
+    List<KubernetesClusterVmMapVO> clusterVMs;
+    private List<PortForwardingRuleVO> nodeSshRules = new ArrayList<>();
 
     public KubernetesClusterDestroyWorker(final KubernetesCluster kubernetesCluster, final KubernetesClusterManagerImpl clusterManager) {
         super(kubernetesCluster, clusterManager);
@@ -91,8 +95,9 @@ public class KubernetesClusterDestroyWorker extends KubernetesClusterResourceMod
         }
     }
 
-    private boolean destroyClusterVMs() {
+    boolean destroyClusterVMs() {
         boolean vmDestroyed = true;
+        List<KubernetesClusterVmMapVO> staleVmMaps = new ArrayList<>();
         if (!CollectionUtils.isEmpty(clusterVMs)) {
             for (KubernetesClusterVmMapVO clusterVM : clusterVMs) {
                 long vmID = clusterVM.getVmId();
@@ -100,6 +105,7 @@ public class KubernetesClusterDestroyWorker extends KubernetesClusterResourceMod
                 // delete only if VM exists and is not removed
                 UserVmVO userVM = userVmDao.findById(vmID);
                 if (userVM == null || userVM.isRemoved()) {
+                    staleVmMaps.add(clusterVM);
                     continue;
                 }
                 CallContext vmContext = CallContext.register(CallContext.current(),
@@ -126,6 +132,10 @@ public class KubernetesClusterDestroyWorker extends KubernetesClusterResourceMod
                     CallContext.unregister();
                 }
             }
+        }
+        for (KubernetesClusterVmMapVO staleVmMap : staleVmMaps) {
+            logger.warn("VM with ID {} of Kubernetes cluster {} no longer exists, removing it from the cluster", staleVmMap.getVmId(), kubernetesCluster);
+            kubernetesClusterVmMapDao.expunge(staleVmMap.getId());
         }
         return vmDestroyed;
     }
@@ -164,6 +174,29 @@ public class KubernetesClusterDestroyWorker extends KubernetesClusterResourceMod
         }
     }
 
+    /**
+     * The SSH port forwarding rules of the nodes on the source NAT IP of an isolated network, to be listed before the
+     * nodes are expunged, which also removes these rules but not the firewall rules opening their ports.
+     */
+    protected List<PortForwardingRuleVO> listIsolatedNetworkNodeSshRules() {
+        NetworkVO network = networkDao.findById(kubernetesCluster.getNetworkId());
+        if (network == null || network.getVpcId() != null || CollectionUtils.isEmpty(clusterVMs)) {
+            return new ArrayList<>();
+        }
+        IpAddress sshIp;
+        try {
+            sshIp = getNodeSshIp(network);
+        } catch (ManagementServerException e) {
+            logger.warn("Unable to list the SSH port forwarding rules of the nodes of Kubernetes cluster {}", kubernetesCluster, e);
+            return new ArrayList<>();
+        }
+        if (sshIp == null) {
+            return new ArrayList<>();
+        }
+        return clusterVMs.stream().flatMap(vmMap -> listNodeSshPortForwardingRules(sshIp, vmMap.getVmId()).stream())
+                .collect(Collectors.toList());
+    }
+
     protected void deleteKubernetesClusterIsolatedNetworkRules(Network network, List<Long> removedVmIds) throws ManagementServerException {
         IpAddress publicIp = getNetworkSourceNatIp(network);
         if (publicIp == null) {
@@ -177,6 +210,9 @@ public class KubernetesClusterDestroyWorker extends KubernetesClusterResourceMod
         FirewallRule firewallRule = removeApiFirewallRule(publicIp);
         if (firewallRule == null) {
             logMessage(Level.WARN, "Firewall rule for API access can't be removed", null);
+        }
+        if (!removeNodeSshRules(publicIp, nodeSshRules, true)) {
+            logMessage(Level.WARN, "Network rules for SSH access to some nodes can't be removed", null);
         }
         firewallRule = removeSshFirewallRule(publicIp, network.getId());
         if (firewallRule == null) {
@@ -287,7 +323,8 @@ public class KubernetesClusterDestroyWorker extends KubernetesClusterResourceMod
         init();
         validateClusterSate();
         this.clusterVMs = kubernetesClusterVmMapDao.listByClusterId(kubernetesCluster.getId());
-        List<VMInstanceVO> vms = this.clusterVMs.stream().map(vmMap -> vmInstanceDao.findById(vmMap.getVmId())).collect(Collectors.toList());
+        List<VMInstanceVO> vms = this.clusterVMs.stream().map(vmMap -> vmInstanceDao.findById(vmMap.getVmId())).filter(Objects::nonNull).collect(Collectors.toList());
+        Set<Long> existingVmIds = vms.stream().map(VMInstanceVO::getId).collect(Collectors.toSet());
         if (KubernetesClusterManagerImpl.checkIfVmsAssociatedWithBackupOffering(vms)) {
             throw new CloudRuntimeException("Unable to delete Kubernetes cluster, as node(s) are associated to a backup offering");
         }
@@ -298,7 +335,7 @@ public class KubernetesClusterDestroyWorker extends KubernetesClusterResourceMod
         }
         if (cleanupNetwork) { // if network has additional VM, cannot proceed with cluster destroy
             NetworkVO network = networkDao.findById(kubernetesCluster.getNetworkId());
-            List<KubernetesClusterVmMapVO> externalNodes = clusterVMs.stream().filter(KubernetesClusterVmMapVO::isExternalNode).collect(Collectors.toList());
+            List<KubernetesClusterVmMapVO> externalNodes = clusterVMs.stream().filter(vmMap -> vmMap.isExternalNode() && existingVmIds.contains(vmMap.getVmId())).collect(Collectors.toList());
             if (!externalNodes.isEmpty()) {
                 String errMsg = String.format("Failed to delete kubernetes cluster %s as there are %s external node(s) present. Please remove the external node(s) from the cluster (and network) or delete them before deleting the cluster.", kubernetesCluster.getName(), externalNodes.size());
                 logger.error(errMsg);
@@ -306,7 +343,7 @@ public class KubernetesClusterDestroyWorker extends KubernetesClusterResourceMod
             }
             if (network != null) {
                 List<VMInstanceVO> networkVMs = vmInstanceDao.listNonRemovedVmsByTypeAndNetwork(network.getId(), VirtualMachine.Type.User);
-                if (networkVMs.size() > clusterVMs.size()) {
+                if (networkVMs.size() > existingVmIds.size()) {
                     logAndThrow(Level.ERROR, String.format("Network : %s for Kubernetes cluster : %s has instances using it which are not part of the Kubernetes cluster", network.getName(), kubernetesCluster.getName()));
                 }
                 for (VMInstanceVO vm : networkVMs) {
@@ -328,7 +365,13 @@ public class KubernetesClusterDestroyWorker extends KubernetesClusterResourceMod
         if (logger.isInfoEnabled()) {
             logger.info("Destroying Kubernetes cluster : {}", kubernetesCluster);
         }
-        stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.DestroyRequested);
+        // a cluster already being destroyed is having its destroy retried, which completes it
+        if (!transitToOperationState(KubernetesCluster.Event.DestroyRequested, KubernetesCluster.State.Destroying)) {
+            holdOperationState(KubernetesCluster.State.Destroying);
+        }
+        if (!cleanupNetwork) {
+            nodeSshRules = listIsolatedNetworkNodeSshRules();
+        }
         boolean vmsDestroyed = destroyClusterVMs();
         // if there are VM's that were not expunged, we can not delete the network
         if (vmsDestroyed) {

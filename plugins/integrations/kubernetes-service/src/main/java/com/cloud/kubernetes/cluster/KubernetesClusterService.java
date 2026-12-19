@@ -87,6 +87,13 @@ public interface KubernetesClusterService extends PluggableService, Configurable
             "The number of retries if fail to upgrade kubernetes cluster due to some reasons (e.g. drain node, etcdserver leader changed)",
             true,
             KubernetesServiceEnabled.key());
+    static final ConfigKey<Long> KubernetesClusterNodeDrainTimeout = new ConfigKey<Long>("Advanced", Long.class,
+            "cloud.kubernetes.cluster.node.drain.timeout",
+            "300",
+            "Timeout interval (in seconds) for draining a Kubernetes node before it is removed from a cluster or upgraded. " +
+                    "A drain that does not finish in time, for example because a PodDisruptionBudget does not allow an eviction, is retried, and the node is uncordoned if it still fails. Must be at least 1, smaller values use the default",
+            true,
+            KubernetesServiceEnabled.key());
     static final ConfigKey<Long> KubernetesClusterAddNodeTimeout = new ConfigKey<Long>("Advanced", Long.class,
             "cloud.kubernetes.cluster.add.node.timeout",
             "3600",
@@ -141,6 +148,16 @@ public interface KubernetesClusterService extends PluggableService, Configurable
             "50000",
             "Start port for Port forwarding rules for etcd nodes",
             true,
+            KubernetesServiceEnabled.key());
+    static final ConfigKey<Boolean> KubernetesClusterExternalCloudProviderEnabled = new ConfigKey<Boolean>("Advanced", Boolean.class,
+            "cloud.kubernetes.cluster.external.cloud.provider.enabled",
+            "false",
+            "Whether new Kubernetes clusters on isolated and VPC networks run their kubelets with --cloud-provider=external, so the CloudStack " +
+                    "Kubernetes provider initialises the nodes. Needs a Kubernetes ISO whose provider manifest tolerates the uninitialized taint " +
+                    "(v1.1.0 or later), and the provider must reach endpoint.url without cluster DNS, so use an IP address there or a provider " +
+                    "manifest with hostNetwork. Otherwise nodes stay unschedulable. Only applies when a cluster is created.",
+            true,
+            ConfigKey.Scope.Zone,
             KubernetesServiceEnabled.key());
 
     KubernetesCluster findById(final Long id);

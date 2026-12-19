@@ -58,6 +58,7 @@ import org.apache.cloudstack.api.command.user.guest.ListGuestOsCategoriesCmd;
 import org.apache.cloudstack.api.command.user.ssh.RegisterSSHKeyPairCmd;
 import org.apache.cloudstack.api.command.user.userdata.DeleteUserDataCmd;
 import org.apache.cloudstack.api.command.user.userdata.ListUserDataCmd;
+import org.apache.cloudstack.api.command.user.userdata.RegisterCniConfigurationCmd;
 import org.apache.cloudstack.api.command.user.userdata.RegisterUserDataCmd;
 import org.apache.cloudstack.config.Configuration;
 import org.apache.cloudstack.context.CallContext;
@@ -93,6 +94,7 @@ import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.hypervisor.dao.HypervisorCapabilitiesDao;
 import com.cloud.hypervisor.kvm.dpdk.DpdkHelper;
+import com.cloud.kubernetes.cluster.KubernetesServiceHelper;
 import com.cloud.network.IpAddress;
 import com.cloud.network.IpAddressManagerImpl;
 import com.cloud.network.dao.IPAddressVO;
@@ -122,6 +124,7 @@ import com.cloud.user.dao.SSHKeyPairDao;
 import com.cloud.user.dao.UserDataDao;
 import com.cloud.utils.Pair;
 import com.cloud.utils.Ternary;
+import com.cloud.utils.component.ComponentContext;
 import com.cloud.utils.db.Filter;
 import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
@@ -505,6 +508,37 @@ public class ManagementServerImplTest {
         }
     }
 
+    private void registerCniConfiguration(String cniConfig, String validatedCniConfig) {
+        try (MockedStatic<CallContext> ignored = Mockito.mockStatic(CallContext.class)) {
+            CallContext callContextMock = Mockito.mock(CallContext.class);
+            when(CallContext.current()).thenReturn(callContextMock);
+            when(account.getAccountId()).thenReturn(1L);
+            when(account.getDomainId()).thenReturn(2L);
+            when(callContextMock.getCallingAccount()).thenReturn(account);
+            when(accountManager.finalizeOwner(nullable(Account.class), nullable(String.class), nullable(Long.class), nullable(Long.class))).thenReturn(account);
+
+            RegisterCniConfigurationCmd cmd = Mockito.mock(RegisterCniConfigurationCmd.class);
+            when(cmd.getCniConfig()).thenReturn(cniConfig);
+            when(cmd.getName()).thenReturn("testName");
+            when(cmd.getHttpMethod()).thenReturn(BaseCmd.HTTPMethod.GET);
+
+            when(userDataDao.findByName(account.getAccountId(), account.getDomainId(), "testName")).thenReturn(null);
+            when(userDataManager.validateUserData(cniConfig, BaseCmd.HTTPMethod.GET)).thenReturn(validatedCniConfig);
+
+            spy.registerCniConfiguration(cmd);
+        }
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testRegisterBlankCniConfiguration() {
+        registerCniConfiguration("   ", null);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testRegisterWhitespaceCniConfiguration() {
+        registerCniConfiguration("ICAgCg==", "ICAgCg==");
+    }
+
     @Test
     public void testSuccessfulDeleteUserdata() {
         try (MockedStatic<CallContext> ignored = Mockito.mockStatic(CallContext.class)) {
@@ -556,6 +590,44 @@ public class ManagementServerImplTest {
 
             spy.deleteUserData(cmd);
         }
+    }
+
+    private boolean deleteUserDataWithKubernetesServiceHelper(KubernetesServiceHelper kubernetesServiceHelper) {
+        try (MockedStatic<CallContext> ignored = Mockito.mockStatic(CallContext.class);
+             MockedStatic<ComponentContext> componentContext = Mockito.mockStatic(ComponentContext.class)) {
+            CallContext callContextMock = Mockito.mock(CallContext.class);
+            when(CallContext.current()).thenReturn(callContextMock);
+            when(callContextMock.getCallingAccount()).thenReturn(account);
+            when(accountManager.finalizeOwner(nullable(Account.class), nullable(String.class), nullable(Long.class), nullable(Long.class))).thenReturn(account);
+            componentContext.when(() -> ComponentContext.getDelegateComponentOfType(KubernetesServiceHelper.class)).thenReturn(kubernetesServiceHelper);
+
+            DeleteUserDataCmd cmd = Mockito.mock(DeleteUserDataCmd.class);
+            when(cmd.getId()).thenReturn(1L);
+            UserDataVO userData = Mockito.mock(UserDataVO.class);
+            Mockito.when(userData.getId()).thenReturn(1L);
+            when(userDataDao.findById(1L)).thenReturn(userData);
+            when(templateDao.findTemplatesLinkedToUserdata(1L)).thenReturn(new ArrayList<VMTemplateVO>());
+            Mockito.lenient().when(userVmDao.findByUserDataId(1L)).thenReturn(new ArrayList<UserVmVO>());
+            Mockito.lenient().when(userDataDao.remove(1L)).thenReturn(true);
+
+            return spy.deleteUserData(cmd);
+        }
+    }
+
+    @Test
+    public void testDeleteUserdataNotUsedByKubernetesCluster() {
+        KubernetesServiceHelper kubernetesServiceHelper = Mockito.mock(KubernetesServiceHelper.class);
+        Assert.assertTrue(deleteUserDataWithKubernetesServiceHelper(kubernetesServiceHelper));
+        Mockito.verify(kubernetesServiceHelper).checkUserDataCanBeDeleted(Mockito.any(UserData.class));
+    }
+
+    @Test
+    public void testDeleteUserdataUsedByKubernetesCluster() {
+        KubernetesServiceHelper kubernetesServiceHelper = Mockito.mock(KubernetesServiceHelper.class);
+        Mockito.doThrow(new CloudRuntimeException("in use")).when(kubernetesServiceHelper).checkUserDataCanBeDeleted(Mockito.any(UserData.class));
+        Assert.assertThrows(CloudRuntimeException.class, () -> deleteUserDataWithKubernetesServiceHelper(kubernetesServiceHelper));
+        Mockito.verify(userVmDao, Mockito.never()).findByUserDataId(Mockito.anyLong());
+        Mockito.verify(userDataDao, Mockito.never()).remove(Mockito.anyLong());
     }
 
     @Test(expected = CloudRuntimeException.class)

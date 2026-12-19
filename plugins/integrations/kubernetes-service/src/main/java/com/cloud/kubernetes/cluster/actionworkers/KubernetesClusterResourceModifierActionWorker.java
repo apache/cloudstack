@@ -31,6 +31,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
@@ -49,11 +50,11 @@ import com.cloud.offering.NetworkOffering;
 import com.cloud.offerings.dao.NetworkOfferingDao;
 import com.cloud.utils.db.Transaction;
 import com.cloud.utils.net.Ip;
+import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.BaseCmd;
 import org.apache.cloudstack.api.command.user.firewall.CreateFirewallRuleCmd;
 import org.apache.cloudstack.api.command.user.network.CreateNetworkACLCmd;
 import org.apache.cloudstack.api.command.user.volume.ResizeVolumeCmd;
-import org.apache.commons.codec.binary.Base64;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 
@@ -82,6 +83,7 @@ import com.cloud.kubernetes.cluster.KubernetesCluster;
 import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
 import com.cloud.kubernetes.cluster.KubernetesClusterService;
 import com.cloud.kubernetes.cluster.KubernetesClusterVO;
+import com.cloud.kubernetes.cluster.utils.KubernetesClusterUtil;
 import com.cloud.network.IpAddress;
 import com.cloud.network.Network;
 import com.cloud.network.dao.FirewallRulesDao;
@@ -123,6 +125,9 @@ import org.apache.cloudstack.context.CallContext;
 import org.apache.logging.log4j.Level;
 
 public class KubernetesClusterResourceModifierActionWorker extends KubernetesClusterActionWorker {
+
+    private final KubernetesCluster.State initialState;
+    private boolean scalingStateEntered = false;
 
     @Inject
     protected CapacityManager capacityManager;
@@ -171,6 +176,7 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
 
     protected KubernetesClusterResourceModifierActionWorker(final KubernetesCluster kubernetesCluster, final KubernetesClusterManagerImpl clusterManager) {
         super(kubernetesCluster, clusterManager);
+        this.initialState = kubernetesCluster.getState();
     }
 
     protected void init() {
@@ -422,7 +428,8 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
             logAndThrow(Level.ERROR, "Failed to read Kubernetes node configuration file", e);
         }
 
-        String base64UserData = Base64.encodeBase64String(k8sNodeConfig.getBytes(com.cloud.utils.StringUtils.getPreferredCharset()));
+        String base64UserData = encodeNodeUserData(k8sNodeConfig);
+        validateNodeUserDataLength(base64UserData, WORKER);
         List<String> keypairs = new ArrayList<String>();
         if (StringUtils.isNotBlank(kubernetesCluster.getKeyPair())) {
             keypairs.add(kubernetesCluster.getKeyPair());
@@ -591,17 +598,166 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
         }
     }
 
-    protected void removePortForwardingRules(final IpAddress publicIp, final Network network, final Account account, int startPort, int endPort)
-        throws ResourceUnavailableException {
-        List<PortForwardingRuleVO> pfRules = portForwardingRulesDao.listByNetwork(network.getId());
-        for (PortForwardingRuleVO pfRule : pfRules) {
-            if (startPort <= pfRule.getSourcePortStart() && pfRule.getSourcePortStart() <= endPort) {
-                portForwardingRulesDao.remove(pfRule.getId());
-                logger.debug("The Port forwarding rule [{}] with the id [{}] was mark as revoked.", pfRule.getName(), pfRule.getId());
-                pfRule.setState(FirewallRule.State.Revoke);
+    /**
+     * A port forwarding rule from a single public port, from {@link #CLUSTER_NODES_DEFAULT_START_SSH_PORT} up, on the
+     * given IP to TCP port 22 of a node: the rule that gives a node its SSH port.
+     */
+    protected boolean isNodeSshPortForwardingRule(PortForwardingRuleVO rule, IpAddress sshIp) {
+        return Objects.equals(rule.getSourceIpAddressId(), sshIp.getId()) && rule.getState() != FirewallRule.State.Revoke
+                && NetUtils.TCP_PROTO.equalsIgnoreCase(rule.getProtocol())
+                && rule.getSourcePortStart() != null && Objects.equals(rule.getSourcePortStart(), rule.getSourcePortEnd())
+                && rule.getSourcePortStart() >= CLUSTER_NODES_DEFAULT_START_SSH_PORT
+                && rule.getDestinationPortStart() == DEFAULT_SSH_PORT && rule.getDestinationPortEnd() == DEFAULT_SSH_PORT;
+    }
+
+    protected List<PortForwardingRuleVO> listNodeSshPortForwardingRules(IpAddress sshIp, long vmId) {
+        return portForwardingRulesDao.listByVm(vmId).stream()
+                .filter(rule -> isNodeSshPortForwardingRule(rule, sshIp)).collect(Collectors.toList());
+    }
+
+    /**
+     * Revokes those of the given SSH port forwarding rules of nodes that still exist (expunging a VM removes its own)
+     * and, when firewall is true, the TCP firewall rules from 0.0.0.0/0 on the IP for exactly their ports. A wider
+     * firewall rule, such as the one for the nodes created with the cluster, is kept.
+     * @return false if a rule could not be revoked
+     */
+    protected boolean removeNodeSshRules(IpAddress sshIp, List<PortForwardingRuleVO> sshRules, boolean firewall) {
+        boolean result = true;
+        for (PortForwardingRuleVO sshRule : sshRules) {
+            int port = sshRule.getSourcePortStart();
+            if (firewall) {
+                result &= removeNodeSshFirewallRules(sshIp, port, port);
+            }
+            Optional<PortForwardingRuleVO> current = portForwardingRulesDao.listByVm(sshRule.getVirtualMachineId()).stream()
+                    .filter(rule -> rule.getId() == sshRule.getId() && rule.getState() != FirewallRule.State.Revoke).findFirst();
+            if (current.isPresent()) {
+                result &= revokeNodeSshRule(current.get());
             }
         }
-        firewallManager.applyRules(pfRules, false, true);
+        return result;
+    }
+
+    /**
+     * The IP that carries the SSH port forwarding rules of the nodes, or null when the nodes are reached directly.
+     */
+    protected IpAddress getNodeSshIp(Network network) throws ManagementServerException {
+        if (manager.isDirectAccess(network)) {
+            return null;
+        }
+        if (network.getVpcId() == null) {
+            IpAddress publicIp = getNetworkSourceNatIp(network);
+            if (publicIp == null) {
+                throw new ManagementServerException(String.format("No source NAT IP addresses found for network : %s, Kubernetes cluster : %s", network.getName(), kubernetesCluster.getName()));
+            }
+            return publicIp;
+        }
+        if (manager.isNetrisNetwork(network)) {
+            IpAddress natIp = getVpcTierKubernetesPublicIp(network, ApiConstants.NETRIS_NAT_PUBLIC_IP_ID);
+            if (natIp == null) {
+                throw new ManagementServerException(String.format("No NAT IP found for Netris VPC tier : %s, Kubernetes cluster : %s", network.getName(), kubernetesCluster.getName()));
+            }
+            return natIp;
+        }
+        IpAddress publicIp = getVpcTierKubernetesPublicIp(network);
+        if (publicIp == null) {
+            throw new ManagementServerException(String.format("No public IP addresses found for VPC tier : %s, Kubernetes cluster : %s", network.getName(), kubernetesCluster.getName()));
+        }
+        return publicIp;
+    }
+
+    /**
+     * A firewall rule that opens its ports to TCP from anywhere, which a node's firewall rule would clash with, as
+     * checked by FirewallManagerImpl#detectRulesConflict.
+     */
+    protected boolean isOpenTcpFirewallRule(FirewallRuleVO rule) {
+        if (rule.getState() == FirewallRule.State.Revoke || !NetUtils.TCP_PROTO.equalsIgnoreCase(rule.getProtocol())) {
+            return false;
+        }
+        firewallRulesDao.loadSourceCidrs(rule);
+        firewallRulesDao.loadDestinationCidrs(rule);
+        return rule.getSourceCidrList() != null && rule.getSourceCidrList().contains(NetUtils.ALL_IP4_CIDRS)
+                && CollectionUtils.isEmpty(rule.getDestinationCidrList());
+    }
+
+    protected void provisionNodeSshFirewallRule(IpAddress sshIp, int startPort, int endPort) throws NoSuchFieldException, IllegalAccessException,
+            ResourceUnavailableException, NetworkRuleConflictException {
+        CallContext.register(CallContext.current(), null);
+        try {
+            provisionFirewallRules(sshIp, owner, startPort, endPort);
+        } finally {
+            CallContext.unregister();
+        }
+    }
+
+    /**
+     * Shrinks the firewall rule opening the SSH ports of the nodes created with the cluster (TCP from 0.0.0.0/0, from
+     * {@link #CLUSTER_NODES_DEFAULT_START_SSH_PORT} up) to end at the highest of its ports that a port forwarding or
+     * other non-firewall rule on the IP still uses, so that the ports of removed nodes at its top end are closed.
+     */
+    protected void shrinkNodeSshFirewallRule(IpAddress sshIp) throws ManagementServerException {
+        FirewallRuleVO rangeRule = firewallRulesDao.listByIpPurposeProtocolAndNotRevoked(sshIp.getId(), FirewallRule.Purpose.Firewall, NetUtils.TCP_PROTO).stream()
+                .filter(rule -> Objects.equals(rule.getSourcePortStart(), CLUSTER_NODES_DEFAULT_START_SSH_PORT) && rule.getSourcePortEnd() != null
+                        && rule.getSourcePortEnd() > CLUSTER_NODES_DEFAULT_START_SSH_PORT && isOpenTcpFirewallRule(rule))
+                .findFirst().orElse(null);
+        if (rangeRule == null) {
+            return;
+        }
+        int end = rangeRule.getSourcePortEnd();
+        int newEnd = firewallRulesDao.listByIp(sshIp.getId()).stream()
+                .filter(rule -> rule.getPurpose() != FirewallRule.Purpose.Firewall && rule.getSourcePortStart() != null && rule.getSourcePortEnd() != null
+                        && rule.getSourcePortStart() <= end && rule.getSourcePortEnd() >= CLUSTER_NODES_DEFAULT_START_SSH_PORT)
+                .mapToInt(rule -> Math.min(rule.getSourcePortEnd(), end))
+                .max().orElse(CLUSTER_NODES_DEFAULT_START_SSH_PORT - 1);
+        if (newEnd >= end) {
+            return;
+        }
+        if (!revokeNodeSshRule(rangeRule)) {
+            throw new ManagementServerException(String.format("Failed to revoke SSH firewall rule %s of Kubernetes cluster %s", rangeRule.getUuid(), kubernetesCluster.getName()));
+        }
+        if (newEnd < CLUSTER_NODES_DEFAULT_START_SSH_PORT) {
+            return;
+        }
+        try {
+            provisionNodeSshFirewallRule(sshIp, CLUSTER_NODES_DEFAULT_START_SSH_PORT, newEnd);
+        } catch (NoSuchFieldException | IllegalAccessException | ResourceUnavailableException | NetworkRuleConflictException | CloudRuntimeException e) {
+            try {
+                removeNodeSshFirewallRules(sshIp, CLUSTER_NODES_DEFAULT_START_SSH_PORT, newEnd);
+                provisionNodeSshFirewallRule(sshIp, CLUSTER_NODES_DEFAULT_START_SSH_PORT, end);
+            } catch (Exception restoreException) {
+                logger.error("Failed to restore SSH firewall rule for ports {}-{} of Kubernetes cluster {}",
+                        CLUSTER_NODES_DEFAULT_START_SSH_PORT, end, kubernetesCluster, restoreException);
+            }
+            throw new ManagementServerException(String.format("Failed to provision SSH firewall rule for ports %d-%d of Kubernetes cluster %s",
+                    CLUSTER_NODES_DEFAULT_START_SSH_PORT, newEnd, kubernetesCluster.getName()), e);
+        }
+    }
+
+    /**
+     * Revokes the TCP firewall rules from 0.0.0.0/0 on the IP for exactly the given ports.
+     * @return false if a rule could not be revoked
+     */
+    protected boolean removeNodeSshFirewallRules(IpAddress sshIp, int startPort, int endPort) {
+        boolean result = true;
+        for (FirewallRuleVO firewallRule : firewallRulesDao.listByIpPurposePortsProtocolAndNotRevoked(sshIp.getId(), startPort, endPort,
+                NetUtils.TCP_PROTO, FirewallRule.Purpose.Firewall)) {
+            if (isOpenTcpFirewallRule(firewallRule)) {
+                result &= revokeNodeSshRule(firewallRule);
+            }
+        }
+        return result;
+    }
+
+    private boolean revokeNodeSshRule(FirewallRuleVO rule) {
+        try {
+            if (rule.getPurpose() == FirewallRule.Purpose.PortForwarding) {
+                return rulesService.revokePortForwardingRule(rule.getId(), true);
+            }
+            return firewallService.revokeIngressFirewallRule(rule.getId(), true);
+        } catch (Exception e) {
+            logger.error("Failed to revoke {} rule {} on port {} of Kubernetes cluster {}", rule.getPurpose(), rule.getUuid(),
+                    rule.getSourcePortStart(), kubernetesCluster, e);
+            return false;
+        }
     }
 
     protected void removeLoadBalancingRule(final IpAddress publicIp, final Network network,
@@ -917,8 +1073,27 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
             updatedCluster.setMaxSize(maxSize);
             kubernetesClusterDao.persist(updatedCluster);
             // Prevent null attributes set by the createForUpdate method
-            return kubernetesClusterDao.findById(kubernetesCluster.getId());
+            KubernetesClusterVO cluster = kubernetesClusterDao.findById(kubernetesCluster.getId());
+            if (cluster != null) {
+                syncClusterServiceOfferingWithNodeOfferings(cluster);
+            }
+            return cluster;
         });
+    }
+
+    /**
+     * Once every node type that has nodes is on the same offering, it becomes the offering of the cluster. Otherwise the offering of
+     * the cluster stays as it is, as node types without an offering of their own still use it.
+     */
+    protected void syncClusterServiceOfferingWithNodeOfferings(KubernetesClusterVO cluster) {
+        Long commonOfferingId = KubernetesClusterUtil.getCommonNodeServiceOfferingId(cluster);
+        if (commonOfferingId == null || commonOfferingId.equals(cluster.getServiceOfferingId())) {
+            return;
+        }
+        logger.debug("Changing the service offering ID of Kubernetes cluster {} from {} to {}, the offering of all its nodes",
+                cluster, cluster.getServiceOfferingId(), commonOfferingId);
+        cluster.setServiceOfferingId(commonOfferingId);
+        kubernetesClusterDao.update(cluster.getId(), cluster);
     }
 
     private KubernetesClusterVO updateKubernetesClusterEntry(final Boolean autoscaleEnabled, final Long minSize, final Long maxSize) throws CloudRuntimeException {
@@ -930,10 +1105,34 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
         return kubernetesClusterVO;
     }
 
-    protected boolean autoscaleCluster(boolean enable, Long minSize, Long maxSize) {
-        if (!kubernetesCluster.getState().equals(KubernetesCluster.State.Scaling)) {
-            stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.AutoscaleRequested);
+    /**
+     * Moves the cluster into its scaling state the first time a scaling step needs it, failing if another operation
+     * moved the cluster first. Later steps of the same operation find the cluster already in that state.
+     */
+    protected void enterScalingState(KubernetesCluster.Event event) throws CloudRuntimeException {
+        if (scalingStateEntered) {
+            return;
         }
+        // a cluster which was never started has no scaling states: only its stored settings change. Created has no
+        // transition to compare and set, so this only checks that no start has taken the cluster since the request
+        // was accepted, which leaves a narrow window open.
+        if (KubernetesCluster.State.Created.equals(initialState)) {
+            KubernetesClusterVO cluster = kubernetesClusterDao.findById(kubernetesCluster.getId());
+            if (cluster == null || !KubernetesCluster.State.Created.equals(cluster.getState())) {
+                throw operationRaced(initialState, cluster == null ? null : cluster.getState(), event);
+            }
+            return;
+        }
+        transitToOperationState(event);
+        scalingStateEntered = true;
+    }
+
+    protected boolean isScalingStateEntered() {
+        return scalingStateEntered;
+    }
+
+    protected boolean autoscaleCluster(boolean enable, Long minSize, Long maxSize) {
+        enterScalingState(KubernetesCluster.Event.AutoscaleRequested);
 
         File pkFile = getManagementServerSshPublicKeyFile();
         Pair<String, Integer> publicIpSshPort = getKubernetesClusterServerIpSshPort(null);
@@ -942,8 +1141,7 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
 
         try {
             if (enable) {
-                String command = String.format("sudo /opt/bin/autoscale-kube-cluster -i %s -e -M %d -m %d",
-                    kubernetesCluster.getUuid(), maxSize, minSize);
+                String command = getAutoscalerEnableCommand(minSize, maxSize);
                 Pair<Boolean, String> result = SshHelper.sshExecute(publicIpAddress, sshPort, getControlNodeLoginUser(),
                     pkFile, null, command, 10000, 10000, 60000);
 
@@ -965,7 +1163,7 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
                         throw new CloudRuntimeException(result.second());
                     }
                 }
-                updateKubernetesClusterEntry(true, minSize, maxSize);
+                kubernetesCluster = updateKubernetesClusterEntry(true, minSize, maxSize);
             } else {
                 Pair<Boolean, String> result = SshHelper.sshExecute(publicIpAddress, sshPort, getControlNodeLoginUser(),
                     pkFile, null, String.format("sudo /opt/bin/autoscale-kube-cluster -d"),
@@ -973,15 +1171,18 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
                 if (!result.first()) {
                     throw new CloudRuntimeException(result.second());
                 }
-                updateKubernetesClusterEntry(false, null, null);
+                kubernetesCluster = updateKubernetesClusterEntry(false, null, null);
             }
             return true;
         } catch (Exception e) {
             String msg = String.format("Failed to autoscale Kubernetes cluster: %s : %s", kubernetesCluster.getName(), e.getMessage());
+            // fail the scaling state this operation entered; a cluster never started holds none
+            if (isScalingStateEntered()) {
+                logTransitStateAndThrow(Level.ERROR, msg, kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
+            }
             logAndThrow(Level.ERROR, msg);
             return false;
         } finally {
-            // Deploying the autoscaler might fail but it can be deployed manually too, so no need to go to an alert state
             updateLoginUserDetails(null);
         }
     }

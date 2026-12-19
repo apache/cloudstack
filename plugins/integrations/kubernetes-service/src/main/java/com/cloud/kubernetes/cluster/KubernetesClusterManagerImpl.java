@@ -25,18 +25,20 @@ import static com.cloud.vm.UserVmManager.AllowUserExpungeRecoverVm;
 
 import java.lang.reflect.InvocationTargetException;
 import java.net.MalformedURLException;
-import java.net.URL;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Date;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -51,6 +53,7 @@ import com.cloud.configuration.Resource;
 import com.cloud.user.ResourceLimitService;
 import org.apache.cloudstack.acl.ControlledEntity;
 import org.apache.cloudstack.acl.Role;
+import org.apache.cloudstack.acl.RolePermission;
 import org.apache.cloudstack.acl.RolePermissionEntity;
 import org.apache.cloudstack.acl.RoleService;
 import org.apache.cloudstack.acl.RoleType;
@@ -70,6 +73,7 @@ import org.apache.cloudstack.api.ServerApiException;
 import org.apache.cloudstack.api.command.user.address.AssociateIPAddrCmd;
 import org.apache.cloudstack.api.command.user.address.DisassociateIPAddrCmd;
 import org.apache.cloudstack.api.command.user.address.ListPublicIpAddressesCmd;
+import org.apache.cloudstack.api.command.user.config.ListCapabilitiesCmd;
 import org.apache.cloudstack.api.command.user.firewall.CreateFirewallRuleCmd;
 import org.apache.cloudstack.api.command.user.firewall.DeleteFirewallRuleCmd;
 import org.apache.cloudstack.api.command.user.firewall.ListFirewallRulesCmd;
@@ -88,16 +92,21 @@ import org.apache.cloudstack.api.command.user.kubernetes.cluster.StartKubernetes
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.StopKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.UpgradeKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.AssignToLoadBalancerRuleCmd;
+import org.apache.cloudstack.api.command.user.loadbalancer.CreateLBStickinessPolicyCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.CreateLoadBalancerRuleCmd;
+import org.apache.cloudstack.api.command.user.loadbalancer.DeleteLBStickinessPolicyCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.DeleteLoadBalancerRuleCmd;
+import org.apache.cloudstack.api.command.user.loadbalancer.ListLBStickinessPoliciesCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.ListLoadBalancerRuleInstancesCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.ListLoadBalancerRulesCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.RemoveFromLoadBalancerRuleCmd;
 import org.apache.cloudstack.api.command.user.loadbalancer.UpdateLoadBalancerRuleCmd;
 import org.apache.cloudstack.api.command.user.network.CreateNetworkACLCmd;
 import org.apache.cloudstack.api.command.user.network.DeleteNetworkACLCmd;
+import org.apache.cloudstack.api.command.user.network.ListNetworkACLListsCmd;
 import org.apache.cloudstack.api.command.user.network.ListNetworkACLsCmd;
 import org.apache.cloudstack.api.command.user.network.ListNetworksCmd;
+import org.apache.cloudstack.api.command.user.network.UpdateNetworkACLItemCmd;
 import org.apache.cloudstack.api.command.user.snapshot.CreateSnapshotCmd;
 import org.apache.cloudstack.api.command.user.snapshot.DeleteSnapshotCmd;
 import org.apache.cloudstack.api.command.user.snapshot.ListSnapshotsCmd;
@@ -108,6 +117,7 @@ import org.apache.cloudstack.api.command.user.volume.DeleteVolumeCmd;
 import org.apache.cloudstack.api.command.user.volume.DetachVolumeCmd;
 import org.apache.cloudstack.api.command.user.volume.ListVolumesCmd;
 import org.apache.cloudstack.api.command.user.volume.ResizeVolumeCmd;
+import org.apache.cloudstack.api.command.user.vpc.ListVPCsCmd;
 import org.apache.cloudstack.api.response.KubernetesClusterConfigResponse;
 import org.apache.cloudstack.api.response.KubernetesClusterResponse;
 import org.apache.cloudstack.api.response.KubernetesUserVmResponse;
@@ -118,6 +128,8 @@ import org.apache.cloudstack.config.ApiServiceConfiguration;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.framework.config.ConfigKey;
+import org.apache.cloudstack.framework.jobs.dao.AsyncJobDao;
+import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
 import org.apache.cloudstack.managed.context.ManagedContextRunnable;
 import org.apache.cloudstack.network.RoutedIpv4Manager;
 import org.apache.commons.beanutils.BeanUtils;
@@ -126,6 +138,7 @@ import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.collections.MapUtils;
 import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.logging.log4j.Level;
 
 import com.cloud.api.ApiDBUtils;
@@ -169,6 +182,7 @@ import com.cloud.kubernetes.cluster.actionworkers.KubernetesClusterScaleWorker;
 import com.cloud.kubernetes.cluster.actionworkers.KubernetesClusterStartWorker;
 import com.cloud.kubernetes.cluster.actionworkers.KubernetesClusterStopWorker;
 import com.cloud.kubernetes.cluster.actionworkers.KubernetesClusterUpgradeWorker;
+import com.cloud.kubernetes.cluster.utils.KubernetesClusterUtil;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDetailsDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterVmMapDao;
@@ -260,8 +274,11 @@ import com.cloud.vm.dao.VMInstanceDao;
 public class KubernetesClusterManagerImpl extends ManagerBase implements KubernetesClusterService {
 
     private static final String DEFAULT_NETWORK_OFFERING_FOR_KUBERNETES_SERVICE_NAME = "DefaultNetworkOfferingforKubernetesService";
-    private static final List<Class<?>> PROJECT_KUBERNETES_ACCOUNT_ROLE_ALLOWED_APIS = Arrays.asList(
+    // Called with the keys of the project's Kubernetes service account by the CloudStack Kubernetes provider
+    // (cloud controller manager), the cluster autoscaler and the volume and snapshot operations of the CSI driver
+    protected static final List<Class<?>> PROJECT_KUBERNETES_ACCOUNT_ROLE_ALLOWED_APIS = Collections.unmodifiableList(Arrays.asList(
             QueryAsyncJobResultCmd.class,
+            ListCapabilitiesCmd.class,
             ListVMsCmd.class,
             ListVolumesCmd.class,
             CreateVolumeCmd.class,
@@ -270,6 +287,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             DetachVolumeCmd.class,
             ResizeVolumeCmd.class,
             ListNetworksCmd.class,
+            ListVPCsCmd.class,
             CreateSnapshotCmd.class,
             ListSnapshotsCmd.class,
             DeleteSnapshotCmd.class,
@@ -283,16 +301,21 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             AssignToLoadBalancerRuleCmd.class,
             RemoveFromLoadBalancerRuleCmd.class,
             ListLoadBalancerRuleInstancesCmd.class,
+            ListLBStickinessPoliciesCmd.class,
+            CreateLBStickinessPolicyCmd.class,
+            DeleteLBStickinessPolicyCmd.class,
             ListFirewallRulesCmd.class,
             CreateFirewallRuleCmd.class,
             UpdateFirewallRuleCmd.class,
             DeleteFirewallRuleCmd.class,
+            ListNetworkACLListsCmd.class,
             ListNetworkACLsCmd.class,
             CreateNetworkACLCmd.class,
+            UpdateNetworkACLItemCmd.class,
             DeleteNetworkACLCmd.class,
             ListKubernetesClustersCmd.class,
             ScaleKubernetesClusterCmd.class
-    );
+    ));
     private static final String PROJECT_KUBERNETES_ACCOUNT_FIRST_NAME = "Kubernetes";
     private static final String PROJECT_KUBERNETES_ACCOUNT_LAST_NAME = "Service User";
     private static final String DEFAULT_NETWORK_OFFERING_FOR_KUBERNETES_SERVICE_DISPLAY_TEXT = "Network Offering used for CloudStack Kubernetes service";
@@ -350,6 +373,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     protected UserDao userDao;
     @Inject
     protected VMInstanceDao vmInstanceDao;
+    @Inject
+    protected AsyncJobDao asyncJobDao;
     @Inject
     protected UserVmJoinDao userVmJoinDao;
     @Inject
@@ -668,9 +693,9 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
     }
 
-    private void validateDockerRegistryParams(final String dockerRegistryUserName,
-                                              final String dockerRegistryPassword,
-                                              final String dockerRegistryUrl) {
+    protected void validateDockerRegistryParams(final String dockerRegistryUserName,
+                                                final String dockerRegistryPassword,
+                                                final String dockerRegistryUrl) {
         // if no params related to docker registry specified then nothing to validate so return true
         if ((dockerRegistryUserName == null || dockerRegistryUserName.isEmpty()) &&
                 (dockerRegistryPassword == null || dockerRegistryPassword.isEmpty()) &&
@@ -687,8 +712,9 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
 
         try {
-            URL url = new URL(dockerRegistryUrl);
-        } catch (MalformedURLException e) {
+            // URI refuses characters such as double quotes, backslashes and whitespace, which would break the containerd config
+            new URI(dockerRegistryUrl).toURL();
+        } catch (URISyntaxException | MalformedURLException | IllegalArgumentException e) {
             throw new InvalidParameterValueException("Invalid docker registry url specified");
         }
     }
@@ -811,6 +837,18 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
     }
 
+    protected Map<String, String> getEtcdIps(List<KubernetesClusterVmMapVO> vmList) {
+        return vmList.stream().filter(KubernetesClusterVmMapVO::isEtcdNode)
+                .flatMap(vmMap -> pfRuleDao.listByVm(vmMap.getVmId()).stream())
+                .filter(rule -> rule.getState() != FirewallRule.State.Revoke
+                        && NetUtils.TCP_PROTO.equalsIgnoreCase(rule.getProtocol())
+                        && rule.getDestinationPortStart() == KubernetesClusterActionWorker.DEFAULT_SSH_PORT
+                        && rule.getDestinationPortEnd() == KubernetesClusterActionWorker.DEFAULT_SSH_PORT)
+                .map(PortForwardingRuleVO::getSourceIpAddressId).distinct()
+                .map(ipAddressDao::findById).filter(Objects::nonNull)
+                .collect(Collectors.toMap(IPAddressVO::getUuid, ip -> ip.getAddress().addr(), (a, b) -> a));
+    }
+
     @Override
     public KubernetesClusterResponse createKubernetesClusterResponse(long kubernetesClusterId) {
         KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(kubernetesClusterId);
@@ -836,12 +874,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             response.setServiceOfferingName(offering.getName());
         }
 
-        Long cniConfigId = kubernetesCluster.getCniConfigId();
-        if (Objects.nonNull(cniConfigId)) {
-            UserDataVO cniConfig = userDataDao.findById(cniConfigId);
-            response.setCniConfigId(cniConfig.getUuid());
-            response.setCniConfigName(cniConfig.getName());
-        }
+        setCniConfigResponse(response, kubernetesCluster.getCniConfigId());
         setNodeTypeServiceOfferingResponse(response, WORKER, kubernetesCluster.getWorkerNodeServiceOfferingId());
         setNodeTypeServiceOfferingResponse(response, CONTROL, kubernetesCluster.getControlNodeServiceOfferingId());
         setNodeTypeServiceOfferingResponse(response, ETCD, kubernetesCluster.getEtcdNodeServiceOfferingId());
@@ -894,24 +927,13 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                         throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, "Failed to generate zone metrics response");
                     }
                     kubernetesUserVmResponse.setExternalNode(vmMapVO.isExternalNode());
+                    kubernetesUserVmResponse.setControlNode(vmMapVO.isControlNode());
                     kubernetesUserVmResponse.setEtcdNode(vmMapVO.isEtcdNode());
                     kubernetesUserVmResponse.setNodeVersion(vmMapVO.getNodeVersion());
                     vmResponses.add(kubernetesUserVmResponse);
                 }
             }
-            List<Long> etcdNodeIds = vmList.stream().filter(KubernetesClusterVmMapVO::isEtcdNode).map(KubernetesClusterVmMapVO::getVmId).collect(Collectors.toList());
-            List<Long> etcdIpIds = new ArrayList<>();
-            Map<String, String> etcdIps = new HashMap<>();
-            int etcdNodeSshPort = KubernetesClusterService.KubernetesEtcdNodeStartPort.value();
-            etcdNodeIds.forEach(id -> {
-               etcdIpIds.addAll(pfRuleDao.listByVm(id).stream().filter(rule -> rule.getSourcePortStart() == etcdNodeSshPort)
-                       .map(PortForwardingRuleVO::getSourceIpAddressId).collect(Collectors.toList()));
-            });
-            etcdIpIds.forEach(id -> {
-                IPAddressVO ipAddress = ipAddressDao.findById(id);
-                etcdIps.put(ipAddress.getUuid(), ipAddress.getAddress().addr());
-            });
-            response.setEtcdIps(etcdIps);
+            response.setEtcdIps(getEtcdIps(vmList));
         }
         response.setHasAnnotation(annotationDao.hasAnnotations(kubernetesCluster.getUuid(),
                 AnnotationService.EntityType.KUBERNETES_CLUSTER.name(), accountService.isRootAdmin(caller.getId())));
@@ -924,6 +946,17 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         response.setCreated(kubernetesCluster.getCreated());
 
         return response;
+    }
+
+    protected void setCniConfigResponse(KubernetesClusterResponse response, Long cniConfigId) {
+        if (cniConfigId == null) {
+            return;
+        }
+        UserDataVO cniConfig = userDataDao.findByIdIncludingRemoved(cniConfigId);
+        if (cniConfig != null) {
+            response.setCniConfigId(cniConfig.getUuid());
+            response.setCniConfigName(cniConfig.getName());
+        }
     }
 
     private DataCenter validateAndGetZoneForKubernetesCreateParameters(Long zoneId, Long networkId) {
@@ -1097,6 +1130,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
 
         validateSshKeyPairForKubernetesCreateParameters(sshKeyPair, owner);
 
+        validateCniConfigForKubernetesCreateParameters(cmd.getCniConfigId());
+
         if (nodeRootDiskSize != null && nodeRootDiskSize <= 0) {
             throw new InvalidParameterValueException(String.format("Invalid value for %s", ApiConstants.NODE_ROOT_DISK_SIZE));
         }
@@ -1124,6 +1159,17 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         if (!KubernetesClusterExperimentalFeaturesEnabled.value() && !StringUtils.isAllEmpty(dockerRegistryUrl, dockerRegistryUserName, dockerRegistryPassword)) {
             throw new CloudRuntimeException(String.format("Private registry for the Kubernetes cluster is an experimental feature. Use %s configuration for enabling experimental features", KubernetesClusterExperimentalFeaturesEnabled.key()));
         }
+    }
+
+    protected void validateCniConfigForKubernetesCreateParameters(Long cniConfigId) {
+        if (cniConfigId == null) {
+            return;
+        }
+        UserDataVO cniConfig = userDataDao.findById(cniConfigId);
+        if (cniConfig == null) {
+            throw new InvalidParameterValueException("Unable to find the CNI configuration with the specified ID");
+        }
+        accountManager.checkAccess(CallContext.current().getCallingAccount(), null, false, cniConfig);
     }
 
     protected void validateServiceOfferingsForNodeTypes(Map<String, Long> map,
@@ -1250,17 +1296,29 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         if (clusterSize == kubernetesCluster.getNodeCount()) {
             return;
         }
-        if (kubernetesCluster.getState().equals(KubernetesCluster.State.Stopped)) { // Cannot scale stopped cluster currently for cluster size
-            throw new PermissionDeniedException(String.format("Kubernetes cluster : %s is in %s state", kubernetesCluster.getName(), kubernetesCluster.getState().toString()));
-        }
         if (clusterSize < 1) {
             throw new InvalidParameterValueException(String.format("Kubernetes cluster : %s cannot be scaled for size, %d", kubernetesCluster.getName(), clusterSize));
         }
+        final long workerNodeCount = getWorkerNodeCount(kubernetesCluster);
+        if (clusterSize == workerNodeCount) {
+            return;
+        }
+        if (kubernetesCluster.getState().equals(KubernetesCluster.State.Stopped)) { // Cannot scale stopped cluster currently for cluster size
+            throw new PermissionDeniedException(String.format("Kubernetes cluster : %s is in %s state", kubernetesCluster.getName(), kubernetesCluster.getState().toString()));
+        }
+        if (workerNodeCount == 0) {
+            throw new InvalidParameterValueException(String.format("Kubernetes cluster : %s has no worker nodes and can not be scaled", kubernetesCluster.getName()));
+        }
+        if (workerNodeCount != kubernetesCluster.getNodeCount()) {
+            throw new InvalidParameterValueException(String.format("Kubernetes cluster : %s records size %d but has %d worker nodes. Scale it to size %d first to correct this, then to the size wanted",
+                    kubernetesCluster.getName(), kubernetesCluster.getNodeCount(), workerNodeCount, workerNodeCount));
+        }
+        validateKubernetesClusterSizeNotBelowAddedNodes(kubernetesCluster, ApiConstants.SIZE, clusterSize);
         if (clusterSize + kubernetesCluster.getControlNodeCount() > maxClusterSize) {
             throw new InvalidParameterValueException(
                     String.format("Maximum cluster size can not exceed %d. Please contact your administrator", maxClusterSize));
         }
-        if (clusterSize > kubernetesCluster.getNodeCount()) { // Upscale
+        if (clusterSize > workerNodeCount) { // Upscale
             VMTemplateVO template = templateDao.findById(kubernetesCluster.getTemplateId());
             if (template == null) {
                 throw new InvalidParameterValueException(String.format("Invalid Template associated with Kubernetes cluster : %s",  kubernetesCluster.getName()));
@@ -1271,7 +1329,140 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
     }
 
-    private void validateKubernetesClusterScaleParameters(ScaleKubernetesClusterCmd cmd) {
+    /**
+     * A cluster in Alert (for example with one worker VM stopped) can still change its size or have
+     * specific nodes removed, which is often what is needed to get it healthy again. A service
+     * offering or autoscaling change acts on every node and is refused until the cluster is
+     * recovered. Passing the offerings and the autoscaling setting the cluster already has is
+     * allowed, so a client that always sends them with a new size still works. The first control
+     * node VM, which scaling reaches over SSH, must be running, no control or etcd VM may be down,
+     * some worker VM must be down (see KubernetesClusterScaleWorker.isVmDown), and only worker nodes
+     * can be removed.
+     */
+    protected void validateKubernetesClusterStateForScale(final KubernetesClusterVO kubernetesCluster, final Long clusterSize, final List<Long> nodeIds,
+                                                          final Long serviceOfferingId, final Map<String, Long> serviceOfferingNodeTypeMap,
+                                                          final Boolean isAutoscalingEnabled, final Long minSize, final Long maxSize) {
+        List<KubernetesCluster.State> validClusterStates = Arrays.asList(KubernetesCluster.State.Created, KubernetesCluster.State.Running,
+                KubernetesCluster.State.Stopped, KubernetesCluster.State.Alert);
+        if (!(validClusterStates.contains(kubernetesCluster.getState()))) {
+            throw new PermissionDeniedException(String.format("Kubernetes cluster %s is in %s state and can not be scaled", kubernetesCluster.getName(), kubernetesCluster.getState().toString()));
+        }
+        if (!KubernetesCluster.State.Alert.equals(kubernetesCluster.getState())) {
+            return;
+        }
+        boolean offeringChange = serviceOfferingId != null && !serviceOfferingId.equals(kubernetesCluster.getServiceOfferingId());
+        if (MapUtils.isNotEmpty(serviceOfferingNodeTypeMap)) {
+            for (Map.Entry<String, Long> entry : serviceOfferingNodeTypeMap.entrySet()) {
+                Long existingOfferingId = getExistingServiceOfferingIdForNodeType(entry.getKey(), kubernetesCluster);
+                if (existingOfferingId == null) {
+                    existingOfferingId = kubernetesCluster.getServiceOfferingId();
+                }
+                if (entry.getValue() != null && !entry.getValue().equals(existingOfferingId)) {
+                    offeringChange = true;
+                }
+            }
+        }
+        // As KubernetesClusterScaleWorker.isAutoscalingChanged()
+        boolean autoscalingChange = isAutoscalingEnabled != null && (isAutoscalingEnabled != kubernetesCluster.getAutoscalingEnabled() ||
+                (minSize != null && !minSize.equals(kubernetesCluster.getMinSize())) || (maxSize != null && !maxSize.equals(kubernetesCluster.getMaxSize())));
+        if (offeringChange || autoscalingChange) {
+            throw new PermissionDeniedException(String.format("Kubernetes cluster %s is in %s state; only its size can be changed or nodes removed. " +
+                    "Recover the cluster before changing its service offering or autoscaling", kubernetesCluster.getName(), kubernetesCluster.getState().toString()));
+        }
+        boolean sizeChange = (clusterSize != null && clusterSize != kubernetesCluster.getNodeCount()) || CollectionUtils.isNotEmpty(nodeIds);
+        if (!sizeChange) {
+            throw new InvalidParameterValueException(String.format("Kubernetes cluster %s is in %s state; only its size can be changed or nodes removed, " +
+                    "and the request does neither", kubernetesCluster.getName(), kubernetesCluster.getState().toString()));
+        }
+        List<KubernetesClusterVmMapVO> clusterVmMaps = kubernetesClusterVmMapDao.listByClusterId(kubernetesCluster.getId());
+        if (clusterVmMaps.size() != kubernetesCluster.getTotalNodeCount()) {
+            // For example VMs left by a failed scale-up: scaling again would only add to them
+            throw new PermissionDeniedException(String.format("Kubernetes cluster %s is in %s state and has %d VMs for %d nodes; " +
+                    "recover the cluster before scaling it", kubernetesCluster.getName(), kubernetesCluster.getState().toString(),
+                    clusterVmMaps.size(), kubernetesCluster.getTotalNodeCount()));
+        }
+        KubernetesClusterVmMapVO firstControlVmMap = clusterVmMaps.stream().filter(KubernetesClusterVmMapVO::isControlNode).findFirst().orElse(null);
+        VMInstanceVO firstControlVm = firstControlVmMap != null ? vmInstanceDao.findById(firstControlVmMap.getVmId()) : null;
+        if (firstControlVm == null || !VirtualMachine.State.Running.equals(firstControlVm.getState())) {
+            throw new PermissionDeniedException(String.format("Kubernetes cluster %s is in %s state and its first control node VM is not running; " +
+                    "recover the cluster before scaling it", kubernetesCluster.getName(), kubernetesCluster.getState().toString()));
+        }
+        boolean controlPlaneVmDown = false;
+        boolean workerVmDown = false;
+        for (KubernetesClusterVmMapVO vmMap : clusterVmMaps) {
+            VMInstanceVO vm = vmInstanceDao.findById(vmMap.getVmId());
+            if (vm == null || !KubernetesClusterScaleWorker.isVmDown(vm.getState())) {
+                continue;
+            }
+            if (vmMap.isControlNode() || vmMap.isEtcdNode()) {
+                controlPlaneVmDown = true;
+            } else if (!vmMap.isExternalNode()) {
+                // External nodes are left alone by scaling (see removeVirtualMachinesFromKubernetesCluster)
+                workerVmDown = true;
+            }
+        }
+        if (controlPlaneVmDown) {
+            // With a control or etcd node down, etcd may have lost quorum and new nodes may not join
+            throw new PermissionDeniedException(String.format("Kubernetes cluster %s is in %s state and a control or etcd node VM is down; " +
+                    "recover the control plane before scaling the cluster", kubernetesCluster.getName(), kubernetesCluster.getState().toString()));
+        }
+        if (!workerVmDown) {
+            // Scaling in Alert works around worker VMs that are down (stopped, in error, ...). With none
+            // down, the cluster is in Alert for another reason, such as a failed start or upgrade, or a
+            // VM on a disconnected host, which scaling won't fix.
+            throw new PermissionDeniedException(String.format("Kubernetes cluster %s is in %s state but none of its worker VMs is stopped or in error, so it is in %s " +
+                    "for another reason, such as a failed start or upgrade, or a VM on a disconnected host; investigate and recover the cluster before scaling it",
+                    kubernetesCluster.getName(), kubernetesCluster.getState().toString(), kubernetesCluster.getState().toString()));
+        }
+        if (CollectionUtils.isNotEmpty(nodeIds) && clusterVmMaps.stream().anyMatch(vm -> nodeIds.contains(vm.getVmId()) && (vm.isControlNode() || vm.isEtcdNode() || vm.isExternalNode()))) {
+            throw new PermissionDeniedException(String.format("Kubernetes cluster %s is in %s state; only worker nodes can be removed from it",
+                    kubernetesCluster.getName(), kubernetesCluster.getState().toString()));
+        }
+    }
+
+    /**
+     * The worker node count from the cluster's VMs, which the scale worker also uses, as the stored count can be out of date
+     */
+    protected long getWorkerNodeCount(final KubernetesClusterVO kubernetesCluster) {
+        if (KubernetesCluster.State.Created.equals(kubernetesCluster.getState())) {
+            return kubernetesCluster.getNodeCount();
+        }
+        List<KubernetesClusterVmMapVO> clusterVMs = kubernetesClusterVmMapDao.listByClusterId(kubernetesCluster.getId());
+        // Clusters created before the control node flag existed have it unset on every VM, so their VMs can not be told apart
+        if (kubernetesCluster.getControlNodeCount() > 0 && clusterVMs.stream().noneMatch(KubernetesClusterVmMapVO::isControlNode)) {
+            return kubernetesCluster.getNodeCount();
+        }
+        return clusterVMs.stream().filter(vm -> !vm.isControlNode() && !vm.isEtcdNode()).count();
+    }
+
+    protected void validateKubernetesClusterSizeNotBelowAddedNodes(final KubernetesClusterVO kubernetesCluster, final String parameter, final long size) {
+        long externalNodeCount = kubernetesClusterVmMapDao.listByClusterId(kubernetesCluster.getId()).stream()
+                .filter(KubernetesClusterVmMapVO::isExternalNode).count();
+        if (size < externalNodeCount) {
+            throw new InvalidParameterValueException(String.format("Kubernetes cluster : %s cannot be scaled to %s %d, it has %d nodes added with addNodesToKubernetesCluster which scaling does not remove. Use removeNodesFromKubernetesCluster to remove them",
+                    kubernetesCluster.getName(), parameter, size, externalNodeCount));
+        }
+    }
+
+    protected void validateKubernetesClusterScaleNodeIds(final KubernetesClusterVO kubernetesCluster, final List<Long> nodeIds) {
+        List<KubernetesClusterVmMapVO> nodes = kubernetesClusterVmMapDao.listByClusterIdAndVmIdsIn(kubernetesCluster.getId(), nodeIds);
+        // Do all the nodes exist ?
+        if (nodes == null || nodes.size() != nodeIds.size()) {
+            throw new InvalidParameterValueException("Invalid node ids");
+        }
+        if (nodes.stream().anyMatch(KubernetesClusterVmMapVO::isExternalNode)) {
+            throw new InvalidParameterValueException("nodeids can not include nodes added with addNodesToKubernetesCluster, use removeNodesFromKubernetesCluster to remove them");
+        }
+        if (nodes.stream().anyMatch(x -> x.isControlNode() || x.isEtcdNode())) {
+            throw new InvalidParameterValueException("nodeids can only include worker nodes, control and etcd nodes can not be removed by scaling");
+        }
+        // Ensure there's always a node
+        if (nodes.size() >= getWorkerNodeCount(kubernetesCluster)) {
+            throw new InvalidParameterValueException("Can not remove all nodes from a cluster");
+        }
+    }
+
+    private KubernetesClusterVO validateKubernetesClusterScaleParameters(ScaleKubernetesClusterCmd cmd) {
         final Long kubernetesClusterId = cmd.getId();
         final Long clusterSize = cmd.getClusterSize();
         final List<Long> nodeIds = cmd.getNodeIds();
@@ -1310,10 +1501,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         if (clusterVersion == null) {
             throw new CloudRuntimeException(String.format("Invalid Kubernetes version associated with Kubernetes cluster : %s", kubernetesCluster.getName()));
         }
-        List<KubernetesCluster.State> validClusterStates = Arrays.asList(KubernetesCluster.State.Created, KubernetesCluster.State.Running, KubernetesCluster.State.Stopped);
-        if (!(validClusterStates.contains(kubernetesCluster.getState()))) {
-            throw new PermissionDeniedException(String.format("Kubernetes cluster %s is in %s state and can not be scaled", kubernetesCluster.getName(), kubernetesCluster.getState().toString()));
-        }
+        validateKubernetesClusterStateForScale(kubernetesCluster, clusterSize, nodeIds, defaultServiceOfferingId, serviceOfferingNodeTypeMap,
+                isAutoscalingEnabled, minSize, maxSize);
 
         int maxClusterSize = KubernetesMaxClusterSize.valueIn(kubernetesCluster.getAccountId());
         if (isAutoscalingEnabled != null && isAutoscalingEnabled) {
@@ -1334,6 +1523,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             if (minSize < 1) {
                 throw new InvalidParameterValueException("Minsize must be at least than 1");
             }
+            validateKubernetesClusterSizeNotBelowAddedNodes(kubernetesCluster, ApiConstants.MIN_SIZE, minSize);
             if (maxSize <= minSize) {
                 throw new InvalidParameterValueException("Maxsize must be greater than minsize");
             }
@@ -1348,30 +1538,18 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             if (clusterSize != null || defaultServiceOfferingId != null || workerOfferingId != null) {
                 throw new InvalidParameterValueException("nodeids can not be passed along with clustersize or service offering");
             }
-            List<KubernetesClusterVmMapVO> nodes = kubernetesClusterVmMapDao.listByClusterIdAndVmIdsIn(kubernetesCluster.getId(), nodeIds);
-            // Do all the nodes exist ?
-            if (nodes == null || nodes.size() != nodeIds.size()) {
-                throw new InvalidParameterValueException("Invalid node ids");
-            }
-            // Ensure there's always a control node
-            long controleNodesToRemove = nodes.stream().filter(x -> x.isControlNode()).count();
-            if (controleNodesToRemove >= kubernetesCluster.getControlNodeCount()) {
-                throw new InvalidParameterValueException("Can not remove all control nodes from a cluster");
-            }
-            // Ensure there's always a node
-            long nodesToRemove = nodes.stream().filter(x -> !x.isControlNode()).count();
-            if (nodesToRemove >= kubernetesCluster.getNodeCount()) {
-                throw new InvalidParameterValueException("Can not remove all nodes from a cluster");
-            }
+            validateKubernetesClusterScaleNodeIds(kubernetesCluster, nodeIds);
         }
 
         validateServiceOfferingsForNodeTypesScale(serviceOfferingNodeTypeMap, defaultServiceOfferingId, kubernetesCluster, clusterVersion);
 
         validateKubernetesClusterScaleSize(kubernetesCluster, clusterSize, maxClusterSize, zone);
 
+        // A size equal to the recorded one is not a size change, even if the recorded size is out of date
         ensureResourceLimitsForScale(kubernetesCluster, serviceOfferingNodeTypeMap,
-                clusterSize != null ? clusterSize : null,
+                clusterSize != null && clusterSize == kubernetesCluster.getNodeCount() && !KubernetesCluster.State.Created.equals(kubernetesCluster.getState()) ? null : clusterSize,
                 kubernetesCluster.getAccountId());
+        return kubernetesCluster;
     }
 
     protected void ensureResourceLimitsForScale(final KubernetesClusterVO cluster,
@@ -1514,6 +1692,40 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         return map.values().stream().anyMatch(Objects::isNull);
     }
 
+    /**
+     * Tells whether upgrading a cluster in Alert state to a version retries an upgrade to that version that failed.
+     * An upgrade records the version it is upgrading to as a detail of the cluster, which is removed once the cluster
+     * is Running again.
+     * For an upgrade that failed before that detail was recorded, the nodes' versions are used: the version of the cluster is only changed once every node has been upgraded, while the version recorded for
+     * each node is changed as soon as that node has been upgraded. So, a cluster that is still at an older version
+     * but has nodes at the target version is one whose upgrade to that version stopped part way. Nodes that are
+     * upgraded manually are left out, as they may be at any version.
+     */
+    protected boolean isRetryOfFailedUpgrade(KubernetesCluster kubernetesCluster, KubernetesSupportedVersion upgradeVersion) {
+        if (Objects.equals(upgradeVersion.getId(), kubernetesCluster.getKubernetesVersionId())) {
+            return false;
+        }
+        // Another version with the same semantic version as the cluster's is not an upgrade either
+        KubernetesSupportedVersionVO clusterVersion = kubernetesSupportedVersionDao.findById(kubernetesCluster.getKubernetesVersionId());
+        if (clusterVersion == null || KubernetesClusterUtil.isSameNodeVersion(clusterVersion.getSemanticVersion(), upgradeVersion.getSemanticVersion())) {
+            return false;
+        }
+        KubernetesClusterDetailsVO upgradeDetail = kubernetesClusterDetailsDao.findDetail(kubernetesCluster.getId(), KubernetesClusterUpgradeWorker.UPGRADE_VERSION_DETAIL);
+        if (upgradeDetail != null) {
+            if (String.valueOf(upgradeVersion.getId()).equals(upgradeDetail.getValue())) {
+                return true;
+            }
+            // Another version with the same semantic version, for example one registered with a fixed ISO
+            KubernetesSupportedVersionVO failedVersion = NumberUtils.isDigits(upgradeDetail.getValue()) ?
+                    kubernetesSupportedVersionDao.findByIdIncludingRemoved(Long.parseLong(upgradeDetail.getValue())) : null;
+            return failedVersion != null && KubernetesClusterUtil.isSameNodeVersion(failedVersion.getSemanticVersion(), upgradeVersion.getSemanticVersion());
+        }
+        List<KubernetesClusterVmMapVO> vmMaps = kubernetesClusterVmMapDao.listByClusterId(kubernetesCluster.getId());
+        return vmMaps != null && vmMaps.stream()
+                .filter(vmMap -> !vmMap.isManualUpgrade())
+                .anyMatch(vmMap -> KubernetesClusterUtil.isSameNodeVersion(vmMap.getNodeVersion(), upgradeVersion.getSemanticVersion()));
+    }
+
     private void validateKubernetesClusterUpgradeParameters(UpgradeKubernetesClusterCmd cmd) {
         // Validate parameters
         ApiServiceConfiguration.validateEndpointUrl();
@@ -1534,7 +1746,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             throw new InvalidParameterValueException(String.format("Upgrade kubernetes cluster is not supported for an externally managed cluster (%s)", kubernetesCluster.getName()));
         }
         accountManager.checkAccess(CallContext.current().getCallingAccount(), SecurityChecker.AccessType.OperateEntry, false, kubernetesCluster);
-        if (!KubernetesCluster.State.Running.equals(kubernetesCluster.getState())) {
+        boolean inAlert = KubernetesCluster.State.Alert.equals(kubernetesCluster.getState());
+        if (!inAlert && !KubernetesCluster.State.Running.equals(kubernetesCluster.getState())) {
             throw new InvalidParameterValueException(String.format("Kubernetes cluster : %s is not in running state", kubernetesCluster.getName()));
         }
         final DataCenter zone = dataCenterDao.findById(kubernetesCluster.getZoneId());
@@ -1547,6 +1760,16 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
         if (!KubernetesSupportedVersion.State.Enabled.equals(upgradeVersion.getState())) {
             throw new InvalidParameterValueException(String.format("Kubernetes version ID: %s for upgrade is in %s state", upgradeVersion.getUuid(), upgradeVersion.getState()));
+        }
+        if (inAlert) {
+            if (!isRetryOfFailedUpgrade(kubernetesCluster, upgradeVersion)) {
+                throw new InvalidParameterValueException(String.format("Kubernetes cluster : %s is in Alert state. It can be upgraded in that state only " +
+                        "to retry an upgrade that failed, to the same Kubernetes version as that upgrade", kubernetesCluster.getName()));
+            }
+            if (!isClusterVMsInDesiredState(kubernetesCluster, VirtualMachine.State.Running)) {
+                throw new InvalidParameterValueException(String.format("Kubernetes cluster : %s is in Alert state and not all of its VMs are running. " +
+                        "Start them before retrying the upgrade", kubernetesCluster.getName()));
+            }
         }
         KubernetesSupportedVersionVO clusterVersion = kubernetesSupportedVersionDao.findById(kubernetesCluster.getKubernetesVersionId());
         if (clusterVersion == null || clusterVersion.getRemoved() != null) {
@@ -1586,7 +1809,13 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     protected boolean stateTransitTo(long kubernetesClusterId, KubernetesCluster.Event e) {
         KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(kubernetesClusterId);
         try {
-            return _stateMachine.transitTo(kubernetesCluster, e, null, kubernetesClusterDao);
+            boolean transited = _stateMachine.transitTo(kubernetesCluster, e, null, kubernetesClusterDao);
+            if (transited && (KubernetesCluster.State.Running.equals(kubernetesCluster.getState()) ||
+                    KubernetesCluster.State.Stopped.equals(kubernetesCluster.getState()))) {
+                // As in KubernetesClusterActionWorker.stateTransitTo: no longer in Alert because of a failed upgrade
+                kubernetesClusterDetailsDao.removeDetail(kubernetesClusterId, KubernetesClusterUpgradeWorker.UPGRADE_VERSION_DETAIL);
+            }
+            return transited;
         } catch (NoTransitionException nte) {
             logger.warn("Failed to transition state of the Kubernetes cluster: {} in state {} on event {}", kubernetesCluster, kubernetesCluster.getState().toString(), e.toString(), nte);
             return false;
@@ -1963,14 +2192,17 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         Role role = roleService.createRole(PROJECT_KUBEADMIN_ACCOUNT_ROLE_NAME, RoleType.User,
                 PROJECT_KUBEADMIN_ACCOUNT_ROLE_NAME, false);
         for (Class<?> allowedApi : PROJECT_KUBERNETES_ACCOUNT_ROLE_ALLOWED_APIS) {
-            final String apiName = BaseCmd.getCommandNameByClass(allowedApi);
-            roleService.createRolePermission(role, new Rule(apiName), RolePermissionEntity.Permission.ALLOW,
-                    String.format("Allow %s", apiName));
+            createAllowedApiPermission(role, BaseCmd.getCommandNameByClass(allowedApi));
         }
         roleService.createRolePermission(role, new Rule("*"), RolePermissionEntity.Permission.DENY,
                 "Deny all");
         logger.debug(String.format("Created default role for Kubernetes service account in projects: %s", role));
         return role;
+    }
+
+    private RolePermission createAllowedApiPermission(Role role, String apiName) {
+        return roleService.createRolePermission(role, new Rule(apiName), RolePermissionEntity.Permission.ALLOW,
+                String.format("Allow %s", apiName));
     }
 
     public Role getProjectKubernetesAccountRole() {
@@ -1981,6 +2213,48 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             return role;
         }
         return createProjectKubernetesAccountRole();
+    }
+
+    /**
+     * Adds the allowed APIs that a role created by an older version lacks, in front of its "*" rule.
+     * Rules already present, whatever their permission, are left alone, so an explicit DENY keeps an API out.
+     */
+    protected void addMissingProjectKubernetesAccountRolePermissions(Role role) {
+        if (role == null || !roleService.isEnabled()) {
+            return;
+        }
+        if (!PROJECT_KUBEADMIN_ACCOUNT_ROLE_NAME.equals(role.getDescription())) {
+            logger.warn("Not adding missing APIs to role {}: its description is not \"{}\", as the Kubernetes service sets it",
+                    role, PROJECT_KUBEADMIN_ACCOUNT_ROLE_NAME);
+            return;
+        }
+        List<RolePermission> permissions = roleService.findAllPermissionsBy(role.getId());
+        Set<String> existingRules = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        permissions.forEach(p -> existingRules.add(p.getRule().toString()));
+        List<RolePermission> added = new ArrayList<>();
+        for (Class<?> allowedApi : PROJECT_KUBERNETES_ACCOUNT_ROLE_ALLOWED_APIS) {
+            final String apiName = BaseCmd.getCommandNameByClass(allowedApi);
+            if (existingRules.add(apiName)) {
+                added.add(createAllowedApiPermission(role, apiName));
+            }
+        }
+        if (added.isEmpty()) {
+            return;
+        }
+        List<RolePermission> newOrder = new ArrayList<>();
+        boolean inserted = false;
+        for (RolePermission permission : permissions) {
+            if (!inserted && "*".equals(permission.getRule().toString())) {
+                newOrder.addAll(added);
+                inserted = true;
+            }
+            newOrder.add(permission);
+        }
+        if (inserted && !roleService.updateRolePermission(role, newOrder)) {
+            throw new CloudRuntimeException(String.format("Unable to move the added APIs in front of the \"*\" rule of role %s", role));
+        }
+        logger.info("Added missing APIs {} to role for Kubernetes service account in projects: {}",
+                added.stream().map(p -> p.getRule().toString()).collect(Collectors.toList()), role);
     }
 
     protected Account createProjectKubernetesAccount(final Project project, final String accountName) {
@@ -2120,11 +2394,32 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
 
     public static boolean checkIfVmsAssociatedWithBackupOffering(List<VMInstanceVO> vms) {
         for(VMInstanceVO vm : vms) {
-            if (Objects.nonNull(vm.getBackupOfferingId())) {
+            if (vm != null && Objects.nonNull(vm.getBackupOfferingId())) {
                return true;
             }
         }
         return false;
+    }
+
+    /**
+     * The project of a project-owned cluster the caller may list, so that a lookup by id finds the cluster without
+     * projectid. The cluster autoscaler looks its cluster up by id only, with the key of a project member.
+     */
+    protected Long getProjectIdOfClusterIfAccessible(Account caller, long clusterId) {
+        KubernetesClusterVO cluster = kubernetesClusterDao.findById(clusterId);
+        if (cluster == null) {
+            return null;
+        }
+        Project project = projectManager.findByProjectAccountId(cluster.getAccountId());
+        if (project == null) {
+            return null;
+        }
+        try {
+            accountManager.checkAccess(caller, SecurityChecker.AccessType.ListEntry, false, cluster);
+        } catch (PermissionDeniedException e) {
+            return null;
+        }
+        return project.getId();
     }
 
     @Override
@@ -2142,7 +2437,12 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         List<KubernetesClusterResponse> responsesList = new ArrayList<KubernetesClusterResponse>();
         List<Long> permittedAccounts = new ArrayList<Long>();
         Ternary<Long, Boolean, Project.ListProjectResourcesCriteria> domainIdRecursiveListProject = new Ternary<Long, Boolean, Project.ListProjectResourcesCriteria>(cmd.getDomainId(), cmd.isRecursive(), null);
-        accountManager.buildACLSearchParameters(caller, clusterId, cmd.getAccountName(), cmd.getProjectId(), permittedAccounts, domainIdRecursiveListProject, cmd.listAll(), false);
+        Long projectId = cmd.getProjectId();
+        if (projectId == null && clusterId != null && cmd.getAccountName() == null && cmd.getDomainId() == null
+                && caller.getType() == Account.Type.NORMAL) {
+            projectId = getProjectIdOfClusterIfAccessible(caller, clusterId);
+        }
+        accountManager.buildACLSearchParameters(caller, clusterId, cmd.getAccountName(), projectId, permittedAccounts, domainIdRecursiveListProject, cmd.listAll(), false);
         Long domainId = domainIdRecursiveListProject.first();
         Boolean isRecursive = domainIdRecursiveListProject.second();
         Project.ListProjectResourcesCriteria listProjectResourcesCriteria = domainIdRecursiveListProject.third();
@@ -2228,9 +2528,12 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         if (!KubernetesServiceEnabled.value()) {
             logAndThrow(Level.ERROR, "Kubernetes Service plugin is disabled");
         }
-        validateKubernetesClusterScaleParameters(cmd);
-        KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(cmd.getId());
-        Map<String, ServiceOffering> nodeToOfferingMap = createNodeTypeToServiceOfferingMap(cmd.getServiceOfferingNodeTypeMap(), cmd.getServiceOfferingId(), kubernetesCluster);
+        // Use the state the request was validated in, not a fresh read the status scanner may have changed
+        KubernetesClusterVO kubernetesCluster = validateKubernetesClusterScaleParameters(cmd);
+        // Offering changes are refused in Alert. With no offerings, the worker only changes the size,
+        // and doesn't apply the cluster offering to node types whose VMs use another one.
+        Map<String, ServiceOffering> nodeToOfferingMap = KubernetesCluster.State.Alert.equals(kubernetesCluster.getState()) ? new HashMap<>() :
+                createNodeTypeToServiceOfferingMap(cmd.getServiceOfferingNodeTypeMap(), cmd.getServiceOfferingId());
 
         String[] keys = getServiceUserKeys(kubernetesCluster);
         KubernetesClusterScaleWorker scaleWorker =
@@ -2250,9 +2553,9 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     /**
      * Creates a map for the requested node type service offering
      * For the node type DEFAULT: Every node is scaled to the same offering
+     * Empty when no offering is requested, so no node is scaled to a different offering
      */
-    protected Map<String, ServiceOffering> createNodeTypeToServiceOfferingMap(Map<String, Long> idsMapping,
-                                                                              Long serviceOfferingId, KubernetesClusterVO kubernetesCluster) {
+    protected Map<String, ServiceOffering> createNodeTypeToServiceOfferingMap(Map<String, Long> idsMapping, Long serviceOfferingId) {
         Map<String, ServiceOffering> map = new HashMap<>();
         if (MapUtils.isNotEmpty(idsMapping)) {
             for (String key : CLUSTER_NODES_TYPES_LIST) {
@@ -2262,9 +2565,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             }
             return map;
         }
-        Long defaultOfferingId = serviceOfferingId != null ? serviceOfferingId : kubernetesCluster.getServiceOfferingId();
-        if (defaultOfferingId != null) {
-            ServiceOfferingVO offering = serviceOfferingDao.findById(defaultOfferingId);
+        if (serviceOfferingId != null) {
+            ServiceOfferingVO offering = serviceOfferingDao.findById(serviceOfferingId);
             if (offering != null) {
                 map.put(DEFAULT.name(), offering);
             }
@@ -2347,7 +2649,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         KubernetesClusterVO kubernetesCluster = validateCluster(cmd.getClusterId());
         long networkId = kubernetesCluster.getNetworkId();
         NetworkVO networkVO = networkDao.findById(networkId);
-        List<Long> validNodeIds = validateNodes(cmd.getNodeIds(), networkId, networkVO.getName(), kubernetesCluster, false);
+        List<Long> validNodeIds = validateNodes(cmd.getNodeIds(), networkId, networkVO.getName(), false);
         if (validNodeIds.isEmpty()) {
             throw new CloudRuntimeException("No valid nodes found to be added to the Kubernetes cluster");
         }
@@ -2362,10 +2664,15 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             logAndThrow(Level.ERROR, "Kubernetes Service plugin is disabled");
         }
         KubernetesClusterVO kubernetesCluster = validateCluster(cmd.getClusterId());
-        List<Long> validNodeIds = validateNodes(cmd.getNodeIds(), null, null, kubernetesCluster, true);
+        List<Long> validNodeIds = validateNodes(cmd.getNodeIds(), null, null, true);
         if (validNodeIds.isEmpty()) {
             throw new CloudRuntimeException("No valid nodes found to be removed from the Kubernetes cluster");
         }
+        if (!isCommandSupported(kubernetesCluster, cmd.getActualCommandName())) {
+            throw new InvalidParameterValueException(String.format("%s is not supported for the Kubernetes cluster %s of type %s, use removeVirtualMachinesFromKubernetesCluster",
+                    cmd.getActualCommandName(), kubernetesCluster.getUuid(), kubernetesCluster.getClusterType()));
+        }
+        validateNodesRemovable(kubernetesCluster, validNodeIds);
         KubernetesClusterRemoveWorker removeWorker = new KubernetesClusterRemoveWorker(kubernetesCluster, KubernetesClusterManagerImpl.this);
         removeWorker = ComponentContext.inject(removeWorker);
         return removeWorker.removeNodesFromCluster(validNodeIds);
@@ -2381,39 +2688,72 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         return kubernetesCluster;
     }
 
-    private List<Long> validateNodes(List<Long> nodeIds, Long networkId, String networkName, KubernetesCluster cluster,  boolean removeNodes) {
+    protected List<Long> validateNodes(List<Long> nodeIds, Long networkId, String networkName, boolean removeNodes) {
         Account caller = CallContext.current().getCallingAccount();
-        List<Long> validNodeIds = new ArrayList<>(nodeIds);
-        for (Long id : nodeIds) {
+        List<Long> validNodeIds = new ArrayList<>(new LinkedHashSet<>(nodeIds));
+        List<String> invalidNodes = new ArrayList<>();
+        for (Long id : new ArrayList<>(validNodeIds)) {
             VMInstanceVO node = vmInstanceDao.findById(id);
             if (Objects.isNull(node)) {
-                logger.error(String.format("Failed to find node (physical or virtual machine) with ID: %s", id));
-                validNodeIds.remove(id);
+                if (removeNodes) {
+                    logger.error(String.format("Failed to find node (physical or virtual machine) with ID: %s", id));
+                    validNodeIds.remove(id);
+                } else {
+                    VMInstanceVO removedNode = vmInstanceDao.findByIdIncludingRemoved(id);
+                    if (removedNode != null) {
+                        accountManager.checkAccess(caller, SecurityChecker.AccessType.OperateEntry, false, removedNode);
+                    }
+                    invalidNodes.add(removedNode != null ? String.format("VM %s has been removed", removedNode.getUuid()) : String.format("VM %s was not found", id));
+                }
                 continue;
             }
             accountManager.checkAccess(caller, SecurityChecker.AccessType.OperateEntry, false, node);
             if (!removeNodes) {
                 VMTemplateVO template = templateDao.findById(node.getTemplateId());
                 if (Objects.isNull(template)) {
-                    logger.error((String.format("Failed to find template with ID: %s", id)));
-                    validNodeIds.remove(id);
+                    invalidNodes.add(String.format("The template of VM %s was not found or has been deleted", node.getUuid()));
                 } else if (!template.isForCks()) {
-                    logger.error(String.format("Node: %s is deployed with a template that is not marked to be used for CKS", node.getId()));
-                    validNodeIds.remove(id);
+                    invalidNodes.add(String.format("VM %s is deployed with template %s, which is not marked for CKS", node.getUuid(), template.getUuid()));
                 }
                 NicVO nicVO = nicDao.findDefaultNicForVM(id);
-                if (networkId != nicVO.getNetworkId()) {
-                    logger.error(String.format("Node: %s does not have its default NIC in the kubernetes cluster network: %s", node.getId(), networkName));
-                    validNodeIds.remove(id);
+                if (nicVO == null || networkId != nicVO.getNetworkId()) {
+                    invalidNodes.add(String.format("VM %s does not have its default NIC in the Kubernetes cluster network %s", node.getUuid(), networkName));
                 }
-                List<KubernetesClusterVmMapVO> clusterVmMapVO = kubernetesClusterVmMapDao.listByClusterIdAndVmIdsIn(cluster.getId(), Collections.singletonList(id));
-                if (Objects.nonNull(clusterVmMapVO) && !clusterVmMapVO.isEmpty()) {
-                    logger.warn(String.format("Node: %s is already part of the cluster %s", node.getId(), cluster.getName()));
-                    validNodeIds.remove(id);
+                for (KubernetesClusterVmMapVO clusterVmMapVO : kubernetesClusterVmMapDao.listByVmId(id)) {
+                    KubernetesClusterVO mappedCluster = kubernetesClusterDao.findById(clusterVmMapVO.getClusterId());
+                    if (Objects.nonNull(mappedCluster)) {
+                        invalidNodes.add(String.format("VM %s is already part of the Kubernetes cluster %s", node.getUuid(), mappedCluster.getUuid()));
+                        break;
+                    }
                 }
             }
         }
+        if (!invalidNodes.isEmpty()) {
+            throw new InvalidParameterValueException(String.format("Unable to add the nodes to the Kubernetes cluster: %s", String.join("; ", invalidNodes)));
+        }
         return validNodeIds;
+    }
+
+    protected void validateNodesRemovable(KubernetesCluster cluster, List<Long> nodeIds) {
+        Map<Long, KubernetesClusterVmMapVO> clusterNodes = kubernetesClusterVmMapDao.listByClusterIdAndVmIdsIn(cluster.getId(), nodeIds)
+                .stream().collect(Collectors.toMap(KubernetesClusterVmMapVO::getVmId, map -> map, (first, second) -> first));
+        for (Long id : nodeIds) {
+            KubernetesClusterVmMapVO clusterNode = clusterNodes.get(id);
+            if (clusterNode != null && clusterNode.isExternalNode() && !clusterNode.isControlNode() && !clusterNode.isEtcdNode()) {
+                continue;
+            }
+            VMInstanceVO node = vmInstanceDao.findById(id);
+            String nodeName = node != null ? node.getUuid() : String.valueOf(id);
+            if (clusterNode == null) {
+                throw new InvalidParameterValueException(String.format("VM %s is not a node of the Kubernetes cluster %s", nodeName, cluster.getUuid()));
+            }
+            if (clusterNode.isControlNode() || clusterNode.isEtcdNode()) {
+                throw new InvalidParameterValueException(String.format("VM %s is %s node of the Kubernetes cluster %s and cannot be removed",
+                        nodeName, clusterNode.isControlNode() ? "a control" : "an etcd", cluster.getUuid()));
+            }
+            throw new InvalidParameterValueException(String.format("VM %s is a CKS-managed worker of the Kubernetes cluster %s, use scaleKubernetesCluster to remove it",
+                    nodeName, cluster.getUuid()));
+        }
     }
 
     @Override
@@ -2676,8 +3016,11 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                             startWorker = ComponentContext.inject(startWorker);
                             startWorker.reconcileAlertCluster();
                         } else if (isClusterVMsInDesiredState(kubernetesCluster, VirtualMachine.State.Stopped)) {
-                            stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.StopRequested);
-                            stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationSucceeded);
+                            // move the cluster as listed, so that an operation started on it since then, which may
+                            // also allow a stop, is left alone
+                            if (_stateMachine.transitTo(kubernetesCluster, KubernetesCluster.Event.StopRequested, null, kubernetesClusterDao)) {
+                                _stateMachine.transitTo(kubernetesCluster, KubernetesCluster.Event.OperationSucceeded, null, kubernetesClusterDao);
+                            }
                         }
                     } catch (Exception e) {
                         logger.warn("Failed to run Kubernetes cluster Alert state scanner on Kubernetes cluster: {} status scanner", kubernetesCluster, e);
@@ -2685,26 +3028,15 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                 }
 
 
+                // move clusters left in an operation's state by a management server that stopped to a state the
+                // reconciliation above can work from
+                try {
+                    recoverOrphanedOperationStates();
+                } catch (Exception e) {
+                    logger.warn("Failed to recover Kubernetes clusters left in an operation's state", e);
+                }
+
                 if (firstRun) {
-                    // run through Kubernetes clusters in 'Starting' state and reconcile state as 'Alert' or 'Error' if the VM's are running
-                    List<KubernetesClusterVO> startingKubernetesClusters = kubernetesClusterDao.findManagedKubernetesClustersInState(KubernetesCluster.State.Starting);
-                    for (KubernetesCluster kubernetesCluster : startingKubernetesClusters) {
-                        if ((new Date()).getTime() - kubernetesCluster.getCreated().getTime() < 10*60*1000) {
-                            continue;
-                        }
-                        if (logger.isInfoEnabled()) {
-                            logger.info("Running Kubernetes cluster state scanner on Kubernetes cluster: {} for state: {}", kubernetesCluster, KubernetesCluster.State.Starting.toString());
-                        }
-                        try {
-                            if (isClusterVMsInDesiredState(kubernetesCluster, VirtualMachine.State.Running)) {
-                                stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.FaultsDetected);
-                            } else {
-                                stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
-                            }
-                        } catch (Exception e) {
-                            logger.warn("Failed to run Kubernetes cluster Starting state scanner on Kubernetes cluster: {} status scanner", kubernetesCluster, e);
-                        }
-                    }
                     List<KubernetesClusterVO> destroyingKubernetesClusters = kubernetesClusterDao.findManagedKubernetesClustersInState(KubernetesCluster.State.Destroying);
                     for (KubernetesCluster kubernetesCluster : destroyingKubernetesClusters) {
                         if (logger.isInfoEnabled()) {
@@ -2722,6 +3054,94 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             }
             firstRun = false;
         }
+    }
+
+    /**
+     * States which a cluster holds only while an operation runs on it, and which nothing else moves it out of.
+     */
+    protected static final List<KubernetesCluster.State> OPERATION_STATES = List.of(KubernetesCluster.State.Starting,
+            KubernetesCluster.State.Stopping, KubernetesCluster.State.Scaling, KubernetesCluster.State.ScalingStoppedCluster,
+            KubernetesCluster.State.Upgrading, KubernetesCluster.State.Importing, KubernetesCluster.State.RemovingNodes,
+            KubernetesCluster.State.Recovering);
+
+    /**
+     * Fails the operation of each cluster in an operation's state which has no job in progress on any management
+     * server. Such a cluster was left there by a management server that stopped during the operation: the jobs of a
+     * stopped management server are failed when it starts again or when another one sees it leave, but nothing moved
+     * the cluster on, and every later operation on it was refused.
+     */
+    protected void recoverOrphanedOperationStates() {
+        List<KubernetesClusterVO> clusters = kubernetesClusterDao.findManagedKubernetesClustersInStates(OPERATION_STATES);
+        if (clusters.isEmpty()) {
+            return;
+        }
+        // A management server of an older version does not record the cluster of its start, stop, scale and upgrade
+        // jobs, but their parameters name it by its UUID. A cluster that such a job may be acting on is left alone.
+        List<String> untaggedJobsCmdInfo = new ArrayList<>();
+        for (AsyncJobVO job : asyncJobDao.findInstancePendingAsyncJobs(ApiCommandResourceType.KubernetesCluster.toString(), null)) {
+            if (job.getInstanceId() == null) {
+                untaggedJobsCmdInfo.add(StringUtils.defaultString(job.getCmdInfo()));
+            }
+        }
+        for (KubernetesClusterVO cluster : clusters) {
+            if (untaggedJobsCmdInfo.stream().anyMatch(cmdInfo -> cmdInfo.isEmpty() || cmdInfo.contains(cluster.getUuid()))) {
+                logger.debug("Not recovering Kubernetes cluster {} from state {} while a job of an older management server may be acting on it", cluster, cluster.getState());
+                continue;
+            }
+            try {
+                recoverOrphanedOperationState(cluster.getId());
+            } catch (Exception e) {
+                logger.warn("Failed to recover Kubernetes cluster {} from state {}", cluster, cluster.getState(), e);
+            }
+        }
+    }
+
+    /**
+     * The cluster is read before its jobs. An operation that ends between the two reads moves the cluster to another
+     * state, so the compare-and-set of the state as read misses. For it to hit a live operation instead, one operation
+     * would have to end and another start and reach the same state between the two reads and the update right after.
+     */
+    protected void recoverOrphanedOperationState(long clusterId) throws NoTransitionException {
+        KubernetesClusterVO cluster = kubernetesClusterDao.findById(clusterId);
+        if (cluster == null || !OPERATION_STATES.contains(cluster.getState())) {
+            return;
+        }
+        if (asyncJobDao.findInstancePendingAsyncJob(ApiCommandResourceType.KubernetesCluster.toString(), clusterId) != null) {
+            return;
+        }
+        final KubernetesCluster.State state = cluster.getState();
+        KubernetesClusterScaleWorker.InterruptedScaleUpCleanup cleanup = KubernetesClusterScaleWorker.InterruptedScaleUpCleanup.DONE;
+        // a scale-up removes the workers it added when it fails, but a management server that stopped did not
+        if (KubernetesCluster.State.Scaling.equals(state)) {
+            // read the cluster again before changing its VMs: an operation that ended between the reads above has
+            // moved it on, and none can start in Scaling, so a cluster still in Scaling with no job is orphaned
+            KubernetesClusterVO current = kubernetesClusterDao.findById(clusterId);
+            if (current == null || !state.equals(current.getState())
+                    || asyncJobDao.findInstancePendingAsyncJob(ApiCommandResourceType.KubernetesCluster.toString(), clusterId) != null) {
+                return;
+            }
+            try {
+                cleanup = createScaleWorker(current).removeWorkersOfInterruptedScaleUp();
+            } catch (Exception e) {
+                logger.warn("Unable to remove the workers of an interrupted scale-up of Kubernetes cluster {}", cluster, e);
+                cleanup = KubernetesClusterScaleWorker.InterruptedScaleUpCleanup.LEFT_OVER;
+            }
+            if (cleanup == KubernetesClusterScaleWorker.InterruptedScaleUpCleanup.WAIT) {
+                return;
+            }
+        }
+        if (_stateMachine.transitTo(cluster, KubernetesCluster.Event.OperationFailed, null, kubernetesClusterDao)) {
+            logger.warn("Kubernetes cluster {} was in state {} with no operation in progress, as its operation ended without moving it on, for example because the management server running it stopped; marked the operation as failed", cluster, state);
+            // where a failed scaling returns the cluster to Running, workers left over still need attention
+            if (cleanup == KubernetesClusterScaleWorker.InterruptedScaleUpCleanup.LEFT_OVER
+                    && KubernetesCluster.State.Running.equals(_stateMachine.getNextState(state, KubernetesCluster.Event.OperationFailed))) {
+                _stateMachine.transitTo(cluster, KubernetesCluster.Event.FaultsDetected, null, kubernetesClusterDao);
+            }
+        }
+    }
+
+    protected KubernetesClusterScaleWorker createScaleWorker(KubernetesCluster cluster) {
+        return ComponentContext.inject(new KubernetesClusterScaleWorker(cluster, this));
     }
 
     // checks if Kubernetes cluster is in desired state
@@ -2766,7 +3186,17 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         createNetworkOfferingForKubernetes(DEFAULT_NETRIS_VPC_TIER_NETWORK_OFFERING_FOR_KUBERNETES_SERVICE_NAME,
                 DEFAULT_NETRIS_VPC_NETWORK_OFFERING_FOR_KUBERNETES_SERVICE_DISPLAY_TEXT , Network.Provider.Netris, true);
 
-        getProjectKubernetesAccountRole();
+        Role projectKubernetesAccountRole = getProjectKubernetesAccountRole();
+        try {
+            Transaction.execute(new TransactionCallbackNoReturn() {
+                @Override
+                public void doInTransactionWithoutResult(TransactionStatus status) {
+                    addMissingProjectKubernetesAccountRolePermissions(projectKubernetesAccountRole);
+                }
+            });
+        } catch (RuntimeException e) {
+            logger.warn("Unable to add missing APIs to role for Kubernetes service account in projects: {}", projectKubernetesAccountRole, e);
+        }
 
         _gcExecutor.scheduleWithFixedDelay(new KubernetesClusterGarbageCollector(), 300, 300, TimeUnit.SECONDS);
         _stateScanner.scheduleWithFixedDelay(new KubernetesClusterStatusScanner(), 300, 30, TimeUnit.SECONDS);
@@ -2848,6 +3278,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             KubernetesClusterScaleTimeout,
             KubernetesClusterUpgradeTimeout,
             KubernetesClusterUpgradeRetries,
+            KubernetesClusterNodeDrainTimeout,
             KubernetesClusterAddNodeTimeout,
             KubernetesClusterRemoveNodeTimeout,
             KubernetesClusterExperimentalFeaturesEnabled,
@@ -2856,7 +3287,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             KubernetesControlNodeInstallReattempts,
             KubernetesWorkerNodeInstallAttemptWait,
             KubernetesWorkerNodeInstallReattempts,
-            KubernetesEtcdNodeStartPort
+            KubernetesEtcdNodeStartPort,
+            KubernetesClusterExternalCloudProviderEnabled
         };
     }
 }

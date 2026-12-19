@@ -127,29 +127,59 @@ write_files:
         export PATH=$PATH:/opt/bin
       fi
 
+      K8S_VERSION="{{ k8s.version }}"
+      PREBUILT_BIN_DIR=""
+      kubeadm_path=$(command -v kubeadm || true)
+      dir="${kubeadm_path%/kubeadm}"
+      if [ -n "$K8S_VERSION" ] && [ -n "$kubeadm_path" ] &&
+          [ "$("$dir/kubeadm" version -o short 2>/dev/null)" = "v$K8S_VERSION" ] &&
+          [ "$("$dir/kubelet" --version 2>/dev/null)" = "Kubernetes v$K8S_VERSION" ] &&
+          "$dir/kubectl" version --client -o yaml 2>/dev/null | grep -qxF "  gitVersion: v$K8S_VERSION" &&
+          systemctl show -p ExecStart --value kubelet.service 2>/dev/null | grep -qF "path=$dir/kubelet ;" &&
+          systemctl show -p ExecStart --value kubelet.service 2>/dev/null | grep -qF 'KUBELET_KUBEADM_ARGS' &&
+          [ -x /opt/cni/bin/loopback ] && command -v crictl > /dev/null; then
+        PREBUILT_BIN_DIR="$dir"
+      fi
+      if [ -n "$PREBUILT_BIN_DIR" ] && [ ! "$PREBUILT_BIN_DIR" -ef /opt/bin ]; then
+        mkdir -p /opt/bin
+        ln -sf "$PREBUILT_BIN_DIR/kubeadm" "$PREBUILT_BIN_DIR/kubelet" "$PREBUILT_BIN_DIR/kubectl" /opt/bin/
+      fi
+
       if [ -d "$BINARIES_DIR" ]; then
         ### Binaries available offline ###
-        echo "Installing binaries from ${BINARIES_DIR}"
-        mkdir -p /opt/cni/bin
-        tar -f "${BINARIES_DIR}/cni/cni-plugins-"*64.tgz -C /opt/cni/bin -xz
+        if [ -n "$PREBUILT_BIN_DIR" ]; then
+          echo "Kubernetes v${K8S_VERSION} is already installed in ${PREBUILT_BIN_DIR}, not installing binaries from ${BINARIES_DIR}"
+          setup_complete=true
+        else
+          echo "Installing binaries from ${BINARIES_DIR}"
+          mkdir -p /opt/cni/bin
+          tar -f "${BINARIES_DIR}/cni/cni-plugins-"*64.tgz -C /opt/cni/bin -xz
 
-        mkdir -p /opt/bin
-        tar -f "${BINARIES_DIR}/cri-tools/crictl-linux-"*64.tar.gz -C /opt/bin -xz
+          mkdir -p /opt/bin
+          tar -f "${BINARIES_DIR}/cri-tools/crictl-linux-"*64.tar.gz -C /opt/bin -xz
 
-        mkdir -p /opt/bin
-        cd /opt/bin
-        cp -a ${BINARIES_DIR}/k8s/{kubeadm,kubelet,kubectl} .
-        chmod +x {kubeadm,kubelet,kubectl}
+          mkdir -p /opt/bin
+          cd /opt/bin
+          cp -a ${BINARIES_DIR}/k8s/{kubeadm,kubelet,kubectl} .
+          chmod +x {kubeadm,kubelet,kubectl}
 
-        sed "s:/usr/bin:/opt/bin:g" ${BINARIES_DIR}/kubelet.service > /etc/systemd/system/kubelet.service
-        mkdir -p /etc/systemd/system/kubelet.service.d
-        sed "s:/usr/bin:/opt/bin:g" ${BINARIES_DIR}/10-kubeadm.conf > /etc/systemd/system/kubelet.service.d/10-kubeadm.conf
+          sed "s:/usr/bin:/opt/bin:g" ${BINARIES_DIR}/kubelet.service > /etc/systemd/system/kubelet.service
+          mkdir -p /etc/systemd/system/kubelet.service.d
+          sed "s:/usr/bin:/opt/bin:g" ${BINARIES_DIR}/10-kubeadm.conf > /etc/systemd/system/kubelet.service.d/10-kubeadm.conf
+        fi
 
-        echo "KUBELET_EXTRA_ARGS=--cgroup-driver=systemd" > /etc/default/kubelet
+        echo "KUBELET_EXTRA_ARGS=--cgroup-driver=systemd{{ k8s.kubelet.cloud.provider.arg }}" > /etc/default/kubelet
 
         output=`ls ${BINARIES_DIR}/docker/`
         if [ "$output" != "" ]; then
+          present_images=""
+          if [ -n "$PREBUILT_BIN_DIR" ]; then
+            present_images=$(ctr -n k8s.io images ls -q 2>/dev/null | grep -xF -f <("$PREBUILT_BIN_DIR/kubeadm" config images list --kubernetes-version "v$K8S_VERSION" 2>/dev/null) || true)
+          fi
           while read -r line; do
+            if [[ $'\n'"$present_images"$'\n' == *"/${line%.tar}"$'\n'* ]]; then
+              continue
+            fi
             crucial_cmd_attempts=1
             while true; do
               if (( "$crucial_cmd_attempts" > "$MAX_SETUP_CRUCIAL_CMD_ATTEMPTS" )); then
@@ -183,12 +213,15 @@ write_files:
           mkdir -p /opt/csi
           cp "${BINARIES_DIR}/snapshot-crds.yaml" /opt/csi/snapshot-crds.yaml
           cp "${BINARIES_DIR}/manifest.yaml" /opt/csi/manifest.yaml
+          # The CSI driver's v3.0.0 manifest ends a line with the document separator ("rbac.authorization.k8s.io---"),
+          # which merges its snapshotter ClusterRoleBinding into the CSIDriver, so kubectl applies neither of them
+          sed -i '/^[[:space:]]*#/!s/^\(.*[^-[:space:]]\)---$/\1\n---/' /opt/csi/manifest.yaml
         fi
 
         PAUSE_IMAGE=`ctr -n k8s.io images ls -q | grep "pause" | sort | tail -n 1`
         echo $PAUSE_IMAGE
         if [ -n "$PAUSE_IMAGE" ]; then
-          sed -i "s|sandbox_image = .*|sandbox_image = \"$PAUSE_IMAGE\"|g" /etc/containerd/config.toml
+          sed -i -e "s|sandbox_image = .*|sandbox_image = \"$PAUSE_IMAGE\"|g" -e "s|^\(\s*\)sandbox = .*|\1sandbox = \"$PAUSE_IMAGE\"|" /etc/containerd/config.toml
         fi
         systemctl daemon-reload
         systemctl restart containerd
@@ -246,26 +279,25 @@ write_files:
     permissions: '0644'
     owner: root:root
     content: |
-      apiVersion: kubeadm.k8s.io/v1beta3
+      apiVersion: {{ k8s.kubeadm.api.version }}
       kind: ClusterConfiguration
       apiServer:
-        certSANs:
-        {{ k8s_control.server_ips }}
+        certSANs: {{ k8s_control.server_ips }}
       controlPlaneEndpoint: {{ k8s_control.server_ip }}:{{ k8s.api_server_port }}
       etcd:
         external:
           endpoints:
           {{ etcd.etcd_endpoint_list }}
       ---
-      apiVersion: kubeadm.k8s.io/v1beta3
+      apiVersion: {{ k8s.kubeadm.api.version }}
       kind: InitConfiguration
       bootstrapTokens:
         - token: "{{ k8s_control_node.cluster.token }}"
-          ttl: "0"
+          ttl: "{{ k8s_control_node.cluster.token.ttl }}"
       nodeRegistration:
         criSocket: /run/containerd/containerd.sock
       localAPIEndpoint:
-        advertiseAddress: {{ k8s_control.server_ip }}
+        advertiseAddress: {{ k8s_control.node_ip }}
         bindPort: {{ k8s.api_server_port }}
       certificateKey: {{ k8s_control.certificate_key }}
 
@@ -281,13 +313,17 @@ write_files:
       exit 0
       fi
 
-      if [[ "$PATH" != *:/opt/bin && "$PATH" != *:/opt/bin:* ]]; then
-        export PATH=$PATH:/opt/bin
+      if [[ "$PATH" != /opt/bin:* ]]; then
+        export PATH=/opt/bin:$PATH
       fi
 
       EXTERNAL_ETCD_NODES={{ etcd.unstacked_etcd }}
       EXTERNAL_CNI_PLUGIN={{ k8s.external.cni.plugin }}
       MAX_SETUP_CRUCIAL_CMD_ATTEMPTS=3
+      until [[ -f /etc/kubernetes/pki/ca.crt && -f /etc/kubernetes/pki/ca.key ]]; do
+        echo "Waiting for the cluster CA"
+        sleep 5
+      done
       crucial_cmd_attempts=1
       while true; do
         if (( "$crucial_cmd_attempts" > "$MAX_SETUP_CRUCIAL_CMD_ATTEMPTS" )); then
@@ -299,7 +335,7 @@ write_files:
         if [[ ${EXTERNAL_ETCD_NODES} == true ]]; then
           kubeadm init --config /etc/kubernetes/kubeadm-config.yaml --upload-certs
         else
-          kubeadm init --token {{ k8s_control_node.cluster.token }} --token-ttl 0 {{ k8s_control_node.cluster.initargs }} --cri-socket /run/containerd/containerd.sock
+          kubeadm init --token {{ k8s_control_node.cluster.token }} --token-ttl {{ k8s_control_node.cluster.token.ttl }} {{ k8s_control_node.cluster.initargs }} --cri-socket /run/containerd/containerd.sock
         fi
         retval=$?
         set -e
@@ -315,8 +351,8 @@ write_files:
         echo "setup-kube-system is running!"
         exit 1
       fi
-      if [[ "$PATH" != *:/opt/bin && "$PATH" != *:/opt/bin:* ]]; then
-        export PATH=$PATH:/opt/bin
+      if [[ "$PATH" != /opt/bin:* ]]; then
+        export PATH=/opt/bin:$PATH
       fi
       export KUBECONFIG=/etc/kubernetes/admin.conf
 
@@ -347,18 +383,43 @@ write_files:
 
   {% if registry is defined %}
   - path: /opt/bin/setup-containerd
-    permissions: '0755'
+    permissions: '0700'
     owner: root:root
     content: |
       #!/bin/bash -e
 
-      export registryConfig="\\        [plugins.\"io.containerd.grpc.v1.cri\".registry.mirrors.\"{{registry.url.endpoint}}\"]\n \\         endpoint = [\"{{registry.url}}\"]"
-      export registryCredentials="\\      [plugins.\"io.containerd.grpc.v1.cri\".registry.configs.\"{{registry.url.endpoint}}\".auth]\n\tusername = \"{{registry.username}}\" \n\tpassword = \"{{registry.password}}\" \n\tidentitytoken = \"{{registry.token}}\""
+      config=/etc/containerd/config.toml
+      # The values come base64-encoded, so no character in them can break the cloud-config or this script
+      url=$(echo '{{registry.url}}' | base64 -d)
+      host=$(echo '{{registry.url.endpoint}}' | base64 -d)
+      host="${host%%/*}"
+      root="${url#*://"$host"}"
+      root="${root%/}"
 
-      echo "creating config file for containerd"
-      containerd config default > /etc/containerd/config.toml
-      sed  -i '/\[plugins."io.containerd.grpc.v1.cri".registry\]/a '"${registryCredentials}"'' /etc/containerd/config.toml
-      sed  -i '/\[plugins."io.containerd.grpc.v1.cri".registry.mirrors\]/a '"${registryConfig}"'' /etc/containerd/config.toml
+      echo "Adding registry ${url} to containerd"
+      hosts_file="/etc/containerd/certs.d/${host}/hosts.toml"
+      mkdir -p "$(dirname "$hosts_file")"
+      printf '[host."%s"]\n  capabilities = ["pull", "resolve"]\n' "${url%%://*}://${host}${root}" > "$hosts_file"
+      # A path in the registry URL is its API root, as it was for the old mirror endpoint
+      if [ -n "$root" ]; then
+        echo "  override_path = true" >> "$hosts_file"
+      fi
+      registry_table="^\s*\[plugins\.[\"'](io\.containerd\.grpc\.v1\.cri|io\.containerd\.cri\.v1\.images)[\"']\.registry\]"
+      sed -i -E "/${registry_table}/,/^\s*\[/ s#^(\s*config_path\s*=\s*)(\"\"|'')#\1\"/etc/containerd/certs.d\"#" "$config"
+      if ! grep -qE "^\s*config_path\s*=\s*[\"']/etc/containerd/certs.d[\"']" "$config"; then
+        echo "Warning: containerd already has its own config_path, ${hosts_file} is not used"
+      fi
+
+      # The CRI image plugin was renamed in config version 3 (containerd 2.x)
+      if grep -qE '^version\s*=\s*2\b' "$config"; then
+        auth_table="plugins.\"io.containerd.grpc.v1.cri\".registry.configs.\"${host}\".auth"
+      else
+        auth_table="plugins.'io.containerd.cri.v1.images'.registry.configs.'${host}'.auth"
+      fi
+      chmod 600 "$config"
+      if ! grep -qF -e ".configs.\"${host}\".auth]" -e ".configs.'${host}'.auth]" "$config"; then
+        printf '\n[%s]\n  auth = "%s"\n' "$auth_table" "{{registry.token}}" >> "$config"
+      fi
 
       echo "Restarting containerd service"
       systemctl daemon-reload
@@ -381,7 +442,7 @@ write_files:
 
 runcmd:
   - chown -R cloud:cloud /home/cloud/.ssh
-  - containerd config default > /etc/containerd/config.toml
+  - if ! grep -qsE '^\s*SystemdCgroup\s*=\s*true' /etc/containerd/config.toml || grep -qE '^\s*disabled_plugins\s*=.*cri' /etc/containerd/config.toml; then containerd config default > /etc/containerd/config.toml; fi
   - sed -i 's/SystemdCgroup = false/SystemdCgroup = true/g' /etc/containerd/config.toml
   - until [ -f /opt/bin/setup-kube-system ]; do sleep 5; done
   - /opt/bin/setup-kube-system

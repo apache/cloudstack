@@ -24,7 +24,12 @@ import java.io.InputStreamReader;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URL;
+import java.security.PublicKey;
 import java.security.SecureRandom;
+import java.util.function.LongSupplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.List;
 import java.util.stream.Collectors;
 
 import javax.net.ssl.HttpsURLConnection;
@@ -34,6 +39,9 @@ import javax.net.ssl.TrustManager;
 import com.cloud.kubernetes.cluster.KubernetesClusterVmMapVO;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterVmMapDao;
 import org.apache.cloudstack.utils.security.SSLUtils;
+import org.apache.commons.codec.binary.Hex;
+import org.apache.commons.codec.digest.DigestUtils;
+import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
@@ -41,6 +49,7 @@ import org.apache.logging.log4j.LogManager;
 import com.cloud.kubernetes.cluster.KubernetesCluster;
 import com.cloud.uservm.UserVm;
 import com.cloud.utils.Pair;
+import com.cloud.utils.net.NetUtils;
 import com.cloud.utils.nio.TrustAllManager;
 import com.cloud.utils.ssh.SshHelper;
 
@@ -50,6 +59,11 @@ public class KubernetesClusterUtil {
 
     public static final String CLUSTER_NODE_READY_COMMAND = "sudo /opt/bin/kubectl get nodes | awk '{if ($1 == \"%s\" && $2 == \"Ready\") print $1}'";
     public static final String CLUSTER_NODE_VERSION_COMMAND = "sudo /opt/bin/kubectl get nodes | awk '{if ($1 == \"%s\") print $5}'";
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final char[] BOOTSTRAP_TOKEN_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789".toCharArray();
+    private static final Pattern JOIN_TOKEN = Pattern.compile("--token\\s+([a-z0-9]{6}\\.[a-z0-9]{16})(?!\\S)");
+    private static final Pattern JOIN_ENDPOINT = Pattern.compile("kubeadm join ([0-9.]+):[0-9]+(?!\\S)");
+    private static final Pattern JOIN_CA_CERT_HASH = Pattern.compile("--discovery-token-ca-cert-hash\\s+(sha256:[0-9a-f]{64})(?!\\S)");
 
     public static boolean isKubernetesClusterNodeReady(final KubernetesCluster kubernetesCluster, String ipAddress, int port,
                                                        String user, File sshKeyFile, String nodeName) throws Exception {
@@ -283,21 +297,37 @@ public class KubernetesClusterUtil {
                                                                    final String ipAddress, final int port,
                                                                    final String user, final File sshKeyFile,
                                                                    final long timeoutTime, final long waitDuration) {
+        return validateKubernetesClusterReadyNodesCount(kubernetesCluster, ipAddress, port, user, sshKeyFile,
+                kubernetesCluster::getTotalNodeCount, timeoutTime, waitDuration);
+    }
+
+    /**
+     * Waits until the cluster has the expected number of ready nodes, for when some of the
+     * cluster's nodes can't be ready (their VMs are down). The expected count is read again on
+     * every check, as such a VM may be started, or another one stopped, while this waits.
+     */
+    public static boolean validateKubernetesClusterReadyNodesCount(final KubernetesCluster kubernetesCluster,
+                                                                   final String ipAddress, final int port,
+                                                                   final String user, final File sshKeyFile,
+                                                                   final LongSupplier expectedReadyNodesCountSupplier,
+                                                                   final long timeoutTime, final long waitDuration) {
         while (System.currentTimeMillis() < timeoutTime) {
-            if (LOGGER.isDebugEnabled()) {
-                LOGGER.debug(String.format("Checking ready nodes for the Kubernetes cluster %s with total %d provisioned nodes", kubernetesCluster, kubernetesCluster.getTotalNodeCount()));
-            }
             try {
+                long expectedReadyNodesCount = expectedReadyNodesCountSupplier.getAsLong();
+                if (LOGGER.isDebugEnabled()) {
+                    LOGGER.debug(String.format("Checking ready nodes for the Kubernetes cluster %s with total %d provisioned nodes, %d expected to be ready",
+                            kubernetesCluster, kubernetesCluster.getTotalNodeCount(), expectedReadyNodesCount));
+                }
                 int nodesCount = KubernetesClusterUtil.getKubernetesClusterReadyNodesCount(kubernetesCluster, ipAddress, port,
                         user, sshKeyFile);
-                if (nodesCount == kubernetesCluster.getTotalNodeCount()) {
+                if (nodesCount == expectedReadyNodesCount) {
                     if (LOGGER.isInfoEnabled()) {
-                        LOGGER.info(String.format("Kubernetes cluster %s has %d ready nodes now", kubernetesCluster, kubernetesCluster.getTotalNodeCount()));
+                        LOGGER.info(String.format("Kubernetes cluster %s has %d ready nodes now", kubernetesCluster, expectedReadyNodesCount));
                     }
                     return true;
                 } else {
                     if (LOGGER.isDebugEnabled()) {
-                        LOGGER.debug(String.format("Kubernetes cluster %s has total %d provisioned nodes while %d ready now", kubernetesCluster, kubernetesCluster.getTotalNodeCount(), nodesCount));
+                        LOGGER.debug(String.format("Kubernetes cluster %s has %d nodes expected to be ready while %d ready now", kubernetesCluster, expectedReadyNodesCount, nodesCount));
                     }
                 }
             } catch (Exception e) {
@@ -312,21 +342,97 @@ public class KubernetesClusterUtil {
         return false;
     }
 
-    public static String generateClusterToken(final KubernetesCluster kubernetesCluster) {
-        String token = kubernetesCluster.getUuid();
-        token = token.replaceAll("-", "");
-        token = token.substring(0, 22);
-        token = token.substring(0, 6) + "." + token.substring(6);
-        return token;
+    public static String generateBootstrapToken() {
+        return RandomStringUtils.random(6, 0, 0, false, false, BOOTSTRAP_TOKEN_CHARS, RANDOM) + "." +
+                RandomStringUtils.random(16, 0, 0, false, false, BOOTSTRAP_TOKEN_CHARS, RANDOM);
     }
 
-    public static String generateClusterHACertificateKey(final KubernetesCluster kubernetesCluster) {
-        String uuid = kubernetesCluster.getUuid();
-        StringBuilder token = new StringBuilder(uuid.replaceAll("-", ""));
-        while (token.length() < 64) {
-            token.append(token);
+    /**
+     * kubeadm treats a TTL of 0 as never expiring, so never pass it one.
+     */
+    public static String getJoinTokenTtl(final long ttlSeconds) {
+        return Math.max(ttlSeconds, 1) + "s";
+    }
+
+    public static String generateCertificateKey() {
+        byte[] key = new byte[32];
+        RANDOM.nextBytes(key);
+        return Hex.encodeHexString(key);
+    }
+
+    public static String getCaCertHash(final PublicKey caPublicKey) {
+        return "sha256:" + DigestUtils.sha256Hex(caPublicKey.getEncoded());
+    }
+
+    /**
+     * Parses the API server address from the output of kubeadm token create --print-join-command.
+     * kubeadm prints the controlPlaneEndpoint if the cluster has one, else the advertise address,
+     * so the API server certificate is valid for it.
+     * @return the IPv4 address, or null if there is none
+     */
+    public static String parseJoinEndpointIp(final String joinCommand) {
+        if (StringUtils.isBlank(joinCommand)) {
+            return null;
         }
-        return token.toString().substring(0, 64);
+        Matcher endpoint = JOIN_ENDPOINT.matcher(joinCommand);
+        if (!endpoint.find() || !NetUtils.isValidIp4(endpoint.group(1))) {
+            return null;
+        }
+        return endpoint.group(1);
+    }
+
+    /**
+     * Parses the output of openssl x509 -checkip.
+     * @return whether the certificate is valid for the IP, or null if the output does not say
+     */
+    public static Boolean parseCertificateCheckIp(final String output, final String ip) {
+        if (StringUtils.isBlank(output)) {
+            return null;
+        }
+        if (output.contains(String.format("IP %s does NOT match certificate", ip))) {
+            return false;
+        }
+        return output.contains(String.format("IP %s does match certificate", ip)) ? true : null;
+    }
+
+    /**
+     * Parses the output of kubeadm token create --print-join-command.
+     * @return the token and the CA certificate hash, or null if either is missing
+     */
+    public static Pair<String, String> parseJoinCommand(final String joinCommand) {
+        if (StringUtils.isBlank(joinCommand)) {
+            return null;
+        }
+        Matcher token = JOIN_TOKEN.matcher(joinCommand);
+        Matcher hash = JOIN_CA_CERT_HASH.matcher(joinCommand);
+        if (!token.find() || !hash.find()) {
+            return null;
+        }
+        return new Pair<>(token.group(1), hash.group(1));
+    }
+
+    /**
+     * The service offering shared by every node type that has nodes, or null if they differ. A node type without an
+     * offering of its own uses the one of the cluster.
+     */
+    public static Long getCommonNodeServiceOfferingId(final KubernetesCluster kubernetesCluster) {
+        Long clusterOfferingId = kubernetesCluster.getServiceOfferingId();
+        List<Pair<Long, Long>> nodeCountAndOfferingIds = List.of(
+                new Pair<>(kubernetesCluster.getControlNodeCount(), kubernetesCluster.getControlNodeServiceOfferingId()),
+                new Pair<>(kubernetesCluster.getNodeCount(), kubernetesCluster.getWorkerNodeServiceOfferingId()),
+                new Pair<>(kubernetesCluster.getEtcdNodeCount(), kubernetesCluster.getEtcdNodeServiceOfferingId()));
+        Long commonOfferingId = null;
+        for (Pair<Long, Long> nodeCountAndOfferingId : nodeCountAndOfferingIds) {
+            if (nodeCountAndOfferingId.first() == null || nodeCountAndOfferingId.first() <= 0) {
+                continue;
+            }
+            Long offeringId = nodeCountAndOfferingId.second() != null ? nodeCountAndOfferingId.second() : clusterOfferingId;
+            if (offeringId == null || (commonOfferingId != null && !commonOfferingId.equals(offeringId))) {
+                return null;
+            }
+            commonOfferingId = offeringId;
+        }
+        return commonOfferingId;
     }
 
     public static boolean clusterNodeVersionMatches(final String version,
@@ -348,9 +454,10 @@ public class KubernetesClusterUtil {
                 Pair<Boolean, String> clusterVersionMatchesAndValue = clusterNodeVersionMatches(result, version);
                 if (Boolean.TRUE.equals(clusterVersionMatchesAndValue.first())) {
                     KubernetesClusterVmMapVO vmMapVO = vmMapDao.getClusterMapFromVmId(vmId);
-                    String newNodeVersion = clusterVersionMatchesAndValue.second();
-                    LOGGER.debug(String.format("Updating node %s Kubernetes version to %s", hostName, newNodeVersion));
-                    vmMapVO.setNodeVersion(newNodeVersion);
+                    // Record the version in the form a new node gets, not the command output, which ends with a
+                    // newline and may hold more than the version
+                    LOGGER.debug(String.format("Updating node %s Kubernetes version to %s", hostName, version));
+                    vmMapVO.setNodeVersion(version);
                     vmMapDao.update(vmMapVO.getId(), vmMapVO);
                     return true;
                 }
@@ -368,11 +475,29 @@ public class KubernetesClusterUtil {
         return false;
     }
 
-    protected static Pair<Boolean, String> clusterNodeVersionMatches(final Pair<Boolean, String> result, final String version) {
+    /**
+     * Compares a node version, as recorded for a cluster VM or as printed by kubectl (with a leading "v"), with a
+     * semantic version. The SSH output also holds whatever the command wrote to stderr, such as a warning from sudo,
+     * so any line of it that is exactly the version, ignoring build metadata such as "+vendor.1", matches.
+     */
+    public static boolean isSameNodeVersion(final String nodeVersion, final String version) {
+        if (StringUtils.isBlank(nodeVersion) || StringUtils.isBlank(version)) {
+            return false;
+        }
+        final String expected = withoutBuildMetadata(StringUtils.removeStart(version.trim(), "v"));
+        return nodeVersion.lines().anyMatch(line -> withoutBuildMetadata(StringUtils.removeStart(line.trim(), "v")).equals(expected));
+    }
+
+    /** Semantic versions that only differ in their build metadata, after a "+", are the same version. */
+    private static String withoutBuildMetadata(final String version) {
+        return StringUtils.substringBefore(version, "+");
+    }
+
+    public static Pair<Boolean, String> clusterNodeVersionMatches(final Pair<Boolean, String> result, final String version) {
         if (result == null || Boolean.FALSE.equals(result.first()) || StringUtils.isBlank(result.second())) {
             return new Pair<>(false, null);
         }
         String response = result.second();
-        return new Pair<>(response.contains(String.format("v%s", version)), response);
+        return new Pair<>(isSameNodeVersion(response, version), response);
     }
 }
