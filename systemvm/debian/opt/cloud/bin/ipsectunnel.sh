@@ -307,7 +307,7 @@ fi
 ip link|grep BROADCAST|grep -v eth0|cut -d ":" -f 2 > /tmp/iflist
 while read i
 do
-    ip addr show $i|grep "$leftpeer"
+    ip addr show $i|grep -F "inet $leftpeer/"
     if [ $? -eq 0 ]
     then
         outIf=$i
