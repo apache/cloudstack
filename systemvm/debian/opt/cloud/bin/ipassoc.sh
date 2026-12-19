@@ -247,7 +247,7 @@ remove_first_ip() {
   local ipNoMask=$(echo $1 | awk -F'/' '{print $1}')
   local mask=$(echo $1 | awk -F'/' '{print $2}')
 
-  local existingIpMask=$(sudo ip addr show dev $ethDev | grep inet | awk '{print $2}'  | grep -w $ipNoMask)
+  local existingIpMask=$(getIpMask $ethDev $ipNoMask)
   [ "$existingIpMask" == "" ] && return 0
 
   [ "$mask" == "" ] && mask="32"

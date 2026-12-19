@@ -20,6 +20,8 @@
 
 #set -x
 
+source /root/func.sh
+
 ip=$1
 netmask=$2
 mtu=$3
@@ -31,7 +33,7 @@ get_interface() {
   for i in `seq 1 $(($timeout))`
   do
     #inf=$(ip route list ${1}/${2} | awk '{print $3}')
-    inf=$(ip addr show|egrep '^ *inet'|grep ${1}/${2} |grep brd|awk -- '{ print $NF; }')
+    inf=$(getEthByIp $1)
     if [ ! -z $inf ]; then
       echo $inf
       break
