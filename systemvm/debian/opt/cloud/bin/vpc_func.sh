@@ -18,20 +18,6 @@
 
 # @VERSION@
 
-getEthByIp (){
-  local ip=$1
-  for dev in `ls -1 /sys/class/net | grep eth`
-  do
-    sudo ip addr show dev $dev | grep $ip\/ > /dev/null
-    if [ $? -eq 0 ]
-    then
-      echo $dev
-      return 0
-    fi
-  done
-  return 1
-}
-
 getVPCcidr () {
   CMDLINE=$(cat /var/cache/cloud/cmdline)
   for i in $CMDLINE
