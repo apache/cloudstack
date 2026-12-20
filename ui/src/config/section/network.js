@@ -484,7 +484,7 @@ export default {
           docHelp: 'adminguide/networking/vnf_templates_appliances.html#deploying-vnf-appliances',
           listView: true,
           show: isZoneCreated,
-          component: () => import('@/views/compute/DeployVnfAppliance.vue')
+          component: () => import('@/views/compute/VnfDeploymentWizard.vue')
         },
         {
           api: 'updateVirtualMachine',

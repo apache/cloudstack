@@ -75,6 +75,10 @@ import { getAPI } from '@/api'
 export default {
   name: 'NicNetworkSelectForm',
   props: {
+    owner: {
+      type: Object,
+      default: () => ({})
+    },
     resource: {
       type: Object,
       required: true
@@ -149,7 +153,8 @@ export default {
         canusefordeploy: true,
         projectid: this.$store.getters.project ? this.$store.getters.project.id : null,
         domainid: this.$store.getters.project && this.$store.getters.project.id ? null : this.$store.getters.userInfo.domainid,
-        account: this.$store.getters.project && this.$store.getters.project.id ? null : this.$store.getters.userInfo.account
+        account: this.$store.getters.project && this.$store.getters.project.id ? null : this.$store.getters.userInfo.account,
+        ...this.owner
       }
       getAPI('listNetworks', params).then(response => {
         this.networks = response.listnetworksresponse.network || []

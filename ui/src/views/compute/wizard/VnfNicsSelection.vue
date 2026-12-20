@@ -127,6 +127,10 @@ export default {
     TooltipButton
   },
   props: {
+    owner: {
+      type: Object,
+      default: () => ({})
+    },
     items: {
       type: Array,
       default: () => []
@@ -272,6 +276,7 @@ export default {
       const alreadyUsedDeviceNetworkIds = Object.values(this.values).filter(Boolean).map(network => network.id)
       const alreadyUsedNetworkIds = [...alreadyUsedDeviceNetworkIds, ...this.groupedAwayNetworkIds]
       getAPI('listNetworks', {
+        ...this.owner,
         listAll: true,
         zoneid: this.zoneId
       }).then(response => {
