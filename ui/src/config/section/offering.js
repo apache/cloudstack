@@ -18,6 +18,8 @@ import { shallowRef, defineAsyncComponent } from 'vue'
 import store from '@/store'
 import { getFilteredExternalDetails } from '@/utils/extension'
 
+const backupRepository = { field: 'backuprepositoryname', customTitle: 'backup.repository' }
+
 export default {
   name: 'offering',
   title: 'label.menu.service.offerings',
@@ -370,8 +372,14 @@ export default {
       docHelp: 'adminguide/virtual_machines.html#backup-offerings',
       permission: ['listBackupOfferings'],
       searchFilters: ['zoneid', 'domainid'],
-      columns: ['name', 'description', 'domain', 'zonename'],
-      details: ['name', 'id', 'description', 'externalid', 'domain', 'zone', 'allowuserdrivenbackups', 'created', 'backupofferingdetails'],
+      columns: ({ apis }) => {
+        const fields = ['name', 'description', 'domain', 'zonename']
+        if ('listBackupRepositories' in apis) {
+          fields.splice(2, 0, backupRepository)
+        }
+        return fields
+      },
+      details: ['name', 'id', 'description', backupRepository, 'externalid', 'domain', 'zone', 'allowuserdrivenbackups', 'created', 'backupofferingdetails'],
       related: [{
         name: 'vm',
         title: 'label.instances',
