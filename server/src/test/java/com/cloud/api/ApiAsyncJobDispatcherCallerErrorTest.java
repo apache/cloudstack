@@ -18,6 +18,7 @@ package com.cloud.api;
 
 import org.apache.cloudstack.api.ApiErrorCode;
 import org.apache.cloudstack.api.ServerApiException;
+import org.apache.cloudstack.context.ResponseMessageResolver;
 import org.apache.cloudstack.framework.jobs.AsyncJobManager;
 import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
 import org.apache.cloudstack.framework.jobs.impl.JobTraceContext;
@@ -98,7 +99,10 @@ public class ApiAsyncJobDispatcherCallerErrorTest {
         AsyncJobVO job = new AsyncJobVO();
         job.setCmd(FailingCmd.class.getName());
 
-        try (MockedStatic<JobTraceContext> trace = Mockito.mockStatic(JobTraceContext.class)) {
+        // ResponseMessageResolver (error message keys) needs a CallContext with an EntityManager; its enrichment
+        // is covered by ApiAsyncJobDispatcherTest, so it is stubbed out here.
+        try (MockedStatic<JobTraceContext> trace = Mockito.mockStatic(JobTraceContext.class);
+             MockedStatic<ResponseMessageResolver> resolver = Mockito.mockStatic(ResponseMessageResolver.class)) {
             dispatcher.runJob(job);
             trace.verify(() -> JobTraceContext.hintErrorClass(JobTraceContext.CLIENT));
         }
