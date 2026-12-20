@@ -55,6 +55,11 @@ public interface DeploymentPlanningManager extends Manager {
     DeployDestination planDeployment(VirtualMachineProfile vmProfile, DeploymentPlan plan,
             ExcludeList avoids, DeploymentPlanner planner) throws InsufficientServerCapacityException, AffinityConflictException;
 
+    /**
+     * Returns whether an active job is pausing new VM placements in this cluster.
+     */
+    boolean isClusterPausedForNewVmPlacements(long clusterId);
+
     String finalizeReservation(DeployDestination plannedDestination,
             VirtualMachineProfile vmProfile, DeploymentPlan plan, ExcludeList avoids, DeploymentPlanner planner)
             throws InsufficientServerCapacityException, AffinityConflictException;
