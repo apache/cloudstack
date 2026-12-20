@@ -254,6 +254,10 @@ class TestCreateVolume(cloudstackTestCase):
                 ret = checkVolumeSize(ssh_handle=ssh, volume_name=volume_name, size_to_verify=vol_sz)
             elif list_volume_response[0].hypervisor.lower() == "hyperv":
                 ret = checkVolumeSize(ssh_handle=ssh, volume_name="/dev/sdb", size_to_verify=vol_sz)
+            elif list_volume_response[0].hypervisor.lower() == "vmware":
+                volume_name = "/dev/sd" + chr(ord('a') + int(list_volume_response[0].deviceid))
+                self.debug(" Using VMware volume_name: %s" % (volume_name))
+                ret = checkVolumeSize(ssh_handle=ssh, volume_name=volume_name, size_to_verify=vol_sz)
             else:
                 ret = checkVolumeSize(ssh_handle=ssh, size_to_verify=vol_sz)
             self.debug(" Volume Size Expected %s  Actual :%s" % (vol_sz, ret[1]))
@@ -982,6 +986,10 @@ class TestVolumes(cloudstackTestCase):
     def resize_root_volume(self):
         """Grow the VM's ROOT volume by one GB, on any primary storage type."""
         root = self.wait_for_attributes_and_return_root_vol()
+        if root.hypervisor.lower() == "vmware":
+            # VMware root disks are linked clones of the template; CloudStack refuses to resize them
+            self.debug("Skipping ROOT volume (ID: %s) resize: not supported on VMware linked clones" % root.id)
+            return
         new_size_gb = int(math.ceil(float(root.size) / (1024 ** 3))) + 1
         pool = list_storage_pools(self.apiClient, id=root.storageid)[0]
         expected_size_gb = new_size_gb
