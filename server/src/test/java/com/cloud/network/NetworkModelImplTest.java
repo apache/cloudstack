@@ -53,6 +53,7 @@ import com.cloud.dc.DataCenter;
 import com.cloud.dc.DataCenterVO;
 import com.cloud.dc.VlanVO;
 import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.hypervisor.Hypervisor;
 import com.cloud.network.Networks.TrafficType;
 import com.cloud.network.addr.PublicIp;
 import com.cloud.network.dao.IPAddressVO;
@@ -63,6 +64,8 @@ import com.cloud.network.dao.NetworkVO;
 import com.cloud.network.dao.PhysicalNetworkDao;
 import com.cloud.network.dao.PhysicalNetworkServiceProviderDao;
 import com.cloud.network.dao.PhysicalNetworkServiceProviderVO;
+import com.cloud.network.dao.PhysicalNetworkTrafficTypeDao;
+import com.cloud.network.dao.PhysicalNetworkVO;
 import com.cloud.network.element.NetworkElement;
 import com.cloud.network.element.VpcVirtualRouterElement;
 import com.cloud.network.vpc.VpcVO;
@@ -797,5 +800,20 @@ public class NetworkModelImplTest {
         when(nicDao.listByVmId(5L)).thenReturn(new ArrayList<>());
 
         assertNull(networkModel.getNicAndIpInNetwork(5L, 207L));
+    }
+
+    @Test
+    public void getPhysicalNetworkInfoIncludesTheMigrationNetworkLabel() {
+        PhysicalNetworkTrafficTypeDao trafficTypeDao = mock(PhysicalNetworkTrafficTypeDao.class);
+        networkModel._pNTrafficTypeDao = trafficTypeDao;
+        PhysicalNetworkVO physicalNetwork = mock(PhysicalNetworkVO.class);
+        when(physicalNetwork.getId()).thenReturn(200L);
+        when(physicalNetworkDao.listByZone(1L)).thenReturn(List.of(physicalNetwork));
+        when(trafficTypeDao.getNetworkTag(200L, Networks.TrafficType.Migration, Hypervisor.HypervisorType.KVM)).thenReturn("cloudbr5");
+
+        List<PhysicalNetworkSetupInfo> networkInfo = networkModel.getPhysicalNetworkInfo(1L, Hypervisor.HypervisorType.KVM);
+
+        assertEquals(1, networkInfo.size());
+        assertEquals("cloudbr5", networkInfo.get(0).getMigrationNetworkName());
     }
 }

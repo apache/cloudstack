@@ -22,6 +22,11 @@ import java.io.InputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
+import java.io.File;
+import java.nio.file.Files;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import com.cloud.utils.script.Script;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -116,6 +121,14 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
         final List<MigrateDiskInfo> migrateDiskInfoList = command.getMigrateDiskInfoList();
         if (logger.isDebugEnabled()) {
             logger.debug(String.format("Trying to migrate VM [%s] to destination host: [%s].", vmName, destinationUri));
+        }
+
+        if (Boolean.TRUE.equals(AgentPropertiesFileHandler.getPropertyValue(AgentProperties.MIGRATE_CPU_PRECHECK_ENABLED))) {
+            final String cpuError = precheckDestinationCpu(vmName, destinationUri, libvirtComputingResource);
+            if (cpuError != null) {
+                logger.warn(cpuError);
+                return new MigrateAnswer(command, false, cpuError, null);
+            }
         }
 
         String result = null;
@@ -258,9 +271,23 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
 
             libvirtComputingResource.createOrUpdateLogFileForCommand(command, Command.State.PROCESSING);
 
+            final String hostEncryptionPolicy = AgentPropertiesFileHandler.getPropertyValue(AgentProperties.MIGRATE_ENCRYPTION_POLICY);
+            final boolean encryptMigration = resolveEncryptMigration(command.getMigrationEncryptionPolicy(), hostEncryptionPolicy);
+            final boolean parallelMigration = Boolean.TRUE.equals(AgentPropertiesFileHandler.getPropertyValue(AgentProperties.MIGRATE_PARALLEL_ENABLED));
+            final boolean allowUnsafeMigration = Boolean.TRUE.equals(AgentPropertiesFileHandler.getPropertyValue(AgentProperties.MIGRATE_ALLOW_UNSAFE));
+            final String compressionMethod = AgentPropertiesFileHandler.getPropertyValue(AgentProperties.MIGRATE_COMPRESSION_METHOD);
+            final int parallelConnections = AgentPropertiesFileHandler.getPropertyValue(AgentProperties.MIGRATE_PARALLEL_CONNECTIONS);
+            final String configuredMigrateIp = command.getMigrateIp();
+            final boolean dedicatedMigrationNetwork = StringUtils.isNotBlank(configuredMigrateIp);
+            final String migrateDataIp = dedicatedMigrationNetwork ? configuredMigrateIp : command.getDestinationIp();
+            if (dedicatedMigrationNetwork) {
+                logger.info("Live migration of VM {} will use dedicated migration address {} for the data stream instead of the management address {}.",
+                        vmName, migrateDataIp, command.getDestinationIp());
+            }
             final Callable<Domain> worker = new MigrateKVMAsync(libvirtComputingResource, dm, dconn, xmlDesc,
                     migrateStorage, migrateNonSharedInc,
-                    command.isAutoConvergence(), vmName, command.getDestinationIp(), migrateDiskLabels);
+                    command.isAutoConvergence(), encryptMigration, parallelMigration, allowUnsafeMigration, compressionMethod, parallelConnections, vmName, migrateDataIp,
+                    dedicatedMigrationNetwork ? configuredMigrateIp : null, migrateDiskLabels);
             final Future<Domain> migrateThread = executor.submit(worker);
             executor.shutdown();
             long sleeptime = 0;
@@ -288,7 +315,15 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                     }
                 }
                 if (sleeptime % 1000 == 0) {
-                    logger.info("Waiting for migration of " + vmName + " to complete, waited " + sleeptime + "ms");
+                    int progressPercent = -1;
+                    try {
+                        final DomainJobInfo job = dm.getJobInfo();
+                        progressPercent = computeMigrationProgressPercent(job.getDataProcessed(), job.getDataRemaining());
+                    } catch (final LibvirtException e) {
+                        logger.trace("Could not read migration job info for progress reporting: {}", e.getMessage());
+                    }
+                    logger.info("Waiting for migration of {} to complete, waited {}ms, progress: {}", vmName, sleeptime,
+                            progressPercent < 0 ? "unknown" : progressPercent + "%");
                 }
 
                 // abort the vm migration if the job is executed more than vm.migrate.wait
@@ -312,7 +347,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                             logger.debug(result);
                             break;
                         } catch (final LibvirtException e) {
-                            logger.error(String.format("Failed to abort the VM migration job of VM [%s] due to: [%s].", vmName, e.getMessage()), e);
+                            logger.warn(String.format("Could not abort the migration job of VM [%s] after the vm.migrate.wait timeout: %s", vmName, e.getMessage()), e);
                         }
                     }
                 }
@@ -345,7 +380,10 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                 if (logger.isDebugEnabled()) {
                     logger.debug(String.format("Cleaning the disks of VM [%s] in the source pool after VM migration finished.", vmName));
                 }
-                resumeDomainIfPaused(destDomain, vmName);
+                final String resumeFailure = resumeDomainIfPaused(destDomain, vmName);
+                if (resumeFailure != null) {
+                    logger.warn(String.format("VM [%s] migrated to the destination but is still PAUSED there: [%s]. The migration is reported as successful because the VM now lives on the destination; resume it on the destination host.", vmName, resumeFailure));
+                }
 
                 // For cross-pool CLVM migration, skip deactivation so the source LV stays
                 // active (in shared mode) and deletion can route directly to the source host
@@ -411,16 +449,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
 
         if (result == null) {
             logger.info("Post-migration cleanup for VM {}: ", vmName);
-            libvirtComputingResource.destroyNetworkRulesForVM(conn, vmName);
-            for (final InterfaceDef iface : ifaces) {
-                String vlanId = libvirtComputingResource.getVlanIdFromBridgeName(iface.getBrName());
-                // We don't know which "traffic type" is associated with
-                // each interface at this point, so inform all vif drivers
-                final List<VifDriver> allVifDrivers = libvirtComputingResource.getAllVifDrivers();
-                for (final VifDriver vifDriver : allVifDrivers) {
-                    vifDriver.unplug(iface, libvirtComputingResource.shouldDeleteBridge(vlanToPersistenceMap, vlanId));
-                }
-            }
+            cleanupSourceNetworkingAfterMigration(conn, vmName, ifaces, vlanToPersistenceMap, libvirtComputingResource);
             commandState = Command.State.COMPLETED;
             libvirtComputingResource.createOrUpdateLogFileForCommand(command, commandState);
         } else if (commandState == null) {
@@ -430,6 +459,93 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
         }
 
         return new MigrateAnswer(command, result == null, result, null);
+    }
+
+    private static final int CPU_PRECHECK_TIMEOUT_SECONDS = 30;
+    private static final Pattern SAFE_MIGRATION_URI = Pattern.compile("qemu\\+(tcp|tls)://[A-Za-z0-9._:\\[\\]-]+/system");
+
+    /**
+     * Uses the management server encryption policy, or the host policy when that one is blank or Disabled.
+     */
+    protected boolean resolveEncryptMigration(final String commandPolicy, final String hostPolicy) {
+        String effective = commandPolicy;
+        if (StringUtils.isBlank(effective) || "Disabled".equalsIgnoreCase(effective.trim())) {
+            effective = hostPolicy;
+        }
+        return effective != null && "Required".equalsIgnoreCase(effective.trim());
+    }
+
+    private static final Pattern CPU_ELEMENT_PATTERN = Pattern.compile("<cpu\\b[^>]*/>|<cpu\\b.*?</cpu>", Pattern.DOTALL);
+
+    /**
+     * Returns the domain's {@code <cpu>} element, or null when it has none.
+     */
+    protected String extractCpuElement(final String domainXml) {
+        if (domainXml == null) {
+            return null;
+        }
+        final Matcher matcher = CPU_ELEMENT_PATTERN.matcher(domainXml);
+        return matcher.find() ? matcher.group() : null;
+    }
+
+    /**
+     * Blank or unrecognised {@code virsh cpu-compare} output counts as compatible.
+     */
+    protected boolean isCpuCompareOutputCompatible(final String virshOutput) {
+        return LibvirtCheckCpuCompatibilityCommandWrapper.isCompatible(virshOutput);
+    }
+
+    protected String runDestinationCpuCompare(final String cpuXml, final String destinationUri) throws IOException {
+        if (destinationUri == null || !SAFE_MIGRATION_URI.matcher(destinationUri).matches()) {
+            throw new IOException("Unexpected destination URI for the CPU precheck: " + destinationUri);
+        }
+        final File tmp = File.createTempFile("cloudstack-cpucheck-", ".xml");
+        try {
+            Files.write(tmp.toPath(), cpuXml.getBytes(StandardCharsets.UTF_8));
+            return Script.runSimpleBashScriptWithFullResult(String.format("timeout %d virsh -c %s cpu-compare %s 2>&1 || true",
+                    CPU_PRECHECK_TIMEOUT_SECONDS, destinationUri, tmp.getAbsolutePath()), CPU_PRECHECK_TIMEOUT_SECONDS + 10);
+        } finally {
+            if (!tmp.delete()) {
+                tmp.deleteOnExit();
+            }
+        }
+    }
+
+    /**
+     * Returns an error when the destination host cannot run the VM's CPU, otherwise null, also when the check cannot run.
+     */
+    protected String precheckDestinationCpu(final String vmName, final String destinationUri, final LibvirtComputingResource libvirtComputingResource) {
+        try {
+            final LibvirtUtilitiesHelper helper = libvirtComputingResource.getLibvirtUtilitiesHelper();
+            final Connect conn = helper.getConnectionByVmName(vmName);
+            final Domain dm = conn.domainLookupByName(vmName);
+            final int xmlFlag = conn.getLibVirVersion() >= 1000000 ? 8 : 1;
+            final String cpuXml = extractCpuElement(dm.getXMLDesc(xmlFlag));
+            if (cpuXml == null) {
+                return null;
+            }
+            final String output = runDestinationCpuCompare(cpuXml, destinationUri);
+            if (!isCpuCompareOutputCompatible(output)) {
+                return String.format("Cannot migrate VM [%s]: the destination host CPU is not compatible with the VM's CPU " +
+                        "(virsh cpu-compare: %s). Choose a destination host with a compatible or superset CPU.",
+                        vmName, output == null ? "no result" : output.trim());
+            }
+            return null;
+        } catch (final Exception e) {
+            logger.warn(String.format("CPU-compatibility precheck for VM [%s] could not run; proceeding with migration: %s", vmName, e.getMessage()));
+            return null;
+        }
+    }
+
+    /**
+     * Returns the percentage of migration data transferred, or -1 while the total is not known.
+     */
+    protected int computeMigrationProgressPercent(final long dataProcessed, final long dataRemaining) {
+        final long total = dataProcessed + dataRemaining;
+        if (total <= 0) {
+            return -1;
+        }
+        return (int) Math.min(100, (dataProcessed * 100) / total);
     }
 
     private DomainState getDestDomainState(Domain destDomain, String vmName) {
@@ -442,15 +558,45 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
         return dmState;
     }
 
-    private void resumeDomainIfPaused(Domain destDomain, String vmName) {
+    /**
+     * Resumes the destination domain if libvirt left it paused.
+     *
+     * @return {@code null} if the domain is running, otherwise a message describing its state.
+     */
+    protected String resumeDomainIfPaused(Domain destDomain, String vmName) {
         DomainState dmState = getDestDomainState(destDomain, vmName);
-        if (dmState == DomainState.VIR_DOMAIN_PAUSED) {
-            logger.info("Resuming VM " + vmName + " on destination after migration");
-            try {
-                destDomain.resume();
-            } catch (final Exception e) {
-                logger.error("Failed to resume vm " + vmName + " on destination after migration due to : " + e.getMessage());
+        if (dmState != DomainState.VIR_DOMAIN_PAUSED) {
+            return null;
+        }
+        logger.info("Resuming VM " + vmName + " on destination after migration");
+        try {
+            destDomain.resume();
+        } catch (final Exception e) {
+            logger.error("Failed to resume vm " + vmName + " on destination after migration due to : " + e.getMessage());
+        }
+        DomainState afterState = getDestDomainState(destDomain, vmName);
+        if (afterState == DomainState.VIR_DOMAIN_RUNNING) {
+            return null;
+        }
+        return String.format("the guest is on the destination but not running (state: %s); resume it on the destination host", afterState);
+    }
+
+    /**
+     * Cleans up the source host networking after a successful migration. Failures are logged, not thrown.
+     */
+    protected void cleanupSourceNetworkingAfterMigration(Connect conn, String vmName, List<InterfaceDef> ifaces,
+            Map<String, Boolean> vlanToPersistenceMap, LibvirtComputingResource libvirtComputingResource) {
+        try {
+            libvirtComputingResource.destroyNetworkRulesForVM(conn, vmName);
+            for (final InterfaceDef iface : ifaces) {
+                String vlanId = libvirtComputingResource.getVlanIdFromBridgeName(iface.getBrName());
+                for (final VifDriver vifDriver : libvirtComputingResource.getAllVifDrivers()) {
+                    vifDriver.unplug(iface, libvirtComputingResource.shouldDeleteBridge(vlanToPersistenceMap, vlanId));
+                }
             }
+        } catch (final Exception e) {
+            logger.warn("Migration of VM [{}] succeeded, but source-side network cleanup failed: {}. " +
+                    "Keeping the migration result as successful.", vmName, e.getMessage(), e);
         }
     }
 

@@ -18,8 +18,12 @@ package com.cloud.configuration;
 
 import com.cloud.alert.AlertManager;
 import com.cloud.capacity.dao.CapacityDao;
+import com.cloud.dc.ClusterDetailsDao;
+import com.cloud.dc.ClusterDetailsVO;
+import com.cloud.dc.ClusterVO;
 import com.cloud.dc.DataCenterVO;
 import com.cloud.dc.VlanVO;
+import com.cloud.dc.dao.ClusterDao;
 import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.dc.dao.DataCenterIpAddressDao;
 import com.cloud.dc.dao.DedicatedResourceDao;
@@ -28,6 +32,7 @@ import com.cloud.dc.dao.VlanDao;
 import com.cloud.domain.Domain;
 import com.cloud.domain.dao.DomainDao;
 import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.vm.VirtualMachineManager;
 import com.cloud.host.dao.HostDao;
 import com.cloud.network.Network;
 import com.cloud.network.NetworkModel;
@@ -75,6 +80,7 @@ import org.apache.cloudstack.framework.config.ConfigDepot;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.framework.config.impl.ConfigurationVO;
+import org.apache.cloudstack.framework.messagebus.MessageBus;
 import org.apache.cloudstack.storage.datastore.db.ImageStoreDao;
 import org.apache.cloudstack.resourcedetail.DiskOfferingDetailVO;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
@@ -195,6 +201,8 @@ public class ConfigurationManagerImplTest {
     StoragePoolDetailsDao storagePoolDetailsDao;
     @Mock
     DomainHelper domainHelper;
+    @Mock
+    VirtualMachineManager vmManagerMock;
 
     DeleteZoneCmd deleteZoneCmd;
     CreateNetworkOfferingCmd createNetworkOfferingCmd;
@@ -1473,6 +1481,112 @@ public class ConfigurationManagerImplTest {
         Map<Network.Service, Set<Network.Provider>> mapWithEmptySet = new HashMap<>();
         mapWithEmptySet.put(Network.Service.Firewall, Collections.emptySet());
         Assert.assertNull(ConfigurationManagerImpl.getExternalNetworkProvider(null, mapWithEmptySet));
+    }
+
+    private static final String CPU_BASELINE_KEY = VirtualMachineManager.CLUSTER_CPU_BASELINE_MODEL_KEY;
+
+    @Test
+    public void resolveClusterCpuBaselineAutoLeavesNonBaselineNameUnchanged() {
+        Assert.assertEquals("auto", configurationManagerImplSpy.resolveClusterCpuBaselineAuto("some.other.key", "auto", ConfigKey.Scope.Cluster, 1L));
+    }
+
+    @Test
+    public void resolveClusterCpuBaselineAutoLeavesExplicitModelUnchanged() {
+        Assert.assertEquals("Haswell-noTSX", configurationManagerImplSpy.resolveClusterCpuBaselineAuto(CPU_BASELINE_KEY, "Haswell-noTSX", ConfigKey.Scope.Cluster, 1L));
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void resolveClusterCpuBaselineAutoRejectsNonClusterScope() {
+        configurationManagerImplSpy.resolveClusterCpuBaselineAuto(CPU_BASELINE_KEY, "auto", ConfigKey.Scope.Global, null);
+    }
+
+    @Test
+    public void resolveClusterCpuBaselineAutoResolvesToComputedModel() {
+        Mockito.when(vmManagerMock.computeClusterCpuBaseline(1L)).thenReturn("Skylake-Server-IBRS");
+        Assert.assertEquals("Skylake-Server-IBRS", configurationManagerImplSpy.resolveClusterCpuBaselineAuto(CPU_BASELINE_KEY, "auto", ConfigKey.Scope.Cluster, 1L));
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void resolveClusterCpuBaselineAutoThrowsWhenNothingComputable() {
+        Mockito.when(vmManagerMock.computeClusterCpuBaseline(1L)).thenReturn(null);
+        configurationManagerImplSpy.resolveClusterCpuBaselineAuto(CPU_BASELINE_KEY, "auto", ConfigKey.Scope.Cluster, 1L);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void resolveClusterCpuBaselineAutoRejectsClusterScopeWithoutCluster() {
+        configurationManagerImplSpy.resolveClusterCpuBaselineAuto(CPU_BASELINE_KEY, "auto", ConfigKey.Scope.Cluster, null);
+    }
+
+    private ClusterDetailsDao mockClusterScopeUpdate(String name, String value) {
+        Mockito.doReturn(String.class).when(configurationManagerImplSpy).getConfigurationTypeWrapperClass(name);
+        Mockito.doReturn(null).when(configurationManagerImplSpy).validateConfigurationValue(name, value, ConfigKey.Scope.Cluster);
+        ClusterVO cluster = Mockito.mock(ClusterVO.class);
+        Mockito.when(cluster.getName()).thenReturn("cluster1");
+        configurationManagerImplSpy._clusterDao = Mockito.mock(ClusterDao.class);
+        Mockito.when(configurationManagerImplSpy._clusterDao.findById(1L)).thenReturn(cluster);
+        configurationManagerImplSpy._clusterDetailsDao = Mockito.mock(ClusterDetailsDao.class);
+        configurationManagerImplSpy.messageBus = Mockito.mock(MessageBus.class);
+        return configurationManagerImplSpy._clusterDetailsDao;
+    }
+
+    private String updateClusterConfiguration(String name, String value) {
+        try (MockedStatic<CallContext> callContextMock = Mockito.mockStatic(CallContext.class)) {
+            callContextMock.when(CallContext::current).thenReturn(Mockito.mock(CallContext.class));
+            return configurationManagerImplSpy.updateConfiguration(User.UID_ADMIN, name, "Advanced", value, ConfigKey.Scope.Cluster, 1L);
+        }
+    }
+
+    @Test
+    public void updateConfigurationRejectsCpuBaselineModelWithUnsafeCharacters() {
+        ClusterDetailsDao clusterDetailsDao = mockClusterScopeUpdate(CPU_BASELINE_KEY, "Haswell'/><evil");
+
+        Assert.assertThrows(InvalidParameterValueException.class, () -> updateClusterConfiguration(CPU_BASELINE_KEY, "Haswell'/><evil"));
+
+        Mockito.verify(vmManagerMock, Mockito.never()).findHostsIncompatibleWithCpuModel(Mockito.anyLong(), Mockito.anyString());
+        Mockito.verify(clusterDetailsDao, Mockito.never()).persist(Mockito.any(ClusterDetailsVO.class));
+    }
+
+    @Test
+    public void updateConfigurationRejectsCpuBaselineModelUnsupportedByClusterHosts() {
+        ClusterDetailsDao clusterDetailsDao = mockClusterScopeUpdate(CPU_BASELINE_KEY, "Haswell-noTSX");
+        Mockito.when(vmManagerMock.findHostsIncompatibleWithCpuModel(1L, "Haswell-noTSX")).thenReturn(List.of("host-b"));
+
+        InvalidParameterValueException e = Assert.assertThrows(InvalidParameterValueException.class,
+                () -> updateClusterConfiguration(CPU_BASELINE_KEY, "Haswell-noTSX"));
+
+        Assert.assertTrue(e.getMessage().contains("host-b"));
+        Mockito.verify(clusterDetailsDao, Mockito.never()).persist(Mockito.any(ClusterDetailsVO.class));
+    }
+
+    @Test
+    public void updateConfigurationStoresCpuBaselineModelSupportedByAllClusterHosts() {
+        ClusterDetailsDao clusterDetailsDao = mockClusterScopeUpdate(CPU_BASELINE_KEY, "Haswell-noTSX");
+        Mockito.when(vmManagerMock.findHostsIncompatibleWithCpuModel(1L, "Haswell-noTSX")).thenReturn(Collections.emptyList());
+
+        Assert.assertEquals("Haswell-noTSX", updateClusterConfiguration(CPU_BASELINE_KEY, "Haswell-noTSX"));
+
+        Mockito.verify(clusterDetailsDao).persist(Mockito.argThat((ClusterDetailsVO detail) ->
+                CPU_BASELINE_KEY.equals(detail.getName()) && "Haswell-noTSX".equals(detail.getValue())));
+    }
+
+    @Test
+    public void updateConfigurationClearsCpuBaselineWithoutCheckingHosts() {
+        ClusterDetailsDao clusterDetailsDao = mockClusterScopeUpdate(CPU_BASELINE_KEY, "");
+
+        Assert.assertEquals("", updateClusterConfiguration(CPU_BASELINE_KEY, ""));
+
+        Mockito.verify(vmManagerMock, Mockito.never()).findHostsIncompatibleWithCpuModel(Mockito.anyLong(), Mockito.anyString());
+        Mockito.verify(clusterDetailsDao).persist(Mockito.any(ClusterDetailsVO.class));
+    }
+
+    @Test
+    public void updateConfigurationDoesNotCheckCpuCompatibilityForOtherClusterSettings() {
+        ClusterDetailsDao clusterDetailsDao = mockClusterScopeUpdate("drs.algorithm", "condensed");
+
+        Assert.assertEquals("condensed", updateClusterConfiguration("drs.algorithm", "condensed"));
+
+        Mockito.verify(vmManagerMock, Mockito.never()).findHostsIncompatibleWithCpuModel(Mockito.anyLong(), Mockito.anyString());
+        Mockito.verify(clusterDetailsDao).persist(Mockito.any(ClusterDetailsVO.class));
     }
 
     private Configuration updateConfigurationWithMocks(ConfigurationVO cfg, String value, Long clusterId) {
