@@ -1804,7 +1804,8 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
                     _accountMgr.checkAccess(caller, null, true, snapInfo);
                     DataStore snapStore = snapInfo.getDataStore();
 
-                    if (snapStore != null) {
+                    if (HypervisorType.VMware.equals(snapshot.getHypervisorType()) && snapStore != null) {
+                        logger.debug("Using volume snapshot image store for template creation as required by VMware constraints.");
                         store = snapStore; // pick snapshot image store to create template
                     }
                 }
