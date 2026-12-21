@@ -51,6 +51,7 @@ import org.apache.cloudstack.api.response.UserDataResponse;
 import org.apache.cloudstack.api.response.ZoneResponse;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.kms.KMSKey;
+import org.apache.cloudstack.error.Exceptions;
 import org.apache.cloudstack.vm.lease.VMLeaseManager;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.collections.MapUtils;
@@ -60,8 +61,6 @@ import org.apache.commons.lang3.StringUtils;
 
 import com.cloud.agent.api.LogLevel;
 import com.cloud.event.EventTypes;
-import com.cloud.exception.InvalidParameterValueException;
-import com.cloud.exception.PermissionDeniedException;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.network.Network;
 import com.cloud.network.Network.IpAddresses;
@@ -351,10 +350,10 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
                 String type = bootType.trim().toUpperCase();
                 return ApiConstants.BootType.valueOf(type);
             } catch (IllegalArgumentException e) {
-                String errMesg = "Invalid bootType " + bootType + "Specified for vm " + getName()
-                        + " Valid values are: " + Arrays.toString(ApiConstants.BootType.values());
-                logger.warn(errMesg);
-                throw new InvalidParameterValueException(errMesg);
+                logger.warn("Invalid bootType {} specified for vm {}", bootType, getName());
+                throw Exceptions.invalidParameterValueException("vm.deploy.boot.type.invalid", Map.of(
+                        "bootType", bootType,
+                        "validValues", Arrays.toString(ApiConstants.BootType.values())));
             }
         }
         return null;
@@ -404,17 +403,17 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
                 String mode = bootMode.trim().toUpperCase();
                 return ApiConstants.BootMode.valueOf(mode);
             } catch (IllegalArgumentException e) {
-                String msg = String.format("Invalid %s: %s specified for VM: %s. Valid values are: %s",
-                        ApiConstants.BOOT_MODE, bootMode, getName(), Arrays.toString(ApiConstants.BootMode.values()));
-                logger.error(msg);
-                throw new InvalidParameterValueException(msg);
+                logger.error("Invalid {}: {} specified for VM: {}", ApiConstants.BOOT_MODE, bootMode, getName());
+                throw Exceptions.invalidParameterValueException("vm.deploy.boot.mode.invalid", Map.of(
+                        "bootMode", bootMode,
+                        "validValues", Arrays.toString(ApiConstants.BootMode.values())));
             }
         }
         if (ApiConstants.BootType.UEFI.equals(getBootType())) {
-            String msg = String.format("%s must be specified for the VM with boot type: %s. Valid values are: %s",
-                    ApiConstants.BOOT_MODE, getBootType(), Arrays.toString(ApiConstants.BootMode.values()));
-            logger.error(msg);
-            throw new InvalidParameterValueException(msg);
+            logger.error("{} must be specified for the VM with boot type: {}", ApiConstants.BOOT_MODE, getBootType());
+            throw Exceptions.invalidParameterValueException("vm.deploy.boot.mode.required.for.uefi", Map.of(
+                    "bootType", getBootType(),
+                    "validValues", Arrays.toString(ApiConstants.BootMode.values())));
         }
         return null;
     }
@@ -448,7 +447,9 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
                 String networkUuid = entry.get(VmDetailConstants.NETWORK);
                 logger.trace("Checking if NIC '{}' can be mapped on network '{}'", nic, networkUuid);
                 if (nic == null || StringUtils.isEmpty(networkUuid) || _entityMgr.findByUuid(Network.class, networkUuid) == null) {
-                    throw new InvalidParameterValueException(String.format("Network ID: %s for NIC ID: %s is invalid", networkUuid, nic));
+                    throw Exceptions.invalidParameterValueException("vm.deploy.vapp.nic.network.invalid", Map.of(
+                            "networkId", String.valueOf(networkUuid),
+                            "nicId", String.valueOf(nic)));
                 }
                 map.put(nic, _entityMgr.findByUuid(Network.class, networkUuid).getId());
             }
@@ -518,8 +519,9 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
         }
         VMLeaseManager.ExpiryAction action = EnumUtils.getEnumIgnoreCase(VMLeaseManager.ExpiryAction.class, leaseExpiryAction);
         if (action == null) {
-            throw new InvalidParameterValueException("Invalid value configured for leaseexpiryaction, valid values are: " +
-                    com.cloud.utils.EnumUtils.listValues(VMLeaseManager.ExpiryAction.values()));
+            throw Exceptions.invalidParameterValueException("vm.deploy.lease.expiry.action.invalid", Map.of(
+                    "value", leaseExpiryAction,
+                    "validValues", com.cloud.utils.EnumUtils.listValues(VMLeaseManager.ExpiryAction.values())));
         }
         return action;
     }
@@ -529,8 +531,12 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
         if (MapUtils.isNotEmpty(nicNetworksList)) {
             if (CollectionUtils.isNotEmpty(networkIds) || ipAddress != null || getIp6Address() != null
                     || MapUtils.isNotEmpty(ipToNetworkList) || MapUtils.isNotEmpty(vAppNetworks)) {
-                throw new InvalidParameterValueException(String.format("%s can't be specified along with %s, %s, %s, %s",
-                        ApiConstants.NIC_NETWORKS_LIST, ApiConstants.NETWORK_IDS, ApiConstants.IP_ADDRESS, ApiConstants.IP_NETWORK_LIST, ApiConstants.NIC_NETWORK_LIST));
+                throw Exceptions.invalidParameterValueException("vm.deploy.nic.networks.list.mutually.exclusive", Map.of(
+                        "nicNetworksListKey", ApiConstants.NIC_NETWORKS_LIST,
+                        "networkIdsKey", ApiConstants.NETWORK_IDS,
+                        "ipAddressKey", ApiConstants.IP_ADDRESS,
+                        "ipNetworkListKey", ApiConstants.IP_NETWORK_LIST,
+                        "nicNetworkListKey", ApiConstants.NIC_NETWORK_LIST));
             }
             List<Long> networks = new ArrayList<>();
             for (NicNetworkGrouping grouping : getNicNetworksList()) {
@@ -540,14 +546,18 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
         }
         if (MapUtils.isNotEmpty(vAppNetworks)) {
             if (CollectionUtils.isNotEmpty(networkIds) || ipAddress != null || getIp6Address() != null || MapUtils.isNotEmpty(ipToNetworkList)) {
-                throw new InvalidParameterValueException(String.format("%s can't be specified along with %s, %s, %s", ApiConstants.NIC_NETWORK_LIST, ApiConstants.NETWORK_IDS, ApiConstants.IP_ADDRESS, ApiConstants.IP_NETWORK_LIST));
+                throw Exceptions.invalidParameterValueException("vm.deploy.nic.network.list.mutually.exclusive", Map.of(
+                        "nicNetworkListKey", ApiConstants.NIC_NETWORK_LIST,
+                        "networkIdsKey", ApiConstants.NETWORK_IDS,
+                        "ipAddressKey", ApiConstants.IP_ADDRESS,
+                        "ipNetworkListKey", ApiConstants.IP_NETWORK_LIST));
             } else {
                 return new ArrayList<>();
             }
         }
        if (ipToNetworkList != null && !ipToNetworkList.isEmpty()) {
            if ((networkIds != null && !networkIds.isEmpty()) || ipAddress != null || getIp6Address() != null) {
-               throw new InvalidParameterValueException("ipToNetworkMap can't be specified along with networkIds or ipAddress");
+               throw Exceptions.invalidParameterValueException("vm.deploy.ip.to.network.map.mutually.exclusive");
            } else {
                List<Long> networks = new ArrayList<Long>();
                networks.addAll(getIpToNetworkMap().keySet());
@@ -570,7 +580,8 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
         }
         Account caller = CallContext.current().getCallingAccount();
         if (!Account.Type.ADMIN.equals(caller.getType())) {
-            throw new PermissionDeniedException(String.format("Only a root admin can use %s.", ApiConstants.NIC_NETWORKS_LIST));
+            throw Exceptions.permissionDeniedException("vm.deploy.nic.networks.list.root.admin.only",
+                    Map.of("nicNetworksListKey", ApiConstants.NIC_NETWORKS_LIST));
         }
     }
 
@@ -597,7 +608,7 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
             return null;
         }
         if (dataDiskTemplateToDiskOfferingList != null) {
-            throw new InvalidParameterValueException("datadisktemplatetodiskofferinglist parameter can't be specified along with datadisksdetails parameter");
+            throw Exceptions.invalidParameterValueException("vm.deploy.datadiskdetails.with.datadisktemplatetodiskofferinglist");
         }
         List<VmDiskInfo> vmDiskInfoList = new ArrayList<>();
         Collection dataDisksCollection = dataDisksDetails.values();
@@ -606,26 +617,26 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
             HashMap<String, String> dataDisk = (HashMap<String, String>)iter.next();
             String diskOfferingUuid = dataDisk.get(ApiConstants.DISK_OFFERING_ID);
             if (diskOfferingUuid == null) {
-                throw new InvalidParameterValueException("diskofferingid parameter is required for datadiskdetails");
+                throw Exceptions.invalidParameterValueException("vm.deploy.datadiskdetails.diskofferingid.required");
             }
             DiskOffering diskOffering = _entityMgr.findByUuid(DiskOffering.class, diskOfferingUuid);
             if (diskOffering == null) {
-                throw new InvalidParameterValueException("Unable to find disk offering " + diskOfferingUuid);
+                throw Exceptions.invalidParameterValueException("vm.deploy.datadiskdetails.diskoffering.not.found", Map.of("diskOfferingId", diskOfferingUuid));
             }
             if (diskOffering.isComputeOnly()) {
-                throw new InvalidParameterValueException(String.format("The disk offering id %d provided is directly mapped to a service offering, please provide an individual disk offering", diskOffering.getUuid()));
+                throw Exceptions.invalidParameterValueException("vm.deploy.datadiskdetails.diskoffering.compute.only", Map.of("diskOffering", diskOffering));
             }
 
             Long size = null;
             Long minIops = null;
             Long maxIops = null;
             if (dataDisk.get(ApiConstants.DEVICE_ID) == null) {
-                throw new InvalidParameterValueException("deviceid parameter is required for datadiskdetails");
+                throw Exceptions.invalidParameterValueException("vm.deploy.datadiskdetails.deviceid.required");
             }
             Long deviceId = Long.parseLong(dataDisk.get(ApiConstants.DEVICE_ID));
             if (diskOffering.isCustomized()) {
                 if (dataDisk.get(ApiConstants.SIZE) == null) {
-                    throw new InvalidParameterValueException("Size is required for custom disk offering");
+                    throw Exceptions.invalidParameterValueException("vm.deploy.datadiskdetails.size.required", Map.of("diskOffering", diskOffering));
                 }
                 size = Long.parseLong(dataDisk.get(ApiConstants.SIZE));
             } else {
@@ -633,10 +644,10 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
             }
             if (diskOffering.isCustomizedIops() != null && diskOffering.isCustomizedIops()) {
                 if (dataDisk.get(ApiConstants.MIN_IOPS) == null) {
-                    throw new InvalidParameterValueException("Min IOPS is required for custom disk offering");
+                    throw Exceptions.invalidParameterValueException("vm.deploy.datadiskdetails.miniops.required", Map.of("diskOffering", diskOffering));
                 }
                 if (dataDisk.get(ApiConstants.MAX_IOPS) == null) {
-                    throw new InvalidParameterValueException("Max IOPS is required for custom disk offering");
+                    throw Exceptions.invalidParameterValueException("vm.deploy.datadiskdetails.maxiops.required", Map.of("diskOffering", diskOffering));
                 }
                 minIops = Long.parseLong(dataDisk.get(ApiConstants.MIN_IOPS));
                 maxIops = Long.parseLong(dataDisk.get(ApiConstants.MAX_IOPS));
@@ -648,7 +659,7 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
             if (kmsKeyUuid != null) {
                 KMSKey kmsKey = _entityMgr.findByUuid(org.apache.cloudstack.kms.KMSKey.class, kmsKeyUuid);
                 if (kmsKey == null) {
-                    throw new InvalidParameterValueException("Unable to find KMS key " + kmsKeyUuid);
+                    throw Exceptions.invalidParameterValueException("vm.deploy.datadiskdetails.kms.key.not.found", Map.of("kmsKeyId", kmsKeyUuid));
                 }
                 kmsKeyId = kmsKey.getId();
             }
@@ -684,7 +695,7 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
             return ipToNetworkMap.isEmpty() ? null : ipToNetworkMap;
         }
         if ((networkIds != null || ipAddress != null || getIp6Address() != null) && ipToNetworkList != null) {
-            throw new InvalidParameterValueException("NetworkIds and ipAddress can't be specified along with ipToNetworkMap parameter");
+            throw Exceptions.invalidParameterValueException("vm.deploy.network.ids.ip.address.with.ip.to.network.map");
         }
         LinkedHashMap<Long, IpAddresses> ipToNetworkMap = null;
         if (ipToNetworkList != null && !ipToNetworkList.isEmpty()) {
@@ -731,20 +742,23 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
         try {
             indices.sort(Comparator.comparingInt(index -> Integer.parseInt(index.toString())));
         } catch (NumberFormatException e) {
-            throw new InvalidParameterValueException(String.format("%s indices must be integers", ApiConstants.NIC_NETWORKS_LIST));
+            throw Exceptions.invalidParameterValueException("vm.deploy.nic.networks.list.index.invalid",
+                    Map.of("nicNetworksListKey", ApiConstants.NIC_NETWORKS_LIST));
         }
         for (Object index : indices) {
             HashMap<String, String> entry = (HashMap<String, String>) rawNicNetworksList.get(index);
             String networkIdsCsv = entry.get("networkids");
             if (StringUtils.isBlank(networkIdsCsv)) {
-                throw new InvalidParameterValueException(String.format("%s entries must specify networkids", ApiConstants.NIC_NETWORKS_LIST));
+                throw Exceptions.invalidParameterValueException("vm.deploy.nic.networks.list.networkids.required",
+                        Map.of("nicNetworksListKey", ApiConstants.NIC_NETWORKS_LIST, "networkIdsKey", ApiConstants.NETWORK_IDS));
             }
             List<Long> resolvedNetworkIds = new ArrayList<>();
             for (String token : networkIdsCsv.split(",")) {
                 resolvedNetworkIds.add(resolveNetworkId(token.trim(), networkService));
             }
             if (resolvedNetworkIds.size() != new HashSet<>(resolvedNetworkIds).size()) {
-                throw new InvalidParameterValueException(String.format("%s entry lists the same network more than once: %s", ApiConstants.NIC_NETWORKS_LIST, networkIdsCsv));
+                throw Exceptions.invalidParameterValueException("vm.deploy.nic.networks.list.network.duplicate", Map.of(
+                        "nicNetworksListKey", ApiConstants.NIC_NETWORKS_LIST, "networkIds", networkIdsCsv));
             }
             Map<Long, IpAddresses> associatedNetworkIps = parseAssociatedNetworkIps(resolvedNetworkIds, entry.get("ip4addresses"), entry.get("ip6addresses"));
             groupings.add(new NicNetworkGrouping(resolvedNetworkIds, entry.get("ip4address"), entry.get("ip6address"), entry.get("macaddress"), associatedNetworkIps));
@@ -761,7 +775,8 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
         try {
             return Long.parseLong(networkIdOrUuid);
         } catch (NumberFormatException e) {
-            throw new InvalidParameterValueException("Unable to translate and find entity with networkId: " + networkIdOrUuid);
+            throw Exceptions.invalidParameterValueException("vm.deploy.nic.networks.list.network.not.found", Map.of(
+                    "nicNetworksListKey", ApiConstants.NIC_NETWORKS_LIST, "networkId", networkIdOrUuid));
         }
     }
 
@@ -779,9 +794,8 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
         String[] ip4Tokens = ip4AddressesCsv != null ? ip4AddressesCsv.split(",", -1) : new String[0];
         String[] ip6Tokens = ip6AddressesCsv != null ? ip6AddressesCsv.split(",", -1) : new String[0];
         if (ip4Tokens.length > associatedNetworkIds.size() || ip6Tokens.length > associatedNetworkIds.size()) {
-            throw new InvalidParameterValueException(String.format(
-                    "%s entry's ip4addresses/ip6addresses can't list more entries than its associated networks (%d)",
-                    ApiConstants.NIC_NETWORKS_LIST, associatedNetworkIds.size()));
+            throw Exceptions.invalidParameterValueException("vm.deploy.nic.networks.list.ip.addresses.exceed",
+                    Map.of("nicNetworksListKey", ApiConstants.NIC_NETWORKS_LIST, "count", associatedNetworkIds.size()));
         }
         Map<Long, IpAddresses> associatedNetworkIps = new HashMap<>();
         for (int i = 0; i < associatedNetworkIds.size(); i++) {
@@ -851,9 +865,9 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
         }
         if (requestedMac != null) {
             if(!NetUtils.isValidMac(requestedMac)) {
-                throw new InvalidParameterValueException("Mac address is not valid: " + requestedMac);
+                throw Exceptions.invalidParameterValueException("vm.deploy.mac.address.invalid", Map.of("macAddress", requestedMac));
             } else if(!NetUtils.isUnicastMac(requestedMac)) {
-                throw new InvalidParameterValueException("Mac address is not unicast: " + requestedMac);
+                throw Exceptions.invalidParameterValueException("vm.deploy.mac.address.not.unicast", Map.of("macAddress", requestedMac));
             }
             requestedMac = NetUtils.standardizeMacAddress(requestedMac);
         }
@@ -871,7 +885,8 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
             try {
                 networkId = Long.parseLong(networkid);
             } catch (NumberFormatException e) {
-                throw new InvalidParameterValueException("Unable to translate and find entity with networkId: " + networkid);
+                throw Exceptions.invalidParameterValueException("vm.deploy.network.not.found.ip.map",
+                        Map.of("networkId", networkid));
             }
         }
         return networkId;
@@ -894,16 +909,16 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
             return null;
         }
         if(!NetUtils.isValidMac(macAddress)) {
-            throw new InvalidParameterValueException("Mac address is not valid: " + macAddress);
+            throw Exceptions.invalidParameterValueException("vm.deploy.mac.address.invalid", Map.of("macAddress", macAddress));
         } else if(!NetUtils.isUnicastMac(macAddress)) {
-            throw new InvalidParameterValueException("Mac address is not unicast: " + macAddress);
+            throw Exceptions.invalidParameterValueException("vm.deploy.mac.address.not.unicast", Map.of("macAddress", macAddress));
         }
         return NetUtils.standardizeMacAddress(macAddress);
     }
 
     public List<Long> getAffinityGroupIdList() {
         if (affinityGroupNameList != null && affinityGroupIdList != null) {
-            throw new InvalidParameterValueException("affinitygroupids parameter is mutually exclusive with affinitygroupnames parameter");
+            throw Exceptions.invalidParameterValueException("vm.deploy.affinity.group.ids.names.mutually.exclusive");
         }
 
         // transform group names to ids here
@@ -912,7 +927,7 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
             for (String groupName : affinityGroupNameList) {
                 Long groupId = _responseGenerator.getAffinityGroupId(groupName, getEntityOwnerId());
                 if (groupId == null) {
-                    throw new InvalidParameterValueException("Unable to find affinity group by name " + groupName);
+                    throw Exceptions.invalidParameterValueException("vm.deploy.affinity.group.not.found.by.name", Map.of("groupName", groupName));
                 } else {
                     affinityGroupIds.add(groupId);
                 }
@@ -961,7 +976,7 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
 
     public Map<Long, DiskOffering> getDataDiskTemplateToDiskOfferingMap() {
         if (diskOfferingId != null && dataDiskTemplateToDiskOfferingList != null) {
-            throw new InvalidParameterValueException("diskofferingid parameter can't be specified along with datadisktemplatetodiskofferinglist parameter");
+            throw Exceptions.invalidParameterValueException("vm.deploy.diskofferingid.with.datadisktemplatetodiskofferinglist");
         }
         if (MapUtils.isEmpty(dataDiskTemplateToDiskOfferingList)) {
             return new HashMap<Long, DiskOffering>();
@@ -976,14 +991,16 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
             if (dataDiskTemplate == null) {
                 dataDiskTemplate = _entityMgr.findById(VirtualMachineTemplate.class, dataDiskTemplates.get("datadisktemplateid"));
                 if (dataDiskTemplate == null)
-                    throw new InvalidParameterValueException("Unable to translate and find entity with datadisktemplateid " + dataDiskTemplates.get("datadisktemplateid"));
+                    throw Exceptions.invalidParameterValueException("vm.deploy.datadisktemplateid.not.found",
+                            Map.of("templateId", String.valueOf(dataDiskTemplates.get("datadisktemplateid"))));
             }
             dataDiskTemplateId = dataDiskTemplate.getId();
             dataDiskOffering = _entityMgr.findByUuid(DiskOffering.class, dataDiskTemplates.get("diskofferingid"));
             if (dataDiskOffering == null) {
                 dataDiskOffering = _entityMgr.findById(DiskOffering.class, dataDiskTemplates.get("diskofferingid"));
                 if (dataDiskOffering == null)
-                    throw new InvalidParameterValueException("Unable to translate and find entity with diskofferingId " + dataDiskTemplates.get("diskofferingid"));
+                    throw Exceptions.invalidParameterValueException("vm.deploy.datadisktemplate.diskofferingid.not.found",
+                            Map.of("diskOfferingId", String.valueOf(dataDiskTemplates.get("diskofferingid"))));
             }
             dataDiskTemplateToDiskOfferingMap.put(dataDiskTemplateId, dataDiskOffering);
         }
@@ -1016,9 +1033,10 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
                 String policyType = ioDriverPolicy.trim().toUpperCase();
                 return IoDriverPolicy.valueOf(policyType);
             } catch (IllegalArgumentException e) {
-                String errMesg = String.format("Invalid io policy %s specified for vm %s. Valid values are: %s", ioDriverPolicy, getName(), Arrays.toString(IoDriverPolicy.values()));
-                logger.warn(errMesg);
-                throw new InvalidParameterValueException(errMesg);
+                logger.warn("Invalid io policy {} specified for vm {}", ioDriverPolicy, getName());
+                throw Exceptions.invalidParameterValueException("vm.deploy.io.driver.policy.invalid", Map.of(
+                        "ioDriverPolicy", ioDriverPolicy,
+                        "validValues", Arrays.toString(IoDriverPolicy.values())));
             }
         }
         return null;

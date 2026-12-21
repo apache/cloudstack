@@ -177,7 +177,8 @@ export default {
       getAPI('listVolumes', {
         listAll: true,
         virtualmachineid: this.resource.id,
-        listsystemvms: true
+        listsystemvms: true,
+        projectid: this.resource.projectid
       }).then(response => {
         var volumes = response.listvolumesresponse.volume
         if (volumes && volumes.length > 0) {
