@@ -1788,6 +1788,25 @@ export default {
       this.setStepStatus(STATUS_FINISH)
       this.processStatus = STATUS_FINISH
     },
+    async refreshZoneCache (enabledZone) {
+      const response = await getAPI('listZones', { pagesize: -1 }).catch(() => null)
+      const zones = response?.listzonesresponse?.zone
+      if (zones?.length) {
+        this.$store.commit('SET_ZONES', zones)
+        return
+      }
+
+      // Activation succeeded even if the follow-up request failed or returned no zones.
+      const cached = this.$store.getters.zones
+      const fallback = Array.isArray(cached) ? [...cached] : []
+      const index = fallback.findIndex(zone => zone.id === enabledZone.id)
+      if (index === -1) {
+        fallback.push(enabledZone)
+      } else {
+        fallback[index] = enabledZone
+      }
+      this.$store.commit('SET_ZONES', fallback)
+    },
     async enableZoneAction () {
       const params = {}
       params.allocationstate = 'Enabled'
@@ -1796,16 +1815,7 @@ export default {
 
       try {
         const zone = await this.enableZone(params)
-        // Resource actions use the same cached zone list as the login flow.
-        const cached = this.$store.getters.zones
-        const zones = Array.isArray(cached) ? [...cached] : []
-        const index = zones.findIndex(item => item.id === zone.id)
-        if (index === -1) {
-          zones.push(zone)
-        } else {
-          zones[index] = zone
-        }
-        this.$store.commit('SET_ZONES', zones)
+        await this.refreshZoneCache(zone)
         await this.$message.success('Success')
         this.loading = false
         this.steps = []
