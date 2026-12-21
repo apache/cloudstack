@@ -460,6 +460,8 @@ CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.network_offerings', 'private_multiqu
 -- Add 'public_multiqueue_number' and 'private_gateway_multiqueue_number' columns to the 'cloud.vpc_offerings' table
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'public_multiqueue_number', 'INT DEFAULT NULL');
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'private_gateway_multiqueue_number', 'INT DEFAULT NULL');
+-- Add description to VPC gateways
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_gateways', 'description', 'varchar(255) COMMENT "Description of the gateway"');
 
 -- KMS: record the algorithm each key was wrapped with. Keys of the PKCS#11 provider were wrapped with
 -- AES/CBC/PKCS5Padding (the column default), keys of the database provider with AES/GCM/NoPadding.
@@ -493,6 +495,13 @@ UPDATE `cloud`.`kms_hsm_profiles` SET name = 'Database Provider' WHERE protocol 
 DELETE p FROM `cloud`.`passphrase` p
     LEFT JOIN `cloud`.`volumes` v ON v.passphrase_id = p.id
 WHERE v.id IS NULL;
+
+-- Link every action event to the API job that raised it, so a job can be traced to its events
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.event', 'async_job_id', 'BIGINT UNSIGNED DEFAULT NULL COMMENT ''The async job that raised this event'' ');
+CALL `cloud`.`IDEMPOTENT_ADD_KEY`('i_event__async_job_id', 'cloud.event', '(`async_job_id`)');
+
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_requested', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Cancel requested flag'' ');
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_delivered', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Set once the cancel stopped or refused a command of the job, on any management server'' ');
 
 -- LXD/Incus hypervisor capabilities, guest OS mappings, and SystemVM router template config
 INSERT IGNORE INTO `cloud`.`hypervisor_capabilities` (uuid, hypervisor_type, hypervisor_version, max_guests_limit, security_group_enabled, max_data_volumes_limit, max_hosts_per_cluster, storage_motion_supported, vm_snapshot_enabled)
