@@ -460,3 +460,45 @@ CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.network_offerings', 'private_multiqu
 -- Add 'public_multiqueue_number' and 'private_gateway_multiqueue_number' columns to the 'cloud.vpc_offerings' table
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'public_multiqueue_number', 'INT DEFAULT NULL');
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'private_gateway_multiqueue_number', 'INT DEFAULT NULL');
+-- Add description to VPC gateways
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_gateways', 'description', 'varchar(255) COMMENT "Description of the gateway"');
+
+-- KMS: record the algorithm each key was wrapped with. Keys of the PKCS#11 provider were wrapped with
+-- AES/CBC/PKCS5Padding (the column default), keys of the database provider with AES/GCM/NoPadding.
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.kms_wrapped_key', 'wrap_algorithm', 'VARCHAR(64) NOT NULL DEFAULT ''AES/CBC/PKCS5Padding'' COMMENT ''Algorithm the key was wrapped with''');
+UPDATE `cloud`.`kms_wrapped_key` w
+    JOIN `cloud`.`kms_kek_versions` v ON v.id = w.kek_version_id
+    JOIN `cloud`.`kms_hsm_profiles` p ON p.id = v.hsm_profile_id
+SET w.wrap_algorithm = 'AES/GCM/NoPadding'
+WHERE LOWER(p.protocol) = 'database';
+
+-- KMS: migrateVolumesToKMS wrapped legacy volume passphrases as their base64 text instead of their raw bytes. Flag
+-- every existing key for a one-time check by the management server, which repairs the affected ones.
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.kms_wrapped_key', 'format_check_pending', 'TINYINT(1) NOT NULL DEFAULT 0 COMMENT ''1 if the key still has to be checked for a legacy passphrase wrapped as its base64 text''');
+UPDATE `cloud`.`kms_wrapped_key` SET format_check_pending = 1;
+
+-- KMS: existing PKCS#11 HSM profiles keep wrapping keys with AES/CBC/PKCS5Padding. New profiles default to
+-- AES/GCM/NoPadding.
+INSERT INTO `cloud`.`kms_hsm_profile_details` (profile_id, name, value)
+    SELECT p.id, 'wrap_algorithm', 'AES/CBC/PKCS5Padding' FROM `cloud`.`kms_hsm_profiles` p
+    WHERE LOWER(p.protocol) = 'pkcs11'
+      AND NOT EXISTS (SELECT 1 FROM `cloud`.`kms_hsm_profile_details` d WHERE d.profile_id = p.id AND d.name = 'wrap_algorithm');
+UPDATE `cloud`.`kms_keys` k
+    JOIN `cloud`.`kms_hsm_profiles` p ON p.id = k.hsm_profile_id
+SET k.algorithm = 'AES/CBC/PKCS5Padding'
+WHERE LOWER(p.protocol) = 'pkcs11';
+
+-- KMS: the database provider doesn't use an HSM
+UPDATE `cloud`.`kms_hsm_profiles` SET name = 'Database Provider' WHERE protocol = 'database' AND name = 'HSM Database Provider';
+
+-- KMS: remove legacy passphrases no volume refers to anymore, e.g. those migrateVolumesToKMS left behind
+DELETE p FROM `cloud`.`passphrase` p
+    LEFT JOIN `cloud`.`volumes` v ON v.passphrase_id = p.id
+WHERE v.id IS NULL;
+
+-- Link every action event to the API job that raised it, so a job can be traced to its events
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.event', 'async_job_id', 'BIGINT UNSIGNED DEFAULT NULL COMMENT ''The async job that raised this event'' ');
+CALL `cloud`.`IDEMPOTENT_ADD_KEY`('i_event__async_job_id', 'cloud.event', '(`async_job_id`)');
+
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_requested', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Cancel requested flag'' ');
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_delivered', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Set once the cancel stopped or refused a command of the job, on any management server'' ');

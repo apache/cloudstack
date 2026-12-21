@@ -102,6 +102,9 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import com.cloud.agent.AgentManager;
 import com.cloud.agent.api.Command;
+import com.cloud.agent.api.CheckVirtualMachineCommand;
+import com.cloud.exception.OperationCancelledException;
+import com.cloud.agent.api.CheckVirtualMachineAnswer;
 import com.cloud.agent.api.PrepareExternalProvisioningAnswer;
 import com.cloud.agent.api.RebootCommand;
 import com.cloud.agent.api.StartCommand;
@@ -990,7 +993,6 @@ public class VirtualMachineManagerImplTest {
 
     private void prepareAndRunCheckIfNewOfferingStorageScopeMatchesStoragePool(boolean isRootOnLocal, boolean isOfferingUsingLocal) {
         Mockito.doReturn(isRootOnLocal).when(virtualMachineManagerImpl).isRootVolumeOnLocalStorage(anyLong());
-        Mockito.doReturn("vmInstanceMockedToString").when(vmInstanceMock).toString();
         Mockito.doReturn(isOfferingUsingLocal).when(diskOfferingMock).isUseLocalStorage();
         virtualMachineManagerImpl.checkIfNewOfferingStorageScopeMatchesStoragePool(vmInstanceMock, diskOfferingMock);
     }
@@ -2023,7 +2025,7 @@ public class VirtualMachineManagerImplTest {
         vmTO.setName(vmName);
         when(virtualMachineManagerImpl.findClusterAndHostIdForVm(vmInstanceMock, false)).thenReturn(new Pair<>(clusterMockId, null));
         CloudRuntimeException exception = assertThrows(CloudRuntimeException.class, () -> virtualMachineManagerImpl.persistDomainForKVM(vmInstanceMock, null));
-        assertEquals("No available host to persist domain XML for Instance: " + vmName, exception.getMessage());
+        assertEquals("vm.unmanage.kvm.no.host", exception.getMessageKey());
     }
 
     @Test
@@ -2033,7 +2035,7 @@ public class VirtualMachineManagerImplTest {
         UnmanageInstanceAnswer failureAnswer = new UnmanageInstanceAnswer(null, false, "failure");
         when(agentManagerMock.send(anyLong(), any(UnmanageInstanceCommand.class))).thenReturn(failureAnswer);
         CloudRuntimeException exception = assertThrows(CloudRuntimeException.class, () -> virtualMachineManagerImpl.persistDomainForKVM(vmInstanceMock, null));
-        assertEquals("Failed to persist domain XML for Instance: " + vmName + " on host ID: " + hostMockId, exception.getMessage());
+        assertEquals("vm.unmanage.kvm.persist.failed", exception.getMessageKey());
     }
 
     @Test
@@ -2042,7 +2044,7 @@ public class VirtualMachineManagerImplTest {
         when(vmInstanceMock.getHostId()).thenReturn(hostMockId);
         doThrow(new AgentUnavailableException("Agent down", hostMockId)).when(agentManagerMock).send(anyLong(), any(UnmanageInstanceCommand.class));
         CloudRuntimeException exception = assertThrows(CloudRuntimeException.class, () -> virtualMachineManagerImpl.persistDomainForKVM(vmInstanceMock, null));
-        assertEquals("Failed to send command to persist domain XML for Instance: " + vmName + " on host ID: " + hostMockId, exception.getMessage());
+        assertEquals("vm.unmanage.kvm.command.failed", exception.getMessageKey());
     }
 
     @Test(expected = ConcurrentOperationException.class)
@@ -2059,7 +2061,7 @@ public class VirtualMachineManagerImplTest {
         when(vmInstanceMock.getHostId()).thenReturn(hostMockId);
         doThrow(new OperationTimedoutException(null, hostMockId, 123L, 60, false)).when(agentManagerMock).send(anyLong(), any(UnmanageInstanceCommand.class));
         CloudRuntimeException exception = assertThrows(CloudRuntimeException.class, () -> virtualMachineManagerImpl.persistDomainForKVM(vmInstanceMock, null));
-        assertEquals("Failed to send command to persist domain XML for Instance: " + vmName + " on host ID: " + hostMockId, exception.getMessage());
+        assertEquals("vm.unmanage.kvm.command.failed", exception.getMessageKey());
     }
 
     @Test(expected = CloudRuntimeException.class)
@@ -2880,5 +2882,30 @@ public class VirtualMachineManagerImplTest {
         work = VmWorkSerializer.deserialize(VmWorkStop.class, VmWorkSerializer.serialize(new VmWorkStop(base, true)));
         assertTrue(work.isCleanup());
         assertFalse(work.isReleaseOnlyIfHostIsGone());
+    }
+
+    @Test
+    public void isVmRunningOnReportsAPoweredOnVmOnTheHost() throws Exception {
+        when(vmInstanceMock.getInstanceName()).thenReturn("i-2-3-VM");
+        when(agentManagerMock.send(eq(2L), any(CheckVirtualMachineCommand.class)))
+                .thenReturn(new CheckVirtualMachineAnswer(new CheckVirtualMachineCommand("i-2-3-VM"), VirtualMachine.PowerState.PowerOn, 1));
+        assertTrue(virtualMachineManagerImpl.isVmRunningOn(vmInstanceMock, 2L));
+
+        when(agentManagerMock.send(eq(2L), any(CheckVirtualMachineCommand.class)))
+                .thenReturn(new CheckVirtualMachineAnswer(new CheckVirtualMachineCommand("i-2-3-VM"), VirtualMachine.PowerState.PowerOff, 0));
+        assertFalse(virtualMachineManagerImpl.isVmRunningOn(vmInstanceMock, 2L));
+
+        when(agentManagerMock.send(eq(2L), any(CheckVirtualMachineCommand.class))).thenThrow(new AgentUnavailableException(2L));
+        assertFalse(virtualMachineManagerImpl.isVmRunningOn(vmInstanceMock, 2L));
+    }
+
+    @Test
+    public void checkVmOnHostAfterMigrationRepeatsTheCheckRefusedByALateCancel() throws Exception {
+        // the cancel's one refused command landed on the post-migration check: the VM has moved, the check is asked again
+        doThrow(OperationCancelledException.updateCmdsNotSent(new Command[] {new CheckVirtualMachineCommand("i-2-3-VM")}, 2L, 42L))
+                .doReturn(true).when(virtualMachineManagerImpl).checkVmOnHost(vmInstanceMock, 2L);
+
+        assertTrue(virtualMachineManagerImpl.checkVmOnHostAfterMigration(vmInstanceMock, 2L));
+        verify(virtualMachineManagerImpl, times(2)).checkVmOnHost(vmInstanceMock, 2L);
     }
 }
