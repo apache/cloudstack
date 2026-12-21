@@ -5245,8 +5245,8 @@ public class UserVmManagerImplTest {
                 com.cloud.storage.Storage.ProvisioningType.THIN, 10L, null, null, null);
         UserVmVO restoreVm = Mockito.mock(UserVmVO.class);
         Map<String, String> details = new HashMap<>();
-        details.put(ApiConstants.MIN_IOPS, "500");
-        details.put(ApiConstants.MAX_IOPS, "2000");
+        details.put(VmDetailConstants.MIN_IOPS, "500");
+        details.put(VmDetailConstants.MAX_IOPS, "2000");
 
         userVmManagerImpl.getRootVolumeSizeForVmRestore(volume, null, restoreVm, null, details, true);
 
