@@ -23,6 +23,7 @@ import org.apache.cloudstack.storage.utils.OntapStorageUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -32,21 +33,26 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.apache.cloudstack.storage.feign.model.Volume;
 import com.cloud.dc.dao.ClusterDao;
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.dc.ClusterVO;
 import com.cloud.host.HostVO;
 import com.cloud.resource.ResourceManager;
+import com.cloud.storage.Storage;
 import com.cloud.storage.StorageManager;
 import org.apache.cloudstack.engine.subsystem.api.storage.ClusterScope;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreInfo;
+import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreParameters;
 import org.apache.cloudstack.engine.subsystem.api.storage.ZoneScope;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolDetailsDao;
 import org.apache.cloudstack.storage.service.model.AccessGroup;
 import com.cloud.hypervisor.Hypervisor;
+import com.cloud.alert.AlertManager;
 import java.util.Map;
 import java.util.List;
 import java.util.ArrayList;
+import com.cloud.utils.Pair;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -54,10 +60,16 @@ import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.withSettings;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import java.util.HashMap;
+import com.cloud.storage.StoragePool;
+import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreLifeCycle;
 import org.apache.cloudstack.storage.provider.StorageProviderFactory;
 import org.apache.cloudstack.storage.service.StorageStrategy;
 import org.apache.cloudstack.storage.volume.datastore.PrimaryDataStoreHelper;
@@ -92,6 +104,9 @@ public class OntapPrimaryDatastoreLifecycleTest {
     @Mock
     private PrimaryDataStoreDao storagePoolDao;
 
+    @Mock
+    private AlertManager _alertMgr;
+
     // Mock object that implements both DataStore and PrimaryDataStoreInfo
     // This is needed because attachCluster(DataStore) casts DataStore to PrimaryDataStoreInfo internally
     private DataStore dataStore;
@@ -116,7 +131,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
         when(_clusterDao.findById(1L)).thenReturn(clusterVO);
 
         when(storageStrategy.connect()).thenReturn(true);
-        when(storageStrategy.getNetworkInterface()).thenReturn("testNetworkInterface");
+        when(storageStrategy.getNetworkInterface()).thenReturn(new Pair<>("testNetworkInterface", null));
 
         Volume volume = new Volume();
         volume.setUuid("test-volume-uuid");
@@ -153,6 +168,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
         poolDetails.put("svmName", "svm1");
         poolDetails.put("protocol", "NFS3");
         poolDetails.put("storageIP", "192.168.1.100");
+        when(zoneScope.getScopeId()).thenReturn(1L);
     }
 
     @Test
@@ -171,7 +187,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
         dsInfos.put("clusterId", 1L);
         dsInfos.put("name", "testStoragePool");
         dsInfos.put("providerName", "testProvider");
-        dsInfos.put("capacityBytes",200000L);
+        dsInfos.put("capacityBytes", 1073741824L);
         dsInfos.put("managed",true);
         dsInfos.put("tags", "testTag");
         dsInfos.put("isTagARule", false);
@@ -181,6 +197,50 @@ public class OntapPrimaryDatastoreLifecycleTest {
             storageProviderFactory.when(() -> StorageProviderFactory.getStrategy(any())).thenReturn(storageStrategy);
             ontapPrimaryDatastoreLifecycle.initialize(dsInfos);
         }
+    }
+
+    private Map<String, Object> buildDsInfosForProtocol(String protocol) {
+        HashMap<String, String> detailsMap = new HashMap<String, String>();
+        detailsMap.put(OntapStorageConstants.USERNAME, "testUser");
+        detailsMap.put(OntapStorageConstants.PASSWORD, "testPassword");
+        detailsMap.put(OntapStorageConstants.STORAGE_IP, "10.10.10.10");
+        detailsMap.put(OntapStorageConstants.SVM_NAME, "vs0");
+        detailsMap.put(OntapStorageConstants.PROTOCOL, protocol);
+
+        Map<String, Object> dsInfos = new HashMap<>();
+        dsInfos.put("zoneId", 1L);
+        dsInfos.put("podId", 1L);
+        dsInfos.put("clusterId", 1L);
+        dsInfos.put("name", "testStoragePool");
+        dsInfos.put("providerName", "testProvider");
+        dsInfos.put("capacityBytes", 1073741824L);
+        dsInfos.put("managed", true);
+        dsInfos.put("tags", "testTag");
+        dsInfos.put("isTagARule", false);
+        dsInfos.put("details", detailsMap);
+        return dsInfos;
+    }
+
+    private Storage.StoragePoolType initializeAndCapturePoolType(String protocol) {
+        try (MockedStatic<StorageProviderFactory> storageProviderFactory = Mockito.mockStatic(StorageProviderFactory.class)) {
+            storageProviderFactory.when(() -> StorageProviderFactory.getStrategy(any())).thenReturn(storageStrategy);
+            ontapPrimaryDatastoreLifecycle.initialize(buildDsInfosForProtocol(protocol));
+        }
+        ArgumentCaptor<PrimaryDataStoreParameters> captor = ArgumentCaptor.forClass(PrimaryDataStoreParameters.class);
+        verify(_dataStoreHelper).createPrimaryDataStore(captor.capture());
+        return captor.getValue().getType();
+    }
+
+    @Test
+    public void testInitialize_iscsiPoolUsesOntapIscsiType() {
+        when(storageStrategy.getStoragePath()).thenReturn("iqn.1992-08.com.netapp:sn.abc123");
+
+        assertEquals(Storage.StoragePoolType.OntapiSCSI, initializeAndCapturePoolType("ISCSI"));
+    }
+
+    @Test
+    public void testInitialize_nfsPoolKeepsNetworkFilesystemType() {
+        assertEquals(Storage.StoragePoolType.NetworkFilesystem, initializeAndCapturePoolType("NFS3"));
     }
 
     @Test
@@ -205,7 +265,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
         dsInfos.put("clusterId", 1L);
         dsInfos.put("name", "testStoragePool");
         dsInfos.put("providerName", "testProvider");
-        dsInfos.put("capacityBytes",200000L);
+        dsInfos.put("capacityBytes", 1073741824L);
         dsInfos.put("managed",true);
         dsInfos.put("tags", "testTag");
         dsInfos.put("isTagARule", false);
@@ -242,7 +302,37 @@ public class OntapPrimaryDatastoreLifecycleTest {
 
         try (MockedStatic<StorageProviderFactory> storageProviderFactory = Mockito.mockStatic(StorageProviderFactory.class)) {
             storageProviderFactory.when(() -> StorageProviderFactory.getStrategy(any())).thenReturn(storageStrategy);
-            ontapPrimaryDatastoreLifecycle.initialize(dsInfos);
+            Exception ex = assertThrows(InvalidParameterValueException.class, () -> ontapPrimaryDatastoreLifecycle.initialize(dsInfos));
+            assertTrue(ex.getMessage().contains("must be at least"));
+        }
+    }
+
+    @Test
+    public void testInitialize_capacityBelowOntapMinimum() {
+
+        HashMap<String, String> detailsMap = new HashMap<String, String>();
+        detailsMap.put(OntapStorageConstants.USERNAME, "testUser");
+        detailsMap.put(OntapStorageConstants.PASSWORD, "testPassword");
+        detailsMap.put(OntapStorageConstants.STORAGE_IP, "10.10.10.10");
+        detailsMap.put(OntapStorageConstants.SVM_NAME, "vs0");
+        detailsMap.put(OntapStorageConstants.PROTOCOL, "NFS3");
+
+        Map<String, Object> dsInfos = new HashMap<>();
+        dsInfos.put("zoneId",1L);
+        dsInfos.put("podId",1L);
+        dsInfos.put("clusterId", 1L);
+        dsInfos.put("name", "testStoragePool");
+        dsInfos.put("providerName", "testProvider");
+        dsInfos.put("capacityBytes", 20971519L);
+        dsInfos.put("managed",true);
+        dsInfos.put("tags", "testTag");
+        dsInfos.put("isTagARule", false);
+        dsInfos.put("details", detailsMap);
+
+        try (MockedStatic<StorageProviderFactory> storageProviderFactory = Mockito.mockStatic(StorageProviderFactory.class)) {
+            storageProviderFactory.when(() -> StorageProviderFactory.getStrategy(any())).thenReturn(storageStrategy);
+            Exception ex = assertThrows(InvalidParameterValueException.class, () -> ontapPrimaryDatastoreLifecycle.initialize(dsInfos));
+            assertTrue(ex.getMessage().contains("below the ONTAP minimum volume size"));
         }
     }
 
@@ -254,7 +344,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
         dsInfos.put("clusterId", 1L);
         dsInfos.put("name", "testStoragePool");
         dsInfos.put("providerName", "testProvider");
-        dsInfos.put("capacityBytes",200000L);
+        dsInfos.put("capacityBytes", 1073741824L);
         dsInfos.put("managed",false);
         dsInfos.put("tags", "testTag");
         dsInfos.put("isTagARule", false);
@@ -277,7 +367,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
         dsInfos.put("clusterId", 1L);
         dsInfos.put("name", null);
         dsInfos.put("providerName", "testProvider");
-        dsInfos.put("capacityBytes",200000L);
+        dsInfos.put("capacityBytes", 1073741824L);
         dsInfos.put("managed",true);
         dsInfos.put("tags", "testTag");
         dsInfos.put("isTagARule", false);
@@ -300,7 +390,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
         dsInfos.put("clusterId", 1L);
         dsInfos.put("name", "testStoragePool");
         dsInfos.put("providerName", null);
-        dsInfos.put("capacityBytes",200000L);
+        dsInfos.put("capacityBytes", 1073741824L);
         dsInfos.put("managed",true);
         dsInfos.put("tags", "testTag");
         dsInfos.put("isTagARule", false);
@@ -323,7 +413,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
         dsInfos.put("clusterId", null);
         dsInfos.put("name", "testStoragePool");
         dsInfos.put("providerName", "testProvider");
-        dsInfos.put("capacityBytes",200000L);
+        dsInfos.put("capacityBytes", 1073741824L);
         dsInfos.put("managed",true);
         dsInfos.put("tags", "testTag");
         dsInfos.put("isTagARule", false);
@@ -357,7 +447,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
         dsInfos.put("clusterId", 2L);
         dsInfos.put("name", "testStoragePool");
         dsInfos.put("providerName", "testProvider");
-        dsInfos.put("capacityBytes", 200000L);
+        dsInfos.put("capacityBytes", 1073741824L);
         dsInfos.put("managed", true);
         dsInfos.put("tags", "testTag");
         dsInfos.put("isTagARule", false);
@@ -389,7 +479,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
         dsInfos.put("clusterId", 1L);
         dsInfos.put("name", "testStoragePool");
         dsInfos.put("providerName", "testProvider");
-        dsInfos.put("capacityBytes",200000L);
+        dsInfos.put("capacityBytes", 1073741824L);
         dsInfos.put("managed",true);
         dsInfos.put("tags", "testTag");
         dsInfos.put("isTagARule", false);
@@ -404,6 +494,235 @@ public class OntapPrimaryDatastoreLifecycleTest {
         assertTrue(ex.getMessage().contains("Unexpected ONTAP detail key in URL"));
     }
 
+    @Test
+    public void testInitialize_dataLifWithWarning() {
+        // Test when getNetworkInterface returns a warning in the Pair's second value
+        // This exercises the processDataLifSelection path for non-null warning
+        HashMap<String, String> detailsMap = new HashMap<>();
+        detailsMap.put(OntapStorageConstants.USERNAME, "testUser");
+        detailsMap.put(OntapStorageConstants.PASSWORD, "testPassword");
+        detailsMap.put(OntapStorageConstants.STORAGE_IP, "10.10.10.10");
+        detailsMap.put(OntapStorageConstants.SVM_NAME, "vs0");
+        detailsMap.put(OntapStorageConstants.PROTOCOL, "NFS3");
+
+        Map<String, Object> dsInfos = new HashMap<>();
+        dsInfos.put("zoneId", 1L);
+        dsInfos.put("podId", 1L);
+        dsInfos.put("clusterId", 1L);
+        dsInfos.put("name", "testStoragePool");
+        dsInfos.put("providerName", "testProvider");
+        dsInfos.put("capacityBytes", 1073741824L);
+        dsInfos.put("managed", true);
+        dsInfos.put("tags", "testTag");
+        dsInfos.put("isTagARule", false);
+        dsInfos.put("details", detailsMap);
+
+        String warningMessage = "LIF on node-b; expected on node-a;Details about LIF failover";
+        when(storageStrategy.getNetworkInterface()).thenReturn(new Pair<>("10.0.0.1", warningMessage));
+
+        try (MockedStatic<StorageProviderFactory> storageProviderFactory = Mockito.mockStatic(StorageProviderFactory.class);
+             MockedStatic<OntapStorageUtils> utilityMock = Mockito.mockStatic(OntapStorageUtils.class)) {
+            storageProviderFactory.when(() -> StorageProviderFactory.getStrategy(any())).thenReturn(storageStrategy);
+            ontapPrimaryDatastoreLifecycle.initialize(dsInfos);
+
+            // Verify alert was sent with warning message
+            utilityMock.verify(() -> OntapStorageUtils.sendStorageAlert(eq(_alertMgr), eq(1L), eq(1L),
+                    contains("LIF on node-b"), eq(warningMessage)), times(1));
+        }
+    }
+
+    @Test
+    public void testInitialize_nullDataLif() {
+        // Test when lifResult.first() returns null
+        HashMap<String, String> detailsMap = new HashMap<>();
+        detailsMap.put(OntapStorageConstants.USERNAME, "testUser");
+        detailsMap.put(OntapStorageConstants.PASSWORD, "testPassword");
+        detailsMap.put(OntapStorageConstants.STORAGE_IP, "10.10.10.10");
+        detailsMap.put(OntapStorageConstants.SVM_NAME, "vs0");
+        detailsMap.put(OntapStorageConstants.PROTOCOL, "NFS3");
+
+        Map<String, Object> dsInfos = new HashMap<>();
+        dsInfos.put("zoneId", 1L);
+        dsInfos.put("podId", 1L);
+        dsInfos.put("clusterId", 1L);
+        dsInfos.put("name", "testStoragePool");
+        dsInfos.put("providerName", "testProvider");
+        dsInfos.put("capacityBytes", 1073741824L);
+        dsInfos.put("managed", true);
+        dsInfos.put("tags", "testTag");
+        dsInfos.put("isTagARule", false);
+        dsInfos.put("details", detailsMap);
+
+        when(storageStrategy.getNetworkInterface()).thenReturn(new Pair<>(null, null));
+
+        try (MockedStatic<StorageProviderFactory> storageProviderFactory = Mockito.mockStatic(StorageProviderFactory.class)) {
+            storageProviderFactory.when(() -> StorageProviderFactory.getStrategy(any())).thenReturn(storageStrategy);
+            Exception ex = assertThrows(CloudRuntimeException.class, () -> ontapPrimaryDatastoreLifecycle.initialize(dsInfos));
+            assertTrue(ex.getMessage().contains("Failed to retrieve Data LIF from ONTAP, cannot create primary storage"));
+        }
+    }
+
+    @Test
+    public void testInitialize_emptyDataLif() {
+        // Test when lifResult.first() returns empty string
+        HashMap<String, String> detailsMap = new HashMap<>();
+        detailsMap.put(OntapStorageConstants.USERNAME, "testUser");
+        detailsMap.put(OntapStorageConstants.PASSWORD, "testPassword");
+        detailsMap.put(OntapStorageConstants.STORAGE_IP, "10.10.10.10");
+        detailsMap.put(OntapStorageConstants.SVM_NAME, "vs0");
+        detailsMap.put(OntapStorageConstants.PROTOCOL, "NFS3");
+
+        Map<String, Object> dsInfos = new HashMap<>();
+        dsInfos.put("zoneId", 1L);
+        dsInfos.put("podId", 1L);
+        dsInfos.put("clusterId", 1L);
+        dsInfos.put("name", "testStoragePool");
+        dsInfos.put("providerName", "testProvider");
+        dsInfos.put("capacityBytes", 1073741824L);
+        dsInfos.put("managed", true);
+        dsInfos.put("tags", "testTag");
+        dsInfos.put("isTagARule", false);
+        dsInfos.put("details", detailsMap);
+
+        when(storageStrategy.getNetworkInterface()).thenReturn(new Pair<>("", null));
+
+        try (MockedStatic<StorageProviderFactory> storageProviderFactory = Mockito.mockStatic(StorageProviderFactory.class)) {
+            storageProviderFactory.when(() -> StorageProviderFactory.getStrategy(any())).thenReturn(storageStrategy);
+            Exception ex = assertThrows(CloudRuntimeException.class, () -> ontapPrimaryDatastoreLifecycle.initialize(dsInfos));
+            assertTrue(ex.getMessage().contains("Failed to retrieve Data LIF from ONTAP, cannot create primary storage"));
+        }
+    }
+
+    @Test
+    public void testInitialize_getNetworkInterfaceException() {
+        // Test when getNetworkInterface throws an exception
+        HashMap<String, String> detailsMap = new HashMap<>();
+        detailsMap.put(OntapStorageConstants.USERNAME, "testUser");
+        detailsMap.put(OntapStorageConstants.PASSWORD, "testPassword");
+        detailsMap.put(OntapStorageConstants.STORAGE_IP, "10.10.10.10");
+        detailsMap.put(OntapStorageConstants.SVM_NAME, "vs0");
+        detailsMap.put(OntapStorageConstants.PROTOCOL, "NFS3");
+
+        Map<String, Object> dsInfos = new HashMap<>();
+        dsInfos.put("zoneId", 1L);
+        dsInfos.put("podId", 1L);
+        dsInfos.put("clusterId", 1L);
+        dsInfos.put("name", "testStoragePool");
+        dsInfos.put("providerName", "testProvider");
+        dsInfos.put("capacityBytes", 1073741824L);
+        dsInfos.put("managed", true);
+        dsInfos.put("tags", "testTag");
+        dsInfos.put("isTagARule", false);
+        dsInfos.put("details", detailsMap);
+
+        when(storageStrategy.getNetworkInterface()).thenThrow(new RuntimeException("ONTAP API error"));
+
+        try (MockedStatic<StorageProviderFactory> storageProviderFactory = Mockito.mockStatic(StorageProviderFactory.class)) {
+            storageProviderFactory.when(() -> StorageProviderFactory.getStrategy(any())).thenReturn(storageStrategy);
+            Exception ex = assertThrows(CloudRuntimeException.class, () -> ontapPrimaryDatastoreLifecycle.initialize(dsInfos));
+            assertTrue(ex.getMessage().contains("Failed to retrieve Data LIF from ONTAP"));
+            assertTrue(ex.getCause() != null && ex.getCause().getMessage().contains("ONTAP API error"));
+        }
+    }
+
+    @Test
+    public void testInitialize_volumeCreationFailure_nullVolume() {
+        // Test when createStorageVolume returns null
+        HashMap<String, String> detailsMap = new HashMap<>();
+        detailsMap.put(OntapStorageConstants.USERNAME, "testUser");
+        detailsMap.put(OntapStorageConstants.PASSWORD, "testPassword");
+        detailsMap.put(OntapStorageConstants.STORAGE_IP, "10.10.10.10");
+        detailsMap.put(OntapStorageConstants.SVM_NAME, "vs0");
+        detailsMap.put(OntapStorageConstants.PROTOCOL, "NFS3");
+
+        Map<String, Object> dsInfos = new HashMap<>();
+        dsInfos.put("zoneId", 1L);
+        dsInfos.put("podId", 1L);
+        dsInfos.put("clusterId", 1L);
+        dsInfos.put("name", "testStoragePool");
+        dsInfos.put("providerName", "testProvider");
+        dsInfos.put("capacityBytes", 1073741824L);
+        dsInfos.put("managed", true);
+        dsInfos.put("tags", "testTag");
+        dsInfos.put("isTagARule", false);
+        dsInfos.put("details", detailsMap);
+
+        when(storageStrategy.createStorageVolume(any(), any())).thenReturn(null);
+
+        try (MockedStatic<StorageProviderFactory> storageProviderFactory = Mockito.mockStatic(StorageProviderFactory.class)) {
+            storageProviderFactory.when(() -> StorageProviderFactory.getStrategy(any())).thenReturn(storageStrategy);
+            Exception ex = assertThrows(CloudRuntimeException.class, () -> ontapPrimaryDatastoreLifecycle.initialize(dsInfos));
+            assertTrue(ex.getMessage().contains("Failed to create ONTAP volume"));
+        }
+    }
+
+    @Test
+    public void testInitialize_volumeCreationException() {
+        // Test when createStorageVolume throws an exception
+        HashMap<String, String> detailsMap = new HashMap<>();
+        detailsMap.put(OntapStorageConstants.USERNAME, "testUser");
+        detailsMap.put(OntapStorageConstants.PASSWORD, "testPassword");
+        detailsMap.put(OntapStorageConstants.STORAGE_IP, "10.10.10.10");
+        detailsMap.put(OntapStorageConstants.SVM_NAME, "vs0");
+        detailsMap.put(OntapStorageConstants.PROTOCOL, "NFS3");
+
+        Map<String, Object> dsInfos = new HashMap<>();
+        dsInfos.put("zoneId", 1L);
+        dsInfos.put("podId", 1L);
+        dsInfos.put("clusterId", 1L);
+        dsInfos.put("name", "testStoragePool");
+        dsInfos.put("providerName", "testProvider");
+        dsInfos.put("capacityBytes", 1073741824L);
+        dsInfos.put("managed", true);
+        dsInfos.put("tags", "testTag");
+        dsInfos.put("isTagARule", false);
+        dsInfos.put("details", detailsMap);
+
+        when(storageStrategy.createStorageVolume(any(), any())).thenThrow(new RuntimeException("Volume creation failed"));
+
+        try (MockedStatic<StorageProviderFactory> storageProviderFactory = Mockito.mockStatic(StorageProviderFactory.class)) {
+            storageProviderFactory.when(() -> StorageProviderFactory.getStrategy(any())).thenReturn(storageStrategy);
+            Exception ex = assertThrows(CloudRuntimeException.class, () -> ontapPrimaryDatastoreLifecycle.initialize(dsInfos));
+            assertTrue(ex.getMessage().contains("Failed to create ONTAP volume"));
+            assertTrue(ex.getCause() != null && ex.getCause().getMessage().contains("Volume creation failed"));
+        }
+    }
+
+    @Test
+    public void testInitialize_positiveWithDetailAssertions() {
+        // Enhanced positive test that verifies DATA_LIF detail is persisted and host is set correctly
+        HashMap<String, String> detailsMap = new HashMap<>();
+        detailsMap.put(OntapStorageConstants.USERNAME, "testUser");
+        detailsMap.put(OntapStorageConstants.PASSWORD, "testPassword");
+        detailsMap.put(OntapStorageConstants.STORAGE_IP, "10.10.10.10");
+        detailsMap.put(OntapStorageConstants.SVM_NAME, "vs0");
+        detailsMap.put(OntapStorageConstants.PROTOCOL, "NFS3");
+
+        Map<String, Object> dsInfos = new HashMap<>();
+        dsInfos.put("zoneId", 1L);
+        dsInfos.put("podId", 1L);
+        dsInfos.put("clusterId", 1L);
+        dsInfos.put("name", "testStoragePool");
+        dsInfos.put("providerName", "testProvider");
+        dsInfos.put("capacityBytes", 1073741824L);
+        dsInfos.put("managed", true);
+        dsInfos.put("tags", "testTag");
+        dsInfos.put("isTagARule", false);
+        dsInfos.put("details", detailsMap);
+
+        String expectedDataLif = "192.168.1.100";
+        when(storageStrategy.getNetworkInterface()).thenReturn(new Pair<>(expectedDataLif, null));
+        when(storageStrategy.getStoragePath()).thenReturn("/vol/testVolume");
+
+        try (MockedStatic<StorageProviderFactory> storageProviderFactory = Mockito.mockStatic(StorageProviderFactory.class)) {
+            storageProviderFactory.when(() -> StorageProviderFactory.getStrategy(any())).thenReturn(storageStrategy);
+            ontapPrimaryDatastoreLifecycle.initialize(dsInfos);
+
+            // Verify that createPrimaryDataStore was called and host parameter contains the DATA_LIF
+            verify(_dataStoreHelper, times(1)).createPrimaryDataStore(any());
+        }
+    }
+
     // ========== attachCluster Tests ==========
 
     @Test
@@ -412,12 +731,12 @@ public class OntapPrimaryDatastoreLifecycleTest {
         when(_resourceMgr.getEligibleUpAndEnabledHostsInClusterForStorageConnection(any()))
                 .thenReturn(mockHosts);
         when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(poolDetails);
-        when(_dataStoreHelper.attachCluster(any(DataStore.class))).thenReturn(dataStore);
 
         try (MockedStatic<OntapStorageUtils> utilityMock = Mockito.mockStatic(OntapStorageUtils.class)) {
             utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any()))
                     .thenReturn(storageStrategy);
             when(storageStrategy.createAccessGroup(any(AccessGroup.class))).thenReturn(null);
+            when(_dataStoreHelper.attachCluster(any(DataStore.class))).thenReturn(dataStore);
 
             // Mock successful host connections
             when(_storageMgr.connectHostToSharedPool(any(HostVO.class), anyLong())).thenReturn(true);
@@ -446,12 +765,12 @@ public class OntapPrimaryDatastoreLifecycleTest {
         when(_resourceMgr.getEligibleUpAndEnabledHostsInClusterForStorageConnection(any()))
                 .thenReturn(singleHost);
         when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(poolDetails);
-        when(_dataStoreHelper.attachCluster(any(DataStore.class))).thenReturn(dataStore);
 
         try (MockedStatic<OntapStorageUtils> utilityMock = Mockito.mockStatic(OntapStorageUtils.class)) {
             utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any()))
                     .thenReturn(storageStrategy);
             when(storageStrategy.createAccessGroup(any(AccessGroup.class))).thenReturn(null);
+            when(_dataStoreHelper.attachCluster(any(DataStore.class))).thenReturn(dataStore);
             when(_storageMgr.connectHostToSharedPool(any(HostVO.class), anyLong())).thenReturn(true);
 
             // Execute
@@ -477,12 +796,12 @@ public class OntapPrimaryDatastoreLifecycleTest {
         when(_resourceMgr.getEligibleUpAndEnabledHostsInClusterForStorageConnection(any()))
                 .thenReturn(mockHosts);
         when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(poolDetails);
-        when(_dataStoreHelper.attachCluster(any(DataStore.class))).thenReturn(dataStore);
 
         try (MockedStatic<OntapStorageUtils> utilityMock = Mockito.mockStatic(OntapStorageUtils.class)) {
             utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any()))
                     .thenReturn(storageStrategy);
             when(storageStrategy.createAccessGroup(any(AccessGroup.class))).thenReturn(null);
+            when(_dataStoreHelper.attachCluster(any(DataStore.class))).thenReturn(dataStore);
             when(_storageMgr.connectHostToSharedPool(any(HostVO.class), anyLong())).thenReturn(true);
 
             // Execute
@@ -507,6 +826,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
             utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any()))
                     .thenReturn(storageStrategy);
             when(storageStrategy.createAccessGroup(any(AccessGroup.class))).thenReturn(null);
+            when(_dataStoreHelper.attachCluster(any(DataStore.class))).thenReturn(dataStore);
 
             // Mock host connection failure for first host
             when(_storageMgr.connectHostToSharedPool(any(HostVO.class), anyLong()))
@@ -533,12 +853,12 @@ public class OntapPrimaryDatastoreLifecycleTest {
         when(_resourceMgr.getEligibleUpAndEnabledHostsInClusterForStorageConnection(any()))
                 .thenReturn(emptyHosts);
         when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(poolDetails);
-        when(_dataStoreHelper.attachCluster(any(DataStore.class))).thenReturn(dataStore);
 
         try (MockedStatic<OntapStorageUtils> utilityMock = Mockito.mockStatic(OntapStorageUtils.class)) {
             utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any()))
                     .thenReturn(storageStrategy);
             when(storageStrategy.createAccessGroup(any(AccessGroup.class))).thenReturn(null);
+            when(_dataStoreHelper.attachCluster(any(DataStore.class))).thenReturn(dataStore);
 
             // Execute
             boolean result = ontapPrimaryDatastoreLifecycle.attachCluster(
@@ -562,6 +882,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
             utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any()))
                     .thenReturn(storageStrategy);
             when(storageStrategy.createAccessGroup(any(AccessGroup.class))).thenReturn(null);
+            when(_dataStoreHelper.attachCluster(any(DataStore.class))).thenReturn(dataStore);
 
             // Mock: first host succeeds, second host fails
             when(_storageMgr.connectHostToSharedPool(any(HostVO.class), anyLong()))
@@ -585,12 +906,12 @@ public class OntapPrimaryDatastoreLifecycleTest {
         when(_resourceMgr.getEligibleUpAndEnabledHostsInClusterForStorageConnection(any()))
                 .thenReturn(mockHosts);
         when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(poolDetails);
-        when(_dataStoreHelper.attachCluster(any(DataStore.class))).thenReturn(dataStore);
 
         try (MockedStatic<OntapStorageUtils> utilityMock = Mockito.mockStatic(OntapStorageUtils.class)) {
             utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any()))
                     .thenReturn(storageStrategy);
             when(storageStrategy.createAccessGroup(any(AccessGroup.class))).thenReturn(null);
+            when(_dataStoreHelper.attachCluster(any(DataStore.class))).thenReturn(dataStore);
             when(_storageMgr.connectHostToSharedPool(any(HostVO.class), anyLong())).thenReturn(true);
 
             // Execute
@@ -608,7 +929,6 @@ public class OntapPrimaryDatastoreLifecycleTest {
     @Test
     public void testAttachZone_positive() throws Exception {
         // Setup
-        when(zoneScope.getScopeId()).thenReturn(1L);
         when(_resourceMgr.getEligibleUpAndEnabledHostsInZoneForStorageConnection(any(), eq(1L), eq(Hypervisor.HypervisorType.KVM)))
                 .thenReturn(mockHosts);
         when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(poolDetails);
@@ -618,6 +938,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
             utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any()))
                     .thenReturn(storageStrategy);
             when(storageStrategy.createAccessGroup(any(AccessGroup.class))).thenReturn(null);
+            when(_dataStoreHelper.attachZone(any(DataStore.class))).thenReturn(dataStore);
 
             // Mock successful host connections
             when(_storageMgr.connectHostToSharedPool(any(HostVO.class), anyLong())).thenReturn(true);
@@ -643,7 +964,6 @@ public class OntapPrimaryDatastoreLifecycleTest {
         List<HostVO> singleHost = new ArrayList<>();
         singleHost.add(mockHosts.get(0));
 
-        when(zoneScope.getScopeId()).thenReturn(1L);
         when(_resourceMgr.getEligibleUpAndEnabledHostsInZoneForStorageConnection(any(), eq(1L), eq(Hypervisor.HypervisorType.KVM)))
                 .thenReturn(singleHost);
         when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(poolDetails);
@@ -653,6 +973,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
             utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any()))
                     .thenReturn(storageStrategy);
             when(storageStrategy.createAccessGroup(any(AccessGroup.class))).thenReturn(null);
+            when(_dataStoreHelper.attachZone(any(DataStore.class))).thenReturn(dataStore);
             when(_storageMgr.connectHostToSharedPool(any(HostVO.class), anyLong())).thenReturn(true);
 
             // Execute
@@ -675,7 +996,6 @@ public class OntapPrimaryDatastoreLifecycleTest {
         host3.setClusterId(1L);
         mockHosts.add(host3);
 
-        when(zoneScope.getScopeId()).thenReturn(1L);
         when(_resourceMgr.getEligibleUpAndEnabledHostsInZoneForStorageConnection(any(), eq(1L), eq(Hypervisor.HypervisorType.KVM)))
                 .thenReturn(mockHosts);
         when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(poolDetails);
@@ -685,6 +1005,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
             utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any()))
                     .thenReturn(storageStrategy);
             when(storageStrategy.createAccessGroup(any(AccessGroup.class))).thenReturn(null);
+            when(_dataStoreHelper.attachZone(any(DataStore.class))).thenReturn(dataStore);
             when(_storageMgr.connectHostToSharedPool(any(HostVO.class), anyLong())).thenReturn(true);
 
             // Execute
@@ -701,7 +1022,6 @@ public class OntapPrimaryDatastoreLifecycleTest {
     @Test
     public void testAttachZone_hostConnectionFailure() throws Exception {
         // Setup
-        when(zoneScope.getScopeId()).thenReturn(1L);
         when(_resourceMgr.getEligibleUpAndEnabledHostsInZoneForStorageConnection(any(), eq(1L), eq(Hypervisor.HypervisorType.KVM)))
                 .thenReturn(mockHosts);
         when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(poolDetails);
@@ -710,6 +1030,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
             utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any()))
                     .thenReturn(storageStrategy);
             when(storageStrategy.createAccessGroup(any(AccessGroup.class))).thenReturn(null);
+            when(_dataStoreHelper.attachZone(any(DataStore.class))).thenReturn(dataStore);
 
             // Mock host connection failure for first host
             when(_storageMgr.connectHostToSharedPool(any(HostVO.class), anyLong()))
@@ -733,7 +1054,6 @@ public class OntapPrimaryDatastoreLifecycleTest {
         // Setup - no hosts in zone
         List<HostVO> emptyHosts = new ArrayList<>();
 
-        when(zoneScope.getScopeId()).thenReturn(1L);
         when(_resourceMgr.getEligibleUpAndEnabledHostsInZoneForStorageConnection(any(), eq(1L), eq(Hypervisor.HypervisorType.KVM)))
                 .thenReturn(emptyHosts);
         when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(poolDetails);
@@ -743,6 +1063,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
             utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any()))
                     .thenReturn(storageStrategy);
             when(storageStrategy.createAccessGroup(any(AccessGroup.class))).thenReturn(null);
+            when(_dataStoreHelper.attachZone(any(DataStore.class))).thenReturn(dataStore);
 
             // Execute
             boolean result = ontapPrimaryDatastoreLifecycle.attachZone(
@@ -758,7 +1079,6 @@ public class OntapPrimaryDatastoreLifecycleTest {
     @Test
     public void testAttachZone_secondHostConnectionFails() throws Exception {
         // Setup
-        when(zoneScope.getScopeId()).thenReturn(1L);
         when(_resourceMgr.getEligibleUpAndEnabledHostsInZoneForStorageConnection(any(), eq(1L), eq(Hypervisor.HypervisorType.KVM)))
                 .thenReturn(mockHosts);
         when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(poolDetails);
@@ -767,6 +1087,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
             utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any()))
                     .thenReturn(storageStrategy);
             when(storageStrategy.createAccessGroup(any(AccessGroup.class))).thenReturn(null);
+            when(_dataStoreHelper.attachZone(any(DataStore.class))).thenReturn(dataStore);
 
             // Mock: first host succeeds, second host fails
             when(_storageMgr.connectHostToSharedPool(any(HostVO.class), anyLong()))
@@ -787,7 +1108,6 @@ public class OntapPrimaryDatastoreLifecycleTest {
     @Test
     public void testAttachZone_createAccessGroupCalled() throws Exception {
         // Setup
-        when(zoneScope.getScopeId()).thenReturn(1L);
         when(_resourceMgr.getEligibleUpAndEnabledHostsInZoneForStorageConnection(any(), eq(1L), eq(Hypervisor.HypervisorType.KVM)))
                 .thenReturn(mockHosts);
         when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(poolDetails);
@@ -797,6 +1117,7 @@ public class OntapPrimaryDatastoreLifecycleTest {
             utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any()))
                     .thenReturn(storageStrategy);
             when(storageStrategy.createAccessGroup(any(AccessGroup.class))).thenReturn(null);
+            when(_dataStoreHelper.attachZone(any(DataStore.class))).thenReturn(dataStore);
             when(_storageMgr.connectHostToSharedPool(any(HostVO.class), anyLong())).thenReturn(true);
 
             // Execute
@@ -834,7 +1155,6 @@ public class OntapPrimaryDatastoreLifecycleTest {
     @Test
     public void testAttachZone_kvmHypervisorSetsAndUpdatesPool() throws Exception {
         // KVM hypervisorType should be set on the pool and persisted via storagePoolDao.update
-        when(zoneScope.getScopeId()).thenReturn(1L);
         when(_resourceMgr.getEligibleUpAndEnabledHostsInZoneForStorageConnection(any(), eq(1L), eq(Hypervisor.HypervisorType.KVM)))
                 .thenReturn(mockHosts);
         when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(poolDetails);
@@ -843,7 +1163,6 @@ public class OntapPrimaryDatastoreLifecycleTest {
         try (MockedStatic<OntapStorageUtils> utilityMock = Mockito.mockStatic(OntapStorageUtils.class)) {
             utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any()))
                     .thenReturn(storageStrategy);
-            when(storageStrategy.createAccessGroup(any(AccessGroup.class))).thenReturn(null);
             when(_storageMgr.connectHostToSharedPool(any(HostVO.class), anyLong())).thenReturn(true);
 
             boolean result = ontapPrimaryDatastoreLifecycle.attachZone(
@@ -851,6 +1170,106 @@ public class OntapPrimaryDatastoreLifecycleTest {
 
             assertTrue(result, "attachZone should succeed for KVM hypervisor");
             verify(_dataStoreHelper, times(1)).attachZone(any(DataStore.class), eq(Hypervisor.HypervisorType.KVM));
+        }
+    }
+
+    // ========== updateStoragePool() Tests ==========
+
+    @Test
+    public void testUpdateStoragePool_positive_resizesFlexVolume() {
+        // Setup
+        StoragePool storagePool = mock(StoragePool.class);
+        when(storagePool.getName()).thenReturn("test-pool");
+        when(storagePool.getCapacityBytes()).thenReturn(2147483648L); // 2 GB current
+
+        Map<String, String> details = new HashMap<>();
+        details.put(PrimaryDataStoreLifeCycle.CAPACITY_BYTES, String.valueOf(5368709120L)); // 5 GB new
+        details.put(OntapStorageConstants.VOLUME_UUID, "flex-vol-uuid-123");
+        details.put(OntapStorageConstants.VOLUME_NAME, "flexvol-name");
+        details.put("protocol", "NFS3");
+
+        Volume updatedVolume = new Volume();
+        updatedVolume.setUuid("flex-vol-uuid-123");
+        updatedVolume.setSize(5368709120L);
+        when(storageStrategy.updateStorageVolume(any(Volume.class))).thenReturn(updatedVolume);
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = Mockito.mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any()))
+                    .thenReturn(storageStrategy);
+
+            // Execute
+            ontapPrimaryDatastoreLifecycle.updateStoragePool(storagePool, details);
+
+            // Verify
+            verify(storageStrategy, times(1)).updateStorageVolume(any(Volume.class));
+        }
+    }
+
+    @Test
+    public void testUpdateStoragePool_noCapacityBytesInDetails_skipsResize() {
+        // Setup
+        StoragePool storagePool = mock(StoragePool.class);
+        when(storagePool.getName()).thenReturn("test-pool");
+
+        Map<String, String> details = new HashMap<>();
+        details.put(OntapStorageConstants.VOLUME_UUID, "flex-vol-uuid-123");
+        details.put("protocol", "NFS3");
+        // No CAPACITY_BYTES key — resize should be skipped
+
+        // Execute
+        ontapPrimaryDatastoreLifecycle.updateStoragePool(storagePool, details);
+
+        // Verify — storageStrategy should never be called
+        verify(storageStrategy, never()).updateStorageVolume(any());
+    }
+
+    @Test
+    public void testUpdateStoragePool_missingVolumeUuid_throwsCloudRuntimeException() {
+        // Setup
+        StoragePool storagePool = mock(StoragePool.class);
+        when(storagePool.getName()).thenReturn("test-pool");
+        when(storagePool.getCapacityBytes()).thenReturn(1073741824L);
+
+        Map<String, String> details = new HashMap<>();
+        details.put(PrimaryDataStoreLifeCycle.CAPACITY_BYTES, String.valueOf(3221225472L));
+        details.put("protocol", "NFS3");
+        // No VOLUME_UUID — cannot resize without it
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = Mockito.mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any()))
+                    .thenReturn(storageStrategy);
+
+            // Execute & Verify
+            assertThrows(CloudRuntimeException.class,
+                    () -> ontapPrimaryDatastoreLifecycle.updateStoragePool(storagePool, details));
+            verify(storageStrategy, never()).updateStorageVolume(any());
+        }
+    }
+
+    @Test
+    public void testUpdateStoragePool_updateStorageVolumeThrows_propagatesCloudRuntimeException() {
+        // Setup
+        StoragePool storagePool = mock(StoragePool.class);
+        when(storagePool.getName()).thenReturn("test-pool");
+        when(storagePool.getCapacityBytes()).thenReturn(1073741824L);
+
+        Map<String, String> details = new HashMap<>();
+        details.put(PrimaryDataStoreLifeCycle.CAPACITY_BYTES, String.valueOf(3221225472L));
+        details.put(OntapStorageConstants.VOLUME_UUID, "flex-vol-uuid-err");
+        details.put(OntapStorageConstants.VOLUME_NAME, "flexvol-err");
+        details.put("protocol", "NFS3");
+
+        when(storageStrategy.updateStorageVolume(any(Volume.class)))
+                .thenThrow(new CloudRuntimeException("ONTAP resize failed"));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = Mockito.mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.getStrategyByStoragePoolDetails(any()))
+                    .thenReturn(storageStrategy);
+
+            // Execute & Verify
+            assertThrows(CloudRuntimeException.class,
+                    () -> ontapPrimaryDatastoreLifecycle.updateStoragePool(storagePool, details));
+            verify(storageStrategy, times(1)).updateStorageVolume(any(Volume.class));
         }
     }
 

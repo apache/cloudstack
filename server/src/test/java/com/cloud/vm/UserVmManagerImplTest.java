@@ -61,12 +61,15 @@ import java.util.Map;
 import java.util.TimeZone;
 import java.util.UUID;
 
+import com.cloud.utils.db.SearchCriteria;
+import com.cloud.vm.dao.InstanceGroupVMMapDao;
 import org.apache.cloudstack.acl.ControlledEntity;
 import org.apache.cloudstack.acl.SecurityChecker;
 import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.BaseCmd.HTTPMethod;
 import org.apache.cloudstack.api.command.admin.vm.AssignVMCmd;
+import org.apache.cloudstack.api.command.user.vm.BaseDeployVMCmd;
 import org.apache.cloudstack.api.command.user.vm.CreateVMFromBackupCmd;
 import org.apache.cloudstack.api.command.user.vm.DeployVMCmd;
 import org.apache.cloudstack.api.command.user.vm.DeployVnfApplianceCmd;
@@ -100,6 +103,9 @@ import org.apache.cloudstack.storage.datastore.db.TemplateDataStoreVO;
 import org.apache.cloudstack.storage.template.VnfTemplateManager;
 import org.apache.cloudstack.userdata.UserDataManager;
 import org.apache.cloudstack.vm.UnmanagedVMsManager;
+import org.apache.cloudstack.annotation.AnnotationService;
+import org.apache.cloudstack.annotation.dao.AnnotationDao;
+import org.apache.cloudstack.vm.bootgroup.InstanceBootGroupMembershipGuard;
 import org.apache.cloudstack.vm.lease.VMLeaseManager;
 import org.junit.After;
 import org.junit.Assert;
@@ -134,16 +140,21 @@ import com.cloud.exception.InsufficientAddressCapacityException;
 import com.cloud.exception.InsufficientCapacityException;
 import com.cloud.exception.InsufficientServerCapacityException;
 import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.exception.OperationTimedoutException;
 import com.cloud.exception.PermissionDeniedException;
 import com.cloud.exception.ResourceAllocationException;
 import com.cloud.exception.ResourceUnavailableException;
+import com.cloud.host.DetailVO;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
 import com.cloud.host.Status;
 import com.cloud.host.dao.HostDao;
+import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.network.Network;
+import com.cloud.network.Networks;
 import com.cloud.network.NetworkModel;
+import com.cloud.network.NetworkService;
 import com.cloud.network.as.AutoScaleManager;
 import com.cloud.network.dao.FirewallRulesDao;
 import com.cloud.network.dao.IPAddressDao;
@@ -156,6 +167,8 @@ import com.cloud.network.dao.PhysicalNetworkDao;
 import com.cloud.network.dao.PhysicalNetworkVO;
 import com.cloud.network.element.UserDataServiceProvider;
 import com.cloud.network.guru.NetworkGuru;
+import com.cloud.network.router.CommandSetupHelper;
+import com.cloud.network.router.NetworkHelper;
 import com.cloud.network.rules.FirewallRuleVO;
 import com.cloud.network.rules.PortForwardingRule;
 import com.cloud.network.rules.dao.PortForwardingRulesDao;
@@ -208,7 +221,11 @@ import com.cloud.utils.db.UUIDManager;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.exception.ExceptionProxyObject;
 import com.cloud.utils.fsm.NoTransitionException;
+import com.cloud.vm.dao.DomainRouterDao;
+import com.cloud.vm.dao.InstanceGroupDao;
 import com.cloud.vm.dao.NicDao;
+import com.cloud.vm.dao.NicNetworkMapDao;
+import com.cloud.vm.dao.NicNetworkMapVO;
 import com.cloud.vm.dao.UserVmDao;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.cloud.vm.snapshot.VMSnapshotVO;
@@ -240,7 +257,22 @@ public class UserVmManagerImplTest {
     protected NicDao nicDao;
 
     @Mock
+    private NicNetworkMapDao nicNetworkMapDao;
+
+    @Mock
+    private DomainRouterDao routerDao;
+
+    @Mock
+    private CommandSetupHelper commandSetupHelper;
+
+    @Mock
+    private NetworkHelper nwHelper;
+
+    @Mock
     private NetworkDao _networkDao;
+
+    @Mock
+    private NetworkService networkService;
 
     @Mock
     private NetworkOrchestrationService _networkMgr;
@@ -325,6 +357,9 @@ public class UserVmManagerImplTest {
 
     @Mock
     HostDao hostDao;
+
+    @Mock
+    private HostDetailsDao hostDetailsDao;
 
     @Mock
     private VolumeVO volumeVOMock;
@@ -471,6 +506,18 @@ public class UserVmManagerImplTest {
     private AutoScaleManager autoScaleManager;
 
     @Mock
+    private InstanceBootGroupMembershipGuard instanceBootGroupMembershipGuard;
+
+    @Mock
+    private InstanceGroupDao _vmGroupDao;
+
+    @Mock
+    private InstanceGroupVMMapDao _groupVMMapDao;
+
+    @Mock
+    private AnnotationDao annotationDao;
+
+    @Mock
     private UUIDManager uuidMgr;
 
 
@@ -559,6 +606,296 @@ public class UserVmManagerImplTest {
         }
     }
 
+    private NicVO mockNicWithId(long id) {
+        NicVO nic = Mockito.mock(NicVO.class);
+        Mockito.when(nic.getId()).thenReturn(id);
+        return nic;
+    }
+
+    @Test
+    public void syncNicNetworkAssociationDhcpEntriesIsNoOpForANicWithoutAssociations() {
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        NicVO nic = mockNicWithId(11L);
+
+        userVmManagerImpl.syncNicNetworkAssociationDhcpEntries(vm, nic);
+
+        Mockito.verify(_networkDao, Mockito.never()).findById(Mockito.anyLong());
+        Mockito.verifyNoInteractions(commandSetupHelper);
+    }
+
+    @Test
+    public void syncNicNetworkAssociationDhcpEntriesPushesDhcpEntryForAnActiveAssociation() throws Exception {
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        NicVO nic = mockNicWithId(11L);
+        NicNetworkMapVO association = new NicNetworkMapVO(11L, 206L, "10.1.1.50", null);
+        Mockito.when(nicNetworkMapDao.listByNicId(11L)).thenReturn(Collections.singletonList(association));
+        NetworkVO associatedNetwork = Mockito.mock(NetworkVO.class);
+        Mockito.when(_networkDao.findById(206L)).thenReturn(associatedNetwork);
+        DomainRouterVO router = Mockito.mock(DomainRouterVO.class);
+        Mockito.when(router.getState()).thenReturn(VirtualMachine.State.Running);
+        Mockito.when(routerDao.findByNetwork(206L)).thenReturn(Collections.singletonList(router));
+
+        userVmManagerImpl.syncNicNetworkAssociationDhcpEntries(vm, nic);
+
+        Mockito.verify(commandSetupHelper).createDhcpEntryCommand(Mockito.eq(router), Mockito.eq(vm), Mockito.any(), Mockito.eq("10.1.1.50"),
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.eq(206L), Mockito.eq(false), Mockito.eq(false), Mockito.any());
+        Mockito.verify(nwHelper).sendCommandsToRouter(Mockito.eq(router), Mockito.any());
+    }
+
+    @Test
+    public void syncNicNetworkAssociationDhcpEntriesCleansUpARemovedAssociation() throws Exception {
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        NicVO nic = mockNicWithId(11L);
+        NicNetworkMapVO removedAssociation = new NicNetworkMapVO(11L, 207L, "10.1.1.60", null);
+        Mockito.when(nicNetworkMapDao.listRemovedByNicId(11L)).thenReturn(Collections.singletonList(removedAssociation));
+        NetworkVO removedNetwork = Mockito.mock(NetworkVO.class);
+        Mockito.when(_networkDao.findById(207L)).thenReturn(removedNetwork);
+        DomainRouterVO router = Mockito.mock(DomainRouterVO.class);
+        Mockito.when(router.getState()).thenReturn(VirtualMachine.State.Running);
+        Mockito.when(routerDao.findByNetwork(207L)).thenReturn(Collections.singletonList(router));
+
+        userVmManagerImpl.syncNicNetworkAssociationDhcpEntries(vm, nic);
+
+        Mockito.verify(commandSetupHelper).createDhcpEntryCommand(Mockito.eq(router), Mockito.eq(vm), Mockito.any(), Mockito.eq("10.1.1.60"),
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.eq(207L), Mockito.eq(false), Mockito.eq(true), Mockito.any());
+        Mockito.verify(nwHelper).sendCommandsToRouter(Mockito.eq(router), Mockito.any());
+    }
+
+    @Test
+    public void syncNicNetworkAssociationDhcpEntriesSkipsARemovedAssociationForTheNicsCurrentPrimaryNetwork() throws Exception {
+        // changeNicPrimaryNetwork removes the association row for the network being promoted to primary;
+        // replaying that removal would delete the router's live primary entry for the same IP
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        NicVO nic = mockNicWithId(11L);
+        Mockito.when(nic.getNetworkId()).thenReturn(207L);
+        Mockito.when(nic.getIPv4Address()).thenReturn("10.1.2.117");
+        NicNetworkMapVO removedAssociation = new NicNetworkMapVO(11L, 207L, "10.1.2.117", null);
+        Mockito.when(nicNetworkMapDao.listRemovedByNicId(11L)).thenReturn(Collections.singletonList(removedAssociation));
+
+        userVmManagerImpl.syncNicNetworkAssociationDhcpEntries(vm, nic);
+
+        Mockito.verify(_networkDao, Mockito.never()).findById(207L);
+        Mockito.verifyNoInteractions(commandSetupHelper);
+    }
+
+    @Test
+    public void syncNicNetworkAssociationDhcpEntriesSkipsARemovedAssociationForAnotherCurrentAssociationWithTheSameIp() throws Exception {
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        NicVO nic = mockNicWithId(11L);
+        NicNetworkMapVO currentAssociation = new NicNetworkMapVO(11L, 206L, "10.1.1.50", null);
+        Mockito.when(nicNetworkMapDao.listByNicId(11L)).thenReturn(Collections.singletonList(currentAssociation));
+        NicNetworkMapVO removedAssociation = new NicNetworkMapVO(11L, 206L, "10.1.1.50", null);
+        Mockito.when(nicNetworkMapDao.listRemovedByNicId(11L)).thenReturn(Collections.singletonList(removedAssociation));
+        NetworkVO associatedNetwork = Mockito.mock(NetworkVO.class);
+        Mockito.when(_networkDao.findById(206L)).thenReturn(associatedNetwork);
+        DomainRouterVO router = Mockito.mock(DomainRouterVO.class);
+        Mockito.when(router.getState()).thenReturn(VirtualMachine.State.Running);
+        Mockito.when(routerDao.findByNetwork(206L)).thenReturn(Collections.singletonList(router));
+
+        userVmManagerImpl.syncNicNetworkAssociationDhcpEntries(vm, nic);
+
+        Mockito.verify(commandSetupHelper, Mockito.times(1)).createDhcpEntryCommand(Mockito.eq(router), Mockito.eq(vm), Mockito.any(), Mockito.anyString(),
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.eq(206L), Mockito.eq(false), Mockito.eq(false), Mockito.any());
+    }
+
+    @Test
+    public void syncNicNetworkAssociationDhcpEntriesSkipsARemovedAssociationWhoseIpIsNowHeldByAnotherNic() throws Exception {
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        NicVO nic = mockNicWithId(11L);
+        NicNetworkMapVO removedAssociation = new NicNetworkMapVO(11L, 207L, "10.1.1.60", null);
+        Mockito.when(nicNetworkMapDao.listRemovedByNicId(11L)).thenReturn(Collections.singletonList(removedAssociation));
+        NicVO holder = mockNicWithId(22L);
+        Mockito.when(nicDao.findByIp4AddressAndNetworkId("10.1.1.60", 207L)).thenReturn(holder);
+
+        userVmManagerImpl.syncNicNetworkAssociationDhcpEntries(vm, nic);
+
+        Mockito.verifyNoInteractions(commandSetupHelper);
+    }
+
+    @Test
+    public void syncNicNetworkAssociationDhcpEntriesSkipsARemovedAssociationWhoseIpIsNowAnotherNicsAssociation() throws Exception {
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        NicVO nic = mockNicWithId(11L);
+        NicNetworkMapVO removedAssociation = new NicNetworkMapVO(11L, 207L, "10.1.1.60", null);
+        Mockito.when(nicNetworkMapDao.listRemovedByNicId(11L)).thenReturn(Collections.singletonList(removedAssociation));
+        Mockito.when(nicNetworkMapDao.findByNetworkIdAndIp4Address(207L, "10.1.1.60")).thenReturn(new NicNetworkMapVO(22L, 207L, "10.1.1.60", null));
+
+        userVmManagerImpl.syncNicNetworkAssociationDhcpEntries(vm, nic);
+
+        Mockito.verifyNoInteractions(commandSetupHelper);
+    }
+
+    @Test
+    public void syncNicNetworkAssociationDhcpEntriesStillCleansUpAStaleIpForACurrentAssociationThatWasReassignedANewIp() throws Exception {
+        // network 206 was disassociated and re-associated with a different ip while the VM was stopped - the
+        // old ip's router entry is genuinely orphaned and must still be cleaned up, even though network 206
+        // is, again, currently associated with this nic
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        NicVO nic = mockNicWithId(11L);
+        NicNetworkMapVO currentAssociation = new NicNetworkMapVO(11L, 206L, "10.1.1.50", null);
+        Mockito.when(nicNetworkMapDao.listByNicId(11L)).thenReturn(Collections.singletonList(currentAssociation));
+        NicNetworkMapVO removedAssociation = new NicNetworkMapVO(11L, 206L, "10.1.1.40", null);
+        Mockito.when(nicNetworkMapDao.listRemovedByNicId(11L)).thenReturn(Collections.singletonList(removedAssociation));
+        NetworkVO associatedNetwork = Mockito.mock(NetworkVO.class);
+        Mockito.when(_networkDao.findById(206L)).thenReturn(associatedNetwork);
+        DomainRouterVO router = Mockito.mock(DomainRouterVO.class);
+        Mockito.when(router.getState()).thenReturn(VirtualMachine.State.Running);
+        Mockito.when(routerDao.findByNetwork(206L)).thenReturn(Collections.singletonList(router));
+
+        userVmManagerImpl.syncNicNetworkAssociationDhcpEntries(vm, nic);
+
+        Mockito.verify(commandSetupHelper).createDhcpEntryCommand(Mockito.eq(router), Mockito.eq(vm), Mockito.any(), Mockito.eq("10.1.1.50"),
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.eq(206L), Mockito.eq(false), Mockito.eq(false), Mockito.any());
+        Mockito.verify(commandSetupHelper).createDhcpEntryCommand(Mockito.eq(router), Mockito.eq(vm), Mockito.any(), Mockito.eq("10.1.1.40"),
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.eq(206L), Mockito.eq(false), Mockito.eq(true), Mockito.any());
+    }
+
+    @Test
+    public void persistAdditionalNicNetworkAssociationsOrExpungeExpungesTheInstanceWhenAssociationFails() throws Exception {
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.when(vm.getId()).thenReturn(99L);
+        BaseDeployVMCmd cmd = Mockito.mock(BaseDeployVMCmd.class);
+        BaseDeployVMCmd.NicNetworkGrouping grouping = new BaseDeployVMCmd.NicNetworkGrouping(
+                Arrays.asList(206L, 207L), null, null, null, Collections.emptyMap());
+        Mockito.when(cmd.getNicNetworksList()).thenReturn(Collections.singletonList(grouping));
+        NicVO nic = mockNicWithId(11L);
+        Mockito.when(nicDao.listByVmId(99L)).thenReturn(Collections.singletonList(nic));
+        Mockito.doThrow(new InvalidParameterValueException("overlapping subnets"))
+                .when(networkService).associateNetworksToNic(Mockito.eq(nic), Mockito.eq(Collections.singletonList(207L)), Mockito.any());
+        Mockito.when(userVmDao.findById(99L)).thenReturn(vm);
+        Mockito.doReturn(true).when(userVmManagerImpl).expunge(vm);
+
+        Assert.assertThrows(InvalidParameterValueException.class,
+                () -> userVmManagerImpl.persistAdditionalNicNetworkAssociationsOrExpunge(cmd, vm));
+
+        Mockito.verify(userVmManagerImpl).expunge(vm);
+    }
+
+    @Test
+    public void persistAdditionalNicNetworkAssociationsOrExpungeDoesNotExpungeOnSuccess() throws Exception {
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.when(vm.getId()).thenReturn(99L);
+        BaseDeployVMCmd cmd = Mockito.mock(BaseDeployVMCmd.class);
+        BaseDeployVMCmd.NicNetworkGrouping grouping = new BaseDeployVMCmd.NicNetworkGrouping(
+                Arrays.asList(206L, 207L), null, null, null, Collections.emptyMap());
+        Mockito.when(cmd.getNicNetworksList()).thenReturn(Collections.singletonList(grouping));
+        NicVO nic = mockNicWithId(11L);
+        Mockito.when(nicDao.listByVmId(99L)).thenReturn(Collections.singletonList(nic));
+
+        userVmManagerImpl.persistAdditionalNicNetworkAssociationsOrExpunge(cmd, vm);
+
+        Mockito.verify(networkService).associateNetworksToNic(Mockito.eq(nic), Mockito.eq(Collections.singletonList(207L)), Mockito.any());
+        Mockito.verify(userVmManagerImpl, Mockito.never()).expunge(Mockito.any());
+    }
+
+    private Network mockNetworkOnVlan(int vlan, Networks.TrafficType trafficType) {
+        Network network = Mockito.mock(Network.class);
+        Mockito.when(network.getTrafficType()).thenReturn(trafficType);
+        Mockito.when(network.getBroadcastUri()).thenReturn(Networks.BroadcastDomainType.Vlan.toUri(vlan));
+        return network;
+    }
+
+    @Test
+    public void failIfNativeVlanOnVmWithTrunkNicRejectsGuestVlanOneNetworkWhenVmHasTrunkNic() {
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.when(vm.getId()).thenReturn(99L);
+        NicVO trunkNic = Mockito.mock(NicVO.class);
+        Mockito.when(trunkNic.getMultiNetwork()).thenReturn(true);
+        Mockito.when(nicDao.listByVmId(99L)).thenReturn(Collections.singletonList(trunkNic));
+        Network vlanOne = mockNetworkOnVlan(1, Networks.TrafficType.Guest);
+
+        Assert.assertThrows(InvalidParameterValueException.class,
+                () -> ReflectionTestUtils.invokeMethod(userVmManagerImpl, "failIfNativeVlanOnVmWithTrunkNic", vm, vlanOne));
+    }
+
+    @Test
+    public void failIfNativeVlanOnVmWithTrunkNicAllowsGuestVlanOneNetworkWithoutTrunkNic() {
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.when(vm.getId()).thenReturn(99L);
+        NicVO plainNic = Mockito.mock(NicVO.class);
+        Mockito.when(plainNic.getMultiNetwork()).thenReturn(false);
+        Mockito.when(nicDao.listByVmId(99L)).thenReturn(Collections.singletonList(plainNic));
+
+        ReflectionTestUtils.invokeMethod(userVmManagerImpl, "failIfNativeVlanOnVmWithTrunkNic", vm, mockNetworkOnVlan(1, Networks.TrafficType.Guest));
+    }
+
+    @Test
+    public void validateNoNativeVlanNicWithTrunkNicRejectsVlanOnePrimaryAlongsideATrunkNic() {
+        BaseDeployVMCmd cmd = Mockito.mock(BaseDeployVMCmd.class);
+        BaseDeployVMCmd.NicNetworkGrouping trunkGrouping = new BaseDeployVMCmd.NicNetworkGrouping(
+                Arrays.asList(206L, 207L), null, null, null, Collections.emptyMap());
+        BaseDeployVMCmd.NicNetworkGrouping vlanOneGrouping = new BaseDeployVMCmd.NicNetworkGrouping(
+                Collections.singletonList(208L), null, null, null, Collections.emptyMap());
+        Mockito.when(cmd.getNicNetworksList()).thenReturn(Arrays.asList(trunkGrouping, vlanOneGrouping));
+        NetworkVO vlanOne = Mockito.mock(NetworkVO.class);
+        Mockito.when(vlanOne.getTrafficType()).thenReturn(Networks.TrafficType.Guest);
+        Mockito.when(vlanOne.getBroadcastUri()).thenReturn(Networks.BroadcastDomainType.Vlan.toUri(1));
+        Mockito.when(_networkDao.findById(206L)).thenReturn(Mockito.mock(NetworkVO.class));
+        Mockito.when(_networkDao.findById(208L)).thenReturn(vlanOne);
+
+        Assert.assertThrows(InvalidParameterValueException.class,
+                () -> ReflectionTestUtils.invokeMethod(userVmManagerImpl, "validateNoNativeVlanNicWithTrunkNic", cmd));
+    }
+
+    @Test
+    public void validateNoNativeVlanNicWithTrunkNicAllowsVlanOneNicWhenNoTrunkNicIsRequested() {
+        BaseDeployVMCmd cmd = Mockito.mock(BaseDeployVMCmd.class);
+        BaseDeployVMCmd.NicNetworkGrouping plainGrouping = new BaseDeployVMCmd.NicNetworkGrouping(
+                Collections.singletonList(208L), null, null, null, Collections.emptyMap());
+        Mockito.when(cmd.getNicNetworksList()).thenReturn(Collections.singletonList(plainGrouping));
+
+        ReflectionTestUtils.invokeMethod(userVmManagerImpl, "validateNoNativeVlanNicWithTrunkNic", cmd);
+    }
+
+    private VMInstanceVO mockVmWithId(long id) {
+        VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+        Mockito.when(vm.getId()).thenReturn(id);
+        return vm;
+    }
+
+    private NicVO mockNicWithMultiNetwork(boolean multiNetwork) {
+        NicVO nic = Mockito.mock(NicVO.class);
+        Mockito.when(nic.getMultiNetwork()).thenReturn(multiNetwork);
+        return nic;
+    }
+
+    @Test
+    public void isHostReadyForMultiNetworkNicsIsReadyForAVmWithNoTrunkNic() {
+        VMInstanceVO vm = mockVmWithId(1L);
+        NicVO ordinaryNic = mockNicWithMultiNetwork(false);
+        Mockito.when(nicDao.listByVmId(1L)).thenReturn(Collections.singletonList(ordinaryNic));
+        Host host = Mockito.mock(Host.class);
+
+        Assert.assertTrue(userVmManagerImpl.isHostReadyForMultiNetworkNics(vm, host));
+        Mockito.verifyNoInteractions(hostDetailsDao);
+    }
+
+    @Test
+    public void isHostReadyForMultiNetworkNicsRejectsATrunkNicVmOnAHostWithoutVlanFiltering() {
+        VMInstanceVO vm = mockVmWithId(1L);
+        NicVO trunkNic = mockNicWithMultiNetwork(true);
+        Mockito.when(nicDao.listByVmId(1L)).thenReturn(Collections.singletonList(trunkNic));
+        Host host = Mockito.mock(Host.class);
+        Mockito.when(host.getId()).thenReturn(2L);
+        Mockito.when(hostDetailsDao.findDetail(2L, Host.HOST_VLAN_FILTERING_ENABLED)).thenReturn(null);
+
+        Assert.assertFalse(userVmManagerImpl.isHostReadyForMultiNetworkNics(vm, host));
+    }
+
+    @Test
+    public void isHostReadyForMultiNetworkNicsAcceptsATrunkNicVmOnAHostWithVlanFiltering() {
+        VMInstanceVO vm = mockVmWithId(1L);
+        NicVO trunkNic = mockNicWithMultiNetwork(true);
+        Mockito.when(nicDao.listByVmId(1L)).thenReturn(Collections.singletonList(trunkNic));
+        Host host = Mockito.mock(Host.class);
+        Mockito.when(host.getId()).thenReturn(2L);
+        DetailVO detail = Mockito.mock(DetailVO.class);
+        Mockito.when(detail.getValue()).thenReturn("true");
+        Mockito.when(hostDetailsDao.findDetail(2L, Host.HOST_VLAN_FILTERING_ENABLED)).thenReturn(detail);
+
+        Assert.assertTrue(userVmManagerImpl.isHostReadyForMultiNetworkNics(vm, host));
+    }
+
     @Test
     public void validateGuestOsIdForUpdateVirtualMachineCommandTestOsTypeNull() {
         Mockito.when(updateVmCommand.getOsTypeId()).thenReturn(null);
@@ -620,7 +957,7 @@ public class UserVmManagerImplTest {
 
     @Test
     public void updateVirtualMachineTestDisplayChanged() throws ResourceUnavailableException, InsufficientCapacityException, ResourceAllocationException {
-        configureDoNothingForMethodsThatWeDoNotWantToTest();
+        configureDoNothingForMethodsThatWeDoNotWantToTest(true);
         ServiceOffering offering = getSvcoffering(512);
         Mockito.when(_serviceOfferingDao.findById(Mockito.anyLong(), Mockito.anyLong())).thenReturn((ServiceOfferingVO) offering);
         Mockito.when(userVmVoMock.isDisplay()).thenReturn(true);
@@ -635,7 +972,7 @@ public class UserVmManagerImplTest {
 
     @Test
     public void updateVirtualMachineTestCleanUpTrue() throws ResourceUnavailableException, InsufficientCapacityException, ResourceAllocationException {
-        configureDoNothingForMethodsThatWeDoNotWantToTest();
+        configureDoNothingForMethodsThatWeDoNotWantToTest(true);
         ServiceOffering offering = getSvcoffering(512);
         Mockito.when(_serviceOfferingDao.findById(Mockito.anyLong(), Mockito.anyLong())).thenReturn((ServiceOfferingVO) offering);
         Mockito.when(updateVmCommand.isCleanupDetails()).thenReturn(true);
@@ -650,6 +987,41 @@ public class UserVmManagerImplTest {
         Mockito.verify(vmInstanceDetailsDao).removeDetail(vmId, "userdetail");
         Mockito.verify(vmInstanceDetailsDao, times(0)).removeDetail(vmId, "systemdetail");
         Mockito.verify(userVmManagerImpl, times(0)).updateDisplayVmFlag(false, vmId, userVmVoMock);
+    }
+
+    @Test
+    public void testUpdateVirtualMachineInstanceGroupNull() throws ResourceUnavailableException, InsufficientCapacityException, ResourceAllocationException {
+        configureDoNothingForMethodsThatWeDoNotWantToTest(false);
+        ServiceOffering offering = getSvcoffering(512);
+        Mockito.when(_serviceOfferingDao.findById(Mockito.anyLong(), Mockito.anyLong())).thenReturn((ServiceOfferingVO) offering);
+        Mockito.when(updateVmCommand.getUserdataId()).thenReturn(null);
+
+        userVmManagerImpl.updateVirtualMachine(updateVmCommand);
+        Mockito.verify(userVmManagerImpl, never()).removeInstanceFromInstanceGroup(Mockito.anyLong());
+    }
+
+    @Test
+    public void testUpdateVirtualMachineInstanceGroupEmptyValue() throws ResourceUnavailableException, InsufficientCapacityException, ResourceAllocationException {
+        configureDoNothingForMethodsThatWeDoNotWantToTest(false);
+        ServiceOffering offering = getSvcoffering(512);
+        Mockito.when(_serviceOfferingDao.findById(Mockito.anyLong(), Mockito.anyLong())).thenReturn((ServiceOfferingVO) offering);
+        Mockito.when(updateVmCommand.getUserdataId()).thenReturn(null);
+
+        Mockito.when(userVmVoMock.getId()).thenReturn(vmId);
+        InstanceGroupVMMapVO mapVO = Mockito.mock(InstanceGroupVMMapVO.class);
+        Mockito.when(mapVO.getInstanceId()).thenReturn(vmId);
+        Mockito.when(_groupVMMapDao.listByInstanceId(vmId)).thenReturn(Collections.singletonList(mapVO));
+        SearchCriteria<InstanceGroupVMMapVO> searchCriteria = Mockito.mock(SearchCriteria.class);
+        Mockito.when(_groupVMMapDao.createSearchCriteria()).thenReturn(searchCriteria);
+
+        // Set group = "" to reset/restore the instance group for a VM
+        Mockito.when(updateVmCommand.getGroup()).thenReturn("");
+
+        userVmManagerImpl.updateVirtualMachine(updateVmCommand);
+
+        verifyMethodsThatAreAlwaysExecuted();
+        Mockito.verify(userVmManagerImpl).removeInstanceFromInstanceGroup(vmId);
+        Mockito.verify(_groupVMMapDao).expunge(searchCriteria);
     }
 
     @Test
@@ -684,7 +1056,7 @@ public class UserVmManagerImplTest {
     }
 
     private void prepareAndExecuteMethodDealingWithDetails(boolean cleanUpDetails, boolean isDetailsEmpty) throws ResourceUnavailableException, InsufficientCapacityException, ResourceAllocationException {
-        configureDoNothingForMethodsThatWeDoNotWantToTest();
+        configureDoNothingForMethodsThatWeDoNotWantToTest(true);
 
         ServiceOffering offering = getSvcoffering(512);
         Mockito.when(_serviceOfferingDao.findById(Mockito.anyLong(), Mockito.anyLong())).thenReturn((ServiceOfferingVO) offering);
@@ -738,18 +1110,21 @@ public class UserVmManagerImplTest {
 
     }
 
-    private void configureDoNothingForMethodsThatWeDoNotWantToTest() throws ResourceUnavailableException, InsufficientCapacityException, ResourceAllocationException {
+    private void configureDoNothingForMethodsThatWeDoNotWantToTest(boolean mockUpdateVM) throws ResourceUnavailableException, InsufficientCapacityException, ResourceAllocationException {
         Mockito.doNothing().when(userVmManagerImpl).validateInputsAndPermissionForUpdateVirtualMachineCommand(updateVmCommand);
         Mockito.doReturn(new ArrayList<Long>()).when(userVmManagerImpl).getSecurityGroupIdList(updateVmCommand);
 
-        Mockito.lenient().doReturn(Mockito.mock(UserVm.class)).when(userVmManagerImpl).updateVirtualMachine(Mockito.anyLong(), Mockito.anyString(), Mockito.anyString(), Mockito.anyBoolean(),
-                Mockito.anyBoolean(), Mockito.anyBoolean(), Mockito.anyLong(), Mockito.anyString(), Mockito.anyLong(), Mockito.anyString(), Mockito.anyBoolean(), Mockito.any(HTTPMethod.class), Mockito.anyString(), Mockito.anyString(),
-                Mockito.anyString(), anyList(), Mockito.any());
+        if (mockUpdateVM) {
+            Mockito.lenient().doReturn(Mockito.mock(UserVm.class)).when(userVmManagerImpl).updateVirtualMachine(Mockito.anyLong(), Mockito.anyString(), Mockito.anyString(), Mockito.anyBoolean(),
+                    Mockito.anyBoolean(), Mockito.anyBoolean(), Mockito.anyLong(), Mockito.anyString(), Mockito.anyLong(), Mockito.anyString(), Mockito.anyBoolean(), Mockito.any(HTTPMethod.class), Mockito.anyString(), Mockito.anyString(),
+                    Mockito.anyString(), anyList(), Mockito.any());
+            Mockito.doNothing().when(userVmManagerImpl).removeInstanceFromInstanceGroup(Mockito.anyLong());
+        }
 
         Mockito.doNothing().when(userVmManagerImpl).validateIfVmSupportsMigration(Mockito.any(), Mockito.anyLong());
         Mockito.doNothing().when(userVmManagerImpl).validateOldAndNewAccounts(Mockito.nullable(Account.class), Mockito.nullable(Account.class), Mockito.anyLong(), Mockito.nullable(String.class), Mockito.nullable(Long.class));
         Mockito.doNothing().when(userVmManagerImpl).validateIfVmHasNoRules(Mockito.any(), Mockito.anyLong());
-        Mockito.doNothing().when(userVmManagerImpl).removeInstanceFromInstanceGroup(Mockito.anyLong());
+        Mockito.doNothing().when(userVmManagerImpl).validateIfVmHasNicAssociationsRequiringNicNetworksList(Mockito.any(), Mockito.any());
         Mockito.doNothing().when(userVmManagerImpl).validateIfNewOwnerHasAccessToTemplate(Mockito.any(), Mockito.any(), Mockito.any());
 
         Mockito.doNothing().when(userVmManagerImpl).updateVmOwner(Mockito.any(), Mockito.any());
@@ -1662,7 +2037,6 @@ public class UserVmManagerImplTest {
         when(accountMock.getId()).thenReturn(userId);
         when(userVmDao.findById(vmId)).thenReturn(userVmVoMock);
         when(userVmVoMock.getAccountId()).thenReturn(accountId);
-        when(userVmVoMock.getUuid()).thenReturn("a967643d-7633-4ab4-ac26-9c0b63f50cc1");
         when(accountDao.findById(accountId)).thenReturn(callerAccount);
         when(userVmVoMock.getState()).thenReturn(VirtualMachine.State.Starting);
 
@@ -1678,7 +2052,6 @@ public class UserVmManagerImplTest {
         when(accountMock.getId()).thenReturn(userId);
         when(userVmDao.findById(vmId)).thenReturn(userVmVoMock);
         when(userVmVoMock.getAccountId()).thenReturn(accountId);
-        when(userVmVoMock.getUuid()).thenReturn("a967643d-7633-4ab4-ac26-9c0b63f50cc1");
         when(accountDao.findById(accountId)).thenReturn(callerAccount);
         when(userVmVoMock.getState()).thenReturn(VirtualMachine.State.Running);
         when(userVmVoMock.getTemplateId()).thenReturn(currentTemplateId);
@@ -1699,7 +2072,6 @@ public class UserVmManagerImplTest {
         when(accountMock.getId()).thenReturn(userId);
         when(userVmDao.findById(vmId)).thenReturn(userVmVoMock);
         when(userVmVoMock.getAccountId()).thenReturn(accountId);
-        when(userVmVoMock.getUuid()).thenReturn("a967643d-7633-4ab4-ac26-9c0b63f50cc1");
         when(accountDao.findById(accountId)).thenReturn(callerAccount);
         when(userVmVoMock.getState()).thenReturn(VirtualMachine.State.Running);
         when(userVmVoMock.getTemplateId()).thenReturn(currentTemplateId);
@@ -2051,25 +2423,25 @@ public class UserVmManagerImplTest {
 
     @Test
     public void validateIfVmSupportsMigrationTestVmIsNullThrowsInvalidParameterValueException() {
-        String expectedMessage = String.format("There is no VM by ID [%s].", 1L);
+        String expectedMessageKey = "vm.assign.vm.not.found";
 
         InvalidParameterValueException assertThrows = Assert.assertThrows(expectedInvalidParameterValueException, () -> {
             userVmManagerImpl.validateIfVmSupportsMigration(null, 1L);
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
     public void validateIfVmSupportsMigrationTestVmIsRunningThrowsInvalidParameterValueException() {
-        String expectedMessage = String.format("Unable to move VM [%s] in [%s] state.", userVmVoMock, VirtualMachine.State.Running);
+        String expectedMessageKey = "vm.assign.vm.not.right.state";
         Mockito.doReturn(VirtualMachine.State.Running).when(userVmVoMock).getState();
 
         InvalidParameterValueException assertThrows = Assert.assertThrows(expectedInvalidParameterValueException, () -> {
             userVmManagerImpl.validateIfVmSupportsMigration(userVmVoMock, 1L);
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
@@ -2080,7 +2452,7 @@ public class UserVmManagerImplTest {
             userVmManagerImpl.validateIfVmSupportsMigration(userVmVoMock, 1L);
         });
 
-        Assert.assertEquals("Migration is not supported for Shared FileSystem Instances.", assertThrows.getMessage());
+        Assert.assertEquals("vm.assign.sharedfs.not.supported", assertThrows.getMessageKey());
     }
 
     @Test
@@ -2098,29 +2470,30 @@ public class UserVmManagerImplTest {
 
     @Test
     public void validateOldAndNewAccountsTestOldAccountIsNullThrowsInvalidParameterValueException() {
-        String expectedMessage = String.format("Invalid old account [%s] for VM in domain [%s].", userVmVoMock.getAccountId(), assignVmCmdMock.getDomainId());
+        String expectedMessageKey = "vm.assign.old.account.invalid";
 
         InvalidParameterValueException assertThrows = Assert.assertThrows(expectedInvalidParameterValueException, () -> {
             userVmManagerImpl.validateOldAndNewAccounts(null, accountMock, userVmVoMock.getAccountId(), "", assignVmCmdMock.getDomainId());
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
     public void validateOldAndNewAccountsTestNewAccountIsNullThrowsInvalidParameterValueException() {
-        String expectedMessage = String.format("Invalid new account [%s] for VM in domain [%s].", assignVmCmdMock.getAccountName(), assignVmCmdMock.getDomainId());
+        String expectedMessageKey = "vm.assign.new.account.invalid";
+        Mockito.doReturn("test").when(assignVmCmdMock).getAccountName();
 
         InvalidParameterValueException assertThrows = Assert.assertThrows(expectedInvalidParameterValueException, () -> {
             userVmManagerImpl.validateOldAndNewAccounts(accountMock, null, 1L, assignVmCmdMock.getAccountName(), assignVmCmdMock.getDomainId());
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
     public void validateOldAndNewAccountsTestNewAccountStateIsDisabledThrowsInvalidParameterValueException() {
-        String expectedMessage = String.format("The new account owner [%s] is disabled.", accountMock);
+        String expectedMessageKey = "vm.assign.new.account.disabled";
 
         Mockito.doReturn(Account.State.DISABLED).when(accountMock).getState();
 
@@ -2128,12 +2501,12 @@ public class UserVmManagerImplTest {
             userVmManagerImpl.validateOldAndNewAccounts(accountMock, accountMock, 1L, "", 1L);
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
     public void validateOldAndNewAccountsTestOldAccountIsTheSameAsNewAccountThrowsInvalidParameterValueException() {
-        String expectedMessage = String.format("The new account [%s] is the same as the old account.", accountMock);
+        String expectedMessageKey = "vm.assign.same.account";
 
         Mockito.doReturn(Account.State.ENABLED).when(accountMock).getState();
 
@@ -2141,7 +2514,7 @@ public class UserVmManagerImplTest {
             userVmManagerImpl.validateOldAndNewAccounts(accountMock, accountMock, 1L, "", 1L);
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
@@ -2164,7 +2537,7 @@ public class UserVmManagerImplTest {
 
     @Test
     public void validateIfVmHasNoRulesTestPortForwardingRulesExistThrowsInvalidParameterValueException() {
-        String expectedMessage = String.format("Remove any Port Forwarding rules for VM [%s] before assigning it to another user.", userVmVoMock);
+        String expectedMessageKey = "vm.assign.portforwarding.rules.exist";
 
         Mockito.doReturn(portForwardingRulesListMock).when(portForwardingRulesDaoMock).listByVm(Mockito.anyLong());
 
@@ -2172,12 +2545,12 @@ public class UserVmManagerImplTest {
             userVmManagerImpl.validateIfVmHasNoRules(userVmVoMock, 1L);
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
     public void validateIfVmHasNoRulesTestStaticNatRulesExistThrowsInvalidParameterValueException() {
-        String expectedMessage = String.format("Remove the StaticNat rules for VM [%s] before assigning it to another user.", userVmVoMock);
+        String expectedMessageKey = "vm.assign.staticnat.rules.exist";
 
         Mockito.doReturn(firewallRuleVoListMock).when(firewallRulesDaoMock).listStaticNatByVmId(Mockito.anyLong());
 
@@ -2185,12 +2558,12 @@ public class UserVmManagerImplTest {
             userVmManagerImpl.validateIfVmHasNoRules(userVmVoMock, 1L);
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
     public void validateIfVmHasNoRulesTestLoadBalancingRulesExistThrowsInvalidParameterValueException() {
-        String expectedMessage = String.format("Remove the Load Balancing rules for VM [%s] before assigning it to another user.", userVmVoMock);
+        String expectedMessageKey = "vm.assign.loadbalancer.rules.exist";
 
         Mockito.doReturn(loadBalancerVmMapVoListMock).when(loadBalancerVmMapDaoMock).listByInstanceId(Mockito.anyLong());
 
@@ -2198,12 +2571,12 @@ public class UserVmManagerImplTest {
             userVmManagerImpl.validateIfVmHasNoRules(userVmVoMock, 1L);
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
     public void validateIfVmHasNoRulesTestOneToOneNatRulesExistThrowsInvalidParameterValueException() {
-        String expectedMessage = String.format("Remove the One to One Nat rule for VM [%s] for IP [%s].", userVmVoMock, ipAddressVoMock.toString());
+        String expectedMessageKey = "vm.assign.onetoonat.rule.exists";
 
         LinkedList<IPAddressVO> ipAddressVoList = new LinkedList<>();
 
@@ -2215,12 +2588,68 @@ public class UserVmManagerImplTest {
             userVmManagerImpl.validateIfVmHasNoRules(userVmVoMock, 1L);
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
     public void validateIfVmHasNoRulesTestOneToOneNatRulesDoNotExistDoesNotThrowInvalidParameterValueException() {
         userVmManagerImpl.validateIfVmHasNoRules(userVmVoMock, 1L);
+    }
+
+    @Test
+    public void validateIfVmHasNicAssociationsRequiringNicNetworksListSkipsCheckWhenSkipNetworkIsSet() {
+        Mockito.doReturn(true).when(assignVmCmdMock).isSkipNetwork();
+
+        userVmManagerImpl.validateIfVmHasNicAssociationsRequiringNicNetworksList(userVmVoMock, assignVmCmdMock);
+
+        Mockito.verifyNoInteractions(nicDao);
+    }
+
+    @Test
+    public void validateIfVmHasNicAssociationsRequiringNicNetworksListSkipsCheckWhenNicNetworksListIsProvided() {
+        Mockito.doReturn(false).when(assignVmCmdMock).isSkipNetwork();
+        Mockito.doReturn(Collections.singletonList(Mockito.mock(BaseDeployVMCmd.NicNetworkGrouping.class))).when(assignVmCmdMock).getNicNetworksList();
+
+        userVmManagerImpl.validateIfVmHasNicAssociationsRequiringNicNetworksList(userVmVoMock, assignVmCmdMock);
+
+        Mockito.verifyNoInteractions(nicDao);
+    }
+
+    @Test
+    public void validateIfVmHasNicAssociationsRequiringNicNetworksListDoesNotThrowWhenNoNicHasAssociations() {
+        Mockito.doReturn(false).when(assignVmCmdMock).isSkipNetwork();
+        Mockito.doReturn(new ArrayList<>()).when(assignVmCmdMock).getNicNetworksList();
+        Mockito.doReturn(1L).when(userVmVoMock).getId();
+        NicVO ordinaryNic = mockNicWithMultiNetwork(false);
+        Mockito.doReturn(Collections.singletonList(ordinaryNic)).when(nicDao).listByVmId(1L);
+
+        userVmManagerImpl.validateIfVmHasNicAssociationsRequiringNicNetworksList(userVmVoMock, assignVmCmdMock);
+
+        Mockito.verifyNoInteractions(nicNetworkMapDao);
+    }
+
+    @Test
+    public void validateIfVmHasNicAssociationsRequiringNicNetworksListThrowsWhenATrunkNicExistsAndNicNetworksListIsMissing() {
+        Mockito.doReturn(false).when(assignVmCmdMock).isSkipNetwork();
+        Mockito.doReturn(new ArrayList<>()).when(assignVmCmdMock).getNicNetworksList();
+        Mockito.doReturn(1L).when(userVmVoMock).getId();
+        Mockito.doReturn("vm-uuid").when(userVmVoMock).getUuid();
+
+        NicVO trunkNic = mockNicWithMultiNetwork(true);
+        Mockito.doReturn(5L).when(trunkNic).getId();
+        Mockito.doReturn("nic-uuid").when(trunkNic).getUuid();
+        Mockito.doReturn(Collections.singletonList(trunkNic)).when(nicDao).listByVmId(1L);
+
+        NicNetworkMapVO associatedNetwork = Mockito.mock(NicNetworkMapVO.class);
+        Mockito.doReturn(42L).when(associatedNetwork).getNetworkId();
+        Mockito.doReturn(Collections.singletonList(associatedNetwork)).when(nicNetworkMapDao).listByNicId(5L);
+
+        InvalidParameterValueException assertThrows = Assert.assertThrows(expectedInvalidParameterValueException, () ->
+                userVmManagerImpl.validateIfVmHasNicAssociationsRequiringNicNetworksList(userVmVoMock, assignVmCmdMock));
+
+        Assert.assertTrue(assertThrows.getMessage().contains("nic-uuid"));
+        Assert.assertTrue(assertThrows.getMessage().contains("vm-uuid"));
+        Assert.assertTrue(assertThrows.getMessage().contains("42"));
     }
 
     @Test
@@ -2249,13 +2678,13 @@ public class UserVmManagerImplTest {
 
     @Test
     public void validateIfNewOwnerHasAccessToTemplateTestTemplateIsNullThrowsInvalidParameterValueException() {
-        String expectedMessage = String.format("Template for VM [%s] cannot be found.", userVmVoMock.getUuid());
+        String expectedMessageKey = "vm.assign.template.not.found";
 
         InvalidParameterValueException assertThrows = Assert.assertThrows(expectedInvalidParameterValueException, () -> {
             userVmManagerImpl.validateIfNewOwnerHasAccessToTemplate(userVmVoMock, accountMock, null);
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
@@ -2310,13 +2739,13 @@ public class UserVmManagerImplTest {
 
     @Test
     public void addDefaultNetworkToNetworkListTestDefaultNetworkIsNullThrowsInvalidParameterValueException() {
-        String expectedMessage = "Unable to find a default network to start a VM.";
+        String expectedMessageKey = "vm.assign.default.network.not.found";
 
         InvalidParameterValueException assertThrows = Assert.assertThrows(expectedInvalidParameterValueException, () -> {
             userVmManagerImpl.addDefaultNetworkToNetworkList(networkVoListMock, null);
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
@@ -2339,7 +2768,7 @@ public class UserVmManagerImplTest {
 
     @Test
     public void addSecurityGroupsToVmTestIsVmWareAndSecurityGroupIdListIsNotNullThrowsInvalidParameterValueException() {
-        String expectedMessage = "Security group feature is not supported for VMWare hypervisor.";
+        String expectedMessageKey = "vm.assign.securitygroup.vmware.not.supported";
         LinkedList<Long> securityGroupIdList = new LinkedList<>();
 
         Mockito.doReturn(Hypervisor.HypervisorType.VMware).when(virtualMachineTemplateMock).getHypervisorType();
@@ -2348,7 +2777,7 @@ public class UserVmManagerImplTest {
             userVmManagerImpl.addSecurityGroupsToVm(accountMock, userVmVoMock, virtualMachineTemplateMock, securityGroupIdList, networkMock);
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
@@ -2381,8 +2810,7 @@ public class UserVmManagerImplTest {
 
     @Test
     public void getOfferingWithRequiredAvailabilityForNetworkCreationTestRequiredOfferingsListHasNoOfferingsThrowsInvalidParameterValueException() {
-        String expectedMessage = String.format("Unable to find network offering with availability [%s] to automatically create the network as a part of VM creation.",
-                NetworkOffering.Availability.Required);
+        String expectedMessageKey = "vm.assign.network.offering.required.not.found";
         LinkedList<NetworkOfferingVO> requiredOfferings = new LinkedList<>();
 
         Mockito.doReturn(requiredOfferings).when(networkOfferingDaoMock).listByAvailability(NetworkOffering.Availability.Required, false);
@@ -2391,25 +2819,23 @@ public class UserVmManagerImplTest {
             userVmManagerImpl.getOfferingWithRequiredAvailabilityForNetworkCreation();
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
     public void getOfferingWithRequiredAvailabilityForNetworkCreationTestFirstOfferingIsNotEnabledThrowsInvalidParameterValueException() {
-        String expectedMessage = String.format("Required network offering ID [%s] is not in [%s] state.", 1L, NetworkOffering.State.Enabled);
+        String expectedMessageKey = "vm.assign.network.offering.required.not.enabled";
 
         Mockito.doReturn(networkOfferingVoListMock).when(networkOfferingDaoMock).listByAvailability(NetworkOffering.Availability.Required, false);
         Mockito.doReturn(networkOfferingVoMock).when(networkOfferingVoListMock).get(0);
 
         Mockito.doReturn(NetworkOffering.State.Disabled).when(networkOfferingVoMock).getState();
 
-        Mockito.doReturn(1L).when(networkOfferingVoMock).getId();
-
         InvalidParameterValueException assertThrows = Assert.assertThrows(expectedInvalidParameterValueException, () -> {
             userVmManagerImpl.getOfferingWithRequiredAvailabilityForNetworkCreation();
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test(expected = CloudRuntimeException.class)
@@ -2426,7 +2852,7 @@ public class UserVmManagerImplTest {
 
     @Test
     public void selectApplicableNetworkToCreateVmTestVirtualNetworkHasMultipleNetworksThrowsInvalidParameterValueException() {
-        String expectedMessage = String.format("More than one default isolated network has been found for account [%s]; please specify networkIDs.", accountMock);
+        String expectedMessageKey = "vm.assign.multiple.default.networks";
         HashSet<NetworkVO> applicableNetworks = new HashSet<>();
         LinkedList<NetworkVO> virtualNetworks = new LinkedList<>();
 
@@ -2439,7 +2865,7 @@ public class UserVmManagerImplTest {
             userVmManagerImpl.selectApplicableNetworkToCreateVm(accountMock, _dcMock, applicableNetworks);
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
@@ -2620,7 +3046,7 @@ public class UserVmManagerImplTest {
 
     @Test
     public void addAdditionalNetworksToVmTestNetworkIsNullThrowsInvalidParameterValueException() {
-        String expectedMessage = "Unable to find specified Network ID.";
+        String expectedMessageKey = "vm.assign.network.not.found";
         LinkedList<Long> networkIdList = new LinkedList<>();
         HashSet<NetworkVO> applicableNetworks = Mockito.spy(new HashSet<>());
         HashMap<Long, String> requestedIPv4ForNics = new HashMap<>();
@@ -2632,12 +3058,12 @@ public class UserVmManagerImplTest {
             userVmManagerImpl.addAdditionalNetworksToVm(userVmVoMock, accountMock, networkIdList, applicableNetworks, requestedIPv4ForNics, requestedIPv6ForNics);
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
     public void addAdditionalNetworksToVmTestNetworkOfferingIsSystemOnlyThrowsInvalidParameterValueException() {
-        String expectedMessage = String.format("Specified network [%s] is system only and cannot be used for VM deployment.", networkMock);
+        String expectedMessageKey = "vm.assign.network.system.only";
         LinkedList<Long> networkIdList = new LinkedList<>();
         HashSet<NetworkVO> applicableNetworks = Mockito.spy(new HashSet<>());
         HashMap<Long, String> requestedIPv4ForNics = new HashMap<>();
@@ -2653,7 +3079,7 @@ public class UserVmManagerImplTest {
             userVmManagerImpl.addAdditionalNetworksToVm(userVmVoMock, accountMock, networkIdList, applicableNetworks, requestedIPv4ForNics, requestedIPv6ForNics);
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
@@ -2743,12 +3169,12 @@ public class UserVmManagerImplTest {
     public void createApplicableNetworkToCreateVmTestPhysicalNetworkIsNullThrowsInvalidParameterValueException() {
         Mockito.doReturn(networkOfferingVoMock).when(userVmManagerImpl).getOfferingWithRequiredAvailabilityForNetworkCreation();
 
-        String expectedMessage = String.format("Unable to find physical network with ID [%s] and tag [%s].", 0L, null);
+        String expectedMessageKey = "vm.assign.physical.network.not.found";
         InvalidParameterValueException assertThrows = Assert.assertThrows(expectedInvalidParameterValueException, () -> {
             userVmManagerImpl.createApplicableNetworkToCreateVm(accountMock, _dcMock);
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
@@ -2940,7 +3366,7 @@ public class UserVmManagerImplTest {
 
     @Test
     public void implementNetworkTestImplementedNetworkCatchException() throws ResourceUnavailableException, InsufficientCapacityException {
-        String expectedMessage = String.format("Failed to implement network [%s] elements and resources as a part of network provision.", networkMock);
+        String expectedMessageKey = "vm.assign.network.implement.failed";
 
         CallContext callContextMock = Mockito.mock(CallContext.class);
 
@@ -2958,13 +3384,13 @@ public class UserVmManagerImplTest {
                 userVmManagerImpl.implementNetwork(accountMock, _dcMock, networkMock);
             });
 
-            Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+            Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
         }
     }
 
     @Test
     public void updateBasicTypeNetworkForVmTestNetworkIdListIsNotEmptyThrowsInvalidParameterValueException() {
-        String expectedMessage = "Cannot move VM with Network IDs; this is a basic zone VM.";
+        String expectedMessageKey = "vm.assign.basic.zone.network.ids.not.allowed";
         LinkedList<Long> networkIdList = new LinkedList<>();
         LinkedList<Long> securityGroupIdList = new LinkedList<>();
 
@@ -2975,7 +3401,7 @@ public class UserVmManagerImplTest {
                     securityGroupIdList);
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
@@ -3015,7 +3441,7 @@ public class UserVmManagerImplTest {
 
     @Test
     public void updateAdvancedTypeNetworkForVmTestSecurityGroupIsEnabledApplicableNetworksIsEmptyThrowsInvalidParameterValueException() {
-        String expectedMessage = "No network is specified, please specify one when you move the VM. For now, please add a network to VM on NICs tab.";
+        String expectedMessageKey = "vm.assign.advanced.sg.no.network";
         LinkedList<Long> securityGroupIdList = Mockito.mock(LinkedList.class);
         LinkedList<Long> networkIdList = new LinkedList<>();
 
@@ -3027,7 +3453,7 @@ public class UserVmManagerImplTest {
         });
 
         Mockito.verify(securityGroupManagerMock).removeInstanceFromGroups(Mockito.any());
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
@@ -3053,7 +3479,7 @@ public class UserVmManagerImplTest {
 
     @Test
     public void updateAdvancedTypeNetworkForVmTestSecurityGroupIsNotEnabledSecurityGroupIdListIsNotEmptyThrowsInvalidParameterValueException() {
-        String expectedMessage = "Cannot move VM with security groups; security group feature is not enabled in this zone.";
+        String expectedMessageKey = "vm.assign.securitygroup.zone.not.enabled";
         LinkedList<Long> securityGroupIdList = Mockito.mock(LinkedList.class);
         LinkedList<Long> networkIdList = new LinkedList<>();
 
@@ -3066,7 +3492,7 @@ public class UserVmManagerImplTest {
                     _dcMock, networkIdList, securityGroupIdList);
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
@@ -3162,8 +3588,7 @@ public class UserVmManagerImplTest {
 
     @Test
     public void validateIfVolumesHaveNoSnapshotsTestVolumeHasSnapshotsThrowsInvalidParameterException() {
-        String expectedMessage = String.format("Snapshots exist for volume [%s]. Detach volume or remove snapshots for the volume before assigning VM to another user.",
-                volumeVOMock.getName());
+        String expectedMessageKey = "vm.assign.volume.snapshots.exist";
 
         LinkedList<VolumeVO> volumes = new LinkedList<>();
         volumes.add(volumeVOMock);
@@ -3176,7 +3601,7 @@ public class UserVmManagerImplTest {
             userVmManagerImpl.validateIfVolumesHaveNoSnapshots(volumes);
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
@@ -3192,7 +3617,7 @@ public class UserVmManagerImplTest {
 
     @Test
     public void moveVmToUserTestCallerIsNotRootAdminAndDomainAdminThrowsInvalidParameterValueException() {
-        String expectedMessage = String.format("Only root or domain admins are allowed to assign VMs. Caller [%s] is of type [%s].", callerAccount, callerAccount.getType());
+        String expectedMessageKey = "vm.assign.permission.denied";
 
         Mockito.doReturn(false).when(accountManager).isRootAdmin(Mockito.anyLong());
         Mockito.doReturn(false).when(accountManager).isDomainAdmin(Mockito.anyLong());
@@ -3201,7 +3626,7 @@ public class UserVmManagerImplTest {
             userVmManagerImpl.moveVmToUser(assignVmCmdMock);
         });
 
-        Assert.assertEquals(expectedMessage, assertThrows.getMessage());
+        Assert.assertEquals(expectedMessageKey, assertThrows.getMessageKey());
     }
 
     @Test
@@ -3232,7 +3657,7 @@ public class UserVmManagerImplTest {
         Mockito.doNothing().when(userVmManagerImpl).executeStepsToChangeOwnershipOfVm(Mockito.any(), Mockito.any(), Mockito.any(),
                 Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
 
-        configureDoNothingForMethodsThatWeDoNotWantToTest();
+        configureDoNothingForMethodsThatWeDoNotWantToTest(true);
 
         userVmManagerImpl.moveVmToUser(assignVmCmdMock);
 
@@ -3248,9 +3673,24 @@ public class UserVmManagerImplTest {
         Mockito.doReturn(userVmVoMock).when(userVmDao).findById(Mockito.anyLong());
         Mockito.doReturn(null).when(assignVmCmdMock).getProjectId();
 
-        configureDoNothingForMethodsThatWeDoNotWantToTest();
+        configureDoNothingForMethodsThatWeDoNotWantToTest(true);
 
         doThrow(InvalidParameterValueException.class).when(userVmManagerImpl).validateIfVmHasNoRules(Mockito.any(), Mockito.anyLong());
+
+        Assert.assertThrows(InvalidParameterValueException.class, () -> userVmManagerImpl.moveVmToUser(assignVmCmdMock));
+    }
+
+    @Test
+    public void moveVmToUserTestValidateIfVmHasNicAssociationsRequiringNicNetworksListThrowsInvalidParameterValueException() throws ResourceUnavailableException,
+            InsufficientCapacityException, ResourceAllocationException {
+
+        Mockito.doReturn(true).when(accountManager).isRootAdmin(Mockito.anyLong());
+        Mockito.doReturn(userVmVoMock).when(userVmDao).findById(Mockito.anyLong());
+        Mockito.doReturn(null).when(assignVmCmdMock).getProjectId();
+
+        configureDoNothingForMethodsThatWeDoNotWantToTest(true);
+
+        doThrow(InvalidParameterValueException.class).when(userVmManagerImpl).validateIfVmHasNicAssociationsRequiringNicNetworksList(Mockito.any(), Mockito.any());
 
         Assert.assertThrows(InvalidParameterValueException.class, () -> userVmManagerImpl.moveVmToUser(assignVmCmdMock));
     }
@@ -3267,7 +3707,7 @@ public class UserVmManagerImplTest {
         Mockito.doReturn(null).when(assignVmCmdMock).getProjectId();
         Mockito.doReturn(volumes).when(volumeDaoMock).findByInstance(Mockito.anyLong());
 
-        configureDoNothingForMethodsThatWeDoNotWantToTest();
+        configureDoNothingForMethodsThatWeDoNotWantToTest(true);
 
         doThrow(InvalidParameterValueException.class).when(userVmManagerImpl).validateIfVolumesHaveNoSnapshots(Mockito.any());
 
@@ -3285,7 +3725,7 @@ public class UserVmManagerImplTest {
         Mockito.doReturn(null).when(assignVmCmdMock).getProjectId();
         Mockito.doReturn(volumes).when(volumeDaoMock).findByInstance(Mockito.anyLong());
 
-        configureDoNothingForMethodsThatWeDoNotWantToTest();
+        configureDoNothingForMethodsThatWeDoNotWantToTest(true);
 
         doThrow(ResourceAllocationException.class).when(userVmManagerImpl).verifyResourceLimitsForAccountAndStorage(Mockito.any(), Mockito.any(),
                 Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
@@ -3304,7 +3744,7 @@ public class UserVmManagerImplTest {
         Mockito.doReturn(null).when(assignVmCmdMock).getProjectId();
         Mockito.doReturn(volumes).when(volumeDaoMock).findByInstance(Mockito.anyLong());
 
-        configureDoNothingForMethodsThatWeDoNotWantToTest();
+        configureDoNothingForMethodsThatWeDoNotWantToTest(true);
 
         doThrow(InvalidParameterValueException.class).when(userVmManagerImpl).validateIfNewOwnerHasAccessToTemplate(Mockito.any(), Mockito.any(), Mockito.any());
 
@@ -3320,7 +3760,7 @@ public class UserVmManagerImplTest {
         try (MockedStatic<UsageEventUtils> ignored = mockStatic(UsageEventUtils.class)) {
             Mockito.doReturn(Hypervisor.HypervisorType.KVM).when(userVmVoMock).getHypervisorType();
 
-            configureDoNothingForMethodsThatWeDoNotWantToTest();
+            configureDoNothingForMethodsThatWeDoNotWantToTest(true);
 
             doThrow(InsufficientAddressCapacityException.class).when(userVmManagerImpl).updateVmNetwork(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
                     Mockito.any());
@@ -3343,7 +3783,7 @@ public class UserVmManagerImplTest {
         try (MockedStatic<UsageEventUtils> ignored = mockStatic(UsageEventUtils.class)) {
             Mockito.doReturn(Hypervisor.HypervisorType.KVM).when(userVmVoMock).getHypervisorType();
 
-            configureDoNothingForMethodsThatWeDoNotWantToTest();
+            configureDoNothingForMethodsThatWeDoNotWantToTest(true);
 
             doThrow(ResourceAllocationException.class).when(userVmManagerImpl).updateVmNetwork(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
                     Mockito.any());
@@ -3368,7 +3808,7 @@ public class UserVmManagerImplTest {
             Mockito.doReturn(Hypervisor.HypervisorType.KVM).when(userVmVoMock).getHypervisorType();
             Mockito.doReturn(false).when(userVmManagerImpl).isResourceCountRunningVmsOnlyEnabled();
 
-            configureDoNothingForMethodsThatWeDoNotWantToTest();
+            configureDoNothingForMethodsThatWeDoNotWantToTest(true);
 
             userVmManagerImpl.executeStepsToChangeOwnershipOfVm(assignVmCmdMock, callerAccount, accountMock, accountMock, userVmVoMock, serviceOfferingVoMock, volumes,
                     virtualMachineTemplateMock);
@@ -3391,7 +3831,7 @@ public class UserVmManagerImplTest {
             Mockito.doReturn(Hypervisor.HypervisorType.KVM).when(userVmVoMock).getHypervisorType();
             Mockito.doReturn(true).when(userVmManagerImpl).isResourceCountRunningVmsOnlyEnabled();
 
-            configureDoNothingForMethodsThatWeDoNotWantToTest();
+            configureDoNothingForMethodsThatWeDoNotWantToTest(true);
 
             userVmManagerImpl.executeStepsToChangeOwnershipOfVm(assignVmCmdMock, callerAccount, accountMock, accountMock, userVmVoMock, serviceOfferingVoMock, volumes,
                     virtualMachineTemplateMock);
@@ -3860,7 +4300,7 @@ public class UserVmManagerImplTest {
             List<VolumeVO> dataVolumes = new ArrayList<>();
             when(volumeDaoMock.findByInstanceAndType(vmId, Volume.Type.DATADISK)).thenReturn(dataVolumes);
 
-            doReturn(vm).when(userVmManagerImpl).stopVirtualMachine(anyLong(), anyBoolean());
+            doNothing().when(userVmManagerImpl).stopVirtualMachineForDestroy(any(), any());
             doReturn(vm).when(userVmManagerImpl).destroyVm(vmId, expunge);
             doReturn(true).when(userVmManagerImpl).expunge(vm);
 
@@ -3870,10 +4310,55 @@ public class UserVmManagerImplTest {
 
                 assertNotNull(result);
                 assertEquals(vm, result);
-                Mockito.verify(userVmManagerImpl).stopVirtualMachine(vmId, false);
+                Mockito.verify(userVmManagerImpl).stopVirtualMachineForDestroy(any(), eq(vm));
+                Mockito.verify(userVmManagerImpl, never()).stopVirtualMachine(anyLong(), anyBoolean());
                 Mockito.verify(backupManager).checkAndRemoveBackupOfferingBeforeExpunge(vm);
             }
         }
+    }
+
+    @Test
+    public void testDestroyVmBlockedWhenPartOfBootGroup() {
+        Long vmId = 3L;
+
+        ReflectionTestUtils.setField(userVmManagerImpl, "_uuidMgr", uuidMgr);
+        CallContext callContext = mock(CallContext.class);
+        try (MockedStatic<CallContext> mockedCallContext = mockStatic(CallContext.class)) {
+            mockedCallContext.when(CallContext::current).thenReturn(callContext);
+
+            DestroyVMCmd cmd = mock(DestroyVMCmd.class);
+            when(cmd.getId()).thenReturn(vmId);
+
+            UserVmVO vm = mock(UserVmVO.class);
+            when(vm.getId()).thenReturn(vmId);
+            when(vm.getState()).thenReturn(VirtualMachine.State.Running);
+            when(vm.getUserVmType()).thenReturn("User");
+            when(userVmDao.findById(vmId)).thenReturn(vm);
+
+            Mockito.doThrow(new InvalidParameterValueException("VM is a member of an instance boot group"))
+                    .when(instanceBootGroupMembershipGuard).validateVmNotInBootGroup(vm);
+
+            assertThrows(InvalidParameterValueException.class, () -> userVmManagerImpl.destroyVm(cmd, false));
+
+            Mockito.verify(userVmManagerImpl, never()).stopVirtualMachine(anyLong(), anyBoolean());
+        }
+    }
+
+    @Test
+    public void testDeleteVmGroupCascadesBootGroupMembershipCleanup() {
+        long groupId = 55L;
+        InstanceGroupVO group = mock(InstanceGroupVO.class);
+        when(group.getUuid()).thenReturn("group-uuid");
+        when(_vmGroupDao.findById(groupId)).thenReturn(group);
+        when(_groupVMMapDao.listByGroupId(groupId)).thenReturn(new ArrayList<>());
+        when(_vmGroupDao.remove(groupId)).thenReturn(true);
+
+        boolean result = userVmManagerImpl.deleteVmGroup(groupId);
+
+        assertTrue(result);
+        Mockito.verify(instanceBootGroupMembershipGuard).removeInstanceGroupBootGroupMembershipIfPresent(groupId);
+        Mockito.verify(annotationDao).removeByEntityType(AnnotationService.EntityType.INSTANCE_GROUP.name(), "group-uuid");
+        Mockito.verify(_vmGroupDao).remove(groupId);
     }
 
     @Test(expected = InvalidParameterValueException.class)
@@ -3973,6 +4458,7 @@ public class UserVmManagerImplTest {
     public void testApplyLeaseOnUpdateInstanceForNoLease() {
         UserVmVO userVm = Mockito.mock(UserVmVO.class);
         when(userVm.getId()).thenReturn(vmId);
+        when(userVm.getUuid()).thenReturn(UUID.randomUUID().toString());
         when(vmInstanceDetailsDao.listDetailsKeyPairs(anyLong(), anyList())).thenReturn(getLeaseDetails(5, VMLeaseManager.LeaseActionExecution.DISABLED.name()));
         userVmManagerImpl.applyLeaseOnUpdateInstance(userVm, 10, VMLeaseManager.ExpiryAction.STOP);
         Mockito.verify(userVmManagerImpl, Mockito.times(0)).addLeaseDetailsForInstance(any(), any(), any());
@@ -3982,6 +4468,7 @@ public class UserVmManagerImplTest {
     public void testApplyLeaseOnUpdateInstanceForLease() {
         UserVmVO userVm = Mockito.mock(UserVmVO.class);
         when(userVm.getId()).thenReturn(vmId);
+        when(userVm.getUuid()).thenReturn(UUID.randomUUID().toString());
         when(vmInstanceDetailsDao.listDetailsKeyPairs(anyLong(), anyList())).thenReturn(getLeaseDetails(5, VMLeaseManager.LeaseActionExecution.PENDING.name()));
         userVmManagerImpl.applyLeaseOnUpdateInstance(userVm, 10, VMLeaseManager.ExpiryAction.STOP);
         Mockito.verify(userVmManagerImpl, Mockito.times(1)).addLeaseDetailsForInstance(any(), any(), any());
@@ -3991,6 +4478,7 @@ public class UserVmManagerImplTest {
     public void testApplyLeaseOnUpdateInstanceForDisabledLeaseInstance() {
         UserVmVO userVm = Mockito.mock(UserVmVO.class);
         when(userVm.getId()).thenReturn(vmId);
+        when(userVm.getUuid()).thenReturn(UUID.randomUUID().toString());
         when(vmInstanceDetailsDao.listDetailsKeyPairs(anyLong(), anyList())).thenReturn(getLeaseDetails(5, VMLeaseManager.LeaseActionExecution.DISABLED.name()));
         userVmManagerImpl.applyLeaseOnUpdateInstance(userVm, 10, VMLeaseManager.ExpiryAction.STOP);
         Mockito.verify(userVmManagerImpl, Mockito.times(1)).addLeaseDetailsForInstance(any(), any(), any());
@@ -4213,7 +4701,7 @@ public class UserVmManagerImplTest {
 
         InvalidParameterValueException ex = assertThrows(InvalidParameterValueException.class,
                 () -> userVmManagerImpl.createVirtualMachine(deployVMCmd));
-        assertEquals("Deployment of virtual machine is supported only for Zone-wide storage pools", ex.getMessage());
+        assertEquals("vm.deploy.volume.storage.pool.zone.required", ex.getMessageKey());
     }
 
     @Test
@@ -4229,7 +4717,7 @@ public class UserVmManagerImplTest {
 
         InvalidParameterValueException ex = assertThrows(InvalidParameterValueException.class,
                 () -> userVmManagerImpl.createVirtualMachine(deployVMCmd));
-        assertEquals("Deployment of virtual machine is supported only for Zone-wide storage pools", ex.getMessage());
+        assertEquals("vm.deploy.volume.storage.pool.zone.required", ex.getMessageKey());
     }
 
     @Test
@@ -4363,7 +4851,7 @@ public class UserVmManagerImplTest {
         InvalidParameterValueException exception = assertThrows(InvalidParameterValueException.class, () -> {
             userVmManagerImpl.unmanageUserVM(vmId, null);
         });
-        assertEquals("Unable to find a VM with ID = " + vmId, exception.getMessage());
+        assertEquals("vm.unmanage.vm.not.found", exception.getMessageKey());
         verify(userVmDao, never()).acquireInLockTable(anyLong());
         verify(userVmDao, never()).releaseFromLockTable(anyLong());
     }
@@ -4387,7 +4875,7 @@ public class UserVmManagerImplTest {
         CloudRuntimeException exception = assertThrows(CloudRuntimeException.class, () -> {
             userVmManagerImpl.unmanageUserVM(vmId, null);
         });
-        assertEquals("Instance: test-vm is not running or stopped, cannot be unmanaged", exception.getMessage());
+        assertEquals("vm.unmanage.vm.not.right.state", exception.getMessageKey());
         verify(userVmDao, times(1)).releaseFromLockTable(vmId);
     }
 
@@ -4404,7 +4892,31 @@ public class UserVmManagerImplTest {
             userVmManagerImpl.unmanageUserVM(vmId, null);
         });
 
-        assertEquals("Unmanaging a VM is currently not supported on hypervisor Hyperv", exception.getMessage());
+        assertEquals("vm.unmanage.hypervisor.not.supported", exception.getMessageKey());
+        verify(userVmDao, times(1)).releaseFromLockTable(vmId);
+    }
+
+    @Test
+    public void testUnmanageUserVMRejectsTrunkNic() {
+        when(userVmVoMock.getId()).thenReturn(vmId);
+        when(userVmVoMock.getUuid()).thenReturn(vmUuid);
+        when(userVmDao.findById(vmId)).thenReturn(userVmVoMock);
+        when(userVmDao.acquireInLockTable(vmId)).thenReturn(userVmVoMock);
+        when(userVmVoMock.getState()).thenReturn(VirtualMachine.State.Stopped);
+        when(userVmVoMock.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
+        unmanagedVMsManagerMockedStatic.when(() -> UnmanagedVMsManager.isSupported(Hypervisor.HypervisorType.KVM)).thenReturn(true);
+        NicVO trunkNic = mock(NicVO.class);
+        when(trunkNic.getMultiNetwork()).thenReturn(true);
+        when(trunkNic.getUuid()).thenReturn("trunk-nic-uuid");
+        when(nicDao.listByVmId(vmId)).thenReturn(Collections.singletonList(trunkNic));
+
+        CloudRuntimeException exception = assertThrows(CloudRuntimeException.class, () -> {
+            userVmManagerImpl.unmanageUserVM(vmId, null);
+        });
+
+        assertEquals("Instance [" + vmUuid + "] has a trunk nic [trunk-nic-uuid] with network associations; unmanaging such instances is not supported.",
+                exception.getCause().getMessage());
+        verify(virtualMachineManager, never()).unmanage(anyString(), any());
         verify(userVmDao, times(1)).releaseFromLockTable(vmId);
     }
 
@@ -4427,7 +4939,7 @@ public class UserVmManagerImplTest {
             userVmManagerImpl.unmanageUserVM(vmId, null);
         });
 
-        assertEquals("Error while unmanaging VM: " + vmUuid, exception.getMessage());
+        assertEquals("vm.unmanage.failed", exception.getMessageKey());
         verify(userVmManagerImpl, never()).cleanupUnmanageVMResources(any(UserVmVO.class));
         verify(userVmManagerImpl, never()).unmanageVMFromDB(anyLong());
         verify(userVmDao, times(1)).releaseFromLockTable(vmId);
@@ -4636,7 +5148,6 @@ public class UserVmManagerImplTest {
 
     private ServiceOfferingVO getMockedServiceOffering(boolean custom, boolean customSpeed) {
         ServiceOfferingVO serviceOffering = mock(ServiceOfferingVO.class);
-        when(serviceOffering.getUuid()).thenReturn("offering-uuid");
         when(serviceOffering.isDynamic()).thenReturn(custom);
         when(serviceOffering.isCustomCpuSpeedSupported()).thenReturn(customSpeed);
         if (custom) {
@@ -4657,7 +5168,7 @@ public class UserVmManagerImplTest {
         ServiceOfferingVO serviceOffering = getMockedServiceOffering(true, true);
         InvalidParameterValueException ex = Assert.assertThrows(InvalidParameterValueException.class, () ->
                 userVmManagerImpl.validateCustomParameters(serviceOffering, Collections.emptyMap()));
-        assertEquals("Need to specify custom parameter values cpu, cpu speed and memory when using custom offering", ex.getMessage());
+        assertEquals("vm.validate.serviceoffering.custom.params.missing", ex.getMessageKey());
     }
 
     @Test
@@ -4670,7 +5181,7 @@ public class UserVmManagerImplTest {
 
         InvalidParameterValueException ex = Assert.assertThrows(InvalidParameterValueException.class, () ->
                 userVmManagerImpl.validateCustomParameters(serviceOffering, customParameters));
-        Assert.assertTrue(ex.getMessage().startsWith("The CPU speed of this offering"));
+        Assert.assertEquals("vm.validate.serviceoffering.cpu.speed.not.dynamic", ex.getMessageKey());
     }
 
     @Test
@@ -4705,7 +5216,7 @@ public class UserVmManagerImplTest {
 
         InvalidParameterValueException ex = Assert.assertThrows(InvalidParameterValueException.class, () ->
                 userVmManagerImpl.verifyVmLimits(userVmVoMock, customParameters));
-        assertEquals("CPU number, Memory and CPU speed cannot be updated for a non-dynamic offering", ex.getMessage());
+        assertEquals("vm.update.non.dynamic.cpu.memory.not.updatable", ex.getMessageKey());
     }
 
     @Test
@@ -4723,7 +5234,7 @@ public class UserVmManagerImplTest {
 
         InvalidParameterValueException ex = Assert.assertThrows(InvalidParameterValueException.class, () ->
                 userVmManagerImpl.verifyVmLimits(userVmVoMock, customParameters));
-        Assert.assertTrue(ex.getMessage().startsWith("The CPU speed of this offering"));
+        Assert.assertEquals("vm.validate.serviceoffering.cpu.speed.not.dynamic", ex.getMessageKey());
     }
 
     @Test
@@ -4739,5 +5250,67 @@ public class UserVmManagerImplTest {
 
         Assert.assertEquals(Long.valueOf(500L), volume.getMinIops());
         Assert.assertEquals(Long.valueOf(2000L), volume.getMaxIops());
+    }
+
+    @Test
+    public void updateNicNetworkRatesTestUpdatesOnlyChangedRates() {
+        NicVO changed = new NicVO("guru", 1L, 10L, VirtualMachine.Type.User);
+        changed.setNetworkRate(200);
+        NicVO same = new NicVO("guru", 1L, 11L, VirtualMachine.Type.User);
+        same.setNetworkRate(500);
+        Mockito.when(nicDao.listByVmId(1L)).thenReturn(List.of(changed, same));
+        Mockito.when(networkModel.getNetworkRate(10L, 1L)).thenReturn(500);
+        Mockito.when(networkModel.getNetworkRate(11L, 1L)).thenReturn(500);
+
+        userVmManagerImpl.updateNicNetworkRates(1L);
+
+        Assert.assertEquals(Integer.valueOf(500), changed.getNetworkRate());
+        Mockito.verify(nicDao, Mockito.times(1)).update(Mockito.anyLong(), Mockito.any(NicVO.class));
+    }
+
+    public void stopVirtualMachineForDestroyUsesTheDestroyStop() throws Exception {
+        UserVmVO vm = mock(UserVmVO.class);
+        when(vm.getUuid()).thenReturn("vm-uuid");
+
+        userVmManagerImpl.stopVirtualMachineForDestroy(callerAccount, vm);
+
+        Mockito.verify(virtualMachineManager).advanceStopForDestroy("vm-uuid");
+        Mockito.verify(virtualMachineManager, never()).advanceStop(anyString(), anyBoolean());
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void stopVirtualMachineForDestroyFailsWhenTheStopTimesOut() throws Exception {
+        UserVmVO vm = mock(UserVmVO.class);
+        when(vm.getUuid()).thenReturn("vm-uuid");
+        Mockito.doThrow(new OperationTimedoutException(null, 1L, 1L, 1, false)).when(virtualMachineManager).advanceStopForDestroy("vm-uuid");
+
+        userVmManagerImpl.stopVirtualMachineForDestroy(callerAccount, vm);
+    }
+
+    private void setDestroyForcestop(String value) throws Exception {
+        java.lang.reflect.Field key = UserVmManagerImpl.class.getDeclaredField("VmDestroyForcestop");
+        key.setAccessible(true);
+        java.lang.reflect.Field defaultValue = ConfigKey.class.getDeclaredField("_defaultValue");
+        defaultValue.setAccessible(true);
+        defaultValue.set(key.get(null), value);
+    }
+
+    @Test
+    public void stopVirtualMachineForDestroyChecksTheForceStopPermissionOnlyWhenForced() throws Exception {
+        UserVmVO vm = mock(UserVmVO.class);
+        when(vm.getUuid()).thenReturn("vm-uuid");
+        try {
+            setDestroyForcestop("true");
+            doNothing().when(userVmManagerImpl).checkForceStopVmPermission(callerAccount);
+            userVmManagerImpl.stopVirtualMachineForDestroy(callerAccount, vm);
+            Mockito.verify(userVmManagerImpl).checkForceStopVmPermission(callerAccount);
+
+            Mockito.clearInvocations(userVmManagerImpl);
+            setDestroyForcestop("false");
+            userVmManagerImpl.stopVirtualMachineForDestroy(callerAccount, vm);
+            Mockito.verify(userVmManagerImpl, never()).checkForceStopVmPermission(any());
+        } finally {
+            setDestroyForcestop("false");
+        }
     }
 }

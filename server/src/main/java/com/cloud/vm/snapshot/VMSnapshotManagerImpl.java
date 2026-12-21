@@ -74,6 +74,7 @@ import com.cloud.gpu.GPU;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.hypervisor.dao.HypervisorCapabilitiesDao;
+import com.cloud.network.NetworkService;
 import com.cloud.projects.Project.ListProjectResourcesCriteria;
 import com.cloud.server.ResourceTag;
 import com.cloud.service.ServiceOfferingVO;
@@ -148,6 +149,7 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
     @Inject GuestOSDao _guestOSDao;
     @Inject SnapshotDao _snapshotDao;
     @Inject VirtualMachineManager _itMgr;
+    @Inject NetworkService _networkService;
     @Inject ConfigurationDao _configDao;
     @Inject HypervisorCapabilitiesDao _hypervisorCapabilitiesDao;
     @Inject
@@ -530,6 +532,19 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
         return snapshotStrategy;
     }
 
+    protected boolean deleteVMSnapshotUsingStrategy(VMSnapshot vmSnapshot) {
+        VMSnapshotStrategy strategy = storageStrategyFactory.getVmSnapshotStrategy(vmSnapshot);
+        if (strategy != null) {
+            return strategy.deleteVMSnapshot(vmSnapshot);
+        }
+        if (!VMSnapshot.State.Error.equals(vmSnapshot.getState())) {
+            throw new CloudRuntimeException(String.format("Can't find Instance Snapshot strategy for vmsnapshot: %s", vmSnapshot));
+        }
+        logger.warn("No Instance Snapshot strategy can handle {} in Error state; removing only its metadata.", vmSnapshot);
+        _vmSnapshotDetailsDao.removeDetails(vmSnapshot.getId());
+        return _vmSnapshotDao.remove(vmSnapshot.getId());
+    }
+
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_VM_SNAPSHOT_CREATE, eventDescription = "Creating Instance Snapshot", async = true)
     public VMSnapshot createVMSnapshot(Long vmId, Long vmSnapshotId, Boolean quiescevm) {
@@ -581,6 +596,7 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
 
             Object jobResult = _jobMgr.unmarshallResultObject(outcome.getJob());
             if (jobResult != null) {
+                removeVMSnapshotIfCancelledBeforeItRan(vmSnapshotId);
                 if (jobResult instanceof ConcurrentOperationException)
                     throw (ConcurrentOperationException)jobResult;
                 else if (jobResult instanceof CloudRuntimeException)
@@ -592,6 +608,14 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
                 CallContext.current().putContextParameter(VMSnapshot.class, result.getUuid());
             }
             return result;
+        }
+    }
+
+    protected void removeVMSnapshotIfCancelledBeforeItRan(final long vmSnapshotId) {
+        final VMSnapshotVO vmSnapshot = _vmSnapshotDao.findById(vmSnapshotId);
+        if (vmSnapshot != null && vmSnapshot.getState() == VMSnapshot.State.Allocated && isCurrentJobCancelled()) {
+            logger.info("Instance Snapshot {} was cancelled before its work started, removing it", vmSnapshot);
+            removeCancelledVMSnapshot(vmSnapshot);
         }
     }
 
@@ -624,9 +648,24 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
             return snapshot;
         } catch (Exception e) {
             String errMsg = String.format("Failed to create Instance Snapshot: [%s] due to: %s", vmSnapshot, e.getMessage());
-            logger.debug(errMsg, e);
+            if (isCurrentJobCancelled()) {
+                logger.info("Creation of Instance Snapshot {} was cancelled, removing it: {}", vmSnapshot, e.getMessage());
+                removeCancelledVMSnapshot(vmSnapshot);
+            } else {
+                logger.debug(errMsg, e);
+            }
             throw new CloudRuntimeException(errMsg, e);
         }
+    }
+
+    protected boolean isCurrentJobCancelled() {
+        final AsyncJobExecutionContext context = AsyncJobExecutionContext.getCurrentExecutionContext();
+        return context != null && context.getJob() != null && _jobMgr.getCancellationReason(context.getJob().getId()) != null;
+    }
+
+    protected void removeCancelledVMSnapshot(VMSnapshotVO vmSnapshot) {
+        annotationDao.removeByEntityType(AnnotationService.EntityType.VM_SNAPSHOT.name(), vmSnapshot.getUuid());
+        _vmSnapshotDao.remove(vmSnapshot.getId());
     }
 
     public VMSnapshotManagerImpl() {
@@ -736,8 +775,7 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
             return _vmSnapshotDao.remove(vmSnapshot.getId());
         } else {
             try {
-                VMSnapshotStrategy strategy = findVMSnapshotStrategy(vmSnapshot);
-                return strategy.deleteVMSnapshot(vmSnapshot);
+                return deleteVMSnapshotUsingStrategy(vmSnapshot);
             } catch (Exception e) {
                 logger.debug("Failed to delete Instance Snapshot: {}", vmSnapshot, e);
                 return false;
@@ -927,6 +965,14 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
         }
     }
 
+    // A memory revert recreates the VM's taps without going through start, so their VLAN membership is lost on hosts that set it manually.
+    private void reapplyVlanMembershipAfterMemoryRevert(UserVmVO userVm, VMSnapshotVO vmSnapshotVo) throws ResourceUnavailableException {
+        if (vmSnapshotVo.getType() != VMSnapshot.Type.DiskAndMemory || userVm.getHypervisorType() != HypervisorType.KVM) {
+            return;
+        }
+        _networkService.reapplyLiveVlanMembership(_userVMDao.findById(userVm.getId()));
+    }
+
     private UserVm orchestrateRevertToVMSnapshot(Long vmSnapshotId) throws InsufficientCapacityException, ResourceUnavailableException, ConcurrentOperationException {
 
         // check if VM snapshot exists in DB
@@ -992,6 +1038,7 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
         try {
             VMSnapshotStrategy strategy = findVMSnapshotStrategy(vmSnapshotVo);
             strategy.revertVMSnapshot(vmSnapshotVo);
+            reapplyVlanMembershipAfterMemoryRevert(userVm, vmSnapshotVo);
             Transaction.execute(new TransactionCallbackWithExceptionNoReturn<CloudRuntimeException>() {
                 @Override
                 public void doInTransactionWithoutResult(TransactionStatus status) throws CloudRuntimeException {
@@ -1131,8 +1178,7 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
             VMSnapshotVO target = _vmSnapshotDao.findById(snapshot.getId());
             if (type != null && target.getType() != type)
                 continue;
-            VMSnapshotStrategy strategy = findVMSnapshotStrategy(target);
-            if (!strategy.deleteVMSnapshot(target)) {
+            if (!deleteVMSnapshotUsingStrategy(target)) {
                 result = false;
                 break;
             }

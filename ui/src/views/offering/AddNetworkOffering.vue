@@ -312,7 +312,7 @@
             </a-list>
           </div>
         </a-form-item>
-        <a-form-item name="lbtype" ref="lbtype" :label="$t('label.lbtype')" v-if="forVpc && lbServiceChecked">
+        <a-form-item name="lbtype" ref="lbtype" :label="$t('label.lbtype')" v-if="forVpc && lbServiceChecked && form.provider !== 'Netris'">
           <a-radio-group
             v-model:value="form.lbtype"
             buttonStyle="solid"
@@ -352,6 +352,32 @@
             </a-select-option>
           </a-select>
         </a-form-item>
+        <a-row :guttter="12" v-if="guestType !== 'l2'">
+          <a-col :md="12" :lg="12">
+            <a-form-item name="privatemultiqueuenumber" ref="privatemultiqueuenumber">
+              <template #label>
+                <tooltip-label :title="$t('label.private.multiqueue.number')" :tooltip="apiParams.privatemultiqueuenumber.description"/>
+              </template>
+              <a-input
+                v-model:value="form.privatemultiqueuenumber"
+                :placeholder="apiParams.privatemultiqueuenumber.description"
+                style="width: 75%;"
+              />
+            </a-form-item>
+          </a-col>
+          <a-col :md="12" :lg="12">
+            <a-form-item name="publicmultiqueuenumber" ref="publicmultiqueuenumber" v-if="!forVpc">
+              <template #label>
+                <tooltip-label :title="$t('label.public.multiqueue.number')" :tooltip="apiParams.publicmultiqueuenumber.description"/>
+              </template>
+              <a-input
+                v-model:value="form.publicmultiqueuenumber"
+                :placeholder="apiParams.publicmultiqueuenumber.description"
+                style="width: 75%;"
+              />
+            </a-form-item>
+          </a-col>
+        </a-row>
         <a-form-item
           name="redundantroutercapability"
           ref="redundantroutercapability"
@@ -359,7 +385,7 @@
           v-if="(guestType === 'shared' || guestType === 'isolated') && sourceNatServiceChecked && !isVpcVirtualRouterForAtLeastOneService">
           <a-switch v-model:checked="form.redundantroutercapability" />
         </a-form-item>
-        <a-form-item name="sourcenattype" ref="sourcenattype" :label="$t('label.sourcenattype')" v-if="(guestType === 'shared' || guestType === 'isolated') && sourceNatServiceChecked">
+        <a-form-item name="sourcenattype" ref="sourcenattype" :label="$t('label.sourcenattype')" v-if="(guestType === 'shared' || guestType === 'isolated') && sourceNatServiceChecked && form.provider !== 'Netris'">
           <a-radio-group
             v-model:value="form.sourcenattype"
             buttonStyle="solid">
@@ -375,8 +401,8 @@
           name="vmautoscalingcapability"
           ref="vmautoscalingcapability"
           :label="$t('label.supportsvmautoscaling')"
-          v-if="lbServiceChecked && ['Netscaler', 'VirtualRouter', 'VpcVirtualRouter'].includes(lbServiceProvider)">
-          <a-switch v-model:checked="form.vmautoscalingcapability" />
+          v-if="lbServiceChecked && ['Netscaler', 'VirtualRouter', 'VpcVirtualRouter', 'Netris'].includes(lbServiceProvider)">
+          <a-switch v-model:checked="form.vmautoscalingcapability" :disabled="lbServiceProvider === 'Netris'" />
         </a-form-item>
         <a-form-item
           name="elasticlb"
@@ -585,6 +611,7 @@ import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
 import { isAdmin } from '@/role'
 import { mixinForm } from '@/utils/mixin'
+import { validateMultiqueueValue } from '@/utils/network'
 import CheckBoxSelectPair from '@/components/CheckBoxSelectPair'
 import ResourceIcon from '@/components/view/ResourceIcon'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
@@ -721,7 +748,9 @@ export default {
             }
             return Promise.resolve()
           }
-        }]
+        }],
+        privatemultiqueuenumber: [{ type: 'number', validator: validateMultiqueueValue }],
+        publicmultiqueuenumber: [{ type: 'number', validator: validateMultiqueueValue }]
       })
     },
     fetchData () {
@@ -886,6 +915,12 @@ export default {
           this.supportedServices[i].provider = providers
           this.supportedServices[i].description = serviceDisplayName
         }
+        this.supportedSvcs = this.supportedServices.map(service => {
+          return {
+            ...service,
+            provider: (service.provider || []).map(provider => ({ ...provider }))
+          }
+        })
       }).finally(() => {
         this.supportedServiceLoading = false
         this.updateSupportedServices()
@@ -923,7 +958,12 @@ export default {
     },
     updateSupportedServices () {
       this.supportedServiceLoading = true
-      var supportedServices = this.supportedServices
+      var supportedServices = (this.supportedSvcs.length > 0 ? this.supportedSvcs : this.supportedServices).map(service => {
+        return {
+          ...service,
+          provider: (service.provider || []).map(provider => ({ ...provider }))
+        }
+      })
       var self = this
       if (this.provider !== 'NSX' && this.provider !== 'Netris') {
         if (this.networkmode === 'ROUTED' && this.guestType === 'isolated') {
@@ -958,12 +998,10 @@ export default {
           }
         })
         setTimeout(() => {
-          self.supportedSvcs = self.supportedServices
           self.supportedServices = supportedServices
           self.supportedServiceLoading = false
         }, 50)
       } else {
-        supportedServices = this.supportedSvcs
         supportedServices = supportedServices.filter(svc => {
           if (this.provider === 'NSX') {
             return Object.keys(this.nsxSupportedServicesMap).includes(svc.name)
@@ -987,88 +1025,93 @@ export default {
           }
           return svc
         })
-        self.supportedSvcs = self.supportedServices
+
+        const externalSelectedProviders = {}
+        supportedServices.forEach(svc => {
+          const providerName = svc.provider?.[0]?.name
+          if (providerName) {
+            externalSelectedProviders[svc.name] = providerName
+          }
+        })
+        this.selectedServiceProviderMap = externalSelectedProviders
+        this.sourceNatServiceChecked = 'SourceNat' in externalSelectedProviders
+        this.lbServiceChecked = 'Lb' in externalSelectedProviders
+        this.lbServiceProvider = this.lbServiceChecked ? externalSelectedProviders.Lb : ''
+        if (this.lbServiceProvider === 'Netris') {
+          this.form.vmautoscalingcapability = true
+        }
+        this.staticNatServiceChecked = 'StaticNat' in externalSelectedProviders
+        this.staticNatServiceProvider = this.staticNatServiceChecked ? externalSelectedProviders.StaticNat : ''
+        this.connectivityServiceChecked = 'Connectivity' in externalSelectedProviders
+        this.firewallServiceChecked = 'Firewall' in externalSelectedProviders
+        this.firewallServiceProvider = this.firewallServiceChecked ? externalSelectedProviders.Firewall : ''
+        const selectedProviders = Object.values(externalSelectedProviders)
+        this.isVirtualRouterForAtLeastOneService = selectedProviders.includes('VirtualRouter')
+        this.isVpcVirtualRouterForAtLeastOneService = selectedProviders.includes('VpcVirtualRouter')
+        if ((this.isVirtualRouterForAtLeastOneService || this.isVpcVirtualRouterForAtLeastOneService) &&
+          this.serviceOfferings.length === 0) {
+          this.fetchServiceOfferingData()
+        }
+
         self.supportedServices = supportedServices
         self.supportedServiceLoading = false
       }
     },
+    refreshExternalSupportedServicesMap () {
+      const selectedProvider = this.form.provider || this.provider
+      if (selectedProvider !== 'NSX' && selectedProvider !== 'Netris') {
+        return
+      }
+
+      const selectedNetworkMode = this.form.networkmode || this.networkmode
+      const effectiveNetworkMode = selectedProvider === 'Netris' && !selectedNetworkMode ? 'NATTED' : selectedNetworkMode
+      const externalProvider = selectedProvider === 'NSX' ? this.NSX : this.Netris
+      const isNsxProvider = selectedProvider === 'NSX'
+      const commonServices = {
+        Dhcp: this.forVpc ? this.VPCVR : this.VR,
+        Dns: this.forVpc ? this.VPCVR : this.VR,
+        UserData: this.forVpc ? this.VPCVR : this.VR,
+        ...(this.forVpc && { NetworkACL: externalProvider }),
+        ...(!this.forVpc && { Firewall: externalProvider })
+      }
+
+      const nattedServices = {
+        SourceNat: externalProvider,
+        StaticNat: externalProvider,
+        PortForwarding: externalProvider,
+        ...(!isNsxProvider && { Vpn: this.forVpc ? this.VPCVR : this.VR }),
+        ...((!isNsxProvider || this.form.nsxsupportlb) && { Lb: externalProvider })
+      }
+
+      const serviceMap = {
+        ...commonServices,
+        ...(effectiveNetworkMode === 'NATTED' && nattedServices)
+      }
+
+      if (isNsxProvider) {
+        this.nsxSupportedServicesMap = serviceMap
+      } else {
+        this.netrisSupportedServicesMap = serviceMap
+      }
+    },
     handleForVpcChange (forVpc) {
       this.forVpc = forVpc
-      if (this.provider === 'NSX') {
-        this.nsxSupportedServicesMap = {
-          Dhcp: this.forVpc ? this.VPCVR : this.VR,
-          Dns: this.forVpc ? this.VPCVR : this.VR,
-          UserData: this.forVpc ? this.VPCVR : this.VR,
-          ...(this.networkmode === 'NATTED' && {
-            SourceNat: this.NSX,
-            StaticNat: this.NSX,
-            PortForwarding: this.NSX,
-            Lb: this.NSX
-          }),
-          ...(forVpc && { NetworkACL: this.NSX }),
-          ...(!forVpc && { Firewall: this.NSX })
-        }
-      } else if (this.provider === 'Netris') {
-        this.netrisSupportedServicesMap = {
-          Dhcp: this.forVpc ? this.VPCVR : this.VR,
-          Dns: this.forVpc ? this.VPCVR : this.VR,
-          UserData: this.forVpc ? this.VPCVR : this.VR,
-          ...(this.networkmode === 'NATTED' && {
-            SourceNat: this.Netris,
-            StaticNat: this.Netris,
-            PortForwarding: this.Netris,
-            Lb: this.Netris
-          }),
-          ...(forVpc && { NetworkACL: this.Netris }),
-          ...(!forVpc && { Firewall: this.Netris })
-        }
-      }
+      this.refreshExternalSupportedServicesMap()
       this.updateSupportedServices()
     },
     handleProviderChange (provider) {
       this.provider = provider
-      if (this.provider === 'NSX') {
-        this.nsxSupportedServicesMap = {
-          Dhcp: this.forVpc ? this.VPCVR : this.VR,
-          Dns: this.forVpc ? this.VPCVR : this.VR,
-          UserData: this.forVpc ? this.VPCVR : this.VR,
-          ...(this.networkmode === 'NATTED' && {
-            SourceNat: this.NSX,
-            StaticNat: this.NSX,
-            PortForwarding: this.NSX,
-            Lb: this.NSX
-          }),
-          ...(this.forVpc && { NetworkACL: this.NSX }),
-          ...(!this.forVpc && { Firewall: this.NSX })
-        }
-      } else if (this.provider === 'Netris') {
-        this.netrisSupportedServicesMap = {
-          Dhcp: this.forVpc ? this.VPCVR : this.VR,
-          Dns: this.forVpc ? this.VPCVR : this.VR,
-          UserData: this.forVpc ? this.VPCVR : this.VR,
-          ...(this.networkmode === 'NATTED' && {
-            SourceNat: this.Netris,
-            StaticNat: this.Netris,
-            PortForwarding: this.Netris,
-            Lb: this.Netris
-          }),
-          ...(this.forVpc && { NetworkACL: this.Netris }),
-          ...(!this.forVpc && { Firewall: this.Netris })
-        }
-      }
+      this.refreshExternalSupportedServicesMap()
       this.fetchSupportedServiceData()
     },
     handleForNetworkModeChange (networkMode) {
       this.networkmode = networkMode
+      this.refreshExternalSupportedServicesMap()
       this.fetchSupportedServiceData()
     },
     handleNsxLbService (supportLb) {
-      if (!supportLb && 'Lb' in this.nsxSupportedServicesMap) {
-        delete this.nsxSupportedServicesMap.Lb
-      }
-      if (supportLb && !('Lb' in this.nsxSupportedServicesMap)) {
-        this.nsxSupportedServicesMap.Lb = this.NSX
-      }
+      this.form.nsxsupportlb = supportLb
+      this.refreshExternalSupportedServicesMap()
       this.fetchSupportedServiceData()
     },
     handleLbTypeChange (lbType) {
@@ -1083,6 +1126,10 @@ export default {
           this.fetchRegisteredServicePackageData()
           if (provider != null & provider !== undefined) {
             this.lbServiceProvider = provider
+            this.lbServiceChecked = true
+            if (provider === 'Netris') {
+              this.form.vmautoscalingcapability = true
+            }
           }
         } else {
           this.lbServiceProvider = ''
@@ -1090,7 +1137,7 @@ export default {
         this.lbServiceChecked = checked
       } else if (service === 'StaticNat') {
         this.staticNatServiceChecked = checked
-        if (checked && provider != null & provider !== undefined) {
+        if (checked && provider != null && provider !== undefined) {
           this.staticNatServiceProvider = provider
         } else {
           this.staticNatServiceProvider = ''
@@ -1099,13 +1146,13 @@ export default {
         this.connectivityServiceChecked = checked
       } else if (service === 'Firewall') {
         this.firewallServiceChecked = checked
-        if (checked && provider != null & provider !== undefined) {
-          this.staticNatServiceProvider = provider
+        if (checked && provider != null && provider !== undefined) {
+          this.firewallServiceProvider = provider
         } else {
-          this.staticNatServiceProvider = ''
+          this.firewallServiceProvider = ''
         }
       }
-      if (checked && provider != null & provider !== undefined) {
+      if (checked && provider != null && provider !== undefined) {
         this.selectedServiceProviderMap[service] = provider
       } else {
         delete this.selectedServiceProviderMap[service]
@@ -1161,6 +1208,9 @@ export default {
           } else { // Isolated Network with Non-persistent network
             delete params.ispersistent
           }
+          if (values.forvpc) {
+            delete params.publicmultiqueuenumber
+          }
         } else if (values.guestiptype === 'l2') {
           if (values.specifyvlan === true) {
             params.specifyvlan = true
@@ -1172,6 +1222,8 @@ export default {
           }
           // Conserve mode is irrelevant on L2 network offerings as there are no resources to conserve, do not pass it, true by default on server side
           delete params.conservemode
+          delete params.publicmultiqueuenumber
+          delete params.privatemultiqueuenumber
         }
 
         if (values.forvpc === true) {

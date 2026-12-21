@@ -105,6 +105,19 @@ public class LibvirtDomainXMLParserTest extends TestCase {
                      "<disk type='" + diskType.toString() + "' device='" + deviceType.toString() + "'>" +
                      "<driver name='qemu' type='" + diskFormat.toString() + "' cache='" + diskCache.toString() + "'/>" +
                      "<source file='" + diskPath + "'/>" +
+                     "<backingStore type='file' index='5'>" +
+                     "<format type='qcow2'/>" +
+                     "<source file='/mnt/a66f48f5-13c6-3676-b320-a15d32bbf32f/290e55ef-7ac7-4d2e-9074-d9e863e66fea'/>" +
+                     "<backingStore type='file' index='3'>" +
+                     "<format type='qcow2'/>" +
+                     "<source file='/mnt/a66f48f5-13c6-3676-b320-a15d32bbf32f/46f82aa1-e476-4d60-a840-268f0434d40b'/>" +
+                     "<backingStore type='file' index='4'>" +
+                     "<format type='qcow2'/>" +
+                     "<source file='/mnt/a66f48f5-13c6-3676-b320-a15d32bbf32f/0db52809-9f33-43ac-8151-5452e9dee330'/>" +
+                     "<backingStore/>" +
+                     "</backingStore>" +
+                     "</backingStore>" +
+                     "</backingStore>" +
                      "<target dev='" + diskLabel + "' bus='" + diskBus.toString() + "'/>" +
                      "<alias name='virtio-disk0'/>" +
                      "<address type='pci' domain='0x0000' bus='0x00' slot='0x08' function='0x0'/>" +
@@ -232,6 +245,8 @@ public class LibvirtDomainXMLParserTest extends TestCase {
         assertEquals(diskType, disks.get(diskId).getDiskType());
         assertEquals(deviceType, disks.get(diskId).getDeviceType());
         assertEquals(diskFormat, disks.get(diskId).getDiskFormatType());
+        Assert.assertEquals(List.of("290e55ef-7ac7-4d2e-9074-d9e863e66fea", "46f82aa1-e476-4d60-a840-268f0434d40b",
+                "0db52809-9f33-43ac-8151-5452e9dee330"), disks.get(diskId).getBackingStoreList());
 
         DiskDef.LibvirtDiskEncryptDetails encryptDetails = disks.get(1).getLibvirtDiskEncryptDetails();
         assertNotNull(encryptDetails);
@@ -475,5 +490,42 @@ public class LibvirtDomainXMLParserTest extends TestCase {
 
         assertEquals(LibvirtVMDef.GuestDef.BootType.BIOS, parser.getBootType());
         assertEquals(LibvirtVMDef.GuestDef.BootMode.LEGACY, parser.getBootMode());
+    }
+
+    private InterfaceDef parseNicWithVlan(String vlanXml) {
+        String xml = "<domain type='kvm'><devices><interface type='bridge'>" +
+                     "<mac address='02:00:00:00:00:01'/><source bridge='cloudbr1'/>" +
+                     "<target dev='vnet1'/><model type='virtio'/>" + vlanXml +
+                     "</interface></devices></domain>";
+        LibvirtDomainXMLParser parser = new LibvirtDomainXMLParser();
+        Assert.assertTrue(parser.parseDomainXML(xml));
+        return parser.getInterfaces().get(0);
+    }
+
+    @Test
+    public void parseInterfaceKeepsTrunkVlanTags() {
+        InterfaceDef nic = parseNicWithVlan("<vlan trunk='yes'><tag id='100' nativeMode='untagged'/><tag id='200'/></vlan>");
+
+        Assert.assertTrue(nic.isVlanTrunk());
+        Assert.assertEquals(List.of(100, 200), nic.getTrunkVlanTags());
+        Assert.assertEquals(Integer.valueOf(100), nic.getNativeVlanTag());
+        Assert.assertTrue(nic.toString().contains("<vlan trunk='yes'>"));
+    }
+
+    @Test
+    public void parseInterfaceKeepsSingleVlanTag() {
+        InterfaceDef nic = parseNicWithVlan("<vlan trunk='no'><tag id='300'/></vlan>");
+
+        Assert.assertFalse(nic.isVlanTrunk());
+        Assert.assertEquals(300, nic.getVlanTag());
+        Assert.assertTrue(nic.toString().contains("<tag id='300'/>"));
+    }
+
+    @Test
+    public void parseInterfaceWithoutVlanLeavesDefaults() {
+        InterfaceDef nic = parseNicWithVlan("");
+
+        Assert.assertFalse(nic.isVlanTrunk());
+        Assert.assertEquals(-1, nic.getVlanTag());
     }
 }

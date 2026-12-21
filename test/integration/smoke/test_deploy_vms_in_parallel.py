@@ -18,6 +18,8 @@
 """ P1 for Deploy VM from ISO
 """
 # Import Local Modules
+import time
+
 from nose.plugins.attrib import attr
 from marvin.cloudstackTestCase import cloudstackTestCase
 from marvin.lib.base import (Account,
@@ -30,6 +32,7 @@ from marvin.lib.common import (get_zone,
                                get_domain,
                                get_test_template)
 from marvin.cloudstackAPI import (deployVirtualMachine,
+                                  destroyVirtualMachine,
                                   queryAsyncJobResult)
 
 
@@ -80,6 +83,7 @@ class TestDeployVMsInParallel(cloudstackTestCase):
 
         self.dbclient = self.testClient.getDbConnection()
         self.cleanup = []
+        self.deployed_vm_ids = []
         self.hypervisor = self.testClient.getHypervisorInfo()
         self.testdata["virtual_machine"]["zoneid"] = self.zone.id
         self.testdata["virtual_machine"]["template"] = self.template.id
@@ -112,7 +116,21 @@ class TestDeployVMsInParallel(cloudstackTestCase):
         self.networkids = virtual_machine.nic[0].networkid
         virtual_machine.delete(self.apiclient)
         self.cleanup.remove(virtual_machine)
+        # The setup VM still counts against the domain's user_vm limit until
+        # it is fully removed. Wait for that, so the limit test below starts
+        # with a clean quota.
+        self.wait_for_vm_removed(virtual_machine.id)
         return
+
+    def wait_for_vm_removed(self, vm_id, timeout=900, interval=10):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            vms = VirtualMachine.list(self.apiclient, id=vm_id, listall=True)
+            if not vms or vms[0].state in ("Destroyed", "Expunged"):
+                return
+            time.sleep(interval)
+        self.fail("Setup VM %s was not removed within %s seconds; the domain "
+                  "user_vm limit would be exhausted" % (vm_id, timeout))
 
     def update_resource_limit(self, max=1):
         Resources.updateLimit(
@@ -123,7 +141,21 @@ class TestDeployVMsInParallel(cloudstackTestCase):
         )
 
     def tearDown(self):
-        super(TestDeployVMsInParallel, self).tearDown()
+        # Destroy the VMs this test deployed first, so the account removal
+        # does not have to expunge them and their volumes.
+        for vm_id in self.deployed_vm_ids:
+            try:
+                cmd = destroyVirtualMachine.destroyVirtualMachineCmd()
+                cmd.id = vm_id
+                cmd.expunge = True
+                self.apiclient.destroyVirtualMachine(cmd)
+            except Exception as e:
+                self.debug("Warning: Exception during VM cleanup of %s : %s" % (vm_id, e))
+        self.deployed_vm_ids = []
+
+        # Remove the account, then the domain, both registered in setUp.
+        self.cleanup_resources(self.apiclient, reversed(self.cleanup))
+        self.cleanup = []
 
     @attr(
         tags=[
@@ -163,6 +195,9 @@ class TestDeployVMsInParallel(cloudstackTestCase):
                 self.info(f"==== deploying instance #{i}")
                 response = self.userApiClient.deployVirtualMachine(cmd, method="GET")
                 responses.append(response)
+                # Track the VM so tearDown destroys it; otherwise it is left
+                # for the account cleanup, which can get stuck on its volumes.
+                self.deployed_vm_ids.append(response.id)
             except Exception as e:
                 failed += 1
 

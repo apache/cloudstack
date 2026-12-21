@@ -721,8 +721,7 @@ class TestKubernetesCluster(cloudstackTestCase):
             self.debug("Expected exception: %s" % e)
 
         template = get_template(self.apiclient,
-                                    self.zone.id,
-                                    self.services["ostype"])
+                                    self.zone.id)
 
         self.services["virtual_machine"]["template"] = template.id
         virtualMachine = VirtualMachine.create(self.apiclient, self.services["virtual_machine"], zoneid=self.zone.id,

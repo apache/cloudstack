@@ -449,18 +449,11 @@ public class ProjectManagerImpl extends ManagerBase implements ProjectManager, C
 
     @Override
     public boolean unassignAccountFromProject(long projectId, long accountId) {
-        ProjectAccountVO projectAccount = _projectAccountDao.findByProjectIdAccountId(projectId, accountId);
-        if (projectAccount == null) {
+        int removed = _projectAccountDao.removeByProjectIdAccountId(projectId, accountId);
+        if (removed == 0) {
             logger.debug("Account id=" + accountId + " is not assigned to project id=" + projectId + " so no need to unassign");
-            return true;
         }
-
-        if (_projectAccountDao.remove(projectAccount.getId())) {
-            return true;
-        } else {
-            logger.warn("Failed to unassign account id=" + accountId + " from the project id=" + projectId);
-            return false;
-        }
+        return true;
     }
 
     @Override
@@ -676,7 +669,20 @@ public class ProjectManagerImpl extends ManagerBase implements ProjectManager, C
 
     @Override
     public boolean canModifyProjectAccount(Account caller, long accountId) {
-        //ROOT admin always can access the project
+        return canModifyProjectAccount(caller, CallContext.current().getCallingUser(), CallContext.current().getProject(), accountId);
+    }
+
+    @Override
+    public boolean canModifyProjectAccount(Account caller, User user, long projectAccountId) {
+        return canModifyProjectAccount(caller, user, _projectDao.findByProjectAccountId(projectAccountId), projectAccountId);
+    }
+
+    /**
+     * Root admins can always modify the project account and domain admins can if it is in their domain. Otherwise the
+     * caller needs the project Admin role: a user-level project role in the given project, if present, takes precedence
+     * over the account-level role on the project account.
+     */
+    private boolean canModifyProjectAccount(Account caller, User user, Project project, long accountId) {
         if (_accountMgr.isRootAdmin(caller.getId())) {
             return true;
         } else if (_accountMgr.isDomainAdmin(caller.getId())) {
@@ -685,12 +691,10 @@ public class ProjectManagerImpl extends ManagerBase implements ProjectManager, C
             return true;
         }
 
-        User user = CallContext.current().getCallingUser();
-        Project project = CallContext.current().getProject();
         if (project != null) {
-            ProjectAccountVO projectUser = _projectAccountDao.findByProjectIdUserId(project.getId(), caller.getAccountId(), user.getId());
+            ProjectAccountVO projectUser = _projectAccountDao.findByProjectIdUserId(project.getId(), caller.getId(), user.getId());
             if (projectUser != null) {
-                return _projectAccountDao.canUserModifyProject(project.getId(), caller.getAccountId(), user.getId());
+                return _projectAccountDao.canUserModifyProject(project.getId(), caller.getId(), user.getId());
             }
         }
         return _projectAccountDao.canModifyProjectAccount(caller.getId(), accountId);
