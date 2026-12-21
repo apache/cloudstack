@@ -1757,6 +1757,7 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
         SnapshotInfo snapInfo = null;
 
         try {
+            VMTemplateVO template = _tmpltDao.findById(templateId);
             TemplateInfo tmplInfo = _tmplFactory.getTemplate(templateId, DataStoreRole.Image);
             long zoneId = 0;
             if (snapshotId != null) {
@@ -1771,10 +1772,26 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
                 volume = _volumeDao.findById(volumeId);
                 zoneId = volume.getDataCenterId();
             }
-            DataStore store = _dataStoreMgr.getImageStoreWithFreeCapacity(zoneId);
-            if (store == null) {
-                throw new CloudRuntimeException("cannot find an image store for zone " + zoneId);
+
+            DataStore store = heuristicRuleHelper.getImageStoreIfThereIsHeuristicRule(zoneId, HeuristicType.TEMPLATE, template);
+
+            if (store != null && _imgStoreDao.findById(store.getId()).isReadonly()) {
+                logger.error("The template [{}] will not be created as image store [{}] is in read only.", template.getName() , store.getName());
+                throw new CloudRuntimeException("Failed to create template. Please contact the cloud administrator.");
             }
+
+            if (store == null) {
+                logger.info("No image store found for TEMPLATE heuristic rule. Trying to find another image store that has free capacity in zone [{}].", zoneId);
+                DataStore freeCapacityStore = _dataStoreMgr.getImageStoreWithFreeCapacity(zoneId);
+
+                if (freeCapacityStore == null) {
+                    logger.error("Could not find an available image store in zone [{}] to create the template.", zoneId);
+                    throw new CloudRuntimeException("Failed to create template. Please contact the cloud administrator.");
+                }
+
+                store = freeCapacityStore;
+            }
+
             AsyncCallFuture<TemplateApiResult> future = null;
 
             if (snapshotId != null) {
