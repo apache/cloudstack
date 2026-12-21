@@ -910,7 +910,7 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
         if (hostId == null) {
             return null;
         }
-        final AgentAttache agent = findAttache(hostId);
+        final AgentAttache agent = findAttache(hostId.longValue());
         if (agent == null) {
             logger.debug("Unable to find agent for {}", hostId);
             throw new AgentUnavailableException("Unable to find agent ", hostId);
