@@ -25,6 +25,7 @@ import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.ResourceAllocationException;
 import com.cloud.host.Status;
 import com.cloud.hypervisor.Hypervisor;
+import com.cloud.event.dao.UsageEventDao;
 import com.cloud.hypervisor.HypervisorGuruManager;
 import com.cloud.projects.ProjectManager;
 import com.cloud.resourcelimit.CheckedReservation;
@@ -45,6 +46,7 @@ import com.cloud.storage.dao.SnapshotDao;
 import com.cloud.storage.dao.StoragePoolHostDao;
 import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.storage.dao.VMTemplateDetailsDao;
+import com.cloud.storage.dao.VMTemplateZoneDao;
 import com.cloud.storage.dao.VMTemplatePoolDao;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.Account;
@@ -76,9 +78,19 @@ import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreManager;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore;
+import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotDataFactory;
+import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.StorageStrategyFactory;
+import org.apache.cloudstack.engine.subsystem.api.storage.TemplateDataFactory;
+import org.apache.cloudstack.engine.subsystem.api.storage.TemplateInfo;
+import org.apache.cloudstack.engine.subsystem.api.storage.TemplateService;
+import org.apache.cloudstack.engine.subsystem.api.storage.TemplateService.TemplateApiResult;
+import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
+import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
+import org.apache.cloudstack.framework.async.AsyncCallFuture;
 import org.apache.cloudstack.reservation.dao.ReservationDao;
 import org.apache.cloudstack.secstorage.heuristics.HeuristicType;
+import org.apache.cloudstack.snapshot.SnapshotHelper;
 import org.apache.cloudstack.storage.datastore.db.ImageStoreDao;
 import org.apache.cloudstack.storage.datastore.db.ImageStoreVO;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
@@ -194,6 +206,27 @@ public class TemplateManagerImplTest extends TestCase {
     HeuristicRuleHelper heuristicRuleHelperMock;
 
     @Mock
+    TemplateDataFactory templateDataFactoryMock;
+
+    @Mock
+    SnapshotDataFactory snapshotDataFactoryMock;
+
+    @Mock
+    VolumeDataFactory volumeDataFactoryMock;
+
+    @Mock
+    TemplateService templateServiceMock;
+
+    @Mock
+    SnapshotHelper snapshotHelperMock;
+
+    @Mock
+    VMTemplateZoneDao templateZoneDaoMock;
+
+    @Mock
+    UsageEventDao usageEventDaoMock;
+
+    @Mock
     private UserDataDao userDataDaoMock;
 
     @Mock
@@ -222,6 +255,70 @@ public class TemplateManagerImplTest extends TestCase {
                 return -1;
             }
         }
+    }
+
+    private static final long CREATE_TEMPLATE_ID = 10L;
+    private static final long CREATE_VOLUME_ID = 20L;
+    private static final long CREATE_SNAPSHOT_ID = 30L;
+    private static final long CREATE_ZONE_ID = 1L;
+
+    private CreateTemplateCmd mockCreateTemplateCmd(Long volumeId, Long snapshotId) {
+        CreateTemplateCmd cmd = Mockito.mock(CreateTemplateCmd.class);
+        Mockito.when(cmd.getEntityId()).thenReturn(CREATE_TEMPLATE_ID);
+        Mockito.when(cmd.getVolumeId()).thenReturn(volumeId);
+        Mockito.when(cmd.getSnapshotId()).thenReturn(snapshotId);
+        return cmd;
+    }
+
+    private DataStore mockImageStore(boolean readOnly) {
+        DataStore store = Mockito.mock(DataStore.class);
+        ImageStoreVO imageStoreVO = Mockito.mock(ImageStoreVO.class);
+        Mockito.when(imageStoreVO.isReadonly()).thenReturn(readOnly);
+        Mockito.when(imgStoreDao.findById(store.getId())).thenReturn(imageStoreVO);
+        return store;
+    }
+
+    private VMTemplateVO mockTemplateForCreation() {
+        VMTemplateVO template = Mockito.mock(VMTemplateVO.class);
+        Mockito.when(vmTemplateDao.findById(CREATE_TEMPLATE_ID)).thenReturn(template);
+        return template;
+    }
+
+    private void mockVolumeForCreation() {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        Mockito.when(volume.getDataCenterId()).thenReturn(CREATE_ZONE_ID);
+        Mockito.when(volumeDao.findById(CREATE_VOLUME_ID)).thenReturn(volume);
+    }
+
+    @SuppressWarnings("unchecked")
+    private AsyncCallFuture<TemplateApiResult> mockSuccessfulFuture() throws Exception {
+        AsyncCallFuture<TemplateApiResult> future = Mockito.mock(AsyncCallFuture.class);
+        TemplateApiResult result = Mockito.mock(TemplateApiResult.class);
+        Mockito.when(result.isFailed()).thenReturn(false);
+        Mockito.when(future.get()).thenReturn(result);
+        return future;
+    }
+
+    /**
+     * Mocks everything needed after the image store selection, so that a successful template creation can run until the end.
+     */
+    private void mockTemplateCreationPostProcessing(VMTemplateVO template, DataStore store) {
+        Mockito.when(template.getAccountId()).thenReturn(1L);
+        Mockito.when(templateDataStoreDao.findByStoreTemplate(store.getId(), CREATE_TEMPLATE_ID)).thenReturn(Mockito.mock(TemplateDataStoreVO.class));
+    }
+
+    private SnapshotInfo mockSnapshotForCreation(Hypervisor.HypervisorType hypervisorType, DataStore snapshotStore) {
+        SnapshotVO snapshot = Mockito.mock(SnapshotVO.class);
+        Mockito.when(snapshot.getHypervisorType()).thenReturn(hypervisorType);
+        Mockito.when(snapshotDao.findById(CREATE_SNAPSHOT_ID)).thenReturn(snapshot);
+
+        SnapshotInfo snapshotInfo = Mockito.mock(SnapshotInfo.class);
+        Mockito.when(snapshotInfo.getDataStore()).thenReturn(snapshotStore);
+        Mockito.when(snapshotHelperMock.getDataStoreRole(snapshot)).thenReturn(DataStoreRole.Image);
+        Mockito.when(snapshotHelperMock.isKvmSnapshotOnlyInPrimaryStorage(snapshot, DataStoreRole.Image)).thenReturn(false);
+        Mockito.when(snapshotDataFactoryMock.getSnapshotWithRoleAndZone(CREATE_SNAPSHOT_ID, DataStoreRole.Image, CREATE_ZONE_ID)).thenReturn(snapshotInfo);
+        Mockito.when(snapshotHelperMock.backupSnapshotToSecondaryStorageIfNotExists(snapshotInfo, DataStoreRole.Image, snapshot, false)).thenReturn(snapshotInfo);
+        return snapshotInfo;
     }
 
     @Before
@@ -868,4 +965,105 @@ public class TemplateManagerImplTest extends TestCase {
         Mockito.verify(heuristicRuleHelperMock, Mockito.times(1)).getImageStoreIfThereIsHeuristicRule(1L, HeuristicType.TEMPLATE, vmTemplateVOMock);
     }
 
+    @Test
+    public void createPrivateTemplateTestHeuristicStoreIsReadOnlyShouldThrowExceptionAndNotCreateTemplate() {
+        VMTemplateVO template = mockTemplateForCreation();
+        mockVolumeForCreation();
+        DataStore readOnlyStore = mockImageStore(true);
+        Mockito.when(heuristicRuleHelperMock.getImageStoreIfThereIsHeuristicRule(CREATE_ZONE_ID, HeuristicType.TEMPLATE, template)).thenReturn(readOnlyStore);
+
+        Assert.assertThrows(CloudRuntimeException.class,
+                () -> templateManager.createPrivateTemplate(mockCreateTemplateCmd(CREATE_VOLUME_ID, null)));
+
+        Mockito.verify(dataStoreManager, Mockito.never()).getImageStoreWithFreeCapacity(Mockito.anyLong());
+        Mockito.verify(templateServiceMock, Mockito.never()).createTemplateFromVolumeAsync(Mockito.any(), Mockito.any(), Mockito.any());
+        Mockito.verify(vmTemplateDao).expunge(CREATE_TEMPLATE_ID);
+    }
+
+    @Test
+    public void createPrivateTemplateTestNoHeuristicRuleAndNoImageStoreWithFreeCapacityShouldThrowException() {
+        VMTemplateVO template = mockTemplateForCreation();
+        mockVolumeForCreation();
+        Mockito.when(heuristicRuleHelperMock.getImageStoreIfThereIsHeuristicRule(CREATE_ZONE_ID, HeuristicType.TEMPLATE, template)).thenReturn(null);
+        Mockito.when(dataStoreManager.getImageStoreWithFreeCapacity(CREATE_ZONE_ID)).thenReturn(null);
+
+        Assert.assertThrows(CloudRuntimeException.class,
+                () -> templateManager.createPrivateTemplate(mockCreateTemplateCmd(CREATE_VOLUME_ID, null)));
+
+        Mockito.verify(templateServiceMock, Mockito.never()).createTemplateFromVolumeAsync(Mockito.any(), Mockito.any(), Mockito.any());
+        Mockito.verify(vmTemplateDao).expunge(CREATE_TEMPLATE_ID);
+    }
+
+    @Test
+    public void createPrivateTemplateTestFromVolumeWithHeuristicRuleShouldUseHeuristicStoreAndNotLookForFreeCapacity() throws Exception {
+        VMTemplateVO template = mockTemplateForCreation();
+        mockVolumeForCreation();
+        DataStore heuristicStore = mockImageStore(false);
+        TemplateInfo templateInfo = Mockito.mock(TemplateInfo.class);
+        VolumeInfo volumeInfo = Mockito.mock(VolumeInfo.class);
+        AsyncCallFuture<TemplateApiResult> future = mockSuccessfulFuture();
+
+        Mockito.when(heuristicRuleHelperMock.getImageStoreIfThereIsHeuristicRule(CREATE_ZONE_ID, HeuristicType.TEMPLATE, template)).thenReturn(heuristicStore);
+        Mockito.when(templateDataFactoryMock.getTemplate(CREATE_TEMPLATE_ID, DataStoreRole.Image)).thenReturn(templateInfo);
+        Mockito.when(volumeDataFactoryMock.getVolume(CREATE_VOLUME_ID)).thenReturn(volumeInfo);
+        Mockito.when(templateServiceMock.createTemplateFromVolumeAsync(volumeInfo, templateInfo, heuristicStore)).thenReturn(future);
+        mockTemplateCreationPostProcessing(template, heuristicStore);
+
+        templateManager.createPrivateTemplate(mockCreateTemplateCmd(CREATE_VOLUME_ID, null));
+
+        Mockito.verify(dataStoreManager, Mockito.never()).getImageStoreWithFreeCapacity(Mockito.anyLong());
+        Mockito.verify(templateServiceMock).createTemplateFromVolumeAsync(volumeInfo, templateInfo, heuristicStore);
+    }
+
+    @Test
+    public void createPrivateTemplateTestFromVolumeWithoutHeuristicRuleShouldFallBackToImageStoreWithFreeCapacity() throws Exception {
+        VMTemplateVO template = mockTemplateForCreation();
+        mockVolumeForCreation();
+        DataStore freeCapacityStore = Mockito.mock(DataStore.class);
+        TemplateInfo templateInfo = Mockito.mock(TemplateInfo.class);
+        VolumeInfo volumeInfo = Mockito.mock(VolumeInfo.class);
+        AsyncCallFuture<TemplateApiResult> future = mockSuccessfulFuture();
+
+        Mockito.when(heuristicRuleHelperMock.getImageStoreIfThereIsHeuristicRule(CREATE_ZONE_ID, HeuristicType.TEMPLATE, template)).thenReturn(null);
+        Mockito.when(dataStoreManager.getImageStoreWithFreeCapacity(CREATE_ZONE_ID)).thenReturn(freeCapacityStore);
+        Mockito.when(templateDataFactoryMock.getTemplate(CREATE_TEMPLATE_ID, DataStoreRole.Image)).thenReturn(templateInfo);
+        Mockito.when(volumeDataFactoryMock.getVolume(CREATE_VOLUME_ID)).thenReturn(volumeInfo);
+        Mockito.when(templateServiceMock.createTemplateFromVolumeAsync(volumeInfo, templateInfo, freeCapacityStore)).thenReturn(future);
+        mockTemplateCreationPostProcessing(template, freeCapacityStore);
+
+        templateManager.createPrivateTemplate(mockCreateTemplateCmd(CREATE_VOLUME_ID, null));
+
+        Mockito.verify(templateServiceMock).createTemplateFromVolumeAsync(volumeInfo, templateInfo, freeCapacityStore);
+    }
+
+    private void runCreateTemplateFromSnapshotAndAssertStore(Hypervisor.HypervisorType hypervisorType, boolean snapshotStoreExpected) throws Exception {
+        VMTemplateVO template = mockTemplateForCreation();
+        DataStore heuristicStore = mockImageStore(false);
+        DataStore snapshotStore = Mockito.mock(DataStore.class);
+        DataStore expectedStore = snapshotStoreExpected ? snapshotStore : heuristicStore;
+        TemplateInfo templateInfo = Mockito.mock(TemplateInfo.class);
+        AsyncCallFuture<TemplateApiResult> future = mockSuccessfulFuture();
+        SnapshotInfo snapshotInfo = mockSnapshotForCreation(hypervisorType, snapshotStore);
+
+        CreateTemplateCmd cmd = mockCreateTemplateCmd(null, CREATE_SNAPSHOT_ID);
+        Mockito.when(cmd.getZoneId()).thenReturn(CREATE_ZONE_ID);
+        Mockito.when(heuristicRuleHelperMock.getImageStoreIfThereIsHeuristicRule(CREATE_ZONE_ID, HeuristicType.TEMPLATE, template)).thenReturn(heuristicStore);
+        Mockito.when(templateDataFactoryMock.getTemplate(CREATE_TEMPLATE_ID, DataStoreRole.Image)).thenReturn(templateInfo);
+        Mockito.when(templateServiceMock.createTemplateFromSnapshotAsync(snapshotInfo, templateInfo, expectedStore)).thenReturn(future);
+        mockTemplateCreationPostProcessing(template, expectedStore);
+
+        templateManager.createPrivateTemplate(cmd);
+
+        Mockito.verify(templateServiceMock).createTemplateFromSnapshotAsync(snapshotInfo, templateInfo, expectedStore);
+    }
+
+    @Test
+    public void createPrivateTemplateTestFromVMwareSnapshotShouldUseSnapshotImageStoreInsteadOfHeuristicStore() throws Exception {
+        runCreateTemplateFromSnapshotAndAssertStore(Hypervisor.HypervisorType.VMware, true);
+    }
+
+    @Test
+    public void createPrivateTemplateTestFromKvmSnapshotShouldKeepHeuristicStore() throws Exception {
+        runCreateTemplateFromSnapshotAndAssertStore(Hypervisor.HypervisorType.KVM, false);
+    }
 }
