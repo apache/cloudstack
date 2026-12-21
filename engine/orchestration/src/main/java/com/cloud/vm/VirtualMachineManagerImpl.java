@@ -75,6 +75,7 @@ import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreDriver
 import org.apache.cloudstack.engine.subsystem.api.storage.StoragePoolAllocator;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
+import org.apache.cloudstack.error.Exceptions;
 import org.apache.cloudstack.framework.ca.Certificate;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.Configurable;
@@ -104,7 +105,6 @@ import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.storage.to.VolumeObjectTO;
 import org.apache.cloudstack.utils.cache.SingleCache;
 import org.apache.cloudstack.utils.identity.ManagementServerNode;
-import org.apache.cloudstack.utils.reflectiontostringbuilderutils.ReflectionToStringBuilderUtils;
 import org.apache.cloudstack.vm.UnmanagedVMsManager;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.collections.MapUtils;
@@ -210,7 +210,7 @@ import com.cloud.exception.ConcurrentOperationException;
 import com.cloud.exception.ConnectionException;
 import com.cloud.exception.InsufficientCapacityException;
 import com.cloud.exception.InsufficientServerCapacityException;
-import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.exception.OperationCancelledException;
 import com.cloud.exception.OperationTimedoutException;
 import com.cloud.exception.ResourceAllocationException;
 import com.cloud.exception.ResourceUnavailableException;
@@ -581,7 +581,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     _networkMgr.allocate(vmProfile, auxiliaryNetworks, extraDhcpOptions);
                 }
             } catch (final ConcurrentOperationException e) {
-                throw new CloudRuntimeException("Concurrent operation while trying to allocate resources for the VM", e);
+                throw Exceptions.cloudRuntimeException("vm.allocate.concurrent.operation", Map.of(), e);
             }
 
             logger.debug("Allocating disks for {}",  persistedVm);
@@ -664,7 +664,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     }
 
     VirtualMachineGuru getVmGuru(final VirtualMachine vm) {
-        if(vm != null) {
+        if (vm != null) {
             return _vmGurus.get(vm.getType());
         }
         return null;
@@ -675,9 +675,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         try {
             advanceExpunge(vmUuid);
         } catch (final OperationTimedoutException e) {
-            throw new CloudRuntimeException("Operation timed out", e);
+            throw Exceptions.cloudRuntimeException("vm.expunge.operation.timeout", Map.of(), e);
         } catch (final ConcurrentOperationException e) {
-            throw new CloudRuntimeException("Concurrent operation ", e);
+            throw Exceptions.cloudRuntimeException("vm.expunge.concurrent.operation", Map.of(), e);
         }
     }
 
@@ -719,12 +719,12 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         try {
             if (!stateTransitTo(vm, VirtualMachine.Event.ExpungeOperation, vm.getHostId())) {
                 logger.debug("Unable to expunge the vm because it is not in the correct state: " + vm);
-                throw new CloudRuntimeException("Unable to expunge " + vm);
+                throw Exceptions.cloudRuntimeException("vm.expunge.state.transition.failed", Map.of("instance", vm));
 
             }
         } catch (final NoTransitionException e) {
             logger.debug("Unable to expunge the vm because it is not in the correct state: " + vm);
-            throw new CloudRuntimeException("Unable to expunge " + vm, e);
+            throw Exceptions.cloudRuntimeException("vm.expunge.state.transition.failed", Map.of("instance", vm), e);
         }
 
         logger.debug("Expunging vm " + vm);
@@ -797,7 +797,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 for (final Answer answer : cmds.getAnswers()) {
                     if (!answer.getResult()) {
                         logger.warn("Failed to expunge vm due to: {}",  answer.getDetails());
-                        throw new CloudRuntimeException(String.format("Unable to expunge %s due to %s", vm, answer.getDetails()));
+                        throw Exceptions.cloudRuntimeException("vm.expunge.command.failed", Map.of("instance", vm, "error", answer.getDetails()));
                     }
                 }
             }
@@ -826,7 +826,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             if (!answer.getResult()) {
                 String message = String.format("Unable to expunge %s due to [%s].", vmToString, details);
                 logger.error(message);
-                throw new CloudRuntimeException(message);
+                throw Exceptions.cloudRuntimeException("vm.expunge.command.details.failed", Map.of("instance", vmToString, "error", details));
             }
 
             logger.debug("Commands [{}] to {} got answer [{}].", cmdsStr, vmToString, details);
@@ -954,26 +954,31 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             final CallContext cctxt = CallContext.current();
             final Account account = cctxt.getCallingAccount();
             if (canExposeError(account)) {
-                throw new CloudRuntimeException(String.format("Unable to start a VM [%s] due to [%s].", vmUuid, e.getMessage()), e).add(VirtualMachine.class, vmUuid);
+                throw Exceptions.cloudRuntimeException("vm.start.concurrent.operation.exposed", Map.of("instance", vmUuid, "error", e.getMessage()), e).add(VirtualMachine.class, vmUuid);
             }
-            throw new CloudRuntimeException(String.format("Unable to start a VM [%s] due to concurrent operation.", vmUuid), e).add(VirtualMachine.class, vmUuid);
+            throw Exceptions.cloudRuntimeException("vm.start.concurrent.operation", Map.of("instance", vmUuid), e).add(VirtualMachine.class, vmUuid);
         } catch (final InsufficientCapacityException e) {
             final CallContext cctxt = CallContext.current();
             final Account account = cctxt.getCallingAccount();
             if (canExposeError(account)) {
-                throw new CloudRuntimeException(String.format("Unable to start a VM [%s] due to [%s].", vmUuid, e.getMessage()), e).add(VirtualMachine.class, vmUuid);
+                throw Exceptions.cloudRuntimeException("vm.start.insufficient.capacity.exposed", Map.of("instance", vmUuid, "error", e.getMessage()), e).add(VirtualMachine.class, vmUuid);
             }
-            throw new CloudRuntimeException(String.format("Unable to start a VM [%s] due to insufficient capacity.", vmUuid), e).add(VirtualMachine.class, vmUuid);
+            throw Exceptions.cloudRuntimeException("vm.start.insufficient.capacity", Map.of("instance", vmUuid), e).add(VirtualMachine.class, vmUuid);
         } catch (final ResourceUnavailableException e) {
             if (e.getScope() != null && e.getScope().equals(VirtualRouter.class)) {
-                Account callingAccount = CallContext.current().getCallingAccount();
-                String errorSuffix = (callingAccount != null && callingAccount.getType() == Account.Type.ADMIN) ?
-                        String.format("Failure: %s", e.getMessage()) :
-                        "Please contact administrator.";
-                throw new CloudRuntimeException(String.format("The Network for VM %s is unavailable. %s", vmUuid, errorSuffix), e).add(VirtualMachine.class, vmUuid);
+                throw Exceptions.cloudRuntimeException("vm.start.network.unavailable",
+                        Map.of("instance", vmUuid, "error", StringUtils.defaultString(e.getMessage())), e).add(VirtualMachine.class, vmUuid);
             }
-            throw new CloudRuntimeException(String.format("Unable to start a VM [%s] due to [%s].", vmUuid, e.getMessage()), e).add(VirtualMachine.class, vmUuid);
+            throw Exceptions.cloudRuntimeException("vm.start.resource.unavailable", Map.of("instance", vmUuid, "error", e.getMessage()), e).add(VirtualMachine.class, vmUuid);
         }
+    }
+
+    private String currentJobCancellationReason() {
+        final AsyncJobExecutionContext context = AsyncJobExecutionContext.getCurrent();
+        if (context == null || context.getJob() == null || _jobMgr == null) {
+            return null;
+        }
+        return _jobMgr.getCancellationReason(context.getJob().getId());
     }
 
     protected boolean checkWorkItems(final VMInstanceVO vm, final State state) throws ConcurrentOperationException {
@@ -1000,15 +1005,20 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 return false;
             }
 
+            final String cancelReason = currentJobCancellationReason();
+            if (cancelReason != null) {
+                logger.info("Not waiting for the work on {} any longer, the job was cancelled: {}", vm, cancelReason);
+                throw new OperationCancelledException(cancelReason);
+            }
+
             try {
                 Thread.sleep(VmOpWaitInterval.value()*1000);
             } catch (final InterruptedException e) {
                 logger.info("Waiting for {} but is interrupted", vm);
-                throw new ConcurrentOperationException("Waiting for " + vm + " but is interrupted");
+                throw Exceptions.concurrentOperationException("vm.start.interrupted", Map.of("instance", vm));
             }
             logger.debug("Waited some more to make sure there's no activity on " + vm);
         }
-
     }
 
     @DB
@@ -1051,7 +1061,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
             final VMInstanceVO instance = _vmDao.findById(vmId);
             if (instance == null) {
-                throw new ConcurrentOperationException("Unable to acquire lock on " + vm);
+                throw Exceptions.concurrentOperationException("vm.start.lock.failed", Map.of("instance", vm));
             }
 
             logger.debug("Determining why we're unable to update the state to Starting for " + instance + ".  Retry=" + retry);
@@ -1064,7 +1074,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
             if (state.isTransitional()) {
                 if (!checkWorkItems(vm, state)) {
-                    throw new ConcurrentOperationException("There are concurrent operations on " + vm);
+                    throw Exceptions.concurrentOperationException("vm.start.concurrent.operations", Map.of("instance", vm));
                 } else {
                     continue;
                 }
@@ -1073,11 +1083,11 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             if (state != State.Stopped) {
                 String msg = String.format("Cannot start %s in %s state", vm, state);
                 logger.warn(msg);
-                throw new CloudRuntimeException(msg);
+                throw Exceptions.cloudRuntimeException("vm.start.wrong.state", Map.of("instance", vm, "state", state));
             }
         }
 
-        throw new ConcurrentOperationException("Unable to change the state of " + vm);
+        throw Exceptions.concurrentOperationException("vm.start.state.change.failed", Map.of("instance", vm));
     }
 
     protected <T extends VMInstanceVO> boolean changeState(final T vm, final Event event, final Long hostId, final ItWorkVO work, final Step step) throws NoTransitionException {
@@ -1174,13 +1184,13 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         if (template == null) {
             String msg = "Template for the VM instance can not be found, VM instance configuration needs to be updated";
             logger.error("{}. Template ID: {} seems to be removed", msg, vm.getTemplateId());
-            throw new CloudRuntimeException(msg);
+            throw Exceptions.cloudRuntimeException("vm.start.template.not.found");
         }
         final VMTemplateZoneVO templateZoneVO = templateZoneDao.findByZoneTemplate(vm.getDataCenterId(), template.getId());
         if (templateZoneVO == null) {
             String msg = "Template for the VM instance can not be found in the zone ID: %s, VM instance configuration needs to be updated";
             logger.error("{}. {}", msg, template);
-            throw new CloudRuntimeException(msg);
+            throw Exceptions.cloudRuntimeException("vm.start.template.zone.not.found");
         }
     }
 
@@ -1298,7 +1308,6 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         }
         updateExternalVmDataFromPrepareAnswer(vmTO, updatedTO);
         updateExternalVmNicsFromPrepareAnswer(vmTO, updatedTO);
-        return;
     }
 
     protected void processPrepareExternalProvisioning(boolean firstStart, Host host,
@@ -1331,7 +1340,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         PrepareExternalProvisioningCommand cmd = new PrepareExternalProvisioningCommand(virtualMachineTO);
         cmd.setExternalDetails(externalDetails);
         Answer answer = null;
-        CloudRuntimeException cre = new CloudRuntimeException("Failed to prepare VM");
+        CloudRuntimeException cre = Exceptions.cloudRuntimeException("vm.start.external.prepare.failed");
         try {
             answer = _agentMgr.send(host.getId(), cmd);
         } catch (AgentUnavailableException | OperationTimedoutException e) {
@@ -1478,7 +1487,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     dest = _dpMgr.planDeployment(vmProfile, plan, avoids, planner);
                 } catch (final AffinityConflictException e2) {
                     logger.warn("Unable to create deployment, affinity rules associated to the VM conflict", e2);
-                    throw new CloudRuntimeException("Unable to create deployment, affinity rules associated to the VM conflict");
+                    throw Exceptions.cloudRuntimeException("vm.start.affinity.conflict");
                 }
 
                 if (dest == null) {
@@ -1491,7 +1500,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     String message = String.format("Unable to create a deployment for %s after %s attempts", vmProfile, attemptNumber);
                     if (canExposeError(account) && lastKnownError != null) {
                         message += String.format(" Last known error: %s", lastKnownError.getMessage());
-                        throw new CloudRuntimeException(message, lastKnownError);
+                        throw Exceptions.cloudRuntimeException("vm.start.deployment.failed.exposed", Map.of("error", lastKnownError.getMessage()), lastKnownError);
                     } else {
                         throw new InsufficientServerCapacityException(message, DataCenter.class, plan.getDataCenterId(), areAffinityGroupsAssociated(vmProfile));
                     }
@@ -1519,10 +1528,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
                 try {
                     if (!changeState(vm, Event.OperationRetry, destHostId, work, Step.Prepare)) {
-                        throw new ConcurrentOperationException("Unable to update the state of the Virtual Machine "+vm.getUuid()+" oldstate: "+vm.getState()+ "Event :"+Event.OperationRetry);
+                        throw Exceptions.concurrentOperationException("vm.start.transition.failed", Map.of("instance", vm, "state", vm.getState(), "event", Event.OperationRetry));
                     }
                 } catch (final NoTransitionException e1) {
-                    throw new ConcurrentOperationException(e1.getMessage());
+                    throw Exceptions.concurrentOperationException("vm.start.transition.exception", Map.of("error", org.apache.commons.lang3.StringUtils.defaultString(e1.getMessage())));
                 }
 
                 try {
@@ -1545,7 +1554,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
                             if (!changeState(vm, Event.AgentReportStopped, destHostId, work, Step.Done)) {
                                 logger.error("Unable to transition to a new state. VM uuid: {}, VM oldstate: {}, Event: {}", vm, vm.getState(), Event.AgentReportStopped);
-                                throw new ConcurrentOperationException(String.format("Failed to deploy VM %s", vm));
+                                throw Exceptions.concurrentOperationException("vm.start.deploy.failed", Map.of("instance", vm));
                             }
 
                             logger.debug("Volume preparation completed for VM {} (VM state set to Stopped)", vm);
@@ -1582,7 +1591,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
                     work = _workDao.findById(work.getId());
                     if (work == null || work.getStep() != Step.Prepare) {
-                        throw new ConcurrentOperationException("Work steps have been changed: " + work);
+                        throw Exceptions.concurrentOperationException("vm.start.work.step.changed", Map.of("instance", vm, "work", work));
                     }
 
                     _workDao.updateStep(work, Step.Starting);
@@ -1600,7 +1609,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                         if (host_guid != null) {
                             final HostVO finalHost = _resourceMgr.findHostByGuid(host_guid);
                             if (finalHost == null) {
-                                throw new CloudRuntimeException("Host Guid " + host_guid + " doesn't exist in DB, something went wrong while processing start answer: "+startAnswer);
+                                throw Exceptions.cloudRuntimeException("vm.start.host.guid.not.found");
                             }
                             destHostId = finalHost.getId();
                         }
@@ -1609,7 +1618,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
                             if (!changeState(vm, Event.OperationSucceeded, destHostId, work, Step.Done)) {
                                 logger.error("Unable to transition to a new state. VM uuid: {}, VM oldstate: {}, Event: {}", vm, vm.getState(), Event.OperationSucceeded);
-                                throw new ConcurrentOperationException(String.format("Failed to deploy VM %s", vm));
+                                throw Exceptions.concurrentOperationException("vm.start.deploy.failed", Map.of("instance", vm));
                             }
 
                             final GPUDeviceTO gpuDevice = startAnswer.getVirtualMachine().getGpuDevice();
@@ -1639,7 +1648,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                                         logger.error("Retrying after catching exception while trying to secure agent for systemvm {}", vm, e);
                                     }
                                 }
-                                throw new CloudRuntimeException(String.format("Failed to setup and secure agent for systemvm %s", vm));
+                                throw Exceptions.cloudRuntimeException("vm.start.systemvm.certificate.failed", Map.of("instance", vm));
                             }
                             return;
                         } else {
@@ -1666,7 +1675,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
                             if (answer == null || !answer.getResult()) {
                                 String errorDetails = (answer != null ? answer.getDetails() : "no answers");
-                                logger.warn("Unable to stop {} dut to {}", vm, errorDetails);
+                                logger.warn("Unable to stop {} due to {}", vm, errorDetails);
                                 _haMgr.scheduleStop(vm, destHostId, WorkType.ForceStop);
                                 throw new ExecutionException("Unable to stop this VM, " + vm.getUuid() + " so we are unable to retry the start operation due to " + errorDetails);
                             }
@@ -1688,6 +1697,13 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                         _haMgr.scheduleStop(vm, destHostId, WorkType.CheckStop);
                     }
                     canRetry = false;
+                    throw new AgentUnavailableException("Unable to start " + vm.getHostName(), destHostId, e);
+                } catch (OperationCancelledException e) {
+                    // unlike a timeout the host's state is known: the start was stopped or never sent, so the VM is released like any failed start
+                    logger.info("Start of {} on host {} was cancelled: {}", vm, dest.getHost(), e.getMessage());
+                    if (e.isActive()) {
+                        _haMgr.scheduleStop(vm, destHostId, WorkType.CheckStop);
+                    }
                     throw new AgentUnavailableException("Unable to start " + vm.getHostName(), destHostId, e);
                 } catch (final ResourceUnavailableException e) {
                     logger.warn("Unable to contact resource.", e);
@@ -1737,7 +1753,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                         conditionallySetPodToDeployIn(vm);
                         changeState(vm, Event.OperationFailed, null, work, Step.Done);
                     } catch (final NoTransitionException e) {
-                        throw new ConcurrentOperationException(e.getMessage());
+                        throw Exceptions.concurrentOperationException("vm.start.transition.exception", Map.of("error", org.apache.commons.lang3.StringUtils.defaultString(e.getMessage())));
                     }
                 }
             }
@@ -1762,7 +1778,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 details = ", see management server log for details";
             }
             String message = String.format(messageTmpl, vm.getHostName(), vm.getUuid(), details);
-            throw new CloudRuntimeException(message, lastKnownError);
+            throw Exceptions.cloudRuntimeException("vm.start.failed", Map.of("instance", vm), lastKnownError);
         }
     }
 
@@ -1857,13 +1873,13 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         Domain domain = domainDao.findById(networkVO.getDomainId());
         DataCenter zone = _dcDao.findById(dataCenterId);
         if (Objects.isNull(zone)) {
-            throw new CloudRuntimeException(String.format("Failed to find zone with ID: %s", dataCenterId));
+            throw Exceptions.cloudRuntimeException("vm.network.zone.not.found");
         }
         if (Objects.isNull(acc)) {
-            throw new CloudRuntimeException(String.format("Failed to find account with ID: %s", networkVO.getAccountId()));
+            throw Exceptions.cloudRuntimeException("vm.network.account.not.found");
         }
         if (Objects.isNull(domain)) {
-            throw new CloudRuntimeException(String.format("Failed to find domain with ID: %s", networkVO.getDomainId()));
+            throw Exceptions.cloudRuntimeException("vm.network.domain.not.found");
         }
         String networkName = String.format("D%s-A%s-Z%s", domain.getId(), acc.getId(), zone.getId());
         if (Objects.isNull(networkVO.getVpcId())) {
@@ -1871,7 +1887,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         } else {
             VpcVO vpc = vpcDao.findById(networkVO.getVpcId());
             if (Objects.isNull(vpc)) {
-                throw new CloudRuntimeException(String.format("Failed to find VPC with ID: %s", networkVO.getVpcId()));
+                throw Exceptions.cloudRuntimeException("vm.network.vpc.not.found");
             }
             networkName = String.format("%s-V%s-S%s", networkName, vpc.getId(), networkVO.getId());
         }
@@ -2061,7 +2077,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     _volsDao.update(volume.getId(), volume);
                 }
 
-                if(vol.getPath() != null) {
+                if (vol.getPath() != null) {
                     volumeMgr.updateVolumeDiskChain(vol.getId(), vol.getPath(), vol.getChainInfo(), vol.getUpdatedDataStoreUUID());
                 } else {
                     volumeMgr.updateVolumeDiskChain(vol.getId(), volume.getPath(), vol.getChainInfo(), vol.getUpdatedDataStoreUUID());
@@ -2077,9 +2093,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         } catch (final OperationTimedoutException e) {
             throw new AgentUnavailableException(String.format("Unable to stop vm [%s] because the operation to stop timed out", vmUuid), e.getAgentId(), e);
         } catch (final ConcurrentOperationException e) {
-            throw new CloudRuntimeException(String.format("Unable to stop vm [%s] because of a concurrent operation", vmUuid), e);
+            throw Exceptions.cloudRuntimeException("vm.stop.concurrent.operation",
+                    Map.of("instance", _vmDao.findByUuid(vmUuid)), e);
         }
-
     }
 
     @Override
@@ -2089,7 +2105,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         } catch (final OperationTimedoutException e) {
             throw new AgentUnavailableException(String.format("Unable to stop vm [%s] because the operation to stop timed out", vmUuid), e.getAgentId(), e);
         } catch (final ConcurrentOperationException e) {
-            throw new CloudRuntimeException(String.format("Unable to stop vm [%s] because of a concurrent operation", vmUuid), e);
+            throw Exceptions.cloudRuntimeException("vm.stop.forced.concurrent.operation", Map.of("instance", vmUuid), e);
         }
     }
 
@@ -2111,14 +2127,14 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     public Pair<Boolean, String> unmanage(String vmUuid, Long paramHostId) {
         VMInstanceVO vm = _vmDao.findByUuid(vmUuid);
         if (vm == null || vm.getRemoved() != null) {
-            throw new CloudRuntimeException("Could not find VM with id = " + vmUuid);
+            throw Exceptions.cloudRuntimeException("vm.unmanage.vm.not.found");
         }
 
         final List<VmWorkJobVO> pendingWorkJobs = _workJobDao.listPendingWorkJobs(VirtualMachine.Type.Instance, vm.getId());
         if (CollectionUtils.isNotEmpty(pendingWorkJobs) || _haMgr.hasPendingHaWork(vm.getId())) {
             String msg = String.format("There are pending jobs or HA tasks working on the VM: %s, can't unmanage the VM.", vm);
             logger.info(msg);
-            throw new ConcurrentOperationException(msg);
+            throw Exceptions.concurrentOperationException("vm.unmanage.pending.jobs", Map.of("instance", vm));
         }
 
         Long agentHostId = vm.getHostId();
@@ -2170,7 +2186,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 if (agentHostId == null) {
                     String errorMsg = "No available host to persist domain XML for Instance: " + vmName;
                     logger.debug(errorMsg);
-                    throw new CloudRuntimeException(errorMsg);
+                    throw Exceptions.cloudRuntimeException("vm.unmanage.kvm.no.host", Map.of("instance", vm));
                 }
             } else {
                 agentHostId = paramHostId;
@@ -2187,12 +2203,12 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             if (!answer.getResult()) {
                 String errorMsg = "Failed to persist domain XML for Instance: " + vmName + " on host ID: " + agentHostId;
                 logger.debug(errorMsg);
-                throw new CloudRuntimeException(errorMsg);
+                throw Exceptions.cloudRuntimeException("vm.unmanage.kvm.persist.failed", Map.of("instance", vm));
             }
         } catch (AgentUnavailableException | OperationTimedoutException e) {
             String errorMsg = "Failed to send command to persist domain XML for Instance: " + vmName + " on host ID: " + agentHostId;
             logger.error(errorMsg, e);
-            throw new CloudRuntimeException(errorMsg);
+            throw Exceptions.cloudRuntimeException("vm.unmanage.kvm.command.failed", Map.of("instance", vm));
         }
         return agentHostId;
     }
@@ -2294,7 +2310,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         final StopCommand stop = buildStopCommand(vm, profile, checkBeforeCleanup);
         try {
             Answer answer = null;
-            if(vm.getHostId() != null) {
+            if (vm.getHostId() != null) {
                 answer = _agentMgr.send(vm.getHostId(), stop);
             }
             if (answer != null && answer instanceof StopAnswer) {
@@ -2331,8 +2347,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 logger.error(errorMsg);
                 return new Pair<>(false, errorMsg);
             }
-
-        } catch (final AgentUnavailableException | OperationTimedoutException e) {
+        } catch (AgentUnavailableException | OperationTimedoutException e) {
             String errorMsg = String.format("Unable to stop %s due to [%s].", vm.toString(), e.getMessage());
             logger.warn(errorMsg, e);
             if (!force) {
@@ -2380,7 +2395,6 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                         }
                     }
                 }
-
             } else if (state == State.Stopping) {
                 if (vm.getHostId() != null) {
                     Pair<Boolean, String> result = sendStop(guru, profile, cleanUpEvenIfUnableToStop, false);
@@ -2472,7 +2486,6 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     _workJobDao.expunge(placeHolder.getId());
                 }
             }
-
         } else {
             final Outcome<VirtualMachine> outcome = stopVmThroughJobQueue(vmUuid, cleanUpEvenIfUnableToStop, releaseOnlyIfHostIsGone);
 
@@ -2625,7 +2638,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         if (hostId == null) {
             if (!cleanUpEvenIfUnableToStop) {
                 logger.debug("HostId is null but this is not a forced stop, cannot stop vm {} with state: {}", vm, vm.getState());
-                throw new CloudRuntimeException("Unable to stop " + vm);
+                throw Exceptions.cloudRuntimeException("vm.stop.host.not.found", Map.of("instance", vm));
             }
             try {
                 stateTransitTo(vm, Event.AgentReportStopped, null, null);
@@ -2643,7 +2656,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             HostVO host = _hostDao.findById(hostId);
             if (!cleanUpEvenIfUnableToStop && vm.getState() == State.Running && host.getResourceState() == ResourceState.PrepareForMaintenance) {
                 logger.debug("Host is in PrepareForMaintenance state - Stop VM operation on the VM: {} is not allowed", vm);
-                throw new CloudRuntimeException(String.format("Stop VM operation on the VM %s is not allowed as host is preparing for maintenance mode", vm));
+                throw Exceptions.cloudRuntimeException("vm.stop.host.preparing.maintenance", Map.of("instance", vm));
             }
         }
 
@@ -2652,11 +2665,11 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
         try {
             if (!stateTransitTo(vm, Event.StopRequested, vm.getHostId())) {
-                throw new ConcurrentOperationException(String.format("%s is being operated on.", vm.toString()));
+                throw Exceptions.concurrentOperationException("vm.stop.being.operated", Map.of("instance", vm));
             }
         } catch (final NoTransitionException e1) {
             if (!cleanUpEvenIfUnableToStop) {
-                throw new CloudRuntimeException("We cannot stop " + vm + " when it is in state " + vm.getState());
+                throw Exceptions.cloudRuntimeException("vm.stop.state.transition.failed", Map.of("instance", vm));
             }
             // cleanup() releases the resources whether or not the host answers. For a destroy on a host that is not
             // gone, go ahead only once the host has confirmed the instance is stopped.
@@ -2686,24 +2699,25 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                             logger.debug("Updating work item to Done, id: {}", work.getId());
                         }
                         if (!changeState(vm, Event.AgentReportStopped, null, work, Step.Done)) {
-                            throw new CloudRuntimeException("Unable to stop " + vm);
+                            throw Exceptions.cloudRuntimeException("vm.stop.cleanup.state.change.failed", Map.of("instance", vm));
                         }
                         // cleanup() has stopped the instance and released its resources
                         return;
                     } catch (final NoTransitionException e) {
                         logger.warn("Unable to cleanup {}", vm);
-                        throw new CloudRuntimeException("Unable to stop " + vm, e);
+                        throw Exceptions.cloudRuntimeException("vm.stop.cleanup.state.change.failed", Map.of("instance", vm), e);
                     }
                 } else {
                     logger.debug("Failed to cleanup VM: {}", vm);
                     String errorDetails = cleanupResult.second() != null ? " due to " + cleanupResult.second() : "";
-                    throw new CloudRuntimeException("Failed to cleanup " + vm + " , current state " + vm.getState() + errorDetails);
+                    throw Exceptions.cloudRuntimeException("vm.stop.cleanup.failed",
+                            Map.of("instance", vm, "instanceState", vm.getState(), "errorDetails", errorDetails));
                 }
             }
         }
 
         if (vm.getState() != State.Stopping) {
-            throw new CloudRuntimeException("We cannot proceed with stop VM " + vm + " since it is not in 'Stopping' state, current state: " + vm.getState());
+            throw Exceptions.cloudRuntimeException("vm.stop.not.stopping.state", Map.of("instance", vm));
         }
 
         vmGuru.prepareStop(profile);
@@ -2736,13 +2750,13 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 }
                 stopped = answer.getResult();
                 if (!stopped) {
-                    throw new CloudRuntimeException("Unable to stop the Instance due to " + answer.getDetails());
+                    throw Exceptions.cloudRuntimeException("vm.stop.answer.failed", Map.of("instance", vm, "error", answer.getDetails()));
                 }
                 vmGuru.finalizeStop(profile, answer);
                 final GPUDeviceTO gpuDevice = stop.getGpuDevice();
                 _resourceMgr.updateGPUDetailsForVmStop(vm, gpuDevice);
             } else {
-                throw new CloudRuntimeException("Invalid answer received in response to a StopCommand on " + vm.instanceName);
+                throw Exceptions.cloudRuntimeException("vm.stop.no.answer", Map.of("instance", vm));
             }
 
         } catch (AgentUnavailableException | OperationTimedoutException e) {
@@ -2759,7 +2773,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     }
                     String errorDetail = (answer != null && answer.getDetails() != null) ? answer.getDetails() : agentExceptionDetail;
                     String errorDetails = errorDetail != null ? " due to " + errorDetail : "";
-                    throw new CloudRuntimeException("Unable to stop " + vm + errorDetails);
+                    throw Exceptions.cloudRuntimeException("vm.stop.final.state.transition.failed",
+                            Map.of("instance", vm, "errorDetails", errorDetails));
                 } else {
                     logger.warn("Unable to actually stop {} but continue with release because it's a force stop", vm);
                     vmGuru.finalizeStop(profile, answer);
@@ -2809,12 +2824,12 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             });
 
             if (!result) {
-                throw new CloudRuntimeException("unable to stop " + vm);
+                throw Exceptions.cloudRuntimeException("vm.stop.transaction.failed", Map.of("instance", vm));
             }
         } catch (final NoTransitionException e) {
             String message = String.format("Unable to stop %s due to [%s].", vm.toString(), e.getMessage());
             logger.warn(message, e);
-            throw new CloudRuntimeException(message, e);
+            throw Exceptions.cloudRuntimeException("vm.stop.no.transition", Map.of("instance", vm, "error", e.getMessage()), e);
         }
     }
 
@@ -2874,20 +2889,20 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 try {
                     if (!stateTransitTo(vm, VirtualMachine.Event.DestroyRequested, vm.getHostId())) {
                         logger.debug("Unable to destroy the vm because it is not in the correct state: {}", vm);
-                        throw new CloudRuntimeException("Unable to destroy " + vm);
+                        throw Exceptions.cloudRuntimeException("vm.destroy.state.transition.failed", Map.of("instance", vm));
                     } else {
                         if (expunge) {
                             backupManager.checkAndRemoveBackupOfferingBeforeExpunge(vm);
                             if (!stateTransitTo(vm, VirtualMachine.Event.ExpungeOperation, vm.getHostId())) {
                                 logger.debug("Unable to expunge the vm because it is not in the correct state: {}", vm);
-                                throw new CloudRuntimeException("Unable to expunge " + vm);
+                                throw Exceptions.cloudRuntimeException("vm.destroy.expunge.state.transition.failed", Map.of("instance", vm));
                             }
                         }
                     }
                 } catch (final NoTransitionException e) {
                     String message = String.format("Unable to destroy %s due to [%s].", vm.toString(), e.getMessage());
                     logger.debug(message, e);
-                    throw new CloudRuntimeException(message, e);
+                    throw Exceptions.cloudRuntimeException("vm.destroy.no.transition", Map.of("instance", vm, "error", e.getMessage()), e);
                 }
             }
         });
@@ -2901,13 +2916,12 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
      * @param expunge indicates if vm should be expunged
      */
     private void deleteVMSnapshots(VMInstanceVO vm, boolean expunge) {
-        if (! vm.getHypervisorType().equals(HypervisorType.VMware)) {
+        if (!vm.getHypervisorType().equals(HypervisorType.VMware)) {
             if (!_vmSnapshotMgr.deleteAllVMSnapshots(vm.getId(), null)) {
                 logger.debug("Unable to delete all Snapshots for {}", vm);
-                throw new CloudRuntimeException("Unable to delete Instance Snapshots for " + vm);
+                throw Exceptions.cloudRuntimeException("vm.destroy.snapshots.delete.failed", Map.of("instance", vm));
             }
-        }
-        else {
+        } else {
             if (expunge) {
                 _vmSnapshotMgr.deleteVMSnapshotsFromDB(vm.getId(), false);
             }
@@ -2939,6 +2953,26 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         }
 
         return true;
+    }
+
+    protected boolean checkVmOnHostAfterMigration(final VirtualMachine vm, final long hostId) throws AgentUnavailableException, OperationTimedoutException {
+        try {
+            return checkVmOnHost(vm, hostId);
+        } catch (final OperationCancelledException e) {
+            logger.info("Cancellation of the migration of {} arrived after it moved to host {}; the migration completes: {}", vm, hostId, e.getMessage());
+            return checkVmOnHost(vm, hostId);
+        }
+    }
+
+    protected boolean isVmRunningOn(final VirtualMachine vm, final long hostId) {
+        try {
+            final Answer answer = _agentMgr.send(hostId, new CheckVirtualMachineCommand(vm.getInstanceName()));
+            return answer instanceof CheckVirtualMachineAnswer && answer.getResult()
+                    && PowerState.PowerOn.equals(((CheckVirtualMachineAnswer)answer).getState());
+        } catch (final Exception e) {
+            logger.warn("Unable to check whether {} runs on host {}: {}", vm, hostId, e.getMessage());
+            return false;
+        }
     }
 
     @Override
@@ -2985,14 +3019,14 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 | StorageUnavailableException e) {
             String msg = String.format("Failed to migrate VM: %s", vmUuid);
             logger.warn(msg, e);
-            throw new CloudRuntimeException(msg, e);
+            throw Exceptions.cloudRuntimeException("vm.storage.migration.failed", Map.of("instance", vmUuid, "error", e.getMessage()), e);
         } finally {
             try {
                 stateTransitTo(vm, Event.AgentReportStopped, null);
             } catch (final NoTransitionException e) {
                 String anotherMEssage = String.format("failed to change vm state of VM: %s", vmUuid);
                 logger.warn(anotherMEssage, e);
-                throw new CloudRuntimeException(anotherMEssage, e);
+                throw Exceptions.cloudRuntimeException("vm.storage.migration.state.transition.failed", Map.of("instance", vmUuid), e);
             }
         }
     }
@@ -3044,7 +3078,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     private void markVolumesInPool(VMInstanceVO vm, Answer[] hypervisorMigrationResults) {
         MigrateVmToPoolAnswer relevantAnswer = null;
         if (hypervisorMigrationResults.length == 1 && !hypervisorMigrationResults[0].getResult()) {
-            throw new CloudRuntimeException(String.format("VM ID: %s migration failed. %s", vm.getUuid(), hypervisorMigrationResults[0].getDetails()));
+            throw Exceptions.cloudRuntimeException("vm.migrate.pool.answer.failed", Map.of("instance", vm, "error", hypervisorMigrationResults[0].getDetails()));
         }
         for (Answer answer : hypervisorMigrationResults) {
             logger.debug("Received an {}: {}", answer.getClass().getSimpleName(), answer);
@@ -3053,7 +3087,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             }
         }
         if (relevantAnswer == null) {
-            throw new CloudRuntimeException("No relevant migration results found");
+            throw Exceptions.cloudRuntimeException("vm.migrate.pool.no.results");
         }
         List<VolumeObjectTO> results = relevantAnswer.getVolumeTos();
         if (results == null) {
@@ -3100,7 +3134,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     private Map<Volume, StoragePool> prepareVmStorageMigration(VMInstanceVO vm, Map<Long, Long> volumeToPool) {
         Map<Volume, StoragePool> volumeToPoolMap = new HashMap<>();
         if (MapUtils.isEmpty(volumeToPool)) {
-            throw new CloudRuntimeException(String.format("Unable to migrate %s: missing volume to pool mapping.", vm.toString()));
+            throw Exceptions.cloudRuntimeException("vm.storage.migration.no.volume.mapping", Map.of("instance", vm));
         }
         Cluster cluster = null;
         Long dataCenterId = null;
@@ -3122,7 +3156,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         if (dataCenterId == null) {
             String msg = "Unable to migrate Instance: failed to create deployment destination with given volume to pool map";
             logger.debug(msg);
-            throw new CloudRuntimeException(msg);
+            throw Exceptions.cloudRuntimeException("vm.storage.migration.destination.failed");
         }
         final DataCenterDeployment destination = new DataCenterDeployment(dataCenterId, podId, clusterId, null, null, null);
         // Create a map of which volume should go in which storage pool.
@@ -3133,7 +3167,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         } catch (final NoTransitionException e) {
             String msg = String.format("Unable to migrate Instance: %s", vm.getUuid());
             logger.warn(msg, e);
-            throw new CloudRuntimeException(msg, e);
+            throw Exceptions.cloudRuntimeException("vm.storage.migration.state.requested.failed", Map.of("instance", vm), e);
         }
         return volumeToPoolMap;
     }
@@ -3145,14 +3179,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         for(Volume vol : vols) {
             DiskOfferingVO diskOffering = _diskOfferingDao.findById(vol.getDiskOfferingId());
             List<String> volumeTags = StringUtils.csvTagsToList(diskOffering.getTags());
-            if(! matches(volumeTags, storageTags)) {
-                String msg = String.format("destination pool '%s' with tags '%s', does not support the volume diskoffering for volume '%s' (tags: '%s') ",
-                        destPool.getName(),
-                        StringUtils.listToCsvTags(storageTags),
-                        vol.getName(),
-                        StringUtils.listToCsvTags(volumeTags)
-                );
-                throw new CloudRuntimeException(msg);
+            if(!matches(volumeTags, storageTags)) {
+                throw Exceptions.cloudRuntimeException("vm.migrate.destination.pool.tags.mismatch");
             }
         }
     }
@@ -3220,9 +3248,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         try {
             _agentMgr.send(srcHost.getId(), uvc);
         } catch (AgentUnavailableException | OperationTimedoutException e) {
-            throw new CloudRuntimeException(String.format(
-                    "Failed to unregister VM: %s from source host: %s after successfully migrating VM's storage across VMware Datacenters",
-                    vm, srcHost), e);
+            throw Exceptions.cloudRuntimeException("vm.migrate.unregister.source.failed", Map.of("instance", vm, "host", srcHost), e);
         }
     }
 
@@ -3258,7 +3284,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         final VMInstanceVO vm = _vmDao.findByUuid(vmUuid);
         if (vm == null) {
             logger.debug("Unable to find the Instance {}", vmUuid);
-            throw new CloudRuntimeException("Unable to find a Instance with ID: " + vmUuid);
+            throw Exceptions.cloudRuntimeException("vm.migrate.vm.not.found");
         }
         migrate(vm, srcHostId, dest);
     }
@@ -3269,7 +3295,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         final Host fromHost = _hostDao.findById(srcHostId);
         if (fromHost == null) {
             logger.info("Unable to find the host to migrate from: {}", srcHostId);
-            throw new CloudRuntimeException("Unable to find the host to migrate from: " + srcHostId);
+            throw Exceptions.cloudRuntimeException("vm.migrate.source.host.not.found");
         }
 
         checkIncomingMigrationPlacement(fromHost, dest.getHost());
@@ -3279,9 +3305,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 if (!_storagePoolDao.findById(volume.getPoolId()).getScope().equals(ScopeType.ZONE)) {
                     logger.info("Source and destination host are not in same cluster and all volumes are not on zone wide primary store, unable to migrate to host: {}",
                             dest.getHost());
-                    throw new CloudRuntimeException(String.format(
-                            "Source and destination host are not in same cluster and all volumes are not on zone wide primary store, unable to migrate to host: %s",
-                            dest.getHost()));
+                    throw Exceptions.cloudRuntimeException("vm.migrate.cross.cluster.volume.not.zone.wide");
                 }
             }
         }
@@ -3290,7 +3314,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
         if (vm.getState() != State.Running) {
             logger.debug("VM is not Running, unable to migrate the vm {}", vm);
-            throw new CloudRuntimeException("VM is not Running, unable to migrate the vm currently " + vm + " , current state: " + vm.getState().toString());
+            throw Exceptions.cloudRuntimeException("vm.migrate.vm.not.running");
         }
 
         AlertManager.AlertType alertType = AlertManager.AlertType.ALERT_TYPE_USERVM_MIGRATE;
@@ -3338,8 +3362,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 throw new AgentUnavailableException(msg, dstHostId);
             }
             logger.debug("Successfully prepared destination host {} for migration of VM {} ", dstHostId, vm.getInstanceName());
-        } catch (final OperationTimedoutException e1) {
-            throw new AgentUnavailableException("Operation timed out", dstHostId);
+        } catch (final OperationTimedoutException e) {
+            throw new AgentUnavailableException("Operation timed out ", dstHostId);
         } finally {
             if (pfma == null) {
                 _networkMgr.rollbackNicForMigration(vmSrc, profile);
@@ -3358,9 +3382,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     volumeMgr.release(vm.getId(), dstHostId);
                 }
 
-                String msg = "Migration cancelled because state has changed: " + vm;
-                logger.warn(msg);
-                throw new ConcurrentOperationException(msg);
+                logger.warn("Migration cancelled because state has changed: {}", vm);
+                throw Exceptions.concurrentOperationException("vm.migrate.state.changed", Map.of("instance", vm));
             }
         } catch (final NoTransitionException e1) {
             _networkMgr.rollbackNicForMigration(vmSrc, profile);
@@ -3368,7 +3391,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             String msg = String.format("Migration cancelled for VM %s due to state transition failure: %s",
                     vm.getInstanceName(), e1.getMessage());
             logger.warn(msg, e1);
-            throw new ConcurrentOperationException("Migration cancelled because " + e1.getMessage());
+            throw Exceptions.concurrentOperationException("vm.migrate.state.transition.cancelled", Map.of("error", org.apache.commons.lang3.StringUtils.defaultString(e1.getMessage())));
         } catch (final CloudRuntimeException e2) {
             _networkMgr.rollbackNicForMigration(vmSrc, profile);
             volumeMgr.release(vm.getId(), dstHostId);
@@ -3382,7 +3405,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             } catch (final NoTransitionException e3) {
                 logger.warn(e3.getMessage());
             }
-            throw new CloudRuntimeException("Migration cancelled because " + e2.getMessage());
+            throw Exceptions.cloudRuntimeException("vm.migrate.state.transition.cancelled", Map.of("error", e2.getMessage()));
         }
 
         boolean migrated = false;
@@ -3397,10 +3420,15 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     String msg = String.format("Migration command failed for VM %s on source host id=%s to destination host %s: %s",
                             vm.getInstanceName(), vm.getLastHostId(), dstHostId, details);
                     logger.error(msg);
-                    throw new CloudRuntimeException(details);
+                    throw Exceptions.cloudRuntimeException("vm.migrate.command.details", Map.of("error", details));
                 }
                 logger.info("Migration command successful for VM {}", vm.getInstanceName());
-            } catch (final OperationTimedoutException e) {
+            } catch (final OperationCancelledException e) {
+                if (!isVmRunningOn(vm, dstHostId)) {
+                    throw e;
+                }
+                logger.info("Cancellation of the migration of {} arrived after it moved to host {}; completing the migration: {}", vm, dstHostId, e.getMessage());
+            } catch (OperationTimedoutException e) {
                 boolean success = false;
                 if (HypervisorType.KVM.equals(vm.getHypervisorType())) {
                     try {
@@ -3417,25 +3445,29 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     }
                 }
                 if (!success) {
-                    if (e.isActive()) {
+                    if (e instanceof OperationTimedoutException && ((OperationTimedoutException)e).isActive()) {
                         logger.warn("Active migration command so scheduling a restart for {}", vm, e);
                         _haMgr.scheduleRestart(vm, true);
 
                         throw new AgentUnavailableException("Operation timed out on migrating " + vm, dstHostId);
+                    } else {
+                        _haMgr.scheduleRestart(vm, true);
+
+                        throw new AgentUnavailableException("Operation cancelled on migrating " + vm, dstHostId);
                     }
                 }
             }
 
             try {
                 if (!changeState(vm, VirtualMachine.Event.OperationSucceeded, dstHostId, work, Step.Started)) {
-                    throw new ConcurrentOperationException("Unable to change the state for " + vm);
+                    throw Exceptions.concurrentOperationException("vm.migrate.state.change.failed", Map.of("instance", vm));
                 }
             } catch (final NoTransitionException e1) {
-                throw new ConcurrentOperationException("Unable to change state due to " + e1.getMessage());
+                throw Exceptions.concurrentOperationException("vm.migrate.state.change.exception", Map.of("error", org.apache.commons.lang3.StringUtils.defaultString(e1.getMessage())));
             }
 
             try {
-                if (!checkVmOnHost(vm, dstHostId)) {
+                if (!checkVmOnHostAfterMigration(vm, dstHostId)) {
                     logger.error("Migration verification failed for VM {} : VM not found on destination host {} ", vm.getInstanceName(), dstHostId);
                     try {
                         _agentMgr.send(srcHostId, new Commands(cleanup(vm, dpdkInterfaceMapping)), null);
@@ -3444,7 +3476,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     }
                     Pair<Boolean, String> cleanupResult = cleanup(vmGuru, new VirtualMachineProfileImpl(vm), work, Event.AgentReportStopped, true);
                     String errorDetails = (cleanupResult.second() != null) ? " due to " + cleanupResult.second() : "";
-                    throw new CloudRuntimeException("Unable to complete migration for " + vm + errorDetails);
+                    throw Exceptions.cloudRuntimeException("vm.migrate.verification.failed",
+                            Map.of("instance", vm, "errorDetails", errorDetails));
                 }
             } catch (final OperationTimedoutException e) {
                 logger.warn("Error while checking the vm {} on host {}", vm, dest.getHost(), e);
@@ -3652,9 +3685,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
             executeManagedStorageChecksWhenTargetStoragePoolProvided(currentPool, volume, targetPool);
             if (targetHost != null && _poolHostDao.findByPoolHost(targetPool.getId(), targetHost.getId()) == null) {
-                throw new CloudRuntimeException(
-                        String.format("Cannot migrate the volume [%s] to the storage pool [%s] while migrating VM [%s] to target host [%s]. The host does not have access to the storage pool entered.",
-                                volume.getUuid(), targetPool.getUuid(), profile.getUuid(), targetHost.getUuid()));
+                throw Exceptions.cloudRuntimeException("vm.migrate.with.volume.pool.no.access");
             }
             if (currentPool.getId() == targetPool.getId()) {
                 logger.info("The volume [{}] is already allocated in storage pool [{}].", volume.getUuid(), targetPool.getUuid());
@@ -3684,8 +3715,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         if (details != null && Boolean.parseBoolean(details.get(Storage.Capability.ALLOW_MIGRATE_OTHER_POOLS.toString()))) {
             return;
         }
-        throw new CloudRuntimeException(String.format("Currently, a volume on managed storage can only be 'migrated' to itself " + "[volumeId=%s, currentStoragePoolId=%s, targetStoragePoolId=%s].",
-                volume.getUuid(), currentPool.getUuid(), targetPool.getUuid()));
+        throw Exceptions.cloudRuntimeException("vm.migrate.managed.storage.pool.mismatch");
     }
 
     /**
@@ -3703,7 +3733,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             executeManagedStorageChecksWhenTargetStoragePoolNotProvided(targetHost, currentPool, volume);
             if (ScopeType.HOST.equals(currentPool.getScope()) || isStorageCrossClusterMigration(plan.getClusterId(), currentPool)) {
                 createVolumeToStoragePoolMappingIfPossible(profile, plan, volumeToPoolObjectMap, volume, currentPool);
-            } else if (shouldMapVolume(profile, currentPool)){
+            } else if (shouldMapVolume(profile, currentPool)) {
                 volumeToPoolObjectMap.put(volume, currentPool);
             }
         }
@@ -3734,13 +3764,12 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             return;
         }
         if (targetHost != null && _poolHostDao.findByPoolHost(currentPool.getId(), targetHost.getId()) == null) {
-            throw new CloudRuntimeException(String.format("The target host does not have access to the volume's managed storage pool. [volumeId=%s, storageId=%s, targetHostId=%s].", volume.getUuid(),
-                    currentPool.getUuid(), targetHost.getUuid()));
+            throw Exceptions.cloudRuntimeException("vm.migrate.managed.storage.no.access");
         }
     }
 
     /**
-     *  Return true if the VM migration is a cross cluster migration. To execute that, we check if the volume current storage pool cluster is different from the target cluster.
+     *  Return true if the VM migration is a cross-cluster migration. To execute that, we check if the volume current storage pool cluster is different from the target cluster.
      */
     protected boolean isStorageCrossClusterMigration(Long clusterId, StoragePoolVO currentPool) {
         return clusterId != null && ScopeType.CLUSTER.equals(currentPool.getScope()) && !currentPool.getClusterId().equals(clusterId);
@@ -3768,7 +3797,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 Cluster targetCluster = _clusterDao.findById(plan.getClusterId());
                 msg = String.format("There are no storage pools available in the target cluster [%s] to migrate volume [%s]", targetCluster.getUuid(), volume.getUuid());
             }
-            throw new CloudRuntimeException(msg);
+            throw Exceptions.cloudRuntimeException("vm.migrate.no.storage.pools.available");
         }
 
         Collections.shuffle(storagePoolList);
@@ -3816,12 +3845,12 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     private <T extends VMInstanceVO> void moveVmToMigratingState(final T vm, final Long hostId, final ItWorkVO work) throws ConcurrentOperationException {
         try {
             if (!changeState(vm, Event.MigrationRequested, hostId, work, Step.Migrating)) {
-                logger.error("Migration cancelled because state has changed: " + vm);
-                throw new ConcurrentOperationException("Migration cancelled because state has changed: " + vm);
+                logger.error("Migration cancelled because state has changed: {}", vm);
+                throw Exceptions.concurrentOperationException("vm.migrate.state.changed", Map.of("instance", vm));
             }
         } catch (final NoTransitionException e) {
             logger.error("Migration cancelled because " + e.getMessage(), e);
-            throw new ConcurrentOperationException("Migration cancelled because " + e.getMessage());
+            throw Exceptions.concurrentOperationException("vm.migrate.state.transition.cancelled", Map.of("error", org.apache.commons.lang3.StringUtils.defaultString(e.getMessage())));
         }
     }
 
@@ -3829,11 +3858,11 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         try {
             if (!changeState(vm, Event.OperationSucceeded, hostId, work, Step.Started)) {
                 logger.error("Unable to change the state for " + vm);
-                throw new ConcurrentOperationException("Unable to change the state for " + vm);
+                throw Exceptions.concurrentOperationException("vm.migrate.state.change.failed", Map.of("instance", vm));
             }
         } catch (final NoTransitionException e) {
             logger.error("Unable to change state due to " + e.getMessage(), e);
-            throw new ConcurrentOperationException("Unable to change state due to " + e.getMessage());
+            throw Exceptions.concurrentOperationException("vm.migrate.state.change.exception", Map.of("error", org.apache.commons.lang3.StringUtils.defaultString(e.getMessage())));
         }
     }
 
@@ -3865,8 +3894,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         }
     }
 
-    private void orchestrateMigrateWithStorage(final String vmUuid, final long srcHostId, final long destHostId, final Map<Long, Long> volumeToPool) throws ResourceUnavailableException,
-    ConcurrentOperationException {
+    private void orchestrateMigrateWithStorage(final String vmUuid, final long srcHostId, final long destHostId, final Map<Long, Long> volumeToPool) throws ResourceUnavailableException, ConcurrentOperationException {
 
         final VMInstanceVO vm = _vmDao.findByUuid(vmUuid);
 
@@ -3892,8 +3920,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         final Map<Volume, StoragePool> volumeToPoolMap = createMappingVolumeAndStoragePool(profile, destHost, volumeToPool);
 
         if (volumeToPoolMap == null || volumeToPoolMap.isEmpty()) {
-            throw new InvalidParameterValueException("Migration of the vm " + vm + "from host " + srcHost + " to destination host " + destHost +
-                    " doesn't involve migrating the volumes.");
+            throw Exceptions.invalidParameterValueException("vm.migrate.with.volume.empty.map");
         }
 
         AlertManager.AlertType alertType = AlertManager.AlertType.ALERT_TYPE_USERVM_MIGRATE;
@@ -3947,8 +3974,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                         _agentMgr.send(srcHost.getId(), dettachCommand);
                         logger.debug("Deleted config drive ISO for  vm {} in host {}", vm.getInstanceName(), srcHost);
                     } catch (OperationTimedoutException e) {
-                        logger.error("TIme out occurred while exeuting command AttachOrDettachConfigDrive {}", e.getMessage(), e);
-
+                        logger.error("TIme out occurred while executing command AttachOrDettachConfigDrive {}", e.getMessage(), e);
                     }
                 }
             }
@@ -3958,7 +3984,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             moveVmOutofMigratingStateOnSuccess(vm, destHost.getId(), work);
 
             try {
-                if (!checkVmOnHost(vm, destHostId)) {
+                if (!checkVmOnHostAfterMigration(vm, destHostId)) {
                     logger.error("Vm not found on destination host. Unable to complete migration for {}", vm);
                     try {
                         _agentMgr.send(srcHostId, new Commands(cleanup(vm.getInstanceName())), null);
@@ -3967,9 +3993,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     }
                     Pair<Boolean, String> cleanupResult = cleanup(vmGuru, new VirtualMachineProfileImpl(vm), work, Event.AgentReportStopped, true);
                     String errorDetails = (cleanupResult.second() != null) ? " due to " + cleanupResult.second() : "";
-                    throw new CloudRuntimeException("VM not found on destination host. Unable to complete migration for " + vm + errorDetails);
+                    throw Exceptions.cloudRuntimeException("vm.migrate.with.volume.verification.failed",
+                            Map.of("instance", vm, "errorDetails", errorDetails));
                 }
-            } catch (final OperationTimedoutException e) {
+            } catch (OperationTimedoutException e) {
                 logger.error("Error while checking the vm {} is on host {}", vm, destHost, e);
             }
             migrated = true;
@@ -4032,7 +4059,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             answer = _agentMgr.send(hostId, recreateCheckpointsCommand);
         } catch (AgentUnavailableException | OperationTimedoutException e) {
             logger.error(String.format("Exception while sending command to host [%s] to recreate checkpoints with URLs [%s] of volumes [%s] on %s due to: [%s].", hostId, volumes.stream().map(VolumeObjectTO::getCheckpointPaths).collect(Collectors.toList()), volumes, vm, e.getMessage()), e);
-            throw new CloudRuntimeException(e);
+            throw Exceptions.cloudRuntimeException("vm.migrate.checkpoint.recreation.failed", Map.of(), e);
         } finally {
             if (answer != null && answer.getResult()) {
                 logger.debug(String.format("Successfully recreated checkpoints on VM [%s].", vm));
@@ -4148,7 +4175,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         if (vm == null) {
             String message = String.format("Unable to find VM with uuid [%s].", vmUuid);
             logger.warn(message);
-            throw new CloudRuntimeException(message);
+            throw Exceptions.cloudRuntimeException("vm.migrate.away.vm.not.found");
         }
 
         ServiceOfferingVO offeringVO = _offeringDao.findById(vm.getId(), vm.getServiceOfferingId());
@@ -4158,7 +4185,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         if (hostId == null) {
             String message = String.format("Unable to migrate %s due to it does not have a host id.", vm.toString());
             logger.warn(message);
-            throw new CloudRuntimeException(message);
+            throw Exceptions.cloudRuntimeException("vm.migrate.away.no.host", Map.of("instance", vm));
         }
 
         final Host host = _hostDao.findById(hostId);
@@ -4183,7 +4210,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             } catch (final AffinityConflictException e2) {
                 String message = String.format("Unable to create deployment, affinity rules associated to the %s conflict.", vm.toString());
                 logger.warn(message, e2);
-                throw new CloudRuntimeException(message, e2);
+                throw Exceptions.cloudRuntimeException("vm.migrate.away.affinity.conflict", Map.of("instance", vm), e2);
             }
             if (dest == null) {
                 logger.warn("Unable to find destination for migrating the vm {}", profile);
@@ -4206,10 +4233,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
             try {
                 advanceStop(vmUuid, true);
-                throw new CloudRuntimeException("Unable to migrate " + vm);
+                throw Exceptions.cloudRuntimeException("vm.migrate.away.failed", Map.of("instance", vm));
             } catch (final ResourceUnavailableException | ConcurrentOperationException | OperationTimedoutException e) {
                 logger.error("Unable to stop {} due to [{}].", vm.toString(), e.getMessage(), e);
-                throw new CloudRuntimeException("Unable to migrate " + vm);
+                throw Exceptions.cloudRuntimeException("vm.migrate.away.failed", Map.of("instance", vm));
             }
         }
     }
@@ -4278,7 +4305,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         try {
             advanceReboot(vmUuid, params);
         } catch (final ConcurrentOperationException e) {
-            throw new CloudRuntimeException("Unable to reboot a VM due to concurrent operation", e);
+            throw Exceptions.cloudRuntimeException("vm.reboot.concurrent.operation", Map.of(), e);
         }
     }
 
@@ -4287,7 +4314,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             throws InsufficientCapacityException, ConcurrentOperationException, ResourceUnavailableException {
 
         final AsyncJobExecutionContext jobContext = AsyncJobExecutionContext.getCurrentExecutionContext();
-        if ( jobContext.isJobDispatchedBy(VmWorkConstants.VM_WORK_JOB_DISPATCHER)) {
+        if (jobContext.isJobDispatchedBy(VmWorkConstants.VM_WORK_JOB_DISPATCHER)) {
             final VirtualMachine vm = _vmDao.findByUuid(vmUuid);
             VmWorkJobVO placeHolder = createPlaceHolderWork(vm.getId());
             try {
@@ -4310,17 +4337,16 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         }
     }
 
-    private void orchestrateReboot(final String vmUuid, final Map<VirtualMachineProfile.Param, Object> params) throws InsufficientCapacityException, ConcurrentOperationException,
-    ResourceUnavailableException {
+    private void orchestrateReboot(final String vmUuid, final Map<VirtualMachineProfile.Param, Object> params) throws ConcurrentOperationException, ResourceUnavailableException {
         final VMInstanceVO vm = _vmDao.findByUuid(vmUuid);
         if (_vmSnapshotMgr.hasActiveVMSnapshotTasks(vm.getId())) {
             logger.error("Unable to reboot Instance: {} due to: {} has active Instance Snapshot tasks", vm, vm.getInstanceName());
-            throw new CloudRuntimeException("Unable to reboot Instance: " + vm + " due to: " + vm.getInstanceName() + " has active Instance Snapshots tasks");
+            throw Exceptions.cloudRuntimeException("vm.reboot.active.snapshots", Map.of("instance", vm));
         }
         final DataCenter dc = _entityMgr.findById(DataCenter.class, vm.getDataCenterId());
         final Host host = _hostDao.findById(vm.getHostId());
         if (host == null) {
-            throw new CloudRuntimeException("Unable to retrieve host with id " + vm.getHostId());
+            throw Exceptions.cloudRuntimeException("vm.reboot.host.not.found", Map.of("instance", vm));
         }
         final Cluster cluster = _entityMgr.findById(Cluster.class, host.getClusterId());
         final Pod pod = _entityMgr.findById(Pod.class, host.getPodId());
@@ -4350,12 +4376,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 return;
             }
 
-            String errorMsg = "Unable to reboot VM " + vm + " on " + dest.getHost() + " due to " + (rebootAnswer == null ? "no reboot response" : rebootAnswer.getDetails());
-            logger.info(errorMsg);
-            throw new CloudRuntimeException(errorMsg);
+            throw Exceptions.cloudRuntimeException("vm.reboot.answer.failed", Map.of("instance", vm, "host", dest.getHost(), "error", (rebootAnswer == null ? "no reboot response" : rebootAnswer.getDetails())));
         } catch (final OperationTimedoutException e) {
-            logger.warn("Unable to send the reboot command to host {} for the vm {} due to operation timeout.", dest.getHost(), vm, e);
-            throw new CloudRuntimeException("Failed to reboot the vm on host " + dest.getHost(), e);
+            logger.warn("Unable to send the reboot command to host {} for the vm {} due to operation timeout or cancelled.", dest.getHost(), vm, e);
+            throw Exceptions.cloudRuntimeException("vm.reboot.operation.timeout", Map.of("instance", vm, "host", dest.getHost()), e);
         }
     }
 
@@ -4505,9 +4529,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             boolean found = false;
             for(Pair<Pair<String, VirtualMachine.Type>, Pair<Long, String>> vmDetail : vmDetails ) {
                 Pair<String, VirtualMachine.Type> vmNameTypePair = vmDetail.first();
-                if(vmNameTypePair.first().equals(name)) {
+                if (vmNameTypePair.first().equals(name)) {
                     found = true;
-                    if(vmNameTypePair.second() == VirtualMachine.Type.User) {
+                    if (vmNameTypePair.second() == VirtualMachine.Type.User) {
                         Pair<Long, String> detailPair = vmDetail.second();
                         String platformDetail = detailPair.second();
 
@@ -4520,9 +4544,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 }
             }
 
-            if(!found) {
+            if (!found) {
                 VMInstanceVO vm = _vmDao.findVMByInstanceName(name);
-                if(vm != null && vm.getType() == VirtualMachine.Type.User) {
+                if (vm != null && vm.getType() == VirtualMachine.Type.User) {
                     updateVmMetaData(vm.getId(), platform);
                 }
             }
@@ -4532,12 +4556,12 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     private void updateVmMetaData(Long vmId, String platform) {
         UserVmVO userVm = _userVmDao.findById(vmId);
         _userVmDao.loadDetails(userVm);
-        if ( userVm.details.containsKey(VmDetailConstants.TIME_OFFSET)) {
+        if (userVm.details.containsKey(VmDetailConstants.TIME_OFFSET)) {
             userVm.details.remove(VmDetailConstants.TIME_OFFSET);
         }
         userVm.setDetail(VmDetailConstants.PLATFORM,  platform);
         String pvdriver = "xenserver56";
-        if ( platform.contains("device_id")) {
+        if (platform.contains("device_id")) {
             pvdriver = "xenserver61";
         }
         if (!userVm.details.containsKey(VmDetailConstants.HYPERVISOR_TOOLS_VERSION) || !userVm.details.get(VmDetailConstants.HYPERVISOR_TOOLS_VERSION).equals(pvdriver)) {
@@ -4554,7 +4578,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     @Override
     public boolean processAnswers(final long agentId, final long seq, final Answer[] answers) {
         for (final Answer answer : answers) {
-            if ( answer instanceof ClusterVMMetaDataSyncAnswer) {
+            if (answer instanceof ClusterVMMetaDataSyncAnswer) {
                 final ClusterVMMetaDataSyncAnswer cvms = (ClusterVMMetaDataSyncAnswer)answer;
                 if (!cvms.isExecuted()) {
                     syncVMMetaData(cvms.getVMMetaDatum());
@@ -4682,24 +4706,22 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     @Override
     public void checkIfCanUpgrade(final VirtualMachine vmInstance, final ServiceOffering newServiceOffering) {
         if (newServiceOffering == null) {
-            throw new InvalidParameterValueException("Invalid parameter, newServiceOffering can't be null");
+            throw Exceptions.invalidParameterValueException("vm.upgrade.serviceoffering.null");
         }
 
         if (ServiceOffering.State.Inactive.equals(newServiceOffering.getState())) {
-            throw new InvalidParameterValueException(String.format("New service offering is inactive: [%s].", newServiceOffering.getUuid()));
+            throw Exceptions.invalidParameterValueException("vm.upgrade.serviceoffering.inactive", Map.of("serviceOffering", newServiceOffering));
         }
 
         if (!(vmInstance.getState().equals(State.Stopped) || vmInstance.getState().equals(State.Running))) {
             logger.warn("Unable to upgrade virtual machine {} in state {}", vmInstance.toString(), vmInstance.getState());
-            throw new InvalidParameterValueException("Unable to upgrade virtual machine " + vmInstance.toString() + " " + " in state " + vmInstance.getState() +
-                    "; make sure the virtual machine is stopped/running");
+            throw Exceptions.invalidParameterValueException("vm.upgrade.vm.wrong.state", Map.of("instance", vmInstance, "instanceState", vmInstance.getState().toString()));
         }
 
         if (!newServiceOffering.isDynamic() && vmInstance.getServiceOfferingId() == newServiceOffering.getId()) {
             logger.info("Not upgrading vm {} since it already has the requested service offering ({})", vmInstance.toString(), newServiceOffering.getName());
 
-            throw new InvalidParameterValueException("Not upgrading vm " + vmInstance.toString() + " since it already " + "has the requested service offering (" +
-                    newServiceOffering.getName() + ")");
+            throw Exceptions.invalidParameterValueException("vm.upgrade.same.serviceoffering", Map.of("instance", vmInstance, "serviceOffering", newServiceOffering));
         }
 
         final ServiceOfferingVO currentServiceOffering = _offeringDao.findByIdIncludingRemoved(vmInstance.getId(), vmInstance.getServiceOfferingId());
@@ -4709,15 +4731,14 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         checkIfNewOfferingStorageScopeMatchesStoragePool(vmInstance, newDiskOffering);
 
         if (currentServiceOffering.isSystemUse() != newServiceOffering.isSystemUse()) {
-            throw new InvalidParameterValueException("isSystem property is different for current service offering and new service offering");
+            throw Exceptions.invalidParameterValueException("vm.upgrade.system.use.mismatch");
         }
 
         final List<String> currentTags = StringUtils.csvTagsToList(currentDiskOffering.getTags());
         final List<String> newTags = StringUtils.csvTagsToList(newDiskOffering.getTags());
         if (VolumeApiServiceImpl.MatchStoragePoolTagsWithDiskOffering.valueIn(vmInstance.getDataCenterId())) {
             if (!VolumeApiServiceImpl.doesNewDiskOfferingHasTagsAsOldDiskOffering(currentDiskOffering, newDiskOffering)) {
-                    throw new InvalidParameterValueException("Unable to upgrade virtual machine; the current service offering " + " should have tags as subset of " +
-                            "the new service offering tags. Current service offering tags: " + currentTags + "; " + "new service " + "offering tags: " + newTags);
+                    throw Exceptions.invalidParameterValueException("vm.upgrade.disk.offering.tags.mismatch");
             }
         }
     }
@@ -4729,22 +4750,18 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         boolean isRootVolumeOnLocalStorage = isRootVolumeOnLocalStorage(vmInstance.getId());
 
         if (newDiskOffering.isUseLocalStorage() && !isRootVolumeOnLocalStorage) {
-            String message = String .format("Unable to upgrade virtual machine %s, target offering use local storage but the storage pool where "
-                    + "the volume is allocated is a shared storage.", vmInstance.toString());
-            throw new InvalidParameterValueException(message);
+            throw Exceptions.invalidParameterValueException("vm.upgrade.storage.local.to.shared", Map.of("instance", vmInstance));
         }
 
         if (!newDiskOffering.isUseLocalStorage() && isRootVolumeOnLocalStorage) {
-            String message = String.format("Unable to upgrade virtual machine %s, target offering use shared storage but the storage pool where "
-                    + "the volume is allocated is a local storage.", vmInstance.toString());
-            throw new InvalidParameterValueException(message);
+            throw Exceptions.invalidParameterValueException("vm.upgrade.storage.shared.to.local", Map.of("instance", vmInstance));
         }
     }
 
     public boolean isRootVolumeOnLocalStorage(long vmId) {
         ScopeType poolScope = ScopeType.ZONE;
         List<VolumeVO> volumes = _volsDao.findByInstanceAndType(vmId, Type.ROOT);
-        if(CollectionUtils.isNotEmpty(volumes)) {
+        if (CollectionUtils.isNotEmpty(volumes)) {
             VolumeVO rootDisk = volumes.get(0);
             Long poolId = rootDisk.getPoolId();
             if (poolId != null) {
@@ -4815,13 +4832,12 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         List<NicVO> allNics = _nicsDao.listByVmId(virtualMachine.getId());
         for (NicVO nic : allNics) {
             if (nic.getNetworkId() == network.getId()) {
-                throw new CloudRuntimeException("A NIC already exists for VM:" + virtualMachine.getInstanceName() + " in network: " + network.getUuid());
+                throw Exceptions.cloudRuntimeException("vm.addnic.already.exists", Map.of("instance", virtualMachine, "network", network));
             }
         }
     }
 
-    private NicProfile orchestrateAddVmToNetwork(final VirtualMachine vm, final Network network, final NicProfile requested) throws ConcurrentOperationException, ResourceUnavailableException,
-    InsufficientCapacityException {
+    private NicProfile orchestrateAddVmToNetwork(final VirtualMachine vm, final Network network, final NicProfile requested) throws ConcurrentOperationException, ResourceUnavailableException, InsufficientCapacityException {
         final CallContext cctx = CallContext.current();
 
         checkIfNetworkExistsForUserVM(vm, network);
@@ -4854,7 +4870,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     logger.debug("Nic is plugged successfully for vm {} in network {}. VM is a part of network now.", vm, network);
                     final long isDefault = nic.isDefaultNic() ? 1 : 0;
 
-                    if(VirtualMachine.Type.User.equals(vmVO.getType())) {
+                    if (VirtualMachine.Type.User.equals(vmVO.getType())) {
                         NicVO nicVO = _nicsDao.findById(nic.getId());
                         UsageEventUtils.publishNicNetworkOfferingUsageEvents(EventTypes.EVENT_NETWORK_OFFERING_ASSIGN, vmVO.getAccountId(), vmVO.getDataCenterId(),
                                 vmVO.getId(), VirtualMachine.class.getName(), vmVO.getUuid(), nicVO, isDefault, vm.isDisplay());
@@ -4996,7 +5012,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
         if (nic.isDefaultNic() && vm.getType() == VirtualMachine.Type.User) {
             logger.warn("Failed to remove NIC from {} in {}, NIC is default.", vm, network);
-            throw new CloudRuntimeException("Failed to remove NIC from " + vm + " in " + network + ", NIC is default.");
+            throw Exceptions.cloudRuntimeException("vm.removenic.default.nic", Map.of("nic", nic, "instance", vm, "network", network));
         }
 
         final Nic lock = _nicsDao.acquireInLockTable(nic.getId());
@@ -5005,7 +5021,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 logger.debug("Not need to remove the vm {} from network {} as the vm doesn't have nic in this network.", vm, network);
                 return true;
             }
-            throw new ConcurrentOperationException(String.format("Unable to lock nic %s", nic));
+            throw Exceptions.concurrentOperationException("vm.removenic.lock.failed", Map.of("nic", nic));
         }
 
         logger.debug("Lock is acquired for nic {} as a part of remove vm {} from network {}", lock, vm, network);
@@ -5042,12 +5058,11 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     }
 
     @Override
-    public void findHostAndMigrate(final String vmUuid, final Long newSvcOfferingId, final Map<String, String> customParameters, final ExcludeList excludes) throws InsufficientCapacityException, ConcurrentOperationException,
-    ResourceUnavailableException {
+    public void findHostAndMigrate(final String vmUuid, final Long newSvcOfferingId, final Map<String, String> customParameters, final ExcludeList excludes) throws InsufficientCapacityException, ConcurrentOperationException, ResourceUnavailableException {
 
         final VMInstanceVO vm = _vmDao.findByUuid(vmUuid);
         if (vm == null) {
-            throw new CloudRuntimeException("Unable to find " + vmUuid);
+            throw Exceptions.cloudRuntimeException("vm.scale.vm.not.found");
         }
         ServiceOfferingVO newServiceOffering = _offeringDao.findById(newSvcOfferingId);
         if (newServiceOffering.isDynamic()) {
@@ -5059,7 +5074,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         final Long srcHostId = vm.getHostId();
         final Long oldSvcOfferingId = vm.getServiceOfferingId();
         if (srcHostId == null) {
-            throw new CloudRuntimeException("Unable to scale the vm because it doesn't have a host id");
+            throw Exceptions.cloudRuntimeException("vm.scale.no.host", Map.of("instance", vm));
         }
         final Host host = _hostDao.findById(srcHostId);
         final DataCenterDeployment plan = new DataCenterDeployment(host.getDataCenterId(), host.getPodId(), host.getClusterId(), null, null, null);
@@ -5073,7 +5088,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         } catch (final AffinityConflictException e2) {
             String message = String.format("Unable to create deployment, affinity rules associated to the %s conflict.", vm.toString());
             logger.warn(message, e2);
-            throw new CloudRuntimeException(message);
+            throw Exceptions.cloudRuntimeException("vm.scale.affinity.conflict", Map.of("instance", vm));
         }
 
         if (dest != null) {
@@ -5132,7 +5147,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         if (fromHost == null) {
             String logMessageUnableToFindHost = String.format("Unable to find host to migrate from %s.", srcHostId);
             logger.info(logMessageUnableToFindHost);
-            throw new CloudRuntimeException(logMessageUnableToFindHost);
+            throw Exceptions.cloudRuntimeException("vm.scale.source.host.not.found");
         }
 
         Host dstHost = _hostDao.findById(dstHostId);
@@ -5141,7 +5156,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         if (fromHostClusterId != destHostClusterId) {
             String logMessageHostsOnDifferentCluster = String.format("Source and destination host are not in same cluster, unable to migrate to %s", fromHost);
             logger.info(logMessageHostsOnDifferentCluster);
-            throw new CloudRuntimeException(logMessageHostsOnDifferentCluster);
+            throw Exceptions.cloudRuntimeException("vm.scale.cross.cluster.not.supported");
         }
 
         final VirtualMachineGuru vmGuru = getVmGuru(vm);
@@ -5150,13 +5165,13 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         if (vm == null) {
             String message = String.format("Unable to find VM {\"uuid\": \"%s\"}.", vmUuid);
             logger.warn(message);
-            throw new CloudRuntimeException(message);
+            throw Exceptions.cloudRuntimeException("vm.scale.vm.not.found.retry");
         }
 
         if (vm.getState() != State.Running) {
             String message = String.format("%s is not in \"Running\" state, unable to migrate it. Current state [%s].", vm.toString(), vm.getState());
             logger.warn(message);
-            throw new CloudRuntimeException(message);
+            throw Exceptions.cloudRuntimeException("vm.scale.vm.not.running", Map.of("instance", vm));
         }
 
         AlertManager.AlertType alertType = AlertManager.AlertType.ALERT_TYPE_USERVM_MIGRATE;
@@ -5195,7 +5210,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 throw new AgentUnavailableException(String.format("Unable to prepare for migration to destination host [%s] due to [%s].", dest.getHost(), details), dstHostId);
             }
         } catch (final OperationTimedoutException e1) {
-            throw new AgentUnavailableException("Operation timed out", dstHostId);
+            throw new AgentUnavailableException("Operation timed out ", dstHostId);
         } finally {
             if (pfma == null) {
                 work.setStep(Step.Done);
@@ -5208,12 +5223,12 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             if (vm.getHostId() == null || vm.getHostId() != srcHostId || !changeState(vm, Event.MigrationRequested, dstHostId, work, Step.Migrating)) {
                 String message = String.format("Migration of %s cancelled because state has changed.", vm.toString());
                 logger.warn(message);
-                throw new ConcurrentOperationException(message);
+                throw Exceptions.concurrentOperationException("vm.scale.migrate.state.changed", Map.of("instance", vm));
             }
         } catch (final NoTransitionException e1) {
             String message = String.format("Migration of %s cancelled due to [%s].", vm.toString(), e1.getMessage());
             logger.error(message, e1);
-            throw new ConcurrentOperationException(message);
+            throw Exceptions.concurrentOperationException("vm.scale.migrate.cancelled.exception", Map.of("instance", vm, "error", org.apache.commons.lang3.StringUtils.defaultString(e1.getMessage())));
         }
 
         boolean migrated = false;
@@ -5223,10 +5238,13 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             try {
                 final Answer ma = _agentMgr.send(vm.getLastHostId(), mc);
                 if (ma == null || !ma.getResult()) {
-                    String msg = String.format("Unable to migrate %s due to [%s].", vm.toString(), ma != null ? ma.getDetails() : "null answer returned");
-                    logger.error(msg);
-                    throw new CloudRuntimeException(msg);
+                    throw Exceptions.cloudRuntimeException("vm.scale.migrate.failed", Map.of("instance", vm, "error", (ma != null ? ma.getDetails() : "null answer returned")));
                 }
+            } catch (final OperationCancelledException e) {
+                if (!isVmRunningOn(vm, dstHostId)) {
+                    throw e;
+                }
+                logger.info("Cancellation of the migration of {} arrived after it moved to host {}; completing the migration: {}", vm, dstHostId, e.getMessage());
             } catch (final OperationTimedoutException e) {
                 if (e.isActive()) {
                     logger.warn("Active migration command so scheduling a restart for {}", vm, e);
@@ -5239,15 +5257,15 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 final long newServiceOfferingId = vm.getServiceOfferingId();
                 vm.setServiceOfferingId(oldSvcOfferingId);
                 if (!changeState(vm, VirtualMachine.Event.OperationSucceeded, dstHostId, work, Step.Started)) {
-                    throw new ConcurrentOperationException("Unable to change the state for " + vm);
+                    throw Exceptions.concurrentOperationException("vm.migrate.state.change.failed", Map.of("instance", vm));
                 }
                 vm.setServiceOfferingId(newServiceOfferingId);
             } catch (final NoTransitionException e1) {
-                throw new ConcurrentOperationException("Unable to change state due to " + e1.getMessage());
+                throw Exceptions.concurrentOperationException("vm.migrate.state.change.exception", Map.of("error", org.apache.commons.lang3.StringUtils.defaultString(e1.getMessage())));
             }
 
             try {
-                if (!checkVmOnHost(vm, dstHostId)) {
+                if (!checkVmOnHostAfterMigration(vm, dstHostId)) {
                     logger.error("Unable to complete migration for {}", vm);
                     try {
                         _agentMgr.send(srcHostId, new Commands(cleanup(vm.getInstanceName())), null);
@@ -5256,9 +5274,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     }
                     Pair<Boolean, String> cleanupResult = cleanup(vmGuru, new VirtualMachineProfileImpl(vm), work, Event.AgentReportStopped, true);
                     String errorDetails = (cleanupResult.second() != null) ? " due to " + cleanupResult.second() : "";
-                    throw new CloudRuntimeException("Unable to complete migration for " + vm + errorDetails);
+                    throw Exceptions.cloudRuntimeException("vm.scale.migrate.verification.failed", Map.of("instance", vm, "errorDetails", errorDetails));
                 }
-            } catch (final OperationTimedoutException e) {
+            } catch (OperationTimedoutException e) {
                 logger.debug("Error while checking the {} on {}", vm, dstHost, e);
             }
 
@@ -5295,8 +5313,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     }
 
     @Override
-    public boolean replugNic(final Network network, final NicTO nic, final VirtualMachineTO vm, final Host host) throws ConcurrentOperationException,
-    ResourceUnavailableException, InsufficientCapacityException {
+    public boolean replugNic(final Network network, final NicTO nic, final VirtualMachineTO vm, final Host host) throws ConcurrentOperationException, ResourceUnavailableException, InsufficientCapacityException {
         boolean result = true;
 
         final VMInstanceVO router = _vmDao.findById(vm.getId());
@@ -5311,7 +5328,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     logger.warn("Unable to replug nic for vm {}", vm.getName());
                     result = false;
                 }
-            } catch (final OperationTimedoutException e) {
+            } catch (OperationTimedoutException e) {
                 throw new AgentUnavailableException("Unable to plug nic for router " + vm.getName() + " in network " + network, host.getId(), e);
             }
         } else {
@@ -5324,8 +5341,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         return result;
     }
 
-    public boolean plugNic(final Network network, final NicTO nic, final VirtualMachineTO vm, final ReservationContext context, final DeployDestination dest) throws ConcurrentOperationException,
-    ResourceUnavailableException, InsufficientCapacityException {
+    public boolean plugNic(final Network network, final NicTO nic, final VirtualMachineTO vm, final ReservationContext context, final DeployDestination dest) throws ConcurrentOperationException, ResourceUnavailableException, InsufficientCapacityException {
         boolean result = true;
 
         final VMInstanceVO targetVm = _vmDao.findById(vm.getId());
@@ -5347,7 +5363,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     logger.warn("Unable to plug nic for vm {}", vm.getName());
                     result = false;
                 }
-            } catch (final OperationTimedoutException e) {
+            } catch (OperationTimedoutException e) {
                 throw new AgentUnavailableException("Unable to plug nic for router " + vm.getName() + " in network " + network, dest.getHost().getId(), e);
             }
         } else {
@@ -5361,8 +5377,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         return result;
     }
 
-    public boolean unplugNic(final Network network, final NicTO nic, final VirtualMachineTO vm, final ReservationContext context, final DeployDestination dest) throws ConcurrentOperationException,
-    ResourceUnavailableException {
+    public boolean unplugNic(final Network network, final NicTO nic, final VirtualMachineTO vm, final ReservationContext context, final DeployDestination dest) throws ConcurrentOperationException, ResourceUnavailableException {
 
         boolean result = true;
         final VMInstanceVO router = _vmDao.findById(vm.getId());
@@ -5387,7 +5402,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     logger.warn("Unable to unplug nic from router {}", router);
                     result = false;
                 }
-            } catch (final OperationTimedoutException e) {
+            } catch (OperationTimedoutException e) {
                 throw new AgentUnavailableException("Unable to unplug nic from rotuer " + router + " from network " + network, dest.getHost().getId(), e);
             }
         } else if (router.getState() == State.Stopped || router.getState() == State.Stopping) {
@@ -5488,7 +5503,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
             if (reconfigureAnswer == null || !reconfigureAnswer.getResult()) {
                 logger.error("Unable to scale vm due to {}", (reconfigureAnswer == null ? "" : reconfigureAnswer.getDetails()));
-                throw new CloudRuntimeException("Unable to scale vm due to " + (reconfigureAnswer == null ? "" : reconfigureAnswer.getDetails()));
+                throw Exceptions.cloudRuntimeException("vm.scale.reconfigure.answer.failed", Map.of("error", (reconfigureAnswer == null ? "" : reconfigureAnswer.getDetails())));
             }
 
             if (reconfiguringOnExistingHost) {
@@ -5630,9 +5645,6 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     }
 
     private void handlePowerOnReportWithNoPendingJobsOnVM(final VMInstanceVO vm) {
-        Host host = _hostDao.findById(vm.getHostId());
-        Host poweredHost = _hostDao.findById(vm.getPowerHostId());
-
         switch (vm.getState()) {
         case Starting:
             logger.info("VM {} is at {} and we received a power-on report while there is no pending jobs on it.", vm.getInstanceName(), vm.getState());
@@ -5655,6 +5667,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 if (vm.getHostId() != null && !vm.getHostId().equals(vm.getPowerHostId())) {
                     logger.info("Detected out of band VM migration from host {} to host {}", () -> _hostDao.findById(vm.getHostId()), () -> _hostDao.findById(vm.getPowerHostId()));
                 }
+
                 stateTransitTo(vm, VirtualMachine.Event.FollowAgentPowerOnReport, vm.getPowerHostId());
             } catch (final NoTransitionException e) {
                 logger.warn("Unexpected VM state transition exception, race-condition?", e);
@@ -5781,7 +5794,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         case Migrating:
             logger.info("VM {} is at {} and we received a {} report while there is no pending jobs on it"
                             , vm, vm.getState(), vm.getPowerState());
-            if((HighAvailabilityManager.ForceHA.value() || vm.isHaEnabled()) && vm.getState() == State.Running
+            if ((HighAvailabilityManager.ForceHA.value() || vm.isHaEnabled()) && vm.getState() == State.Running
                     && HaVmRestartHostUp.value()
                     && vm.getHypervisorType() != HypervisorType.VMware
                     && vm.getHypervisorType() != HypervisorType.Hyperv) {
@@ -6070,7 +6083,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         Map<Volume, StoragePool> volumeStorageMap = dest.getStorageForDisks();
         if (volumeStorageMap != null) {
             for (Volume vol : volumeStorageMap.keySet()) {
-                checkConcurrentJobsPerDatastoreThreshhold(volumeStorageMap.get(vol));
+                checkConcurrentJobsPerDatastoreThreshold(volumeStorageMap.get(vol));
             }
         }
 
@@ -6165,12 +6178,12 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         return new VmJobVirtualMachineOutcome(workJob, vmId);
     }
 
-    private void checkConcurrentJobsPerDatastoreThreshhold(final StoragePool destPool) {
+    private void checkConcurrentJobsPerDatastoreThreshold(final StoragePool destPool) {
         final Long threshold = VolumeApiService.ConcurrentMigrationsThresholdPerDatastore.value();
         if (threshold != null && threshold > 0) {
             long count = _jobMgr.countPendingJobs("\"storageid\":\"" + destPool.getUuid() + "\"", MigrateVMCmd.class.getName(), MigrateVolumeCmd.class.getName(), MigrateVolumeCmdByAdmin.class.getName());
             if (count > threshold) {
-                throw new CloudRuntimeException("Number of concurrent migration jobs per datastore exceeded the threshold: " + threshold.toString() + ". Please try again after some time.");
+                throw Exceptions.cloudRuntimeException("vm.migrate.concurrent.jobs.exceeded");
             }
         }
     }
@@ -6180,7 +6193,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         Set<Long> uniquePoolIds = new HashSet<>(poolIds);
         for (Long poolId : uniquePoolIds) {
             StoragePoolVO pool = _storagePoolDao.findById(poolId);
-            checkConcurrentJobsPerDatastoreThreshhold(pool);
+            checkConcurrentJobsPerDatastoreThreshold(pool);
         }
 
         String commandName = VmWorkStorageMigration.class.getName();
@@ -6219,7 +6232,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         VmWorkJobVO workJob = null;
         if (pendingWorkJobs != null && pendingWorkJobs.size() > 0) {
             if (pendingWorkJobs.size() > 1) {
-                throw new CloudRuntimeException(String.format("The number of jobs to add network %s to vm %s are %d", network.getUuid(), vm.getInstanceName(), pendingWorkJobs.size()));
+                throw Exceptions.cloudRuntimeException("vm.addnic.pending.jobs.exceeded", Map.of("instance", vm, "network", network));
             }
             workJob = pendingWorkJobs.get(0);
         } else {
@@ -6354,10 +6367,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
         try {
             orchestrateStart(vm.getUuid(), work.getParams(), work.getPlan(), _dpMgr.getDeploymentPlannerByName(work.getDeploymentPlanner()));
-        } catch (CloudRuntimeException e){
+        } catch (CloudRuntimeException e) {
             logger.error("Unable to orchestrate start {} due to [{}].", vm, e.getMessage());
-            CloudRuntimeException ex = new CloudRuntimeException(String.format("Unable to orchestrate the start of VM instance %s.",
-                    ReflectionToStringBuilderUtils.reflectOnlySelectedFields(vm, "instanceName", "uuid")));
+            CloudRuntimeException ex = Exceptions.cloudRuntimeException("vm.start.orchestrate.failed", Map.of("instance", vm));
             return new Pair<>(JobInfo.Status.FAILED, JobSerializerHelper.toObjectSerializedString(ex));
         }
         return new Pair<>(JobInfo.Status.SUCCEEDED, null);
@@ -6369,7 +6381,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         if (vm == null) {
             String message = String.format("Unable to find VM [%s].", work.getVmId());
             logger.warn(message);
-            throw new CloudRuntimeException(message);
+            throw Exceptions.cloudRuntimeException("vm.stop.work.vm.not.found");
         }
 
         orchestrateStop(vm.getUuid(), work.isCleanup(), work.isReleaseOnlyIfHostIsGone());
@@ -6496,7 +6508,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         workJob.setStep(VmWorkJobVO.Step.Starting);
         workJob.setVmType(VirtualMachine.Type.Instance);
         workJob.setVmInstanceId(instanceId);
-        if(org.apache.commons.lang3.StringUtils.isNotBlank(secondaryObjectIdentifier)) {
+        if (org.apache.commons.lang3.StringUtils.isNotBlank(secondaryObjectIdentifier)) {
             workJob.setSecondaryObjectIdentifier(secondaryObjectIdentifier);
         }
         workJob.setInitMsid(ManagementServerNode.getManagementServerId());
@@ -6647,11 +6659,11 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         VMInstanceVO vm = findVmById(work.getVmId());
         final NicVO nic = _entityMgr.findById(NicVO.class, work.getNicId());
         if (nic == null) {
-            throw new CloudRuntimeException("Unable to find nic " + work.getNicId());
+            throw Exceptions.cloudRuntimeException("vm.updatenic.nic.not.found", Map.of("instance", vm));
         }
         final NicVO defaultNic = _entityMgr.findById(NicVO.class, work.getDefaultNicId());
         if (defaultNic == null) {
-            throw new CloudRuntimeException("Unable to find default nic " + work.getDefaultNicId());
+            throw Exceptions.cloudRuntimeException("vm.updatenic.default.nic.not.found");
         }
         final boolean result = orchestrateUpdateDefaultNicForVM(vm, nic, defaultNic);
         return new Pair<>(JobInfo.Status.SUCCEEDED,
@@ -6689,7 +6701,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     logger.warn("Unable to update VM %s NIC [{}].", vm.getName(), nic.getUuid());
                     return false;
                 }
-            } catch (final OperationTimedoutException e) {
+            } catch (OperationTimedoutException e) {
                 throw new AgentUnavailableException(String.format("Unable to update NIC %s for VM %s.", nic.getUuid(), vm.getUuid()), vm.getHostId(), e);
             }
         }
@@ -6811,7 +6823,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 throw new CloudRuntimeException(msg);
             }
             logger.info("Successfully prepared source host {} for migration of VM {}", srcHostUuid, vmInstanceName);
-        } catch (final AgentUnavailableException | OperationTimedoutException e) {
+        } catch (AgentUnavailableException | OperationTimedoutException e) {
             logger.error("Failed to send PreMigrationCommand to source host {}: {}", srcHostUuid, e.getMessage(), e);
             throw new CloudRuntimeException("Failed to prepare source host for migration: " + e.getMessage(), e);
         }

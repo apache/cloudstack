@@ -66,7 +66,8 @@ public class AssignVMCmdTest {
         nicNetworksList.put("0", entry);
         ReflectionTestUtils.setField(cmd, "nicNetworksList", nicNetworksList);
 
-        assertThrows(InvalidParameterValueException.class, cmd::getNetworkIds);
+        InvalidParameterValueException thrown = assertThrows(InvalidParameterValueException.class, cmd::getNetworkIds);
+        assertEquals("vm.assign.nic.networks.list.mutually.exclusive", thrown.getMessageKey());
     }
 
     @Test
@@ -169,7 +170,8 @@ public class AssignVMCmdTest {
         AssignVMCmd cmd = buildCmdWithRawNicNetworksListDropped();
         runAsCallerOfType(Account.Type.DOMAIN_ADMIN, () -> {
             PermissionDeniedException thrown = assertThrows(PermissionDeniedException.class, cmd::getNicNetworksList);
-            assertTrue(thrown.getMessage().contains(ApiConstants.NIC_NETWORKS_LIST));
+            assertEquals("vm.deploy.nic.networks.list.root.admin.only", thrown.getMessageKey());
+            assertEquals(ApiConstants.NIC_NETWORKS_LIST, thrown.getMetadata().get("nicNetworksListKey"));
         });
     }
 
