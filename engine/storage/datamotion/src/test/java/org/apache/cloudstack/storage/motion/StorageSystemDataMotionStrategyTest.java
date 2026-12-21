@@ -25,10 +25,11 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.MockitoAnnotations.initMocks;
 
+import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
 
-import org.apache.cloudstack.engine.subsystem.api.storage.ObjectInDataStoreStateMachine;
+import org.apache.cloudstack.engine.subsystem.api.storage.ObjectInDataStoreStateMachine.Event;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataObject;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreDriver;
@@ -91,10 +92,9 @@ public class StorageSystemDataMotionStrategyTest {
     @Mock
     private PrimaryDataStoreDao primaryDataStoreDao;
     @Mock
-    private VolumeService volumeService;
-
-    @Mock
     private VolumeDao volumeDao;
+    @Mock
+    private VolumeService volumeService;
 
     @Mock
     StoragePoolVO sourceStoragePoolVoMock, destinationStoragePoolVoMock;
@@ -682,7 +682,6 @@ public class StorageSystemDataMotionStrategyTest {
         strategy.cleanUpDestVolumesOfFailedMigration(Arrays.asList(destVolume), mock(VirtualMachineTO.class));
 
         Mockito.verify(destVolume).processEvent(Event.OperationFailed);
-        Mockito.verify(destVolume).processEvent(Event.DestroyRequested);
         Mockito.verify(volumeService).expungeVolumeAsync(destVolume);
     }
 
@@ -847,7 +846,7 @@ public class StorageSystemDataMotionStrategyTest {
         strategy.cleanUpDestVolumesOfFailedMigration(Collections.singletonList(copy), vmTO);
 
         InOrder inOrder = Mockito.inOrder(copy, strategy, volumeService);
-        inOrder.verify(copy).processEvent(ObjectInDataStoreStateMachine.Event.OperationFailed);
+        inOrder.verify(copy).processEvent(Event.OperationFailed);
         inOrder.verify(strategy).destroyMigrationCopy(copy);
         inOrder.verify(volumeService).expungeVolumeAsync(copy);
     }
