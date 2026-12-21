@@ -1751,4 +1751,3 @@ public class VmwareManagerImpl extends ManagerBase implements VmwareManager, Vmw
                 templateManager);
     }
 }
-
