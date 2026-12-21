@@ -243,9 +243,6 @@ public class ClusteredAgentManagerImplTest {
         verify(clusteredAgentManagerImpl).loadDirectlyConnectedHost(hostVO, false);
     }
 
-    // Indirectly connected agents (KVM hosts, SSVM, CPVM) dial in to a management server rather than
-    // being loaded directly by it, so they must be disconnected (and left to reconnect on their own)
-    // instead of going through the direct-agent rebalance dance that expects a ClusteredDirectAgentAttache.
     @Test
     public void rebalanceHostDisconnectsIndirectAgentInsteadOfDirectRebalanceTest() throws AgentUnavailableException {
         ClusteredAgentManagerImpl clusteredAgentManagerImpl = Mockito.spy(new ClusteredAgentManagerImpl());
@@ -263,6 +260,21 @@ public class ClusteredAgentManagerImplTest {
         assertTrue(result);
         verify(clusteredAgentManagerImpl).handleDisconnectWithoutInvestigation(indirectAttache, Event.AgentDisconnected, true, true);
         verify(clusteredAgentManagerImpl, never()).startRebalance(hostId);
+    }
+
+    @Test
+    public void rebalanceIndirectAgentReportsFailureWhenDisconnectFailsTest() {
+        ClusteredAgentManagerImpl clusteredAgentManagerImpl = Mockito.spy(new ClusteredAgentManagerImpl());
+
+        long hostId = 12L;
+        AgentAttache indirectAttache = mock(ClusteredAgentAttache.class);
+        doReturn(false).when(clusteredAgentManagerImpl).handleDisconnectWithoutInvestigation(indirectAttache, Event.AgentDisconnected, true, true);
+        doNothing().when(clusteredAgentManagerImpl).finishRebalance(hostId, 2L, Event.RebalanceFailed);
+
+        boolean result = clusteredAgentManagerImpl.rebalanceIndirectAgent(hostId, 2L, indirectAttache);
+
+        assertFalse(result);
+        verify(clusteredAgentManagerImpl).finishRebalance(hostId, 2L, Event.RebalanceFailed);
     }
 
     @Test

@@ -1100,16 +1100,7 @@ public class ClusteredAgentManagerImpl extends AgentManagerImpl implements Clust
         if (currentOwnerId == _nodeId) {
             final AgentAttache attache = findAttache(hostId);
             if (attache != null && !(attache instanceof ClusteredDirectAgentAttache)) {
-                // Indirectly connected agents (KVM hosts, SSVM, CPVM) dial in to a management server rather
-                // than being loaded directly by it, so this management server can't hand the host to a
-                // specific future owner the way it can for direct agents. Disconnect it instead: the agent
-                // reconnects on its own using its indirect agent LB configuration (the "host" global setting
-                // and indirect.agent.lb.algorithm), which is what actually determines its next owner.
-                logger.debug("Host id={} ({}) is an indirectly connected agent; disconnecting it so it reconnects and picks a management server " +
-                        "using its own load balancing configuration", hostId, attache);
-                result = handleDisconnectWithoutInvestigation(attache, Event.AgentDisconnected, true, true);
-                finishRebalance(hostId, futureOwnerId, result ? Event.RebalanceCompleted : Event.RebalanceFailed);
-                return result;
+                return rebalanceIndirectAgent(hostId, futureOwnerId, attache);
             }
 
             if (!startRebalance(hostId)) {
@@ -1165,6 +1156,22 @@ public class ClusteredAgentManagerImpl extends AgentManagerImpl implements Clust
             }
         }
 
+        return result;
+    }
+
+    /**
+     * Rebalances an indirectly connected agent (KVM host, SSVM, CPVM) by disconnecting it.
+     * Such an agent connects to a management server itself, so it cannot be handed over to a
+     * specific future owner. After the disconnect, it reconnects using its own indirect agent
+     * load balancing configuration (the {@code host} setting and {@code indirect.agent.lb.algorithm}),
+     * which determines the management server it ends up on.
+     *
+     * @return true if the agent was disconnected
+     */
+    protected boolean rebalanceIndirectAgent(final long hostId, final long futureOwnerId, final AgentAttache attache) {
+        logger.debug("Disconnecting indirectly connected agent {} (id={}) so it reconnects using its own load balancing configuration", attache, hostId);
+        final boolean result = handleDisconnectWithoutInvestigation(attache, Event.AgentDisconnected, true, true);
+        finishRebalance(hostId, futureOwnerId, result ? Event.RebalanceCompleted : Event.RebalanceFailed);
         return result;
     }
 
