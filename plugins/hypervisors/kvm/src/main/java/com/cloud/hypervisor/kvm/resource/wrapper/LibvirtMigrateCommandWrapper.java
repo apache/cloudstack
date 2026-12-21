@@ -290,7 +290,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                         state = dm.getInfo().state;
                         logger.info("VM domain state when trying to abort migration: {}.", state);
                     } catch (final LibvirtException e) {
-                        logger.warn("Could not get VM domain state after {}ms.", sleeptime, e);
+                        logger.info("Could not get VM domain state after {}ms: {}", sleeptime, e.getMessage());
                     }
                     if (state != null && (state == DomainState.VIR_DOMAIN_RUNNING || state == DomainState.VIR_DOMAIN_PAUSED)) {
                         try {
@@ -315,7 +315,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                         state = dm.getInfo().state;
                         logger.info("VM domain state when trying to pause VM for migration: {}.", state);
                     } catch (final LibvirtException e) {
-                        logger.warn("Could not get VM domain state after {}ms.", sleeptime, e);
+                        logger.info("Could not get VM domain state after {}ms: {}", sleeptime, e.getMessage());
                     }
                     if (state != null && state == DomainState.VIR_DOMAIN_RUNNING) {
                         try {
