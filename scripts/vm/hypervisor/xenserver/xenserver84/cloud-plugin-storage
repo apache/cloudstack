@@ -40,7 +40,7 @@ import cloudstack_pluginlib as lib
 import logging
 
 try:
-    # sm >= 3.2.12-18 (e.g. XCP-ng 8.3), where lvhdutil was folded into
+    # XCP-ng sm >= 3.2.12-17.2 (XCP-ng 8.3), where lvhdutil was folded into
     # constants/lvmcowutil and vhdutil became a class
     from constants import VG_PREFIX, VG_LOCATION
     from lvmcowutil import LvmCowUtil
@@ -50,7 +50,7 @@ try:
     vhdutil_getParent = _vhdutil.getParent
     vhdutil_getVHDInfoLVM = _vhdutil.getInfoFromLVM
 except ImportError:
-    # older sm (XenServer and XCP-ng releases prior to the 8.3 SM refactor)
+    # XenServer sm and XCP-ng sm before the refactor
     import vhdutil
     import lvhdutil
     VG_PREFIX = lvhdutil.VG_PREFIX
@@ -82,13 +82,13 @@ def getPrimarySRPath(primaryStorageSRUuid, isISCSI):
         return os.path.join(SR.MOUNT_BASE, primaryStorageSRUuid)
 
 def getBackupVHD(UUID):
-    return UUID + '.' + SR.DEFAULT_TAP
+    return UUID + '.vhd'
 
 def getVHD(UUID, isISCSI):
     if isISCSI:
         return VHD_PREFIX + UUID
     else:
-        return UUID + '.' + SR.DEFAULT_TAP
+        return UUID + '.vhd'
 
 def getIsTrueString(stringValue):
     booleanValue = False
@@ -160,7 +160,7 @@ def isVolumeAvailable(path):
     status = "0"
     try:
         p = subprocess.Popen(["/bin/bash", "-c", "if [ -L " + path + " ]; then echo 1; else echo 0;fi"], stdout=subprocess.PIPE)
-        status = p.communicate()[0].strip("\n")
+        status = p.communicate()[0].decode().strip("\n")
     except:
         errMsg = "Could not determine status of ISCSI path: " + path
         logging.debug(errMsg)
