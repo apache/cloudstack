@@ -57,6 +57,7 @@ github:
     - prashanthr2
     - rootnomad
     - stag7824
+    - dheeraj12347
 
   rulesets:
     - name: "Default Branch Protection"
