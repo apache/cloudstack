@@ -35,6 +35,7 @@ import com.cloud.storage.GuestOSHypervisorVO;
 import com.cloud.storage.GuestOSVO;
 import com.cloud.storage.dao.GuestOSDao;
 import com.cloud.storage.dao.GuestOSHypervisorDao;
+import com.cloud.storage.dao.GuestOSMappingChain;
 import com.cloud.storage.dao.VMTemplatePoolDao;
 import com.cloud.template.VirtualMachineTemplate;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -59,6 +60,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 class VmwareVmImplementer {
     protected Logger logger = LogManager.getLogger(getClass());
@@ -165,14 +167,16 @@ class VmwareVmImplementer {
         to.setOs(guestOS.getDisplayName());
         to.setHostName(vm.getHostName());
 
-        GuestOSHypervisorVO guestOsMapping = null;
+        List<GuestOSHypervisorVO> mappings = Collections.emptyList();
         if (host != null) {
-            guestOsMapping = getGuestOsMapping(guestOS, host.getHypervisorVersion());
+            mappings = GuestOSMappingChain.resolve(guestOS, guestOsDao, os -> getGuestOsMapping(os, host.getHypervisorVersion()));
         }
-        if (guestOsMapping == null || host == null) {
+        if (mappings.isEmpty() || host == null) {
             to.setPlatformEmulator(null);
         } else {
-            to.setPlatformEmulator(guestOsMapping.getGuestOsName());
+            to.setPlatformEmulator(mappings.get(0).getGuestOsName());
+            to.setPreviousPlatformEmulators(mappings.subList(1, mappings.size()).stream()
+                    .map(GuestOSHypervisorVO::getGuestOsName).collect(Collectors.toList()));
         }
 
         if (deployAsIs) {

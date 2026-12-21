@@ -17,8 +17,10 @@
 package com.cloud.hypervisor;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import javax.inject.Inject;
 
@@ -49,6 +51,7 @@ import com.cloud.storage.GuestOSVO;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.GuestOSDao;
 import com.cloud.storage.dao.GuestOSHypervisorDao;
+import com.cloud.storage.dao.GuestOSMappingChain;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.template.VirtualMachineTemplate.BootloaderType;
 import com.cloud.utils.Pair;
@@ -109,14 +112,17 @@ public class XenServerGuru extends HypervisorGuruBase implements HypervisorGuru,
 
         to.setOs(guestOS.getDisplayName());
         HostVO host = hostDao.findById(vm.getVirtualMachine().getHostId());
-        GuestOSHypervisorVO guestOsMapping = null;
+        List<GuestOSHypervisorVO> mappings = Collections.emptyList();
         if (host != null) {
-            guestOsMapping = guestOsHypervisorDao.findByOsIdAndHypervisor(guestOS.getId(), getHypervisorType().toString(), host.getHypervisorVersion());
+            mappings = GuestOSMappingChain.resolve(guestOS, guestOsDao,
+                    os -> guestOsHypervisorDao.findByOsIdAndHypervisor(os.getId(), getHypervisorType().toString(), host.getHypervisorVersion()));
         }
-        if (guestOsMapping == null || host == null) {
+        if (mappings.isEmpty() || host == null) {
             to.setPlatformEmulator(null);
         } else {
-            to.setPlatformEmulator(guestOsMapping.getGuestOsName());
+            to.setPlatformEmulator(mappings.get(0).getGuestOsName());
+            to.setPreviousPlatformEmulators(mappings.subList(1, mappings.size()).stream()
+                    .map(GuestOSHypervisorVO::getGuestOsName).collect(Collectors.toList()));
         }
 
         return to;
