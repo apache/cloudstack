@@ -123,8 +123,9 @@ public class Upgrade42300to2400 extends DbUpgradeAbstractImpl implements DbUpgra
             throw new CloudRuntimeException("Unable to encrypt the password column of bgp_peers", e);
         }
         logger.debug("Done encrypting the password column of bgp_peers");
+    }
 
-     /**
+    /**
      * Removing a volume used to remove its KMS wrapped key too, even when the key was still needed by the volume it
      * was migrated to or by snapshots of the volume. Restores such keys while the KEK they were wrapped with still
      * exists, and logs the ones that can't be recovered anymore.

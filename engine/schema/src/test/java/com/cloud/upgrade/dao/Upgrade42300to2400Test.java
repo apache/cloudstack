@@ -68,8 +68,6 @@ public class Upgrade42300to2400Test {
 
     @Test
     public void dataMigrationBackfillsNetworkRatesOnTheUpgradeConnection() throws SQLException {
-        final Connection conn = Mockito.mock(Connection.class);
-        Mockito.when(conn.prepareStatement(Mockito.anyString())).thenReturn(Mockito.mock(PreparedStatement.class, Mockito.RETURNS_DEEP_STUBS));
         final Connection conn = mockConnection(Mockito.mock(PreparedStatement.class));
 
         final List<Object> constructorArgs = new ArrayList<>();
@@ -116,8 +114,9 @@ public class Upgrade42300to2400Test {
             upgrade.encryptBgpPeerPasswords(conn);
         }
         Mockito.verify(statement).setString(1, "re-encrypted");
+    }
 
-     /**
+    /**
      * KMS wrapped keys that were removed while a volume or snapshot still needed them are restored.
      */
     @Test
