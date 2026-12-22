@@ -26,8 +26,12 @@ import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlMatching;
 import static com.github.tomakehurst.wiremock.client.WireMock.verify;
 import static org.apache.cloudstack.backup.NetworkerBackupProvider.BACKUP_IDENTIFIER;
+import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.Date;
 import java.util.List;
 
@@ -540,6 +544,7 @@ public class NetworkerClientTest {
         verify(getRequestedFor(urlEqualTo("/nwrestapi/v3/global/backups/?q=name:"+backupedVM.getName()+"+and+saveTime:'"+saveTime+"'")));
         Assert.assertEquals("658580844", vmBackup.getSize().toString());
         Assert.assertEquals("d371d629-00000006-84ccd61b-62ccd61b-007d1500-5a80015d",vmBackup.getExternalId());
+        Assert.assertEquals(backupDate, vmBackup.getDate());
 
 
     }
@@ -637,6 +642,36 @@ public class NetworkerClientTest {
         verify(getRequestedFor(urlEqualTo("/nwrestapi/v3/global/backups/?q=name:"+backupedVM.getName()+"+and+saveTime:"+searchRange)));
         Assert.assertEquals("658580844", vmBackup.getSize().toString());
         Assert.assertEquals("d371d629-00000006-84ccd61b-62ccd61b-007d1500-5a80015d",vmBackup.getExternalId());
+        Assert.assertEquals(backupDate, vmBackup.getDate());
+    }
+
+    @Test
+    public void testParseDateTimeUtc() throws ParseException {
+        Assert.assertEquals(Date.from(Instant.parse("2026-05-06T08:29:55Z")), NetworkerClient.parseDateTime("2026-05-06T08:29:55Z"));
+    }
+
+    @Test
+    public void testParseDateTimeWithOffset() throws ParseException {
+        Assert.assertEquals(Date.from(Instant.parse("2022-07-12T02:02:03Z")), NetworkerClient.parseDateTime("2022-07-12T05:02:03+03:00"));
+        Assert.assertEquals(Date.from(Instant.parse("2022-07-12T10:32:03Z")), NetworkerClient.parseDateTime("2022-07-12T05:02:03-05:30"));
+    }
+
+    @Test
+    public void testGetBackupsForVmUsesRetentionTimeZone() {
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        String expired = DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(now.minus(30, ChronoUnit.MINUTES).atOffset(ZoneOffset.ofHours(14)));
+        String retained = DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(now.plus(30, ChronoUnit.MINUTES).atOffset(ZoneOffset.ofHours(-12)));
+        wireMockRule.stubFor(get(urlMatching(".*/backups/.*"))
+                .willReturn(aResponse()
+                        .withHeader("Content-Type", "application/json")
+                        .withStatus(200)
+                        .withBody("{\"count\": 2, \"backups\": [" +
+                                "{\"id\": \"expired\", \"retentionTime\": \"" + expired + "\"}," +
+                                "{\"id\": \"retained\", \"retentionTime\": \"" + retained + "\"}]}")));
+        VMInstanceVO vm = new VMInstanceVO();
+        vm.setInstanceName("i-2-15-VM");
+
+        Assert.assertEquals(List.of("retained"), client.getBackupsForVm(vm));
     }
 
     @Test
