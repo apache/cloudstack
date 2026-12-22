@@ -25,6 +25,7 @@ import com.cloud.agent.api.NetworkUsageCommand;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.resource.CommandWrapper;
 import com.cloud.resource.ResourceWrapper;
+import com.cloud.utils.ExecutionResult;
 
 @ResourceWrapper(handles =  NetworkUsageCommand.class)
 public final class LibvirtNetworkUsageCommandWrapper extends CommandWrapper<NetworkUsageCommand, Answer, LibvirtComputingResource> {
@@ -40,6 +41,13 @@ public final class LibvirtNetworkUsageCommandWrapper extends CommandWrapper<Netw
                 final long[] stats = libvirtComputingResource.getVPCNetworkStats(command.getPrivateIP(), command.getGatewayIP(), command.getOption());
                 final NetworkUsageAnswer answer = new NetworkUsageAnswer(command, "", stats[0], stats[1]);
                 return answer;
+            } else if ("reset".equals(command.getOption())) {
+                // Report a failed reset so the management server retries it. A missed reset would meter old traffic
+                final ExecutionResult result = libvirtComputingResource.executeInVR(command.getPrivateIP(), "vpc_netusage.sh", "-l " + command.getGatewayIP() + " -r");
+                if (!result.isSuccess()) {
+                    return new NetworkUsageAnswer(command, new Exception("Failed to reset VPC network usage for " + command.getGatewayIP() + ": " + result.getDetails()));
+                }
+                return new NetworkUsageAnswer(command, result.getDetails(), 0L, 0L);
             } else {
                 final String result = libvirtComputingResource.configureVPCNetworkUsage(command.getPrivateIP(), command.getGatewayIP(), command.getOption(), command.getVpcCIDR());
                 final NetworkUsageAnswer answer = new NetworkUsageAnswer(command, result, 0L, 0L);

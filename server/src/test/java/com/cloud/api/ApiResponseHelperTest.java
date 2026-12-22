@@ -60,6 +60,7 @@ import org.apache.cloudstack.api.response.UsageRecordResponse;
 import org.apache.cloudstack.api.response.TrafficTypeResponse;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.usage.UsageService;
+import org.apache.cloudstack.usage.UsageTypes;
 import org.apache.cloudstack.vm.UnmanagedInstanceTO;
 
 import com.cloud.api.query.dao.UserVmJoinDao;
@@ -82,6 +83,8 @@ import com.cloud.network.dao.NetworkServiceMapDao;
 import com.cloud.network.dao.NetworkVO;
 import com.cloud.network.dao.PhysicalNetworkVO;
 import com.cloud.network.dao.PhysicalNetworkTrafficTypeVO;
+import com.cloud.network.vpc.VpcGatewayVO;
+import com.cloud.network.vpc.VpcVO;
 import com.cloud.resource.icon.ResourceIconVO;
 import com.cloud.server.ResourceIcon;
 import com.cloud.server.ResourceIconManager;
@@ -100,6 +103,7 @@ import com.cloud.user.dao.UserDataDao;
 import com.cloud.utils.db.EntityManager;
 import com.cloud.utils.net.Ip;
 import com.cloud.vm.ConsoleSessionVO;
+import com.cloud.vm.DomainRouterVO;
 import com.cloud.vm.Nic;
 import com.cloud.vm.NicSecondaryIp;
 import com.cloud.vm.NicVO;
@@ -259,6 +263,67 @@ public class ApiResponseHelperTest {
 
             UsageRecordResponse MockResponse = helper.createUsageResponse(usage);
             assertEquals("DomainName", MockResponse.getDomainName());
+        }
+    }
+
+    @Test
+    public void createUsageResponseTestPrivateGatewayBytesHaveVpcId() {
+        UsageVO usage = new UsageVO(zoneId, accountId, domainId, "private gateway network bytes sent", "100 bytes sent",
+                UsageTypes.PRIVATE_GATEWAY_BYTES_SENT, 100.0, 20L, "DomainRouter", NETWORK_ID, null, null);
+        VMInstanceVO router = Mockito.mock(VMInstanceVO.class);
+        Mockito.when(router.getId()).thenReturn(20L);
+        Mockito.when(router.getUuid()).thenReturn("router-uuid");
+        Mockito.when(entityManager.findByIdIncludingRemoved(VMInstanceVO.class, "20")).thenReturn(router);
+        NetworkVO network = Mockito.mock(NetworkVO.class);
+        Mockito.when(network.getTrafficType()).thenReturn(Networks.TrafficType.Guest);
+        Mockito.when(network.getUuid()).thenReturn("network-uuid");
+        Mockito.when(entityManager.findByIdIncludingRemoved(NetworkVO.class, String.valueOf(NETWORK_ID))).thenReturn(network);
+        DomainRouterVO domainRouter = Mockito.mock(DomainRouterVO.class);
+        Mockito.when(domainRouter.getVpcId()).thenReturn(30L);
+        VpcVO vpc = Mockito.mock(VpcVO.class);
+        Mockito.when(vpc.getUuid()).thenReturn("vpc-uuid");
+
+        try (MockedStatic<ApiDBUtils> ignored = Mockito.mockStatic(ApiDBUtils.class)) {
+            when(ApiDBUtils.findAccountById(anyLong())).thenReturn(new AccountVO());
+            when(ApiDBUtils.findDomainById(anyLong())).thenReturn(new DomainVO());
+            when(ApiDBUtils.findDomainRouterById(20L)).thenReturn(domainRouter);
+            when(ApiDBUtils.findVpcByIdIncludingRemoved(30L)).thenReturn(vpc);
+
+            UsageRecordResponse response = apiResponseHelper.createUsageResponse(usage);
+
+            assertEquals("network-uuid", ReflectionTestUtils.getField(response, "networkId"));
+            assertEquals("vpc-uuid", ReflectionTestUtils.getField(response, "vpcId"));
+        }
+    }
+
+    @Test
+    public void createUsageResponseTestPrivateGatewayHasGatewayVpcAndNetwork() {
+        UsageVO usage = new UsageVO(zoneId, accountId, domainId, "Private gateway usage", "24 Hrs", UsageTypes.PRIVATE_GATEWAY, 24.0,
+                null, null, null, null, 40L, 0L, null, null, null);
+        VpcGatewayVO gateway = Mockito.mock(VpcGatewayVO.class);
+        Mockito.when(gateway.getId()).thenReturn(40L);
+        Mockito.when(gateway.getUuid()).thenReturn("gateway-uuid");
+        Mockito.when(gateway.getIp4Address()).thenReturn("198.51.100.10");
+        Mockito.when(gateway.getVpcId()).thenReturn(30L);
+        Mockito.when(gateway.getNetworkId()).thenReturn(NETWORK_ID);
+        Mockito.when(entityManager.findByIdIncludingRemoved(VpcGatewayVO.class, "40")).thenReturn(gateway);
+        NetworkVO network = Mockito.mock(NetworkVO.class);
+        Mockito.when(network.getUuid()).thenReturn("network-uuid");
+        Mockito.when(entityManager.findByIdIncludingRemoved(NetworkVO.class, NETWORK_ID)).thenReturn(network);
+        VpcVO vpc = Mockito.mock(VpcVO.class);
+        Mockito.when(vpc.getUuid()).thenReturn("vpc-uuid");
+
+        try (MockedStatic<ApiDBUtils> ignored = Mockito.mockStatic(ApiDBUtils.class)) {
+            when(ApiDBUtils.findAccountById(anyLong())).thenReturn(new AccountVO());
+            when(ApiDBUtils.findDomainById(anyLong())).thenReturn(new DomainVO());
+            when(ApiDBUtils.findVpcByIdIncludingRemoved(30L)).thenReturn(vpc);
+
+            UsageRecordResponse response = apiResponseHelper.createUsageResponse(usage);
+
+            assertEquals("gateway-uuid", ReflectionTestUtils.getField(response, "usageId"));
+            assertEquals("198.51.100.10", ReflectionTestUtils.getField(response, "resourceName"));
+            assertEquals("vpc-uuid", ReflectionTestUtils.getField(response, "vpcId"));
+            assertEquals("network-uuid", ReflectionTestUtils.getField(response, "networkId"));
         }
     }
 

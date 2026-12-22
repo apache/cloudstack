@@ -62,6 +62,8 @@ import com.cloud.network.rules.PortForwardingRuleVO;
 import com.cloud.network.rules.dao.PortForwardingRulesDao;
 import com.cloud.network.security.SecurityGroupVO;
 import com.cloud.network.security.dao.SecurityGroupDao;
+import com.cloud.network.vpc.VpcGatewayVO;
+import com.cloud.network.vpc.dao.VpcGatewayDao;
 import com.cloud.offerings.NetworkOfferingVO;
 import com.cloud.offerings.dao.NetworkOfferingDao;
 import com.cloud.projects.Project;
@@ -130,6 +132,8 @@ public class UsageServiceImpl extends ManagerBase implements UsageService, Manag
     private HostDao _hostDao;
     @Inject
     private NetworkOfferingDao _networkOfferingDao;
+    @Inject
+    private VpcGatewayDao vpcGatewayDao;
 
     private TimeZone usageExecutionTimeZone = TimeZone.getTimeZone("GMT");
 
@@ -270,6 +274,8 @@ public class UsageServiceImpl extends ManagerBase implements UsageService, Manag
             switch (usageType.intValue()) {
                 case UsageTypes.NETWORK_BYTES_RECEIVED:
                 case UsageTypes.NETWORK_BYTES_SENT:
+                case UsageTypes.PRIVATE_GATEWAY_BYTES_RECEIVED:
+                case UsageTypes.PRIVATE_GATEWAY_BYTES_SENT:
                 case UsageTypes.RUNNING_VM:
                 case UsageTypes.ALLOCATED_VM:
                 case UsageTypes.VM_SNAPSHOT:
@@ -279,7 +285,8 @@ public class UsageServiceImpl extends ManagerBase implements UsageService, Manag
                         usageDbId = vm.getId();
                     }
 
-                    if (vm == null && (usageType == UsageTypes.NETWORK_BYTES_RECEIVED || usageType == UsageTypes.NETWORK_BYTES_SENT)) {
+                    if (vm == null && (usageType == UsageTypes.NETWORK_BYTES_RECEIVED || usageType == UsageTypes.NETWORK_BYTES_SENT
+                            || usageType == UsageTypes.PRIVATE_GATEWAY_BYTES_RECEIVED || usageType == UsageTypes.PRIVATE_GATEWAY_BYTES_SENT)) {
                         HostVO host = _hostDao.findByUuidIncludingRemoved(usageId);
                         if (host != null) {
                             usageDbId = host.getId();
@@ -337,6 +344,12 @@ public class UsageServiceImpl extends ManagerBase implements UsageService, Manag
                     IPAddressVO ip = _ipDao.findByUuidIncludingRemoved(usageId);
                     if (ip != null) {
                         usageDbId = ip.getId();
+                    }
+                    break;
+                case UsageTypes.PRIVATE_GATEWAY:
+                    VpcGatewayVO gateway = vpcGatewayDao.findByUuidIncludingRemoved(usageId);
+                    if (gateway != null) {
+                        usageDbId = gateway.getId();
                     }
                     break;
                 case UsageTypes.NETWORK_OFFERING:

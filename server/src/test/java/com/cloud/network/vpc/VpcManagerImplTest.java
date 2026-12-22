@@ -48,6 +48,9 @@ import com.cloud.network.element.VpcProvider;
 import com.cloud.network.router.CommandSetupHelper;
 import com.cloud.network.router.NetworkHelper;
 import com.cloud.network.router.VirtualRouter;
+import com.cloud.event.EventTypes;
+import com.cloud.event.UsageEventUtils;
+import com.cloud.event.UsageEventVO;
 import com.cloud.network.vpc.dao.NetworkACLDao;
 import com.cloud.network.vpc.dao.VpcDao;
 import com.cloud.network.vpc.dao.VpcOfferingDao;
@@ -92,6 +95,7 @@ import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockedConstruction;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.mockito.junit.MockitoJUnitRunner;
@@ -865,4 +869,42 @@ public class VpcManagerImplTest {
         verify(dataCenterDao, Mockito.never()).findById(anyLong());
     }
 
+    @Test
+    public void publishPrivateGatewayCreateUsageEventTestCarriesNetworkId() {
+        VpcGatewayVO gateway = mock(VpcGatewayVO.class);
+        Mockito.when(gateway.getAccountId()).thenReturn(2L);
+        Mockito.when(gateway.getZoneId()).thenReturn(1L);
+        Mockito.when(gateway.getId()).thenReturn(40L);
+        Mockito.when(gateway.getIp4Address()).thenReturn("198.51.100.10");
+        Mockito.when(gateway.getUuid()).thenReturn("gateway-uuid");
+        Mockito.when(gateway.getNetworkId()).thenReturn(5L);
+
+        try (MockedStatic<UsageEventUtils> usageEvents = Mockito.mockStatic(UsageEventUtils.class)) {
+            manager.publishPrivateGatewayCreateUsageEvent(gateway);
+
+            usageEvents.verify(() -> UsageEventUtils.publishUsageEventWithDetails(EventTypes.EVENT_PRIVATE_GATEWAY_CREATE, 2L, 1L, 40L, "198.51.100.10", null, null, null,
+                    PrivateGateway.class.getName(), "gateway-uuid", Map.of(UsageEventVO.DynamicParameters.networkId.name(), "5"), true));
+        }
+    }
+
+    @Test
+    public void deletePrivateGatewayFromTheDBTestPublishesDeleteUsageEvent() throws Exception {
+        PrivateGateway gateway = mock(PrivateGateway.class);
+        Mockito.when(gateway.getNetworkId()).thenReturn(5L);
+        Mockito.when(gateway.getAccountId()).thenReturn(2L);
+        Mockito.when(gateway.getZoneId()).thenReturn(1L);
+        Mockito.when(gateway.getId()).thenReturn(40L);
+        Mockito.when(gateway.getIp4Address()).thenReturn("198.51.100.10");
+        Mockito.when(gateway.getUuid()).thenReturn("gateway-uuid");
+        VpcPrivateGatewayTransactionCallable callable = mock(VpcPrivateGatewayTransactionCallable.class);
+        Mockito.when(callable.call()).thenReturn(false);
+        ReflectionTestUtils.setField(manager, "vpcTxCallable", callable);
+
+        try (MockedStatic<UsageEventUtils> usageEvents = Mockito.mockStatic(UsageEventUtils.class)) {
+            manager.deletePrivateGatewayFromTheDB(gateway);
+
+            usageEvents.verify(() -> UsageEventUtils.publishUsageEvent(EventTypes.EVENT_PRIVATE_GATEWAY_DELETE, 2L, 1L, 40L, "198.51.100.10",
+                    PrivateGateway.class.getName(), "gateway-uuid"));
+        }
+    }
 }

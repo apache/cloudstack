@@ -17,9 +17,11 @@
 package com.cloud.network.router;
 
 import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.CheckS2SVpnConnectionsAnswer;
 import com.cloud.agent.api.CheckS2SVpnConnectionsCommand;
 import com.cloud.agent.api.Command;
+import com.cloud.agent.api.NetworkUsageCommand;
 import com.cloud.agent.manager.Commands;
 import com.cloud.alert.AlertManager;
 import com.cloud.bgp.BGPService;
@@ -35,6 +37,7 @@ import com.cloud.host.dao.HostDao;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.network.Network;
 import com.cloud.network.NetworkModel;
+import com.cloud.network.Networks.TrafficType;
 import com.cloud.network.Site2SiteVpnConnection;
 import com.cloud.network.dao.FirewallRulesDao;
 import com.cloud.network.dao.IPAddressDao;
@@ -67,11 +70,13 @@ import com.cloud.storage.Storage;
 import com.cloud.storage.dao.GuestOSDao;
 import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.storage.dao.VolumeDao;
+import com.cloud.user.UserStatisticsVO;
 import com.cloud.user.dao.UserDao;
 import com.cloud.user.dao.UserStatisticsDao;
 import com.cloud.user.dao.UserStatsLogDao;
 import com.cloud.utils.net.NetUtils;
 import com.cloud.vm.DomainRouterVO;
+import com.cloud.vm.Nic;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachineManager;
 import com.cloud.vm.dao.DomainRouterDao;
@@ -87,6 +92,8 @@ import org.apache.cloudstack.utils.identity.ManagementServerNode;
 import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
@@ -414,5 +421,97 @@ public class VirtualNetworkApplianceManagerImplTest {
         virtualNetworkApplianceManagerImpl.updateWithLbRuleSslCertificates(loadBalancingData, loadBalancer, sourceIp);
 
         Assert.assertEquals(",sslcert=1_2_3_4-443.pem",  loadBalancingData.toString());
+    }
+
+    private Network mockVpcRouterNic(Nic nic, boolean privateGateway) {
+        Mockito.when(_router.getPrivateIpAddress()).thenReturn("192.0.2.10");
+        Mockito.when(_router.getVpcId()).thenReturn(1L);
+        Mockito.when(nic.getNetworkId()).thenReturn(5L);
+        Network network = Mockito.mock(Network.class);
+        Mockito.when(network.getId()).thenReturn(5L);
+        Mockito.when(_networkModel.getNetwork(5L)).thenReturn(network);
+        Mockito.when(_networkModel.isPrivateGateway(5L)).thenReturn(privateGateway);
+        return network;
+    }
+
+    @Test
+    public void collectNetworkStatisticsTestPrivateGatewayNicIsCollectedOnRoutedVpc() {
+        Nic nic = Mockito.mock(Nic.class);
+        mockVpcRouterNic(nic, true);
+        Mockito.when(nic.getIPv4Address()).thenReturn("198.51.100.10");
+        Mockito.when(_router.getHostName()).thenReturn("r-1-VM");
+        Mockito.when(_router.getType()).thenReturn(VirtualMachine.Type.DomainRouter);
+        Mockito.when(_router.getHostId()).thenReturn(7L);
+        Mockito.lenient().when(routedIpv4Manager.isRoutedNetwork(Mockito.any(Network.class))).thenReturn(true);
+        Mockito.when(_userStatsDao.findBy(Mockito.anyLong(), Mockito.anyLong(), Mockito.anyLong(), Mockito.anyString(), Mockito.anyLong(), Mockito.anyString()))
+                .thenReturn(Mockito.mock(UserStatisticsVO.class));
+
+        virtualNetworkApplianceManagerImpl.collectNetworkStatistics(_router, nic);
+
+        ArgumentCaptor<NetworkUsageCommand> captor = ArgumentCaptor.forClass(NetworkUsageCommand.class);
+        Mockito.verify(_agentMgr).easySend(Mockito.eq(7L), captor.capture());
+        Assert.assertEquals("198.51.100.10", captor.getValue().getGatewayIP());
+        Assert.assertEquals("get", captor.getValue().getOption());
+        Mockito.verify(routedIpv4Manager, Mockito.never()).isRoutedNetwork(Mockito.any(Network.class));
+    }
+
+    @Test
+    public void collectNetworkStatisticsTestVpcTierNicIsNotCollected() {
+        Nic nic = Mockito.mock(Nic.class);
+        Network network = mockVpcRouterNic(nic, false);
+        Mockito.when(network.getTrafficType()).thenReturn(TrafficType.Guest);
+
+        virtualNetworkApplianceManagerImpl.collectNetworkStatistics(_router, nic);
+
+        Mockito.verify(_agentMgr, Mockito.never()).easySend(Mockito.anyLong(), Mockito.any(NetworkUsageCommand.class));
+    }
+
+    private Nic mockPrivateGatewayWithoutStats() {
+        Nic nic = Mockito.mock(Nic.class);
+        mockVpcRouterNic(nic, true);
+        Mockito.when(nic.getIPv4Address()).thenReturn("198.51.100.10");
+        Mockito.when(_router.getHostName()).thenReturn("r-1-VM");
+        Mockito.when(_router.getType()).thenReturn(VirtualMachine.Type.DomainRouter);
+        Mockito.when(_router.getHostId()).thenReturn(7L);
+        return nic;
+    }
+
+    @Test
+    public void collectNetworkStatisticsTestPrivateGatewayWithoutStatsResetsThenCreatesRow() {
+        Nic nic = mockPrivateGatewayWithoutStats();
+        Mockito.when(_router.getId()).thenReturn(3L);
+        Mockito.when(_router.getAccountId()).thenReturn(2L);
+        Mockito.when(_router.getDataCenterId()).thenReturn(1L);
+        Answer answer = Mockito.mock(Answer.class);
+        Mockito.when(answer.getResult()).thenReturn(true);
+        Mockito.when(_agentMgr.easySend(Mockito.eq(7L), Mockito.any(NetworkUsageCommand.class))).thenReturn(answer);
+
+        virtualNetworkApplianceManagerImpl.collectNetworkStatistics(_router, nic);
+
+        ArgumentCaptor<NetworkUsageCommand> command = ArgumentCaptor.forClass(NetworkUsageCommand.class);
+        ArgumentCaptor<UserStatisticsVO> stats = ArgumentCaptor.forClass(UserStatisticsVO.class);
+        InOrder inOrder = Mockito.inOrder(_agentMgr, _userStatsDao);
+        inOrder.verify(_agentMgr).easySend(Mockito.eq(7L), command.capture());
+        inOrder.verify(_userStatsDao).persist(stats.capture());
+        Assert.assertEquals("reset", command.getValue().getOption());
+        Assert.assertEquals("198.51.100.10", command.getValue().getGatewayIP());
+        Assert.assertEquals(2L, stats.getValue().getAccountId());
+        Assert.assertEquals(5L, (long) stats.getValue().getNetworkId());
+        Assert.assertEquals("198.51.100.10", stats.getValue().getPublicIpAddress());
+        Assert.assertEquals(3L, (long) stats.getValue().getDeviceId());
+        Assert.assertEquals(0L, stats.getValue().getCurrentBytesSent());
+        Assert.assertEquals(0L, stats.getValue().getCurrentBytesReceived());
+    }
+
+    @Test
+    public void collectNetworkStatisticsTestPrivateGatewayResetFailsCreatesNoRow() {
+        Nic nic = mockPrivateGatewayWithoutStats();
+        Answer answer = Mockito.mock(Answer.class);
+        Mockito.when(answer.getResult()).thenReturn(false);
+        Mockito.when(_agentMgr.easySend(Mockito.eq(7L), Mockito.any(NetworkUsageCommand.class))).thenReturn(answer);
+
+        virtualNetworkApplianceManagerImpl.collectNetworkStatistics(_router, nic);
+
+        Mockito.verify(_userStatsDao, Mockito.never()).persist(Mockito.any(UserStatisticsVO.class));
     }
 }

@@ -30,6 +30,7 @@ import com.cloud.dc.ClusterDetailsVO;
 import com.cloud.host.HostTagVO;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.network.dao.NetworkVO;
+import com.cloud.network.vpc.VpcGatewayVO;
 import com.cloud.network.vpc.VpcOfferingVO;
 import com.cloud.network.vpc.VpcVO;
 import javax.inject.Inject;
@@ -68,6 +69,7 @@ import com.cloud.domain.dao.DomainDao;
 import com.cloud.host.HostVO;
 import com.cloud.host.dao.HostDao;
 import com.cloud.host.dao.HostTagsDao;
+import com.cloud.network.vpc.dao.VpcGatewayDao;
 import com.cloud.network.vpc.dao.VpcOfferingDao;
 import com.cloud.offerings.NetworkOfferingVO;
 import com.cloud.offerings.dao.NetworkOfferingDao;
@@ -196,6 +198,9 @@ public class PresetVariableHelper {
 
     @Inject
     VpcOfferingDao vpcOfferingDao;
+
+    @Inject
+    VpcGatewayDao vpcGatewayDao;
 
     protected boolean backupSnapshotAfterTakingSnapshot = SnapshotInfo.BackupSnapshotAfterTakingSnapshot.value();
 
@@ -337,6 +342,7 @@ public class PresetVariableHelper {
         loadPresetVariableValueForBackup(usageRecord, value);
         loadPresetVariableValueForNetwork(usageRecord, value);
         loadPresetVariableValueForVpc(usageRecord, value);
+        loadPresetVariableValueForPrivateGateway(usageRecord, value);
 
         return value;
     }
@@ -823,6 +829,26 @@ public class PresetVariableHelper {
 
         value.setId(vpc.getUuid());
         value.setName(vpc.getName());
+        value.setVpcOffering(getPresetVariableValueVpcOffering(vpc.getVpcOfferingId()));
+    }
+
+    protected void loadPresetVariableValueForPrivateGateway(UsageVO usageRecord, Value value) {
+        int usageType = usageRecord.getUsageType();
+        if (usageType != QuotaTypes.PRIVATE_GATEWAY) {
+            logNotLoadingMessageInTrace("private gateway", usageType);
+            return;
+        }
+
+        Long gatewayId = usageRecord.getUsageId();
+        VpcGatewayVO gateway = vpcGatewayDao.findByIdIncludingRemoved(gatewayId);
+        validateIfObjectIsNull(gateway, gatewayId, "private gateway");
+
+        Long vpcId = gateway.getVpcId();
+        VpcVO vpc = vpcDao.findByIdIncludingRemoved(vpcId);
+        validateIfObjectIsNull(vpc, vpcId, "VPC");
+
+        value.setId(gateway.getUuid());
+        value.setName(gateway.getIp4Address());
         value.setVpcOffering(getPresetVariableValueVpcOffering(vpc.getVpcOfferingId()));
     }
 

@@ -135,6 +135,10 @@ public class VpcGatewayVO implements VpcGateway {
         return uuid;
     }
 
+    public Date getRemoved() {
+        return removed;
+    }
+
     @Override
     public long getId() {
         return id;

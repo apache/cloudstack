@@ -66,3 +66,28 @@ removeRulesForIp() {
     sudo iptables -t filter $rule
   done
 }
+
+# Print the bytes of each named counter. Usage: get_nft_usage ip eth3 out in
+get_nft_usage () {
+  local family=$1 prefix=$2
+  shift 2
+  nft list counters table $family cloudstack_usage 2> /dev/null | awk -v p="$prefix" -v names="$*" '
+    $1 == "counter" { name = $2 }
+    $1 == "packets" { bytes[name] = $4 }
+    END {
+      n = split(names, list, " ")
+      if (!((p "_" list[1]) in bytes)) exit
+      for (i = 1; i <= n; i++) printf "%s:", bytes[p "_" list[i]]
+    }'
+}
+
+reset_nft_usage () {
+  local family=$1 prefix=$2 name
+  shift 2
+  # Reset one counter at a time. nftables 1.1 only resets the last one in a batch
+  for name in "$@"
+  do
+    nft reset counter $family cloudstack_usage ${prefix}_$name > /dev/null 2>&1
+  done
+  return 0
+}

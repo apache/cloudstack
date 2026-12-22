@@ -102,7 +102,7 @@ public class Value extends GenericPresetVariable {
     @PresetVariableDefinition(description = "Network offering of the network.", supportedTypes = {QuotaTypes.NETWORK})
     private GenericPresetVariable networkOffering;
 
-    @PresetVariableDefinition(description = "VPC offering of the VPC.", supportedTypes = {QuotaTypes.VPC})
+    @PresetVariableDefinition(description = "VPC offering of the VPC.", supportedTypes = {QuotaTypes.VPC, QuotaTypes.PRIVATE_GATEWAY})
     private GenericPresetVariable vpcOffering;
 
     public Host getHost() {
