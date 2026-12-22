@@ -1512,3 +1512,8 @@ WHERE
   usage_type = 24 AND usage_display like '% io write';
 
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.guest_os', 'display', 'tinyint(1) DEFAULT ''1'' COMMENT ''should this guest_os be shown to the end user'' ');
+
+-- Guest OS fallback chain: a guest OS can reference the previous release of the same OS.
+-- Added here because guest OS upgrade steps read guest_os through GuestOSDao, which selects this column.
+-- The foreign key is added in schema-42300to2400.sql.
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.guest_os', 'previous_guest_os_id', 'BIGINT(20) UNSIGNED DEFAULT NULL');
