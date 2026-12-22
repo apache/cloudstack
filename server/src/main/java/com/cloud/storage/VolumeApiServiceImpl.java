@@ -103,7 +103,7 @@ import org.apache.cloudstack.resourcelimit.Reserver;
 import org.apache.cloudstack.snapshot.SnapshotHelper;
 import org.apache.cloudstack.storage.command.AttachAnswer;
 import org.apache.cloudstack.storage.command.AttachCommand;
-import org.apache.cloudstack.storage.command.DettachCommand;
+import org.apache.cloudstack.storage.command.DetachCommand;
 import org.apache.cloudstack.storage.command.TemplateOrVolumePostUploadCommand;
 import org.apache.cloudstack.storage.datastore.db.ImageStoreDao;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
@@ -1163,10 +1163,12 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     public VolumeVO createVolume(long volumeId, Long vmId, Long snapshotId, Long storageId, Boolean display) {
         VolumeVO volume = _volsDao.findById(volumeId);
         boolean created = true;
+        boolean usageRecorded = snapshotId == null && volume.isDisplayVolume();
 
         try {
             if (snapshotId != null) {
                 volume = createVolumeFromSnapshot(volume, snapshotId, vmId);
+                usageRecorded = volume.isDisplayVolume();
                 if (volume.getState() != Volume.State.Ready) {
                     created = false;
                 }
@@ -1199,6 +1201,9 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             if (e instanceof InvalidParameterValueException) {
                 throw (InvalidParameterValueException) e;
             }
+            if (isCurrentJobCancelled()) {
+                expungeCancelledVolume(volumeId, usageRecorded);
+            }
             throw new CloudRuntimeException(String.format("Failed to create volume: %s", volume), e);
         } finally {
             if (!created) {
@@ -1207,6 +1212,37 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                 _resourceLimitMgr.decrementVolumeResourceCount(volume.getAccountId(), display,
                         volume.getSize(), _diskOfferingDao.findByIdIncludingRemoved(volume.getDiskOfferingId()), null);
             }
+        }
+    }
+
+    protected boolean isCurrentJobCancelled() {
+        final AsyncJobExecutionContext context = AsyncJobExecutionContext.getCurrentExecutionContext();
+        return context != null && context.getJob() != null && _jobMgr.getCancellationReason(context.getJob().getId()) != null;
+    }
+
+    protected void removeSnapshotIfCancelledBeforeItRan(final long snapshotId) {
+        if (isCurrentJobCancelled()) {
+            logger.info("Snapshot {} was cancelled before its work started, removing it", snapshotId);
+            _snapshotMgr.removeAllocatedSnapshot(snapshotId);
+        }
+    }
+
+    protected void expungeCancelledVolume(long volumeId, boolean usageRecorded) {
+        final VolumeInfo volume = volFactory.getVolume(volumeId);
+        if (volume == null) {
+            return;
+        }
+        logger.info("Creation of volume {} was cancelled, expunging it", volume);
+        if (usageRecorded && volume.getState() == Volume.State.Destroy) {
+            volume.stateTransit(Volume.Event.OperationSucceeded);
+        }
+        try {
+            final VolumeApiResult result = volService.expungeVolumeAsync(volume).get();
+            if (result.isFailed()) {
+                logger.warn("Could not expunge volume {} whose creation was cancelled: {}", volume, result.getResult());
+            }
+        } catch (InterruptedException | ExecutionException e) {
+            logger.warn("Could not expunge volume {} whose creation was cancelled", volume, e);
         }
     }
 
@@ -3606,7 +3642,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                 }
             }
 
-            DettachCommand cmd = new DettachCommand(disk, vm.getInstanceName());
+            DetachCommand cmd = new DetachCommand(disk, vm.getInstanceName());
 
             cmd.setManaged(volumePool.isManaged());
 
@@ -4356,6 +4392,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
 
                 Object jobResult = _jobMgr.unmarshallResultObject(outcome.getJob());
                 if (jobResult != null) {
+                    removeSnapshotIfCancelledBeforeItRan(snapshotId);
                     if (jobResult instanceof ConcurrentOperationException) {
                         throw (ConcurrentOperationException)jobResult;
                     } else if (jobResult instanceof ResourceAllocationException) {

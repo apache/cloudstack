@@ -225,6 +225,12 @@ export default {
         this.searchQuery = to.query.q
       }
       this.updateIsFiltered()
+    },
+    searchParams: {
+      deep: true,
+      handler () {
+        this.updateIsFiltered()
+      }
     }
   },
   mounted () {
@@ -273,6 +279,9 @@ export default {
       this.initFormFieldData()
     },
     retrieveFieldLabel (fieldName) {
+      if (fieldName === 'duration' && this.apiName.includes('listAsyncJobs')) {
+        fieldName = 'period'
+      }
       if (fieldName === 'resourceid' && this.isResourceAlertsView()) {
         fieldName = 'resource'
       }
@@ -341,7 +350,7 @@ export default {
           'scope', 'managementserverid', 'serviceofferingid',
           'diskofferingid', 'networkid', 'usagetype', 'restartrequired', 'gpuenabled',
           'displaynetwork', 'guestiptype', 'usersource', 'arch', 'oscategoryid', 'templatetype', 'gpucardid', 'vgpuprofileid',
-          'extensionid', 'backupoffering', 'volumeid', 'virtualmachineid', 'hsmprofileid', 'kmskeyid', 'status'].includes(item)
+          'extensionid', 'backupoffering', 'volumeid', 'virtualmachineid', 'hsmprofileid', 'kmskeyid', 'status', 'duration'].includes(item)
         ) {
           type = 'list'
         } else if (item === 'tags') {
@@ -397,6 +406,15 @@ export default {
         this.fields[stateIndex].loading = true
         this.fields[stateIndex].opts = this.fetchState()
         this.fields[stateIndex].loading = false
+      }
+
+      if (arrayField.includes('duration')) {
+        const durationIndex = this.fields.findIndex(item => item.name === 'duration')
+        this.fields[durationIndex].opts = [
+          { id: 1, name: 'label.last.hour' },
+          { id: 24, name: 'label.last.24.hours' },
+          { id: 168, name: 'label.last.7.days' }
+        ]
       }
 
       if (arrayField.includes('level')) {
@@ -464,7 +482,25 @@ export default {
       if (arrayField.includes('resourcetype')) {
         const resourceTypeIndex = this.fields.findIndex(item => item.name === 'resourcetype')
         this.fields[resourceTypeIndex].loading = true
-        this.fields[resourceTypeIndex].opts = [
+        this.fields[resourceTypeIndex].opts = this.apiName.includes('listAsyncJobs') ? [
+          { value: 'VirtualMachine' },
+          { value: 'Volume' },
+          { value: 'Snapshot' },
+          { value: 'VmSnapshot' },
+          { value: 'Template' },
+          { value: 'Iso' },
+          { value: 'Network' },
+          { value: 'Vpc' },
+          { value: 'Host' },
+          { value: 'StoragePool' },
+          { value: 'SystemVm' },
+          { value: 'DomainRouter' },
+          { value: 'KubernetesCluster' },
+          { value: 'Backup' },
+          { value: 'Account' },
+          { value: 'Domain' },
+          { value: 'User' }
+        ] : [
           { value: 'Account' },
           { value: 'Domain' },
           { value: 'Iso' },
