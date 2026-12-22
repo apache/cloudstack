@@ -3217,7 +3217,7 @@ public class VmwareResource extends ServerResourceBase implements StoragePoolRes
 
     /**
      * Set the vApp configuration to vmConfig spec, copying existing configuration from vAppConfig
-     * and seting properties values from ovfProperties
+     * and setting properties values from ovfProperties
      */
     protected void setVAppPropertiesToConfigSpec(VmConfigInfo vAppConfig,
                                                  Map<String, String> ovfProperties,
@@ -5076,7 +5076,7 @@ public class VmwareResource extends ServerResourceBase implements StoragePoolRes
         try {
             // OfflineVmwareMigration: worker *may* have been renamed
             vmName = vmMo.getVmName();
-            logger.info("Dettaching disks before destroying worker VM '" + vmName + "' after volume migration");
+            logger.info("Dettaching disks before destroying worker VM '{}' after volume migration", vmName);
             for (VirtualDisk disk : vmMo.getAllDiskDevice()) {
                 String vmdkDataStorePath = VmwareHelper.getAbsoluteVmdkFile(disk);
                 if (vmdkDataStorePath == null || vmdkDataStorePath.isEmpty()) {
@@ -5085,13 +5085,13 @@ public class VmwareResource extends ServerResourceBase implements StoragePoolRes
                 try {
                     vmMo.detachDisk(vmdkDataStorePath, false);
                 } catch (Exception e) {
-                    logger.warn("Unable to detach " + vmdkDataStorePath + " from worker VM '" + vmName + "': " + e.getMessage());
+                    logger.warn("Unable to detach {} from worker VM '{}': {}", vmdkDataStorePath, vmName, e.getMessage());
                 }
             }
-            logger.info("Destroy worker VM '" + vmName + "' after volume migration");
+            logger.info("Destroy worker VM '{}' after volume migration", vmName);
             vmMo.destroy();
         } catch (Throwable e) {
-            logger.warn("Failed to destroy worker VM '" + vmName + "': " + e.getMessage());
+            logger.warn("Failed to destroy worker VM '{}': {}", vmName, e.getMessage());
         }
         return vmName;
     }
