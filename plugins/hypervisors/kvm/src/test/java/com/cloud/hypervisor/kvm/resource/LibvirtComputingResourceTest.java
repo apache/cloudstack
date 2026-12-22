@@ -231,6 +231,7 @@ import com.cloud.storage.template.Processor;
 import com.cloud.storage.template.Processor.FormatInfo;
 import com.cloud.storage.template.TemplateLocation;
 import com.cloud.template.VirtualMachineTemplate.BootloaderType;
+import com.cloud.utils.ExecutionResult;
 import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.NetUtils;
@@ -4216,6 +4217,31 @@ public class LibvirtComputingResourceTest {
         assertTrue(answer.getResult());
 
         verify(libvirtComputingResourceMock, times(1)).getVPCNetworkStats(command.getPrivateIP(), command.getGatewayIP(), command.getOption());
+    }
+
+    @Test
+    public void testNetworkUsageCommandVpcResetFails() {
+        final NetworkUsageCommand command = new NetworkUsageCommand("127.0.0.1", "domR", "reset", true, "192.0.2.10");
+
+        when(libvirtComputingResourceMock.executeInVR("127.0.0.1", "vpc_netusage.sh", "-l 192.0.2.10 -r")).thenReturn(new ExecutionResult(false, "lock failed"));
+
+        final LibvirtRequestWrapper wrapper = LibvirtRequestWrapper.getInstance();
+        final Answer answer = wrapper.execute(command, libvirtComputingResourceMock);
+
+        assertFalse(answer.getResult());
+    }
+
+    @Test
+    public void testNetworkUsageCommandVpcReset() {
+        final NetworkUsageCommand command = new NetworkUsageCommand("127.0.0.1", "domR", "reset", true, "192.0.2.10");
+
+        when(libvirtComputingResourceMock.executeInVR("127.0.0.1", "vpc_netusage.sh", "-l 192.0.2.10 -r")).thenReturn(new ExecutionResult(true, ""));
+
+        final LibvirtRequestWrapper wrapper = LibvirtRequestWrapper.getInstance();
+        final Answer answer = wrapper.execute(command, libvirtComputingResourceMock);
+
+        assertTrue(answer.getResult());
+        verify(libvirtComputingResourceMock, times(1)).executeInVR("127.0.0.1", "vpc_netusage.sh", "-l 192.0.2.10 -r");
     }
 
     @Test

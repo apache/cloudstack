@@ -510,6 +510,14 @@ public class VpcVirtualNetworkApplianceManagerImpl extends VirtualNetworkApplian
                     privateIps.add(ip);
                     _commandSetupHelper.createVpcAssociatePrivateIPCommands(domainRouterVO, privateIps, cmds, true);
 
+                    UserStatisticsVO stats = _userStatsDao.findBy(domainRouterVO.getAccountId(), domainRouterVO.getDataCenterId(), network.getId(), guestNic.getIPv4Address(), domainRouterVO.getId(),
+                            domainRouterVO.getType().toString());
+                    if (stats == null) {
+                        stats = new UserStatisticsVO(domainRouterVO.getAccountId(), domainRouterVO.getDataCenterId(), guestNic.getIPv4Address(), domainRouterVO.getId(), domainRouterVO.getType().toString(),
+                                network.getId());
+                        _userStatsDao.persist(stats);
+                    }
+
                     final Long privateGwAclId = _vpcGatewayDao.getNetworkAclIdForPrivateIp(ipVO.getVpcId(), ipVO.getNetworkId(), ipVO.getIpAddress());
 
                     if (privateGwAclId != null) {
@@ -760,6 +768,12 @@ public class VpcVirtualNetworkApplianceManagerImpl extends VirtualNetworkApplian
 
         final Network privateNetwork = _networkModel.getNetwork(gateway.getNetworkId());
         final NicProfile nicProfile = _networkModel.getNicProfile(router, privateNetwork.getId(), null);
+
+        final NicVO nic = _nicDao.findByNtwkIdAndInstanceId(privateNetwork.getId(), router.getId());
+        if (nic != null) {
+            logger.info("Collect network statistics for nic " + nic + " from router " + router);
+            collectNetworkStatistics(router, nic);
+        }
 
         logger.debug("Releasing private ip for gateway " + gateway + " from " + router);
         result = setupVpcPrivateNetwork(router, false, nicProfile);

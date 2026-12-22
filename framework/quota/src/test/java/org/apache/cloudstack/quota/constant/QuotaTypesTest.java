@@ -16,6 +16,7 @@
 // under the License.
 package org.apache.cloudstack.quota.constant;
 
+import com.cloud.network.vpc.VpcGatewayVO;
 import junit.framework.TestCase;
 
 import org.apache.cloudstack.api.response.UsageTypeResponse;
@@ -24,6 +25,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -44,5 +46,11 @@ public class QuotaTypesTest extends TestCase {
     public void testQuotaTypeDescription() {
         assertNull(QuotaTypes.getDescription(-1));
         assertNotNull(QuotaTypes.getDescription(QuotaTypes.VOLUME));
+    }
+
+    @Test
+    public void testPrivateGatewayClassIsImplementedByItsVO() {
+        // Check the VO implements this class directly. The DAO lookup needs it
+        assertTrue(Arrays.asList(VpcGatewayVO.class.getInterfaces()).contains(QuotaTypes.getClazz(QuotaTypes.PRIVATE_GATEWAY)));
     }
 }

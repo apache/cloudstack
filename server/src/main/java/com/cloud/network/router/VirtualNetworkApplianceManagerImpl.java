@@ -3198,24 +3198,26 @@ Configurable, StateListener<VirtualMachine.State, VirtualMachine.Event, VirtualM
             }
             for (final Nic routerNic : routerNics) {
                 final Network network = _networkModel.getNetwork(routerNic.getNetworkId());
-                // Send network usage command for public nic in VPC VR
-                // Send network usage command for isolated guest nic of non VPC
-                // VR
-
                 //[TODO] Avoiding the NPE now, but I have to find out what is going on with the network. - Wilder Rodrigues
                 if (network == null) {
                     logger.error("Could not find a network with ID => " + routerNic.getNetworkId() + ". It might be a problem!");
                     continue;
                 }
-                if (routedIpv4Manager.isRoutedNetwork(network)) {
+                final boolean isPrivateGateway = forVpc && _networkModel.isPrivateGateway(network.getId());
+                if (!isPrivateGateway && routedIpv4Manager.isRoutedNetwork(network)) {
                     continue;
                 }
-                if (forVpc && network.getTrafficType() == TrafficType.Public || !forVpc && network.getTrafficType() == TrafficType.Guest
+                // Collect usage from VPC public and private gateway nics. Outside a VPC, collect from isolated guest nics
+                if (isPrivateGateway || forVpc && network.getTrafficType() == TrafficType.Public || !forVpc && network.getTrafficType() == TrafficType.Guest
                         && network.getGuestType() == Network.GuestType.Isolated) {
                     final NetworkUsageCommand usageCmd = new NetworkUsageCommand(privateIP, router.getHostName(), forVpc, routerNic.getIPv4Address());
                     final String routerType = router.getType().toString();
                     final UserStatisticsVO previousStats = _userStatsDao.findBy(router.getAccountId(), router.getDataCenterId(), network.getId(),
                             forVpc ? routerNic.getIPv4Address() : null, router.getId(), routerType);
+                    if (isPrivateGateway && previousStats == null) {
+                        startPrivateGatewayStatistics(router, network, routerNic);
+                        continue;
+                    }
                     NetworkUsageAnswer answer;
                     try {
                         answer = (NetworkUsageAnswer) _agentMgr.easySend(router.getHostId(), usageCmd);
@@ -3285,6 +3287,25 @@ Configurable, StateListener<VirtualMachine.State, VirtualMachine.Event, VirtualM
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * Reset the router's count, then create the statistics row. This keeps traffic from before the upgrade out of usage.
+     */
+    protected void startPrivateGatewayStatistics(final VirtualRouter router, final Network network, final Nic nic) {
+        final NetworkUsageCommand resetCmd = new NetworkUsageCommand(router.getPrivateIpAddress(), router.getHostName(), "reset", true, nic.getIPv4Address());
+        try {
+            final Answer answer = _agentMgr.easySend(router.getHostId(), resetCmd);
+            if (answer == null || !answer.getResult()) {
+                logger.warn("Unable to reset the private gateway usage count for nic {} on router {}; will try again at the next collection", nic, router);
+                return;
+            }
+            logger.info("Starting network statistics for private gateway nic {} on router {}", nic, router);
+            _userStatsDao.persist(new UserStatisticsVO(router.getAccountId(), router.getDataCenterId(), nic.getIPv4Address(), router.getId(),
+                    router.getType().toString(), network.getId()));
+        } catch (final Exception e) {
+            logger.warn("Unable to start network statistics for private gateway nic {} on router {}", nic, router, e);
         }
     }
 

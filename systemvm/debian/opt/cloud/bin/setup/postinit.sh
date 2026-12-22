@@ -33,6 +33,8 @@ nftables="/etc/iptables/rules.nftables"
 if [ -e $nftables ]
 then
   nft -f $nftables
+  # Reset the usage counters at boot. The saved ruleset restores their old counts
+  nft reset counters table ip cloudstack_usage > /dev/null 2>&1
 fi
 
 ipv4="/etc/iptables/rules.v4"
