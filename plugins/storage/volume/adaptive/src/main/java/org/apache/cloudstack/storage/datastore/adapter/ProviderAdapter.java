@@ -84,7 +84,9 @@ public interface ProviderAdapter {
      * @param context
      * @param request
      */
-    public void disconnectAll(ProviderAdapterContext context, ProviderAdapterDataObject request);
+    default void disconnectAll(ProviderAdapterContext context, ProviderAdapterDataObject request) {
+        // no-op unless the provider supports HA multi-host detach (e.g. FlashArray)
+    }
 
     /**
      * Management-side liveness signal: ask the storage provider whether the given host wrote to its volumes
@@ -96,7 +98,9 @@ public interface ProviderAdapter {
      * @return Boolean.TRUE if write activity is observed in the window, Boolean.FALSE if none is observed, or
      *         null if it cannot be determined (the caller must not conclude the host is dead).
      */
-    public Boolean isHostWritingToStorage(ProviderAdapterContext context, String hostname, long windowInSeconds);
+    default Boolean isHostWritingToStorage(ProviderAdapterContext context, String hostname, long windowInSeconds) {
+        return null;
+    }
 
     /**
      * Delete the provided volume/object
