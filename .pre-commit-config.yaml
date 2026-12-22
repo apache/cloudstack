@@ -83,6 +83,7 @@ repos:
           - --license-filepath
           - .github/workflows/license-templates/LICENSE.txt
           - --fuzzy-match-generates-todo
+        exclude: ^systemvm/debian/etc/xl2tpd/xl2tpd\.conf$
       - id: insert-license
         name: add license for all Markdown files
         files: \.md$
