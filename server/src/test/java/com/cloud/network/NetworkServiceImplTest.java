@@ -825,6 +825,7 @@ public class NetworkServiceImplTest {
                 null, null, null, null, null, null, null, new Pair<>(0, privateMtu), null);
     }
 
+    @Test
     public void testCreateIpv4RoutedNetworkWithBgpPeersFailure1() {
         registerCallContext();
         CreateNetworkCmdByAdmin cmd = Mockito.mock(CreateNetworkCmdByAdmin.class);

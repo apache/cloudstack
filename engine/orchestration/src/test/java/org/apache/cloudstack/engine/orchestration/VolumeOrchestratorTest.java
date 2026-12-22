@@ -494,7 +494,7 @@ public class VolumeOrchestratorTest {
     public void testValidateVolumeSizeRangeValid() throws Exception {
         overrideDefaultConfigValue(VolumeOrchestrator.MaxVolumeSize, "2000");
         assertTrue(volumeOrchestrator.validateVolumeSizeRange(1024 * 1024 * 1024)); // 1 GiB
-        assertTrue(volumeOrchestrator.validateVolumeSizeRange(2000 * 1024 * 1024 * 1024)); // 2 TiB
+        assertTrue(volumeOrchestrator.validateVolumeSizeRange(2000L * 1024 * 1024 * 1024)); // 2 TiB
     }
 
     @Test(expected = InvalidParameterValueException.class)
