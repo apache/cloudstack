@@ -32,5 +32,5 @@ UPDATE `cloud`.`guest_os` g
       AND g.previous_guest_os_id IS NULL
       AND g.removed IS NULL
       AND EXISTS (SELECT 1 FROM (SELECT id, display_name FROM `cloud`.`guest_os` WHERE removed IS NULL) p
-                  WHERE p.display_name = previous_guest_os_display_name);
-END;
+                  WHERE p.display_name = previous_guest_os_display_name)
+;END;
