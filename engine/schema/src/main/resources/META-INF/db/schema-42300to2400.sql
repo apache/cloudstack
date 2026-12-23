@@ -517,3 +517,22 @@ CALL `cloud`.`SET_GUEST_OS_PREVIOUS_GUEST_OS` ('Debian GNU/Linux 12 (64-bit)', '
 UPDATE `cloud`.`vm_template` SET `guest_os_id` = (SELECT `id` FROM `cloud`.`guest_os` WHERE `display_name` = 'Debian GNU/Linux 13 (64-bit)' AND `removed` IS NULL LIMIT 1)
     WHERE `id` IN (4, 5, 7) AND `unique_name` IN ('debian13-x86_64-kvm', 'debian13-x86_64-xen', 'debian13-x86_64-vmware') AND `type` = 'BUILTIN'
     AND EXISTS (SELECT 1 FROM `cloud`.`guest_os` WHERE `display_name` = 'Debian GNU/Linux 13 (64-bit)' AND `removed` IS NULL);
+
+-- Add VMware mappings for Debian GNU/Linux 11 (64-bit) on the 7.0 patch releases and the 8.0 releases,
+-- so that Debian 11 guests do not fall back to the generic guest id on these hypervisors
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (2, 'Debian GNU/Linux 11 (64-bit)', 'VMware', '7.0.1.0', 'debian11_64Guest');
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (2, 'Debian GNU/Linux 11 (64-bit)', 'VMware', '7.0.2.0', 'debian11_64Guest');
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (2, 'Debian GNU/Linux 11 (64-bit)', 'VMware', '7.0.3.0', 'debian11_64Guest');
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (2, 'Debian GNU/Linux 11 (64-bit)', 'VMware', '8.0', 'debian11_64Guest');
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (2, 'Debian GNU/Linux 11 (64-bit)', 'VMware', '8.0.1', 'debian11_64Guest');
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (2, 'Debian GNU/Linux 11 (64-bit)', 'VMware', '8.0.2', 'debian11_64Guest');
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (2, 'Debian GNU/Linux 11 (64-bit)', 'VMware', '8.0.3', 'debian11_64Guest');
+
+-- Add VMware mappings for Ubuntu 24.04 LTS on the 8.0 releases (ubuntu64Guest is the only Ubuntu identifier VMware provides)
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (10, 'Ubuntu 24.04 LTS', 'VMware', '8.0', 'ubuntu64Guest');
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (10, 'Ubuntu 24.04 LTS', 'VMware', '8.0.1', 'ubuntu64Guest');
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (10, 'Ubuntu 24.04 LTS', 'VMware', '8.0.2', 'ubuntu64Guest');
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (10, 'Ubuntu 24.04 LTS', 'VMware', '8.0.3', 'ubuntu64Guest');
+
+-- Add XenServer 8.2.0 mapping for Debian GNU/Linux 11 (64-bit)
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (2, 'Debian GNU/Linux 11 (64-bit)', 'XenServer', '8.2.0', 'Debian Bullseye 11');
