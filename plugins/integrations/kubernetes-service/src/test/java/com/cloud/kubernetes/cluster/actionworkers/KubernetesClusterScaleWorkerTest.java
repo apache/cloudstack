@@ -41,6 +41,8 @@ import com.cloud.storage.VMTemplateVO;
 import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.utils.Pair;
 import com.cloud.utils.ssh.SshHelper;
+import com.cloud.utils.db.Transaction;
+import com.cloud.utils.db.TransactionCallback;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.UserVmManager;
 import com.cloud.vm.UserVmService;
@@ -1065,6 +1067,7 @@ public class KubernetesClusterScaleWorkerTest {
 
     private MockedStatic<CallContext> callContextMock;
     private MockedStatic<ActionEventUtils> actionEventUtilsMock;
+    private MockedStatic<Transaction> transactionMock;
 
     @After
     public void tearDown() {
@@ -1073,6 +1076,9 @@ public class KubernetesClusterScaleWorkerTest {
         }
         if (actionEventUtilsMock != null) {
             actionEventUtilsMock.close();
+        }
+        if (transactionMock != null) {
+            transactionMock.close();
         }
     }
 
@@ -1561,6 +1567,7 @@ public class KubernetesClusterScaleWorkerTest {
         Mockito.lenient().when(cluster.getNodeCount()).thenReturn(storedNodeCount);
         Mockito.lenient().when(cluster.getControlNodeCount()).thenReturn(1L);
         Mockito.lenient().when(cluster.getEtcdNodeCount()).thenReturn(1L);
+        Mockito.lenient().when(cluster.getState()).thenReturn(KubernetesCluster.State.Running);
         KubernetesClusterScaleWorker worker = new KubernetesClusterScaleWorker(cluster, new java.util.HashMap<>(), newSize, removeNodeIds, false, null, null, clusterManager);
         worker.kubernetesClusterDao = Mockito.mock(KubernetesClusterDao.class);
         worker.serviceOfferingDao = serviceOfferingDao;
@@ -1597,9 +1604,43 @@ public class KubernetesClusterScaleWorkerTest {
 
     private KubernetesClusterVO mockClusterVO(KubernetesClusterScaleWorker worker) {
         KubernetesClusterVO clusterVO = Mockito.mock(KubernetesClusterVO.class);
-        Mockito.when(clusterVO.getId()).thenReturn(1L);
-        Mockito.when(worker.kubernetesClusterDao.findById(1L)).thenReturn(clusterVO);
+        Mockito.lenient().when(clusterVO.getId()).thenReturn(1L);
+        Mockito.when(clusterVO.getState()).thenReturn(KubernetesCluster.State.Running);
+        Mockito.when(worker.kubernetesClusterDao.lockRow(1L, true)).thenReturn(clusterVO);
+        transactionMock = Mockito.mockStatic(Transaction.class);
+        transactionMock.when(() -> Transaction.execute(Mockito.any(TransactionCallback.class))).thenAnswer(invocation ->
+                ((TransactionCallback<?>) invocation.getArgument(0)).doInTransaction(null));
         return clusterVO;
+    }
+
+    @Test
+    public void testValidateAndSyncWorkerNodeCountRefusedOnceAnotherOperationStarted() {
+        KubernetesClusterScaleWorker worker = mockSyncWorker(3L, 3L, null);
+        KubernetesClusterVO clusterVO = mockClusterVO(worker);
+        Mockito.when(clusterVO.getState()).thenReturn(KubernetesCluster.State.Scaling);
+        mockClusterVmOfferings(7);
+
+        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class, worker::validateAndSyncWorkerNodeCount);
+
+        Assert.assertTrue(e.getMessage(), e.getMessage().contains("it went from Running to Scaling state after the request was accepted"));
+        Mockito.verify(clusterVO, Mockito.never()).setNodeCount(Mockito.anyLong());
+        Mockito.verify(worker.kubernetesClusterDao, Mockito.never()).update(Mockito.anyLong(), Mockito.any());
+        Mockito.verify(worker, Mockito.never()).deleteTemplateLaunchPermission();
+    }
+
+    @Test
+    public void testValidateAndSyncWorkerNodeCountRefusedWhenNodesChangedBeforeTheLock() {
+        KubernetesClusterScaleWorker worker = mockSyncWorker(3L, 3L, null);
+        KubernetesClusterVO clusterVO = mockClusterVO(worker);
+        mockClusterVmOfferings(7);
+        List<KubernetesClusterVmMapVO> before = worker.getKubernetesClusterVMMaps();
+        Mockito.doReturn(before, before.subList(0, 6)).when(worker).getKubernetesClusterVMMaps();
+
+        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class, worker::validateAndSyncWorkerNodeCount);
+
+        Assert.assertTrue(e.getMessage(), e.getMessage().contains("its nodes changed after the request was accepted"));
+        Mockito.verify(clusterVO, Mockito.never()).setNodeCount(Mockito.anyLong());
+        Mockito.verify(worker.kubernetesClusterDao, Mockito.never()).update(Mockito.anyLong(), Mockito.any());
     }
 
     // Covers both drift shapes: the stored cores and memory are never read, they are recomputed from the VMs

@@ -69,6 +69,8 @@ import com.cloud.storage.LaunchPermissionVO;
 import com.cloud.user.User;
 import com.cloud.uservm.UserVm;
 import com.cloud.utils.Pair;
+import com.cloud.utils.db.Transaction;
+import com.cloud.utils.db.TransactionCallback;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.NetUtils;
 import com.cloud.utils.ssh.SshHelper;
@@ -904,17 +906,34 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         }
         logger.warn("Kubernetes cluster {} records {} control, {} etcd and {} worker nodes but has {}, {} and {}, correcting it", kubernetesCluster,
                 kubernetesCluster.getControlNodeCount(), kubernetesCluster.getEtcdNodeCount(), kubernetesCluster.getNodeCount(), controlNodes, etcdNodes, workerNodes);
-        KubernetesClusterVO kubernetesClusterVO = kubernetesClusterDao.findById(kubernetesCluster.getId());
         Pair<Long, Long> capacity = getClusterVMsCapacity(clusterVMs);
-        if (capacity != null) {
-            kubernetesClusterVO.setCores(capacity.first());
-            kubernetesClusterVO.setMemory(capacity.second());
-        }
-        kubernetesClusterVO.setControlNodeCount(controlNodes);
-        kubernetesClusterVO.setEtcdNodeCount(etcdNodes);
-        kubernetesClusterVO.setNodeCount(workerNodes);
-        kubernetesClusterDao.update(kubernetesClusterVO.getId(), kubernetesClusterVO);
-        kubernetesCluster = kubernetesClusterVO;
+        // An operation that adds or removes the cluster's VMs first moves the cluster out of the state this request
+        // was accepted in. Holding the row while the state is checked keeps one from starting before the counts are
+        // written, so the VMs of an operation still running never end up in them.
+        kubernetesCluster = Transaction.execute((TransactionCallback<KubernetesClusterVO>) status -> {
+            KubernetesClusterVO kubernetesClusterVO = kubernetesClusterDao.lockRow(kubernetesCluster.getId(), true);
+            if (kubernetesClusterVO == null || kubernetesClusterVO.getState() != originalState) {
+                throw new CloudRuntimeException(String.format("Scaling Kubernetes cluster : %s failed, it went from %s to %s state after the request was accepted, please retry",
+                        kubernetesCluster.getName(), originalState, kubernetesClusterVO == null ? null : kubernetesClusterVO.getState()));
+            }
+            if (!getVmIds(clusterVMs).equals(getVmIds(getKubernetesClusterVMMaps()))) {
+                throw new CloudRuntimeException(String.format("Scaling Kubernetes cluster : %s failed, its nodes changed after the request was accepted, please retry",
+                        kubernetesCluster.getName()));
+            }
+            if (capacity != null) {
+                kubernetesClusterVO.setCores(capacity.first());
+                kubernetesClusterVO.setMemory(capacity.second());
+            }
+            kubernetesClusterVO.setControlNodeCount(controlNodes);
+            kubernetesClusterVO.setEtcdNodeCount(etcdNodes);
+            kubernetesClusterVO.setNodeCount(workerNodes);
+            kubernetesClusterDao.update(kubernetesClusterVO.getId(), kubernetesClusterVO);
+            return kubernetesClusterVO;
+        });
+    }
+
+    private static Set<Long> getVmIds(List<KubernetesClusterVmMapVO> clusterVMs) {
+        return clusterVMs.stream().map(KubernetesClusterVmMapVO::getVmId).collect(Collectors.toSet());
     }
 
     /**
