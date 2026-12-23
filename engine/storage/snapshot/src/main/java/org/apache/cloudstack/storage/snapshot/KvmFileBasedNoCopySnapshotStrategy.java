@@ -57,6 +57,7 @@ import com.cloud.agent.api.storage.RevertDiskOnlyVmSnapshotCommand;
 import com.cloud.agent.api.to.DataTO;
 import com.cloud.configuration.Resource;
 import com.cloud.exception.AgentUnavailableException;
+import com.cloud.exception.OperationCancelledException;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.OperationTimedoutException;
 import com.cloud.host.DetailVO;
@@ -1057,7 +1058,8 @@ public class KvmFileBasedNoCopySnapshotStrategy extends SnapshotStrategyBase {
     }
 
     /**
-     * Thrown when a command was not sent at all, because its host is not connected: the host did nothing, so there is no unknown outcome to handle.
+     * Thrown when a command was not sent at all, because its host is not connected or its job was cancelled first: the host did nothing, so there is no unknown
+     * outcome to handle.
      */
     protected static class CommandNotSentException extends CloudRuntimeException {
         protected CommandNotSentException(String message, Throwable cause) {
@@ -1067,7 +1069,7 @@ public class KvmFileBasedNoCopySnapshotStrategy extends SnapshotStrategyBase {
 
     /**
      * @return the answer of the host, or null if the command was sent but no answer came back (its outcome is then unknown).
-     * @throws CommandNotSentException if the command was not sent, e.g. because the host is down or disconnected.
+     * @throws CommandNotSentException if the command was not sent, e.g. because the host is down or disconnected, or because the job was cancelled first.
      */
     protected Answer sendToHost(long hostId, com.cloud.agent.api.Command command) {
         try {
@@ -1075,6 +1077,14 @@ public class KvmFileBasedNoCopySnapshotStrategy extends SnapshotStrategyBase {
         } catch (AgentUnavailableException e) {
             throw new CommandNotSentException(String.format("The command [%s] was not sent, as host [%s] is not available: %s", command.getClass().getSimpleName(),
                     hostId, e.getMessage()), e);
+        } catch (OperationCancelledException e) {
+            if (e.isNotSent()) {
+                throw new CommandNotSentException(String.format("The command [%s] was not sent to host [%s], as its job was cancelled: %s",
+                        command.getClass().getSimpleName(), hostId, e.getMessage()), e);
+            }
+            // Cancelled after it was sent: the host may have executed it, completely or in part, so its outcome is unknown.
+            logger.warn("The command [{}] to host [{}] was cancelled; its outcome is unknown.", command.getClass().getSimpleName(), hostId, e);
+            return null;
         } catch (OperationTimedoutException e) {
             logger.warn("No answer from host [{}] to the command [{}].", hostId, command.getClass().getSimpleName(), e);
             return null;

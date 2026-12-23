@@ -33,6 +33,7 @@ public class OperationCancelledException extends CloudRuntimeException {
     long _elapsedSeconds;
     boolean _isActive;
     String _reason;
+    boolean _notSent;
 
     transient Command[] _cmds;
 
@@ -61,7 +62,9 @@ public class OperationCancelledException extends CloudRuntimeException {
     /** The commands were never sent: its job had already been cancelled. */
     public static OperationCancelledException updateCmdsNotSent(Command[] cmds, long agentId, long jobId) {
         final String reason = "job-" + jobId + " was cancelled";
-        return new OperationCancelledException(commandNames(cmds) + " to host " + agentId + " not sent: " + reason, cmds, agentId, reason);
+        final OperationCancelledException e = new OperationCancelledException(commandNames(cmds) + " to host " + agentId + " not sent: " + reason, cmds, agentId, reason);
+        e._notSent = true;
+        return e;
     }
 
     static String commandNames(Command[] cmds) {
@@ -85,6 +88,11 @@ public class OperationCancelledException extends CloudRuntimeException {
 
     public boolean isActive() {
         return _isActive;
+    }
+
+    /** True when the commands never left for the host: it did nothing, so there is no unknown outcome to handle. */
+    public boolean isNotSent() {
+        return _notSent;
     }
 
     public String getReason() {

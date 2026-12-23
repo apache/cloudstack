@@ -67,6 +67,7 @@ import com.cloud.agent.AgentManager;
 import com.cloud.configuration.Resource;
 import com.cloud.user.ResourceLimitService;
 import com.cloud.exception.AgentUnavailableException;
+import com.cloud.exception.OperationCancelledException;
 import com.cloud.exception.OperationTimedoutException;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.Command;
@@ -842,7 +843,7 @@ public class KvmFileBasedNoCopySnapshotStrategyTest {
         verify(snapshotDetailsDao, never()).removeDetail(SNAPSHOT_ID, SnapshotManager.KVM_FILE_BASED_NO_COPY_SNAPSHOT);
     }
 
-    // commands that were not sent (host down or disconnected)
+    // commands that were not sent (host down or disconnected, job cancelled)
 
     @Test
     public void sendToHostDistinguishesNotSentFromNoAnswer() throws Exception {
@@ -866,6 +867,26 @@ public class KvmFileBasedNoCopySnapshotStrategyTest {
         Answer answer = new Answer(null, true, null);
         when(agentManager.send(HOST_ID, command)).thenReturn(answer);
         assertSame(answer, strategy.sendToHost(HOST_ID, command));
+    }
+
+    @Test
+    public void sendToHostDistinguishesCancelledBeforeSendingFromCancelledAfterwards() throws Exception {
+        AgentManager agentManager = mock(AgentManager.class);
+        strategy.agentManager = agentManager;
+        Command command = mock(Command.class);
+        Mockito.doCallRealMethod().when(strategy).sendToHost(anyLong(), any());
+
+        when(agentManager.send(HOST_ID, command)).thenThrow(OperationCancelledException.updateCmdsNotSent(new Command[] {command}, HOST_ID, 42L));
+        assertThrows(KvmFileBasedNoCopySnapshotStrategy.CommandNotSentException.class, () -> strategy.sendToHost(HOST_ID, command));
+
+        // Cancelled on its way or on the host: the host may have executed it.
+        Mockito.reset(agentManager);
+        when(agentManager.send(HOST_ID, command)).thenThrow(new OperationCancelledException(new Command[] {command}, HOST_ID, 11L, 5L, false, "cancelled"));
+        assertNull(strategy.sendToHost(HOST_ID, command));
+
+        Mockito.reset(agentManager);
+        when(agentManager.send(HOST_ID, command)).thenThrow(new OperationCancelledException("cancelled"));
+        assertNull(strategy.sendToHost(HOST_ID, command));
     }
 
     @Test
