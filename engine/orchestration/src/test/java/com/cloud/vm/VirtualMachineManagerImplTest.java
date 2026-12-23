@@ -54,6 +54,7 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -65,6 +66,7 @@ import org.mockito.stubbing.Answer;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.CleanupVMCommand;
 import com.cloud.agent.api.Command;
 import com.cloud.agent.api.StopAnswer;
 import com.cloud.agent.api.StopCommand;
@@ -89,6 +91,7 @@ import com.cloud.domain.DomainVO;
 import com.cloud.domain.dao.DomainDao;
 import com.cloud.exception.AgentUnavailableException;
 import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.exception.OperationTimedoutException;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
 import com.cloud.host.dao.HostDao;
@@ -1359,5 +1362,81 @@ public class VirtualMachineManagerImplTest {
                 virtualMachineManagerImpl.provisionSystemVmCertificate(vmInstanceMock, vmHost, SYSTEM_VM_ACCESS_DETAILS, SYSTEM_VM_ACCESS_DETAILS));
 
         Mockito.verify(caManagerMock, times(3)).deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS);
+    }
+
+    private StoragePoolVO mockDestinationPoolInCluster(Long clusterId) {
+        StoragePoolVO destPool = Mockito.mock(StoragePoolVO.class);
+        Mockito.doReturn(clusterId).when(destPool).getClusterId();
+        return destPool;
+    }
+
+    @Test
+    public void afterStorageMigrationXenServerVMCleanupRemovesStaleRecordFromSourceCluster() throws Exception {
+        Mockito.doReturn("i-2-2389-VM").when(vmInstanceMock).getInstanceName();
+        Mockito.doReturn(new com.cloud.agent.api.Answer(null, true, null)).when(agentManagerMock).send(eq(hostMockId), any(Command.class));
+
+        virtualMachineManagerImpl.afterStorageMigrationXenServerVMCleanup(mockDestinationPoolInCluster(clusterMockId + 1), vmInstanceMock, hostMock, clusterMockId);
+
+        ArgumentCaptor<Command> commandCaptor = ArgumentCaptor.forClass(Command.class);
+        Mockito.verify(agentManagerMock).send(eq(hostMockId), commandCaptor.capture());
+        assertTrue(commandCaptor.getValue() instanceof CleanupVMCommand);
+        assertEquals("i-2-2389-VM", ((CleanupVMCommand) commandCaptor.getValue()).getVmName());
+    }
+
+    @Test
+    public void afterStorageMigrationXenServerVMCleanupRemovesStaleRecordWhenDestinationIsZoneWide() throws Exception {
+        Mockito.doReturn(new com.cloud.agent.api.Answer(null, true, null)).when(agentManagerMock).send(eq(hostMockId), any(Command.class));
+
+        virtualMachineManagerImpl.afterStorageMigrationXenServerVMCleanup(mockDestinationPoolInCluster(null), vmInstanceMock, hostMock, clusterMockId);
+
+        Mockito.verify(agentManagerMock).send(eq(hostMockId), any(CleanupVMCommand.class));
+    }
+
+    @Test
+    public void afterStorageMigrationXenServerVMCleanupKeepsRecordWithinSameCluster() throws Exception {
+        virtualMachineManagerImpl.afterStorageMigrationXenServerVMCleanup(mockDestinationPoolInCluster(clusterMockId), vmInstanceMock, hostMock, clusterMockId);
+
+        Mockito.verify(agentManagerMock, Mockito.never()).send(anyLong(), any(Command.class));
+    }
+
+    @Test
+    public void afterStorageMigrationXenServerVMCleanupSkipsWithoutSourceHost() throws Exception {
+        virtualMachineManagerImpl.afterStorageMigrationXenServerVMCleanup(mockDestinationPoolInCluster(clusterMockId + 1), vmInstanceMock, null, clusterMockId);
+
+        Mockito.verify(agentManagerMock, Mockito.never()).send(anyLong(), any(Command.class));
+    }
+
+    @Test
+    public void afterStorageMigrationXenServerVMCleanupDoesNotFailMigrationWhenAgentTimesOut() throws Exception {
+        Mockito.doThrow(new OperationTimedoutException(null, hostMockId, 0, 0, false)).when(agentManagerMock).send(eq(hostMockId), any(Command.class));
+
+        virtualMachineManagerImpl.afterStorageMigrationXenServerVMCleanup(mockDestinationPoolInCluster(clusterMockId + 1), vmInstanceMock, hostMock, clusterMockId);
+
+        Mockito.verify(agentManagerMock).send(eq(hostMockId), any(Command.class));
+    }
+
+    @Test
+    public void afterStorageMigrationXenServerVMCleanupDoesNotFailMigrationWhenCleanupFails() throws Exception {
+        Mockito.doReturn(new com.cloud.agent.api.Answer(null, false, "VM is running")).when(agentManagerMock).send(eq(hostMockId), any(Command.class));
+
+        virtualMachineManagerImpl.afterStorageMigrationXenServerVMCleanup(mockDestinationPoolInCluster(clusterMockId + 1), vmInstanceMock, hostMock, clusterMockId);
+
+        Mockito.verify(agentManagerMock).send(eq(hostMockId), any(CleanupVMCommand.class));
+    }
+
+    @Test
+    public void afterStorageMigrationXenServerVMCleanupDoesNotFailMigrationWithoutAnswer() throws Exception {
+        Mockito.doReturn(null).when(agentManagerMock).send(eq(hostMockId), any(Command.class));
+
+        virtualMachineManagerImpl.afterStorageMigrationXenServerVMCleanup(mockDestinationPoolInCluster(clusterMockId + 1), vmInstanceMock, hostMock, clusterMockId);
+
+        Mockito.verify(agentManagerMock).send(eq(hostMockId), any(CleanupVMCommand.class));
+    }
+
+    @Test
+    public void afterStorageMigrationXenServerVMCleanupSkipsWithoutDestinationPool() throws Exception {
+        virtualMachineManagerImpl.afterStorageMigrationXenServerVMCleanup(null, vmInstanceMock, hostMock, clusterMockId);
+
+        Mockito.verify(agentManagerMock, Mockito.never()).send(anyLong(), any(Command.class));
     }
 }
