@@ -1351,6 +1351,25 @@ public class VirtualMachineManagerImplTest {
     }
 
     @Test
+    public void provisionSystemVmCertificateRetriesAfterCertificateIssuingException() throws Exception {
+        Host vmHost = mock(Host.class);
+
+        when(caManagerMock.issueCertificate(any(), any(), any(), any(), any()))
+                .thenThrow(new RuntimeException("Certificate issuing failed"))
+                .thenReturn(certificateMock);
+
+        when(caManagerMock.deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS))
+                .thenReturn(true);
+
+        virtualMachineManagerImpl.provisionSystemVmCertificate(
+                vmInstanceMock, vmHost, SYSTEM_VM_ACCESS_DETAILS, SYSTEM_VM_ACCESS_DETAILS);
+
+        Mockito.verify(caManagerMock, times(2)).issueCertificate(any(), any(), any(), any(), any());
+        Mockito.verify(caManagerMock, times(1)).deployCertificate(
+                vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS);
+    }
+
+    @Test
     public void provisionSystemVmCertificateFailsAfterThreeFailedDeployments() throws Exception {
         Host vmHost = stubCertificateIssuing();
         when(caManagerMock.deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS)).thenReturn(false);
