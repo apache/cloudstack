@@ -16,6 +16,12 @@
 // under the License.
 package com.cloud.storage;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.doReturn;
+
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -24,13 +30,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-import com.cloud.dc.HostPodVO;
-import com.cloud.dc.dao.HostPodDao;
-import com.cloud.host.HostVO;
-import com.cloud.host.dao.HostDao;
-import com.cloud.resource.ResourceManager;
-import com.cloud.storage.dao.StoragePoolAndAccessGroupMapDao;
 import org.apache.cloudstack.api.ApiConstants;
+import org.apache.cloudstack.api.command.admin.storage.CancelPrimaryStorageMaintenanceCmd;
 import org.apache.cloudstack.api.command.admin.storage.ChangeStoragePoolScopeCmd;
 import org.apache.cloudstack.api.command.admin.storage.ConfigureStorageAccessCmd;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
@@ -38,7 +39,9 @@ import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreLifeCycle;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreManager;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreProvider;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreProviderManager;
+import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreDriver;
+import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreLifeCycle;
 import org.apache.cloudstack.framework.config.ConfigDepot;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
@@ -73,9 +76,11 @@ import com.cloud.capacity.CapacityVO;
 import com.cloud.dc.ClusterVO;
 import com.cloud.dc.DataCenter;
 import com.cloud.dc.DataCenterVO;
+import com.cloud.dc.HostPodVO;
 import com.cloud.dc.VsphereStoragePolicyVO;
 import com.cloud.dc.dao.ClusterDao;
 import com.cloud.dc.dao.DataCenterDao;
+import com.cloud.dc.dao.HostPodDao;
 import com.cloud.dc.dao.VsphereStoragePolicyDao;
 import com.cloud.exception.AgentUnavailableException;
 import com.cloud.exception.ConnectionException;
@@ -84,8 +89,12 @@ import com.cloud.exception.OperationTimedoutException;
 import com.cloud.exception.PermissionDeniedException;
 import com.cloud.exception.StorageUnavailableException;
 import com.cloud.host.Host;
+import com.cloud.host.HostVO;
+import com.cloud.host.dao.HostDao;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.hypervisor.HypervisorGuruManager;
+import com.cloud.resource.ResourceManager;
+import com.cloud.storage.dao.StoragePoolAndAccessGroupMapDao;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.storage.dao.BucketDao;
 import com.cloud.user.AccountManagerImpl;
@@ -94,12 +103,6 @@ import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.DiskProfile;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.dao.VMInstanceDao;
-
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertThrows;
-import static org.junit.Assert.assertTrue;
-import static org.mockito.Mockito.doReturn;
 
 @RunWith(MockitoJUnitRunner.class)
 public class StorageManagerImplTest {
@@ -675,7 +678,7 @@ public class StorageManagerImplTest {
         final DataCenterVO zone = new DataCenterVO(1L, null, null, null, null, null, null, null, null, null, DataCenter.NetworkType.Advanced, null, null);
         StoragePoolVO primaryStorage = mockStoragePoolVOForChangeStoragePoolScope(currentScope, status);
 
-        Mockito.when(accountMgr.isRootAdmin(Mockito.any())).thenReturn(true);
+        Mockito.when(accountMgr.isRootAdmin(Mockito.anyLong())).thenReturn(true);
         Mockito.when(dataCenterDao.findById(1L)).thenReturn(zone);
         Mockito.when(storagePoolDao.findById(1L)).thenReturn(primaryStorage);
     }
@@ -1808,5 +1811,74 @@ public class StorageManagerImplTest {
         // base, for a total of two update calls.
         Assert.assertEquals("http://s3:8333/b1", first.getBucketURL());
         Mockito.verify(_bucketDao, Mockito.times(2)).update(first.getId(), first);
+    }
+
+    @Test
+    public void recordStatusBeforeMaintenanceStoresDisabledStatus() {
+        Mockito.when(storagePoolVOMock.getId()).thenReturn(1L);
+        Mockito.when(storagePoolVOMock.getStatus()).thenReturn(StoragePoolStatus.Disabled);
+
+        storageManagerImpl.recordStatusBeforeMaintenance(storagePoolVOMock);
+
+        Mockito.verify(storagePoolDetailsDao).addDetail(1L, PrimaryDataStoreLifeCycle.STATUS_BEFORE_MAINTENANCE, StoragePoolStatus.Disabled.name(), false);
+    }
+
+    @Test
+    public void recordStatusBeforeMaintenanceClearsStaleStatusForUpPool() {
+        Mockito.when(storagePoolVOMock.getId()).thenReturn(1L);
+        Mockito.when(storagePoolVOMock.getStatus()).thenReturn(StoragePoolStatus.Up);
+
+        storageManagerImpl.recordStatusBeforeMaintenance(storagePoolVOMock);
+
+        Mockito.verify(storagePoolDetailsDao).removeDetail(1L, PrimaryDataStoreLifeCycle.STATUS_BEFORE_MAINTENANCE);
+        Mockito.verify(storagePoolDetailsDao, Mockito.never()).addDetail(Mockito.anyLong(), Mockito.anyString(), Mockito.anyString(), Mockito.anyBoolean());
+    }
+
+    @Test
+    public void recordStatusBeforeMaintenanceKeepsRecordedStatusOnRetry() {
+        Mockito.when(storagePoolVOMock.getStatus()).thenReturn(StoragePoolStatus.ErrorInMaintenance);
+
+        storageManagerImpl.recordStatusBeforeMaintenance(storagePoolVOMock);
+
+        Mockito.verifyNoInteractions(storagePoolDetailsDao);
+    }
+
+    @Test
+    public void preparePrimaryStorageForMaintenanceAllowsDisabledPool() throws Exception {
+        DataStoreProvider provider = Mockito.mock(DataStoreProvider.class);
+        DataStoreLifeCycle lifeCycle = Mockito.mock(DataStoreLifeCycle.class);
+        PrimaryDataStore store = Mockito.mock(PrimaryDataStore.class);
+        Mockito.when(storagePoolDao.findById(1L)).thenReturn(storagePoolVOMock);
+        Mockito.when(storagePoolVOMock.getId()).thenReturn(1L);
+        Mockito.when(storagePoolVOMock.getStatus()).thenReturn(StoragePoolStatus.Disabled);
+        Mockito.when(storagePoolVOMock.getStorageProviderName()).thenReturn("DefaultPrimary");
+        Mockito.when(dataStoreProviderMgr.getDataStoreProvider("DefaultPrimary")).thenReturn(provider);
+        Mockito.when(provider.getDataStoreLifeCycle()).thenReturn(lifeCycle);
+        Mockito.when(dataStoreMgr.getDataStore(1L, DataStoreRole.Primary)).thenReturn(store);
+
+        storageManagerImpl.preparePrimaryStorageForMaintenance(1L);
+
+        Mockito.verify(storagePoolDetailsDao).addDetail(1L, PrimaryDataStoreLifeCycle.STATUS_BEFORE_MAINTENANCE, StoragePoolStatus.Disabled.name(), false);
+        Mockito.verify(lifeCycle).maintain(store);
+    }
+
+    @Test
+    public void preparePrimaryStorageForMaintenanceRejectsPoolAlreadyInMaintenance() {
+        Mockito.when(storagePoolDao.findById(1L)).thenReturn(storagePoolVOMock);
+        Mockito.when(storagePoolVOMock.getStatus()).thenReturn(StoragePoolStatus.Maintenance);
+
+        assertThrows(InvalidParameterValueException.class, () -> storageManagerImpl.preparePrimaryStorageForMaintenance(1L));
+        Mockito.verifyNoInteractions(storagePoolDetailsDao);
+    }
+
+    @Test
+    public void cancelPrimaryStorageForMaintenanceRejectsDisabledPool() {
+        CancelPrimaryStorageMaintenanceCmd cmd = Mockito.mock(CancelPrimaryStorageMaintenanceCmd.class);
+        Mockito.when(cmd.getId()).thenReturn(1L);
+        Mockito.when(storagePoolDao.findById(1L)).thenReturn(storagePoolVOMock);
+        Mockito.when(storagePoolVOMock.getStatus()).thenReturn(StoragePoolStatus.Disabled);
+
+        assertThrows(StorageUnavailableException.class, () -> storageManagerImpl.cancelPrimaryStorageForMaintenance(cmd));
+        Mockito.verifyNoInteractions(dataStoreProviderMgr);
     }
 }

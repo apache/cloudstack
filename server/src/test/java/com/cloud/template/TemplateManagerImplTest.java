@@ -65,11 +65,14 @@ import org.springframework.core.type.classreading.MetadataReaderFactory;
 import org.springframework.core.type.filter.TypeFilter;
 
 import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.to.DiskTO;
 import com.cloud.api.query.dao.SnapshotJoinDao;
 import com.cloud.api.query.dao.UserVmJoinDao;
 import com.cloud.api.query.vo.UserVmJoinVO;
 import com.cloud.dc.dao.DataCenterDao;
+import com.cloud.deploy.DeployDestination;
 import com.cloud.deployasis.dao.TemplateDeployAsIsDetailsDao;
+import com.cloud.domain.DomainVO;
 import com.cloud.domain.dao.DomainDao;
 import com.cloud.event.dao.UsageEventDao;
 import com.cloud.exception.InvalidParameterValueException;
@@ -82,6 +85,9 @@ import com.cloud.host.dao.HostDao;
 import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.hypervisor.HypervisorGuruManager;
+import com.cloud.network.Network.Provider;
+import com.cloud.network.Network.Service;
+import com.cloud.network.NetworkModel;
 import com.cloud.projects.ProjectManager;
 import com.cloud.resourcelimit.CheckedReservation;
 import com.cloud.storage.DataStoreRole;
@@ -120,13 +126,19 @@ import com.cloud.utils.UriUtils;
 import com.cloud.utils.concurrency.NamedThreadFactory;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.uservm.UserVm;
+import com.cloud.vm.NicVO;
 import com.cloud.vm.UserVmVO;
+import com.cloud.vm.VMInstanceDetailVO;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
+import com.cloud.vm.VirtualMachineProfile;
 import com.cloud.vm.VirtualMachine.State;
+import com.cloud.vm.VmDetailConstants;
 import com.cloud.vm.VmIsoMapVO;
+import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.UserVmDao;
 import com.cloud.vm.dao.VMInstanceDao;
+import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.cloud.vm.dao.VmIsoMapDao;
 
 import junit.framework.TestCase;
@@ -137,6 +149,7 @@ import org.apache.cloudstack.api.command.user.template.DeleteTemplateCmd;
 import org.apache.cloudstack.api.command.user.template.RegisterTemplateCmd;
 import org.apache.cloudstack.api.command.user.template.RegisterVnfTemplateCmd;
 import org.apache.cloudstack.api.command.user.template.UpdateTemplateCmd;
+import org.apache.cloudstack.api.command.user.template.UpdateTemplatePermissionsCmd;
 import org.apache.cloudstack.api.command.user.template.UpdateVnfTemplateCmd;
 import org.apache.cloudstack.api.command.user.userdata.LinkUserDataToTemplateCmd;
 import org.apache.cloudstack.backup.dao.BackupOfferingDao;
@@ -229,6 +242,12 @@ public class TemplateManagerImplTest extends TestCase {
     AccountManager _accountMgr;
 
     @Mock
+    ProjectManager _projectMgr;
+
+    @Mock
+    DomainDao _domainDao;
+
+    @Mock
     VnfTemplateManager vnfTemplateManager;
     @Mock
     SnapshotJoinDao snapshotJoinDao;
@@ -249,6 +268,12 @@ public class TemplateManagerImplTest extends TestCase {
 
     @Mock
     HostDetailsDao _hostDetailsDao;
+    @Mock
+    NicDao _nicDao;
+    @Mock
+    NetworkModel _networkModel;
+    @Mock
+    VMInstanceDetailsDao _vmInstanceDetailsDao;
 
     @Mock
     UserVmJoinDao _userVmJoinDao;
@@ -833,6 +858,91 @@ public class TemplateManagerImplTest extends TestCase {
         Mockito.verify(heuristicRuleHelperMock, Mockito.times(1)).getImageStoreIfThereIsHeuristicRule(1L, HeuristicType.ISO, vmTemplateVOMock);
     }
 
+    private UpdateTemplatePermissionsCmd mockProjectTemplatePermissionsUpdate() {
+        UpdateTemplatePermissionsCmd cmd = mock(UpdateTemplatePermissionsCmd.class);
+        when(cmd.getId()).thenReturn(10L);
+        when(cmd.getAccountNames()).thenReturn(null);
+        when(cmd.getProjectIds()).thenReturn(null);
+        when(cmd.isFeatured()).thenReturn(null);
+        when(cmd.isPublic()).thenReturn(null);
+        when(cmd.isExtractable()).thenReturn(false);
+        when(cmd.getOperation()).thenReturn(null);
+
+        VMTemplateVO template = mock(VMTemplateVO.class);
+        when(template.getFormat()).thenReturn(Storage.ImageFormat.QCOW2);
+        when(template.getRemoved()).thenReturn(null);
+        when(template.getAccountId()).thenReturn(5L);
+        when(vmTemplateDao.findById(10L)).thenReturn(template);
+
+        Account projectOwnerAccount = mock(Account.class);
+        when(projectOwnerAccount.getType()).thenReturn(Account.Type.PROJECT);
+        when(_accountMgr.getAccount(5L)).thenReturn(projectOwnerAccount);
+        return cmd;
+    }
+
+    @Test
+    public void testUpdateTemplatePermissionsAllowsProjectAdminToActAsOwner() {
+        UpdateTemplatePermissionsCmd cmd = mockProjectTemplatePermissionsUpdate();
+        VMTemplateVO template = vmTemplateDao.findById(10L);
+        when(template.getId()).thenReturn(10L);
+        when(vmTemplateDao.createForUpdate()).thenReturn(mock(VMTemplateVO.class));
+        Account projectOwnerAccount = _accountMgr.getAccount(5L);
+        when(projectOwnerAccount.getDomainId()).thenReturn(1L);
+        when(_domainDao.findById(1L)).thenReturn(mock(DomainVO.class));
+        when(_projectMgr.canModifyProjectAccount(any(Account.class), any(User.class), eq(5L))).thenReturn(true);
+
+        boolean result = templateManager.updateTemplateOrIsoPermissions(cmd);
+
+        Assert.assertTrue("Project admin should be allowed to update permissions on a project-owned template", result);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testUpdateTemplatePermissionsRejectsProjectMemberThatIsNotProjectAdmin() {
+        UpdateTemplatePermissionsCmd cmd = mockProjectTemplatePermissionsUpdate();
+        when(_projectMgr.canModifyProjectAccount(any(Account.class), any(User.class), eq(5L))).thenReturn(false);
+
+        templateManager.updateTemplateOrIsoPermissions(cmd);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testUpdateTemplatePermissionsDoesNotConsultProjectRoleForNonProjectOwner() {
+        UpdateTemplatePermissionsCmd cmd = mockProjectTemplatePermissionsUpdate();
+        Account ownerAccount = _accountMgr.getAccount(5L);
+        when(ownerAccount.getType()).thenReturn(Account.Type.NORMAL);
+
+        try {
+            templateManager.updateTemplateOrIsoPermissions(cmd);
+        } finally {
+            Mockito.verify(_projectMgr, Mockito.never()).canModifyProjectAccount(any(Account.class), any(User.class), anyLong());
+        }
+    }
+
+    @Test
+    public void testUpdateTemplatePermissionsOwnerDoesNotConsultProjectRole() {
+        UpdateTemplatePermissionsCmd cmd = mockProjectTemplatePermissionsUpdate();
+        long callerId = CallContext.current().getCallingAccount().getId();
+        VMTemplateVO template = vmTemplateDao.findById(10L);
+        when(template.getAccountId()).thenReturn(callerId);
+        when(_accountMgr.getAccount(callerId)).thenReturn(mock(Account.class));
+        when(vmTemplateDao.createForUpdate()).thenReturn(mock(VMTemplateVO.class));
+
+        Assert.assertTrue(templateManager.updateTemplateOrIsoPermissions(cmd));
+        Mockito.verify(_projectMgr, Mockito.never()).canModifyProjectAccount(any(Account.class), any(User.class), anyLong());
+    }
+
+    @Test
+    public void testUpdateTemplatePermissionsAdminDoesNotConsultProjectRole() {
+        UpdateTemplatePermissionsCmd cmd = mockProjectTemplatePermissionsUpdate();
+        when(_accountMgr.isAdmin(anyLong())).thenReturn(true);
+        when(vmTemplateDao.createForUpdate()).thenReturn(mock(VMTemplateVO.class));
+        Account projectOwnerAccount = _accountMgr.getAccount(5L);
+        when(projectOwnerAccount.getDomainId()).thenReturn(1L);
+        when(_domainDao.findById(1L)).thenReturn(mock(DomainVO.class));
+
+        Assert.assertTrue(templateManager.updateTemplateOrIsoPermissions(cmd));
+        Mockito.verify(_projectMgr, Mockito.never()).canModifyProjectAccount(any(Account.class), any(User.class), anyLong());
+    }
+
     @Test
     public void verifyHeuristicRulesForZoneTestTemplateNotISOFormatShouldCheckForTemplateHeuristicType() {
         VMTemplateVO vmTemplateVOMock = Mockito.mock(VMTemplateVO.class);
@@ -1311,5 +1421,163 @@ public class TemplateManagerImplTest extends TestCase {
                 return SpringUtils.includedInBasePackageClasses(mdr.getClassMetadata().getClassName(), cs);
             }
         }
+    }
+
+    private java.util.Set<Long> ids(Long... deviceIds) {
+        return new java.util.HashSet<>(Arrays.asList(deviceIds));
+    }
+
+    private UserVmVO mockUserVmOnHostWithCdromCap(Long advertisedCap) {
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.when(vm.getId()).thenReturn(1L);
+        Mockito.when(vm.getType()).thenReturn(VirtualMachine.Type.User);
+        Mockito.when(vm.getHostId()).thenReturn(7L);
+        Mockito.when(_userVmDao.findById(1L)).thenReturn(vm);
+        if (advertisedCap != null) {
+            DetailVO detail = Mockito.mock(DetailVO.class);
+            Mockito.when(detail.getValue()).thenReturn(String.valueOf(advertisedCap));
+            Mockito.when(_hostDetailsDao.findDetail(7L, Host.HOST_CDROM_MAX_COUNT)).thenReturn(detail);
+        }
+        return vm;
+    }
+
+    @Test
+    public void getCdromDeviceIdsReturnsOnlyThePrimaryCdromForSystemVms() {
+        VirtualMachine vm = Mockito.mock(VirtualMachine.class);
+        Mockito.when(vm.getType()).thenReturn(VirtualMachine.Type.SecondaryStorageVm);
+
+        Assert.assertEquals(ids(3L), templateManager.getCdromDeviceIds(vm));
+    }
+
+    @Test
+    public void getCdromDeviceIdsReturnsAllCdromsAdvertisedByHostRegardlessOfConfiguredMaximum() {
+        // vm.iso.max.count defaults to 1, but the host defines all the CD-ROMs it supports
+        UserVmVO vm = mockUserVmOnHostWithCdromCap(2L);
+
+        Assert.assertEquals(ids(3L, 4L), templateManager.getCdromDeviceIds(vm));
+    }
+
+    @Test
+    public void getCdromDeviceIdsReturnsDefaultWhenHostDoesNotAdvertiseCdromCap() {
+        UserVmVO vm = mockUserVmOnHostWithCdromCap(null);
+
+        Assert.assertEquals(ids(3L), templateManager.getCdromDeviceIds(vm));
+    }
+
+    @Test
+    public void getCdromDeviceIdsCoversAttachedIsosBeyondHostCap() {
+        UserVmVO vm = mockUserVmOnHostWithCdromCap(2L);
+        Mockito.when(_vmIsoMapDao.listByVmId(1L)).thenReturn(Arrays.asList(
+                new VmIsoMapVO(1L, 11L, TemplateManager.CDROM_PRIMARY_DEVICE_SEQ + 1),
+                new VmIsoMapVO(1L, 12L, TemplateManager.CDROM_PRIMARY_DEVICE_SEQ + 2)));
+
+        Assert.assertEquals(ids(3L, 4L, 5L), templateManager.getCdromDeviceIds(vm));
+    }
+
+    private void mockVmNetworkProvidesConfigDrive(UserVmVO vm, boolean providesConfigDrive) {
+        NicVO nic = Mockito.mock(NicVO.class);
+        Mockito.when(nic.getNetworkId()).thenReturn(100L);
+        Mockito.when(_nicDao.listByVmId(vm.getId())).thenReturn(java.util.Collections.singletonList(nic));
+        Mockito.lenient().when(_networkModel.isProviderSupportServiceInNetwork(Mockito.eq(100L), Mockito.any(Service.class), Mockito.eq(Provider.ConfigDrive))).thenReturn(providesConfigDrive);
+    }
+
+    private void withConfiguredMaxCdroms(String value, Runnable test) {
+        Object original = org.springframework.test.util.ReflectionTestUtils.getField(TemplateManager.VmIsoMaxCount, "_defaultValue");
+        org.springframework.test.util.ReflectionTestUtils.setField(TemplateManager.VmIsoMaxCount, "_defaultValue", value);
+        try {
+            test.run();
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(TemplateManager.VmIsoMaxCount, "_defaultValue", original);
+        }
+    }
+
+    @Test
+    public void isConfigDriveUsedReturnsTrueWhenNetworkProvidesConfigDriveBeforeFirstStart() {
+        UserVmVO vm = mockUserVmOnHostWithCdromCap(null);
+        mockVmNetworkProvidesConfigDrive(vm, true);
+
+        Assert.assertTrue(templateManager.isConfigDriveUsed(vm));
+    }
+
+    @Test
+    public void isConfigDriveUsedReturnsTrueWhenConfigDriveLocationDetailExists() {
+        UserVmVO vm = mockUserVmOnHostWithCdromCap(null);
+        Mockito.when(_vmInstanceDetailsDao.findDetail(1L, VmDetailConstants.CONFIG_DRIVE_LOCATION)).thenReturn(Mockito.mock(VMInstanceDetailVO.class));
+
+        Assert.assertTrue(templateManager.isConfigDriveUsed(vm));
+    }
+
+    @Test
+    public void isConfigDriveUsedReturnsFalseWhenNoNetworkProvidesConfigDrive() {
+        UserVmVO vm = mockUserVmOnHostWithCdromCap(null);
+        mockVmNetworkProvidesConfigDrive(vm, false);
+
+        Assert.assertFalse(templateManager.isConfigDriveUsed(vm));
+    }
+
+    @Test
+    public void getCdromDeviceIdsAddsTheCdromOfConfigDrive() {
+        UserVmVO vm = mockUserVmOnHostWithCdromCap(2L);
+        mockVmNetworkProvidesConfigDrive(vm, true);
+
+        // the config drive ISO is one more CD-ROM than the ones supported for the ISOs
+        Assert.assertEquals(ids(3L, 4L, 5L), templateManager.getCdromDeviceIds(vm));
+        Assert.assertEquals(ids(3L, 4L), templateManager.getCdromDeviceIds(vm, false));
+        Assert.assertEquals(ids(3L, 4L, 5L), templateManager.getCdromDeviceIds(vm, true));
+    }
+
+    @Test
+    public void getIsoDeviceSeqKeepsTheDeviceIdOfConfigDrive() {
+        // without config drive, the CD-ROMs of the ISOs are the ones of the slots
+        Assert.assertEquals(3, templateManager.getIsoDeviceSeq(3, false));
+        Assert.assertEquals(4, templateManager.getIsoDeviceSeq(4, false));
+        Assert.assertEquals(5, templateManager.getIsoDeviceSeq(5, false));
+        // with config drive (device id 4), the slots from it are moved to the next device ids
+        Assert.assertEquals(3, templateManager.getIsoDeviceSeq(3, true));
+        Assert.assertEquals(5, templateManager.getIsoDeviceSeq(4, true));
+        Assert.assertEquals(6, templateManager.getIsoDeviceSeq(5, true));
+    }
+
+    private java.util.List<DiskTO> prepareIsoDisks(UserVmVO vm) {
+        // no ISO is attached to the Instance
+        Mockito.when(vm.getIsoId()).thenReturn(null);
+        VirtualMachineProfile profile = Mockito.mock(VirtualMachineProfile.class);
+        Mockito.when(profile.getId()).thenReturn(1L);
+        DeployDestination dest = Mockito.mock(DeployDestination.class);
+        Host host = Mockito.mock(Host.class);
+        Mockito.when(host.getId()).thenReturn(7L);
+        Mockito.when(dest.getHost()).thenReturn(host);
+        Mockito.when(_hostDao.findById(7L)).thenReturn(Mockito.mock(HostVO.class));
+
+        templateManager.prepareIsoForVmProfile(profile, dest);
+
+        org.mockito.ArgumentCaptor<DiskTO> disks = org.mockito.ArgumentCaptor.forClass(DiskTO.class);
+        Mockito.verify(profile, Mockito.atLeast(0)).addDisk(disks.capture());
+        return disks.getAllValues();
+    }
+
+    @Test
+    public void prepareIsoForVmProfileSkipsTheDeviceIdOfConfigDrive() {
+        UserVmVO vm = mockUserVmOnHostWithCdromCap(2L);
+        mockVmNetworkProvidesConfigDrive(vm, true);
+
+        withConfiguredMaxCdroms("2", () -> {
+            java.util.List<DiskTO> disks = prepareIsoDisks(vm);
+
+            // the config drive ISO has the device id 4 (it is added by the config drive element), so the second ISO is at 5
+            Assert.assertEquals(Arrays.asList(3L, 5L), disks.stream().map(DiskTO::getDiskSeq).collect(java.util.stream.Collectors.toList()));
+        });
+    }
+
+    @Test
+    public void prepareIsoForVmProfileUsesConsecutiveDeviceIdsWithoutConfigDrive() {
+        UserVmVO vm = mockUserVmOnHostWithCdromCap(2L);
+        mockVmNetworkProvidesConfigDrive(vm, false);
+
+        withConfiguredMaxCdroms("2", () -> {
+            java.util.List<DiskTO> disks = prepareIsoDisks(vm);
+
+            Assert.assertEquals(Arrays.asList(3L, 4L), disks.stream().map(DiskTO::getDiskSeq).collect(java.util.stream.Collectors.toList()));
+        });
     }
 }

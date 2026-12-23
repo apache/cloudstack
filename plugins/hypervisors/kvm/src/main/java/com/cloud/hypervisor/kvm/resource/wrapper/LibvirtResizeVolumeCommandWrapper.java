@@ -48,6 +48,8 @@ import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.hypervisor.kvm.storage.KVMPhysicalDisk;
 import com.cloud.hypervisor.kvm.storage.KVMStoragePool;
 import com.cloud.hypervisor.kvm.storage.KVMStoragePoolManager;
+import com.cloud.hypervisor.kvm.storage.LibvirtStorageAdaptor;
+import com.cloud.hypervisor.kvm.storage.MultipathNVMeOFPool;
 import com.cloud.hypervisor.kvm.storage.MultipathSCSIPool;
 import com.cloud.resource.CommandWrapper;
 import com.cloud.resource.ResourceWrapper;
@@ -84,6 +86,10 @@ public final class LibvirtResizeVolumeCommandWrapper extends CommandWrapper<Resi
 
             if (pool instanceof MultipathSCSIPool) {
                 return handleMultipathSCSIResize(command, pool);
+            }
+
+            if (pool instanceof MultipathNVMeOFPool) {
+                return handleMultipathNVMeOFResize(command, pool);
             }
 
             if (spool.getType().equals(StoragePoolType.PowerFlex)) {
@@ -129,7 +135,7 @@ public final class LibvirtResizeVolumeCommandWrapper extends CommandWrapper<Resi
                     final LibvirtUtilitiesHelper libvirtUtilitiesHelper = libvirtComputingResource.getLibvirtUtilitiesHelper();
 
                     final Connect conn = libvirtUtilitiesHelper.getConnection();
-                    final StorageVol v = conn.storageVolLookupByPath(path);
+                    final StorageVol v = libvirtUtilitiesHelper.getStorageVolumeByPath(conn, pool, path);
                     int flags = 0;
 
                     if (conn.getLibVirVersion() > 1001000 && vol.getFormat() == PhysicalDiskFormat.RAW && pool.getType() != StoragePoolType.RBD) {
@@ -182,7 +188,9 @@ public final class LibvirtResizeVolumeCommandWrapper extends CommandWrapper<Resi
             /* fetch new size as seen from libvirt, don't want to assume anything */
             pool = storagePoolMgr.getStoragePool(spool.getType(), spool.getUuid());
             pool.refresh();
-            final long finalSize = pool.getPhysicalDisk(volumeId).getVirtualSize();
+            // an encrypted RBD image keeps its LUKS2 header in front of the data, which is not part of the size of the volume
+            final long finalSize = rbdEncrypted ? LibvirtStorageAdaptor.getEncryptedRbdVolumeSize(pool, volumeId)
+                    : pool.getPhysicalDisk(volumeId).getVirtualSize();
             logger.debug("after resize, size reports as: " + toHumanReadableSize(finalSize) + ", requested: " + toHumanReadableSize(newSize));
             return new ResizeVolumeAnswer(command, true, "success", finalSize);
         } catch (final CloudRuntimeException e) {
@@ -237,6 +245,11 @@ public final class LibvirtResizeVolumeCommandWrapper extends CommandWrapper<Resi
 
     private Answer handleMultipathSCSIResize(ResizeVolumeCommand command, KVMStoragePool pool) {
         ((MultipathSCSIPool)pool).resize(command.getPath(), command.getInstanceName(), command.getNewSize());
+        return new ResizeVolumeAnswer(command, true, "");
+    }
+
+    private Answer handleMultipathNVMeOFResize(ResizeVolumeCommand command, KVMStoragePool pool) {
+        ((MultipathNVMeOFPool)pool).resize(command.getPath(), command.getInstanceName(), command.getNewSize());
         return new ResizeVolumeAnswer(command, true, "");
     }
 }

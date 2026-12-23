@@ -369,6 +369,14 @@ class User:
         return apiclient.login(cmd)
 
 
+# cloud-init userdata to allow ssh login with password (root/password) on the built-in templates,
+# it is passed to the VMs only if no userdata is linked to the template
+BUILTIN_TEMPLATE_USERDATA = """#cloud-config
+ssh_pwauth: true
+disable_root: false
+"""
+
+
 class VirtualMachine:
     """Manage virtual machine lifecycle"""
 
@@ -381,7 +389,7 @@ class VirtualMachine:
     STOPPING = STOPPING
     STARTING = STARTING
 
-    # Varibles denoting VM state - end
+    # Variables denoting VM state - end
 
     def __init__(self, items, services):
         self.__dict__.update(items)
@@ -556,6 +564,26 @@ class VirtualMachine:
                     "The following exception appeared while programming ssh access - %s" % e)
 
     @classmethod
+    def needs_default_userdata(cls, apiclient, templateid):
+        """Check if the template is a built-in template of a hypervisor, other than the simulator,
+        without a userdata linked to it"""
+        cmd = listTemplates.listTemplatesCmd()
+        cmd.id = templateid
+        cmd.templatefilter = "executable"
+        try:
+            templates = apiclient.listTemplates(cmd)
+        except Exception:
+            # not a template (an ISO), or not visible to the user
+            return False
+        if not templates or templates[0].templatetype != "BUILTIN":
+            return False
+        # the VMs use the userdata linked to the template
+        if getattr(templates[0], "userdataid", None):
+            return False
+        # there is no guest to apply the userdata on the simulator
+        return str(getattr(templates[0], "hypervisor", "")).lower() != "simulator"
+
+    @classmethod
     def create(cls, apiclient, services, templateid=None, accountid=None,
                domainid=None, zoneid=None, networkids=None,
                serviceofferingid=None, securitygroupids=None,
@@ -664,6 +692,9 @@ class VirtualMachine:
 
         if "userdata" in services:
             cmd.userdata = base64.urlsafe_b64encode(services["userdata"].encode()).decode()
+        elif userdataid is None and getattr(cmd, "templateid", None) and cls.needs_default_userdata(apiclient, cmd.templateid):
+            # the built-in templates do not allow ssh login with password by default
+            cmd.userdata = base64.urlsafe_b64encode(BUILTIN_TEMPLATE_USERDATA.encode()).decode()
 
         if userdataid is not None:
             cmd.userdataid = userdataid
@@ -956,13 +987,26 @@ class VirtualMachine:
         if deviceid is not None:
             cmd.deviceid = deviceid
 
-        return apiclient.attachVolume(cmd)
+        return self._retry_until_pv_drivers(apiclient.attachVolume, cmd)
+
+    @staticmethod
+    def _retry_until_pv_drivers(api, cmd, timeout=180):
+        """XenServer/XCP-ng refuses to hot-attach or hot-detach a volume until the guest tools report in,
+        which is some time after the VM is Running or restarted (about 45 seconds for a Debian 13 guest)"""
+        while True:
+            try:
+                return api(cmd)
+            except Exception as e:
+                if "PV drivers" not in str(e) or timeout <= 0:
+                    raise
+                time.sleep(10)
+                timeout -= 10
 
     def detach_volume(self, apiclient, volume):
         """Detach volume to instance"""
         cmd = detachVolume.detachVolumeCmd()
         cmd.id = volume.id
-        return apiclient.detachVolume(cmd)
+        return self._retry_until_pv_drivers(apiclient.detachVolume, cmd)
 
     def add_nic(self, apiclient, networkId, ipaddress=None, macaddress=None, dhcpoptions=None):
         """Add a NIC to a VM"""
@@ -1155,7 +1199,8 @@ class Volume:
 
     @classmethod
     def create(cls, apiclient, services, zoneid=None, account=None,
-               domainid=None, diskofferingid=None, projectid=None, size=None, snapshotid=None):
+               domainid=None, diskofferingid=None, projectid=None, size=None, snapshotid=None,
+               storageid=None):
         """Create Volume"""
         cmd = createVolume.createVolumeCmd()
         cmd.name = "-".join([services["diskname"], random_gen()])
@@ -1188,6 +1233,11 @@ class Volume:
 
         if snapshotid:
             cmd.snapshotid = snapshotid
+
+        if storageid:
+            cmd.storageid = storageid
+        elif "storageid" in services:
+            cmd.storageid = services["storageid"]
 
         return Volume(apiclient.createVolume(cmd).__dict__)
 
@@ -7748,6 +7798,63 @@ class Webhook:
         cmd.webhookid = self.id
         [setattr(cmd, k, v) for k, v in list(kwargs.items())]
         return apiclient.deleteWebhookDelivery(cmd)
+
+class ResourceAlertRule:
+    """Manage Resource Alert Rule Life cycle"""
+
+    def __init__(self, items):
+        self.__dict__.update(items)
+
+    @classmethod
+    def create(cls, apiclient, name, resourcetype, metric, condition, threshold, severity, **kwargs):
+        """Create Resource Alert Rule"""
+        cmd = createResourceAlertRule.createResourceAlertRuleCmd()
+        cmd.name = name
+        cmd.resourcetype = resourcetype
+        cmd.metric = metric
+        cmd.condition = condition
+        cmd.threshold = threshold
+        cmd.severity = severity
+        [setattr(cmd, k, v) for k, v in list(kwargs.items())]
+        return ResourceAlertRule(apiclient.createResourceAlertRule(cmd).__dict__)
+
+    @classmethod
+    def list(cls, apiclient, **kwargs):
+        cmd = listResourceAlertRules.listResourceAlertRulesCmd()
+        [setattr(cmd, k, v) for k, v in list(kwargs.items())]
+        if 'account' in list(kwargs.keys()) and 'domainid' in list(kwargs.keys()):
+            cmd.listall = True
+        return apiclient.listResourceAlertRules(cmd)
+
+    def update(self, apiclient, **kwargs):
+        """Update Resource Alert Rule"""
+        cmd = updateResourceAlertRule.updateResourceAlertRuleCmd()
+        cmd.id = self.id
+        [setattr(cmd, k, v) for k, v in list(kwargs.items())]
+        return apiclient.updateResourceAlertRule(cmd)
+
+    def delete(self, apiclient):
+        """Delete Resource Alert Rule"""
+        cmd = deleteResourceAlertRule.deleteResourceAlertRuleCmd()
+        cmd.id = self.id
+        apiclient.deleteResourceAlertRule(cmd)
+
+    def list_alerts(self, apiclient, **kwargs):
+        """List fired alerts of this rule"""
+        cmd = listResourceAlerts.listResourceAlertsCmd()
+        cmd.alertruleid = self.id
+        [setattr(cmd, k, v) for k, v in list(kwargs.items())]
+        return apiclient.listResourceAlerts(cmd)
+
+    @classmethod
+    def list_alerts_for_resource(cls, apiclient, resourcetype, resourceid, **kwargs):
+        """List fired alerts of a resource"""
+        cmd = listResourceAlerts.listResourceAlertsCmd()
+        cmd.resourcetype = resourcetype
+        cmd.resourceid = resourceid
+        [setattr(cmd, k, v) for k, v in list(kwargs.items())]
+        return apiclient.listResourceAlerts(cmd)
+
 
 class Extension:
     """Manage Extension Life cycle"""

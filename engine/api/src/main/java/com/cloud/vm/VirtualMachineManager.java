@@ -88,6 +88,10 @@ public interface VirtualMachineManager extends Manager {
     ConfigKey<Boolean> AllowExposeDomainInMetadata = new ConfigKey<>("Advanced", Boolean.class, "metadata.allow.expose.domain",
             "false", "If set to true, it allows the VM's domain to be seen in metadata.", true, ConfigKey.Scope.Domain);
 
+    ConfigKey<Boolean> AllowExposeNicVlanMapping = new ConfigKey<>("Advanced", Boolean.class, "account.allow.expose.nic.vlan.mapping",
+            "false", "If set to true, exposes a VM's trunk NIC associated-network VLAN tag mappings via the metadata service, " +
+            "for guest/VNF boot scripts to configure VLAN sub-interfaces. Has no effect on VMs without trunk NICs.", true, ConfigKey.Scope.Account);
+
     ConfigKey<String> MetadataCustomCloudName = new ConfigKey<>("Advanced", String.class, "metadata.custom.cloud.name", "",
             "If provided, a custom cloud-name in cloud-init metadata", true, ConfigKey.Scope.Zone);
 
@@ -173,6 +177,21 @@ public interface VirtualMachineManager extends Manager {
     void advanceExpunge(String vmUuid) throws ResourceUnavailableException, OperationTimedoutException, ConcurrentOperationException;
 
     void destroy(String vmUuid, boolean expunge) throws AgentUnavailableException, OperationTimedoutException, ConcurrentOperationException;
+
+    /**
+     * Stop an instance ahead of destroying it. The stop is forced according to vm.destroy.forcestop, but the
+     * instance's resources are only released without the host confirming the stop if the host is gone (no host,
+     * no host record, Down or Removed). Otherwise the stop fails as an unforced one does and the instance is left
+     * in the state it was in.
+     */
+    void advanceStopForDestroy(String vmUuid) throws ResourceUnavailableException, OperationTimedoutException, ConcurrentOperationException;
+
+    /**
+     * As advanceStop(vmUuid, cleanupEvenIfUnableToStop), but with releaseOnlyIfHostIsGone the instance's resources
+     * are only released without the host confirming the stop if the host is gone, as for advanceStopForDestroy().
+     */
+    void advanceStop(String vmUuid, boolean cleanupEvenIfUnableToStop, boolean releaseOnlyIfHostIsGone)
+            throws ResourceUnavailableException, OperationTimedoutException, ConcurrentOperationException;
 
     void migrateAway(String vmUuid, long hostId) throws InsufficientServerCapacityException;
 
@@ -315,6 +334,11 @@ public interface VirtualMachineManager extends Manager {
     void checkDeploymentPlan(VirtualMachine virtualMachine, VirtualMachineTemplate template,
                 ServiceOffering serviceOffering, Account systemAccount, DeploymentPlan plan)
             throws InsufficientServerCapacityException;
+
+    /**
+     * Removes the volumes and NICs allocated for a VM, so it can be allocated again with another template.
+     */
+    void cleanupAllocatedResources(VirtualMachine vm);
 
     boolean isBlankInstanceDefaultTemplate(VirtualMachineTemplate template);
 

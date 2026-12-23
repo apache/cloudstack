@@ -287,17 +287,19 @@ export default {
           this.$notification.destroy()
           this.$store.commit('SET_COUNT_NOTIFY', 0)
           this.$store.commit('SET_LOGIN_FLAG', true)
+          this.$store.dispatch('Clear2FACookies')
           this.$router.push({ path: '/dashboard' }).catch(() => {})
 
           this.twoFAverified = true
           this.$emit('refresh-data')
         }).catch(() => {
-          this.$notification.error({
-            message: this.$t('message.request.failed'),
-            description: this.$t('message.error.setup.2fa')
-          })
+          // Logout clears all notifications, so show the error once it is done
           this.$store.dispatch('Logout').then(() => {
-            this.$router.replace({ path: '/user/login' })
+            this.$router.replace({ path: '/user/login' }).catch(() => {})
+            this.$notification.error({
+              message: this.$t('message.request.failed'),
+              description: this.$t('message.error.setup.2fa')
+            })
           })
         })
       })
