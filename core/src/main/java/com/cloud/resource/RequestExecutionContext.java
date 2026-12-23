@@ -1,4 +1,3 @@
-//
 // Licensed to the Apache Software Foundation (ASF) under one
 // or more contributor license agreements.  See the NOTICE file
 // distributed with this work for additional information
@@ -15,34 +14,25 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//
+package com.cloud.resource;
 
-package org.apache.cloudstack.storage.command;
+/** The agent request sequence the current thread executes a command for; set by the direct-agent attache so resources can key backend work by it. */
+public final class RequestExecutionContext {
 
-import com.cloud.agent.api.Answer;
-import com.cloud.agent.api.to.DiskTO;
+    private static final ThreadLocal<Long> REQUEST_SEQUENCE = new ThreadLocal<>();
 
-public final class DettachAnswer extends Answer {
-    private DiskTO disk;
-
-    public DettachAnswer() {
-        super(null);
+    private RequestExecutionContext() {
     }
 
-    public DettachAnswer(DiskTO disk) {
-        super(null);
-        setDisk(disk);
+    public static void setRequestSequence(final long sequence) {
+        REQUEST_SEQUENCE.set(sequence);
     }
 
-    public DettachAnswer(String errMsg) {
-        super(null, false, errMsg);
+    public static Long getRequestSequence() {
+        return REQUEST_SEQUENCE.get();
     }
 
-    public DiskTO getDisk() {
-        return disk;
-    }
-
-    public void setDisk(DiskTO disk) {
-        this.disk = disk;
+    public static void clear() {
+        REQUEST_SEQUENCE.remove();
     }
 }

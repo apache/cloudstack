@@ -17,42 +17,32 @@
 // under the License.
 //
 
-package com.cloud.agent.api;
+package org.apache.cloudstack.storage.command;
 
-import java.util.List;
+import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.to.DiskTO;
 
-public class AttachOrDettachConfigDriveCommand extends Command {
+public final class DetachAnswer extends Answer {
+    private DiskTO disk;
 
-    String vmName;
-    List<String[]> vmData;
-    String configDriveLabel;
-    boolean isAttach = false;
-
-    public AttachOrDettachConfigDriveCommand(String vmName, List<String[]> vmData, String label, boolean attach) {
-        this.vmName = vmName;
-        this.vmData = vmData;
-        this.configDriveLabel = label;
-        this.isAttach = attach;
+    public DetachAnswer() {
+        super(null);
     }
 
-    @Override
-    public boolean executeInSequence() {
-        return false;
+    public DetachAnswer(DiskTO disk) {
+        super(null);
+        setDisk(disk);
     }
 
-    public String getVmName() {
-        return vmName;
+    public DetachAnswer(String errMsg) {
+        super(null, false, errMsg);
     }
 
-    public List<String[]> getVmData() {
-        return vmData;
+    public DiskTO getDisk() {
+        return disk;
     }
 
-    public boolean isAttach() {
-        return isAttach;
-    }
-
-    public String getConfigDriveLabel() {
-        return configDriveLabel;
+    public void setDisk(DiskTO disk) {
+        this.disk = disk;
     }
 }
