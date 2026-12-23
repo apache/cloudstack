@@ -105,7 +105,10 @@ import com.cloud.agent.api.to.NfsTO;
 import com.cloud.agent.api.to.VirtualMachineTO;
 import com.cloud.configuration.Config;
 import com.cloud.dc.dao.ClusterDao;
+import com.cloud.event.EventTypes;
+import com.cloud.event.UsageEventUtils;
 import com.cloud.exception.AgentUnavailableException;
+import com.cloud.exception.OperationCancelledException;
 import com.cloud.exception.OperationTimedoutException;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
@@ -1005,6 +1008,20 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
         }
     }
 
+    protected void deleteTemporaryVolumeCopyOfSnapshot(DataObject tempVolume) {
+        try {
+            tempVolume.getDataStore().getDriver().deleteAsync(tempVolume.getDataStore(), tempVolume, null);
+        } catch (Throwable e) {
+            logger.warn("Failed to delete temporary volume created for copy", e);
+        }
+        // Without this the temporary volume stays Allocated and keeps counting against the pool
+        try {
+            _volumeDao.remove(tempVolume.getId());
+        } catch (Throwable e) {
+            logger.warn("Failed to remove the record of temporary volume {} created for copy", tempVolume, e);
+        }
+    }
+
     /**
      * Simplier logic for copy from snapshot for adaptive driver only.
      * @param snapshotInfo
@@ -1057,11 +1074,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
 
             // delete the temporary volume if it was needed
             if (srcFinal != null && tempRequired) {
-                try {
-                    srcFinal.getDataStore().getDriver().deleteAsync(srcFinal.getDataStore(), srcFinal, null);
-                } catch (Throwable e) {
-                    logger.warn("Failed to delete temporary volume created for copy", e);
-                }
+                deleteTemporaryVolumeCopyOfSnapshot(srcFinal);
             }
 
             // check we have a reasonable result
@@ -2041,6 +2054,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
     public void copyAsync(Map<VolumeInfo, DataStore> volumeDataStoreMap, VirtualMachineTO vmTO, Host srcHost, Host destHost, AsyncCompletionCallback<CopyCommandResult> callback) {
         String errMsg = null;
         boolean success = false;
+        boolean destVolumesHandled = false;
         Map<VolumeInfo, VolumeInfo> srcVolumeInfoToDestVolumeInfo = new HashMap<>();
         List<VolumeInfo> samePoolClvmVolumes = new ArrayList<>();
 
@@ -2239,6 +2253,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
             }
 
             handlePostMigration(success, srcVolumeInfoToDestVolumeInfo, vmTO, srcHost, destHost);
+            destVolumesHandled = true;
 
             if (success) {
                 VlanTrunkMigrationHelper.sendPostMigrationVlanTrunkMembershipIfNeeded(vmTO, destHost.getId(), nicDao, hostDetailsDao, agentManager::send, logger);
@@ -2258,12 +2273,18 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
         } catch (AgentUnavailableException | OperationTimedoutException | CloudRuntimeException ex) {
             String volumesAndStorages = volumeDataStoreMap.entrySet().stream().map(entry -> formatEntryOfVolumesAndStoragesAsJsonToDisplayOnLog(entry)).collect(Collectors.joining(","));
 
-            errMsg = String.format("Copy volume(s) to storage(s) [%s] and VM to host [%s] failed in StorageSystemDataMotionStrategy.copyAsync. Error message: [%s].", volumesAndStorages, formatMigrationElementsAsJsonToDisplayOnLog("vm", vmTO.getId(), srcHost.getId(), destHost.getId()), ex.getMessage());
-            logger.error(errMsg, ex);
+            if (ex instanceof OperationCancelledException) {
+                errMsg = String.format("Copy volume(s) to storage(s) [%s] and VM to host [%s] was cancelled: [%s].", volumesAndStorages, formatMigrationElementsAsJsonToDisplayOnLog("vm", vmTO.getId(), srcHost.getId(), destHost.getId()), ex.getMessage());
+                logger.info(errMsg);
+            } else {
+                errMsg = String.format("Copy volume(s) to storage(s) [%s] and VM to host [%s] failed in StorageSystemDataMotionStrategy.copyAsync. Error message: [%s].", volumesAndStorages, formatMigrationElementsAsJsonToDisplayOnLog("vm", vmTO.getId(), srcHost.getId(), destHost.getId()), ex.getMessage());
+                logger.error(errMsg, ex);
+            }
 
-            throw new CloudRuntimeException(errMsg);
+            throw new CloudRuntimeException(errMsg, ex);
         } finally {
-            if (!success && !srcVolumeInfoToDestVolumeInfo.isEmpty()) {
+            // handlePostMigration did not run: the migration was cancelled, timed out or failed before it
+            if (!success && !destVolumesHandled && !srcVolumeInfoToDestVolumeInfo.isEmpty()) {
                 cleanUpDestVolumesOfFailedMigration(srcVolumeInfoToDestVolumeInfo.values(), vmTO);
             }
 
@@ -2290,11 +2311,15 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 continue;
             }
             logger.info("Expunging dest volume [id: {}, state: {}] as part of failed VM migration with volumes command for VM [{}].", destVolumeInfo.getId(), destVolumeVO.getState(), vmTO.getId());
-            if (destVolumeVO.getState() != Volume.State.Destroy) {
-                destVolumeInfo.processEvent(Event.OperationFailed);
-                destVolumeInfo.processEvent(Event.DestroyRequested);
+            try {
+                if (destVolumeVO.getState() != Volume.State.Destroy) {
+                    destVolumeInfo.processEvent(Event.OperationFailed);
+                    destroyMigrationCopy(destVolumeInfo);
+                }
+                _volumeService.expungeVolumeAsync(destVolumeInfo);
+            } catch (Exception e) {
+                logger.warn("Failed to clean up dest volume [id: {}] of VM [{}]: {}", destVolumeInfo.getId(), vmTO.getId(), e.getMessage());
             }
-            _volumeService.expungeVolumeAsync(destVolumeInfo);
         }
     }
 
@@ -2605,7 +2630,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 srcVolumeInfo.processEvent(Event.OperationFailed);
 
                 try {
-                    _volumeService.destroyVolume(destVolumeInfo.getId());
+                    destroyMigrationCopy(destVolumeInfo);
 
                     destVolumeInfo = _volumeDataFactory.getVolume(destVolumeInfo.getId());
 
@@ -2618,6 +2643,19 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                     logger.debug("Failed to clean up dest volume on storage", e);
                 }
             }
+        }
+    }
+
+    /**
+     * The copy's VOLUME.CREATE went out when its row reached Ready, before any data moved. Closing that usage record takes the
+     * Destroy to Destroy transition destroyVolume performs, which the listener turns into VOLUME.DELETE for a data disk; a ROOT
+     * copy is published here, since the listener leaves ROOT volumes to the VM's own destroy, which never knows this copy.
+     */
+    protected void destroyMigrationCopy(VolumeInfo destVolumeInfo) {
+        _volumeService.destroyVolume(destVolumeInfo.getId());
+        if (Volume.Type.ROOT.equals(destVolumeInfo.getVolumeType())) {
+            UsageEventUtils.publishUsageEvent(EventTypes.EVENT_VOLUME_DELETE, destVolumeInfo.getAccountId(), destVolumeInfo.getDataCenterId(),
+                    destVolumeInfo.getId(), destVolumeInfo.getName(), Volume.class.getName(), destVolumeInfo.getUuid());
         }
     }
 

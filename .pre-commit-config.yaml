@@ -83,6 +83,7 @@ repos:
           - --license-filepath
           - .github/workflows/license-templates/LICENSE.txt
           - --fuzzy-match-generates-todo
+        exclude: ^systemvm/debian/etc/xl2tpd/xl2tpd\.conf$
       - id: insert-license
         name: add license for all Markdown files
         files: \.md$
@@ -233,6 +234,10 @@ repos:
   - repo: https://github.com/python-jsonschema/check-jsonschema
     rev: 12e63946db2c5cfcc9030fac21c3883ba88c6ed8 # frozen: 0.38.0
     hooks:
+      - id: check-citation-file-format
+        name: Validate citation file
+        description: validate citation file format
+        files: ^CITATION\.cff$
       - id: check-dependabot
         name: validate dependabot config
         description: ensures the dependabot config file is valid

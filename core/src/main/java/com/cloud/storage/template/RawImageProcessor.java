@@ -29,6 +29,7 @@ import com.cloud.exception.InternalErrorException;
 import com.cloud.storage.Storage.ImageFormat;
 import com.cloud.storage.StorageLayer;
 import com.cloud.utils.component.AdapterBase;
+import com.cloud.utils.storage.QCOW2Utils;
 
 public class RawImageProcessor extends AdapterBase implements Processor {
     StorageLayer _storage;
@@ -59,6 +60,11 @@ public class RawImageProcessor extends AdapterBase implements Processor {
         if (!_storage.exists(imgPath)) {
             logger.debug("Unable to find raw image:" + imgPath);
             return null;
+        }
+        // Taking a QCOW2 file's length as its size makes block storage create a volume that is too small
+        if (QCOW2Utils.isQcow2(imgPath)) {
+            throw new InternalErrorException("Template " + templateName + " was registered as RAW but the image is QCOW2, "
+                    + "register it again with format QCOW2");
         }
         FormatInfo info = new FormatInfo();
         info.format = ImageFormat.RAW;

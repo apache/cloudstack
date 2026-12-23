@@ -39,8 +39,7 @@ from marvin.lib.base import (ServiceOffering,
                              Host,
                              DiskOffering,
                              StoragePool)
-from marvin.lib.common import (get_domain,
-                               get_suitable_test_template,
+from marvin.lib.common import (get_template, get_domain,
                                get_zone,
                                find_storage_pool_type,
                                get_pod,
@@ -98,14 +97,9 @@ class TestCreateVolume(cloudstackTestCase):
         )
         cls._cleanup.append(cls.custom_disk_offering)
 
-        template = get_suitable_test_template(
-            cls.apiclient,
-            cls.zone.id,
-            cls.services["ostype"],
-            cls.hypervisor
-        )
+        template = get_template(cls.apiclient, cls.zone.id)
         if template == FAILED:
-            assert False, "get_suitable_test_template() failed to return template with description %s" % cls.services["ostype"]
+            assert False, "get_template() failed to return template with description %s" % cls.services["ostype"]
 
         cls.services["domainid"] = cls.domain.id
         cls.services["zoneid"] = cls.zone.id
@@ -119,9 +113,10 @@ class TestCreateVolume(cloudstackTestCase):
             domainid=cls.domain.id
         )
         cls._cleanup.append(cls.account)
+        # the Debian 13 built-in template does not boot with the 128 MiB of the tiny offering
         cls.service_offering = ServiceOffering.create(
             cls.apiclient,
-            cls.services["service_offerings"]["tiny"]
+            cls.services["service_offerings"]["big"]
         )
         cls.virtual_machine = VirtualMachine.create(
             cls.apiclient,
@@ -259,6 +254,10 @@ class TestCreateVolume(cloudstackTestCase):
                 ret = checkVolumeSize(ssh_handle=ssh, volume_name=volume_name, size_to_verify=vol_sz)
             elif list_volume_response[0].hypervisor.lower() == "hyperv":
                 ret = checkVolumeSize(ssh_handle=ssh, volume_name="/dev/sdb", size_to_verify=vol_sz)
+            elif list_volume_response[0].hypervisor.lower() == "vmware":
+                volume_name = "/dev/sd" + chr(ord('a') + int(list_volume_response[0].deviceid))
+                self.debug(" Using VMware volume_name: %s" % (volume_name))
+                ret = checkVolumeSize(ssh_handle=ssh, volume_name=volume_name, size_to_verify=vol_sz)
             else:
                 ret = checkVolumeSize(ssh_handle=ssh, size_to_verify=vol_sz)
             self.debug(" Volume Size Expected %s  Actual :%s" % (vol_sz, ret[1]))
@@ -311,15 +310,9 @@ class TestVolumes(cloudstackTestCase):
         )
         cls._cleanup.append(cls.custom_resized_disk_offering)
 
-        cls.template = get_suitable_test_template(
-            cls.apiclient,
-            cls.zone.id,
-            cls.services["ostype"],
-            cls.hypervisor,
-            deploy_as_is=cls.hypervisor.lower() == "vmware"
-        )
+        cls.template = get_template(cls.apiclient, cls.zone.id)
         if cls.template == FAILED:
-            assert False, "get_suitable_test_template() failed to return template with description %s" % cls.services["ostype"]
+            assert False, "get_template() failed to return template with description %s" % cls.services["ostype"]
 
         cls.services["domainid"] = cls.domain.id
         cls.services["zoneid"] = cls.zone.id
@@ -335,9 +328,10 @@ class TestVolumes(cloudstackTestCase):
             domainid=cls.domain.id
         )
         cls._cleanup.append(cls.account)
+        # the Debian 13 built-in template does not boot with the 128 MiB of the tiny offering
         cls.service_offering = ServiceOffering.create(
             cls.apiclient,
-            cls.services["service_offerings"]["tiny"]
+            cls.services["service_offerings"]["big"]
         )
         cls._cleanup.append(cls.service_offering)
         cls.virtual_machine = VirtualMachine.create(
@@ -747,6 +741,8 @@ class TestVolumes(cloudstackTestCase):
                 "Check if the root volume resized appropriately"
             )
 
+        self.resize_root_volume()
+
         # start the vm if it is on xenserver
 
         if hosts[0].hypervisor == "XenServer":
@@ -978,12 +974,44 @@ class TestVolumes(cloudstackTestCase):
             "Check if the data volume resized appropriately"
         )
 
+        self.resize_root_volume()
+
         # start the vm if it is on xenserver
 
         if hosts[0].hypervisor == "XenServer":
             self.virtual_machine.start(self.apiClient)
             time.sleep(30)
         return
+
+    def resize_root_volume(self):
+        """Grow the VM's ROOT volume by one GB, on any primary storage type."""
+        root = self.wait_for_attributes_and_return_root_vol()
+        if root.hypervisor.lower() == "vmware":
+            # VMware root disks are linked clones of the template; CloudStack refuses to resize them
+            self.debug("Skipping ROOT volume (ID: %s) resize: not supported on VMware linked clones" % root.id)
+            return
+        new_size_gb = int(math.ceil(float(root.size) / (1024 ** 3))) + 1
+        pool = list_storage_pools(self.apiClient, id=root.storageid)[0]
+        expected_size_gb = new_size_gb
+        if pool.type.lower() == "powerflex":
+            expected_size_gb = int(math.ceil(new_size_gb / 8) * 8)
+        self.debug("Resize ROOT volume (ID: %s) to %d GB" % (root.id, new_size_gb))
+
+        cmd = resizeVolume.resizeVolumeCmd()
+        cmd.id = root.id
+        cmd.size = new_size_gb
+        self.apiClient.resizeVolume(cmd)
+
+        def root_resized():
+            vols = Volume.list(self.apiClient, id=root.id, listall=True)
+            if isinstance(vols, list) and len(vols) > 0:
+                vol = vols[0]
+                if int(vol.size) == expected_size_gb * (1024 ** 3) and vol.state == 'Ready':
+                    return True, vol
+            return False, None
+
+        res, _ = wait_until(5, 36, root_resized)
+        self.assertTrue(res, "Check if the ROOT volume resized appropriately")
 
     def wait_for_attributes_and_return_root_vol(self):
         def checkVolumeResponse():
@@ -1157,14 +1185,9 @@ class TestVolumeEncryption(cloudstackTestCase):
         cls.services["zoneid"] = cls.zone.id
 
         # Get template
-        template = get_suitable_test_template(
-            cls.apiclient,
-            cls.zone.id,
-            cls.services["ostype"],
-            cls.hypervisor
-        )
+        template = get_template(cls.apiclient, cls.zone.id)
         if template == FAILED:
-            assert False, "get_suitable_test_template() failed to return template with description %s" % cls.services["ostype"]
+            assert False, "get_template() failed to return template with description %s" % cls.services["ostype"]
 
         cls.services["template"] = template.id
         cls.services["diskname"] = cls.services["volume"]["diskname"]
@@ -1182,14 +1205,14 @@ class TestVolumeEncryption(cloudstackTestCase):
         # Create Service Offering
         cls.service_offering = ServiceOffering.create(
             cls.apiclient,
-            cls.services["service_offerings"]["small"]
+            cls.services["service_offerings"]["big"]
         )
         cls._cleanup.append(cls.service_offering)
 
         # Create Service Offering with encryptRoot true
         cls.service_offering_encrypt = ServiceOffering.create(
             cls.apiclient,
-            cls.services["service_offerings"]["small"],
+            cls.services["service_offerings"]["big"],
             name="Small Encrypted Instance",
             encryptroot=True,
             **encryption_tags

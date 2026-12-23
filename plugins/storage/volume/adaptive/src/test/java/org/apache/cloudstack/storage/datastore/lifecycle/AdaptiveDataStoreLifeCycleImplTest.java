@@ -1,4 +1,3 @@
-//
 // Licensed to the Apache Software Foundation (ASF) under one
 // or more contributor license agreements.  See the NOTICE file
 // distributed with this work for additional information
@@ -15,34 +14,23 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//
+package org.apache.cloudstack.storage.datastore.lifecycle;
 
-package org.apache.cloudstack.storage.command;
+import java.net.URL;
 
-import com.cloud.agent.api.Answer;
-import com.cloud.agent.api.to.DiskTO;
+import org.junit.Assert;
+import org.junit.Test;
 
-public final class DettachAnswer extends Answer {
-    private DiskTO disk;
+public class AdaptiveDataStoreLifeCycleImplTest {
 
-    public DettachAnswer() {
-        super(null);
+    @Test
+    public void getPortUsesSchemeDefaultWhenUrlHasNoPort() throws Exception {
+        Assert.assertEquals(443, AdaptiveDataStoreLifeCycleImpl.getPort(new URL("https://array/api?pod=p1")));
+        Assert.assertEquals(80, AdaptiveDataStoreLifeCycleImpl.getPort(new URL("http://array/api?pod=p1")));
     }
 
-    public DettachAnswer(DiskTO disk) {
-        super(null);
-        setDisk(disk);
-    }
-
-    public DettachAnswer(String errMsg) {
-        super(null, false, errMsg);
-    }
-
-    public DiskTO getDisk() {
-        return disk;
-    }
-
-    public void setDisk(DiskTO disk) {
-        this.disk = disk;
+    @Test
+    public void getPortKeepsExplicitPort() throws Exception {
+        Assert.assertEquals(8443, AdaptiveDataStoreLifeCycleImpl.getPort(new URL("https://array:8443/api?pod=p1")));
     }
 }
