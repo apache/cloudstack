@@ -97,7 +97,7 @@ public class Upgrade42300to2400Test {
 
         try (MockedStatic<DbUpgradeUtils> ignored = Mockito.mockStatic(DbUpgradeUtils.class);
              MockedConstruction<NetworkRateBackfill> ignoredBackfills = Mockito.mockConstruction(NetworkRateBackfill.class)) {
-            upgrade.performDataMigration(conn);
+            upgrade.restoreKmsWrappedKeysStillInUse(conn);
         }
 
         Mockito.verify(conn).prepareStatement(Mockito.startsWith("UPDATE `cloud`.`kms_wrapped_key` w SET w.removed = NULL"));

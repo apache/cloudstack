@@ -215,7 +215,7 @@ public class Upgrade42300to2400 extends DbUpgradeAbstractImpl implements DbUpgra
      * was migrated to or by snapshots of the volume. Restores such keys while the KEK they were wrapped with still
      * exists, and logs the ones that can't be recovered anymore.
      */
-    private void restoreKmsWrappedKeysStillInUse(Connection conn) {
+    protected void restoreKmsWrappedKeysStillInUse(Connection conn) {
         String lostKeysQuery = "SELECT w.uuid, v.uuid FROM `cloud`.`kms_wrapped_key` w"
                 + " JOIN `cloud`.`volumes` v ON v.kms_wrapped_key_id = w.id"
                 + " WHERE " + REMOVED_KMS_WRAPPED_KEY_IN_USE + " AND NOT " + KEK_VERSION_USABLE;
