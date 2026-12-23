@@ -42,6 +42,7 @@ import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.springframework.stereotype.Component;
 
 import com.cloud.dc.DataCenter;
@@ -365,6 +366,7 @@ public class NetworkACLServiceImpl extends ManagerBase implements NetworkACLServ
         networkACLItemVO.setDisplay(createNetworkACLCmd.isDisplay());
 
         validateNetworkACLItem(networkACLItemVO);
+        validatePortsAreUsableWithProtocol(protocol, sourcePortStart, sourcePortEnd);
         return _networkAclMgr.createNetworkACLItem(networkACLItemVO);
     }
 
@@ -619,7 +621,8 @@ public class NetworkACLServiceImpl extends ManagerBase implements NetworkACLServ
                 throw new InvalidParameterValueException("Invalid protocol number: " + protoNumber);
             }
         } else {
-            if (!supportedProtocolsForAclRules.contains(protocol.toLowerCase())) {
+            // one of the names, not just part of the string: "cp" or "dp,ic" must not pass
+            if (!NetUtils.isProtocolInList(supportedProtocolsForAclRules, protocol)) {
                 throw new InvalidParameterValueException(String.format("Invalid protocol [%s]. Expected one of: [%s]", protocol, supportedProtocolsForAclRules));
             }
         }
@@ -663,6 +666,7 @@ public class NetworkACLServiceImpl extends ManagerBase implements NetworkACLServ
      *  <li> Check if start port is valid using {@link NetUtils#isValidPort(int)};
      *  <li> Check if end port is valid using {@link NetUtils#isValidPort(int)};
      *  <li> Check if start port is bigger than end port;
+     *  <li> Check if the range is port 0 alone (0:0), which the virtual router cannot tell apart from a rule without ports;
      *  <li> Check if start and end ports were used with protocol 'all'
      *  </ul>
      *  All of the above cases will generate an {@link InvalidParameterValueException}.
@@ -684,10 +688,44 @@ public class NetworkACLServiceImpl extends ManagerBase implements NetworkACLServ
         if (sourcePortStart > sourcePortEnd) {
             throw new InvalidParameterValueException(String.format("Start port can't be bigger than end port [startport=%d,endport=%d]", sourcePortStart, sourcePortEnd));
         }
+        if (sourcePortStart == 0 && sourcePortEnd == 0) {
+            throw new InvalidParameterValueException("Port 0 alone is not a valid port range; omit start port and end port to match all ports");
+        }
         String protocol = networkACLItemVO.getProtocol();
         if ("all".equalsIgnoreCase(protocol)) {
             throw new InvalidParameterValueException("start port and end port must be null if protocol = 'all'");
         }
+    }
+
+    /**
+     * Ports are only applied to TCP and UDP, so they cannot be given with any other protocol number:
+     * the rule would be applied to the whole protocol, ignoring them.
+     */
+    protected void validatePortsAreUsableWithProtocol(String protocol, Integer sourcePortStart, Integer sourcePortEnd) {
+        if ((sourcePortStart == null && sourcePortEnd == null) || !StringUtils.isNumeric(protocol)) {
+            return;
+        }
+        int protoNumber = NumberUtils.toInt(protocol, -1);
+        if (protoNumber != NetUtils.TCP_PROTO_NUMBER && protoNumber != NetUtils.UDP_PROTO_NUMBER) {
+            throw new InvalidParameterValueException(String.format("Start and end port can only be given for TCP or UDP (protocol number %d or %d), not for protocol number [%s]",
+                    NetUtils.TCP_PROTO_NUMBER, NetUtils.UDP_PROTO_NUMBER, protocol));
+        }
+    }
+
+    /**
+     * On update the ports passed in the command are checked first. The ports a rule already carries are
+     * only used for any not passed, and only when the protocol is given too, so that a rule stored with
+     * ports on another protocol number can still be edited otherwise, while a protocol change cannot
+     * leave them on it.
+     */
+    protected void validatePortsAreUsableWithProtocolOnUpdate(UpdateNetworkACLItemCmd updateNetworkACLItemCmd, NetworkACLItemVO networkACLItemVo) {
+        Integer sourcePortStart = updateNetworkACLItemCmd.getSourcePortStart();
+        Integer sourcePortEnd = updateNetworkACLItemCmd.getSourcePortEnd();
+        if (StringUtils.isNotBlank(updateNetworkACLItemCmd.getProtocol())) {
+            sourcePortStart = ObjectUtils.defaultIfNull(sourcePortStart, networkACLItemVo.getSourcePortStart());
+            sourcePortEnd = ObjectUtils.defaultIfNull(sourcePortEnd, networkACLItemVo.getSourcePortEnd());
+        }
+        validatePortsAreUsableWithProtocol(networkACLItemVo.getProtocol(), sourcePortStart, sourcePortEnd);
     }
 
     @Override
@@ -876,6 +914,7 @@ public class NetworkACLServiceImpl extends ManagerBase implements NetworkACLServ
 
         transferDataToNetworkAclRulePojo(updateNetworkACLItemCmd, networkACLItemVo, acl);
         validateNetworkACLItem(networkACLItemVo);
+        validatePortsAreUsableWithProtocolOnUpdate(updateNetworkACLItemCmd, networkACLItemVo);
         return _networkAclMgr.updateNetworkACLItem(networkACLItemVo);
     }
 

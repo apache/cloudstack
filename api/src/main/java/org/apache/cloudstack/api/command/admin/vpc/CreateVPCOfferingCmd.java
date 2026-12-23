@@ -173,6 +173,14 @@ public class CreateVPCOfferingCmd extends BaseAsyncCreateCmd {
             description = "Data transfer rate in megabits per second allowed for a VPC's public gateway (internet-facing network), created with this offering. Use -1 for unlimited. If not specified, VPCs created with this offering use the zone level setting vpc.public.network.throttling.rate")
     private Integer publicNetworkRate;
 
+    @Parameter(name = ApiConstants.PUBLIC_MULTIQUEUE_NUMBER, type = CommandType.INTEGER, since = "24.0",
+            description = "Multiqueue number for the public NIC of VRs belonging to VPCs.")
+    private Integer publicMultiqueueNumber;
+
+    @Parameter(name = ApiConstants.PRIVATE_GATEWAY_MULTIQUEUE_NUMBER, type = CommandType.INTEGER, since = "24.0",
+            description = "Multiqueue number for the private gateway NIC of VRs belonging to VPCs.")
+    private Integer privateGatewayMultiqueueNumber;
+
 
     /////////////////////////////////////////////////////
     /////////////////// Accessors ///////////////////////
@@ -345,6 +353,14 @@ public class CreateVPCOfferingCmd extends BaseAsyncCreateCmd {
 
     public Integer getPublicNetworkRate() {
         return publicNetworkRate;
+    }
+
+    public Integer getPublicMultiqueueNumber() {
+        return publicMultiqueueNumber;
+    }
+
+    public Integer getPrivateGatewayMultiqueueNumber() {
+        return privateGatewayMultiqueueNumber;
     }
 
     @Override
