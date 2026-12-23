@@ -19,11 +19,14 @@
 package com.cloud.template;
 
 
+import com.cloud.domain.DomainVO;
+import com.cloud.domain.dao.DomainDao;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.ResourceAllocationException;
 import com.cloud.host.Status;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.hypervisor.HypervisorGuruManager;
+import com.cloud.projects.ProjectManager;
 import com.cloud.resourcelimit.CheckedReservation;
 import com.cloud.storage.DataStoreRole;
 import com.cloud.storage.GuestOSVO;
@@ -50,17 +53,23 @@ import com.cloud.user.AccountVO;
 import com.cloud.user.ResourceLimitService;
 import com.cloud.user.User;
 import com.cloud.user.UserData;
+import com.cloud.user.UserDataVO;
 import com.cloud.user.UserVO;
+import com.cloud.user.dao.UserDataDao;
+import com.cloud.utils.UriUtils;
 import com.cloud.utils.concurrency.NamedThreadFactory;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.dao.VMInstanceDao;
 import junit.framework.TestCase;
+
+import org.apache.cloudstack.api.command.user.iso.RegisterIsoCmd;
 import org.apache.cloudstack.api.command.user.template.CreateTemplateCmd;
 import org.apache.cloudstack.api.command.user.template.DeleteTemplateCmd;
 import org.apache.cloudstack.api.command.user.template.RegisterTemplateCmd;
 import org.apache.cloudstack.api.command.user.template.RegisterVnfTemplateCmd;
 import org.apache.cloudstack.api.command.user.template.UpdateTemplateCmd;
+import org.apache.cloudstack.api.command.user.template.UpdateTemplatePermissionsCmd;
 import org.apache.cloudstack.api.command.user.template.UpdateVnfTemplateCmd;
 import org.apache.cloudstack.api.command.user.userdata.LinkUserDataToTemplateCmd;
 import org.apache.cloudstack.context.CallContext;
@@ -81,11 +90,13 @@ import org.apache.cloudstack.storage.template.VnfTemplateManager;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
+import org.junit.Ignore;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedConstruction;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.Spy;
 import org.mockito.invocation.InvocationOnMock;
@@ -171,10 +182,22 @@ public class TemplateManagerImplTest extends TestCase {
     AccountManager _accountMgr;
 
     @Mock
+    ProjectManager _projectMgr;
+
+    @Mock
+    DomainDao _domainDao;
+
+    @Mock
     VnfTemplateManager vnfTemplateManager;
 
     @Mock
     HeuristicRuleHelper heuristicRuleHelperMock;
+
+    @Mock
+    private UserDataDao userDataDaoMock;
+
+    @Mock
+    private UserDataVO userDataMock;
 
     public class CustomThreadPoolExecutor extends ThreadPoolExecutor {
         AtomicInteger ai = new AtomicInteger(0);
@@ -218,6 +241,7 @@ public class TemplateManagerImplTest extends TestCase {
         templateManager.verifyTemplateId(1L);
     }
 
+    @Ignore
     public void testVerifyTemplateIdOfNonSystemTemplate() {
         templateManager.verifyTemplateId(1L);
     }
@@ -480,6 +504,8 @@ public class TemplateManagerImplTest extends TestCase {
         VMTemplateVO template = Mockito.mock(VMTemplateVO.class);
         when(vmTemplateDao.findById(anyLong())).thenReturn(template);
 
+        when(userDataDaoMock.findById(anyLong())).thenReturn(userDataMock);
+
         VirtualMachineTemplate resultTemplate = templateManager.linkUserDataToTemplate(cmd);
 
         Assert.assertEquals(template, resultTemplate);
@@ -581,6 +607,57 @@ public class TemplateManagerImplTest extends TestCase {
 
         templateManager.getImageStore(null, 1L, volumeVO);
         Mockito.verify(dataStoreManager, Mockito.times(0)).getImageStoreWithFreeCapacity(Mockito.anyLong());
+    }
+
+    private HypervisorTemplateAdapter mockHypervisorTemplateAdapter() {
+        HypervisorTemplateAdapter adapter = Mockito.mock(HypervisorTemplateAdapter.class);
+        when(adapter.getName()).thenReturn(TemplateAdapter.TemplateAdapterType.Hypervisor.getName());
+        templateManager.setTemplateAdapters(new ArrayList<>(List.of(adapter)));
+        return adapter;
+    }
+
+    @Test
+    public void testRegisterTemplateValidatesUrlBeforeProbingSize() {
+        RegisterTemplateCmd cmd = Mockito.mock(RegisterTemplateCmd.class);
+        when(cmd.getTemplateTag()).thenReturn(null);
+        when(cmd.isRoutingType()).thenReturn(null);
+        when(cmd.getUrl()).thenReturn("http://10.0.0.5/template.qcow2");
+        when(cmd.getFormat()).thenReturn("QCOW2");
+        when(cmd.getHypervisor()).thenReturn(Hypervisor.HypervisorType.KVM.toString());
+        when(cmd.isDirectDownload()).thenReturn(false);
+        when(cmd.getEntityOwnerId()).thenReturn(1L);
+        when(_accountMgr.getAccount(1L)).thenReturn(Mockito.mock(Account.class));
+
+        mockHypervisorTemplateAdapter();
+
+        try (MockedStatic<UriUtils> uriUtilsMock = Mockito.mockStatic(UriUtils.class)) {
+            uriUtilsMock.when(() -> UriUtils.validateUrl(any(), any(), Mockito.anyBoolean(), Mockito.anyBoolean()))
+                    .thenThrow(new IllegalArgumentException("Illegal host specified in URL."));
+
+            Assert.assertThrows(IllegalArgumentException.class, () -> templateManager.registerTemplate(cmd));
+
+            uriUtilsMock.verify(() -> UriUtils.getRemoteSize(any(), any()), Mockito.never());
+        }
+    }
+
+    @Test
+    public void testRegisterIsoValidatesUrlBeforeProbingSize() throws Exception {
+        RegisterIsoCmd cmd = Mockito.mock(RegisterIsoCmd.class);
+        when(cmd.getUrl()).thenReturn("http://10.0.0.5/image.iso");
+        when(cmd.isDirectDownload()).thenReturn(false);
+        when(cmd.getEntityOwnerId()).thenReturn(1L);
+        when(_accountMgr.getAccount(1L)).thenReturn(Mockito.mock(Account.class));
+
+        mockHypervisorTemplateAdapter();
+
+        try (MockedStatic<UriUtils> uriUtilsMock = Mockito.mockStatic(UriUtils.class)) {
+            uriUtilsMock.when(() -> UriUtils.validateUrl(any(), any(), Mockito.anyBoolean(), Mockito.anyBoolean()))
+                    .thenThrow(new IllegalArgumentException("Illegal host specified in URL."));
+
+            Assert.assertThrows(IllegalArgumentException.class, () -> templateManager.registerIso(cmd));
+
+            uriUtilsMock.verify(() -> UriUtils.getRemoteSize(any(), any()), Mockito.never());
+        }
     }
 
     @Test
@@ -694,6 +771,91 @@ public class TemplateManagerImplTest extends TestCase {
         templateManager.verifyHeuristicRulesForZone(vmTemplateVOMock, 1L);
 
         Mockito.verify(heuristicRuleHelperMock, Mockito.times(1)).getImageStoreIfThereIsHeuristicRule(1L, HeuristicType.ISO, vmTemplateVOMock);
+    }
+
+    private UpdateTemplatePermissionsCmd mockProjectTemplatePermissionsUpdate() {
+        UpdateTemplatePermissionsCmd cmd = mock(UpdateTemplatePermissionsCmd.class);
+        when(cmd.getId()).thenReturn(10L);
+        when(cmd.getAccountNames()).thenReturn(null);
+        when(cmd.getProjectIds()).thenReturn(null);
+        when(cmd.isFeatured()).thenReturn(null);
+        when(cmd.isPublic()).thenReturn(null);
+        when(cmd.isExtractable()).thenReturn(false);
+        when(cmd.getOperation()).thenReturn(null);
+
+        VMTemplateVO template = mock(VMTemplateVO.class);
+        when(template.getFormat()).thenReturn(Storage.ImageFormat.QCOW2);
+        when(template.getRemoved()).thenReturn(null);
+        when(template.getAccountId()).thenReturn(5L);
+        when(vmTemplateDao.findById(10L)).thenReturn(template);
+
+        Account projectOwnerAccount = mock(Account.class);
+        when(projectOwnerAccount.getType()).thenReturn(Account.Type.PROJECT);
+        when(_accountMgr.getAccount(5L)).thenReturn(projectOwnerAccount);
+        return cmd;
+    }
+
+    @Test
+    public void testUpdateTemplatePermissionsAllowsProjectAdminToActAsOwner() {
+        UpdateTemplatePermissionsCmd cmd = mockProjectTemplatePermissionsUpdate();
+        VMTemplateVO template = vmTemplateDao.findById(10L);
+        when(template.getId()).thenReturn(10L);
+        when(vmTemplateDao.createForUpdate()).thenReturn(mock(VMTemplateVO.class));
+        Account projectOwnerAccount = _accountMgr.getAccount(5L);
+        when(projectOwnerAccount.getDomainId()).thenReturn(1L);
+        when(_domainDao.findById(1L)).thenReturn(mock(DomainVO.class));
+        when(_projectMgr.canModifyProjectAccount(any(Account.class), any(User.class), eq(5L))).thenReturn(true);
+
+        boolean result = templateManager.updateTemplateOrIsoPermissions(cmd);
+
+        Assert.assertTrue("Project admin should be allowed to update permissions on a project-owned template", result);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testUpdateTemplatePermissionsRejectsProjectMemberThatIsNotProjectAdmin() {
+        UpdateTemplatePermissionsCmd cmd = mockProjectTemplatePermissionsUpdate();
+        when(_projectMgr.canModifyProjectAccount(any(Account.class), any(User.class), eq(5L))).thenReturn(false);
+
+        templateManager.updateTemplateOrIsoPermissions(cmd);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testUpdateTemplatePermissionsDoesNotConsultProjectRoleForNonProjectOwner() {
+        UpdateTemplatePermissionsCmd cmd = mockProjectTemplatePermissionsUpdate();
+        Account ownerAccount = _accountMgr.getAccount(5L);
+        when(ownerAccount.getType()).thenReturn(Account.Type.NORMAL);
+
+        try {
+            templateManager.updateTemplateOrIsoPermissions(cmd);
+        } finally {
+            Mockito.verify(_projectMgr, Mockito.never()).canModifyProjectAccount(any(Account.class), any(User.class), anyLong());
+        }
+    }
+
+    @Test
+    public void testUpdateTemplatePermissionsOwnerDoesNotConsultProjectRole() {
+        UpdateTemplatePermissionsCmd cmd = mockProjectTemplatePermissionsUpdate();
+        long callerId = CallContext.current().getCallingAccount().getId();
+        VMTemplateVO template = vmTemplateDao.findById(10L);
+        when(template.getAccountId()).thenReturn(callerId);
+        when(_accountMgr.getAccount(callerId)).thenReturn(mock(Account.class));
+        when(vmTemplateDao.createForUpdate()).thenReturn(mock(VMTemplateVO.class));
+
+        Assert.assertTrue(templateManager.updateTemplateOrIsoPermissions(cmd));
+        Mockito.verify(_projectMgr, Mockito.never()).canModifyProjectAccount(any(Account.class), any(User.class), anyLong());
+    }
+
+    @Test
+    public void testUpdateTemplatePermissionsAdminDoesNotConsultProjectRole() {
+        UpdateTemplatePermissionsCmd cmd = mockProjectTemplatePermissionsUpdate();
+        when(_accountMgr.isAdmin(anyLong())).thenReturn(true);
+        when(vmTemplateDao.createForUpdate()).thenReturn(mock(VMTemplateVO.class));
+        Account projectOwnerAccount = _accountMgr.getAccount(5L);
+        when(projectOwnerAccount.getDomainId()).thenReturn(1L);
+        when(_domainDao.findById(1L)).thenReturn(mock(DomainVO.class));
+
+        Assert.assertTrue(templateManager.updateTemplateOrIsoPermissions(cmd));
+        Mockito.verify(_projectMgr, Mockito.never()).canModifyProjectAccount(any(Account.class), any(User.class), anyLong());
     }
 
     @Test
