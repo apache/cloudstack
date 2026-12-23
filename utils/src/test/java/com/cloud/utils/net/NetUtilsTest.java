@@ -351,6 +351,12 @@ public class NetUtilsTest {
     }
 
     @Test
+    public void testIsSameIpRangeWithDifferentNetworkAddresses() {
+        assertFalse(NetUtils.isSameIpRange("10.0.0.0/24", "192.168.0.0/24"));
+        assertFalse(NetUtils.isSameIpRange("10.0.144.0/20", "10.0.160.0/20"));
+    }
+
+    @Test
     public void testGenerateMacOnIncrease() {
         String mac = "06:01:23:00:45:67";
         assertEquals("06:01:25:00:45:67", NetUtils.generateMacOnIncrease(mac, 2));
