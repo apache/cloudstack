@@ -186,13 +186,20 @@
             </a-form-item>
           </a-col>
         </a-row>
-        <a-form-item v-if="selectedNetworkOfferingSupportsSourceNat && !isNsxNetwork" name="sourcenatipaddress" ref="sourcenatipaddress">
+        <a-form-item v-if="selectedZone.id && selectedNetworkOfferingSupportsSourceNat && !isNsxNetwork" name="sourcenatipaddress" ref="sourcenatipaddress">
           <template #label>
             <tooltip-label :title="$t('label.routerip')" :tooltip="apiParams.sourcenatipaddress?.description"/>
           </template>
-          <a-input
+          <infinite-scroll-select
             v-model:value="form.sourcenatipaddress"
-            :placeholder="apiParams.sourcenatipaddress?.description"/>
+            api="listPublicIpAddresses"
+            :apiParams="publicIpApiParams"
+            resourceType="publicipaddress"
+            optionValueKey="ipaddress"
+            optionLabelKey="ipaddress"
+            :showIcon="false"
+            :allowClear="true"
+            :placeholder="apiParams.sourcenatipaddress?.description" />
         </a-form-item>
         <a-form-item name="start" ref="start">
           <template #label>
@@ -214,11 +221,13 @@ import { api } from '@/api'
 import { isAdmin, isAdminOrDomainAdmin } from '@/role'
 import ResourceIcon from '@/components/view/ResourceIcon'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
+import InfiniteScrollSelect from '@/components/widgets/InfiniteScrollSelect'
 import OwnershipSelection from '@/views/compute/wizard/OwnershipSelection.vue'
 
 export default {
   name: 'CreateVpc',
   components: {
+    InfiniteScrollSelect,
     OwnershipSelection,
     ResourceIcon,
     TooltipLabel
@@ -259,6 +268,13 @@ export default {
         return dnsServices && dnsServices.length === 1
       }
       return false
+    },
+    publicIpApiParams () {
+      return {
+        zoneid: this.selectedZone.id,
+        forvirtualnetwork: true,
+        allocatedonly: false
+      }
     },
     selectedNetworkOfferingSupportsSourceNat () {
       if (this.selectedVpcOffering) {
@@ -331,6 +347,7 @@ export default {
           this.publicMtuMax = zone?.routerpublicinterfacemaxmtu || 1500
           this.isNsxNetwork = zone?.isnsxenabled || false
           this.selectedZone = zone
+          this.form.sourcenatipaddress = undefined
         }
       }
       this.fetchOfferings()
