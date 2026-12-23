@@ -857,6 +857,36 @@ public class DeploymentPlanningManagerImplTest {
         verify(vol, never()).setPoolId(null);
     }
 
+    @Test
+    public void testFindSuitablePoolsReusesPoolWhenPlanSpecifiesPool() {
+        VolumeVO vol = Mockito.spy(new VolumeVO("root", dataCenterId, podId, 1L, 1L, instanceId, "folder", "path",
+                Storage.ProvisioningType.THIN, (long) 10 << 30, Volume.Type.ROOT));
+        Mockito.when(vol.getId()).thenReturn(1L);
+        vol.setState(Volume.State.Ready);
+        vol.setPoolId(1L);
+
+        PrimaryDataStore pool = Mockito.mock(PrimaryDataStore.class);
+        Mockito.when(pool.getId()).thenReturn(1L);
+        Mockito.when(pool.isInMaintenance()).thenReturn(false);
+        Mockito.when(pool.getDataCenterId()).thenReturn(dataCenterId);
+        Mockito.when(pool.getPodId()).thenReturn(podId);
+        Mockito.when(pool.getClusterId()).thenReturn(clusterId);
+
+        DataCenterDeployment plan = new DataCenterDeployment(dataCenterId, podId, clusterId, null, 1L, null);
+
+        Mockito.when(vmProfile.getId()).thenReturn(1L);
+        Mockito.when(volDao.findUsableVolumesForInstance(1L)).thenReturn(Arrays.asList(vol));
+        Mockito.when(volDao.findByInstanceAndType(1L, Volume.Type.ROOT)).thenReturn(Arrays.asList(vol));
+        Mockito.when(_dataStoreManager.getPrimaryDataStore(vol.getPoolId())).thenReturn((DataStore) pool);
+        Mockito.when(avoids.shouldAvoid(pool)).thenReturn(Boolean.FALSE);
+
+        Pair<Map<Volume, List<StoragePool>>, List<Volume>> result = _dpm.findSuitablePoolsForVolumes(vmProfile, plan, avoids, 10);
+
+        assertTrue(result.first().containsKey(vol));
+        assertTrue(result.first().get(vol).contains(pool));
+        assertTrue(result.second().contains(vol));
+    }
+
     // This is so ugly but everything is so intertwined...
     private DeploymentClusterPlanner setupMocksForPlanDeploymentHostTests(HostVO host, VolumeVO vol1) {
         long diskOfferingId = 345L;

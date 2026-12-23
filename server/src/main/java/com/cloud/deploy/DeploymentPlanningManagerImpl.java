@@ -1763,8 +1763,8 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
             logger.debug("Checking suitable pools for volume [{}, {}] of VM [{}].", toBeCreated, toBeCreated.getVolumeType().name(), vmProfile);
             // If the plan specifies a poolId, prefer the existing pool if it is still suitable;
             // otherwise fall through to the allocator so the VM can still start.
-            if (plan.getPoolId() != null || (toBeCreated.getPoolId() != null &&
-                    (toBeCreated.getState() == Volume.State.Ready || toBeCreated.getState() == Volume.State.Allocated)) &&
+            if ((plan.getPoolId() != null || (toBeCreated.getPoolId() != null &&
+                    (toBeCreated.getState() == Volume.State.Ready || toBeCreated.getState() == Volume.State.Allocated))) &&
                     checkIfPoolCanBeReused(vmProfile, plan, avoid, suitableVolumeStoragePools, readyAndReusedVolumes, toBeCreated)) {
                 continue;
             }
