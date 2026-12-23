@@ -240,3 +240,11 @@ repos:
         name: validate dependabot config
         description: ensures the dependabot config file is valid
         files: ^\.github/dependabot\.ya?ml$
+  - repo: https://github.com/editorconfig-checker/editorconfig-checker.python
+    rev: e8b4e28241a9ae8296ba6e4a491b5da4eda73283 # frozen: 3.11.1
+    hooks:
+      - id: editorconfig-checker
+        name: run editorconfig-checker
+        description: a tool to verify that your files are in harmony with your .editorconfig
+        exclude: \.vhd$|cloud-ipallocator\.rc$|freerdp-debug-log\.txt$|^(client|cloud-cli|debian|engine|framework|plugins|python|scripts|setup|systemvm|test|tools|ui|usage)
+        alias: ec

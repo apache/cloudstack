@@ -18,12 +18,12 @@
 module cloudstack-agent 1.0;
 
 require {
-	type nfs_t;
-	type system_conf_t;
-	type mount_t;
-	type qemu_t;
-	class file unlink;
-	class filesystem getattr;
+    type nfs_t;
+    type system_conf_t;
+    type mount_t;
+    type qemu_t;
+    class file unlink;
+    class filesystem getattr;
 }
 
 #============= mount_t ==============
