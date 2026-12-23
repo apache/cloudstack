@@ -32,7 +32,9 @@ import org.apache.cloudstack.api.response.NetworkResponse;
 import org.apache.cloudstack.api.response.ProjectResponse;
 import org.apache.cloudstack.api.response.SecurityGroupResponse;
 import org.apache.cloudstack.api.response.UserVmResponse;
+import org.apache.cloudstack.context.CallContext;
 
+import com.cloud.configuration.ConfigurationService;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.user.Account;
 import com.cloud.uservm.UserVm;
@@ -93,6 +95,15 @@ public class AssignVMCmd extends BaseCmd  {
         return virtualMachineId;
     }
 
+    private boolean isErrorDetailExposedToCaller() {
+        Account caller = CallContext.current().getCallingAccount();
+        return (caller != null && caller.getType() == Account.Type.ADMIN) || Boolean.TRUE.equals(ConfigurationService.EXPOSE_ERRORS_TO_USER.value());
+    }
+
+    private String getVmUUID() {
+        return _uuidMgr.getUuid(VirtualMachine.class, getVmId());
+    }
+
     public String getAccountName() {
         return accountName;
     }
@@ -126,8 +137,12 @@ public class AssignVMCmd extends BaseCmd  {
             setResponseObject(response);
         } catch (Exception e) {
             ApiErrorCode errorCode = e instanceof InvalidParameterValueException ? ApiErrorCode.PARAM_ERROR : ApiErrorCode.INTERNAL_ERROR;
-            String msg = String.format("Failed to move Instance due to [%s].", getVmId());
+            String vmUuid = getVmUUID();
+            String msg = String.format("Failed to move Instance [%s].", vmUuid);
             logger.error(msg, e);
+            if (e instanceof InvalidParameterValueException && isErrorDetailExposedToCaller()) {
+                msg = String.format("Failed to move Instance [%s]: %s", vmUuid, e.getMessage());
+            }
             throw new ServerApiException(errorCode, msg);
         }
     }
