@@ -43,6 +43,7 @@ import javax.naming.ConfigurationException;
 import org.apache.cloudstack.alert.AlertService;
 import org.apache.cloudstack.annotation.AnnotationService;
 import org.apache.cloudstack.annotation.dao.AnnotationDao;
+import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.command.admin.cluster.AddClusterCmd;
 import org.apache.cloudstack.api.command.admin.cluster.DeleteClusterCmd;
@@ -1722,15 +1723,33 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
         logger.debug("Unable to migrate / fix errors for {} VM(s) from host {}", errorVms.size(), host);
         _haMgr.cancelScheduledMigrations(host);
         configureVncAccessForKVMHostFailedMigrations(host, errorVms);
-        resourceStateTransitTo(host, ResourceState.Event.UnableToMaintain, _nodeId);
+        // with multiple management servers only the one whose state update succeeds records the event
+        if (resourceStateTransitTo(host, ResourceState.Event.UnableToMaintain, _nodeId)) {
+            emitMaintenanceErrorEvent(host, String.format("failed to put host %s into maintenance due to running VMs that could not be migrated or VMs in error state", host));
+        }
         return false;
     }
 
+    /**
+     * Set host into ErrorInPrepareForMaintenance state. The agent monitor calls this on every check while the errors
+     * persist, so the error event is only emitted when the host enters this state, and only by the management server
+     * whose state update succeeded.
+     */
     protected boolean setHostIntoErrorInPrepareForMaintenance(HostVO host, List<VMInstanceVO> errorVms) throws NoTransitionException {
         logger.debug("Host {} entering in PrepareForMaintenanceWithErrors state", host);
+        final boolean alreadyInErrorState = host.getResourceState() == ResourceState.ErrorInPrepareForMaintenance;
         configureVncAccessForKVMHostFailedMigrations(host, errorVms);
-        resourceStateTransitTo(host, ResourceState.Event.UnableToMigrate, _nodeId);
+        if (resourceStateTransitTo(host, ResourceState.Event.UnableToMigrate, _nodeId) && !alreadyInErrorState) {
+            emitMaintenanceErrorEvent(host, String.format("failed to prepare host %s for maintenance due to migration or VM state errors", host));
+        }
         return false;
+    }
+
+    private void emitMaintenanceErrorEvent(HostVO host, String description) {
+        final CallContext context = CallContext.current();
+        ActionEventUtils.onCompletedActionEvent(context.getCallingUserId(), context.getCallingAccountId(),
+                EventVO.LEVEL_ERROR, EventTypes.EVENT_MAINTENANCE_PREPARE_ERROR, description, host.getId(),
+                ApiCommandResourceType.Host.toString(), 0);
     }
 
     protected boolean setHostIntoPrepareForMaintenanceAfterErrorsFixed(HostVO host) throws NoTransitionException {
@@ -1785,6 +1804,8 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
 
         // Step 2: Gather relevant VMs' states on the host and then based on them we can determine if
         final List<VMInstanceVO> failedMigrations = new ArrayList<>(_vmDao.listNonMigratingVmsByHostEqualsLastHost(hostId));
+        // VMs whose migration is queued but not attempted yet have not failed to migrate
+        failedMigrations.removeIf(vm -> _haMgr.hasUnattemptedMigrationWork(vm.getId()));
         final List<VMInstanceVO> errorVms = new ArrayList<>(_vmDao.findByHostInStates(hostId, State.Unknown, State.Error));
         final boolean hasRunningVms = CollectionUtils.isNotEmpty(_vmDao.findByHostInStates(hostId, State.Running));
         final boolean hasFailedMigrations = CollectionUtils.isNotEmpty(failedMigrations);
