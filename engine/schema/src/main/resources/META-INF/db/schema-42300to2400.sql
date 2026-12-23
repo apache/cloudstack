@@ -534,5 +534,8 @@ CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (10, 'Ubuntu 24.04 LTS', 'VMware', '8.0
 CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (10, 'Ubuntu 24.04 LTS', 'VMware', '8.0.2', 'ubuntu64Guest');
 CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (10, 'Ubuntu 24.04 LTS', 'VMware', '8.0.3', 'ubuntu64Guest');
 
--- Add XenServer 8.2.0 mapping for Debian GNU/Linux 11 (64-bit)
-CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (2, 'Debian GNU/Linux 11 (64-bit)', 'XenServer', '8.2.0', 'Debian Bullseye 11');
+-- Add XenServer 8.2.0 mapping for Debian GNU/Linux 10 (64-bit); the host provides the Debian Buster 10 template
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (2, 'Debian GNU/Linux 10 (64-bit)', 'XenServer', '8.2.0', 'Debian Buster 10');
+
+-- Set previous guest os for Debian 11 (the XenServer 8.2.0 host has no Debian Bullseye 11 template)
+CALL `cloud`.`SET_GUEST_OS_PREVIOUS_GUEST_OS` ('Debian GNU/Linux 11 (64-bit)', 'Debian GNU/Linux 10 (64-bit)');
