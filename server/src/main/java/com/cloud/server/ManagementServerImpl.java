@@ -37,6 +37,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import javax.crypto.Mac;
@@ -849,6 +850,7 @@ import com.cloud.vm.dao.UserVmDetailsDao;
 import com.cloud.vm.dao.VMInstanceDao;
 
 public class ManagementServerImpl extends ManagerBase implements ManagementServer, Configurable {
+    private static final Pattern SSH_KEYPAIR_NAME_PATTERN = Pattern.compile("[\\p{L}\\p{N}._@+-]++(?: [\\p{L}\\p{N}._@+-]++)*+");
     protected StateMachine2<State, VirtualMachine.Event, VirtualMachine> _stateMachine;
 
     static final String FOR_SYSTEMVMS = "forsystemvms";
@@ -4812,10 +4814,7 @@ public class ManagementServerImpl extends ManagerBase implements ManagementServe
         final Long projectId = cmd.getProjectId();
 
         final String name = cmd.getName();
-
-        if (StringUtils.isBlank(name)) {
-            throw new InvalidParameterValueException("Please specify a valid name for the key pair. The key name can't be empty");
-        }
+        validateSSHKeyPairName(name);
 
         final Account owner = _accountMgr.finalizeOwner(caller, accountName, domainId, projectId);
 
@@ -4916,6 +4915,7 @@ public class ManagementServerImpl extends ManagerBase implements ManagementServe
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_REGISTER_SSH_KEYPAIR, eventDescription = "Registering SSH keypair", async = true)
     public SSHKeyPair registerSSHKeyPair(final RegisterSSHKeyPairCmd cmd) {
+        validateSSHKeyPairName(cmd.getName());
         final Account owner = getOwner(cmd);
         checkForKeyByName(cmd, owner);
         checkForKeyByPublicKey(cmd, owner);
@@ -5053,6 +5053,26 @@ public class ManagementServerImpl extends ManagerBase implements ManagementServe
         final UserDataVO userData = userDataDao.findByName(owner.getAccountId(), owner.getDomainId(), cmd.getName());
         if (userData != null) {
             throw new InvalidParameterValueException(String.format("A userdata with name %s already exists for this account.", cmd.getName()));
+        }
+    }
+
+    /**
+     * Rejects SSH key pair names that cannot be used safely. Key pairs are referenced by name, and the
+     * {@code keypairs} list parameter of deployVirtualMachine and resetSSHKeyForVirtualMachine as well as
+     * the {@code keypairs} field of the VM response are comma separated, so a name containing a comma
+     * cannot be referenced unambiguously. Only letters, digits and the characters {@code . _ - @ +} are
+     * allowed, with single spaces between words.
+     *
+     * @param name the requested key pair name
+     * @throws InvalidParameterValueException if the name is blank or contains a character that is not allowed
+     */
+    protected void validateSSHKeyPairName(final String name) throws InvalidParameterValueException {
+        if (StringUtils.isBlank(name)) {
+            throw new InvalidParameterValueException("Please specify a valid name for the key pair. The key name can't be empty");
+        }
+        if (!SSH_KEYPAIR_NAME_PATTERN.matcher(name).matches()) {
+            throw new InvalidParameterValueException(String.format("Invalid key pair name '%s'. The name may only contain letters, digits, "
+                    + "the characters '.', '_', '-', '@' and '+', and single spaces between words.", name));
         }
     }
 
