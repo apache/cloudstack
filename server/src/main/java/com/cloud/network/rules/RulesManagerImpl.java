@@ -1577,6 +1577,12 @@ public class RulesManagerImpl extends ManagerBase implements RulesManager, Rules
         for (NicNetworkMapVO association : _nicNetworkMapDao.listByNicId(nic.getId())) {
             result.addAll(listRulesForNicIpInNetwork(nic.getInstanceId(), association.getNetworkId(), association.getIp4Address()));
         }
+        // secondary ips keep the network they were allocated in, which need not be the nic's primary any more
+        for (NicSecondaryIpVO secondaryIp : _nicSecondaryDao.listByNicId(nic.getId())) {
+            if (secondaryIp.getIp4Address() != null) {
+                result.addAll(listRulesForNicIpInNetwork(nic.getInstanceId(), secondaryIp.getNetworkId(), secondaryIp.getIp4Address()));
+            }
+        }
         return result;
     }
 

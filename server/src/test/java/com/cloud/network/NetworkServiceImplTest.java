@@ -118,6 +118,8 @@ import com.cloud.network.router.NetworkHelper;
 import com.cloud.network.vo.PublicIpQuarantineVO;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.dao.NicNetworkMapDao;
+import com.cloud.vm.dao.NicSecondaryIpDao;
+import com.cloud.vm.dao.NicSecondaryIpVO;
 import com.cloud.vm.dao.NicNetworkMapVO;
 import com.cloud.vm.dao.UserVmDao;
 import com.cloud.vm.snapshot.VMSnapshotVO;
@@ -267,6 +269,9 @@ public class NetworkServiceImplTest {
     private DomainVO domainVOMock;
     @InjectMocks
     NetworkServiceImpl service;
+
+    @Mock
+    NicSecondaryIpDao nicSecondaryIpDao;
 
     @Mock
     DomainDao domainDaoMock;
@@ -2291,6 +2296,35 @@ public class NetworkServiceImplTest {
         Mockito.when(ipAddressDao.findByAssociatedVmIdAndVmIp(5L, "10.3.1.25")).thenReturn(staticNatIp);
 
         service.disassociateNetworkFromNic(mockDisassociateCmd(11L, 206L));
+    }
+
+    private void mockStoppedVmWithSecondaryIpInNetwork(long secondaryIpNetworkId) {
+        NicVO nic = mockNic(11L, 5L, 205L, true);
+        Mockito.when(nicDao.findById(11L)).thenReturn(nic);
+        UserVmVO vm = mockVm(VirtualMachine.State.Stopped, null);
+        Mockito.when(userVmDao.findById(5L)).thenReturn(vm);
+        Mockito.when(nicNetworkMapDao.findByNicIdAndNetworkId(11L, 206L)).thenReturn(new NicNetworkMapVO(11L, 206L, "10.1.1.50", null));
+        NicSecondaryIpVO secondaryIp = Mockito.mock(NicSecondaryIpVO.class);
+        Mockito.when(secondaryIp.getNetworkId()).thenReturn(secondaryIpNetworkId);
+        Mockito.when(nicSecondaryIpDao.listByNicId(11L)).thenReturn(Collections.singletonList(secondaryIp));
+    }
+
+    @Test
+    public void disassociateNetworkFromNicFailsWhenNicHasSecondaryIpInTheNetwork() throws Exception {
+        mockStoppedVmWithSecondaryIpInNetwork(206L);
+
+        Assert.assertThrows(InvalidParameterValueException.class, () -> service.disassociateNetworkFromNic(mockDisassociateCmd(11L, 206L)));
+
+        Mockito.verify(nicNetworkMapDao, Mockito.never()).remove(Mockito.anyLong());
+    }
+
+    @Test
+    public void disassociateNetworkFromNicIgnoresSecondaryIpsOfOtherNetworks() throws Exception {
+        mockStoppedVmWithSecondaryIpInNetwork(205L);
+
+        service.disassociateNetworkFromNic(mockDisassociateCmd(11L, 206L));
+
+        Mockito.verify(nicNetworkMapDao).remove(Mockito.anyLong());
     }
 
     @Test

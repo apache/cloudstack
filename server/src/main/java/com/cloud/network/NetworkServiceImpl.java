@@ -991,6 +991,14 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
         }
     }
 
+    // a former primary network can still hold secondary ips, which would be stranded with their rules
+    private void checkNoSecondaryIpsInNetwork(NicVO nic, long networkId) {
+        if (_nicSecondaryIpDao.listByNicId(nic.getId()).stream().anyMatch(secondaryIp -> secondaryIp.getNetworkId() == networkId)) {
+            throw new InvalidParameterValueException(String.format(
+                    "Can't disassociate the network, nic %s still has secondary IPs in it; release them first", nic.getUuid()));
+        }
+    }
+
     /**
      * Rejects disassociating a trunk nic's network while an active PF/Static NAT/LB rule still targets the
      * association's allocated ip - mirrors the equivalent guard in releaseSecondaryIpFromNic for secondary ips.
@@ -1140,6 +1148,7 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
                     throw new InvalidParameterValueException(String.format("Nic %s is not associated with network %s", nic.getUuid(), cmd.getResourceUuid(ApiConstants.NETWORK_ID)));
                 }
                 checkNoActiveRulesOnAssociation(vm.getId(), targetNetworkId, association.getIp4Address());
+                checkNoSecondaryIpsInNetwork(nic, targetNetworkId);
 
                 boolean vmRunning = vm.getState() == VirtualMachine.State.Running;
                 if (vmRunning) {
