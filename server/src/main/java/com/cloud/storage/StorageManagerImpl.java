@@ -2923,7 +2923,7 @@ public class StorageManagerImpl extends ManagerBase implements StorageManager, C
         }
 
         if (CollectionUtils.isNotEmpty(storagePoolAccessGroups)) {
-            logger.debug("Storage access groups on the storage pool {} are {}", host, storagePoolAccessGroups);
+            logger.debug("Storage access groups on the storage pool {} are {}", pool, storagePoolAccessGroups);
         }
 
         List<String> hostTagList = Arrays.asList(hostStorageAccessGroups);
