@@ -91,6 +91,7 @@ import org.apache.cloudstack.engine.orchestration.service.VolumeOrchestrationSer
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.framework.jobs.AsyncJob;
 import org.apache.cloudstack.framework.jobs.AsyncJobManager;
+import org.apache.cloudstack.jobs.JobInfo;
 import org.apache.cloudstack.framework.jobs.dao.AsyncJobDao;
 import org.apache.cloudstack.resourcedetail.SnapshotPolicyDetailVO;
 import org.apache.cloudstack.resourcedetail.dao.DiskOfferingDetailsDao;
@@ -1014,8 +1015,7 @@ public class ApiDBUtils {
         if (domainId == Domain.ROOT_DOMAIN) {
             return Resource.RESOURCE_UNLIMITED;
         }
-        //--If limit doesn't have a value then fetch default limit from the configs
-        return (limit == null) ? s_resourceLimitMgr.findDefaultResourceLimitForDomain(resourceType) : limit;
+        return (limit == null) ? findCorrectResourceLimitForDomain(resourceType, domainId) : limit;
     }
 
     public static long getResourceCount(ResourceType type, long accountId) {
@@ -2198,7 +2198,11 @@ public class ApiDBUtils {
     }
 
     public static AsyncJobResponse newAsyncJobResponse(AsyncJobJoinVO ve) {
-        return s_jobJoinDao.newAsyncJobResponse(ve);
+        final AsyncJobResponse response = s_jobJoinDao.newAsyncJobResponse(ve);
+        if (!response.getCancellable() && ve.getStatus() == JobInfo.Status.IN_PROGRESS.value() && s_asyncMgr.hasOnlyQueuedWork(ve.getId())) {
+            response.setCancellable(true);
+        }
+        return response;
     }
 
     public static AsyncJobJoinVO newAsyncJobView(AsyncJob e) {
