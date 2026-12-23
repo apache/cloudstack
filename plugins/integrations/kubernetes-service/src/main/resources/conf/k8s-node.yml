@@ -321,9 +321,14 @@ write_files:
         auth_table="plugins.'io.containerd.cri.v1.images'.registry.configs.'${host}'.auth"
       fi
       chmod 600 "$config"
-      if ! grep -qF -e ".configs.\"${host}\".auth]" -e ".configs.'${host}'.auth]" "$config"; then
-        printf '\n[%s]\n  auth = "%s"\n' "$auth_table" "{{registry.token}}" >> "$config"
-      fi
+      # Replace any auth table for this registry, such as one from the template or from a cluster the VM was in before
+      config_new=$(mktemp)
+      AUTH_V2=".configs.\"${host}\".auth]" AUTH_V3=".configs.'${host}'.auth]" awk '
+        /^[ \t]*\[/ { skip = index($0, ENVIRON["AUTH_V2"]) || index($0, ENVIRON["AUTH_V3"]) }
+        !skip' "$config" > "$config_new"
+      printf '\n[%s]\n  auth = "%s"\n' "$auth_table" "{{registry.token}}" >> "$config_new"
+      cat "$config_new" > "$config"
+      rm -f "$config_new"
 
       echo "Restarting containerd service"
       systemctl daemon-reload
