@@ -24,6 +24,8 @@ import com.cloud.host.Status;
 import com.cloud.host.dao.HostDao;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.resource.ResourceManager;
+import com.cloud.storage.StoragePoolHostVO;
+import com.cloud.storage.dao.StoragePoolHostDao;
 import com.cloud.utils.component.AdapterBase;
 
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreDriver;
@@ -37,7 +39,6 @@ import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 
 import javax.inject.Inject;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -50,6 +51,8 @@ public class KVMInvestigator extends AdapterBase implements Investigator {
     private ResourceManager _resourceMgr;
     @Inject
     private PrimaryDataStoreDao _storagePoolDao;
+    @Inject
+    private StoragePoolHostDao storagePoolHostDao;
     @Inject
     private HAManager haManager;
     @Inject
@@ -123,8 +126,9 @@ public class KVMInvestigator extends AdapterBase implements Investigator {
 
     /**
      * Management-side liveness for a host on managed block storage (e.g. Pure FlashArray/FiberChannel): ask each
-     * array-checkable pool's driver whether the host is still writing to the array, evaluating the host's cluster
-     * and zone-wide pools together.
+     * array-checkable pool's driver whether the host is still writing to the array, evaluating every storage pool
+     * the host is connected to (regardless of pool status), so a pool that still has running VMs is counted as
+     * storage the host could be alive on.
      *
      * The verdict is conservative so a live host is never fenced on incomplete evidence:
      *  - any array pool shows write activity => alive (TRUE);
@@ -136,21 +140,20 @@ public class KVMInvestigator extends AdapterBase implements Investigator {
     private Boolean getManagedStorageHostLiveness(Host host) {
         long activityWindowInSeconds = getActivityCheckWindowInSeconds(host);
 
-        List<StoragePoolVO> pools = new ArrayList<>();
-        List<StoragePoolVO> clusterPools = _storagePoolDao.findPoolsInClusters(Collections.singletonList(host.getClusterId()), null);
-        List<StoragePoolVO> zonePools = _storagePoolDao.findZoneWideStoragePoolsByHypervisor(host.getDataCenterId(), host.getHypervisorType());
-        if (clusterPools != null) {
-            pools.addAll(clusterPools);
-        }
-        if (zonePools != null) {
-            pools.addAll(zonePools);
+        List<StoragePoolHostVO> poolHostRefs = storagePoolHostDao.listByHostId(host.getId());
+        if (poolHostRefs == null) {
+            return null;
         }
 
         boolean anyArrayInactive = false;
         boolean anyArrayUnknown = false;
         boolean anyOtherStorage = false;
 
-        for (StoragePoolVO pool : pools) {
+        for (StoragePoolHostVO poolHostRef : poolHostRefs) {
+            StoragePoolVO pool = _storagePoolDao.findById(poolHostRef.getPoolId());
+            if (pool == null) {
+                continue;
+            }
             PrimaryDataStoreDriver driver = getPrimaryStoreDriver(pool);
             if (driver != null && pool.isManaged() && driver.supportsHostStorageActivityCheck()) {
                 Boolean active = driver.isHostActiveOnStorage(host, pool, activityWindowInSeconds);
