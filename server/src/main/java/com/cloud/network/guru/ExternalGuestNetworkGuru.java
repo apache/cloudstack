@@ -270,8 +270,8 @@ public class ExternalGuestNetworkGuru extends GuestNetworkGuru {
         }
 
         if (vm.getType() == VirtualMachine.Type.DomainRouter) {
-            boolean isPublicNetwork = _networkModel.isProviderSupportServiceInNetwork(config.getId(), Service.SourceNat, Provider.VirtualRouter)
-                    || _networkModel.isProviderSupportServiceInNetwork(config.getId(), Service.SourceNat, Provider.VPCVirtualRouter);
+            boolean isPublicNetwork = _networkModel.isAnyServiceSupportedInNetwork(config.getId(), Provider.VirtualRouter, Service.SourceNat, Service.Gateway)
+                    || _networkModel.isAnyServiceSupportedInNetwork(config.getId(), Provider.VPCVirtualRouter, Service.SourceNat, Service.Gateway);
             if (!isPublicNetwork) {
                 Nic placeholderNic = _networkModel.getPlaceholderNicForRouter(config, null);
                 if (placeholderNic == null) {

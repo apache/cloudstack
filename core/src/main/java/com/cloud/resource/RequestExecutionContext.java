@@ -1,4 +1,3 @@
-//
 // Licensed to the Apache Software Foundation (ASF) under one
 // or more contributor license agreements.  See the NOTICE file
 // distributed with this work for additional information
@@ -15,44 +14,25 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//
+package com.cloud.resource;
 
-package com.cloud.agent.api;
+/** The agent request sequence the current thread executes a command for; set by the direct-agent attache so resources can key backend work by it. */
+public final class RequestExecutionContext {
 
-import java.util.List;
+    private static final ThreadLocal<Long> REQUEST_SEQUENCE = new ThreadLocal<>();
 
-public class AttachOrDettachConfigDriveCommand extends Command {
-
-    String vmName;
-    List<String[]> vmData;
-    String configDriveLabel;
-    boolean isAttach = false;
-
-    public AttachOrDettachConfigDriveCommand(String vmName, List<String[]> vmData, String label, boolean attach) {
-        this.vmName = vmName;
-        this.vmData = vmData;
-        this.configDriveLabel = label;
-        this.isAttach = attach;
+    private RequestExecutionContext() {
     }
 
-    @Override
-    public boolean executeInSequence() {
-        return false;
+    public static void setRequestSequence(final long sequence) {
+        REQUEST_SEQUENCE.set(sequence);
     }
 
-    public String getVmName() {
-        return vmName;
+    public static Long getRequestSequence() {
+        return REQUEST_SEQUENCE.get();
     }
 
-    public List<String[]> getVmData() {
-        return vmData;
-    }
-
-    public boolean isAttach() {
-        return isAttach;
-    }
-
-    public String getConfigDriveLabel() {
-        return configDriveLabel;
+    public static void clear() {
+        REQUEST_SEQUENCE.remove();
     }
 }

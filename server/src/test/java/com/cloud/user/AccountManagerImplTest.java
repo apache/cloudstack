@@ -43,6 +43,7 @@ import org.apache.cloudstack.acl.RolePermission;
 import org.apache.cloudstack.acl.RolePermissionEntity;
 import org.apache.cloudstack.acl.RolePermissionVO;
 import org.apache.cloudstack.acl.RoleVO;
+import org.apache.cloudstack.acl.SecurityChecker;
 import org.apache.cloudstack.acl.SecurityChecker.AccessType;
 import org.apache.cloudstack.api.command.admin.account.UpdateAccountCmd;
 
@@ -945,19 +946,19 @@ public class AccountManagerImplTest extends AccountManagentImplTestBase {
     }
 
     @Test
-    public void valiateUserPasswordAndUpdateIfNeededTestPasswordNull() {
+    public void validateUserPasswordAndUpdateIfNeededTestPasswordNull() {
         accountManagerImpl.validateUserPasswordAndUpdateIfNeeded(null, userVoMock, null, false);
 
         Mockito.verify(userVoMock, Mockito.times(0)).setPassword(Mockito.anyString());
     }
 
     @Test(expected = InvalidParameterValueException.class)
-    public void valiateUserPasswordAndUpdateIfNeededTestBlankPassword() {
+    public void validateUserPasswordAndUpdateIfNeededTestBlankPassword() {
         accountManagerImpl.validateUserPasswordAndUpdateIfNeeded("       ", userVoMock, null, false);
     }
 
     @Test(expected = InvalidParameterValueException.class)
-    public void valiateUserPasswordAndUpdateIfNeededTestNoAdminAndNoCurrentPasswordProvided() {
+    public void validateUserPasswordAndUpdateIfNeededTestNoAdminAndNoCurrentPasswordProvided() {
         Mockito.doReturn(accountMock).when(accountManagerImpl).getCurrentCallingAccount();
         Mockito.doReturn(false).when(accountManagerImpl).isRootAdmin(accountMockId);
         Mockito.doReturn(false).when(accountManagerImpl).isDomainAdmin(accountMockId);
@@ -971,7 +972,7 @@ public class AccountManagerImplTest extends AccountManagentImplTestBase {
     }
 
     @Test(expected = CloudRuntimeException.class)
-    public void valiateUserPasswordAndUpdateIfNeededTestNoUserAuthenticatorsConfigured() {
+    public void validateUserPasswordAndUpdateIfNeededTestNoUserAuthenticatorsConfigured() {
         Mockito.doReturn(accountMock).when(accountManagerImpl).getCurrentCallingAccount();
         Mockito.doReturn(true).when(accountManagerImpl).isRootAdmin(accountMockId);
         Mockito.doReturn(false).when(accountManagerImpl).isDomainAdmin(accountMockId);
@@ -2409,5 +2410,69 @@ public class AccountManagerImplTest extends AccountManagentImplTestBase {
         Assert.assertFalse(accountManagerImpl.isStillOnItsHost(7L));
         Mockito.when(_userVmDao.findById(7L)).thenReturn(null);
         Assert.assertFalse(accountManagerImpl.isStillOnItsHost(7L));
+    }
+
+    @Test
+    public void testIsRootAdminAccountReturnsFalseForNullAccount() {
+        Assert.assertFalse(accountManagerImpl.isRootAdmin((Account) null));
+        Mockito.verifyNoInteractions(securityChecker);
+    }
+
+    @Test
+    public void testIsRootAdminAccountReturnsTrueWhenACheckerGrantsAccess() throws Exception {
+        Account account = Mockito.mock(Account.class);
+        Mockito.when(securityChecker.checkAccess(account, null, null, "SystemCapability")).thenReturn(true);
+
+        Assert.assertTrue(accountManagerImpl.isRootAdmin(account));
+    }
+
+    @Test
+    public void testIsRootAdminAccountReturnsFalseWhenNoCheckerGrantsAccess() throws Exception {
+        Account account = Mockito.mock(Account.class);
+        Mockito.when(securityChecker.checkAccess(account, null, null, "SystemCapability")).thenReturn(false);
+
+        Assert.assertFalse(accountManagerImpl.isRootAdmin(account));
+    }
+
+    @Test
+    public void testIsRootAdminAccountReturnsFalseWhenCheckerThrowsPermissionDenied() throws Exception {
+        Account account = Mockito.mock(Account.class);
+        Mockito.when(securityChecker.checkAccess(account, null, null, "SystemCapability"))
+                .thenThrow(new PermissionDeniedException("denied"));
+
+        Assert.assertFalse(accountManagerImpl.isRootAdmin(account));
+    }
+
+    @Test
+    public void testIsRootAdminAccountStopsAtFirstGrantingChecker() throws Exception {
+        Account account = Mockito.mock(Account.class);
+        SecurityChecker secondChecker = Mockito.mock(SecurityChecker.class);
+        Mockito.when(securityChecker.checkAccess(account, null, null, "SystemCapability")).thenReturn(true);
+        accountManagerImpl.setSecurityCheckers(Arrays.asList(securityChecker, secondChecker));
+
+        Assert.assertTrue(accountManagerImpl.isRootAdmin(account));
+        Mockito.verifyNoInteractions(secondChecker);
+    }
+
+    @Test
+    public void testIsRootAdminLongReturnsFalseForNullAccountId() {
+        Assert.assertFalse(accountManagerImpl.isRootAdmin((Long) null));
+        Mockito.verifyNoInteractions(_accountDao);
+    }
+
+    @Test
+    public void testIsRootAdminLongReturnsFalseWhenAccountNotFound() {
+        Mockito.when(_accountDao.findById(99L)).thenReturn(null);
+
+        Assert.assertFalse(accountManagerImpl.isRootAdmin(99L));
+    }
+
+    @Test
+    public void testIsRootAdminLongDelegatesToAccountOverload() throws Exception {
+        AccountVO account = Mockito.mock(AccountVO.class);
+        Mockito.when(_accountDao.findById(1L)).thenReturn(account);
+        Mockito.when(securityChecker.checkAccess(account, null, null, "SystemCapability")).thenReturn(true);
+
+        Assert.assertTrue(accountManagerImpl.isRootAdmin(1L));
     }
 }
