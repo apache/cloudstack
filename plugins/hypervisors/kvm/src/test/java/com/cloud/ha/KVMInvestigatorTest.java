@@ -16,13 +16,13 @@
 // under the License.
 package com.cloud.ha;
 
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.util.Arrays;
 import java.util.Collections;
 
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreProvider;
@@ -41,6 +41,8 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 import com.cloud.host.Host;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
+import com.cloud.storage.StoragePoolHostVO;
+import com.cloud.storage.dao.StoragePoolHostDao;
 import com.cloud.vm.VirtualMachine;
 
 @RunWith(MockitoJUnitRunner.Silent.class)
@@ -48,6 +50,8 @@ public class KVMInvestigatorTest {
 
     @Mock
     private PrimaryDataStoreDao storagePoolDao;
+    @Mock
+    private StoragePoolHostDao storagePoolHostDao;
     @Mock
     private DataStoreProviderManager dataStoreProviderMgr;
     @Mock
@@ -58,13 +62,17 @@ public class KVMInvestigatorTest {
     private KVMInvestigator investigator = new KVMInvestigator();
 
     private PrimaryDataStoreDriver setupManagedPool(Host host, Boolean activeVerdict) {
-        when(host.getClusterId()).thenReturn(1L);
+        when(host.getId()).thenReturn(10L);
         when(haManager.isHAEligible(host)).thenReturn(false);
         doReturn(360L).when(investigator).getActivityCheckWindowInSeconds(host);
         StoragePoolVO pool = mock(StoragePoolVO.class);
+        when(pool.getId()).thenReturn(100L);
         when(pool.isManaged()).thenReturn(true);
         when(pool.getStorageProviderName()).thenReturn("Flash Array");
-        when(storagePoolDao.findPoolsInClusters(any(), any())).thenReturn(Collections.singletonList(pool));
+        StoragePoolHostVO poolHostRef = mock(StoragePoolHostVO.class);
+        when(poolHostRef.getPoolId()).thenReturn(100L);
+        when(storagePoolHostDao.listByHostId(10L)).thenReturn(Collections.singletonList(poolHostRef));
+        when(storagePoolDao.findById(100L)).thenReturn(pool);
         DataStoreProvider provider = mock(DataStoreProvider.class);
         PrimaryDataStoreDriver driver = mock(PrimaryDataStoreDriver.class);
         when(dataStoreProviderMgr.getDataStoreProvider("Flash Array")).thenReturn(provider);
@@ -94,5 +102,24 @@ public class KVMInvestigatorTest {
         when(host.getHypervisorType()).thenReturn(HypervisorType.KVM);
         setupManagedPool(host, Boolean.FALSE);
         Assert.assertEquals(com.cloud.host.Status.Down, investigator.getHostAgentStatus(host));
+    }
+
+    @Test
+    public void getHostAgentStatusStaysUnknownWhenHostAlsoUsesNonArrayPool() {
+        Host host = mock(Host.class);
+        when(host.getHypervisorType()).thenReturn(HypervisorType.KVM);
+        setupManagedPool(host, Boolean.FALSE);
+
+        StoragePoolVO nfsPool = mock(StoragePoolVO.class);
+        when(nfsPool.getStorageProviderName()).thenReturn("NFS");
+        when(storagePoolDao.findById(200L)).thenReturn(nfsPool);
+
+        StoragePoolHostVO arrayRef = mock(StoragePoolHostVO.class);
+        when(arrayRef.getPoolId()).thenReturn(100L);
+        StoragePoolHostVO nfsRef = mock(StoragePoolHostVO.class);
+        when(nfsRef.getPoolId()).thenReturn(200L);
+        when(storagePoolHostDao.listByHostId(10L)).thenReturn(Arrays.asList(arrayRef, nfsRef));
+
+        Assert.assertNull(investigator.getHostAgentStatus(host));
     }
 }
