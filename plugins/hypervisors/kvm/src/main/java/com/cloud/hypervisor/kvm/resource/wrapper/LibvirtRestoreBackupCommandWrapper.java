@@ -397,10 +397,10 @@ public class LibvirtRestoreBackupCommandWrapper extends CommandWrapper<RestoreBa
     private boolean replaceBlockDeviceWithBackup(KVMStoragePoolManager storagePoolMgr, PrimaryDataStoreTO volumePool, String volumePath, String backupPath, int timeout, boolean createTargetVolume, Long size, File keyFile) {
         KVMStoragePool volumeStoragePool = storagePoolMgr.getStoragePool(volumePool.getPoolType(), volumePool.getUuid());
         QemuImg qemu;
+        boolean targetExists = true;
         try {
             String volumeUuid = getVolumeUuidFromPath(volumePath, volumePool);
             KVMPhysicalDisk disk = null;
-            boolean targetExists = true;
             // Let qemu-img skip the backup's zero regions (--target-is-zero) only on a volume that
             // provably reads as zeroes. An in-place restore overwrites a volume that still holds its
             // old data, and a new LINSTOR volume reads as zeroes only on thin or ZFS backed pools.
@@ -451,7 +451,7 @@ public class LibvirtRestoreBackupCommandWrapper extends CommandWrapper<RestoreBa
             if (isEncryptedImage(backupPath)) {
                 // QemuImg cannot pass a secret object, so build the decrypting convert directly.
                 List<String> cmd = new ArrayList<>(List.of("qemu-img", "convert", "-O", "raw"));
-                if (!createTargetVolume) {
+                if (targetExists) {
                     cmd.add("-n");
                 }
                 cmd.addAll(encryptedSourceArgs(backupPath, keyFile));

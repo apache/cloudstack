@@ -1150,6 +1150,38 @@ public class LibvirtRestoreBackupCommandWrapperTest {
     }
 
     @Test
+    public void testEncryptedRestoreToNewLinstorVolumeSkipsTargetCreation() throws Exception {
+        // createPhysicalDisk already made the volume, so qemu-img must not try to create it again.
+        Method method = LibvirtRestoreBackupCommandWrapper.class.getDeclaredMethod("replaceBlockDeviceWithBackup",
+                KVMStoragePoolManager.class, PrimaryDataStoreTO.class, String.class, String.class, int.class,
+                boolean.class, Long.class, File.class);
+        method.setAccessible(true);
+        PrimaryDataStoreTO volumePool = Mockito.mock(PrimaryDataStoreTO.class);
+        when(volumePool.getPoolType()).thenReturn(Storage.StoragePoolType.Linstor);
+        when(volumePool.getUuid()).thenReturn("pool-uuid");
+        KVMStoragePoolManager storagePoolMgr = Mockito.mock(KVMStoragePoolManager.class);
+        when(storagePoolMgr.getStoragePool(Storage.StoragePoolType.Linstor, "pool-uuid")).thenReturn(Mockito.mock(KVMStoragePool.class));
+
+        List<String> convert = new ArrayList<>();
+        try (MockedStatic<Script> scriptMock = mockStatic(Script.class);
+             MockedConstruction<QemuImg> ignored = mockConstruction(QemuImg.class)) {
+            scriptMock.when(() -> Script.executeCommand(any(String[].class))).thenReturn(ENCRYPTED_QCOW2_INFO);
+            scriptMock.when(() -> Script.executeCommandForExitValue(anyLong(), any(String[].class))).thenAnswer(invocation -> {
+                for (int i = 1; i < invocation.getArguments().length; i++) {
+                    convert.add(invocation.getArgument(i));
+                }
+                return 0;
+            });
+            boolean result = (boolean) method.invoke(wrapper, storagePoolMgr, volumePool,
+                    "/dev/drbd/by-res/cs-volume-123/0", "/mnt/backup/root.volume-123.qcow2", 60, true, 1048576L, new File("/tmp/key"));
+
+            Assert.assertTrue(result);
+        }
+        Assert.assertTrue(convert.contains("convert"));
+        Assert.assertTrue(convert.contains("-n"));
+    }
+
+    @Test
     public void testRestoreOntoRbdVolumeMasksCephKeyWhenConvertFails() throws Exception {
         String cephKey = "AQBfake+key/ForUnitTests0000000000000000==";
         Method method = LibvirtRestoreBackupCommandWrapper.class.getDeclaredMethod("replaceBlockDeviceWithBackup",
