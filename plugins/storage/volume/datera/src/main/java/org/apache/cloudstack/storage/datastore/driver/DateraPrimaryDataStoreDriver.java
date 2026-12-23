@@ -158,7 +158,7 @@ public class DateraPrimaryDataStoreDriver implements PrimaryDataStoreDriver {
     /**
      * Fetches an App Instance from Datera, throws exception if it doesn't find it
      * @param conn            Datera Connection
-     * @param appInstanceName Name of the Aplication Instance
+     * @param appInstanceName Name of the Application Instance
      * @return application instance
      */
     public DateraObject.AppInstance getDateraAppInstance(DateraObject.DateraConnection conn, String appInstanceName) {

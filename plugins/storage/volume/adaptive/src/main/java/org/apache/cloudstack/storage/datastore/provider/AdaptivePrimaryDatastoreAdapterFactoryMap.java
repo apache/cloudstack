@@ -65,9 +65,9 @@ public class AdaptivePrimaryDatastoreAdapterFactoryMap {
         // attempt to create (which validates) the new info before updating the cache
         ProviderAdapter adapter = createNewAdapter(uuid, providerName, details);
 
-        // if its null its likely because no action has occured yet to trigger the API object to be loaded
+        // if its null its likely because no action has occurred yet to trigger the API object to be loaded
         if (adapter == null) {
-            throw new CloudRuntimeException("Adapter configruation failed for an unknown reason");
+            throw new CloudRuntimeException("Adapter configuration failed for an unknown reason");
         }
 
         ProviderAdapter oldAdapter = apiMap.get(uuid);

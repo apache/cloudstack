@@ -307,7 +307,7 @@ public class TransactionLegacy implements Closeable {
         }
 
         // relax stack structure for several places that @DB required injection is not in place
-        LOGGER.warn("Non-standard stack context that Transaction context is manaully placed into the calling chain. Stack chain: {}", sb);
+        LOGGER.warn("Non-standard stack context that Transaction context is manually placed into the calling chain. Stack chain: {}", sb);
         return true;
     }
 
@@ -545,7 +545,7 @@ public class TransactionLegacy implements Closeable {
 
     /**
      * Returns the db connection.
-     * Note: that you can call getConnection() but beaware that
+     * Note: that you can call getConnection() but beware that
      * all prepare statements from the Connection are not garbage
      * collected!
      *
@@ -1053,7 +1053,7 @@ public class TransactionLegacy implements Closeable {
                 return;
 
             s_dbHAEnabled = Boolean.parseBoolean(dbProps.getProperty("db.ha.enabled"));
-            LOGGER.info("Is Data Base High Availiability enabled? Ans : {}", s_dbHAEnabled);
+            LOGGER.info("Is Data Base High Availability enabled? Ans : {}", s_dbHAEnabled);
             String loadBalanceStrategy = dbProps.getProperty("db.ha.loadBalanceStrategy");
             // FIXME:  If params are missing...default them????
             final Integer cloudMaxActive = parseNumber(dbProps.getProperty("db.cloud.maxActive"), Integer.class);
@@ -1085,7 +1085,7 @@ public class TransactionLegacy implements Closeable {
             final boolean cloudTestOnBorrow = Boolean.parseBoolean(dbProps.getProperty("db.cloud.testOnBorrow"));
             final boolean cloudTestWhileIdle = Boolean.parseBoolean(dbProps.getProperty("db.cloud.testWhileIdle"));
             final long cloudTimeBtwEvictionRunsMillis = Long.parseLong(dbProps.getProperty("db.cloud.timeBetweenEvictionRunsMillis"));
-            final long cloudMinEvcitableIdleTimeMillis = Long.parseLong(dbProps.getProperty("db.cloud.minEvictableIdleTimeMillis"));
+            final long cloudMinEvictableIdleTimeMillis = Long.parseLong(dbProps.getProperty("db.cloud.minEvictableIdleTimeMillis"));
 
             final boolean useSSL = Boolean.parseBoolean(dbProps.getProperty("db.cloud.useSSL"));
             if (useSSL) {
@@ -1102,7 +1102,7 @@ public class TransactionLegacy implements Closeable {
             // Default Data Source for CloudStack
             s_ds = createDataSource(dbProps.getProperty("db.cloud.connectionPoolLib"), cloudUriAndDriver.first(),
                     cloudUsername, cloudPassword, cloudMaxActive, cloudMaxIdle, cloudMaxWait,
-                    cloudTimeBtwEvictionRunsMillis, cloudMinEvcitableIdleTimeMillis, cloudTestWhileIdle,
+                    cloudTimeBtwEvictionRunsMillis, cloudMinEvictableIdleTimeMillis, cloudTestWhileIdle,
                     cloudTestOnBorrow, cloudValidationQuery, cloudMinIdleConnections, cloudConnectionTimeout,
                     cloudKeepAliveTimeout, isolationLevel, "cloud");
 

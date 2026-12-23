@@ -7,7 +7,6 @@ acumulate
 addin
 addreess
 addtion
-adminstrator
 afer
 afrer
 afterall
@@ -17,7 +16,6 @@ algoritm
 allo
 allocted
 alocation
-alogrithm
 alpha-numeric
 alue
 ammended
@@ -25,8 +23,6 @@ ammount
 ans
 anull
 apche
-aplication
-apllication
 applicatio
 apporpriate
 appropritate
@@ -47,11 +43,6 @@ atomation
 attache
 attch
 attches
-authenciation
-authenitcation
-authenitication
-availiability
-avialable
 bais
 beacause
 beacuse
@@ -76,7 +67,6 @@ checkd
 checkin
 childs
 choosen
-chould
 clenup
 cliente
 clinet
@@ -91,9 +81,7 @@ complient
 concious
 conectix
 confg
-configruation
 configuable
-conneciton
 constrait
 constraits
 containg
@@ -281,7 +269,6 @@ maintenace
 maintenence
 mamagement
 mambers
-manaully
 manuel
 maxium
 mergable
@@ -309,7 +296,6 @@ noone
 notin
 numbe
 numer
-occured
 occurence
 occuring
 offfering
@@ -335,7 +321,6 @@ particualr
 passowrd
 perfromed
 permissble
-physcial
 plugable
 pluging
 polcies
@@ -456,7 +441,6 @@ thorugh
 throught
 ths
 tipically
-transction
 tring
 trough
 tyoe
