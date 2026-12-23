@@ -103,7 +103,7 @@ public class EventResponse extends BaseResponse implements ControlledViewEntityR
     private Boolean archived;
 
     @SerializedName(ApiConstants.CONTEXT_IDS)
-    @Param(description = "The log context ids (logid:…, ctx-…, job-…) of the thread that recorded the event; its management server log lines carry them", since = "4.22.2")
+    @Param(description = "The log context ids (logid:…, ctx-…, job-…) of the thread that recorded the event; its management server log lines carry them", since = "4.22.3")
     private List<String> contextIds;
 
     public void setId(String id) {
