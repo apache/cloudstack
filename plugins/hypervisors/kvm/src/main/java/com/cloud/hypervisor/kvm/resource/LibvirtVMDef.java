@@ -798,10 +798,8 @@ public class LibvirtVMDef {
                 }
                 devicesBuilder.append("<controller type='pci' model='pcie-to-pci-bridge'/>\n");
             } else if (pcieRootPorts > 0) {
-                // Declared after every device and without index or address. libvirt gives index 0 to the
-                // pcie-root (it must come first) and the next free indexes to the ports, then places all
-                // PCI controllers before any device, so devices keep the root ports they use without these
-                // extra ports and the extra ports stay empty for hot-plug.
+                // Append these controllers after the devices and leave index and address unset
+                // so libvirt can preserve existing PCI addresses while adding ports for hot-plug.
                 devicesBuilder.append("<controller type='pci' model='pcie-root'/>\n");
                 for (int i = 0; i < pcieRootPorts; i++) {
                     devicesBuilder.append("<controller type='pci' model='pcie-root-port'/>\n");
