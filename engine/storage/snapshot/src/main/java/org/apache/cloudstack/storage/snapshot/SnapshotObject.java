@@ -206,15 +206,25 @@ public class SnapshotObject implements SnapshotInfo {
 
     @Override
     public long getPhysicalSize() {
+        return getPhysicalSize(false);
+    }
+
+    @Override
+    public long getPhysicalSize(boolean includeHidden) {
+        // a deleted snapshot that still has children is kept as Hidden, its backup is still part of the chain
+        ObjectInDataStoreStateMachine.State[] states = includeHidden
+                ? new ObjectInDataStoreStateMachine.State[] {ObjectInDataStoreStateMachine.State.Ready, ObjectInDataStoreStateMachine.State.Hidden}
+                : new ObjectInDataStoreStateMachine.State[] {ObjectInDataStoreStateMachine.State.Ready};
+
         if (DataStoreRole.Primary.equals(store.getRole())) {
             // the reference on primary storage may be stale after the backup, so the backup size takes precedence
-            SnapshotDataStoreVO imageStore = snapshotStoreDao.findBySnapshotIdAndDataStoreRoleAndState(snapshot.getId(), DataStoreRole.Image, ObjectInDataStoreStateMachine.State.Ready);
+            SnapshotDataStoreVO imageStore = snapshotStoreDao.findBySnapshotIdAndDataStoreRoleAndInStates(snapshot.getId(), DataStoreRole.Image, states);
             if (imageStore != null) {
                 return imageStore.getPhysicalSize();
             }
         }
         logger.trace("Retrieving snapshot [{}] size from {} storage.", snapshot.getUuid(), store.getRole());
-        SnapshotDataStoreVO snapshotStore = snapshotStoreDao.findByStoreSnapshot(store.getRole(), store.getId(), snapshot.getId());
+        SnapshotDataStoreVO snapshotStore = snapshotStoreDao.findByStoreSnapshotInStates(store.getRole(), store.getId(), snapshot.getId(), states);
         if (snapshotStore != null) {
             return snapshotStore.getPhysicalSize();
         }

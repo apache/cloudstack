@@ -120,7 +120,7 @@ public class SnapshotJoinDaoImpl extends GenericDaoBaseWithTagInformation<Snapsh
         SnapshotInfo parent = snapshotInfo.getParent();
 
         while (parent != null) {
-            chainSize += parent.getPhysicalSize();
+            chainSize += parent.getPhysicalSize(true);
             parent = parent.getParent();
         }
 
