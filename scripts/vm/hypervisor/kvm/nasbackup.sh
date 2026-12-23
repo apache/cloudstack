@@ -142,7 +142,7 @@ verify_backup() {
   local backup_dir="$1"
   local failed=0
   # If encryption was applied to this backup, qemu-img check has to open the
-  # qcow2 with the same LUKS secret — otherwise every verification call fails
+  # qcow2 with the same LUKS secret, otherwise every verification call fails
   # with a "Could not open" error and --verify is unusable on encrypted
   # backups.
   local check_secret=()
@@ -1004,10 +1004,17 @@ mount_operation() {
   if [ ${NAS_TYPE} == "cifs" ]; then
     MOUNT_OPTS="${MOUNT_OPTS},nobrl"
   fi
-  if mount -t ${NAS_TYPE} ${NAS_ADDRESS} ${mount_point} $([[ ! -z "${MOUNT_OPTS}" ]] && echo -o ${MOUNT_OPTS}) >> "$logFile" 2>&1; then
+  local mount_args=(-t "${NAS_TYPE}" "${NAS_ADDRESS}" "${mount_point}")
+  [[ -n "${MOUNT_OPTS}" ]] && mount_args+=(-o "${MOUNT_OPTS}")
+  # Tested directly: under "set -eo pipefail" a failing "mount | tee" ends the script before the
+  # status can be checked.
+  local mount_out
+  if mount_out=$(mount "${mount_args[@]}" 2>&1); then
       log -ne "Successfully mounted ${NAS_TYPE} store"
   else
-      echo "Failed to mount ${NAS_TYPE} store"
+      log -e "Failed to mount ${NAS_TYPE} store: $mount_out"
+      echo "Failed to mount ${NAS_TYPE} store: $mount_out"
+      rmdir "$mount_point" 2>/dev/null || true
       exit 1
   fi
 }
