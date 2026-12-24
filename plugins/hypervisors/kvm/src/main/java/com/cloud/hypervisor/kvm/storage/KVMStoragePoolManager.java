@@ -26,20 +26,26 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 
 import org.apache.cloudstack.storage.to.PrimaryDataStoreTO;
 import org.apache.cloudstack.storage.to.VolumeObjectTO;
 import org.apache.cloudstack.utils.qemu.QemuImg.PhysicalDiskFormat;
 import org.apache.commons.collections.MapUtils;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
 import org.reflections.Reflections;
 
+import com.ceph.rados.exceptions.RadosException;
+import com.ceph.rbd.RbdException;
 import com.cloud.agent.api.to.DiskTO;
 import com.cloud.agent.api.to.VirtualMachineTO;
+import com.cloud.ha.HighAvailabilityManager;
 import com.cloud.hypervisor.kvm.resource.KVMHABase;
 import com.cloud.hypervisor.kvm.resource.KVMHABase.PoolType;
 import com.cloud.hypervisor.kvm.resource.KVMHAMonitor;
+import com.cloud.storage.StoragePoolInformation;
 import com.cloud.storage.Storage;
 import com.cloud.storage.Storage.StoragePoolType;
 import com.cloud.storage.StorageLayer;
@@ -52,6 +58,8 @@ import com.cloud.vm.VirtualMachine;
 
 public class KVMStoragePoolManager {
     protected Logger logger = LogManager.getLogger(getClass());
+
+    private static final int RBD_ENOENT = -2;
 
     private KVMHAMonitor _haMonitor;
     private final Map<String, StoragePoolInformation> _storagePools = new ConcurrentHashMap<String, StoragePoolInformation>();
@@ -385,15 +393,20 @@ public class KVMStoragePoolManager {
                     return vol;
                 }
             } catch (Exception e) {
+                if (isCephErrorOtherThanNotFound(e)) {
+                    /*
+                     * The loop waits for a volume created on another host to appear. A Ceph
+                     * operation that timed out or failed is not that, and retrying it would
+                     * hold this command for as many failed Ceph operations as there are retries.
+                     */
+                    logger.warn("Failed to find volume:" + volName + " due to " + e.toString() + ", not retrying a Ceph error", e);
+                    throw e instanceof CloudRuntimeException ? (CloudRuntimeException) e : new CloudRuntimeException(e.toString(), e);
+                }
                 logger.debug("Failed to find volume:" + volName + " due to " + e.toString() + ", retry:" + cnt);
                 errMsg = e.toString();
             }
 
-            try {
-                Thread.sleep(3000);
-            } catch (InterruptedException e) {
-                logger.debug("[ignored] interrupted while trying to get storage pool.");
-            }
+            sleepBeforeRetry(3000);
             cnt++;
         }
 
@@ -404,6 +417,31 @@ public class KVMStoragePoolManager {
         } else {
             return vol;
         }
+    }
+
+    void sleepBeforeRetry(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            logger.debug("[ignored] interrupted while waiting for a volume to appear.");
+        }
+    }
+
+    /**
+     * Whether the cause chain carries a Ceph error other than librbd's -ENOENT, which is what
+     * opening an image that does not exist (yet) returns, and so the only one worth waiting on.
+     * A librados error, including -ENOENT for a pool that is gone, or one without an errno, is not.
+     */
+    static boolean isCephErrorOtherThanNotFound(Throwable e) {
+        for (Throwable t : ExceptionUtils.getThrowableList(e)) {
+            if (t instanceof RadosException) {
+                return true;
+            }
+            if (t instanceof RbdException && ((RbdException) t).getReturnValue() != RBD_ENOENT) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public KVMStoragePool createStoragePool(String name, String host, int port, String path, String userInfo, StoragePoolType type) {
@@ -428,8 +466,14 @@ public class KVMStoragePoolManager {
 
         // LibvirtStorageAdaptor-specific statement
         if (pool.isPoolSupportHA() && primaryStorage) {
-            KVMHABase.HAStoragePool storagePool = new KVMHABase.HAStoragePool(pool, host, path, PoolType.PrimaryStorage);
-            _haMonitor.addStoragePool(storagePool);
+            String heartBeatPrerequisiteError = pool.getHeartBeatPrerequisiteError();
+            if (heartBeatPrerequisiteError == null) {
+                KVMHABase.HAStoragePool storagePool = new KVMHABase.HAStoragePool(pool, host, path, PoolType.PrimaryStorage);
+                _haMonitor.addStoragePool(storagePool);
+            } else {
+                // without the heartbeat the host would fail to write it at each cycle, and would be fenced
+                logger.error("The storage pool {} is not monitored for HA on this host, as its heartbeat can not be used: {}", pool.getUuid(), heartBeatPrerequisiteError);
+            }
         }
         StoragePoolInformation info = new StoragePoolInformation(name, host, port, path, userInfo, type, details, primaryStorage);
         addStoragePool(pool.getUuid(), info);
@@ -445,27 +489,50 @@ public class KVMStoragePoolManager {
 
     public synchronized boolean deleteStoragePool(StoragePoolType type, String uuid) {
         StorageAdaptor adaptor = getStorageAdaptor(type);
-        if (type == StoragePoolType.NetworkFilesystem) {
-            _haMonitor.unregisterStoragePool(uuid);
-        }
-        boolean deleteStatus = adaptor.deleteStoragePool(uuid);
-        synchronized (_storagePools) {
-            _storagePools.remove(uuid);
-        }
-        return deleteStatus;
+        return deleteStoragePoolWithoutHaMonitoring(type, uuid, () -> adaptor.deleteStoragePool(uuid));
     }
 
     public boolean deleteStoragePool(StoragePoolType type, String uuid, Map<String, String> details) {
         StorageAdaptor adaptor = getStorageAdaptor(type);
-        boolean deleteStatus;
-        if (type == StoragePoolType.NetworkFilesystem) {
+        return deleteStoragePoolWithoutHaMonitoring(type, uuid, () -> {
+            if (type == StoragePoolType.NetworkFilesystem) {
+                return adaptor.deleteStoragePool(uuid);
+            }
+            // the other pool types, also RBD and SharedMountPoint, keep the delete which takes the details: it does not
+            // destroy the libvirt pool of a pool which is still used by the VMs, e.g. in maintenance of the pool
+            return adaptor.deleteStoragePool(uuid, details);
+        });
+    }
+
+    /**
+     * Deletes a storage pool after it is no longer monitored for HA. The monitor writes the heartbeats while it holds its lock,
+     * so none is on going when the pool is unregistered, and none is written while the pool is removed, which could fail
+     * and fence the host. If the pool is not deleted (the delete does not succeed or throws) it is still there, so it is
+     * monitored for HA again: the heartbeat of the host on it must go on, and it stays known to the manager as well.
+     * The types with HA support are libvirt storage pools: the delete of the libvirt adaptor returns true if libvirt has no such
+     * pool (it is already removed) and throws if the pool can not be removed, so for these types a delete which is not
+     * successful means that the pool is still there. For the other types a delete which does not succeed means that the adaptor has no such pool, so it is forgotten as before.
+     */
+    private boolean deleteStoragePoolWithoutHaMonitoring(StoragePoolType type, String uuid, BooleanSupplier delete) {
+        boolean haSupported = HighAvailabilityManager.LIBVIRT_STORAGE_POOL_TYPES_WITH_HA_SUPPORT.contains(type);
+        KVMHABase.HAStoragePool haPool = null;
+        if (haSupported) {
+            haPool = _haMonitor.getStoragePool(uuid);
             _haMonitor.unregisterStoragePool(uuid);
-            deleteStatus = adaptor.deleteStoragePool(uuid);
-        } else {
-            deleteStatus = adaptor.deleteStoragePool(uuid, details);
         }
-        synchronized (_storagePools) {
-            _storagePools.remove(uuid);
+        boolean deleteStatus = false;
+        try {
+            deleteStatus = delete.getAsBoolean();
+        } finally {
+            if (!deleteStatus && haPool != null) {
+                logger.warn("The storage pool {} was not deleted, so it is monitored for HA again.", uuid);
+                _haMonitor.addStoragePool(haPool);
+            }
+        }
+        if (deleteStatus || !haSupported) {
+            synchronized (_storagePools) {
+                _storagePools.remove(uuid);
+            }
         }
         return deleteStatus;
     }

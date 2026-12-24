@@ -18,7 +18,7 @@ package com.cloud.consoleproxy;
 
 import java.io.File;
 import java.util.ArrayList;
-import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -32,9 +32,7 @@ import org.apache.logging.log4j.Logger;
  * management software
  */
 public class ConsoleProxyGCThread extends Thread {
-    protected Logger logger = LogManager.getLogger(ConsoleProxyGCThread.class);
-
-    private static final int DEFAULT_MAX_SESSION_IDLE_SECONDS = 180;
+    private static final Logger logger = LogManager.getLogger(ConsoleProxyGCThread.class);
 
     private final Map<String, ConsoleProxyClient> connMap;
     private final Set<String> removedSessionsSet;
@@ -43,14 +41,6 @@ public class ConsoleProxyGCThread extends Thread {
     public ConsoleProxyGCThread(Map<String, ConsoleProxyClient> connMap, Set<String> removedSet) {
         this.connMap = connMap;
         this.removedSessionsSet = removedSet;
-    }
-
-    private int getMaxSessionIdleSeconds() {
-        if (ConsoleProxy.sessionTimeoutMillis <= 0) {
-            return DEFAULT_MAX_SESSION_IDLE_SECONDS;
-        }
-
-        return Math.max(1, ConsoleProxy.sessionTimeoutMillis / 1000);
     }
 
     private void cleanupLogging() {
@@ -68,7 +58,7 @@ public class ConsoleProxyGCThread extends Thread {
                     try {
                         file.delete();
                     } catch (Throwable e) {
-                        logger.info("[ignored]failed to delete file: " + e.getLocalizedMessage());
+                        logger.info("[ignored] failed to delete file: " + e.getLocalizedMessage());
                     }
                 }
             }
@@ -86,22 +76,25 @@ public class ConsoleProxyGCThread extends Thread {
             bReportLoad = false;
 
             if (logger.isDebugEnabled()) {
-                logger.debug(String.format("connMap=%s, removedSessions=%s", connMap, removedSessionsSet));
+                logger.debug(String.format("ConsoleProxyGCThread loop: connMap=%s, removedSessions=%s", connMap, removedSessionsSet));
             }
-
-            Set<String> e = connMap.keySet();
-            Iterator<String> iterator = e.iterator();
-            while (iterator.hasNext()) {
-                String key;
+            List<String> keys;
+            synchronized (connMap) {
+                 keys = new ArrayList<>(connMap.keySet());
+             }
+             for (String key : keys) {
                 ConsoleProxyClient client;
 
                 synchronized (connMap) {
-                    key = iterator.next();
                     client = connMap.get(key);
                 }
 
-                long secondsUnused = (System.currentTimeMillis() - client.getClientLastFrontEndActivityTime()) / 1000;
-                if (secondsUnused < getMaxSessionIdleSeconds()) {
+                if (client == null) {
+                    continue;
+                }
+
+                long millisecondsUnused = System.currentTimeMillis() - client.getClientLastFrontEndActivityTime();
+                if (millisecondsUnused < ConsoleProxy.sessionTimeoutMillis) {
                     continue;
                 }
 
@@ -110,11 +103,14 @@ public class ConsoleProxyGCThread extends Thread {
                     bReportLoad = true;
                 }
 
-                logger.info("Dropping " + client + " which has not been used for " + secondsUnused + " seconds");
+                // close the server connection
+                logger.info("Dropping " + client + " which has not been used for " + millisecondsUnused
+                        + " ms (configured timeout: " + ConsoleProxy.sessionTimeoutMillis + " ms)");
                 client.closeClient();
             }
 
             if (bReportLoad || System.currentTimeMillis() - lastReportTick > 5000) {
+                // report load changes, including removed sessions since last report
                 ConsoleProxyClientStatsCollector collector = new ConsoleProxyClientStatsCollector(connMap);
                 collector.setRemovedSessions(new ArrayList<>(removedSessionsSet));
                 String loadInfo = collector.getStatsReport();
@@ -133,7 +129,7 @@ public class ConsoleProxyGCThread extends Thread {
             try {
                 Thread.sleep(5000);
             } catch (InterruptedException ex) {
-                logger.debug("[ignored] Console proxy was interrupted during GC.");
+                logger.debug("[ignored] Console proxy GC thread interrupted.", ex);
             }
         }
     }

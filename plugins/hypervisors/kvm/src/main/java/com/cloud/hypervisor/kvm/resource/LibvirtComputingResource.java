@@ -26,6 +26,7 @@ import static com.cloud.host.Host.HOST_QEMU_RBD_SUPPORT;
 import static com.cloud.host.Host.HOST_QEMU_IMG_VERSION;
 import static com.cloud.host.Host.HOST_QEMU_IO_VERSION;
 import static com.cloud.host.Host.HOST_QEMU_NBD_VERSION;
+import static com.cloud.host.Host.HOST_RBD_CLI;
 import static com.cloud.host.Host.HOST_RBD_VOLUME_ENCRYPTION;
 import static com.cloud.host.Host.HOST_VDDK_LIB_DIR;
 import static com.cloud.host.Host.HOST_VDDK_RBD_DIRECT_IMPORT_SUPPORT;
@@ -110,6 +111,7 @@ import org.apache.cloudstack.storage.to.VolumeObjectTO;
 import org.apache.cloudstack.storage.volume.VolumeOnStorageTO;
 import org.apache.cloudstack.utils.bytescale.ByteScaleUtils;
 import org.apache.cloudstack.utils.cryptsetup.CryptSetup;
+import org.apache.cloudstack.utils.rbd.RbdBackupGuestManager;
 import org.apache.cloudstack.utils.rbd.RbdEncryption;
 import org.apache.cloudstack.utils.hypervisor.HypervisorUtils;
 import org.apache.cloudstack.utils.linux.CPUStat;
@@ -347,6 +349,12 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
      */
     private static final Set<DiskDef.DiskBus> EXPLICIT_DISK_BUSES = EnumSet.of(DiskDef.DiskBus.VIRTIO, DiskDef.DiskBus.SCSI,
             DiskDef.DiskBus.SATA, DiskDef.DiskBus.IDE);
+
+    /**
+     * Number of pcie-root-port controllers declared for every x86 q35 guest. The q35 pcie-root bus has 32 slots, of which the
+     * host bridge, the VGA device and the ICH9 functions always take some; 28 is also the maximum OpenStack Nova allows.
+     */
+    protected static final int Q35_PCIE_ROOT_PORTS = 28;
     private static final String PTY = "pty";
     private static final String VNC = "vnc";
 
@@ -411,7 +419,6 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     public static final String WINDOWS_GUEST_CONVERSION_SUPPORTED_CHECK_CMD = "rpm -qa | grep -i virtio-win";
     public static final String UBUNTU_WINDOWS_GUEST_CONVERSION_SUPPORTED_CHECK_CMD = "dpkg -l virtio-win";
     public static final String UBUNTU_NBDKIT_PKG_CHECK_CMD = "dpkg -l nbdkit";
-    public static final String VDDK_AUTODETECT_PATH_CMD = "find / -type d -name 'vmware-vix-disklib-distrib' 2>/dev/null | head -n 1";
     public static final String NBDKIT_VDDK_DUMP_PLUGIN_CMD = "nbdkit vddk --dump-plugin";
     public static final String QEMU_IMG_SUPPORTED_CHECK_CMD = "qemu-img --version";
     public static final String QEMU_NBD_SUPPORTED_CHECK_CMD = "qemu-nbd --version";
@@ -453,6 +460,9 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             "</disk>\n";
 
     protected int qcow2DeltaMergeTimeout;
+    // From https://libvirt.org/html/libvirt-libvirt-domain.html#virDomainBlockJobType
+    private static final int VIR_DOMAIN_BLOCK_JOB_TYPE_COMMIT = 3;
+    private static final int VIR_DOMAIN_BLOCK_JOB_TYPE_ACTIVE_COMMIT = 4;
 
     private String modifyVlanPath;
     private String versionStringPath;
@@ -692,6 +702,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     }
 
     protected List<DisconnectHook> _disconnectHooks = new CopyOnWriteArrayList<>();
+    // the same hooks keyed by the request that registered them
+    private final KvmCancellableRequests cancellableRequests = new KvmCancellableRequests();
 
     @Override
     public ExecutionResult executeInVR(final String routerIp, final String script, final String args) {
@@ -1305,18 +1317,14 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             LOGGER.warn("Configured VDDK library dir [{}] is invalid (missing lib64/libvixDiskLib.so), attempting auto-detection", vddkLibDir);
             vddkLibDir = null;
         }
-        if (StringUtils.isBlank(vddkLibDir)) {
-            vddkLibDir = detectVddkLibDir();
-        }
         if (StringUtils.isNotBlank(vddkLibDir)) {
             LOGGER.info("Detected VDDK library dir: {}", vddkLibDir);
+            vddkVersion = detectVddkVersion(vddkLibDir);
+            if (StringUtils.isNotBlank(vddkVersion)) {
+                LOGGER.info("Detected usable VMware VDDK library version: {}", vddkVersion);
+            }
         } else {
             LOGGER.warn("Could not detect a valid VDDK library dir; VDDK conversion will be unavailable");
-        }
-
-        vddkVersion = detectVddkVersion(vddkLibDir);
-        if (StringUtils.isNotBlank(vddkVersion)) {
-            LOGGER.info("Detected usable VMware VDDK library version: {}", vddkVersion);
         }
 
         vddkTransports = StringUtils.trimToNull(
@@ -1440,12 +1448,15 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
             if (this.bridgeType == BridgeType.OPENVSWITCH) {
                 if (conn.getLibVirVersion() < 10 * 1000 + 0) {
-                    throw new ConfigurationException("Libvirt version 0.10.0 required for openvswitch support, but version " + conn.getLibVirVersion() + " detected");
+                    throw new ConfigurationException("Libvirt version 0.10.0 required for openvswitch support, but version " + prettyVersion(conn.getLibVirVersion()) + " detected");
                 }
             }
         } catch (final LibvirtException e) {
             throw new CloudRuntimeException(e.getMessage());
         }
+
+        // A backup of an RBD volume which this agent was running when it went down may have left its guest frozen or paused.
+        new RbdBackupGuestManager().releaseAllGuests();
 
         // destroy default network, see https://libvirt.org/sources/java/javadoc/org/libvirt/Network.html
         try {
@@ -1507,7 +1518,9 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
         final String[] info = NetUtils.getNetworkParams(privateNic);
 
-        kvmhaMonitor = new KVMHAMonitor(info[0]);
+        // the GUID of the host as the management server knows it, as in Agent.getResourceGuid()
+        final String hostGuid = AgentPropertiesFileHandler.getPropertyValue(AgentProperties.GUID) + "-" + name;
+        kvmhaMonitor = new KVMHAMonitor(info[0], hostGuid);
         final Thread haMonitorThread = new Thread(kvmhaMonitor);
         haMonitorThread.start();
 
@@ -2448,6 +2461,35 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
      */
     @Override
     public Answer executeRequest(final Command cmd) {
+        final long requestSequence = cmd.getRequestSequence();
+        cancellableRequests.begin(requestSequence, cmd);
+        try {
+            final Answer answer = executeRequestInternal(cmd);
+            // an aborted libvirt job surfaces as an ordinary failure; flag it as cancelled
+            if (answer != null && !answer.getResult() && cancellableRequests.wasCancelRequested(requestSequence)) {
+                answer.setCancelled(true);
+            }
+            return answer;
+        } finally {
+            cancellableRequests.end(requestSequence);
+        }
+    }
+
+    public boolean wasRequestCancelled(final long sequence) {
+        return cancellableRequests.wasCancelRequested(sequence);
+    }
+
+    @Override
+    public String checkRequestSequenceIsNotCancellable(final long sequence) {
+        return cancellableRequests.checkRequestNotCancellable(sequence);
+    }
+
+    @Override
+    public boolean cancelRequestSequence(final long sequence) {
+        return cancellableRequests.cancel(sequence, this::removeDisconnectHook);
+    }
+
+    private Answer executeRequestInternal(final Command cmd) {
         if (isReconcileCommandsEnabled) {
             ReconcileCommandUtils.updateLogFileForCommand(COMMANDS_LOG_PATH, cmd, Command.State.STARTED);
         }
@@ -3299,7 +3341,31 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             boolean isIothreadsEnabled = details != null && details.containsKey(VmDetailConstants.IOTHREADS);
             addSCSIControllers(devices, vcpus, vmTO.getDisks().length, isIothreadsEnabled);
         }
+
+        int pcieRootPortCount = getPcieRootPortCount(vmTO, guest);
+        if (pcieRootPortCount > 0) {
+            LOGGER.debug("Declaring {} PCIe root ports for Instance {}.", pcieRootPortCount, vmTO.getName());
+        }
+        devices.setPcieRootPorts(pcieRootPortCount);
         return devices;
+    }
+
+    /**
+     * Returns how many pcie-root-port controllers to declare for the Instance, or 0 to leave the PCIe topology to libvirt.
+     * <br>
+     * Only x86 KVM guests with a q35 machine type get ports, always {@link #Q35_PCIE_ROOT_PORTS}. Without them libvirt creates one
+     * root port per PCIe device present at start plus a single spare one, so at most one volume or NIC can be hot-plugged
+     * (<a href="https://github.com/apache/cloudstack/issues/11212">#11212</a>). aarch64 and s390x keep their own layout.
+     */
+    protected int getPcieRootPortCount(VirtualMachineTO vmTO, GuestDef guest) {
+        if (guest == null || guest.getGuestType() != GuestDef.GuestType.KVM || !isGuestX86(vmTO) || !isQ35MachineType(guest.getMachineType())) {
+            return 0;
+        }
+        return Q35_PCIE_ROOT_PORTS;
+    }
+
+    protected static boolean isQ35MachineType(String machineType) {
+        return machineType != null && machineType.toLowerCase().contains(Q35);
     }
 
     protected void attachGpuDevices(final VirtualMachineTO vmTO, final DevicesDef devicesDef) {
@@ -4188,9 +4254,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             throw new InternalErrorException("LibvirtVMDef object get devices with null result");
         }
         final InterfaceDef interfaceDef = getVifDriver(nic.getType(), nic.getName()).plug(nic, vm.getPlatformEmulator(), nicAdapter, extraConfig);
-        if (vmSpec.getDetails() != null) {
-            setInterfaceDefQueueSettings(vmSpec.getDetails(), vmSpec.getCpus(), interfaceDef);
-        }
+        setInterfaceDefQueueSettings(vmSpec.getDetails(), vmSpec.getCpus(), interfaceDef, nic.getMultiqueueNumber(), vmSpec.getType() == VirtualMachine.Type.DomainRouter);
         vm.getDevices().addDevice(interfaceDef);
     }
 
@@ -4518,6 +4582,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         cmd.setIqn(getIqn());
         cmd.getHostDetails().put(HOST_VOLUME_ENCRYPTION, String.valueOf(hostSupportsVolumeEncryption()));
         cmd.getHostDetails().put(HOST_RBD_VOLUME_ENCRYPTION, String.valueOf(hostSupportsRbdVolumeEncryption()));
+        cmd.getHostDetails().put(HOST_RBD_CLI, String.valueOf(hostHasRbdCli()));
         cmd.setHostTags(getHostTags());
         boolean instanceConversionSupported = hostSupportsInstanceConversion();
         cmd.getHostDetails().put(HOST_INSTANCE_CONVERSION, String.valueOf(instanceConversionSupported));
@@ -6198,7 +6263,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         }
     }
 
-    private String prettyVersion(final long version) {
+    public static String prettyVersion(final long version) {
         final long major = version / 1000000;
         final long minor = version % 1000000 / 1000;
         final long release = version % 1000000 % 1000;
@@ -6365,6 +6430,15 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             return false;
         }
         return true;
+    }
+
+    /**
+     * Whether the {@code rbd} command line tool, shipped by ceph-common, is installed. Libvirt and
+     * qemu reach RBD images through librbd, so a host works as an RBD primary storage client without
+     * it; only tooling that runs {@code rbd} itself, such as incremental RBD backups, needs it.
+     */
+    public boolean hostHasRbdCli() {
+        return new File(Script.getExecutableAbsolutePath("rbd")).isAbsolute();
     }
 
     /**
@@ -6635,18 +6709,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         if (StringUtils.isBlank(effectiveVddkLibDir)) {
             effectiveVddkLibDir = StringUtils.trimToNull(vddkLibDir);
         }
-        if (StringUtils.isBlank(effectiveVddkLibDir) || !isVddkLibDirValid(effectiveVddkLibDir)) {
-            effectiveVddkLibDir = detectVddkLibDir();
-        }
         return effectiveVddkLibDir;
-    }
-
-    protected String detectVddkLibDir() {
-        String detectedPath = StringUtils.trimToNull(Script.runSimpleBashScript(VDDK_AUTODETECT_PATH_CMD));
-        if (StringUtils.isNotBlank(detectedPath) && isVddkLibDirValid(detectedPath)) {
-            return detectedPath;
-        }
-        return null;
     }
 
     protected String detectVddkVersion() {
@@ -7052,14 +7115,15 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
      * @param snapshotName Name of the snapshot;
      * @param volume VolumeObjectTO of the corresponding volume;
      * @param conn Libvirt connection;
+     * @param timeout the timeout in milisseconds
      * @throws LibvirtException
      */
     public void mergeDeltaIntoBaseFile(Domain vm, String diskLabel, String baseFilePath, String topFilePath, boolean active, String snapshotName, VolumeObjectTO volume,
-            Connect conn) throws LibvirtException {
+            Connect conn, long timeout) throws LibvirtException {
         if (isLibvirtEventsEnabled()) {
             mergeSnapshotIntoBaseFileWithEventsAndConfigurableTimeout(vm, diskLabel, baseFilePath, topFilePath, active, snapshotName, volume, conn);
         } else {
-            mergeSnapshotIntoBaseFileWithoutEvents(vm, diskLabel, baseFilePath, topFilePath, active, snapshotName, volume, conn);
+            mergeSnapshotIntoBaseFileWithoutEvents(vm, diskLabel, baseFilePath, topFilePath, active, snapshotName, volume, conn, timeout);
         }
     }
 
@@ -7114,27 +7178,43 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
     /**
      * Merges the snapshot into base file to keep volume and VM behavior after stopping - starting.
-     * @param vm Domain of the VM;
-     * @param diskLabel Disk label to manage snapshot and base file;
-     * @param baseFilePath Path of the base file;
-     * @param snapshotName Name of the snapshot;
+     *
+     * @param vm
+     *         Domain of the VM;
+     * @param diskLabel
+     *         Disk label to manage snapshot and base file;
+     * @param baseFilePath
+     *         Path of the base file;
+     * @param snapshotName
+     *         Name of the snapshot;
+     * @param timeout
      * @throws LibvirtException
      */
-    protected void mergeSnapshotIntoBaseFileWithoutEvents(Domain vm, String diskLabel, String baseFilePath, String topFilePath, boolean active, String snapshotName, VolumeObjectTO volume, Connect conn) throws LibvirtException {
+    protected void mergeSnapshotIntoBaseFileWithoutEvents(Domain vm, String diskLabel, String baseFilePath, String topFilePath, boolean active, String snapshotName, VolumeObjectTO volume, Connect conn,
+            long timeout) throws LibvirtException {
         boolean isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit = LibvirtUtilitiesHelper.isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit(conn);
         String vmName = vm.getName();
         String mergeCommand = buildMergeCommand(vmName, diskLabel, baseFilePath, topFilePath, active, isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit);
-        String mergeResult = Script.runSimpleBashScript(mergeCommand);
+        Script mergeScript = new Script("/bin/bash", new Duration(timeout));
+        mergeScript.add("-c");
+        mergeScript.add(mergeCommand);
+        String mergeResult = mergeScript.execute(new OutputInterpreter.OneLineParser());
+        int exitCode = -1;
+        try {
+             exitCode = mergeScript.getExitValue();
+        } catch (IllegalThreadStateException ignored) {
+        }
 
-        if (mergeResult == null) {
+        if (mergeResult == null && exitCode == 0) {
             logger.debug("Successfully merged snapshot [{}] into VM [{}] {} base file.", snapshotName, vmName, volume);
             manuallyDeleteUnusedSnapshotFile(isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit, getSnapshotTemporaryPath(baseFilePath, snapshotName));
             return;
         }
 
-        String errorMsg = String.format("Failed to merge snapshot [%s] into VM [%s] %s base file. Command [%s] resulted in [%s]. If the VM is stopped and then started, it"
-                + " will start to write in the base file again. All changes made between the snapshot and the VM stop will be in the snapshot. If the VM is stopped, the snapshot must be"
-                + " merged into the base file manually.", snapshotName, vmName, volume, mergeCommand, mergeResult);
+        String errorMsg = String.format("Failed to merge snapshot [%s] into VM [%s] %s base file. Command [%s] resulted in [%s] with exit code [%s]." +
+                " If the VM is stopped and then started, it" +
+                " will start to write in the base file again. All changes made between the snapshot and the VM stop will be in the snapshot. If the VM is stopped," +
+                " the snapshot must be merged into the base file manually.", snapshotName, vmName, volume, mergeCommand, mergeResult, exitCode);
 
         logger.warn("%s VM XML: [{}].", errorMsg, vm.getXMLDesc(0));
         throw new CloudRuntimeException(errorMsg);
@@ -7230,22 +7310,47 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         }
     }
 
-    public void setInterfaceDefQueueSettings(Map<String, String> details, Integer cpus, InterfaceDef interfaceDef) {
+    private Integer getMultiqueueFromVmDetails(Map<String, String> details) {
         String nicMultiqueueNumber = details.get(VmDetailConstants.NIC_MULTIQUEUE_NUMBER);
         if (nicMultiqueueNumber != null) {
             try {
-                Integer nicMultiqueueNumberInteger = Integer.valueOf(nicMultiqueueNumber);
-                if (nicMultiqueueNumberInteger == InterfaceDef.MULTI_QUEUE_NUMBER_MEANS_CPU_CORES) {
-                    if (cpus != null) {
-                        interfaceDef.setMultiQueueNumber(cpus);
-                    }
-                } else {
-                    interfaceDef.setMultiQueueNumber(nicMultiqueueNumberInteger);
-                }
+                return Integer.valueOf(nicMultiqueueNumber);
             } catch (NumberFormatException ex) {
-                LOGGER.warn(String.format("VM details %s is not a valid integer value %s", VmDetailConstants.NIC_MULTIQUEUE_NUMBER, nicMultiqueueNumber));
+                logger.warn("VM detail [{}] is not a valid integer value {}.", VmDetailConstants.NIC_MULTIQUEUE_NUMBER, nicMultiqueueNumber);
             }
         }
+
+        return null;
+    }
+
+    public void setInterfaceDefQueueSettings(Map<String, String> details, Integer cpus, InterfaceDef interfaceDef, Integer multiqueueForVrs, boolean isVr) {
+        if (details == null) {
+            details = new HashMap<>();
+        }
+
+        Integer nicMultiqueueNumber = getMultiqueueFromVmDetails(details);
+        if (nicMultiqueueNumber != null) {
+            logger.debug("VM detail [{}] is equal to [{}]; therefore, it will be used as the multiqueue value.", VmDetailConstants.NIC_MULTIQUEUE_NUMBER, nicMultiqueueNumber);
+        } else if (isVr && multiqueueForVrs != null) {
+            logger.debug("VM detail [{}] has not been specified. The target VM is a VR and it has an associated multiqueue number. " +
+                    "Considering this associated value, equal to [{}], as the multiqueue value.", VmDetailConstants.NIC_MULTIQUEUE_NUMBER, multiqueueForVrs);
+            nicMultiqueueNumber = multiqueueForVrs;
+        }
+
+        if (nicMultiqueueNumber != null) {
+            if (nicMultiqueueNumber == InterfaceDef.MULTI_QUEUE_NUMBER_MEANS_CPU_CORES && cpus != null && cpus > 0) {
+                logger.debug("The NIC multiqueue number is equal to [{}]. {}.", InterfaceDef.MULTI_QUEUE_NUMBER_MEANS_CPU_CORES,
+                        cpus > 256 ? String.format("Since the number of vCPUs is equal to [%s], defining the multiqueue value as the maximum accepted value ([256])", cpus)
+                                : String.format("Thus, defining the multiqueue value as the number of vCPUs [%s]", cpus));
+                interfaceDef.setMultiQueueNumber(Math.min(cpus, 256));
+            } else if (nicMultiqueueNumber == InterfaceDef.MULTI_QUEUE_NUMBER_MEANS_CPU_CORES) {
+                logger.debug("Not setting NIC multiqueue number, as it is equal to [{}] and there is not associated number of vCPUs to be considered.", InterfaceDef.MULTI_QUEUE_NUMBER_MEANS_CPU_CORES);
+            } else {
+                logger.debug("Defining the NIC multiqueue number as [{}] in the NIC XML definition.", nicMultiqueueNumber);
+                interfaceDef.setMultiQueueNumber(nicMultiqueueNumber);
+            }
+        }
+
         String nicPackedEnabled = details.get(VmDetailConstants.NIC_PACKED_VIRTQUEUES_ENABLED);
         if (nicPackedEnabled != null) {
             try {
@@ -7312,10 +7417,12 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     public void addDisconnectHook(DisconnectHook hook) {
         LOGGER.debug("Adding disconnect hook " + hook);
         _disconnectHooks.add(hook);
+        cancellableRequests.attach(hook);
     }
 
     public void removeDisconnectHook(DisconnectHook hook) {
         LOGGER.debug("Removing disconnect hook " + hook);
+        cancellableRequests.detach(hook);
         if (_disconnectHooks.contains(hook)) {
             LOGGER.debug("Removing disconnect hook " + hook);
             _disconnectHooks.remove(hook);
@@ -7689,10 +7796,21 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         }
     }
 
+    /**
+     * Timeout for merging deltas: the command wait when set, otherwise qcow2.delta.merge.timeout.
+     */
+    public long getDeltaMergeTimeoutInMillis(int waitInSeconds) {
+        return (waitInSeconds > 0 ? waitInSeconds : qcow2DeltaMergeTimeout) * 1000L;
+    }
+
     public void mergeDeltaForStoppedVm(DeltaMergeTreeTO deltaMergeTreeTO) throws QemuImgException, IOException, LibvirtException {
+        mergeDeltaForStoppedVm(deltaMergeTreeTO, getDeltaMergeTimeoutInMillis(0));
+    }
+
+    public void mergeDeltaForStoppedVm(DeltaMergeTreeTO deltaMergeTreeTO, long timeout) throws QemuImgException, IOException, LibvirtException {
         logger.debug("Merging delta [{}] for stopped VM.", deltaMergeTreeTO);
 
-        QemuImg qemuImg = new QemuImg(qcow2DeltaMergeTimeout * 1000);
+        QemuImg qemuImg = new QemuImg(timeout);
         DataTO parentTo = deltaMergeTreeTO.getParent();
         PrimaryDataStoreTO primaryDataStoreTO = (PrimaryDataStoreTO) parentTo.getDataStore();
         KVMStoragePool storagePool = storagePoolManager.getStoragePool(primaryDataStoreTO.getPoolType(), primaryDataStoreTO.getUuid());
@@ -7700,9 +7818,15 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
         QemuImgFile parent = new QemuImgFile(storagePool.getLocalPathFor(parentTo.getPath()), QemuImg.PhysicalDiskFormat.QCOW2);
         QemuImgFile child = new QemuImgFile(childLocalPath, QemuImg.PhysicalDiskFormat.QCOW2);
+        Path childPath = Path.of(childLocalPath);
 
-        logger.debug("Committing child delta [{}] into parent delta [{}].", parentTo, deltaMergeTreeTO.getChild());
-        qemuImg.commit(child, parent, true);
+        if (!childPath.toFile().exists()) {
+            logger.info("Child delta [{}] of volume [{}] was already merged in a previous attempt. Skipping the commit.", childLocalPath,
+                    deltaMergeTreeTO.getVolumeObjectTO());
+        } else {
+            logger.debug("Committing child delta [{}] into parent delta [{}].", parentTo, deltaMergeTreeTO.getChild());
+            qemuImg.commit(child, parent, true);
+        }
 
         List<QemuImgFile> grandChildren = deltaMergeTreeTO.getGrandChildren().stream()
                 .map(deltaTo -> new QemuImgFile(storagePool.getLocalPathFor(deltaTo.getPath()), QemuImg.PhysicalDiskFormat.QCOW2))
@@ -7715,13 +7839,17 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
         logger.debug("Deleting child at [{}] as it is useless.", childLocalPath);
 
-        Files.deleteIfExists(Path.of(childLocalPath));
+        Files.deleteIfExists(childPath);
     }
 
     public void mergeDeltaForRunningVm(DeltaMergeTreeTO mergeTreeTO, String vmName, VolumeObjectTO volumeObjectTO) throws LibvirtException, QemuImgException {
+        mergeDeltaForRunningVm(mergeTreeTO, vmName, volumeObjectTO, getDeltaMergeTimeoutInMillis(0));
+    }
+
+    public void mergeDeltaForRunningVm(DeltaMergeTreeTO mergeTreeTO, String vmName, VolumeObjectTO volumeObjectTO, long timeout) throws LibvirtException, QemuImgException {
         logger.debug("Merging delta [{}] for running VM [{}].", mergeTreeTO, vmName);
 
-        QemuImg qemuImg = new QemuImg(qcow2DeltaMergeTimeout * 1000);
+        QemuImg qemuImg = new QemuImg(timeout);
         Connect conn = libvirtUtilitiesHelper.getConnection();
         Domain domain = getDomain(conn, vmName);
         List<LibvirtVMDef.DiskDef> disks = getDisks(conn, vmName);
@@ -7731,13 +7859,22 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         KVMStoragePool storagePool = libvirtUtilitiesHelper.getPrimaryPoolFromDataTo(volumeObjectTO, storagePoolManager);
 
         boolean active = DataObjectType.VOLUME.equals(childTO.getObjectType());
-        String label = getDiskWithPathOfVolumeObjectTO(disks, volumeObjectTO).getDiskLabel();
+        DiskDef diskDef = getDiskDefForDeltaMerge(disks, volumeObjectTO, childTO, parentSnapshotTO);
+        if (diskDef == null) {
+            throw new CloudRuntimeException(String.format("Volume [%s] of VM [%s] does not match any disk of the VM. It must be normalized manually.",
+                    volumeObjectTO.getUuid(), vmName));
+        }
+        String label = diskDef.getDiskLabel();
+        abortLeftoverCommitBlockJob(domain, label, vmName);
+
         String parentSnapshotLocalPath = storagePool.getLocalPathFor(parentSnapshotTO.getPath());
-        String childDeltaPath = storagePool.getLocalPathFor(childTO.getPath());
-
-        logger.debug("Found label [{}] for [{}]. Will merge delta at [{}] into delta at [{}].", label, volumeObjectTO, parentSnapshotLocalPath, childDeltaPath);
-
-        mergeDeltaIntoBaseFile(domain, label, parentSnapshotLocalPath, childDeltaPath, active, childTO.getPath(), volumeObjectTO, conn);
+        if (isVolumeAlreadyMerged(diskDef, childTO)) {
+            logger.info("Volume [{}] was already merged in a previous attempt. Skipping the merge for it.", volumeObjectTO.getUuid());
+        } else {
+            String childDeltaPath = storagePool.getLocalPathFor(childTO.getPath());
+            logger.debug("Found label [{}] for [{}]. Will merge delta at [{}] into delta at [{}].", label, volumeObjectTO, parentSnapshotLocalPath, childDeltaPath);
+            mergeDeltaIntoBaseFile(domain, label, parentSnapshotLocalPath, childDeltaPath, active, childTO.getPath(), volumeObjectTO, conn, timeout);
+        }
 
         QemuImgFile parent = new QemuImgFile(parentSnapshotLocalPath, QemuImg.PhysicalDiskFormat.QCOW2);
 
@@ -7750,6 +7887,40 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             QemuImgFile grandChild = new QemuImgFile(storagePool.getLocalPathFor(grandChildTo.getPath()), QemuImg.PhysicalDiskFormat.QCOW2);
             qemuImg.rebase(grandChild, parent, parent.getFormat().toString(), false);
         }
+    }
+
+    /**
+     * A commit job left over by an earlier, failed merge is aborted so the merge can be retried; any other block job stops the merge.
+     */
+    protected void abortLeftoverCommitBlockJob(Domain domain, String label, String vmName) throws LibvirtException {
+        DomainBlockJobInfo jobInfo = domain.getBlockJobInfo(label, 0);
+        if (jobInfo == null || jobInfo.type == 0 && jobInfo.end == 0 && jobInfo.cur == 0) {
+            logger.debug("No block job found for disk [{}] of VM [{}]. Continuing the merge process.", label, vmName);
+            return;
+        }
+        if (jobInfo.type == VIR_DOMAIN_BLOCK_JOB_TYPE_COMMIT || jobInfo.type == VIR_DOMAIN_BLOCK_JOB_TYPE_ACTIVE_COMMIT) {
+            logger.debug("Found a commit block job for disk [{}] of VM [{}]. Aborting it to continue with the merge process.", label, vmName);
+            domain.blockJobAbort(label, 0);
+            return;
+        }
+        throw new CloudRuntimeException(String.format("There is a block job executing that is not a commit for disk [%s] of VM [%s]. Aborting the merge. " +
+                "Consider trying again later after it is done.", label, vmName));
+    }
+
+    protected boolean isVolumeAlreadyMerged(DiskDef diskDef, DataTO childTO) {
+        if (StringUtils.contains(diskDef.getDiskPath(), childTO.getPath())) {
+            return false;
+        }
+        List<String> backingStores = diskDef.getBackingStoreList();
+        return backingStores == null || backingStores.stream().noneMatch(path -> path.contains(childTO.getPath()));
+    }
+
+    protected DiskDef getDiskDefForDeltaMerge(List<DiskDef> disks, VolumeObjectTO volumeObjectTO, DataTO childTO, DataTO parentTO) {
+        return disks.stream().filter(disk -> StringUtils.contains(disk.getDiskPath(), volumeObjectTO.getPath()) ||
+                        StringUtils.contains(disk.getDiskPath(), childTO.getPath()) ||
+                        StringUtils.contains(disk.getDiskPath(), parentTO.getPath()))
+                .findFirst()
+                .orElse(null);
     }
 
     private boolean checkIfFileIsInActiveChainForVm(Domain vm, DataTO dataTO) throws LibvirtException {

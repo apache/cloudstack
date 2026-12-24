@@ -43,8 +43,12 @@ import com.cloud.exception.ResourceAllocationException;
 import com.cloud.projects.ProjectAccount.Role;
 import com.cloud.projects.dao.ProjectAccountDao;
 import com.cloud.projects.dao.ProjectDao;
+import com.cloud.domain.DomainVO;
+import com.cloud.domain.dao.DomainDao;
 import com.cloud.projects.dao.ProjectInvitationDao;
 import com.cloud.resourcelimit.CheckedReservation;
+import com.cloud.user.Account;
+import com.cloud.user.AccountManager;
 import com.cloud.user.AccountVO;
 import com.cloud.user.ResourceLimitService;
 import com.cloud.user.User;
@@ -76,6 +80,12 @@ public class ProjectManagerImplTest {
 
     @Mock
     ReservationDao reservationDao;
+
+    @Mock
+    AccountManager accountManager;
+
+    @Mock
+    DomainDao domainDao;
 
     List<ProjectVO> updateProjects;
 
@@ -309,5 +319,84 @@ public class ProjectManagerImplTest {
         Mockito.when(projectAccount.getId()).thenReturn(id);
         Mockito.when(projectAccount.getAccountRole()).thenReturn(role);
         return projectAccount;
+    }
+
+    private Account mockCaller() {
+        Account caller = Mockito.mock(Account.class);
+        Mockito.when(caller.getId()).thenReturn(2L);
+        return caller;
+    }
+
+    private User mockUser() {
+        User user = Mockito.mock(User.class);
+        Mockito.when(user.getId()).thenReturn(3L);
+        return user;
+    }
+
+    private void mockProjectForProjectAccount() {
+        ProjectVO project = Mockito.mock(ProjectVO.class);
+        Mockito.when(project.getId()).thenReturn(7L);
+        Mockito.when(projectDao.findByProjectAccountId(5L)).thenReturn(project);
+    }
+
+    @Test
+    public void canModifyProjectAccountTestNoProjectForAccount() {
+        Mockito.when(projectDao.findByProjectAccountId(5L)).thenReturn(null);
+        Account caller = mockCaller();
+
+        Assert.assertFalse(projectManager.canModifyProjectAccount(caller, Mockito.mock(User.class), 5L));
+        Mockito.verify(projectAccountDao, Mockito.never()).findByProjectIdUserId(Mockito.anyLong(), Mockito.anyLong(), Mockito.anyLong());
+        Mockito.verify(projectAccountDao).canModifyProjectAccount(2L, 5L);
+    }
+
+    @Test
+    public void canModifyProjectAccountTestRootAdmin() {
+        Account caller = mockCaller();
+        Mockito.when(accountManager.isRootAdmin(2L)).thenReturn(true);
+
+        Assert.assertTrue(projectManager.canModifyProjectAccount(caller, Mockito.mock(User.class), 5L));
+        Mockito.verifyNoInteractions(projectAccountDao);
+    }
+
+    @Test
+    public void canModifyProjectAccountTestDomainAdmin() {
+        Account caller = mockCaller();
+        Mockito.when(accountManager.isDomainAdmin(2L)).thenReturn(true);
+        Account projectAccount = Mockito.mock(Account.class);
+        Mockito.when(projectAccount.getDomainId()).thenReturn(4L);
+        Mockito.when(accountManager.getAccount(5L)).thenReturn(projectAccount);
+        DomainVO domain = Mockito.mock(DomainVO.class);
+        Mockito.when(domainDao.findById(4L)).thenReturn(domain);
+
+        Assert.assertTrue(projectManager.canModifyProjectAccount(caller, Mockito.mock(User.class), 5L));
+        Mockito.verify(accountManager).checkAccess(caller, domain);
+        Mockito.verifyNoInteractions(projectAccountDao);
+    }
+
+    @Test
+    public void canModifyProjectAccountTestUserRoleTakesPrecedence() {
+        mockProjectForProjectAccount();
+        Account caller = mockCaller();
+        User user = mockUser();
+        Mockito.when(projectAccountDao.findByProjectIdUserId(7L, 2L, 3L)).thenReturn(Mockito.mock(ProjectAccountVO.class));
+        Mockito.when(projectAccountDao.canUserModifyProject(7L, 2L, 3L)).thenReturn(false);
+
+        Assert.assertFalse(projectManager.canModifyProjectAccount(caller, user, 5L));
+
+        Mockito.when(projectAccountDao.canUserModifyProject(7L, 2L, 3L)).thenReturn(true);
+        Assert.assertTrue(projectManager.canModifyProjectAccount(caller, user, 5L));
+        Mockito.verify(projectAccountDao, Mockito.never()).canModifyProjectAccount(Mockito.anyLong(), Mockito.anyLong());
+    }
+
+    @Test
+    public void canModifyProjectAccountTestFallsBackToAccountRole() {
+        mockProjectForProjectAccount();
+        Account caller = mockCaller();
+        User user = mockUser();
+        Mockito.when(projectAccountDao.findByProjectIdUserId(7L, 2L, 3L)).thenReturn(null);
+        Mockito.when(projectAccountDao.canModifyProjectAccount(2L, 5L)).thenReturn(true);
+
+        Assert.assertTrue(projectManager.canModifyProjectAccount(caller, user, 5L));
+        Mockito.verify(projectAccountDao, Mockito.never()).canUserModifyProject(Mockito.anyLong(), Mockito.anyLong(), Mockito.anyLong());
     }
 }
