@@ -19,6 +19,7 @@
 
 package org.apache.cloudstack.cluster;
 
+import com.cloud.agent.api.VlanTrunkMigrationHelper;
 import com.cloud.api.ApiGsonHelper;
 import com.cloud.api.query.dao.HostJoinDao;
 import com.cloud.api.query.vo.HostJoinVO;
@@ -38,6 +39,7 @@ import com.cloud.host.HostLoad;
 import com.cloud.host.HostLoadService;
 import com.cloud.host.HostVO;
 import com.cloud.host.dao.HostDao;
+import com.cloud.network.dao.NetworkDao;
 import com.cloud.offering.ServiceOffering;
 import com.cloud.org.Cluster;
 import com.cloud.server.ManagementServer;
@@ -55,12 +57,14 @@ import com.cloud.utils.db.GlobalLock;
 import com.cloud.utils.db.Transaction;
 import com.cloud.utils.db.TransactionCallback;
 import com.cloud.utils.exception.CloudRuntimeException;
+import com.cloud.vm.NicVO;
 import com.cloud.vm.VMInstanceDetailVO;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachineProfile;
 import com.cloud.vm.VirtualMachineProfileImpl;
 import com.cloud.vm.VmDetailConstants;
+import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.cloud.vm.dao.VMInstanceDao;
 import org.apache.cloudstack.api.ApiCommandResourceType;
@@ -154,6 +158,12 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
 
     @Inject
     HostLoadService hostLoadService;
+
+    @Inject
+    NicDao nicDao;
+
+    @Inject
+    NetworkDao networkDao;
 
     List<ClusterDrsAlgorithm> drsAlgorithms = new ArrayList<>();
 
@@ -639,7 +649,7 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
      */
     protected String migrationEquivalenceKey(VirtualMachine vm) {
         ServiceOffering offering = serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId());
-        if (offering == null || offering.isDynamic() || hasPlacementAffectingDetails(vm)) {
+        if (offering == null || offering.isDynamic() || hasPlacementAffectingDetails(vm) || hasPlacementAffectingNics(vm)) {
             return "vm-" + vm.getId();
         }
 
@@ -672,6 +682,15 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
             }
         }
         return false;
+    }
+
+    /**
+     * Whether the VM has a multi-VLAN trunk nic or a VLAN 1 guest nic. Either one limits the VM to
+     * hosts with or without VLAN filtering, so it cannot share another VM's candidate hosts.
+     */
+    protected boolean hasPlacementAffectingNics(VirtualMachine vm) {
+        List<NicVO> nics = nicDao.listByVmId(vm.getId());
+        return VlanTrunkMigrationHelper.hasTrunkNic(nics) || VlanTrunkMigrationHelper.hasNativeVlanGuestNic(nics, networkDao);
     }
 
     /**

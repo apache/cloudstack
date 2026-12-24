@@ -50,6 +50,7 @@ import com.cloud.vm.VMInstanceDetailVO;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VmDetailConstants;
+import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.cloud.vm.dao.VMInstanceDao;
 import org.apache.cloudstack.affinity.dao.AffinityGroupVMMapDao;
@@ -146,6 +147,9 @@ public class ClusterDrsServiceImplTest {
 
     @Mock
     private VMInstanceDetailsDao vmInstanceDetailsDao;
+
+    @Mock
+    private NicDao nicDao;
 
     @Spy
     @InjectMocks

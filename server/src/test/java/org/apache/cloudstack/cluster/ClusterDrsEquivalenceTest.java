@@ -16,6 +16,7 @@
 // under the License.
 package org.apache.cloudstack.cluster;
 
+import java.net.URI;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -30,8 +31,13 @@ import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import com.cloud.hypervisor.Hypervisor;
+import com.cloud.network.Networks;
+import com.cloud.network.dao.NetworkDao;
+import com.cloud.network.dao.NetworkVO;
 import com.cloud.service.ServiceOfferingVO;
 import com.cloud.service.dao.ServiceOfferingDao;
+import com.cloud.vm.NicVO;
+import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.VolumeDao;
@@ -58,6 +64,12 @@ public class ClusterDrsEquivalenceTest {
 
     @Mock
     private VMInstanceDetailsDao vmInstanceDetailsDao;
+
+    @Mock
+    private NicDao nicDao;
+
+    @Mock
+    private NetworkDao networkDao;
 
     @InjectMocks
     private ClusterDrsServiceImpl service = new ClusterDrsServiceImpl();
@@ -198,6 +210,34 @@ public class ClusterDrsEquivalenceTest {
         vmHasDetail(1L, "UEFI", "SECURE");
 
         assertNotEquals("a UEFI VM cannot run everywhere a BIOS VM can",
+                service.migrationEquivalenceKey(a), service.migrationEquivalenceKey(b));
+    }
+
+    @Test
+    public void testAVmWithATrunkNicIsNeverGrouped() {
+        VMInstanceVO a = vm(1L, 10L, 20L, 30L, 40L);
+        VMInstanceVO b = vm(2L, 10L, 20L, 30L, 40L);
+        NicVO trunk = Mockito.mock(NicVO.class);
+        Mockito.when(trunk.getMultiNetwork()).thenReturn(true);
+        Mockito.when(nicDao.listByVmId(1L)).thenReturn(List.of(trunk));
+
+        assertNotEquals("a trunk nic needs a host with VLAN filtering",
+                service.migrationEquivalenceKey(a), service.migrationEquivalenceKey(b));
+    }
+
+    @Test
+    public void testAVmWithAVlan1GuestNicIsNeverGrouped() {
+        VMInstanceVO a = vm(1L, 10L, 20L, 30L, 40L);
+        VMInstanceVO b = vm(2L, 10L, 20L, 30L, 40L);
+        NicVO vlan1 = Mockito.mock(NicVO.class);
+        Mockito.when(vlan1.getBroadcastUri()).thenReturn(URI.create("vlan://1"));
+        Mockito.when(vlan1.getNetworkId()).thenReturn(50L);
+        NetworkVO guest = Mockito.mock(NetworkVO.class);
+        Mockito.when(guest.getTrafficType()).thenReturn(Networks.TrafficType.Guest);
+        Mockito.when(networkDao.findById(50L)).thenReturn(guest);
+        Mockito.when(nicDao.listByVmId(1L)).thenReturn(List.of(vlan1));
+
+        assertNotEquals("a VLAN 1 guest nic needs a host without VLAN filtering",
                 service.migrationEquivalenceKey(a), service.migrationEquivalenceKey(b));
     }
 
