@@ -55,6 +55,7 @@ import org.apache.cloudstack.engine.orchestration.service.VolumeOrchestrationSer
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreManager;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore;
+import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreDriver;
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
@@ -125,6 +126,7 @@ import com.cloud.storage.Volume.Type;
 import com.cloud.storage.clvm.ClvmPoolManager;
 import com.cloud.storage.dao.DiskOfferingDao;
 import com.cloud.storage.dao.SnapshotDao;
+import com.cloud.storage.dao.StoragePoolHostDao;
 import com.cloud.storage.dao.StoragePoolTagsDao;
 import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.storage.dao.VolumeDao;
@@ -144,6 +146,7 @@ import com.cloud.utils.fsm.NoTransitionException;
 import com.cloud.vm.DiskProfile;
 import com.cloud.vm.UserVmManager;
 import com.cloud.vm.UserVmVO;
+import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachine.State;
 import com.cloud.vm.VirtualMachineManager;
@@ -161,6 +164,8 @@ public class VolumeApiServiceImplTest {
     @Spy
     @InjectMocks
     private VolumeApiServiceImpl volumeApiServiceImpl = new VolumeApiServiceImpl();
+    @Mock
+    private StoragePoolHostDao storagePoolHostDaoMock;
     @Mock
     private SnapshotManager snapshotManagerMock;
     @Mock
@@ -621,6 +626,28 @@ public class VolumeApiServiceImplTest {
         dedicateIdField.setAccessible(true);
         dedicateIdField.set(detachCmd, 2L);
         volumeApiServiceImpl.detachVolumeFromVM(detachCmd);
+    }
+
+    private void validateRootVolumeDetachAttachForVmInState(State state) {
+        UserVmVO vm = new UserVmVO(7L, "vm", "vm", 1, HypervisorType.KVM, 1L, false, false, 1L, 1L, 1, 1L, null, null, null, "vm");
+        vm.setState(state);
+        VolumeVO rootVolume = new VolumeVO("root", 1L, 1L, 1L, 1L, 7L, "root", "root", Storage.ProvisioningType.THIN, 1, null, null, "root", Volume.Type.ROOT);
+        ReflectionTestUtils.invokeMethod(volumeApiServiceImpl, "validateRootVolumeDetachAttach", rootVolume, vm);
+    }
+
+    @Test
+    public void validateRootVolumeDetachAttachAllowsStoppedVm() {
+        validateRootVolumeDetachAttachForVmInState(State.Stopped);
+    }
+
+    @Test
+    public void validateRootVolumeDetachAttachAllowsDestroyedVm() {
+        validateRootVolumeDetachAttachForVmInState(State.Destroyed);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validateRootVolumeDetachAttachRejectsRunningVm() {
+        validateRootVolumeDetachAttachForVmInState(State.Running);
     }
 
     /**
@@ -1180,6 +1207,96 @@ public class VolumeApiServiceImplTest {
 
         Mockito.verify(volumeInfoMock1).delete();
         Mockito.verify(volumeInfoMock2).delete();
+    }
+
+    @Test
+    public void createVolumeExpungesTheVolumeWhenItsJobWasCancelled() throws Exception {
+        VolumeInfo volumeInfo = Mockito.mock(VolumeInfo.class);
+        Mockito.doReturn(volumeVoMock).when(volumeDaoMock).findById(volumeMockId);
+        Mockito.doReturn(volumeInfo).when(volumeDataFactoryMock).getVolume(volumeMockId);
+        Mockito.doThrow(new CloudRuntimeException("CopyCommand to host 3 not sent: job-7 was cancelled")).when(volumeApiServiceImpl).createVolumeFromSnapshot(volumeVoMock, 9L, null);
+        Mockito.doReturn(true).when(volumeApiServiceImpl).isCurrentJobCancelled();
+        Mockito.doNothing().when(volumeApiServiceImpl).expungeCancelledVolume(volumeMockId, false);
+
+        try {
+            volumeApiServiceImpl.createVolume(volumeMockId, null, 9L, null, true);
+            Assert.fail("The failed creation was not reported");
+        } catch (CloudRuntimeException expected) {
+        }
+
+        Mockito.verify(volumeInfo).stateTransit(Volume.Event.DestroyRequested);
+        Mockito.verify(volumeApiServiceImpl).expungeCancelledVolume(volumeMockId, false);
+    }
+
+    @Test
+    public void testCreateVolumeClosesTheUsageRecordWhenCancelledAfterTheSnapshotCopy() throws Exception {
+        VolumeInfo volumeInfo = Mockito.mock(VolumeInfo.class);
+        VolumeVO createdVolume = Mockito.mock(VolumeVO.class);
+        Mockito.doReturn(volumeMockId).when(createdVolume).getId();
+        Mockito.doReturn(Volume.State.Ready).when(createdVolume).getState();
+        Mockito.doReturn(true).when(createdVolume).isDisplayVolume();
+        Mockito.doReturn(volumeVoMock).when(volumeDaoMock).findById(volumeMockId);
+        Mockito.doReturn(volumeInfo).when(volumeDataFactoryMock).getVolume(volumeMockId);
+        Mockito.doReturn(createdVolume).when(volumeApiServiceImpl).createVolumeFromSnapshot(volumeVoMock, 9L, 5L);
+        Mockito.doThrow(new CloudRuntimeException("job-7 was cancelled")).when(volumeApiServiceImpl).attachVolumeToVM(Mockito.eq(5L), Mockito.eq(volumeMockId), Mockito.any(), Mockito.eq(false), Mockito.eq(false));
+        Mockito.doReturn(true).when(volumeApiServiceImpl).isCurrentJobCancelled();
+        Mockito.doNothing().when(volumeApiServiceImpl).expungeCancelledVolume(volumeMockId, true);
+
+        try {
+            volumeApiServiceImpl.createVolume(volumeMockId, 5L, 9L, null, true);
+            Assert.fail("The failed creation was not reported");
+        } catch (CloudRuntimeException expected) {
+        }
+
+        Mockito.verify(volumeInfo).stateTransit(Volume.Event.DestroyRequested);
+        Mockito.verify(volumeApiServiceImpl).expungeCancelledVolume(volumeMockId, true);
+    }
+
+    @Test
+    public void expungeCancelledVolumeClosesTheUsageRecordBeforeRemovingTheVolume() throws Exception {
+        VolumeInfo volumeInfo = Mockito.mock(VolumeInfo.class);
+        Mockito.doReturn(Volume.State.Destroy).when(volumeInfo).getState();
+        Mockito.doReturn(volumeInfo).when(volumeDataFactoryMock).getVolume(volumeMockId);
+        AsyncCallFuture<VolumeApiResult> future = new AsyncCallFuture<>();
+        future.complete(new VolumeApiResult(volumeInfo));
+        Mockito.doReturn(future).when(volumeServiceMock).expungeVolumeAsync(volumeInfo);
+
+        volumeApiServiceImpl.expungeCancelledVolume(volumeMockId, true);
+
+        Mockito.verify(volumeInfo).stateTransit(Volume.Event.OperationSucceeded);
+        Mockito.verify(volumeServiceMock).expungeVolumeAsync(volumeInfo);
+    }
+
+    @Test
+    public void testExpungeCancelledVolumeWithoutAUsageRecordPublishesNoDelete() throws Exception {
+        VolumeInfo volumeInfo = Mockito.mock(VolumeInfo.class);
+        Mockito.doReturn(volumeInfo).when(volumeDataFactoryMock).getVolume(volumeMockId);
+        AsyncCallFuture<VolumeApiResult> future = new AsyncCallFuture<>();
+        future.complete(new VolumeApiResult(volumeInfo));
+        Mockito.doReturn(future).when(volumeServiceMock).expungeVolumeAsync(volumeInfo);
+
+        volumeApiServiceImpl.expungeCancelledVolume(volumeMockId, false);
+
+        Mockito.verify(volumeInfo, Mockito.never()).stateTransit(Mockito.any());
+        Mockito.verify(volumeServiceMock).expungeVolumeAsync(volumeInfo);
+    }
+
+    @Test
+    public void createVolumeLeavesAFailedVolumeToTheStorageCleanupWhenNotCancelled() throws Exception {
+        VolumeInfo volumeInfo = Mockito.mock(VolumeInfo.class);
+        Mockito.doReturn(volumeVoMock).when(volumeDaoMock).findById(volumeMockId);
+        Mockito.doReturn(volumeInfo).when(volumeDataFactoryMock).getVolume(volumeMockId);
+        Mockito.doThrow(new CloudRuntimeException("no space")).when(volumeApiServiceImpl).createVolumeFromSnapshot(volumeVoMock, 9L, null);
+        Mockito.doReturn(false).when(volumeApiServiceImpl).isCurrentJobCancelled();
+
+        try {
+            volumeApiServiceImpl.createVolume(volumeMockId, null, 9L, null, true);
+            Assert.fail("The failed creation was not reported");
+        } catch (CloudRuntimeException expected) {
+        }
+
+        Mockito.verify(volumeInfo).stateTransit(Volume.Event.DestroyRequested);
+        Mockito.verify(volumeApiServiceImpl, Mockito.never()).expungeCancelledVolume(Mockito.anyLong(), Mockito.anyBoolean());
     }
 
     @Test
@@ -2058,6 +2175,75 @@ public class VolumeApiServiceImplTest {
             verify(volumeServiceMock, times(0)).resize(any(VolumeInfo.class));
         }
     }
+
+    @Test
+    public void testResizeVolumeNoChangeSkipsDriver() throws ResourceAllocationException, ExecutionException, InterruptedException {
+        ResizeVolumeCmd cmd = new ResizeVolumeCmd();
+        ReflectionTestUtils.setField(cmd, "id", volumeMockId);
+
+        testResizeVolumeSetup();
+        when(storageMgr.storagePoolHasEnoughSpaceForResize(any(), nullable(Long.class), nullable(Long.class))).thenReturn(true);
+
+        try (MockedStatic<UsageEventUtils> ignored = Mockito.mockStatic(UsageEventUtils.class)) {
+            Volume result = volumeApiServiceImpl.resizeVolume(cmd);
+
+            Assert.assertSame(volumeVoMock, result);
+            verify(volumeServiceMock, times(0)).resize(any(VolumeInfo.class));
+            verify(volumeDaoMock, times(0)).updateDiskOffering(anyLong(), anyLong());
+        }
+    }
+
+    @Test
+    public void testResizeVolumeSameDiskOfferingSkipsDriver() throws ResourceAllocationException, ExecutionException, InterruptedException {
+        ResizeVolumeCmd cmd = new ResizeVolumeCmd();
+        ReflectionTestUtils.setField(cmd, "id", volumeMockId);
+        ReflectionTestUtils.setField(cmd, "newDiskOfferingId", newDiskOfferingMockId);
+
+        testResizeVolumeSetup();
+        when(newDiskOfferingMock.getDiskSize()).thenReturn(volumeSizeMock);
+        when(diskOfferingMock.getId()).thenReturn(diskOfferingMockId);
+        when(newDiskOfferingMock.getId()).thenReturn(diskOfferingMockId);
+        when(storageMgr.storagePoolHasEnoughSpaceForResize(any(), nullable(Long.class), nullable(Long.class))).thenReturn(true);
+
+        try (MockedStatic<UsageEventUtils> ignored = Mockito.mockStatic(UsageEventUtils.class)) {
+            Volume result = volumeApiServiceImpl.resizeVolume(cmd);
+
+            Assert.assertSame(volumeVoMock, result);
+            verify(volumeServiceMock, times(0)).resize(any(VolumeInfo.class));
+            verify(volumeDaoMock, times(0)).updateDiskOffering(anyLong(), anyLong());
+        }
+    }
+
+    @Test
+    public void testResizeVolumeNewDiskOfferingSameSizeUpdatesOfferingWithoutResize() throws ResourceAllocationException, ExecutionException, InterruptedException {
+        ResizeVolumeCmd cmd = new ResizeVolumeCmd();
+        ReflectionTestUtils.setField(cmd, "id", volumeMockId);
+        ReflectionTestUtils.setField(cmd, "newDiskOfferingId", newDiskOfferingMockId);
+
+        testResizeVolumeSetup();
+        when(newDiskOfferingMock.getDiskSize()).thenReturn(volumeSizeMock);
+        when(diskOfferingMock.getId()).thenReturn(diskOfferingMockId);
+        when(newDiskOfferingMock.getId()).thenReturn(newDiskOfferingMockId);
+        when(storageMgr.storagePoolHasEnoughSpaceForResize(any(), nullable(Long.class), nullable(Long.class))).thenReturn(true);
+
+        DataStore offeringStore = Mockito.mock(DataStore.class);
+        PrimaryDataStoreDriver driver = Mockito.mock(PrimaryDataStoreDriver.class);
+        when(dataStoreMgr.getDataStore(anyLong(), eq(DataStoreRole.Primary))).thenReturn(offeringStore);
+        when(offeringStore.getDriver()).thenReturn(driver);
+        when(driver.informStorageForDiskOfferingChange()).thenReturn(true);
+
+        try (MockedStatic<UsageEventUtils> ignored = Mockito.mockStatic(UsageEventUtils.class)) {
+            Mockito.clearInvocations(volumeDaoMock);
+            Volume result = volumeApiServiceImpl.resizeVolume(cmd);
+
+            Assert.assertSame(volumeVoMock, result);
+            verify(volumeDaoMock).updateDiskOffering(volumeMockId, newDiskOfferingMockId);
+            verify(volumeDaoMock, times(2)).findById(volumeMockId);
+            verify(driver).updateStorageWithTheNewDiskOffering(volumeVoMock, newDiskOfferingMock);
+            verify(volumeServiceMock, times(0)).resize(any(VolumeInfo.class));
+        }
+    }
+
     private UserVmVO getMockedVm() {
         UserVmVO vm = Mockito.mock(UserVmVO.class);
         Mockito.when(vm.getId()).thenReturn(1L);
@@ -2901,6 +3087,65 @@ public class VolumeApiServiceImplTest {
         }
     }
 
+    private StoragePoolVO poolOfType(long id, Storage.StoragePoolType type) {
+        StoragePoolVO pool = mock(StoragePoolVO.class);
+        lenient().when(pool.getId()).thenReturn(id);
+        lenient().when(pool.getName()).thenReturn("pool-" + id);
+        lenient().when(pool.getPoolType()).thenReturn(type);
+        return pool;
+    }
+
+    @Test
+    public void checkLocalPoolsOnHostOfRunningVmAcceptsLocalPoolOfTheHostOfTheInstance() {
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        when(vm.getHostId()).thenReturn(10L);
+        StoragePoolVO rbd = poolOfType(1L, Storage.StoragePoolType.RBD);
+        StoragePoolVO local = poolOfType(2L, Storage.StoragePoolType.Filesystem);
+        when(storagePoolHostDaoMock.findByPoolHost(2L, 10L)).thenReturn(mock(StoragePoolHostVO.class));
+
+        volumeApiServiceImpl.checkLocalPoolsOnHostOfRunningVm(vm, rbd, local);
+        volumeApiServiceImpl.checkLocalPoolsOnHostOfRunningVm(vm, local, rbd);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void checkLocalPoolsOnHostOfRunningVmRejectsLocalPoolOfAnotherHost() {
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        when(vm.getHostId()).thenReturn(10L);
+        StoragePoolVO rbd = poolOfType(1L, Storage.StoragePoolType.RBD);
+        StoragePoolVO local = poolOfType(2L, Storage.StoragePoolType.Filesystem);
+        when(storagePoolHostDaoMock.findByPoolHost(2L, 10L)).thenReturn(null);
+
+        volumeApiServiceImpl.checkLocalPoolsOnHostOfRunningVm(vm, rbd, local);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void checkLocalPoolsOnHostOfRunningVmRejectsLocalSourcePoolOfAnotherHost() {
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        when(vm.getHostId()).thenReturn(10L);
+        StoragePoolVO local = poolOfType(2L, Storage.StoragePoolType.Filesystem);
+        StoragePoolVO rbd = poolOfType(1L, Storage.StoragePoolType.RBD);
+        when(storagePoolHostDaoMock.findByPoolHost(2L, 10L)).thenReturn(null);
+
+        volumeApiServiceImpl.checkLocalPoolsOnHostOfRunningVm(vm, local, rbd);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void checkLocalPoolsOnHostOfRunningVmRejectsLocalPoolWithoutHostOfTheInstance() {
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        when(vm.getHostId()).thenReturn(null);
+
+        volumeApiServiceImpl.checkLocalPoolsOnHostOfRunningVm(vm, poolOfType(1L, Storage.StoragePoolType.RBD), poolOfType(2L, Storage.StoragePoolType.Filesystem));
+    }
+
+    @Test
+    public void checkLocalPoolsOnHostOfRunningVmIgnoresPoolsWhichAreNotLocal() {
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+
+        volumeApiServiceImpl.checkLocalPoolsOnHostOfRunningVm(vm, poolOfType(1L, Storage.StoragePoolType.RBD), poolOfType(2L, Storage.StoragePoolType.NetworkFilesystem));
+        volumeApiServiceImpl.checkLocalPoolsOnHostOfRunningVm(vm, poolOfType(3L, Storage.StoragePoolType.SharedMountPoint), poolOfType(1L, Storage.StoragePoolType.RBD));
+        Mockito.verifyNoInteractions(storagePoolHostDaoMock);
+    }
+
     private Long invokeGetDeviceId(UserVmVO vm, Long deviceId) throws Exception {
         java.lang.reflect.Method method = VolumeApiServiceImpl.class.getDeclaredMethod("getDeviceId", UserVmVO.class, Long.class);
         method.setAccessible(true);
@@ -3009,5 +3254,40 @@ public class VolumeApiServiceImplTest {
 
         Assert.assertEquals(new HashSet<>(Arrays.asList(3L, 4L)), volumeApiServiceImpl.getReservedDeviceIds(vm, false));
         Assert.assertEquals(new HashSet<>(Arrays.asList(3L, 4L, 5L)), volumeApiServiceImpl.getReservedDeviceIds(vm, true));
+    }
+
+    @Test
+    public void checkKvmLiveMigrationFromManagedPoolRejectsMovingOffManagedPool() {
+        VolumeVO vol = Mockito.mock(VolumeVO.class);
+        Mockito.when(vol.getName()).thenReturn("DATA-24");
+        StoragePoolVO src = Mockito.mock(StoragePoolVO.class);
+        Mockito.when(src.isManaged()).thenReturn(true);
+        Mockito.when(src.getId()).thenReturn(5L);
+        Mockito.when(src.getName()).thenReturn("pure-fc-neg");
+        try {
+            volumeApiServiceImpl.checkKvmLiveMigrationFromManagedPool(vol, src, 3L);
+            Assert.fail("expected the migration to be rejected");
+        } catch (InvalidParameterValueException e) {
+            Assert.assertTrue(e.getMessage().contains("Detach the volume or stop the VM"));
+            Assert.assertFalse(e.getMessage().contains("migrateVirtualMachineWithVolumes"));
+        }
+    }
+
+    @Test
+    public void checkKvmLiveMigrationFromManagedPoolIgnoresUnmanagedPool() {
+        StoragePoolVO src = Mockito.mock(StoragePoolVO.class);
+        Mockito.when(src.isManaged()).thenReturn(false);
+        volumeApiServiceImpl.checkKvmLiveMigrationFromManagedPool(Mockito.mock(VolumeVO.class), src, 3L);
+    }
+
+    @Test
+    public void testSnapshotCancelledBeforeItsWorkRanIsRemoved() {
+        Mockito.doReturn(true).when(volumeApiServiceImpl).isCurrentJobCancelled();
+        volumeApiServiceImpl.removeSnapshotIfCancelledBeforeItRan(21L);
+        Mockito.verify(snapshotManagerMock).removeAllocatedSnapshot(21L);
+
+        Mockito.doReturn(false).when(volumeApiServiceImpl).isCurrentJobCancelled();
+        volumeApiServiceImpl.removeSnapshotIfCancelledBeforeItRan(22L);
+        Mockito.verify(snapshotManagerMock, Mockito.never()).removeAllocatedSnapshot(22L);
     }
 }

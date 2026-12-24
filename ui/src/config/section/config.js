@@ -16,6 +16,7 @@
 // under the License.
 
 import { shallowRef, defineAsyncComponent } from 'vue'
+import resourceAlertRules from '@/config/section/infra/resourceAlertRules'
 
 // shared by the list view action (enter a server to test) and the data view action (test the selected configuration)
 const testLdapConfigurationAction = {
@@ -31,14 +32,13 @@ export default {
   name: 'config',
   title: 'label.configuration',
   icon: 'setting-outlined',
-  permission: ['listConfigurations', 'listInfrastructure'],
   children: [
     {
       name: 'globalsetting',
       title: 'label.global.settings',
       icon: 'setting-outlined',
       docHelp: 'adminguide/index.html#tuning',
-      permission: ['listConfigurations'],
+      permission: ['listConfigurations', 'listInfrastructure'],
       listView: true,
       popup: true,
       component: () => import('@/views/setting/ConfigurationTab.vue')
@@ -48,7 +48,7 @@ export default {
       title: 'label.ldap.configuration',
       icon: 'team-outlined',
       docHelp: 'adminguide/accounts.html#using-an-ldap-server-for-user-authentication',
-      permission: ['listLdapConfigurations'],
+      permission: ['listLdapConfigurations', 'listInfrastructure'],
       searchFilters: ['domainid', 'hostname', 'port'],
       columns: ['hostname', 'port', 'domainid'],
       details: ['id', 'hostname', 'port', 'domainid'],
@@ -107,7 +107,7 @@ export default {
       title: 'label.oauth.configuration',
       icon: 'login-outlined',
       docHelp: 'adminguide/accounts.html#using-an-ldap-server-for-user-authentication',
-      permission: ['listOauthProvider'],
+      permission: ['listOauthProvider', 'listInfrastructure'],
       columns: ['provider', 'enabled', 'description', 'clientid', 'redirecturi', 'domainpath'],
       details: ['provider', 'description', 'enabled', 'clientid', 'secretkey', 'redirecturi', 'authorizeurl', 'tokenurl', 'domainpath'],
       actions: [
@@ -167,7 +167,7 @@ export default {
       title: 'label.hypervisor.capabilities',
       icon: 'database-outlined',
       docHelp: 'adminguide/hosts.html?highlight=Hypervisor%20capabilities#hypervisor-capabilities',
-      permission: ['listHypervisorCapabilities'],
+      permission: ['listHypervisorCapabilities', 'listInfrastructure'],
       searchFilters: ['hypervisor'],
       columns: ['hypervisor', 'hypervisorversion', 'maxguestslimit', 'maxhostspercluster'],
       details: ['hypervisor', 'hypervisorversion', 'maxguestslimit', 'maxdatavolumeslimit', 'maxhostspercluster', 'securitygroupenabled', 'storagemotionenabled'],
@@ -186,7 +186,7 @@ export default {
       title: 'label.guest.os.categories',
       docHelp: 'adminguide/guest_os.html#guest-os-categories',
       icon: 'group-outlined',
-      permission: ['listOsCategories', 'addOsCategory'],
+      permission: ['listOsCategories', 'addOsCategory', 'listInfrastructure'],
       columns: ['name', 'isfeatured', 'created', 'order'],
       details: ['name', 'isfeatured', 'created'],
       related: [{
@@ -236,7 +236,7 @@ export default {
       title: 'label.guest.os',
       docHelp: 'adminguide/guest_os.html#guest-os',
       icon: 'laptop-outlined',
-      permission: ['listOsTypes', 'listOsCategories'],
+      permission: ['listOsTypes', 'listOsCategories', 'listInfrastructure'],
       columns: ['name', 'oscategoryname', 'isuserdefined'],
       details: ['name', 'oscategoryname', 'isuserdefined'],
       searchFilters: ['oscategoryid'],
@@ -303,7 +303,7 @@ export default {
       title: 'label.guest.os.hypervisor.mappings',
       docHelp: 'adminguide/guest_os.html#guest-os-hypervisor-mapping',
       icon: 'api-outlined',
-      permission: ['listGuestOsMapping'],
+      permission: ['listGuestOsMapping', 'listInfrastructure'],
       columns: ['hypervisor', 'hypervisorversion', 'osdisplayname', 'osnameforhypervisor'],
       details: ['hypervisor', 'hypervisorversion', 'osdisplayname', 'osnameforhypervisor', 'isuserdefined'],
       filters: ['all', 'kvm', 'vmware', 'xenserver', 'lxc', 'ovm3'],
@@ -339,7 +339,7 @@ export default {
       name: 'gpucard',
       title: 'label.gpu.card.types',
       icon: 'laptop-outlined',
-      permission: ['listGpuCards'],
+      permission: ['listGpuCards', 'listInfrastructure'],
       columns: ['name', 'deviceid', 'devicename', 'vendorid', 'vendorname'],
       details: ['name', 'deviceid', 'devicename', 'vendorid', 'vendorname'],
       related: [{
@@ -391,7 +391,7 @@ export default {
       name: 'vgpuprofile',
       title: 'label.vgpu.profile',
       icon: 'laptop-outlined',
-      permission: ['listVgpuProfiles'],
+      permission: ['listVgpuProfiles', 'listInfrastructure'],
       hidden: true,
       columns: ['name', 'gpucardname', 'description', 'videoram', 'maxheads', 'resolution', 'maxvgpuperphysicalgpu'],
       details: ['gpucardname', 'name', 'description', 'videoram', 'maxheads', 'maxresolutionx', 'maxresolutiony', 'maxvgpuperphysicalgpu'],
@@ -423,6 +423,7 @@ export default {
           groupMap: (selection) => { return selection.map(x => { return { id: x } }) }
         }
       ]
-    }
+    },
+    resourceAlertRules
   ]
 }
