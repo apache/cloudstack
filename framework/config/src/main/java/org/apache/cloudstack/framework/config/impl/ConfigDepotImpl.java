@@ -144,7 +144,7 @@ public class ConfigDepotImpl implements ConfigDepot, ConfigDepotAdmin {
             }
             _allKeys.put(key.key(), new Pair<String, ConfigKey<?>>(configurable.getConfigComponentName(), key));
 
-            createOrupdateConfigObject(date, configurable.getConfigComponentName(), key, null);
+            createOrUpdateConfigObject(date, configurable.getConfigComponentName(), key, null);
 
             if (!key.isGlobalOrEmptyScope()) {
                 for (ConfigKey.Scope scope : key.getScopes()) {
@@ -157,7 +157,7 @@ public class ConfigDepotImpl implements ConfigDepot, ConfigDepotAdmin {
         _configured.add(configurable);
     }
 
-    private void createOrupdateConfigObject(Date date, String componentName, ConfigKey<?> key, String value) {
+    private void createOrUpdateConfigObject(Date date, String componentName, ConfigKey<?> key, String value) {
         Long groupId = 1L;
         Long subGroupId = 1L;
         if (key.group() != null) {
@@ -341,7 +341,7 @@ public class ConfigDepotImpl implements ConfigDepot, ConfigDepotAdmin {
 
     @Override
     public <T> void createOrUpdateConfigObject(String componentName, ConfigKey<T> key, String value) {
-        createOrupdateConfigObject(new Date(), componentName, key, value);
+        createOrUpdateConfigObject(new Date(), componentName, key, value);
     }
 
     @Override
