@@ -106,9 +106,11 @@ public class WeightedTest {
         assertEquals(0.0, weighted.imbalanceOf(blend().values()), 1e-9);
     }
 
+    /**
+     * The case a memory-only metric misses entirely: memory even, CPU load three fold apart.
+     */
     @Test
     public void testCpuLoadImbalanceIsSeenWhenMemoryIsEven() {
-        // the case a memory-only metric misses entirely: memory even, CPU load three fold apart
         host(1L, 0.30, 0.40, new HostLoad(0.90, 0.40, 10));
         host(2L, 0.30, 0.40, new HostLoad(0.30, 0.40, 10));
 
@@ -124,9 +126,11 @@ public class WeightedTest {
         assertTrue(weighted.imbalanceOf(blend().values()) > 0.15);
     }
 
+    /**
+     * At a factor of 10 both hosts are past their physical CPU; they must not both read as full.
+     */
     @Test
     public void testAllocationBeyondPhysicalSizeStillDiscriminates() {
-        // at a factor of 10 both hosts are past their physical CPU; they must not both read as full
         host(1L, 0.20, 0.20, HostLoad.UNKNOWN);
         host(2L, 0.80, 0.20, HostLoad.UNKNOWN);
 
@@ -166,6 +170,9 @@ public class WeightedTest {
         assertTrue("and should be considered worth doing", metrics.third() > metrics.second());
     }
 
+    /**
+     * The caller migrates when benefit > cost.
+     */
     @Test
     public void testMovingAVmOntoTheBusyHostIsNotAnImprovement() throws ConfigurationException {
         host(1L, 0.60, 0.60, new HostLoad(0.80, 0.60, 10));
@@ -185,7 +192,6 @@ public class WeightedTest {
                 cpu, memory, false, null, new double[0], new HashMap<>());
 
         assertTrue("piling onto the busier host makes the cluster less even", metrics.first() < 0);
-        // the caller migrates when benefit > cost
         assertFalse("and must not be considered worth doing", metrics.third() > metrics.second());
     }
 
@@ -212,11 +218,12 @@ public class WeightedTest {
         assertTrue("a migration that has to move storage should cost more", withStorage > withoutStorage);
     }
 
+    /**
+     * Reserved is taken off the overcommitted total, not multiplied by the ratio. Getting this backwards made a host
+     * with reserved capacity read far fuller than an identical one without, and DRS would evacuate it for no reason.
+     */
     @Test
     public void testReservedCapacityDoesNotMakeAHostLookFuller() {
-        // reserved is taken off the overcommitted total, not multiplied by the ratio. Getting this
-        // backwards made a host with reserved capacity read far fuller than an identical one
-        // without, and DRS would evacuate it for no reason.
         host(1L, 0.10, 0.10, HostLoad.UNKNOWN, 0L, 0L);
         host(2L, 0.10, 0.10, HostLoad.UNKNOWN, CPU_TOTAL / 10, MEMORY_TOTAL / 10);
 
@@ -226,9 +233,11 @@ public class WeightedTest {
                 blended.get(1L), blended.get(2L), 0.02);
     }
 
+    /**
+     * Hosts past what they can hand out must stay distinguishable, not both read as full.
+     */
     @Test
     public void testAllocationBeyondTheOvercommittedTotalIsNotFlattened() {
-        // hosts past what they can hand out must stay distinguishable, not both read as full
         host(1L, 1.20, 0.20, HostLoad.UNKNOWN);
         host(2L, 2.40, 0.20, HostLoad.UNKNOWN);
 
@@ -238,10 +247,12 @@ public class WeightedTest {
                 blended.get(2L) > blended.get(1L));
     }
 
+    /**
+     * One host with broken telemetry must not read as loaded simply because it is measured on a different basis to its
+     * peers; that would evacuate whichever host stopped reporting.
+     */
     @Test
     public void testUtilisationIsDroppedWhenAnyHostCannotBeMeasured() {
-        // one host with broken telemetry must not read as loaded simply because it is measured on a
-        // different basis to its peers - that would evacuate whichever host stopped reporting
         host(1L, 0.50, 0.50, new HostLoad(0.10, 0.10, 10));
         host(2L, 0.50, 0.50, HostLoad.UNKNOWN);
 
@@ -261,6 +272,9 @@ public class WeightedTest {
                 weighted.imbalanceOf(blend().values()) > 0.05);
     }
 
+    /**
+     * The caller migrates when benefit > cost.
+     */
     @Test
     public void testStorageMotionMustEarnMoreThanAPlainMigration() throws ConfigurationException {
         host(1L, 0.52, 0.50, new HostLoad(0.52, 0.50, 10));
@@ -282,7 +296,6 @@ public class WeightedTest {
         Ternary<Double, Double, Double> withStorage = weighted.getMetrics(cluster, vm, offering, dest,
                 cpu, memory, true, null, new double[0], new HashMap<>());
 
-        // the caller migrates when benefit > cost
         assertTrue("a small gain is worth taking without moving storage",
                 plain.third() > plain.second());
         assertFalse("the same small gain is not worth moving storage for",

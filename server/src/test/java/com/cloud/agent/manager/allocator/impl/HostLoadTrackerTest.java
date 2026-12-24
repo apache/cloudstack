@@ -73,11 +73,13 @@ public class HostLoadTrackerTest {
 
     private long now;
 
+    /**
+     * Unstubbed settings read as null, that is their defaults.
+     */
     @Before
     public void setUp() {
         tracker.clear();
         now = 1_000_000L;
-        // unstubbed settings read as null, i.e. their defaults
         ConfigKey.init(configDepot);
     }
 
@@ -240,11 +242,13 @@ public class HostLoadTrackerTest {
         assertTrue(tracker.isInUse());
     }
 
+    /**
+     * findById does not return removed clusters.
+     */
     @Test
     public void testNotInUseWhenOnlyARemovedClusterUsedWeightedDrs() {
         Mockito.when(clusterDetailsDao.findDetails("drs.algorithm", "weighted", null))
                 .thenReturn(List.of(new ClusterDetailsVO(9L, "drs.algorithm", "weighted")));
-        // findById does not return removed clusters
 
         assertFalse(tracker.isInUse());
     }

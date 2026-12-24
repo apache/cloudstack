@@ -163,23 +163,23 @@ public class HostLoadTracker extends ManagerBase implements HostLoadService, Con
      * allocator, or the 'weighted' DRS algorithm on any cluster. The DRS algorithm is chosen per
      * cluster and independently of the allocator, so the allocator alone is not enough to decide.
      * Without samples, 'weighted' DRS would balance on allocation only.
+     *
+     * A cluster without its own value inherits the global one. cluster_details is asked directly rather than per
+     * cluster: the config cache expires sooner than the sample interval, so a per-cluster loop would cost a query per
+     * cluster every time. If every cluster overrides a global 'weighted' away, hosts are sampled for nothing, which is
+     * harmless. Deleting a cluster only marks it removed and leaves its details behind, so a detail of a removed
+     * cluster does not count.
      */
     protected boolean isInUse() {
         if (AllocationAlgorithm.balancedweighted.toString()
                 .equals(DeploymentClusterPlanner.VmAllocationAlgorithm.value())) {
             return true;
         }
-        // a cluster without its own value inherits the global one. Asked of cluster_details
-        // directly rather than per cluster: the config cache expires sooner than the sample
-        // interval, so a per-cluster loop would cost a query per cluster every time. If every
-        // cluster overrides a global 'weighted' away, hosts are sampled for nothing, which is
-        // harmless.
         if (WEIGHTED_DRS_ALGORITHM.equals(ClusterDrsService.ClusterDrsAlgorithm.value())) {
             return true;
         }
         for (ClusterDetailsVO detail : clusterDetailsDao.findDetails(ClusterDrsService.ClusterDrsAlgorithm.key(),
                 WEIGHTED_DRS_ALGORITHM, null)) {
-            // deleting a cluster only marks it removed and leaves its details behind
             if (clusterDao.findById(detail.getResourceId()) != null) {
                 return true;
             }

@@ -135,11 +135,12 @@ public class Weighted extends AdapterBase implements ClusterDrsAlgorithm, Config
      * Says why the utilisation terms are being dropped. Without this a cluster balancing on
      * allocation only looks the same in the log as a measured one, apart from the size of the
      * imbalance. prepare runs once per plan, so this is once per plan.
+     *
+     * A cluster with no hosts at all has nothing to balance and nothing worth saying.
      */
     private void logUnmeasured(Cluster cluster, Map<Long, HostLoad> hostLoadMap) {
         long unmeasured = hostLoadMap.values().stream().filter(load -> !load.isUsable()).count();
         if (unmeasured == 0) {
-            // no hosts at all; nothing to balance and nothing worth saying
             return;
         }
         if (unmeasured == hostLoadMap.size()) {
@@ -173,10 +174,13 @@ public class Weighted extends AdapterBase implements ClusterDrsAlgorithm, Config
         return "weighted";
     }
 
+    /**
+     * Without host identity, measured load cannot be attributed, so the lists are keyed by made-up host ids; the map
+     * form is what DRS calls.
+     */
     @Override
     public boolean needsDrs(Cluster cluster, List<Ternary<Long, Long, Long>> cpuList,
             List<Ternary<Long, Long, Long>> memoryList) throws ConfigurationException {
-        // without host identity, measured load cannot be attributed; the map form is what DRS calls
         Map<Long, Ternary<Long, Long, Long>> cpuMap = new HashMap<>();
         Map<Long, Ternary<Long, Long, Long>> memoryMap = new HashMap<>();
         for (int i = 0; i < cpuList.size() && i < memoryList.size(); i++) {
@@ -198,6 +202,10 @@ public class Weighted extends AdapterBase implements ClusterDrsAlgorithm, Config
         return needed;
     }
 
+    /**
+     * The caller migrates when benefit > cost, so expressing both in units of imbalance makes that comparison mean "is
+     * this worth what it costs". A migration that has to move storage has to earn more than one that does not.
+     */
     @Override
     public Ternary<Double, Double, Double> getMetrics(Cluster cluster, VirtualMachine vm,
             ServiceOffering serviceOffering, Host destHost,
@@ -214,9 +222,6 @@ public class Weighted extends AdapterBase implements ClusterDrsAlgorithm, Config
 
         double after = imbalanceOf(blendByHost(cluster, cpuAfter, memoryAfter).values());
 
-        // the caller migrates when benefit > cost, so expressing both in units of imbalance makes
-        // that comparison mean "is this worth what it costs". A migration that has to move storage
-        // has to earn more than one that does not.
         double improvement = before - after;
         double cost = Boolean.TRUE.equals(requiresStorageMotion) ? weight(StorageMotionCost, cluster.getId()) : 0.0;
         double benefit = improvement;
@@ -227,6 +232,10 @@ public class Weighted extends AdapterBase implements ClusterDrsAlgorithm, Config
 
     /**
      * One figure per host, blending what is allocated with what is in use.
+     *
+     * Utilisation is only used when every host has it. Imbalance compares hosts against each other, so mixing hosts
+     * measured on utilisation with hosts measured on allocation alone would report a difference that is an artefact of
+     * the monitoring, not the load, and would evacuate whichever host stopped reporting.
      */
     protected Map<Long, Double> blendByHost(Cluster cluster, Map<Long, Ternary<Long, Long, Long>> hostCpuMap,
             Map<Long, Ternary<Long, Long, Long>> hostMemoryMap) {
@@ -242,10 +251,6 @@ public class Weighted extends AdapterBase implements ClusterDrsAlgorithm, Config
             double cpuAllocated = fractionOf(entry.getValue(), ctx.cpuOvercommit);
             double memoryAllocated = fractionOf(memory, ctx.memoryOvercommit);
 
-            // utilisation is only used when every host has it. Imbalance compares hosts against
-            // each other, so mixing hosts measured on utilisation with hosts measured on allocation
-            // alone would report a difference that is an artefact of the monitoring, not the load -
-            // and would evacuate whichever host stopped reporting.
             HostLoad load = ctx.loadOf(hostId);
             double usedCpuWeight = ctx.everyHostMeasured ? ctx.cpuUsedWeight : 0;
             double usedMemoryWeight = ctx.everyHostMeasured ? ctx.memoryUsedWeight : 0;
@@ -281,11 +286,12 @@ public class Weighted extends AdapterBase implements ClusterDrsAlgorithm, Config
 
     /**
      * Used over what the host can hand out, which is its real total scaled by the overcommit ratio.
+     *
+     * Overcommit scales the host's total; reserved is then taken off that, which is how CapacityManager computes free
+     * capacity everywhere else. Multiplying reserved by the ratio instead would make a host look fuller the more
+     * capacity it merely has reserved.
      */
     private double fractionOf(Ternary<Long, Long, Long> capacity, float overcommit) {
-        // overcommit scales the host's total; reserved is then taken off that, which is how
-        // CapacityManager computes free capacity everywhere else. Multiplying reserved by the ratio
-        // instead would make a host look fuller the more capacity it merely has reserved.
         double allocatable = capacity.third() * (double) overcommit - capacity.second();
         if (allocatable <= 0) {
             return 0;
@@ -342,9 +348,11 @@ public class Weighted extends AdapterBase implements ClusterDrsAlgorithm, Config
         return Weighted.class.getSimpleName();
     }
 
+    /**
+     * The four host.weighted.* weights are shared with initial placement and registered there.
+     */
     @Override
     public ConfigKey<?>[] getConfigKeys() {
-        // the four host.weighted.* weights are shared with initial placement and registered there
         return new ConfigKey<?>[] {StorageMotionCost};
     }
 }

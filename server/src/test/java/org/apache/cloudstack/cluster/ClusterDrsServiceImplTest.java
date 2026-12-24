@@ -1241,10 +1241,12 @@ public class ClusterDrsServiceImplTest {
         assertFalse(avoids(excludes, 11L));
     }
 
+    /**
+     * The expensive call is listHostsForMigrationOfVM. Two interchangeable VMs must cost one pass, not two, or the
+     * grouping is not doing anything.
+     */
     @Test
     public void testEquivalentVmsShareOneCandidateHostLookup() throws ConfigurationException {
-        // the expensive call is listHostsForMigrationOfVM. Two interchangeable VMs must cost one
-        // pass, not two - otherwise the grouping is not actually doing anything.
         ClusterVO cluster = Mockito.mock(ClusterVO.class);
         Mockito.when(cluster.getId()).thenReturn(1L);
         Mockito.when(cluster.getAllocationState()).thenReturn(Grouping.AllocationState.Enabled);

@@ -402,6 +402,32 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
                 vmToStorageMotionCache, vmIdServiceOfferingMap, originalHostIdVmIdMap, hostVmMap, hostCpuMap, hostMemoryMap);
     }
 
+    private Map<Long, HostLoad> getHostLoadMap(Map<Long, Ternary<Long, Long, Long>> hostCpuMap) {
+        Map<Long, HostLoad> hostLoadMap = new HashMap<>();
+        for (Long hostId : hostCpuMap.keySet()) {
+            hostLoadMap.put(hostId, hostLoadService.getLoad(hostId));
+        }
+        return hostLoadMap;
+    }
+
+    /**
+     * Returns the exclusions of the VMs for the next DRS iteration. Affinity only changes for VMs that share a group
+     * with the one just moved, so after the first pass only those are re-evaluated rather than every VM in the
+     * cluster.
+     */
+    private Map<Long, ExcludeList> updateVmToExcludesMap(Map<Long, ExcludeList> vmToExcludesMap, Set<Long> staleAffinityVmIds,
+            List<VirtualMachine> vmList, Map<Long, Host> hostMap, Set<Long> vmsWithAffinityGroups,
+            Map<Long, List<? extends Host>> vmToCompatibleHostsCache, Map<Long, ServiceOffering> vmIdServiceOfferingMap) {
+        if (vmToExcludesMap == null) {
+            return getVmToExcludesMap(vmList, hostMap, vmsWithAffinityGroups, vmToCompatibleHostsCache, vmIdServiceOfferingMap, null);
+        }
+        if (!staleAffinityVmIds.isEmpty()) {
+            vmToExcludesMap.putAll(getVmToExcludesMap(vmList, hostMap, vmsWithAffinityGroups,
+                    vmToCompatibleHostsCache, vmIdServiceOfferingMap, staleAffinityVmIds));
+        }
+        return vmToExcludesMap;
+    }
+
     private List<Ternary<VirtualMachine, Host, Host>> getMigrationPlans(
             long maxIterations, Cluster cluster, Map<Long, Host> hostMap, List<VirtualMachine> vmList,
             Set<Long> vmsWithAffinityGroups, Map<Long, List<? extends Host>> vmToCompatibleHostsCache,
@@ -414,25 +440,14 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
         List<Ternary<VirtualMachine, Host, Host>> migrationPlan = new ArrayList<>();
         Map<Long, ExcludeList> vmToExcludesMap = null;
         Set<Long> staleAffinityVmIds = new HashSet<>();
-        Map<Long, HostLoad> hostLoadMap = new HashMap<>();
-        for (Long hostId : hostCpuMap.keySet()) {
-            hostLoadMap.put(hostId, hostLoadService.getLoad(hostId));
-        }
+        Map<Long, HostLoad> hostLoadMap = getHostLoadMap(hostCpuMap);
         algorithm.prepare(cluster, hostCpuMap, hostMemoryMap, hostLoadMap);
 
         while (iteration < maxIterations && algorithm.needsDrs(cluster, hostCpuMap, hostMemoryMap, hostLoadMap)) {
 
             logger.debug("Starting DRS iteration {} for cluster {}", iteration + 1, cluster);
-            // Affinity only changes for VMs that share a group with the one just moved, so after
-            // the first pass only those are re-evaluated rather than every VM in the cluster
-            if (vmToExcludesMap == null) {
-                vmToExcludesMap = getVmToExcludesMap(vmList, hostMap, vmsWithAffinityGroups,
-                        vmToCompatibleHostsCache, vmIdServiceOfferingMap, null);
-            } else if (!staleAffinityVmIds.isEmpty()) {
-                vmToExcludesMap.putAll(getVmToExcludesMap(vmList, hostMap, vmsWithAffinityGroups,
-                        vmToCompatibleHostsCache, vmIdServiceOfferingMap, staleAffinityVmIds));
-                staleAffinityVmIds = new HashSet<>();
-            }
+            vmToExcludesMap = updateVmToExcludesMap(vmToExcludesMap, staleAffinityVmIds, vmList, hostMap, vmsWithAffinityGroups,
+                    vmToCompatibleHostsCache, vmIdServiceOfferingMap);
 
             logger.debug("Completed affinity evaluation for DRS iteration {} for cluster {}", iteration + 1, cluster);
 
@@ -564,6 +579,10 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
      * Use listHostsForMigrationOfVM to get hosts validated by getCapableSuitableHosts
      * This ensures DRS uses the same validation as "find host for migration" command
      *
+     * Working out where a VM could go is the expensive part of planning: it runs the host allocators and inspects
+     * every volume. VMs that would get the same answer are grouped and the work is done once for the group. In a
+     * cluster of similar VMs this is the difference between one pass per VM and one pass per handful.
+     *
      * @param vmList List of VMs to pre-compute suitable hosts for
      * @return Pair of VM to compatible hosts map and VM to storage motion requirement map
      */
@@ -579,10 +598,6 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
                 .map(VMInstanceDetailVO::getResourceId)
                 .collect(Collectors.toSet());
 
-        // Working out where a VM could go is the expensive part of planning: it runs the host
-        // allocators and inspects every volume. VMs that would get the same answer are grouped and
-        // the work is done once for the group. In a cluster of similar VMs this is the difference
-        // between one pass per VM and one pass per handful.
         Map<String, Ternary<Pair<List<? extends Host>, Integer>, List<? extends Host>, Map<Host, Boolean>>> byEquivalence =
                 new HashMap<>();
         int computed = 0;
@@ -593,14 +608,7 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
                 continue;
             }
 
-            // a VM whose key cannot be worked out is treated as one of a kind rather than dropped
-            String key;
-            try {
-                key = migrationEquivalenceKey(vm);
-            } catch (Exception e) {
-                logger.debug("Could not group VM {} with others, considering it on its own", vm, e);
-                key = "vm-" + vm.getId();
-            }
+            String key = migrationEquivalenceKeyOrOwn(vm);
 
             try {
                 Ternary<Pair<List<? extends Host>, Integer>, List<? extends Host>, Map<Host, Boolean>> hostsForMigration =
@@ -624,6 +632,19 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
         }
         logger.debug("Worked out candidate hosts for {} VMs in {} passes", vmToCompatibleHostsCache.size(), computed);
         return new Pair<>(vmToCompatibleHostsCache, vmToStorageMotionCache);
+    }
+
+    /**
+     * The migration equivalence key of the VM. A VM whose key cannot be worked out is treated as one of a kind rather
+     * than dropped.
+     */
+    private String migrationEquivalenceKeyOrOwn(VirtualMachine vm) {
+        try {
+            return migrationEquivalenceKey(vm);
+        } catch (Exception e) {
+            logger.debug("Could not group VM {} with others, considering it on its own", vm, e);
+            return "vm-" + vm.getId();
+        }
     }
 
     /**
@@ -655,7 +676,7 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
 
         List<String> volumes = volumeDao.findCreatedByInstance(vm.getId()).stream()
                 .filter(volume -> volume.getPoolId() != null)
-                .map(volume -> volume.getPoolId() + ":" + volume.getDiskOfferingId())
+                .map(volume -> volume.getPoolId() + ":" + volume.getDiskOfferingId() + ":" + volume.getSize())
                 .sorted()
                 .collect(Collectors.toList());
         List<Long> groupIds = affinityGroupVMMapDao.listByInstanceId(vm.getId()).stream()
