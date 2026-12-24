@@ -628,7 +628,8 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
      * Identifies VMs that would get the same answer from listHostsForMigrationOfVM.
      *
      * The answer depends on what the VM asks for, where it is now, the volumes that would have to
-     * follow it, and its affinity groups. Rather than enumerate everything that could possibly
+     * follow it, its affinity groups, and its owner, because hosts dedicated to an account or domain
+     * are open only to that owner's VMs. Rather than enumerate everything that could possibly
      * matter and risk missing one, a VM is only grouped when it has none of the per-VM inputs that
      * are known to change the answer - a custom offering whose size comes from the VM rather than
      * the offering, a boot mode or device setting, and so on. Anything else is worked out on its
@@ -651,8 +652,8 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
                 .map(AffinityGroupVMMapVO::getAffinityGroupId)
                 .sorted()
                 .collect(Collectors.toList());
-        return String.format("%s|%s|%s|%s|%s|%s", vm.getServiceOfferingId(), vm.getTemplateId(), vm.getHostId(),
-                vm.getHypervisorType(), volumes, groupIds);
+        return String.format("%s|%s|%s|%s|%s|%s|%s|%s", vm.getServiceOfferingId(), vm.getTemplateId(), vm.getHostId(),
+                vm.getHypervisorType(), vm.getAccountId(), vm.getDomainId(), volumes, groupIds);
     }
 
     /**

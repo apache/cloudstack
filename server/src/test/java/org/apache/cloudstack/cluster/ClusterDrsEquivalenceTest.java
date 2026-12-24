@@ -145,6 +145,28 @@ public class ClusterDrsEquivalenceTest {
     }
 
     @Test
+    public void testDifferentAccountIsADifferentAnswer() {
+        VMInstanceVO a = vm(1L, 10L, 20L, 30L, 40L);
+        VMInstanceVO b = vm(2L, 10L, 20L, 30L, 40L);
+        Mockito.when(a.getAccountId()).thenReturn(5L);
+        Mockito.when(b.getAccountId()).thenReturn(6L);
+
+        assertNotEquals("hosts dedicated to one account are not open to another account's VMs",
+                service.migrationEquivalenceKey(a), service.migrationEquivalenceKey(b));
+    }
+
+    @Test
+    public void testDifferentDomainIsADifferentAnswer() {
+        VMInstanceVO a = vm(1L, 10L, 20L, 30L, 40L);
+        VMInstanceVO b = vm(2L, 10L, 20L, 30L, 40L);
+        Mockito.when(a.getDomainId()).thenReturn(7L);
+        Mockito.when(b.getDomainId()).thenReturn(8L);
+
+        assertNotEquals("hosts dedicated to one domain are not open to another domain's VMs",
+                service.migrationEquivalenceKey(a), service.migrationEquivalenceKey(b));
+    }
+
+    @Test
     public void testVolumesOnTheSamePoolButDifferentDiskOfferingsAreNotGrouped() {
         VMInstanceVO a = vm(1L, 10L, 20L, 30L, 40L);
         VMInstanceVO b = vm(2L, 10L, 20L, 30L, 40L);
