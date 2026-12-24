@@ -233,7 +233,10 @@ public class SeaweedFSObjectStoreDriverImplTest {
                 .thenThrow(new CloudRuntimeException("detail lookup failed"));
         when(accountDao.findById(TEST_ACCOUNT_ID)).thenReturn(account);
 
+        when(bucketDao.update(anyLong(), any(BucketVO.class))).thenReturn(true);
+
         assertThrows(CloudRuntimeException.class, () -> driver.createBucket(bucketVo, false));
+        assertEquals(Bucket.State.Destroyed, bucketVo.getState());
 
         // The IAM policy revocation must run BEFORE the S3 bucket delete so a
         // stale grant cannot outlive the remote bucket and be reused on the
@@ -325,6 +328,9 @@ public class SeaweedFSObjectStoreDriverImplTest {
         when(bucketDao.listByObjectStoreIdAndAccountId(TEST_STORE_ID, TEST_ACCOUNT_ID)).thenReturn(buckets);
         when(bucketDao.update(existing.getId(), existing)).thenReturn(true);
 
+        doReturn(iamClient).when(driver).getIAMClient(TEST_STORE_ID);
+        when(accountDao.findById(TEST_ACCOUNT_ID)).thenReturn(account);
+
         assertTrue(driver.deleteBucket(bucketTO, TEST_STORE_ID));
         // The row must be marked Destroyed inside the IAM lock so a concurrent
         // policy rebuild cannot re-add the deleted bucket ARN, but must NOT be
@@ -333,6 +339,91 @@ public class SeaweedFSObjectStoreDriverImplTest {
         assertEquals(Bucket.State.Destroyed, existing.getState());
         verify(bucketDao, times(1)).update(existing.getId(), existing);
         verify(bucketDao, never()).remove(existing.getId());
+        // The grant is revoked before the name is freed.
+        org.mockito.InOrder inOrder = org.mockito.Mockito.inOrder(bucketDao, iamClient, s3Client);
+        inOrder.verify(bucketDao).update(existing.getId(), existing);
+        inOrder.verify(iamClient).putUserPolicy(any(PutUserPolicyRequest.class));
+        inOrder.verify(s3Client).deleteBucket(TEST_BUCKET_NAME);
+    }
+
+    @Test
+    public void testDeleteBucketRevokeFailureKeepsBucket() throws Exception {
+        doReturn(s3Client).when(driver).getS3ClientByStoreId(TEST_STORE_ID);
+        doReturn(iamClient).when(driver).getIAMClient(TEST_STORE_ID);
+        BucketTO bucketTO = mock(BucketTO.class);
+        when(bucketTO.getName()).thenReturn(TEST_BUCKET_NAME);
+        when(bucketTO.getAccountId()).thenReturn(TEST_ACCOUNT_ID);
+        when(accountDao.findById(TEST_ACCOUNT_ID)).thenReturn(account);
+
+        BucketVO existing = new BucketVO(TEST_ACCOUNT_ID, TEST_DOMAIN_ID, TEST_STORE_ID, TEST_BUCKET_NAME,
+                null, false, false, false, null);
+        existing.setState(Bucket.State.Created);
+        List<BucketVO> buckets = new ArrayList<>();
+        buckets.add(existing);
+        when(bucketDao.listByObjectStoreIdAndAccountId(TEST_STORE_ID, TEST_ACCOUNT_ID)).thenReturn(buckets);
+        when(bucketDao.update(existing.getId(), existing)).thenReturn(true);
+        doThrow(new com.amazonaws.AmazonClientException("iam policy put failed"))
+                .when(iamClient).putUserPolicy(any(PutUserPolicyRequest.class));
+
+        // The grant could not be revoked: the name must stay occupied, and the
+        // row goes back to Created so the bucket is still usable.
+        assertThrows(CloudRuntimeException.class, () -> driver.deleteBucket(bucketTO, TEST_STORE_ID));
+        verify(s3Client, never()).deleteBucket(TEST_BUCKET_NAME);
+        assertEquals(Bucket.State.Created, existing.getState());
+    }
+
+    @Test
+    public void testDeleteBucketRemoteFailureRestoresGrant() throws Exception {
+        doReturn(s3Client).when(driver).getS3ClientByStoreId(TEST_STORE_ID);
+        doReturn(iamClient).when(driver).getIAMClient(TEST_STORE_ID);
+        BucketTO bucketTO = mock(BucketTO.class);
+        when(bucketTO.getName()).thenReturn(TEST_BUCKET_NAME);
+        when(bucketTO.getAccountId()).thenReturn(TEST_ACCOUNT_ID);
+        when(accountDao.findById(TEST_ACCOUNT_ID)).thenReturn(account);
+        when(s3Client.doesBucketExistV2(TEST_BUCKET_NAME)).thenReturn(true);
+        doThrow(new com.amazonaws.services.s3.model.AmazonS3Exception("BucketNotEmpty"))
+                .when(s3Client).deleteBucket(TEST_BUCKET_NAME);
+
+        BucketVO existing = new BucketVO(TEST_ACCOUNT_ID, TEST_DOMAIN_ID, TEST_STORE_ID, TEST_BUCKET_NAME,
+                null, false, false, false, null);
+        existing.setState(Bucket.State.Created);
+        existing.setBucketURL(TEST_BUCKET_URL);
+        List<BucketVO> buckets = new ArrayList<>();
+        buckets.add(existing);
+        when(bucketDao.listByObjectStoreIdAndAccountId(TEST_STORE_ID, TEST_ACCOUNT_ID)).thenReturn(buckets);
+        when(bucketDao.update(existing.getId(), existing)).thenReturn(true);
+
+        // A non-empty bucket is not deleted: the account keeps its grant.
+        assertThrows(CloudRuntimeException.class, () -> driver.deleteBucket(bucketTO, TEST_STORE_ID));
+        assertEquals(Bucket.State.Created, existing.getState());
+        ArgumentCaptor<PutUserPolicyRequest> captor = ArgumentCaptor.forClass(PutUserPolicyRequest.class);
+        verify(iamClient, times(2)).putUserPolicy(captor.capture());
+        assertFalse(captor.getAllValues().get(0).getPolicyDocument().contains(TEST_BUCKET_NAME));
+        assertTrue(captor.getAllValues().get(1).getPolicyDocument().contains(TEST_BUCKET_NAME));
+    }
+
+    @Test
+    public void testDeleteBucketRetryLeavesReusedNameAlone() throws Exception {
+        doReturn(s3Client).when(driver).getS3ClientByStoreId(TEST_STORE_ID);
+        doReturn(iamClient).when(driver).getIAMClient(TEST_STORE_ID);
+        BucketTO bucketTO = mock(BucketTO.class);
+        when(bucketTO.getName()).thenReturn(TEST_BUCKET_NAME);
+        when(bucketTO.getAccountId()).thenReturn(TEST_ACCOUNT_ID);
+        when(accountDao.findById(TEST_ACCOUNT_ID)).thenReturn(account);
+        lenient().when(s3Client.doesBucketExistV2(TEST_BUCKET_NAME)).thenReturn(true);
+
+        // An earlier attempt deleted the remote bucket; the name now exists
+        // again because another account created it.
+        BucketVO destroyed = new BucketVO(TEST_ACCOUNT_ID, TEST_DOMAIN_ID, TEST_STORE_ID, TEST_BUCKET_NAME,
+                null, false, false, false, null);
+        destroyed.setState(Bucket.State.Destroyed);
+        List<BucketVO> buckets = new ArrayList<>();
+        buckets.add(destroyed);
+        when(bucketDao.listByObjectStoreIdAndAccountId(TEST_STORE_ID, TEST_ACCOUNT_ID)).thenReturn(buckets);
+
+        assertTrue(driver.deleteBucket(bucketTO, TEST_STORE_ID));
+        verify(s3Client, never()).deleteBucket(TEST_BUCKET_NAME);
+        verify(iamClient, times(1)).putUserPolicy(any(PutUserPolicyRequest.class));
     }
 
     @Test
@@ -354,6 +445,7 @@ public class SeaweedFSObjectStoreDriverImplTest {
         when(bucketDao.update(existing.getId(), existing)).thenReturn(false);
 
         assertThrows(CloudRuntimeException.class, () -> driver.deleteBucket(bucketTO, TEST_STORE_ID));
+        verify(s3Client, never()).deleteBucket(TEST_BUCKET_NAME);
     }
 
     @Test
@@ -363,9 +455,21 @@ public class SeaweedFSObjectStoreDriverImplTest {
         BucketVO destroyed = new BucketVO(TEST_ACCOUNT_ID, TEST_DOMAIN_ID, TEST_STORE_ID, "destroyed-bucket",
                 null, false, false, false, null);
         destroyed.setState(Bucket.State.Destroyed);
+        destroyed.setBucketURL(TEST_S3_URL + "/destroyed-bucket");
+        live.setState(Bucket.State.Created);
+        live.setBucketURL(TEST_S3_URL + "/live-bucket");
+        // Left Allocated by a crash before the remote create: never granted.
+        BucketVO stale = new BucketVO(TEST_ACCOUNT_ID, TEST_DOMAIN_ID, TEST_STORE_ID, "stale-bucket",
+                null, false, false, false, null);
+        // Allocated after the remote create, while the caller finishes setup.
+        BucketVO creating = new BucketVO(TEST_ACCOUNT_ID, TEST_DOMAIN_ID, TEST_STORE_ID, "creating-bucket",
+                null, false, false, false, null);
+        creating.setBucketURL(TEST_S3_URL + "/creating-bucket");
         List<BucketVO> buckets = new ArrayList<>();
         buckets.add(live);
         buckets.add(destroyed);
+        buckets.add(stale);
+        buckets.add(creating);
         when(bucketDao.listByObjectStoreIdAndAccountId(TEST_STORE_ID, TEST_ACCOUNT_ID)).thenReturn(buckets);
         when(accountDao.findById(TEST_ACCOUNT_ID)).thenReturn(account);
 
@@ -377,7 +481,9 @@ public class SeaweedFSObjectStoreDriverImplTest {
         // A bucket whose remote counterpart is gone must not be granted: the
         // name is reusable and another account could claim it.
         assertTrue(policy.contains("live-bucket"));
+        assertTrue(policy.contains("creating-bucket"));
         assertFalse(policy.contains("destroyed-bucket"));
+        assertFalse(policy.contains("stale-bucket"));
     }
 
     @Test

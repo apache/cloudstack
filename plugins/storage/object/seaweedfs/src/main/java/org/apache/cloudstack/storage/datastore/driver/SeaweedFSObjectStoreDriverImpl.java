@@ -391,11 +391,7 @@ public class SeaweedFSObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
             if (excludeBucket != null && excludeBucket.equals(bvo.getName())) {
                 continue;
             }
-            // Skip buckets whose remote counterpart has been deleted but whose
-            // row is still present for resource accounting. Including them
-            // would re-grant a bucket name that is now free for another account
-            // to claim.
-            if (Bucket.State.Destroyed.equals(bvo.getState())) {
+            if (!isGrantable(bvo)) {
                 continue;
             }
             bucketNames.add(bvo.getName());
@@ -584,6 +580,16 @@ public class SeaweedFSObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
             // leftover remote bucket keeps the name occupied until an operator
             // reconciles; the row is removed by the caller so a retry reports
             // "bucket already exists" rather than silently re-granting access.
+            //
+            // Mark the row first: if the management server stops after the
+            // remote delete, a row still carrying the bucket URL must not be
+            // granted again on a name another account may have claimed.
+            try {
+                markBucketDestroyed(_bucketDao.findById(bucket.getId()));
+            } catch (Exception markEx) {
+                logger.warn("Failed to mark bucket {} Destroyed during create cleanup", bucketName, markEx);
+                primary.addSuppressed(markEx);
+            }
             try {
                 AmazonIdentityManagement iamClient = getIAMClient(storeId);
                 updateAccountIAMPolicyLocked(iamClient, storeId, accountId, bucketName);
@@ -686,44 +692,31 @@ public class SeaweedFSObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
             throw new CloudRuntimeException("Failed to acquire IAM lock for store " + storeId + " account " + accountId);
         }
         try {
-            // Delete the S3 bucket first. If this fails (non-empty bucket,
-            // transient error), the IAM policy is still intact so the user
-            // can empty the bucket and retry.
-            //
-            // If the bucket is already gone (e.g. from a previous partial
-            // failure where the S3 delete succeeded but the IAM policy refresh
-            // failed), skip the S3 delete so the retry is idempotent.
+            AmazonIdentityManagement iamClient = getIAMClient(storeId);
+            BucketVO row = findBucketRow(storeId, accountId, bucketName);
+            if (row != null && Bucket.State.Destroyed.equals(row.getState())) {
+                // An earlier attempt already freed the name, and another account
+                // may have claimed it since: only finish the policy cleanup.
+                updateAccountIAMPolicyLocked(iamClient, storeId, accountId, bucketName);
+                return true;
+            }
+
+            // Revoke the grant before freeing the name, so a policy refresh that
+            // fails cannot leave this account's credentials on a bucket name
+            // another account can now create. The row stays for
+            // BucketApiServiceImpl.deleteCheckedBucket's resource accounting.
+            Bucket.State previousState = row == null ? null : row.getState();
+            markBucketDestroyed(row);
             try {
+                updateAccountIAMPolicyLocked(iamClient, storeId, accountId, bucketName);
                 if (s3client.doesBucketExistV2(bucketName)) {
                     s3client.deleteBucket(bucketName);
                 }
-            } catch (AmazonClientException e) {
-                throw new CloudRuntimeException(e);
+            } catch (RuntimeException e) {
+                // The bucket is still there (non-empty, transient error): give it back.
+                restoreBucketGrant(iamClient, storeId, accountId, row, previousState, e);
+                throw e instanceof CloudRuntimeException ? e : new CloudRuntimeException(e);
             }
-
-            // Mark the row Destroyed inside the lock. The row itself must
-            // survive so BucketApiServiceImpl.deleteCheckedBucket can still
-            // decrement the resource counts, update allocated size, and remove
-            // the row in one transaction after this returns. If that cleanup
-            // fails, the Destroyed marker keeps retries from re-granting a
-            // bucket name whose remote bucket is already gone.
-            // Marking it (rather than relying only on excludeBucket) closes the
-            // window where a concurrent createUser/createBucket for this
-            // account rebuilds the policy from the DB and re-adds this bucket's
-            // ARN: buildAccountIAMPolicy skips Destroyed rows, so the grant
-            // cannot come back on a name that is now reusable.
-            markBucketDestroyed(storeId, accountId, bucketName);
-
-            // Refresh the account's IAM policy to drop the deleted bucket.
-            // Bucket names are reusable, so a stale grant would let the old
-            // account access a new tenant's bucket with the same name. This
-            // must succeed; if it fails the exception propagates and the
-            // caller can retry (the S3 delete is skipped when the bucket is
-            // already gone, and the Destroyed marker is idempotent). The
-            // lock-free variant is used because deleteBucket holds the lock.
-            AmazonIdentityManagement iamClient = getIAMClient(storeId);
-            updateAccountIAMPolicyLocked(iamClient, storeId, accountId, bucketName);
-
             return true;
         } finally {
             iamLock.unlock();
@@ -906,27 +899,62 @@ public class SeaweedFSObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
     }
 
     /**
-     * Mark the BucketVO for this bucket as {@link Bucket.State#Destroyed} so
+     * Whether the account's IAM policy may grant this bucket. A Destroyed row
+     * has freed its name, and an Allocated row without a bucket URL never got
+     * its remote bucket (the URL is persisted only after the create), so in
+     * both cases the name may now belong to another account.
+     */
+    protected static boolean isGrantable(BucketVO bvo) {
+        return !Bucket.State.Destroyed.equals(bvo.getState()) && bvo.getBucketURL() != null;
+    }
+
+    protected BucketVO findBucketRow(long storeId, long accountId, String bucketName) {
+        for (BucketVO bvo : _bucketDao.listByObjectStoreIdAndAccountId(storeId, accountId)) {
+            if (bucketName.equals(bvo.getName())) {
+                return bvo;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Mark the row {@link Bucket.State#Destroyed} so
      * {@link #updateAccountIAMPolicyLocked} stops granting its ARN while the
      * row is still present for the caller's resource accounting. Must be
      * called while holding the store/account IAM lock.
      */
-    protected void markBucketDestroyed(long storeId, long accountId, String bucketName) {
-        for (BucketVO bvo : _bucketDao.listByObjectStoreIdAndAccountId(storeId, accountId)) {
-            if (bucketName.equals(bvo.getName())) {
-                if (!Bucket.State.Destroyed.equals(bvo.getState())) {
-                    bvo.setState(Bucket.State.Destroyed);
-                    // Propagate the DAO failure before the IAM policy refresh
-                    // runs. A silently-ignored update would leave the persisted
-                    // row looking live, so a later createUser/createBucket
-                    // rebuilds the policy from the DB and re-grants this ARN
-                    // even though the remote bucket is gone and the name may
-                    // have been reused by another account.
-                    if (!_bucketDao.update(bvo.getId(), bvo)) {
-                        throw new CloudRuntimeException("Failed to mark bucket " + bucketName + " as Destroyed");
-                    }
-                }
-                return;
+    protected void markBucketDestroyed(BucketVO bvo) {
+        if (bvo == null || Bucket.State.Destroyed.equals(bvo.getState())) {
+            return;
+        }
+        Bucket.State previous = bvo.getState();
+        bvo.setState(Bucket.State.Destroyed);
+        if (!_bucketDao.update(bvo.getId(), bvo)) {
+            bvo.setState(previous);
+            throw new CloudRuntimeException("Failed to mark bucket " + bvo.getName() + " as Destroyed");
+        }
+    }
+
+    /**
+     * Undo {@link #markBucketDestroyed} after the remote delete did not happen,
+     * and grant the bucket again. If the row cannot be restored it stays
+     * Destroyed: the bucket is then left ungranted rather than exposed.
+     */
+    private void restoreBucketGrant(AmazonIdentityManagement iamClient, long storeId, long accountId,
+            BucketVO row, Bucket.State previousState, RuntimeException cause) {
+        if (row == null) {
+            return;
+        }
+        row.setState(previousState);
+        try {
+            if (!_bucketDao.update(row.getId(), row)) {
+                throw new CloudRuntimeException("Failed to restore the state of bucket " + row.getName());
+            }
+            updateAccountIAMPolicyLocked(iamClient, storeId, accountId, null);
+        } catch (RuntimeException restoreEx) {
+            logger.error("Failed to restore access to bucket {} after a failed delete", row.getName(), restoreEx);
+            if (restoreEx != cause) {
+                cause.addSuppressed(restoreEx);
             }
         }
     }
@@ -939,12 +967,8 @@ public class SeaweedFSObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
      * a missing optional quota extension.
      */
     protected boolean isBucketAllocated(long storeId, BucketTO bucket) {
-        for (BucketVO bvo : _bucketDao.listByObjectStoreIdAndAccountId(storeId, bucket.getAccountId())) {
-            if (bucket.getName().equals(bvo.getName())) {
-                return Bucket.State.Allocated.equals(bvo.getState());
-            }
-        }
-        return false;
+        BucketVO bvo = findBucketRow(storeId, bucket.getAccountId(), bucket.getName());
+        return bvo != null && Bucket.State.Allocated.equals(bvo.getState());
     }
 
     /**
