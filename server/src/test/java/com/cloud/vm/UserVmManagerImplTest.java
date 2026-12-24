@@ -57,8 +57,12 @@ import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
+import java.util.stream.LongStream;
 
 import com.cloud.utils.db.SearchCriteria;
 import com.cloud.vm.dao.InstanceGroupVMMapDao;
@@ -105,6 +109,7 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedConstruction;
@@ -3824,6 +3829,150 @@ public class UserVmManagerImplTest {
         assertNotNull(result);
         assertEquals(vm, result);
         Mockito.verify(backupManager).restoreBackupToVM(backupId, vmId);
+    }
+
+    private List<VolumeVO> mockDataDisksOfVmCreatedFromBackup(Set<Long> reservedDeviceIds, Long... deviceIds) {
+        List<VolumeVO> dataDisks = new ArrayList<>();
+        for (Long deviceId : deviceIds) {
+            VolumeVO dataDisk = new VolumeVO(Volume.Type.DATADISK, "DATA-" + vmId, 1L, 1L, 1L, 1L, Storage.ProvisioningType.THIN, 1L, null, null, null);
+            ReflectionTestUtils.setField(dataDisk, "id", 10L + dataDisks.size());
+            dataDisk.setDeviceId(deviceId);
+            dataDisks.add(dataDisk);
+        }
+        when(volumeDaoMock.findByInstanceAndType(vmId, Volume.Type.DATADISK)).thenReturn(dataDisks);
+        when(volumeApiService.getReservedDeviceIds(any(VirtualMachine.class))).thenReturn(reservedDeviceIds);
+        return dataDisks;
+    }
+
+    private void checkDeviceIdsOfVmCreatedFromBackup(Set<Long> reservedDeviceIds, List<Long> deviceIds, List<Long> expectedDeviceIds) {
+        List<VolumeVO> dataDisks = mockDataDisksOfVmCreatedFromBackup(reservedDeviceIds, deviceIds.toArray(new Long[0]));
+        when(userVmVoMock.getId()).thenReturn(vmId);
+
+        userVmManagerImpl.moveDataDisksFromReservedDeviceIds(userVmVoMock);
+
+        assertEquals(expectedDeviceIds, dataDisks.stream().map(VolumeVO::getDeviceId).collect(Collectors.toList()));
+        for (int i = 0; i < deviceIds.size(); i++) {
+            boolean changed = !deviceIds.get(i).equals(expectedDeviceIds.get(i));
+            verify(volumeDaoMock, times(changed ? 1 : 0)).update(dataDisks.get(i).getId(), dataDisks.get(i));
+        }
+    }
+
+    @Test
+    public void testMoveDataDisksFromReservedDeviceIdsWithConfigDrive() {
+        checkDeviceIdsOfVmCreatedFromBackup(Set.of(3L, 4L), List.of(1L, 2L, 4L), List.of(1L, 2L, 5L));
+    }
+
+    @Test
+    public void testMoveDataDisksFromReservedDeviceIdsKeepsTheOrderOfTheDisks() {
+        checkDeviceIdsOfVmCreatedFromBackup(Set.of(3L, 4L), List.of(1L, 2L, 4L, 5L, 6L), List.of(1L, 2L, 5L, 6L, 7L));
+    }
+
+    @Test
+    public void testMoveDataDisksFromReservedDeviceIdsKeepsTheOrderOfUnsortedDisks() {
+        checkDeviceIdsOfVmCreatedFromBackup(Set.of(3L, 4L), List.of(5L, 1L, 4L, 2L), List.of(6L, 1L, 5L, 2L));
+    }
+
+    @Test
+    public void testMoveDataDisksFromReservedDeviceIdsWithSeveralCdroms() {
+        checkDeviceIdsOfVmCreatedFromBackup(Set.of(3L, 4L, 5L), List.of(1L, 2L, 5L, 6L), List.of(1L, 2L, 6L, 7L));
+    }
+
+    @Test
+    public void testMoveDataDisksFromReservedDeviceIdsStopsAtAGap() {
+        checkDeviceIdsOfVmCreatedFromBackup(Set.of(3L, 4L), List.of(4L, 5L, 9L), List.of(5L, 6L, 9L));
+    }
+
+    @Test
+    public void testMoveDataDisksFromReservedDeviceIdsWithoutConfigDrive() {
+        checkDeviceIdsOfVmCreatedFromBackup(Set.of(3L), List.of(1L, 2L, 4L, 5L), List.of(1L, 2L, 4L, 5L));
+    }
+
+    @Test
+    public void testMoveDataDisksFromReservedDeviceIdsWithAllowedDeviceIds() {
+        checkDeviceIdsOfVmCreatedFromBackup(Set.of(3L, 4L), List.of(2L, 5L, 7L), List.of(2L, 5L, 7L));
+    }
+
+    @Test
+    public void testMoveDataDisksFromReservedDeviceIdsWithDuplicatedDeviceIds() {
+        checkDeviceIdsOfVmCreatedFromBackup(Set.of(3L, 4L), List.of(1L, 1L, 1L), List.of(1L, 2L, 5L));
+    }
+
+    @Test
+    public void testMoveDataDisksFromReservedDeviceIdsDoesNotUseTheRootDiskDeviceId() {
+        checkDeviceIdsOfVmCreatedFromBackup(Set.of(3L, 4L), List.of(0L, 1L), List.of(1L, 2L));
+    }
+
+    @Test
+    public void testMoveDataDisksFromReservedDeviceIdsWithTheMaximumNumberOfDisks() {
+        List<Long> deviceIds = LongStream.rangeClosed(1, 65).filter(id -> id != 3).boxed().collect(Collectors.toList());
+        List<Long> expectedDeviceIds = LongStream.rangeClosed(1, 66).filter(id -> id != 3 && id != 4).boxed().collect(Collectors.toList());
+        checkDeviceIdsOfVmCreatedFromBackup(Set.of(3L, 4L), deviceIds, expectedDeviceIds);
+    }
+
+    @Test
+    public void testMoveDataDisksFromReservedDeviceIdsWithoutDataDisks() {
+        checkDeviceIdsOfVmCreatedFromBackup(Set.of(3L, 4L), List.of(), List.of());
+    }
+
+    private CreateVMFromBackupCmd mockRestoreVMFromBackup(Long backupId, VirtualMachine.State stateAfterRestore, boolean startVm) throws ResourceUnavailableException,
+            InsufficientCapacityException, ResourceAllocationException {
+        CreateVMFromBackupCmd cmd = mock(CreateVMFromBackupCmd.class);
+        when(cmd.getBackupId()).thenReturn(backupId);
+        when(cmd.getStartVm()).thenReturn(startVm);
+        when(cmd.getEntityId()).thenReturn(vmId);
+
+        UserVmVO vm = mock(UserVmVO.class);
+        lenient().when(vm.getId()).thenReturn(vmId);
+        AtomicReference<VirtualMachine.State> state = new AtomicReference<>(stateAfterRestore);
+        when(vm.getState()).thenAnswer(invocation -> state.get());
+        when(userVmDao.findById(vmId)).thenReturn(vm);
+        lenient().when(templateDao.findByIdIncludingRemoved(anyLong())).thenReturn(mock(VMTemplateVO.class));
+
+        Pair<UserVmVO, Map<VirtualMachineProfile.Param, Object>> vmPair = new Pair<>(vm, new HashMap<>());
+        doReturn(vmPair).when(userVmManagerImpl).startVirtualMachine(eq(vmId), isNull(), isNull(), isNull(), anyMap(), isNull());
+        lenient().doAnswer(invocation -> {
+            state.set(VirtualMachine.State.Running);
+            return vmPair;
+        }).when(userVmManagerImpl).startVirtualMachine(eq(vmId), isNull(), isNull(), anyLong(), anyMap(), isNull());
+        return cmd;
+    }
+
+    @Test
+    public void testRestoreVMFromBackupMovesDataDisksAfterTheRestoreAndBeforeTheStart() throws ResourceUnavailableException, InsufficientCapacityException,
+            ResourceAllocationException {
+        Long backupId = 5L;
+        CreateVMFromBackupCmd cmd = mockRestoreVMFromBackup(backupId, VirtualMachine.State.Stopped, true);
+        List<VolumeVO> dataDisks = mockDataDisksOfVmCreatedFromBackup(Set.of(3L, 4L), 1L, 2L, 4L);
+
+        userVmManagerImpl.restoreVMFromBackup(cmd);
+
+        assertEquals(Long.valueOf(5), dataDisks.get(2).getDeviceId());
+        InOrder inOrder = Mockito.inOrder(userVmManagerImpl, backupManager, volumeDaoMock);
+        inOrder.verify(userVmManagerImpl).startVirtualMachine(eq(vmId), isNull(), isNull(), isNull(), anyMap(), isNull());
+        inOrder.verify(backupManager).restoreBackupToVM(backupId, vmId);
+        inOrder.verify(volumeDaoMock).update(dataDisks.get(2).getId(), dataDisks.get(2));
+        inOrder.verify(userVmManagerImpl).startVirtualMachine(eq(vmId), isNull(), isNull(), anyLong(), anyMap(), isNull());
+    }
+
+    @Test
+    public void testRestoreVMFromBackupMovesDataDisksWhenTheVmIsNotStarted() throws ResourceUnavailableException, InsufficientCapacityException, ResourceAllocationException {
+        CreateVMFromBackupCmd cmd = mockRestoreVMFromBackup(5L, VirtualMachine.State.Stopped, false);
+        List<VolumeVO> dataDisks = mockDataDisksOfVmCreatedFromBackup(Set.of(3L, 4L), 1L, 2L, 4L);
+
+        userVmManagerImpl.restoreVMFromBackup(cmd);
+
+        verify(volumeDaoMock).update(dataDisks.get(2).getId(), dataDisks.get(2));
+        assertEquals(Long.valueOf(5), dataDisks.get(2).getDeviceId());
+    }
+
+    @Test
+    public void testRestoreVMFromBackupDoesNotMoveDataDisksOfARunningVm() throws ResourceUnavailableException, InsufficientCapacityException, ResourceAllocationException {
+        CreateVMFromBackupCmd cmd = mockRestoreVMFromBackup(5L, VirtualMachine.State.Running, false);
+
+        userVmManagerImpl.restoreVMFromBackup(cmd);
+
+        verify(userVmManagerImpl, never()).moveDataDisksFromReservedDeviceIds(any());
+        verify(volumeDaoMock, never()).update(anyLong(), any());
     }
 
     @Test

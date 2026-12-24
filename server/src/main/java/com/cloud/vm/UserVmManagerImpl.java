@@ -33,6 +33,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -9965,6 +9966,10 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         Account owner = _accountService.getActiveAccountById(cmd.getEntityOwnerId());
         UserVmVO userVm = _vmDao.findById(vmId);
 
+        if (State.Stopped.equals(userVm.getState())) {
+            moveDataDisksFromReservedDeviceIds(userVm);
+        }
+
         List<String> sshKeyPairNames = cmd.getSSHKeyPairNames();
         if (sshKeyPairNames != null && !sshKeyPairNames.isEmpty()) {
             vm = resetVMSSHKeyInternal(userVm, owner, sshKeyPairNames);
@@ -9982,6 +9987,32 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             vm = startVirtualMachine(vmId, podId, clusterId, cmd.getHostId(), diskOfferingMap, additonalParams, cmd.getDeploymentPlanner());
         }
         return vm;
+    }
+
+    /**
+     * The data disks of an Instance created from a backup have the device ids of the backed up Instance, which can be
+     * reserved for the CD-ROM devices of the new one. Moves these disks to the next device ids which are not reserved,
+     * keeping the order of the disks. Must be called after the backup is restored, as the backup providers use the
+     * device ids to match the backed up volumes with the volumes of the new Instance.
+     */
+    protected void moveDataDisksFromReservedDeviceIds(UserVm vm) {
+        Set<Long> reservedDeviceIds = _volumeService.getReservedDeviceIds(vm);
+        List<VolumeVO> dataDisks = new ArrayList<>(_volsDao.findByInstanceAndType(vm.getId(), Volume.Type.DATADISK));
+        dataDisks.sort(Comparator.comparing(VolumeVO::getDeviceId).thenComparing(VolumeVO::getId));
+
+        long minDeviceId = 1;
+        for (VolumeVO dataDisk : dataDisks) {
+            long deviceId = Math.max(dataDisk.getDeviceId(), minDeviceId);
+            while (reservedDeviceIds.contains(deviceId)) {
+                deviceId++;
+            }
+            if (deviceId != dataDisk.getDeviceId()) {
+                logger.debug("Changing the device id of volume {} of Instance {} from {} to {}, the reserved device ids are {}", dataDisk, vm, dataDisk.getDeviceId(), deviceId, reservedDeviceIds);
+                dataDisk.setDeviceId(deviceId);
+                _volsDao.update(dataDisk.getId(), dataDisk);
+            }
+            minDeviceId = deviceId + 1;
+        }
     }
 
     /*
