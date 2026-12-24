@@ -161,11 +161,13 @@ public abstract class HypervisorGuruBase extends AdapterBase implements Hypervis
     @Inject
     ResourceTagDao tagsDao;
 
-    public static ConfigKey<Boolean> VmMinMemoryEqualsMemoryDividedByMemOverprovisioningFactor = new ConfigKey<Boolean>("Advanced", Boolean.class, "vm.min.memory.equals.memory.divided.by.mem.overprovisioning.factor", "true",
-            "If we set this to 'true', a minimum memory (memory/ mem.overprovisioning.factor) will be set to the VM, independent of using a scalable service offering or not.", true, ConfigKey.Scope.Cluster);
+    public static ConfigKey<Boolean> VmMinMemoryEqualsMemoryDividedByMemOverprovisioningFactor = new ConfigKey<Boolean>("Advanced", Boolean.class, "vm.min.memory.equals.memory.divided.by.mem.overprovisioning.factor", "false",
+            "If set to 'true', the Instance is started with a minimum memory of (memory / mem.overprovisioning.factor), independent of using a scalable service offering or not. " +
+                    "This means changing mem.overprovisioning.factor changes the memory the Instance actually gets. If 'false', the minimum memory equals the offering's memory.", true, ConfigKey.Scope.Cluster);
 
-    public static ConfigKey<Boolean> VmMinCpuSpeedEqualsCpuSpeedDividedByCpuOverprovisioningFactor = new ConfigKey<Boolean>("Advanced", Boolean.class, "vm.min.cpu.speed.equals.cpu.speed.divided.by.cpu.overprovisioning.factor", "true",
-            "If we set this to 'true', a minimum CPU speed (cpu speed/ cpu.overprovisioning.factor) will be set on the VM, independent of using a scalable service offering or not.", true, ConfigKey.Scope.Cluster);
+    public static ConfigKey<Boolean> VmMinCpuSpeedEqualsCpuSpeedDividedByCpuOverprovisioningFactor = new ConfigKey<Boolean>("Advanced", Boolean.class, "vm.min.cpu.speed.equals.cpu.speed.divided.by.cpu.overprovisioning.factor", "false",
+            "If set to 'true', the Instance is started with a minimum CPU speed of (cpu speed / cpu.overprovisioning.factor), independent of using a scalable service offering or not. " +
+                    "This means changing cpu.overprovisioning.factor changes the CPU share the Instance actually gets. If 'false', the minimum CPU speed equals the offering's CPU speed.", true, ConfigKey.Scope.Cluster);
 
     private Map<NetworkOffering.Detail, String> getNicDetails(Network network) {
         if (network == null) {
@@ -333,8 +335,8 @@ public abstract class HypervisorGuruBase extends AdapterBase implements Hypervis
         ServiceOffering offering = serviceOfferingDao.findById(vmProfile.getId(), vmProfile.getServiceOfferingId());
         VirtualMachine vm = vmProfile.getVirtualMachine();
         Long clusterId = findClusterOfVm(vm);
-        boolean divideMemoryByOverprovisioning = true;
-        boolean divideCpuByOverprovisioning = true;
+        boolean divideMemoryByOverprovisioning = VmMinMemoryEqualsMemoryDividedByMemOverprovisioningFactor.value();
+        boolean divideCpuByOverprovisioning = VmMinCpuSpeedEqualsCpuSpeedDividedByCpuOverprovisioningFactor.value();
 
         if (clusterId != null) {
             divideMemoryByOverprovisioning = VmMinMemoryEqualsMemoryDividedByMemOverprovisioningFactor.valueIn(clusterId);
