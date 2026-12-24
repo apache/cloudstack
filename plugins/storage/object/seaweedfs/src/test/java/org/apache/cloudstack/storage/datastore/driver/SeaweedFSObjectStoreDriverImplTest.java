@@ -278,13 +278,33 @@ public class SeaweedFSObjectStoreDriverImplTest {
         // the returned bucket cannot carry credentials/URL that were never
         // persisted, and the cleanup path must revoke the policy grant before
         // freeing the remote bucket name.
-        when(bucketDao.update(anyLong(), any(BucketVO.class))).thenReturn(false);
+        when(bucketDao.update(anyLong(), any(BucketVO.class))).thenReturn(false, true);
 
         assertThrows(CloudRuntimeException.class, () -> driver.createBucket(bucketVo, false));
 
         org.mockito.InOrder inOrder = org.mockito.Mockito.inOrder(iamClient, s3Client);
         inOrder.verify(iamClient).putUserPolicy(any(PutUserPolicyRequest.class));
         inOrder.verify(s3Client).deleteBucket(TEST_BUCKET_NAME);
+    }
+
+    @Test
+    public void testCreateBucketCleanupLeavesBucketWhenMarkDestroyedFails() throws Exception {
+        doReturn(s3Client).when(driver).getS3ClientByStoreId(TEST_STORE_ID);
+        doReturn(iamClient).when(driver).getIAMClient(TEST_STORE_ID);
+        when(s3Client.doesBucketExistV2(TEST_BUCKET_NAME)).thenReturn(false);
+        when(bucketDao.findById(anyLong())).thenReturn(bucketVo);
+        when(accountDao.findById(TEST_ACCOUNT_ID)).thenReturn(account);
+        // The URL persists but the Destroyed mark does not: a row with a URL
+        // left Allocated would be granted again, so the name must stay taken.
+        when(bucketDao.update(anyLong(), any(BucketVO.class))).thenReturn(true, false);
+        doThrow(new com.amazonaws.AmazonClientException("iam policy put failed"))
+                .doReturn(null)
+                .when(iamClient).putUserPolicy(any(PutUserPolicyRequest.class));
+
+        assertThrows(CloudRuntimeException.class, () -> driver.createBucket(bucketVo, false));
+
+        verify(iamClient, times(2)).putUserPolicy(any(PutUserPolicyRequest.class));
+        verify(s3Client, never()).deleteBucket(TEST_BUCKET_NAME);
     }
 
     @Test

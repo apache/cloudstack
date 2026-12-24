@@ -583,11 +583,15 @@ public class SeaweedFSObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
             //
             // Mark the row first: if the management server stops after the
             // remote delete, a row still carrying the bucket URL must not be
-            // granted again on a name another account may have claimed.
+            // granted again on a name another account may have claimed. If the
+            // mark cannot be persisted, the remote bucket is kept for the same
+            // reason as a failed revocation.
+            boolean rowMarked = false;
             try {
                 markBucketDestroyed(_bucketDao.findById(bucket.getId()));
+                rowMarked = true;
             } catch (Exception markEx) {
-                logger.warn("Failed to mark bucket {} Destroyed during create cleanup", bucketName, markEx);
+                logger.error("Failed to mark bucket {} Destroyed during create cleanup", bucketName, markEx);
                 primary.addSuppressed(markEx);
             }
             try {
@@ -597,6 +601,10 @@ public class SeaweedFSObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
                 logger.error("Failed to revoke IAM policy for bucket {} after create failure; "
                         + "leaving the remote bucket in place to prevent name reuse", bucketName, policyEx);
                 primary.addSuppressed(policyEx);
+                throw primary;
+            }
+            if (!rowMarked) {
+                logger.error("Leaving remote bucket {} in place: its row could not be marked Destroyed", bucketName);
                 throw primary;
             }
             // Policy revocation succeeded: the stale grant is gone, so it is
