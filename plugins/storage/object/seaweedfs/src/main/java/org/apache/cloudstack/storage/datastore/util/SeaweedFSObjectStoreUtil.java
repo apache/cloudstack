@@ -19,6 +19,7 @@ package org.apache.cloudstack.storage.datastore.util;
 
 import org.apache.commons.lang3.StringUtils;
 
+import com.amazonaws.AmazonClientException;
 import com.amazonaws.AmazonServiceException;
 import com.amazonaws.auth.AWSStaticCredentialsProvider;
 import com.amazonaws.auth.BasicAWSCredentials;
@@ -261,6 +262,8 @@ public class SeaweedFSObjectStoreUtil {
                     && StringUtils.compareIgnoreCase(e.getErrorCode(), "SignatureDoesNotMatch") != 0) {
                 throw new CloudRuntimeException("Unexpected response from S3 Endpoint.", e);
             }
+        } catch (AmazonClientException e) {
+            throw new CloudRuntimeException("Unable to reach S3 Endpoint " + s3Url + ": " + e.getMessage(), e);
         }
     }
 
@@ -282,6 +285,8 @@ public class SeaweedFSObjectStoreUtil {
             if (! StringUtils.equalsAnyIgnoreCase(e.getErrorCode(), "InvalidAccessKeyId", "InvalidClientTokenId", "SignatureDoesNotMatch")) {
                 throw new CloudRuntimeException("Unexpected response from IAM Endpoint.", e);
             }
+        } catch (AmazonClientException e) {
+            throw new CloudRuntimeException("Unable to reach IAM Endpoint " + iamUrl + ": " + e.getMessage(), e);
         }
     }
 
@@ -312,6 +317,8 @@ public class SeaweedFSObjectStoreUtil {
                         + e.getErrorCode(), e);
             }
             throw new CloudRuntimeException("Unexpected response validating admin credentials against the S3 endpoint.", e);
+        } catch (AmazonClientException e) {
+            throw new CloudRuntimeException("Unable to reach the S3 endpoint to validate admin credentials: " + e.getMessage(), e);
         }
         try {
             getIAMClient(iamUrl, accessKey, secretKey).listUsers();
@@ -322,6 +329,8 @@ public class SeaweedFSObjectStoreUtil {
                         + e.getErrorCode(), e);
             }
             throw new CloudRuntimeException("Unexpected response validating admin credentials against the IAM endpoint.", e);
+        } catch (AmazonClientException e) {
+            throw new CloudRuntimeException("Unable to reach the IAM endpoint to validate admin credentials: " + e.getMessage(), e);
         }
     }
 
