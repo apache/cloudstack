@@ -33,3 +33,4 @@ DELETE FROM `cloud`.`configuration` WHERE name='create.private.template.from.vol
 DELETE FROM `cloud`.`configuration` WHERE name='direct.network.no.default.route';
 DELETE FROM `cloud`.`configuration` WHERE name='vm.tranisition.wait.interval';
 DELETE FROM `cloud`.`configuration` WHERE name='mgt.server.vendor';
+DELETE FROM `cloud`.`configuration` WHERE name='network.dhcp.nondefaultnetwork.setgateway.guestos';

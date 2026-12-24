@@ -315,17 +315,6 @@ public enum Config {
             "If true, the user VM would be added to the default security group by default",
             null),
 
-    GuestOSNeedGatewayOnNonDefaultNetwork(
-            "Network",
-            NetworkOrchestrationService.class,
-            String.class,
-            "network.dhcp.nondefaultnetwork.setgateway.guestos",
-            "Windows",
-            "The guest OS's name start with this fields would result in DHCP server response gateway information even when the network it's on is not default network. Names are separated by comma.",
-            null,
-            ConfigKey.Kind.CSV,
-            null),
-
     //VPN
     RemoteAccessVpnPskLength(
             "Network",
