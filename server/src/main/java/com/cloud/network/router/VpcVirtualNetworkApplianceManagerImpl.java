@@ -96,6 +96,7 @@ import com.cloud.template.VirtualMachineTemplate;
 import com.cloud.user.Account;
 import com.cloud.user.UserStatisticsVO;
 import com.cloud.utils.Pair;
+import com.cloud.utils.StringUtils;
 import com.cloud.utils.db.EntityManager;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.fsm.StateMachine2;
@@ -372,7 +373,7 @@ public class VpcVirtualNetworkApplianceManagerImpl extends VirtualNetworkApplian
             List<IPAddressVO> vpcIps = _ipAddressDao.listByAssociatedVpc(router.getVpcId(), true);
             if (CollectionUtils.isNotEmpty(vpcIps)) {
                 buf.append(String.format(" source_nat_ip=%s", vpcIps.get(0).getAddress().toString()));
-                logger.debug("The final Boot Args for " + profile + ": " + buf);
+                logger.debug("The final Boot Args for {}: {}", () -> profile, () -> StringUtils.maskBootArgSecrets(buf.toString()));
             }
         }
     }

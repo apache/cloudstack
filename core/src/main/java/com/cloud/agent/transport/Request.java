@@ -448,11 +448,11 @@ public class Request {
         }
         buf.append(", Ver: ").append(_ver.toString());
         buf.append(", Flags: ").append(Integer.toBinaryString(getFlags())).append(", ");
-        String cleanContent = content.toString();
+        String cleanContent = com.cloud.utils.StringUtils.maskBootArgSecrets(content.toString());
         if(cleanContent.contains("password")) {
             buf.append(cleanPassword(cleanContent));
         } else {
-            buf.append(content);
+            buf.append(cleanContent);
         }
         buf.append(" }");
         return buf.toString();

@@ -20,6 +20,7 @@
 package com.cloud.utils;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -306,6 +307,36 @@ public class StringUtilsTest {
         String query = "command%3DaddImageStore%26name%3Dstore-1"
                 + "%26details%5B1%5D.value%3DSECRET_SENTINEL%26details%5B1%5D.key%3Dsecretkey";
         assertEquals("command%3DaddImageStore%26name%3Dstore-1&", StringUtils.cleanString(query));
+    }
+
+    @Test
+    public void testCleanSignatureFromJsonObject() {
+        assertEquals("{\"command\":\"deployVirtualMachine\",\"response\":\"json\"}",
+                StringUtils.cleanString("{\"command\":\"deployVirtualMachine\",\"signature\":\"SECRET_SENTINEL\",\"response\":\"json\"}"));
+    }
+
+    @Test
+    public void testCleanCredentialsFromJsonEscapedInJsonString() {
+        String job = "AsyncJob {\"cmdInfo\":\"{\\\"command\\\":\\\"createUser\\\",\\\"signature\\\":\\\"SECRET_SIG\\\","
+                + "\\\"password\\\":\\\"SECRET_PW\\\",\\\"secretkey\\\":\\\"SECRET_KEY\\\",\\\"response\\\":\\\"json\\\"}\"}";
+        String result = StringUtils.cleanString(job);
+        assertFalse(result, result.contains("SECRET"));
+        assertTrue(result, result.contains("\\\"command\\\":\\\"createUser\\\","));
+        assertTrue(result, result.contains("\\\"response\\\":\\\"json\\\""));
+    }
+
+    @Test
+    public void testMaskBootArgSecrets() {
+        String bootArgs = " template=domP name=r-4-VM baremetalnotificationsecuritykey=SECRET_KEY baremetalnotificationapikey=API_KEY host=10.0.0.1 port=8080";
+        String expected = " template=domP name=r-4-VM baremetalnotificationsecuritykey=****** baremetalnotificationapikey=****** host=10.0.0.1 port=8080";
+        assertEquals(expected, StringUtils.maskBootArgSecrets(bootArgs));
+        assertEquals(expected, StringUtils.cleanString(bootArgs));
+    }
+
+    @Test
+    public void testMaskBootArgSecretsInJsonCommand() {
+        assertEquals("{\"bootArgs\":\" baremetalnotificationsecuritykey=****** baremetalnotificationapikey=******\",\"os\":\"Debian\"}",
+                StringUtils.maskBootArgSecrets("{\"bootArgs\":\" baremetalnotificationsecuritykey=SECRET_KEY baremetalnotificationapikey=API_KEY\",\"os\":\"Debian\"}"));
     }
 
     private static final String CEPH_KEY = "AQBfake+key/ForUnitTests0000000000000000==";
