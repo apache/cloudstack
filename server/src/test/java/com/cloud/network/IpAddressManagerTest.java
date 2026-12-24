@@ -30,9 +30,11 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
+import java.util.TreeSet;
 import java.util.Vector;
 
 import com.cloud.network.dao.PublicIpQuarantineDao;
@@ -68,6 +70,7 @@ import com.cloud.offerings.NetworkOfferingVO;
 import com.cloud.offerings.dao.NetworkOfferingDao;
 import com.cloud.user.AccountVO;
 import com.cloud.utils.net.Ip;
+import com.cloud.utils.net.NetUtils;
 
 @RunWith(MockitoJUnitRunner.class)
 public class IpAddressManagerTest {
@@ -639,5 +642,40 @@ public class IpAddressManagerTest {
                 Collections.singletonList(rule), FirewallRule.Purpose.Firewall, applier, true);
 
         assertFalse(result);
+    }
+
+    private Network networkAllocatingFrom(String requestedIp, String... allocatableIps) {
+        Network network = mock(Network.class);
+        Mockito.when(network.getNetworkOfferingId()).thenReturn(dummyID);
+        lenient().when(network.getGateway()).thenReturn("10.1.1.1");
+        lenient().when(network.getCidr()).thenReturn("10.1.1.0/24");
+        Mockito.doReturn(Collections.singletonList(Service.Dhcp)).when(networkModel).listNetworkOfferingServices(dummyID);
+        TreeSet<Long> available = new TreeSet<>();
+        Arrays.stream(allocatableIps).forEach(ip -> available.add(NetUtils.ip2Long(ip)));
+        Mockito.doReturn(available).when(networkModel).getAvailableIps(network, requestedIp);
+        return network;
+    }
+
+    @Test
+    public void acquireGuestIpAddressReturnsARequestedIpThatIsAllocatable() {
+        Network network = networkAllocatingFrom("10.1.1.11", "10.1.1.10", "10.1.1.11", "10.1.1.12");
+
+        Assert.assertEquals("10.1.1.11", ipAddressManager.acquireGuestIpAddress(network, "10.1.1.11"));
+    }
+
+    @Test
+    public void acquireGuestIpAddressRejectsARequestedIpOutsideTheAllocatableRange() {
+        Network network = networkAllocatingFrom("10.1.1.50", "10.1.1.10", "10.1.1.11", "10.1.1.12");
+
+        Assert.assertNull(ipAddressManager.acquireGuestIpAddress(network, "10.1.1.50"));
+    }
+
+    @Test
+    public void acquireGuestIpAddressPicksFromTheAllocatableRangeWhenNoIpIsRequested() {
+        Network network = networkAllocatingFrom(null, "10.1.1.10", "10.1.1.11", "10.1.1.12");
+
+        String ip = ipAddressManager.acquireGuestIpAddress(network, null);
+
+        Assert.assertTrue(Arrays.asList("10.1.1.10", "10.1.1.11", "10.1.1.12").contains(ip));
     }
 }
