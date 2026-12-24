@@ -2202,11 +2202,11 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
     }
 
     /**
-     * Whether the VM that owns a volume has the {@link VmDetailConstants#KVM_HONOUR_DISK_CONTROLLER} detail set to true,
-     * that is, its disks boot from the buses its disk controller details name.
+     * Whether a volume is the root disk of a VM that has the {@link VmDetailConstants#KVM_HONOUR_DISK_CONTROLLER} detail set
+     * to true, that is, a disk which boots from the bus the disk controller details of the VM name.
      */
     protected boolean isVmHonouringDiskController(Volume volume) {
-        if (volume == null || volume.getInstanceId() == null) {
+        if (volume == null || volume.getInstanceId() == null || !Volume.Type.ROOT.equals(volume.getVolumeType())) {
             return false;
         }
         UserVmVO userVm = _userVmDao.findById(volume.getInstanceId());

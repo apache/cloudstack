@@ -102,6 +102,7 @@ import com.cloud.storage.TemplateProfile;
 import com.cloud.storage.VMTemplateStoragePoolVO;
 import com.cloud.storage.VMTemplateStorageResourceAssoc;
 import com.cloud.storage.VMTemplateVO;
+import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.GuestOSDao;
 import com.cloud.storage.dao.LaunchPermissionDao;
@@ -1174,12 +1175,18 @@ public class TemplateManagerImplTest extends TestCase {
 
         VolumeVO volume = Mockito.mock(VolumeVO.class);
         Mockito.when(volume.getInstanceId()).thenReturn(5L);
+        Mockito.when(volume.getVolumeType()).thenReturn(Volume.Type.ROOT);
         Assert.assertFalse(templateManager.isVmHonouringDiskController(volume));
 
         UserVmVO vm = Mockito.mock(UserVmVO.class);
         Mockito.when(_userVmDao.findById(5L)).thenReturn(vm);
         Mockito.when(vm.getDetails()).thenReturn(java.util.Map.of(VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER, "true"));
         Assert.assertTrue(templateManager.isVmHonouringDiskController(volume));
+
+        // a data disk of the VM may be the former root disk of another VM
+        Mockito.when(volume.getVolumeType()).thenReturn(Volume.Type.DATADISK);
+        Assert.assertFalse(templateManager.isVmHonouringDiskController(volume));
+        Mockito.when(volume.getVolumeType()).thenReturn(Volume.Type.ROOT);
 
         Mockito.when(vm.getDetails()).thenReturn(java.util.Map.of(VmDetailConstants.ROOT_DISK_CONTROLLER, "virtio"));
         Assert.assertFalse(templateManager.isVmHonouringDiskController(volume));

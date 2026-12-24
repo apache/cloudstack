@@ -5870,7 +5870,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
      *     VM; imports pass the bus the source disk used);</li>
      *     <li>a disk controller inherited from the template: only when the template has the detail (registered from the
      *     version that introduced it, or captured from a VM that has it); for a VM made from an existing volume or
-     *     snapshot, only when the VM that owns that volume has it.</li>
+     *     snapshot, only when the VM that owns that volume has it and uses the same root disk controller.</li>
      * </ul>
      */
     protected boolean shouldHonourDiskController(VirtualMachineTemplate template, Map<String, String> customParameters, Volume volume,
@@ -5903,8 +5903,17 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         if (sourceVmId == null) {
             return false;
         }
-        VMInstanceDetailVO sourceVmDetail = vmInstanceDetailsDao.findDetail(sourceVmId, VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER);
-        return sourceVmDetail != null && Boolean.parseBoolean(sourceVmDetail.getValue());
+        if (!Boolean.parseBoolean(getVmDetailValue(sourceVmId, VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER))) {
+            return false;
+        }
+        // the source VM may have been deployed with another root disk controller than its template names
+        String rootDiskController = parameters.getOrDefault(VmDetailConstants.ROOT_DISK_CONTROLLER, templateDetails.get(VmDetailConstants.ROOT_DISK_CONTROLLER));
+        return StringUtils.equalsIgnoreCase(rootDiskController, getVmDetailValue(sourceVmId, VmDetailConstants.ROOT_DISK_CONTROLLER));
+    }
+
+    private String getVmDetailValue(long vmId, String name) {
+        VMInstanceDetailVO detail = vmInstanceDetailsDao.findDetail(vmId, name);
+        return detail != null ? detail.getValue() : null;
     }
 
     /**
@@ -5942,8 +5951,35 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     }
 
     /**
+     * Restoring a VM with another template replaces the image on its root disk, but the VM keeps its own disk controller
+     * details. The {@link VmDetailConstants#KVM_HONOUR_DISK_CONTROLLER} detail stays only when the new template has it too
+     * and names the same root disk controller, because only then its image is known to boot from that bus. Otherwise the
+     * detail is removed, and the KVM agent chooses the disk buses as it does for every VM without it.
+     */
+    protected void removeHonourDiskControllerDetailIfNewTemplateDoesNotMatchIt(UserVmVO vm, VMTemplateVO newTemplate) {
+        if (!HypervisorType.KVM.equals(vm.getHypervisorType()) || vm.getTemplateId() == newTemplate.getId()) {
+            return;
+        }
+        String rootDiskController = getVmDetailValue(vm.getId(), VmDetailConstants.ROOT_DISK_CONTROLLER);
+        if (!Boolean.parseBoolean(getVmDetailValue(vm.getId(), VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER))
+                || !isExplicitKvmDiskController(rootDiskController)) {
+            return;
+        }
+        _templateDao.loadDetails(newTemplate);
+        Map<String, String> templateDetails = newTemplate.getDetails() != null ? newTemplate.getDetails() : Collections.emptyMap();
+        if (Boolean.parseBoolean(templateDetails.get(VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER))
+                && rootDiskController.equalsIgnoreCase(templateDetails.get(VmDetailConstants.ROOT_DISK_CONTROLLER))) {
+            return;
+        }
+        logger.info("VM {} is restored with template {}, which is not known to boot from the {} root disk controller of the VM. Removing "
+                + "the {} detail from the VM.", vm, newTemplate, rootDiskController, VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER);
+        vmInstanceDetailsDao.removeDetail(vm.getId(), VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER);
+    }
+
+    /**
      * A KVM VM created from a backup boots from the disks of the backed-up VM, so it gets the
-     * {@link VmDetailConstants#KVM_HONOUR_DISK_CONTROLLER} detail only when the settings saved in the backup have it.
+     * {@link VmDetailConstants#KVM_HONOUR_DISK_CONTROLLER} detail only when the settings saved in the backup have it and name
+     * the root disk controller that the VM got. The two differ when the backed-up VM replaced the one of its template.
      */
     protected void applyHonourDiskControllerDetailFromBackup(UserVm vm, String vmSettingsFromBackup) {
         if (vm == null || !HypervisorType.KVM.equals(vm.getHypervisorType())) {
@@ -5952,7 +5988,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         boolean honour = false;
         if (vmSettingsFromBackup != null) {
             Map<String, String> settings = new Gson().fromJson(vmSettingsFromBackup, new TypeToken<Map<String, String>>(){}.getType());
-            honour = settings != null && Boolean.parseBoolean(settings.get(VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER));
+            honour = settings != null && Boolean.parseBoolean(settings.get(VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER))
+                    && StringUtils.equalsIgnoreCase(settings.get(VmDetailConstants.ROOT_DISK_CONTROLLER),
+                    getVmDetailValue(vm.getId(), VmDetailConstants.ROOT_DISK_CONTROLLER));
         }
         if (honour) {
             vmInstanceDetailsDao.addDetail(vm.getId(), VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER, Boolean.TRUE.toString(), false);
@@ -9756,6 +9794,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                             // Assuming that for a VM deployed using ISO, template ID is set to NULL
                             isISO = true;
                             templateId = userVm.getIsoId();
+                        } else {
+                            removeHonourDiskControllerDetailIfNewTemplateDoesNotMatchIt(userVm, template);
                         }
 
                         /* If new template/ISO is provided allocate a new volume from new template/ISO otherwise allocate new volume from original template/ISO */

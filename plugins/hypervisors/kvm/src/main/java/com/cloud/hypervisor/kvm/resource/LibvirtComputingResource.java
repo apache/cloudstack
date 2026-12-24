@@ -3335,7 +3335,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             busT = getGuestDiskModel(vmTO.getPlatformEmulator(), isUefiEnabled);
         }
 
-        if (busT == DiskDef.DiskBus.SCSI) {
+        // data disks on their own SCSI bus need the virtio-scsi controller too, else libvirt adds one of its default model
+        if (busT == DiskDef.DiskBus.SCSI || getExplicitDiskBus(vmTO, Volume.Type.DATADISK, false, isUefiEnabled) == DiskDef.DiskBus.SCSI) {
             Map<String, String> details = vmTO.getDetails();
 
             boolean isIothreadsEnabled = details != null && details.containsKey(VmDetailConstants.IOTHREADS);

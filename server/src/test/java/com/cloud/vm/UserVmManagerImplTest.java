@@ -112,6 +112,7 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedConstruction;
@@ -2217,12 +2218,15 @@ public class UserVmManagerImplTest {
             VMTemplateVO template = mock(VMTemplateVO.class);
             when(templateDao.findById(anyLong())).thenReturn(template);
             when(template.getFormat()).thenReturn(Storage.ImageFormat.QCOW2);
-            when(template.getId()).thenReturn(1L);
+            when(template.getId()).thenReturn(newTemplateId);
             when(template.isDirectDownload()).thenReturn(false);
             when(template.getSize()).thenReturn(10L * 1024 * 1024 * 1024L); // 10GB
+            when(vm.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
+            when(vmInstanceDetailsDao.findDetail(vmId, HONOUR)).thenReturn(new VMInstanceDetailVO(vmId, HONOUR, "true", false));
+            when(vmInstanceDetailsDao.findDetail(vmId, ROOT_CONTROLLER)).thenReturn(new VMInstanceDetailVO(vmId, ROOT_CONTROLLER, "virtio", true));
 
             TemplateDataStoreVO templateStore = mock(TemplateDataStoreVO.class);
-            when(templateDataStoreDao.findByTemplateZoneReady(1L, 1L)).thenReturn(templateStore);
+            when(templateDataStoreDao.findByTemplateZoneReady(newTemplateId, 1L)).thenReturn(templateStore);
 
             ServiceOfferingVO serviceOffering = mock(ServiceOfferingVO.class);
             when(vm.getServiceOfferingId()).thenReturn(serviceOfferingId);
@@ -2263,6 +2267,11 @@ public class UserVmManagerImplTest {
 
             Mockito.verify(userVmDao).findById(vmId);
             Mockito.verify(hostDao).findByIdIncludingRemoved(lastHostId);
+            // template 2 does not have the detail, so the VM loses it, before it gets the new root disk and template
+            InOrder inOrder = Mockito.inOrder(vmInstanceDetailsDao, volumeMgr, vm);
+            inOrder.verify(vmInstanceDetailsDao).removeDetail(vmId, HONOUR);
+            inOrder.verify(volumeMgr).allocateDuplicateVolume(rootVol, null, newTemplateId);
+            inOrder.verify(vm).setTemplateId(newTemplateId);
         }
     }
 
@@ -5317,6 +5326,7 @@ public class UserVmManagerImplTest {
         Volume volume = Mockito.mock(Volume.class);
         Mockito.when(volume.getInstanceId()).thenReturn(5L);
         Mockito.when(vmInstanceDetailsDao.findDetail(5L, HONOUR)).thenReturn(new VMInstanceDetailVO(5L, HONOUR, "true", false));
+        Mockito.when(vmInstanceDetailsDao.findDetail(5L, ROOT_CONTROLLER)).thenReturn(new VMInstanceDetailVO(5L, ROOT_CONTROLLER, "virtio", true));
         Assert.assertTrue(userVmManagerImpl.shouldHonourDiskController(template, new HashMap<>(), volume, null));
 
         Mockito.when(vmInstanceDetailsDao.findDetail(5L, HONOUR)).thenReturn(null);
@@ -5332,6 +5342,10 @@ public class UserVmManagerImplTest {
         Mockito.when(volumeDaoMock.findByIdIncludingRemoved(7L)).thenReturn(snapshotVolume);
         Mockito.when(vmInstanceDetailsDao.findDetail(5L, HONOUR)).thenReturn(new VMInstanceDetailVO(5L, HONOUR, "true", false));
         Assert.assertTrue(userVmManagerImpl.shouldHonourDiskController(template, new HashMap<>(), null, snapshot));
+
+        // the source VM was deployed on sata, but the new VM would get the virtio controller of the template
+        Mockito.when(vmInstanceDetailsDao.findDetail(5L, ROOT_CONTROLLER)).thenReturn(new VMInstanceDetailVO(5L, ROOT_CONTROLLER, "sata", true));
+        Assert.assertFalse(userVmManagerImpl.shouldHonourDiskController(template, new HashMap<>(), null, snapshot));
 
         // a controller named in the deploy details is honoured, whatever the source
         Assert.assertTrue(userVmManagerImpl.shouldHonourDiskController(templateWithDetails(), detailsOf(ROOT_CONTROLLER, "virtio"), volume, null));
@@ -5405,18 +5419,71 @@ public class UserVmManagerImplTest {
         Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(Mockito.anyLong(), Mockito.anyString());
     }
 
+    private void restoreVmWithTemplate(Hypervisor.HypervisorType hypervisorType, long newTemplateId, Map<String, String> vmDetails,
+            Map<String, String> newTemplateDetails) {
+        Mockito.when(userVmVoMock.getId()).thenReturn(1L);
+        Mockito.when(userVmVoMock.getHypervisorType()).thenReturn(hypervisorType);
+        Mockito.when(userVmVoMock.getTemplateId()).thenReturn(10L);
+        for (String name : new String[] {HONOUR, ROOT_CONTROLLER, DATA_CONTROLLER}) {
+            Mockito.when(vmInstanceDetailsDao.findDetail(1L, name)).thenReturn(
+                    vmDetails.containsKey(name) ? new VMInstanceDetailVO(1L, name, vmDetails.get(name), false) : null);
+        }
+        VMTemplateVO newTemplate = Mockito.mock(VMTemplateVO.class);
+        Mockito.when(newTemplate.getId()).thenReturn(newTemplateId);
+        Mockito.when(newTemplate.getDetails()).thenReturn(newTemplateDetails);
+        userVmManagerImpl.removeHonourDiskControllerDetailIfNewTemplateDoesNotMatchIt(userVmVoMock, newTemplate);
+    }
+
+    @Test
+    public void restoreWithAnotherTemplateRemovesHonourDiskControllerDetailUnlessTheTemplateNamesTheSameController() {
+        Map<String, String> vmDetails = detailsOf(HONOUR, "true", ROOT_CONTROLLER, "virtio");
+        List<Map<String, String>> otherTemplates = new ArrayList<>();
+        otherTemplates.add(null);
+        otherTemplates.add(detailsOf());
+        // registered before the detail existed: its image may only have booted from SATA
+        otherTemplates.add(detailsOf(ROOT_CONTROLLER, "virtio"));
+        otherTemplates.add(detailsOf(HONOUR, "false", ROOT_CONTROLLER, "virtio"));
+        otherTemplates.add(detailsOf(HONOUR, "true"));
+        otherTemplates.add(detailsOf(HONOUR, "true", ROOT_CONTROLLER, "osdefault"));
+        otherTemplates.add(detailsOf(HONOUR, "true", ROOT_CONTROLLER, "sata"));
+        for (Map<String, String> templateDetails : otherTemplates) {
+            restoreVmWithTemplate(Hypervisor.HypervisorType.KVM, 11L, vmDetails, templateDetails);
+        }
+        Mockito.verify(vmInstanceDetailsDao, Mockito.times(otherTemplates.size())).removeDetail(1L, HONOUR);
+        Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(1L, ROOT_CONTROLLER);
+    }
+
+    @Test
+    public void restoreKeepsHonourDiskControllerDetailWhenTheRootDiskStillBootsFromTheSameBus() {
+        // the new template has the detail and names the controller of the VM
+        restoreVmWithTemplate(Hypervisor.HypervisorType.KVM, 11L, detailsOf(HONOUR, "true", ROOT_CONTROLLER, "virtio"),
+                detailsOf(HONOUR, "true", ROOT_CONTROLLER, "VirtIO"));
+        // the template of the VM: the root disk gets the image it was deployed with
+        restoreVmWithTemplate(Hypervisor.HypervisorType.KVM, 10L, detailsOf(HONOUR, "true", ROOT_CONTROLLER, "virtio"), detailsOf());
+        // the detail only applies to the data disks
+        restoreVmWithTemplate(Hypervisor.HypervisorType.KVM, 11L, detailsOf(HONOUR, "true", DATA_CONTROLLER, "virtio"), detailsOf());
+        // nothing to remove
+        restoreVmWithTemplate(Hypervisor.HypervisorType.KVM, 11L, detailsOf(ROOT_CONTROLLER, "virtio"), detailsOf());
+        restoreVmWithTemplate(Hypervisor.HypervisorType.VMware, 11L, detailsOf(HONOUR, "true", ROOT_CONTROLLER, "virtio"), detailsOf());
+        Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(Mockito.anyLong(), Mockito.anyString());
+    }
+
     @Test
     public void applyHonourDiskControllerDetailFromBackupFollowsTheBackedUpVm() {
         UserVm vm = Mockito.mock(UserVm.class);
         Mockito.when(vm.getId()).thenReturn(1L);
         Mockito.when(vm.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
+        Mockito.when(vmInstanceDetailsDao.findDetail(1L, ROOT_CONTROLLER)).thenReturn(new VMInstanceDetailVO(1L, ROOT_CONTROLLER, "virtio", true));
 
         userVmManagerImpl.applyHonourDiskControllerDetailFromBackup(vm, "{\"honour.disk.controller\":\"true\",\"rootDiskController\":\"virtio\"}");
         Mockito.verify(vmInstanceDetailsDao).addDetail(1L, HONOUR, "true", false);
 
         userVmManagerImpl.applyHonourDiskControllerDetailFromBackup(vm, "{\"rootDiskController\":\"virtio\"}");
         userVmManagerImpl.applyHonourDiskControllerDetailFromBackup(vm, null);
-        Mockito.verify(vmInstanceDetailsDao, Mockito.times(2)).removeDetail(1L, HONOUR);
+        // the backed-up VM booted from sata, but the new VM got the virtio controller of the template
+        userVmManagerImpl.applyHonourDiskControllerDetailFromBackup(vm, "{\"honour.disk.controller\":\"true\",\"rootDiskController\":\"sata\"}");
+        Mockito.verify(vmInstanceDetailsDao, Mockito.times(3)).removeDetail(1L, HONOUR);
+        Mockito.verify(vmInstanceDetailsDao).addDetail(Mockito.anyLong(), Mockito.anyString(), Mockito.anyString(), Mockito.anyBoolean());
     }
 
     @Test

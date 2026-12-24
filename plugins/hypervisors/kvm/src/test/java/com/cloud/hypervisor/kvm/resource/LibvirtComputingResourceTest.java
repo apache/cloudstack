@@ -503,6 +503,22 @@ public class LibvirtComputingResourceTest {
     }
 
     @Test
+    public void createDevicesDefAddsVirtioScsiControllerForHonouredScsiDataDisks() {
+        for (String honour : new String[] {"true", "false"}) {
+            VirtualMachineTO to = createDefaultVM(false);
+            to.setDetails(new HashMap<>(Map.of(VmDetailConstants.ROOT_DISK_CONTROLLER, "virtio", VmDetailConstants.DATA_DISK_CONTROLLER, "scsi",
+                    VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER, honour)));
+            to.setDisks(new DiskTO[] {Mockito.mock(DiskTO.class)});
+            GuestDef guest = new GuestDef();
+            guest.setGuestType(GuestType.KVM);
+
+            String devices = libvirtComputingResourceSpy.createDevicesDef(to, guest, to.getCpus() + 1, false).toString();
+
+            Assert.assertEquals("true".equals(honour), devices.contains("model='virtio-scsi'"));
+        }
+    }
+
+    @Test
     public void testCreateDevicesWithSCSIDisk() {
         VirtualMachineTO to = createDefaultVM(false);
         to.setDetails(new HashMap<>());
