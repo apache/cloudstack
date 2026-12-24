@@ -655,7 +655,7 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
 
         List<String> volumes = volumeDao.findCreatedByInstance(vm.getId()).stream()
                 .filter(volume -> volume.getPoolId() != null)
-                .map(volume -> volume.getPoolId() + ":" + volume.getDiskOfferingId())
+                .map(volume -> volume.getPoolId() + ":" + volume.getDiskOfferingId() + ":" + volume.getSize())
                 .sorted()
                 .collect(Collectors.toList());
         List<Long> groupIds = affinityGroupVMMapDao.listByInstanceId(vm.getId()).stream()

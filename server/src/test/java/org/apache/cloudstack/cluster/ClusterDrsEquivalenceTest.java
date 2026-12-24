@@ -192,6 +192,19 @@ public class ClusterDrsEquivalenceTest {
     }
 
     @Test
+    public void testVolumesOfDifferentSizesAreNotGrouped() {
+        VMInstanceVO a = vm(1L, 10L, 20L, 30L, 40L);
+        VMInstanceVO b = vm(2L, 10L, 20L, 30L, 40L);
+        VolumeVO resized = Mockito.mock(VolumeVO.class);
+        Mockito.when(resized.getPoolId()).thenReturn(40L);
+        Mockito.when(resized.getSize()).thenReturn(100L << 30);
+        Mockito.when(volumeDao.findCreatedByInstance(2L)).thenReturn(List.of(resized));
+
+        assertNotEquals("a pool must fit the volume, so its size changes the answer under storage motion",
+                service.migrationEquivalenceKey(a), service.migrationEquivalenceKey(b));
+    }
+
+    @Test
     public void testACustomOfferingIsNeverGrouped() {
         // a dynamic offering takes its size from the VM, so two VMs on the same offering can be
         // wildly different and must not share a candidate host list
