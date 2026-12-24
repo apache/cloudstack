@@ -48,6 +48,9 @@ import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -167,10 +170,32 @@ public class KubernetesClusterUpgradeWorkerTest {
     }
 
     @Test
-    public void applyProviderCommandSkipsANodeWithoutTheManifest() {
+    public void applyProviderCommandSkipsAnIsoWithoutTheManifest() {
         String command = KubernetesClusterUpgradeWorker.APPLY_PROVIDER_COMMAND;
-        int guard = command.indexOf("[ -e /opt/provider/provider.yaml ] || { echo No provider manifest on this node, not applied; exit 0; }");
+        int guard = command.indexOf("[ -e /opt/provider/from-upgrade-iso ] || { echo The binaries ISO has no provider manifest, not applied; exit 0; }");
         Assert.assertTrue(command, guard >= 0 && guard < command.indexOf(KubernetesClusterUpgradeWorker.SET_PROVIDER_MIN_READY));
+    }
+
+    @Test
+    public void applyCsiDriverCommandSkipsAnIsoWithoutTheManifests() {
+        String command = KubernetesClusterUpgradeWorker.APPLY_CSI_DRIVER_COMMAND;
+        int guard = command.indexOf("[ -e /opt/csi/from-upgrade-iso ] || { echo The binaries ISO has no CSI driver manifest, not applied; exit 0; }");
+        Assert.assertTrue(command, guard >= 0 && guard < command.indexOf("create -f /opt/csi/snapshot-crds.yaml"));
+    }
+
+    @Test
+    public void upgradeScriptMarksOnlyTheManifestsOfThisIso() throws IOException {
+        String script;
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("script/upgrade-kubernetes.sh")) {
+            Assert.assertNotNull(in);
+            script = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        int clear = script.indexOf("rm -f /opt/provider/from-upgrade-iso /opt/csi/from-upgrade-iso\n");
+        String providerCopy = "cp \"${BINARIES_DIR}/provider.yaml\" /opt/provider/provider.yaml\n    touch /opt/provider/from-upgrade-iso\n";
+        String csiCopy = "cp \"${BINARIES_DIR}/manifest.yaml\" /opt/csi/manifest.yaml\n    touch /opt/csi/from-upgrade-iso\n";
+        Assert.assertTrue(clear >= 0);
+        Assert.assertTrue(script.indexOf(providerCopy) > clear);
+        Assert.assertTrue(script.indexOf(csiCopy) > clear);
     }
 
     @Test

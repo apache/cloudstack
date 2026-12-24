@@ -86,7 +86,7 @@ public class KubernetesClusterUpgradeWorker extends KubernetesClusterActionWorke
     protected static final String DELETE_PROVIDER_DEPLOYMENT = "{ [ $kind = deployment ] || "
             + KUBECTL + "-n kube-system delete deployment cloud-controller-manager --ignore-not-found; }";
     protected static final String APPLY_PROVIDER_COMMAND = "sudo sh -c '"
-            + "[ -e /opt/provider/provider.yaml ] || { echo No provider manifest on this node, not applied; exit 0; }; "
+            + "[ -e /opt/provider/from-upgrade-iso ] || { echo The binaries ISO has no provider manifest, not applied; exit 0; }; "
             + SET_PROVIDER_KIND
             + SET_PROVIDER_MIN_READY + " >/dev/null 2>&1; "
             + KUBECTL + "apply -f /opt/provider/provider.yaml && " + SET_PROVIDER_MIN_READY + " && "
@@ -96,12 +96,11 @@ public class KubernetesClusterUpgradeWorker extends KubernetesClusterActionWorke
             + DELETE_PROVIDER_DEPLOYMENT + "'";
     /**
      * The snapshot CRDs are shared with anything else that takes snapshots, so the missing ones are created and the existing
-     * ones left as they are. Only the first control node gets the manifests at create, and an ISO built before the CSI driver
-     * was added has none. The node DaemonSet only warns: a node upgraded by hand, or one that is down, never imports the
+     * ones left as they are. The node DaemonSet only warns: a node upgraded by hand, or one that is down, never imports the
      * images of the new ISO, so its pod may never become ready.
      */
     protected static final String APPLY_CSI_DRIVER_COMMAND = "sudo sh -c '"
-            + "[ -e /opt/csi/manifest.yaml ] || { echo No CSI driver manifest on this node, not applied; exit 0; }; "
+            + "[ -e /opt/csi/from-upgrade-iso ] || { echo The binaries ISO has no CSI driver manifest, not applied; exit 0; }; "
             + KUBECTL + "create -f /opt/csi/snapshot-crds.yaml >/dev/null 2>&1; "
             + KUBECTL + "wait --for condition=established --timeout=60s -f /opt/csi/snapshot-crds.yaml || exit 1; "
             + KUBECTL + "apply -f /opt/csi/manifest.yaml && "
@@ -331,7 +330,9 @@ public class KubernetesClusterUpgradeWorker extends KubernetesClusterActionWorke
     /**
      * The provider (but on a shared network) and the CSI driver, which CloudStack deployed when the cluster was created.
      * The upgrade script copied the manifests of the new binaries ISO to the control node; they are applied once every
-     * node has imported the images of the ISO.
+     * node has imported the images of the ISO. An add-on whose manifest the ISO lacks (an ISO built before the CSI driver
+     * was added has none) is left running as it is: the manifest left on the node came from an earlier ISO or from the
+     * download at create, and applying it would undo a newer driver installed since.
      */
     protected List<Pair<String, String>> getAddonApplyCommands() {
         List<Pair<String, String>> commands = new ArrayList<>();
@@ -360,7 +361,7 @@ public class KubernetesClusterUpgradeWorker extends KubernetesClusterActionWorke
                     output = String.valueOf(e);
                 }
                 if (applied) {
-                    logger.info("Applied the {} of Kubernetes version {} to Kubernetes cluster {}: {}", addon.first(), upgradeVersion.getSemanticVersion(), kubernetesCluster, output);
+                    logger.info("Finished the {} apply of Kubernetes version {} on Kubernetes cluster {}: {}", addon.first(), upgradeVersion.getSemanticVersion(), kubernetesCluster, output);
                     break;
                 }
                 if (retry == 0 || System.currentTimeMillis() >= upgradeTimeoutTime) {
