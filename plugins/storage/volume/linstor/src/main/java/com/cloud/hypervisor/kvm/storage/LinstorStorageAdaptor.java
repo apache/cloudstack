@@ -23,6 +23,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -429,6 +430,34 @@ public class LinstorStorageAdaptor implements StorageAdaptor {
         } catch (ApiException apiEx) {
             throw new CloudRuntimeException(apiEx.getBestMessage(), apiEx);
         }
+    }
+
+    /**
+     * A CBT snapshot of the volumes for a backup, see {@link LinstorBackupSnapshot}. One snapshot has to cover all
+     * volumes, so they have to be resources of the same controller, and the controller has to know CBT snapshots.
+     * Whether the resources can be tracked only shows when the snapshot is taken.
+     *
+     * @return null if there is no such snapshot of these volumes
+     */
+    public KVMBackupSnapshot prepareBackupSnapshot(KVMStoragePool pool, List<Pair<KVMStoragePool, String>> volumes) {
+        List<String> rscNames = new ArrayList<>();
+        for (Pair<KVMStoragePool, String> volume : volumes) {
+            KVMStoragePool volumePool = volume.first();
+            if (!(volumePool instanceof LinstorStoragePool)
+                    || !Objects.equals(volumePool.getSourceHost(), pool.getSourceHost())) {
+                logger.debug("Linstor: no CBT snapshot, volume {} is not on controller {}", volume.second(),
+                        pool.getSourceHost());
+                return null;
+            }
+            rscNames.add(getLinstorRscName(volume.second()));
+        }
+        final DevelopersApi api = getLinstorAPI(pool);
+        final String restApiVersion = LinstorUtil.getRestApiVersion(api);
+        if (rscNames.isEmpty() || !LinstorUtil.supportsCbt(restApiVersion)) {
+            logger.debug("Linstor: no CBT snapshot, controller {} has REST API {}", pool.getSourceHost(), restApiVersion);
+            return null;
+        }
+        return new LinstorBackupSnapshot(api, localNodeName, rscNames);
     }
 
     /**

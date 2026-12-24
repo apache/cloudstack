@@ -49,6 +49,13 @@ public class TakeBackupCommand extends Command {
     // every data disk onto the root file. New callers MUST populate parentPaths.
     private List<String> parentPaths;
 
+    // Method "content" only. Set if the caller keeps the change ids of the answer: the agent then reads the backup
+    // from a snapshot of the volumes if their storage can take one, instead of from a libvirt pull-mode backup.
+    private Boolean storageSnapshot;
+    // The change ids the answer for the parent backup had, one per VM volume in the order of volumePaths, null if
+    // it had none. With them an incremental takes the changed extents from the storage instead of comparing.
+    private List<String> parentChangeIds;
+
     public TakeBackupCommand(String vmName, String backupPath) {
         super();
         this.vmName = vmName;
@@ -165,6 +172,22 @@ public class TakeBackupCommand extends Command {
 
     public void setParentPaths(List<String> parentPaths) {
         this.parentPaths = parentPaths;
+    }
+
+    public Boolean getStorageSnapshot() {
+        return storageSnapshot;
+    }
+
+    public void setStorageSnapshot(Boolean storageSnapshot) {
+        this.storageSnapshot = storageSnapshot;
+    }
+
+    public List<String> getParentChangeIds() {
+        return parentChangeIds;
+    }
+
+    public void setParentChangeIds(List<String> parentChangeIds) {
+        this.parentChangeIds = parentChangeIds;
     }
 
     @Override

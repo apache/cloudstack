@@ -24,6 +24,20 @@ All notable changes to Linstor CloudStack plugin will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2026-11-19]
+
+### Added
+
+- NAS backups of volumes on Linstor are read from a snapshot with DRBD changed block tracking (CBT), if the
+  Linstor controller has it (REST API 1.30.0): an incremental backup then only reads the blocks that changed
+  since the last backup, a stopped instance can have incremental backups too, and no backup scratch
+  resource is needed. Ranges of a volume that were never written are not read at all, also by a full
+  backup. Without CBT the backups are taken as before.
+
+### Changed
+
+- Updated java-linstor to 0.9.0
+
 ## [2026-10-07]
 
 ### Fixed
