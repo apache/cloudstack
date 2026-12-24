@@ -35,6 +35,7 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
@@ -149,6 +150,14 @@ public class RoutedIpv4ManagerImplBgpPeerPasswordTest {
     }
 
     @Test
+    public void createBgpPeerStoresEmptyPasswordAsNull() {
+        routedIpv4Manager.createBgpPeer(createCmd(""));
+        ArgumentCaptor<BgpPeerVO> peer = ArgumentCaptor.forClass(BgpPeerVO.class);
+        verify(bgpPeerDao).persist(peer.capture(), any(Map.class));
+        Assert.assertNull(peer.getValue().getPassword());
+    }
+
+    @Test
     public void updateBgpPeerRejectsPasswordWithTab() {
         assertUpdateRejected("two\twords");
     }
@@ -162,6 +171,23 @@ public class RoutedIpv4ManagerImplBgpPeerPasswordTest {
     public void updateBgpPeerAcceptsValidPassword() {
         routedIpv4Manager.updateBgpPeer(updateCmd("N3w-secret^~+=;:"));
         verify(bgpPeer).setPassword("N3w-secret^~+=;:");
+        verify(bgpPeerDao).update(BGP_PEER_ID, bgpPeer);
+    }
+
+    @Test
+    public void updateBgpPeerRemovesPasswordWhenEmpty() {
+        routedIpv4Manager.updateBgpPeer(updateCmd(""));
+        verify(bgpPeer).setPassword(null);
+        verify(bgpPeerDao).update(BGP_PEER_ID, bgpPeer);
+    }
+
+    @Test
+    public void updateBgpPeerKeepsPasswordWhenNotGiven() {
+        UpdateBgpPeerCmd cmd = updateCmd(null);
+        ReflectionTestUtils.setField(cmd, "asNumber", 65011L);
+        routedIpv4Manager.updateBgpPeer(cmd);
+        verify(bgpPeer).setAsNumber(65011L);
+        verify(bgpPeer, never()).setPassword(any());
         verify(bgpPeerDao).update(BGP_PEER_ID, bgpPeer);
     }
 }

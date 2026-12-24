@@ -1055,7 +1055,9 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
 
         checkIfRoutedNetworkVpcEnabled(zoneId);
         validateBgpPeerAsNumber(asNumber);
-        if (password != null) {
+        if (StringUtils.isEmpty(password)) {
+            password = null;
+        } else {
             validateBgpPeerPassword(password);
         }
 
@@ -1204,7 +1206,7 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
         if (isAsNumberChanged) {
             validateBgpPeerAsNumber(newAsNumber);
         }
-        if (password != null) {
+        if (StringUtils.isNotEmpty(password)) {
             validateBgpPeerPassword(password);
         }
 
@@ -1258,7 +1260,7 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
         bgpPeerVO.setIp4Address(newIp4Address);
         bgpPeerVO.setIp6Address(newIp6Address);
         if (password != null) {
-            bgpPeerVO.setPassword(password);
+            bgpPeerVO.setPassword(password.isEmpty() ? null : password);
         }
         bgpPeerDao.update(bgpPeerId, bgpPeerVO);
 
