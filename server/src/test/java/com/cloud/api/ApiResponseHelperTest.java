@@ -29,6 +29,7 @@ import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
 
+import org.junit.Assert;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -186,9 +187,6 @@ public class ApiResponseHelperTest {
     private HostVO hostVOMock;
     @Mock
     private VMInstanceVO vmInstanceVOMock;
-
-    @Mock
-    EntityManager entityManager;
 
     @Mock
     NicExtraDhcpOptionDao nicExtraDhcpOptionDao;
@@ -855,8 +853,8 @@ public class ApiResponseHelperTest {
         Mockito.when(network.getUuid()).thenReturn("network-uuid");
         final VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
         Mockito.when(vm.getUuid()).thenReturn("vm-uuid");
-        Mockito.when(entityManager.findById(NetworkVO.class, NETWORK_ID)).thenReturn(network);
-        Mockito.when(entityManager.findById(VMInstanceVO.class, 1L)).thenReturn(vm);
+        Mockito.when(entityManagerMock.findById(NetworkVO.class, NETWORK_ID)).thenReturn(network);
+        Mockito.when(entityManagerMock.findById(VMInstanceVO.class, 1L)).thenReturn(vm);
         return apiResponseHelper.createNicResponse(nic);
     }
 
@@ -1717,6 +1715,3 @@ public class ApiResponseHelperTest {
         assertUsageResourceDetails(resourceDetails, ResourceTag.ResourceObjectType.Volume, volumeId);
     }
 }
-
-
-
