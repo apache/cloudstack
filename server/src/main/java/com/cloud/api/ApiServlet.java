@@ -758,7 +758,8 @@ public class ApiServlet extends HttpServlet {
             if (reqParam.getKey().toLowerCase().contains("password")
                     || reqParam.getKey().toLowerCase().contains("privatekey")
                     || reqParam.getKey().toLowerCase().contains("accesskey")
-                    || reqParam.getKey().toLowerCase().contains("secretkey")) {
+                    || reqParam.getKey().toLowerCase().contains("secretkey")
+                    || reqParam.getKey().equalsIgnoreCase(ApiConstants.SIGNATURE)) {
                 cleanParamsString.append("\n");
                 continue;
             }

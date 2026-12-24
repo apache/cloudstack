@@ -2123,7 +2123,7 @@ Configurable, StateListener<VirtualMachine.State, VirtualMachine.Event, VirtualM
         }
 
         if (logger.isDebugEnabled()) {
-            logger.debug("Boot Args for " + profile + ": " + buf);
+            logger.debug("Boot Args for " + profile + ": " + com.cloud.utils.StringUtils.maskBootArgSecrets(buf.toString()));
         }
 
         return true;

@@ -121,10 +121,10 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
             final char c = s.charAt(i);
             if (c >> 7 > 0) {
                 sb.append("\\u");
-                sb.append(hexChar[c >> 12 & 0xF]); // append the hex character for the left-most 4-bits
-                sb.append(hexChar[c >> 8 & 0xF]);  // hex for the second group of 4-bits from the left
-                sb.append(hexChar[c >> 4 & 0xF]);  // hex for the third group
-                sb.append(hexChar[c & 0xF]);         // hex for the last group, e.g., the right most 4-bits
+                sb.append(hexChar[c >> 12 & 0xF]);
+                sb.append(hexChar[c >> 8 & 0xF]);
+                sb.append(hexChar[c >> 4 & 0xF]);
+                sb.append(hexChar[c & 0xF]);
             } else {
                 sb.append(c);
             }
@@ -144,8 +144,8 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
     // removes a password request param and it's value, also considering password is in query parameter value which has been url encoded
     private static final Pattern REGEX_PASSWORD_QUERYSTRING = Pattern.compile("(&|%26)?[^(&|%26)]*(([pP])assword|accesskey|secretkey|[sS]ignature)(=|%3D).*?(?=(%26|[&'\"]|$))");
 
-    // removes a password/accesskey/ property from a response json object
-    private static final Pattern REGEX_PASSWORD_JSON = Pattern.compile("\"(([pP])assword|privatekey|accesskey|secretkey)\":\\s?\".*?\",?");
+    // removes a password/accesskey/signature property from a json object, also when that json is itself escaped in a json string
+    private static final Pattern REGEX_PASSWORD_JSON = Pattern.compile("\\\\?\"(([pP])assword|privatekey|accesskey|secretkey|[sS]ignature)\\\\?\":\\s?\\\\?\".*?\\\\?\",?");
 
     private static final Pattern REGEX_PASSWORD_DETAILS = Pattern.compile("(&|%26)?details(\\[|%5B)\\d*(\\]|%5D)\\.key(=|%3D)(([pP])assword|accesskey|secretkey)(?=(%26|[&'\"]|$))");
 
@@ -155,17 +155,21 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
 
     private static final Pattern REGEX_REDUNDANT_AND = Pattern.compile("(&|%26)(&|%26)+");
 
-    // the password in the user info of a URL, as in "rbd://user:<secret>@monitor/pool"
+    // the password in the user info of a URL of any scheme, as in "scheme://user:<secret>@host/path"
     private static final Pattern REGEX_URL_USER_INFO_PASSWORD = Pattern.compile("(\\b[a-zA-Z][a-zA-Z0-9+.-]*://[^/\\s:@'\"]+:)[^\\s@'\"]+@");
 
-    // the same, URL encoded, as in "rbd%3A%2F%2Fuser%3A<secret>%40monitor%2Fpool"
     private static final Pattern REGEX_ENCODED_URL_USER_INFO_PASSWORD =
             Pattern.compile("(\\b[a-z][a-z0-9+.-]*%3A%2F%2F(?:(?!%3A|%40|%2F)[^&\\s'\"/:@])+%3A)(?:(?!%40)[^&\\s'\"@])+%40", Pattern.CASE_INSENSITIVE);
+
+    // the keys of the baremetal-system-account that are passed to a virtual router in its boot args
+    private static final Pattern REGEX_BOOT_ARG_SECRET = Pattern.compile("(\\bbaremetalnotification(?:securitykey|apikey)=)[^\\s'\"\\\\,]+");
 
     // a Ceph key given as ":key=<key>" in an rbd: image URI, or as "--key <key>" to the rbd CLI
     private static final Pattern REGEX_CEPH_KEY = Pattern.compile("(rbd:[^'\"\\n]*?:key=|\\brbd [^'\"\\n]{0,512}?--key[ =])[^:;\\s'\",]+");
 
-    // Responsible for stripping sensitive content from request and response strings
+    /**
+     * Strips sensitive content, such as passwords, keys and signatures, from request and response strings before they are logged.
+     */
     public static String cleanString(final String stringToClean) {
         String cleanResult = "";
         if (stringToClean != null) {
@@ -173,6 +177,7 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
             cleanResult = REGEX_PASSWORD_JSON.matcher(cleanResult).replaceAll("");
             cleanResult = REGEX_SESSION_KEY.matcher(cleanResult).replaceAll("");
             cleanResult = maskUrlUserInfoPassword(cleanResult);
+            cleanResult = maskBootArgSecrets(cleanResult);
             final Matcher detailsMatcher = REGEX_PASSWORD_DETAILS.matcher(cleanResult);
             while (detailsMatcher.find()) {
                 final Matcher detailsIndexMatcher = REGEX_PASSWORD_DETAILS_INDEX.matcher(detailsMatcher.group());
@@ -195,6 +200,16 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
         }
         String masked = REGEX_URL_USER_INFO_PASSWORD.matcher(text).replaceAll("$1******@");
         return REGEX_ENCODED_URL_USER_INFO_PASSWORD.matcher(masked).replaceAll("$1******%40");
+    }
+
+    /**
+     * Masks the api and secret key of the baremetal-system-account in the boot args of a virtual router.
+     */
+    public static String maskBootArgSecrets(final String text) {
+        if (text == null || !text.contains("baremetalnotification")) {
+            return text;
+        }
+        return REGEX_BOOT_ARG_SECRET.matcher(text).replaceAll("$1******");
     }
 
     /**
