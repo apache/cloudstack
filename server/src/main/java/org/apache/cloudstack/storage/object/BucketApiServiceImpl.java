@@ -436,13 +436,16 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
         }
 
         Integer previousQuota = bucket.getQuota();
+        if (quota.equals(previousQuota)) {
+            // Unchanged: no backend call, and the caller persists the other fields.
+            return false;
+        }
         int previousQuotaValue = ObjectUtils.defaultIfNull(previousQuota, 0);
         long quotaDelta = (long) quota - previousQuotaValue;
         long diff = quotaDelta * Resource.ResourceType.bytesToGiB;
 
         if (diff <= 0) {
-            // A decrease (or no change) cannot exceed a limit, so no reservation
-            // is needed.
+            // A decrease cannot exceed a limit, so no reservation is needed.
             applyQuotaChange(bucket, objectStore, objectStoreVO, bucketTO, quota, previousQuota, previousQuotaValue, diff);
             return true;
         }

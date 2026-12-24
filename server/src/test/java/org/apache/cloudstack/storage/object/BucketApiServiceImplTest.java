@@ -302,6 +302,36 @@ public class BucketApiServiceImplTest {
     }
 
     @Test
+    public void testUpdateBucketUnchangedQuotaSkipsBackend() throws ResourceAllocationException {
+        Long bucketId = 1L;
+        Long objectStoreId = 2L;
+        Integer quota = 2;
+
+        UpdateBucketCmd cmd = Mockito.mock(UpdateBucketCmd.class);
+        Mockito.when(cmd.getId()).thenReturn(bucketId);
+        Mockito.when(cmd.getQuota()).thenReturn(quota);
+
+        BucketVO bucket = new BucketVO("bucket1");
+        ReflectionTestUtils.setField(bucket, "quota", quota);
+        ReflectionTestUtils.setField(bucket, "accountId", ACCOUNT_ID);
+        ReflectionTestUtils.setField(bucket, "objectStoreId", objectStoreId);
+        Mockito.when(bucketDao.findById(bucketId)).thenReturn(bucket);
+
+        ObjectStoreVO objectStoreVO = Mockito.mock(ObjectStoreVO.class);
+        Mockito.when(objectStoreVO.getId()).thenReturn(objectStoreId);
+        Mockito.when(objectStoreDao.findById(objectStoreId)).thenReturn(objectStoreVO);
+        ObjectStoreEntity objectStore = Mockito.mock(ObjectStoreEntity.class);
+        Mockito.when(dataStoreMgr.getDataStore(objectStoreId, DataStoreRole.Object)).thenReturn(objectStore);
+        Mockito.when(bucketDao.update(Mockito.any(), Mockito.any(BucketVO.class))).thenReturn(true);
+
+        bucketApiService.updateBucket(cmd, null);
+
+        Mockito.verify(objectStore, Mockito.never()).setQuota(Mockito.any(BucketTO.class), Mockito.anyInt());
+        Mockito.verify(objectStoreDao, Mockito.never()).updateAllocatedSize(Mockito.any(), Mockito.anyLong());
+        Mockito.verify(bucketDao, Mockito.times(1)).update(bucket.getId(), bucket);
+    }
+
+    @Test
     public void testUpdateBucketQuotaAllocatedSizeFailureRestoresRemoteQuotaAndResourceCount() {
         Long bucketId = 1L;
         Long objectStoreId = 2L;
