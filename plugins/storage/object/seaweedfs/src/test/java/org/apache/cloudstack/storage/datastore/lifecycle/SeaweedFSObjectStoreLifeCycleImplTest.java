@@ -43,7 +43,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
-import org.mockito.MockitoAnnotations;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
@@ -78,12 +77,8 @@ public class SeaweedFSObjectStoreLifeCycleImplTest {
 
     MockedStatic<SeaweedFSObjectStoreUtil> mockStatic;
 
-    private AutoCloseable closeable;
-
     @Before
     public void setUp() {
-        closeable = MockitoAnnotations.openMocks(this);
-
         mockStatic = Mockito.mockStatic(SeaweedFSObjectStoreUtil.class);
         mockStatic.when(() -> SeaweedFSObjectStoreUtil.validateS3Url(org.mockito.ArgumentMatchers.anyString())).thenAnswer(i -> null);
         mockStatic.when(() -> SeaweedFSObjectStoreUtil.validateIAMUrl(org.mockito.ArgumentMatchers.anyString())).thenAnswer(i -> null);
@@ -112,9 +107,8 @@ public class SeaweedFSObjectStoreLifeCycleImplTest {
     }
 
     @After
-    public void tearDown() throws Exception {
+    public void tearDown() {
         mockStatic.close();
-        closeable.close();
     }
 
     @Test

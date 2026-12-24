@@ -82,14 +82,12 @@ import com.cloud.user.AccountVO;
 import com.cloud.user.dao.AccountDao;
 import com.cloud.utils.exception.CloudRuntimeException;
 
-import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
@@ -135,11 +133,8 @@ public class SeaweedFSObjectStoreDriverImplTest {
     static String TEST_BUCKET_URL = TEST_S3_URL + "/" + TEST_BUCKET_NAME;
     static String TEST_ACCOUNT_UUID = "account-uuid-1234";
 
-    private AutoCloseable closeable;
-
     @Before
     public void setUp() {
-        closeable = MockitoAnnotations.openMocks(this);
         driver._storeDao = objectStoreDao;
         driver._storeDetailsDao = objectStoreDetailsDao;
         driver._accountDao = accountDao;
@@ -171,11 +166,6 @@ public class SeaweedFSObjectStoreDriverImplTest {
         com.cloud.utils.db.GlobalLock mockNameLock = mock(com.cloud.utils.db.GlobalLock.class);
         lenient().doReturn(mockNameLock).when(driver).acquireBucketNameLock(anyLong(), anyString());
         lenient().when(mockNameLock.unlock()).thenReturn(true);
-    }
-
-    @After
-    public void tearDown() throws Exception {
-        closeable.close();
     }
 
     @Test
