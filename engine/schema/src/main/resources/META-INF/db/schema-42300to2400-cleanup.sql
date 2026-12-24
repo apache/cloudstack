@@ -26,3 +26,10 @@ CALL `cloud`.`IDEMPOTENT_DROP_COLUMN`('cloud_usage.account', 'default_zone_id');
 
 DELETE FROM `cloud`.`configuration` WHERE name='enable.ec2.api';
 DELETE FROM `cloud`.`configuration` WHERE name='enable.s3.api';
+
+-- Remove unused config keys
+DELETE FROM `cloud`.`configuration` WHERE name='host.retry';
+DELETE FROM `cloud`.`configuration` WHERE name='create.private.template.from.volume.wait';
+DELETE FROM `cloud`.`configuration` WHERE name='direct.network.no.default.route';
+DELETE FROM `cloud`.`configuration` WHERE name='vm.tranisition.wait.interval';
+DELETE FROM `cloud`.`configuration` WHERE name='mgt.server.vendor';
