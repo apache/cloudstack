@@ -1090,6 +1090,11 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             throw new InvalidParameterValueException(String.format("Disk offering: %s is not compatible with the storage pool", diskOffering.getUuid()));
         }
 
+        if (diskOffering.getEncrypt() && !storagePool.getPoolType().supportsEncryption()) {
+            throw new InvalidParameterValueException(String.format("Disk offering %s requires encryption, which storage pool %s (type %s) does not support",
+                    diskOffering.getUuid(), storagePool.getName(), storagePool.getPoolType()));
+        }
+
         _volumeMgr.setUpVolumeEncryption(volumeId, diskOffering);
 
         DataStore dataStore = dataStoreMgr.getDataStore(storageId, DataStoreRole.Primary);
