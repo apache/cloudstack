@@ -495,7 +495,12 @@ public class SAML2AuthManagerImpl extends AdapterBase implements SAML2AuthManage
         UserDetailVO preSamlSource = userDetailsDao.findDetail(userId, PRE_SAML_SOURCE_DETAIL_KEY);
         if (preSamlSource != null) {
             try {
-                return User.Source.valueOf(preSamlSource.getValue());
+                User.Source source = User.Source.valueOf(preSamlSource.getValue());
+                if (User.Source.SAML2.equals(source) || User.Source.SAML2DISABLED.equals(source)) {
+                    logger.warn("Stored pre-SAML source '{}' for user {} is itself a SAML source; falling back to UNKNOWN", source, userId);
+                    return User.Source.UNKNOWN;
+                }
+                return source;
             } catch (IllegalArgumentException e) {
                 logger.warn("Unrecognized pre-SAML source '{}' stored for user {}; falling back to UNKNOWN", preSamlSource.getValue(), userId);
             }

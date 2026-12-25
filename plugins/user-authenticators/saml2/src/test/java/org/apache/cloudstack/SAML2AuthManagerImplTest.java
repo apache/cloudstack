@@ -298,6 +298,20 @@ public class SAML2AuthManagerImplTest extends TestCase {
         assertEquals(User.Source.UNKNOWN, invokeGetPreSamlSource(200L));
     }
 
+    @Test
+    public void testGetPreSamlSourceDefaultsToUnknownWhenStoredSourceIsSaml2() throws Exception {
+        when(userDetailsDao.findDetail(200L, "PreSamlSource")).thenReturn(new UserDetailVO(200L, "PreSamlSource", "SAML2"));
+
+        assertEquals(User.Source.UNKNOWN, invokeGetPreSamlSource(200L));
+    }
+
+    @Test
+    public void testGetPreSamlSourceDefaultsToUnknownWhenStoredSourceIsSaml2Disabled() throws Exception {
+        when(userDetailsDao.findDetail(200L, "PreSamlSource")).thenReturn(new UserDetailVO(200L, "PreSamlSource", "SAML2DISABLED"));
+
+        assertEquals(User.Source.UNKNOWN, invokeGetPreSamlSource(200L));
+    }
+
     private User.Source invokeGetPreSamlSource(long userId) throws Exception {
         Method method = SAML2AuthManagerImpl.class.getDeclaredMethod("getPreSamlSource", long.class);
         method.setAccessible(true);
