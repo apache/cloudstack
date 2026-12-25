@@ -80,6 +80,39 @@ public class IpmitoolWrapperTest {
         Assert.assertArrayEquals(argsWithOpts.toArray(), new String[]{"binpath", "-I", "intf", "-R", "1", "-v", "-H", "127.0.0.1", "user", "list"});
     }
 
+    @Test
+    public void testOperatorPrivilegeForPowerCommands() {
+        ImmutableMap<OutOfBandManagement.Option, String> options = ImmutableMap.of(OutOfBandManagement.Option.ADDRESS, "127.0.0.1");
+        for (OutOfBandManagement.PowerOperation operation : new OutOfBandManagement.PowerOperation[] {
+                OutOfBandManagement.PowerOperation.ON, OutOfBandManagement.PowerOperation.OFF,
+                OutOfBandManagement.PowerOperation.RESET, OutOfBandManagement.PowerOperation.STATUS}) {
+            List<String> args = IPMITOOL.getIpmiToolCommandArgs("binpath", "lanplus", "1", "OPERATOR", options,
+                    "chassis", "power", IPMITOOL.parsePowerCommand(operation));
+            Assert.assertEquals("OPERATOR", args.get(args.indexOf("-L") + 1));
+            Assert.assertEquals("127.0.0.1", args.get(args.indexOf("-H") + 1));
+            Assert.assertEquals(operation.toString().toLowerCase(java.util.Locale.ROOT), args.get(args.size() - 1));
+        }
+    }
+
+    @Test
+    public void testPrivilegeLevelIsNormalized() {
+        List<String> args = IPMITOOL.getIpmiToolCommandArgs("binpath", "lanplus", "1", " operator ", null, "chassis", "power", "status");
+        Assert.assertEquals("OPERATOR", args.get(args.indexOf("-L") + 1));
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void testInvalidPrivilegeLevelIsRejected() {
+        IPMITOOL.getIpmiToolCommandArgs("binpath", "lanplus", "1", "INVALID", null, "chassis", "power", "off");
+    }
+
+    @Test
+    public void testPowerPrivilegeDefaultKeepsAdministratorSessions() {
+        IpmitoolOutOfBandManagementDriver driver = new IpmitoolOutOfBandManagementDriver();
+        Assert.assertEquals("ADMINISTRATOR", driver.IpmiToolPrivilegeLevel.defaultValue());
+        Assert.assertTrue(java.util.Arrays.asList(driver.getConfigKeys()).contains(driver.IpmiToolPrivilegeLevel));
+        driver.stop();
+    }
+
     @Test(expected = CloudRuntimeException.class)
     public void testFindIpmiUserInvalid() {
         IPMITOOL.findIpmiUser("some invalid string\n", "admin");

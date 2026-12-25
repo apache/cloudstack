@@ -75,6 +75,11 @@ public final class IpmitoolWrapper {
 
     public List<String> getIpmiToolCommandArgs(final String ipmiToolPath, final String ipmiInterface, final String retries,
                                                       final ImmutableMap<OutOfBandManagement.Option, String> options, String... commands) {
+        return getIpmiToolCommandArgs(ipmiToolPath, ipmiInterface, retries, null, options, commands);
+    }
+
+    public List<String> getIpmiToolCommandArgs(final String ipmiToolPath, final String ipmiInterface, final String retries,
+                                              final String privilegeLevel, final ImmutableMap<OutOfBandManagement.Option, String> options, String... commands) {
 
         final ImmutableList.Builder<String> ipmiToolCommands = ImmutableList.<String>builder()
                                                             .add(ipmiToolPath)
@@ -83,6 +88,14 @@ public final class IpmitoolWrapper {
                                                             .add("-R")
                                                             .add(retries)
                                                             .add("-v");
+
+        if (StringUtils.isNotBlank(privilegeLevel)) {
+            String level = privilegeLevel.trim().toUpperCase(java.util.Locale.ROOT);
+            if (!java.util.Arrays.asList("CALLBACK", "USER", "OPERATOR", "ADMINISTRATOR", "OEM").contains(level)) {
+                throw new CloudRuntimeException("Invalid IPMI session privilege level: " + privilegeLevel);
+            }
+            ipmiToolCommands.add("-L", level);
+        }
 
         if (options != null) {
             for (ImmutableMap.Entry<OutOfBandManagement.Option, String> option : options.entrySet()) {
