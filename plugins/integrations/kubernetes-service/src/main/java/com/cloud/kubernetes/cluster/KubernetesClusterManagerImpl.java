@@ -1642,6 +1642,16 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         return offerings;
     }
 
+    /**
+     * @return the service offerings of the node groups of the cluster other than the default one
+     */
+    protected List<ServiceOffering> getNodeGroupServiceOfferings(KubernetesClusterVO kubernetesCluster) {
+        return kubernetesClusterNodeGroupDao.listByClusterId(kubernetesCluster.getId()).stream()
+                .filter(nodeGroup -> !nodeGroup.isDefault())
+                .map(nodeGroup -> serviceOfferingDao.findByIdIncludingRemoved(nodeGroup.getServiceOfferingId()))
+                .filter(Objects::nonNull).collect(Collectors.toList());
+    }
+
     protected void checkServiceOfferingForNodesScale(ServiceOffering serviceOffering, KubernetesClusterVO kubernetesCluster, KubernetesSupportedVersion clusterVersion) {
         if (serviceOffering.isDynamic()) {
             throw new InvalidParameterValueException(String.format("Custom service offerings are not supported for Kubernetes clusters. Kubernetes cluster : %s, service offering : %s", kubernetesCluster.getName(), serviceOffering.getName()));
@@ -1706,10 +1716,11 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             throw new InvalidParameterValueException(String.format("Invalid Kubernetes version associated with cluster : %s",
                     kubernetesCluster.getName()));
         }
-        final List<ServiceOffering> effectiveServiceOfferings = getEffectiveServiceOfferingsForCluster(kubernetesCluster);
+        final List<ServiceOffering> effectiveServiceOfferings = new ArrayList<>(getEffectiveServiceOfferingsForCluster(kubernetesCluster));
         if (CollectionUtils.isEmpty(effectiveServiceOfferings)) {
             throw new CloudRuntimeException(String.format("Invalid service offering associated with Kubernetes cluster : %s", kubernetesCluster.getName()));
         }
+        effectiveServiceOfferings.addAll(getNodeGroupServiceOfferings(kubernetesCluster));
         for (ServiceOffering serviceOffering : effectiveServiceOfferings) {
             if (serviceOffering.getCpu() < upgradeVersion.getMinimumCpu()) {
                 throw new InvalidParameterValueException(String.format("Kubernetes cluster : %s cannot be upgraded with Kubernetes version : %s which needs minimum %d vCPUs while associated service offering : %s offers only %d vCPUs",
