@@ -1029,10 +1029,9 @@ public class KubernetesClusterManagerImplTest {
         mockKubernetesClusterLock();
         mockClusterInState(KubernetesCluster.State.Running);
         KubernetesClusterNodeGroupVO nodeGroup = mockNodeGroup(2L, KubernetesClusterNodeGroup.State.Ready);
-        Mockito.when(kubernetesClusterNodeGroupDao.listByClusterId(1L)).thenReturn(List.of(nodeGroup));
         Mockito.doReturn(true).when(kubernetesClusterManager).stateTransitTo(1L, KubernetesCluster.Event.ScaleUpRequested);
 
-        kubernetesClusterManager.startNodeGroupOperation(1L, nodeGroup, KubernetesClusterNodeGroup.State.Scaling, false);
+        kubernetesClusterManager.startNodeGroupOperation(1L, nodeGroup, KubernetesClusterNodeGroup.State.Scaling, false, (cluster, group) -> null);
 
         Mockito.verify(nodeGroup).setState(KubernetesClusterNodeGroup.State.Scaling);
         Mockito.verify(kubernetesClusterNodeGroupDao).update(2L, nodeGroup);
@@ -1046,7 +1045,7 @@ public class KubernetesClusterManagerImplTest {
         KubernetesClusterNodeGroupVO otherNodeGroup = mockNodeGroup(3L, KubernetesClusterNodeGroup.State.Scaling);
         Mockito.when(kubernetesClusterNodeGroupDao.listByClusterId(1L)).thenReturn(List.of(nodeGroup, otherNodeGroup));
 
-        kubernetesClusterManager.startNodeGroupOperation(1L, nodeGroup, KubernetesClusterNodeGroup.State.Updating, false);
+        kubernetesClusterManager.startNodeGroupOperation(1L, nodeGroup, KubernetesClusterNodeGroup.State.Updating, false, (cluster, group) -> null);
 
         Mockito.verify(kubernetesClusterManager, Mockito.never()).stateTransitTo(Mockito.anyLong(), Mockito.any());
         Mockito.verify(nodeGroup).setState(KubernetesClusterNodeGroup.State.Updating);
@@ -1059,7 +1058,7 @@ public class KubernetesClusterManagerImplTest {
         KubernetesClusterNodeGroupVO nodeGroup = mockNodeGroup(2L, KubernetesClusterNodeGroup.State.Ready);
         Mockito.when(kubernetesClusterNodeGroupDao.listByClusterId(1L)).thenReturn(List.of(nodeGroup));
 
-        kubernetesClusterManager.startNodeGroupOperation(1L, nodeGroup, KubernetesClusterNodeGroup.State.Scaling, false);
+        kubernetesClusterManager.startNodeGroupOperation(1L, nodeGroup, KubernetesClusterNodeGroup.State.Scaling, false, (cluster, group) -> null);
     }
 
     @Test(expected = PermissionDeniedException.class)
@@ -1068,7 +1067,7 @@ public class KubernetesClusterManagerImplTest {
         mockClusterInState(KubernetesCluster.State.Scaling);
         KubernetesClusterNodeGroupVO nodeGroup = mockNodeGroup(2L, KubernetesClusterNodeGroup.State.Deleting);
 
-        kubernetesClusterManager.startNodeGroupOperation(1L, nodeGroup, KubernetesClusterNodeGroup.State.Scaling, false);
+        kubernetesClusterManager.startNodeGroupOperation(1L, nodeGroup, KubernetesClusterNodeGroup.State.Scaling, false, (cluster, group) -> null);
     }
 
     @Test

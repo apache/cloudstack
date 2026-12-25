@@ -83,6 +83,9 @@ public class KubernetesClusterNodeGroupVO implements KubernetesClusterNodeGroup 
     @Column(name = "max_size")
     private Long maxSize;
 
+    @Column(name = "target_node_count")
+    private Long targetNodeCount;
+
     @Column(name = GenericDao.CREATED_COLUMN)
     private Date created;
 
@@ -229,6 +232,25 @@ public class KubernetesClusterNodeGroupVO implements KubernetesClusterNodeGroup 
 
     public void setMaxSize(Long maxSize) {
         this.maxSize = maxSize;
+    }
+
+    /**
+     * @return the number of nodes the operation in progress brings the node group to, null when it does not change it
+     */
+    public Long getTargetNodeCount() {
+        return targetNodeCount;
+    }
+
+    public void setTargetNodeCount(Long targetNodeCount) {
+        this.targetNodeCount = targetNodeCount;
+    }
+
+    /**
+     * @return the number of nodes of the node group once the operation in progress, if any, completes or fails,
+     * whichever is higher
+     */
+    public long getReservedNodeCount() {
+        return targetNodeCount != null ? Math.max(targetNodeCount, nodeCount) : nodeCount;
     }
 
     @Override

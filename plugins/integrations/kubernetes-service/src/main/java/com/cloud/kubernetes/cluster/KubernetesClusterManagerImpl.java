@@ -42,6 +42,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -3060,14 +3061,22 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         });
     }
 
+    protected boolean isNodeGroupOperationInProgress(final long clusterId) {
+        return kubernetesClusterNodeGroupDao.listByClusterId(clusterId).stream().anyMatch(group -> group.getState().isBusy());
+    }
+
     /**
      * Starts an operation on a node group: the node group must not have another operation in progress and the cluster
      * must be Running, or Scaling for operations on its other node groups. The cluster stays in the Scaling state
      * while operations on its node groups are in progress, which prevents the operations on the cluster itself
      * @param newNodeGroup whether the node group is a new one to be persisted
+     * @param validation validates the operation against the current cluster and node group, while no other operation can
+     * be started on the cluster, and returns the number of nodes the operation brings the node group to, null when the
+     * operation does not change it. These nodes are taken into account by the validation of the next operations
      */
     protected KubernetesClusterNodeGroupVO startNodeGroupOperation(final long clusterId, final KubernetesClusterNodeGroupVO nodeGroup,
-                                                                   final KubernetesClusterNodeGroup.State operationState, final boolean newNodeGroup) {
+                                                                   final KubernetesClusterNodeGroup.State operationState, final boolean newNodeGroup,
+                                                                   final BiFunction<KubernetesClusterVO, KubernetesClusterNodeGroupVO, Long> validation) {
         return executeWithKubernetesClusterLock(clusterId, NODE_GROUPS_LOCK, () -> {
             KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(clusterId);
             KubernetesClusterNodeGroupVO operationNodeGroup = nodeGroup;
@@ -3081,17 +3090,17 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                             operationNodeGroup.getName(), operationNodeGroup.getState()));
                 }
             }
-            boolean nodeGroupOperationsInProgress = kubernetesClusterNodeGroupDao.listByClusterId(clusterId).stream()
-                    .anyMatch(group -> group.getState().isBusy());
-            if (KubernetesCluster.State.Running.equals(kubernetesCluster.getState())) {
-                if (!stateTransitTo(clusterId, KubernetesCluster.Event.ScaleUpRequested)) {
-                    throw new CloudRuntimeException(String.format("Unable to start the operation on the node groups of Kubernetes cluster %s", kubernetesCluster.getName()));
-                }
-            } else if (!KubernetesCluster.State.Scaling.equals(kubernetesCluster.getState()) || !nodeGroupOperationsInProgress) {
+            boolean clusterRunning = KubernetesCluster.State.Running.equals(kubernetesCluster.getState());
+            if (!clusterRunning && (!KubernetesCluster.State.Scaling.equals(kubernetesCluster.getState()) || !isNodeGroupOperationInProgress(clusterId))) {
                 throw new PermissionDeniedException(String.format("Kubernetes cluster %s is in %s state, node groups can only be managed for a Running cluster",
                         kubernetesCluster.getName(), kubernetesCluster.getState()));
             }
+            Long targetNodeCount = validation.apply(kubernetesCluster, operationNodeGroup);
+            if (clusterRunning && !stateTransitTo(clusterId, KubernetesCluster.Event.ScaleUpRequested)) {
+                throw new CloudRuntimeException(String.format("Unable to start the operation on the node groups of Kubernetes cluster %s", kubernetesCluster.getName()));
+            }
             operationNodeGroup.setState(operationState);
+            operationNodeGroup.setTargetNodeCount(targetNodeCount);
             operationNodeGroup.setUpdated(new Date());
             if (newNodeGroup) {
                 return kubernetesClusterNodeGroupDao.persist(operationNodeGroup);
@@ -3110,12 +3119,13 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             KubernetesClusterNodeGroupVO nodeGroup = kubernetesClusterNodeGroupDao.findById(nodeGroupId);
             if (nodeGroup != null) {
                 nodeGroup.setState(success ? KubernetesClusterNodeGroup.State.Ready : KubernetesClusterNodeGroup.State.Error);
+                nodeGroup.setTargetNodeCount(null);
                 nodeGroup.setUpdated(new Date());
                 kubernetesClusterNodeGroupDao.update(nodeGroupId, nodeGroup);
             }
             KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(clusterId);
             if (kubernetesCluster != null && KubernetesCluster.State.Scaling.equals(kubernetesCluster.getState()) &&
-                    kubernetesClusterNodeGroupDao.listByClusterId(clusterId).stream().noneMatch(group -> group.getState().isBusy())) {
+                    !isNodeGroupOperationInProgress(clusterId)) {
                 stateTransitTo(clusterId, KubernetesCluster.Event.OperationSucceeded);
             }
             return null;
@@ -3221,8 +3231,12 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         if (additionalNodes <= 0) {
             return;
         }
+        // Nodes being added by the operations in progress on the other node groups
+        long reservedNodes = kubernetesClusterNodeGroupDao.listByClusterId(kubernetesCluster.getId()).stream()
+                .mapToLong(group -> group.getReservedNodeCount() - group.getNodeCount()).sum();
         int maxClusterSize = KubernetesMaxClusterSize.valueIn(kubernetesCluster.getAccountId());
-        if (kubernetesCluster.getControlNodeCount() + kubernetesCluster.getNodeCount() + kubernetesCluster.getNodeGroupNodeCount() + additionalNodes > maxClusterSize) {
+        if (kubernetesCluster.getControlNodeCount() + kubernetesCluster.getNodeCount() + kubernetesCluster.getNodeGroupNodeCount() +
+                reservedNodes + additionalNodes > maxClusterSize) {
             throw new InvalidParameterValueException(
                     String.format("Maximum cluster size can not exceed %d. Please contact your administrator", maxClusterSize));
         }
@@ -3277,7 +3291,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             if (nodeGroup != null && group.getId() == nodeGroup.getId()) {
                 continue;
             }
-            otherNodes += group.isAutoscalingEnabled() && group.getMaxSize() != null ? Math.max(group.getMaxSize(), group.getNodeCount()) : group.getNodeCount();
+            otherNodes += group.isAutoscalingEnabled() && group.getMaxSize() != null ? Math.max(group.getMaxSize(), group.getReservedNodeCount()) : group.getReservedNodeCount();
         }
         int maxClusterSize = KubernetesMaxClusterSize.valueIn(kubernetesCluster.getAccountId());
         if (otherNodes + maxSize > maxClusterSize) {
@@ -3352,9 +3366,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         KubernetesClusterVO kubernetesCluster = validateClusterForNodeGroupOperation(cmd.getClusterId(), cmd.getActualCommandName());
         final String name = StringUtils.trim(cmd.getName());
         KubernetesClusterNodeGroupUtil.validateNodeGroupName(name);
-        if (kubernetesClusterNodeGroupDao.findByClusterIdAndName(kubernetesCluster.getId(), name) != null) {
-            throw new InvalidParameterValueException(String.format("A node group with name %s already exists in the Kubernetes cluster %s", name, kubernetesCluster.getName()));
-        }
+
         final Long size = cmd.getSize();
         if (size == null) {
             throw new InvalidParameterValueException("Node group size must be passed");
@@ -3364,16 +3376,12 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             throw new InvalidParameterValueException(String.format("%s and %s can only be passed along with %s=true",
                     ApiConstants.MIN_SIZE, ApiConstants.MAX_SIZE, ApiConstants.AUTOSCALING_ENABLED));
         }
-        if (autoscalingEnabled) {
-            validateNodeGroupAutoscaling(kubernetesCluster, null, false, cmd.getMinSize(), cmd.getMaxSize());
-        }
-        validateNodeGroupSize(false, autoscalingEnabled, cmd.getMinSize(), cmd.getMaxSize(), size);
+
         ServiceOfferingVO serviceOffering = validateNodeGroupServiceOffering(cmd.getServiceOfferingId(), kubernetesCluster);
         VMTemplateVO template = validateNodeGroupTemplate(cmd.getTemplateId(), kubernetesCluster);
         String labels = KubernetesClusterNodeGroupUtil.labelsToString(KubernetesClusterNodeGroupUtil.getLabelsFromApiMap(cmd.getLabels()));
         String taints = KubernetesClusterNodeGroupUtil.taintsToString(KubernetesClusterNodeGroupUtil.getTaintsFromApiMap(cmd.getTaints()));
-        validateNodeGroupClusterSize(kubernetesCluster, size);
-        ensureResourceLimitsForNodeGroup(kubernetesCluster, size, serviceOffering.getCpu() * size, serviceOffering.getRamSize() * size);
+
 
         KubernetesClusterNodeGroupVO newNodeGroup = new KubernetesClusterNodeGroupVO(kubernetesCluster.getId(),
                 name, serviceOffering.getId(), template.getId(), labels, taints);
@@ -3381,7 +3389,18 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         newNodeGroup.setMinSize(autoscalingEnabled ? cmd.getMinSize() : null);
         newNodeGroup.setMaxSize(autoscalingEnabled ? cmd.getMaxSize() : null);
         final KubernetesClusterNodeGroupVO nodeGroup = startNodeGroupOperation(kubernetesCluster.getId(), newNodeGroup,
-                KubernetesClusterNodeGroup.State.Scaling, true);
+                KubernetesClusterNodeGroup.State.Scaling, true, (cluster, group) -> {
+                    if (kubernetesClusterNodeGroupDao.findByClusterIdAndName(cluster.getId(), name) != null) {
+                        throw new InvalidParameterValueException(String.format("A node group with name %s already exists in the Kubernetes cluster %s", name, cluster.getName()));
+                    }
+                    if (autoscalingEnabled) {
+                        validateNodeGroupAutoscaling(cluster, null, false, cmd.getMinSize(), cmd.getMaxSize());
+                    }
+                    validateNodeGroupSize(false, autoscalingEnabled, cmd.getMinSize(), cmd.getMaxSize(), size);
+                    validateNodeGroupClusterSize(cluster, size);
+                    ensureResourceLimitsForNodeGroup(cluster, size, serviceOffering.getCpu() * size, serviceOffering.getRamSize() * size);
+                    return size;
+                });
         boolean success = false;
         try {
             KubernetesClusterNodeGroupWorker worker = autoscalingEnabled ? createNodeGroupAutoscalerWorker(kubernetesCluster, nodeGroup) :
@@ -3440,6 +3459,28 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         return response;
     }
 
+    private boolean isAutoscalingEnabledAfterUpdate(final KubernetesClusterNodeGroupVO nodeGroup, final UpdateKubernetesClusterNodeGroupCmd cmd) {
+        return cmd.isAutoscalingEnabled() != null ? cmd.isAutoscalingEnabled() : nodeGroup.isAutoscalingEnabled();
+    }
+
+    protected void validateNodeGroupAutoscalingUpdate(final KubernetesClusterVO kubernetesCluster, final KubernetesClusterNodeGroupVO nodeGroup,
+                                                      final UpdateKubernetesClusterNodeGroupCmd cmd) {
+        if (!isAutoscalingEnabledAfterUpdate(nodeGroup, cmd)) {
+            if (cmd.getMinSize() != null || cmd.getMaxSize() != null) {
+                throw new InvalidParameterValueException(String.format("%s and %s can not be passed when autoscaling is disabled",
+                        ApiConstants.MIN_SIZE, ApiConstants.MAX_SIZE));
+            }
+            return;
+        }
+        final Long minSize = ObjectUtils.defaultIfNull(cmd.getMinSize(), nodeGroup.getMinSize());
+        final Long maxSize = ObjectUtils.defaultIfNull(cmd.getMaxSize(), nodeGroup.getMaxSize());
+        validateNodeGroupAutoscaling(kubernetesCluster, nodeGroup, nodeGroup.isDefault(), minSize, maxSize);
+        if (nodeGroup.getNodeCount() < minSize || nodeGroup.getNodeCount() > maxSize) {
+            throw new InvalidParameterValueException(String.format("The size %d of node group %s must be within the minimum size %d and maximum size %d, " +
+                    "scale the node group first", nodeGroup.getNodeCount(), nodeGroup.getName(), minSize, maxSize));
+        }
+    }
+
     @Override
     @ActionEvent(eventType = KubernetesClusterEventTypes.EVENT_KUBERNETES_CLUSTER_NODE_GROUP_UPDATE,
             eventDescription = "updating Kubernetes cluster node group", async = true)
@@ -3461,54 +3502,41 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         if (!updateLabels && !updateTaints && !updateAutoscaling) {
             throw new InvalidParameterValueException("Nothing to update, labels, taints or autoscaling settings must be passed");
         }
-        String labels = nodeGroup.getLabels();
-        if (updateLabels) {
-            labels = cmd.isCleanupLabels() ? null :
-                    KubernetesClusterNodeGroupUtil.labelsToString(KubernetesClusterNodeGroupUtil.getLabelsFromApiMap(cmd.getLabels()));
-        }
-        String taints = nodeGroup.getTaints();
-        if (updateTaints) {
-            List<KubernetesClusterNodeGroupUtil.Taint> taintList = cmd.isCleanupTaints() ? Collections.emptyList() :
-                    KubernetesClusterNodeGroupUtil.getTaintsFromApiMap(cmd.getTaints());
+        final String newLabels = updateLabels && !cmd.isCleanupLabels() ?
+                KubernetesClusterNodeGroupUtil.labelsToString(KubernetesClusterNodeGroupUtil.getLabelsFromApiMap(cmd.getLabels())) : null;
+        String newTaints = null;
+        if (updateTaints && !cmd.isCleanupTaints()) {
+            List<KubernetesClusterNodeGroupUtil.Taint> taintList = KubernetesClusterNodeGroupUtil.getTaintsFromApiMap(cmd.getTaints());
             validateNodeGroupTaints(nodeGroup.isDefault(), taintList);
-            taints = KubernetesClusterNodeGroupUtil.taintsToString(taintList);
-        }
-        final boolean autoscalingEnabled = cmd.isAutoscalingEnabled() != null ? cmd.isAutoscalingEnabled() : nodeGroup.isAutoscalingEnabled();
-        final Long minSize = autoscalingEnabled ? (cmd.getMinSize() != null ? cmd.getMinSize() : nodeGroup.getMinSize()) : null;
-        final Long maxSize = autoscalingEnabled ? (cmd.getMaxSize() != null ? cmd.getMaxSize() : nodeGroup.getMaxSize()) : null;
-        if (updateAutoscaling) {
-            if (!autoscalingEnabled && (cmd.getMinSize() != null || cmd.getMaxSize() != null)) {
-                throw new InvalidParameterValueException(String.format("%s and %s can not be passed when autoscaling is disabled",
-                        ApiConstants.MIN_SIZE, ApiConstants.MAX_SIZE));
-            }
-            if (autoscalingEnabled) {
-                validateNodeGroupAutoscaling(kubernetesCluster, nodeGroup, nodeGroup.isDefault(), minSize, maxSize);
-                if (nodeGroup.getNodeCount() < minSize || nodeGroup.getNodeCount() > maxSize) {
-                    throw new InvalidParameterValueException(String.format("The size %d of node group %s must be within the minimum size %d and maximum size %d, " +
-                            "scale the node group first", nodeGroup.getNodeCount(), nodeGroup.getName(), minSize, maxSize));
-                }
-            }
+            newTaints = KubernetesClusterNodeGroupUtil.taintsToString(taintList);
         }
 
+        nodeGroup = startNodeGroupOperation(kubernetesCluster.getId(), nodeGroup, KubernetesClusterNodeGroup.State.Updating, false, (cluster, group) -> {
+            if (updateAutoscaling) {
+                validateNodeGroupAutoscalingUpdate(cluster, group, cmd);
+            }
+            return null;
+        });
         final String oldLabels = nodeGroup.getLabels();
         final String oldTaints = nodeGroup.getTaints();
         final boolean oldAutoscalingEnabled = nodeGroup.isAutoscalingEnabled();
         final Long oldMinSize = nodeGroup.getMinSize();
         final Long oldMaxSize = nodeGroup.getMaxSize();
-        nodeGroup = startNodeGroupOperation(kubernetesCluster.getId(), nodeGroup, KubernetesClusterNodeGroup.State.Updating, false);
+
         boolean success = false;
         try {
             KubernetesClusterNodeGroupWorker worker = updateAutoscaling ? createNodeGroupAutoscalerWorker(kubernetesCluster, nodeGroup) :
                     createNodeGroupWorker(kubernetesCluster, nodeGroup);
             if (updateLabels || updateTaints) {
-                nodeGroup.setLabels(labels);
-                nodeGroup.setTaints(taints);
+                nodeGroup.setLabels(updateLabels ? newLabels : oldLabels);
+                nodeGroup.setTaints(updateTaints ? newTaints : oldTaints);
                 kubernetesClusterNodeGroupDao.update(nodeGroup.getId(), nodeGroup);
                 // Nodes added later are registered with the new labels and taints, apply them to the existing nodes too
                 worker.updateNodeGroupLabelsAndTaints(oldLabels, oldTaints);
             }
             if (updateAutoscaling) {
-                setNodeGroupAutoscaling(nodeGroup, autoscalingEnabled, minSize, maxSize);
+                setNodeGroupAutoscaling(nodeGroup, isAutoscalingEnabledAfterUpdate(nodeGroup, cmd),
+                        ObjectUtils.defaultIfNull(cmd.getMinSize(), oldMinSize), ObjectUtils.defaultIfNull(cmd.getMaxSize(), oldMaxSize));
                 try {
                     worker.updateClusterAutoscaler();
                 } catch (CloudRuntimeException e) {
@@ -3521,6 +3549,42 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             finishNodeGroupOperation(kubernetesCluster.getId(), nodeGroup.getId(), success);
         }
         return kubernetesClusterNodeGroupDao.findById(nodeGroup.getId());
+    }
+
+    /**
+     * @param serviceOffering the new service offering of the node group, null to keep the existing one
+     * @return the number of nodes of the node group once scaled
+     */
+    protected long validateNodeGroupScale(final KubernetesClusterVO kubernetesCluster, final KubernetesClusterNodeGroupVO nodeGroup, final Long size,
+                                          final List<Long> nodeIds, final ServiceOfferingVO serviceOffering) {
+        List<KubernetesClusterVmMapVO> nodeGroupVms = kubernetesClusterVmMapDao.listByNodeGroupId(nodeGroup.getId());
+        if (CollectionUtils.isNotEmpty(nodeIds)) {
+            Set<Long> nodeGroupVmIds = nodeGroupVms.stream().map(KubernetesClusterVmMapVO::getVmId).collect(Collectors.toSet());
+            if (!nodeGroupVmIds.containsAll(nodeIds)) {
+                throw new InvalidParameterValueException(String.format("Some of the nodes do not belong to the node group %s", nodeGroup.getName()));
+            }
+        }
+
+        ServiceOfferingVO existingOffering = serviceOfferingDao.findByIdIncludingRemoved(nodeGroup.getServiceOfferingId());
+        if (serviceOffering != null && (serviceOffering.getRamSize() < existingOffering.getRamSize() ||
+                serviceOffering.getCpu() * serviceOffering.getSpeed() < existingOffering.getCpu() * existingOffering.getSpeed())) {
+            throw new InvalidParameterValueException(String.format("Node group %s cannot be scaled down for service offering. Service offering %s offers lesser resources as compared to service offering %s",
+                    nodeGroup.getName(), serviceOffering.getName(), existingOffering.getName()));
+        }
+        ServiceOfferingVO newOffering = serviceOffering != null ? serviceOffering : existingOffering;
+        long currentSize = nodeGroupVms.size();
+        long newSize = CollectionUtils.isNotEmpty(nodeIds) ? currentSize - nodeIds.stream().distinct().count() : (size != null ? size : currentSize);
+        if (size != null || CollectionUtils.isNotEmpty(nodeIds)) {
+            validateNodeGroupSize(nodeGroup.isDefault(), nodeGroup.isAutoscalingEnabled(), nodeGroup.getMinSize(), nodeGroup.getMaxSize(), newSize);
+        }
+        if (newSize > currentSize) {
+            validateNodeGroupClusterSize(kubernetesCluster, newSize - currentSize);
+            validateNodeGroupTemplate(nodeGroup.getTemplateId(), kubernetesCluster);
+        }
+        long additionalCpu = (long) newOffering.getCpu() * newSize - (long) existingOffering.getCpu() * currentSize;
+        long additionalRam = (long) newOffering.getRamSize() * newSize - (long) existingOffering.getRamSize() * currentSize;
+        ensureResourceLimitsForNodeGroup(kubernetesCluster, newSize - currentSize, additionalCpu, additionalRam);
+        return newSize;
     }
 
     @Override
@@ -3540,39 +3604,11 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         if (CollectionUtils.isNotEmpty(nodeIds) && (size != null || cmd.getServiceOfferingId() != null)) {
             throw new InvalidParameterValueException("nodeids can not be passed along with size or serviceofferingid");
         }
-        List<KubernetesClusterVmMapVO> nodeGroupVms = kubernetesClusterVmMapDao.listByNodeGroupId(nodeGroup.getId());
-        if (CollectionUtils.isNotEmpty(nodeIds)) {
-            Set<Long> nodeGroupVmIds = nodeGroupVms.stream().map(KubernetesClusterVmMapVO::getVmId).collect(Collectors.toSet());
-            if (!nodeGroupVmIds.containsAll(nodeIds)) {
-                throw new InvalidParameterValueException(String.format("Some of the nodes do not belong to the node group %s", nodeGroup.getName()));
-            }
-        }
+        final ServiceOfferingVO serviceOffering = cmd.getServiceOfferingId() != null && cmd.getServiceOfferingId() != nodeGroup.getServiceOfferingId() ?
+                validateNodeGroupServiceOffering(cmd.getServiceOfferingId(), kubernetesCluster) : null;
 
-        ServiceOfferingVO existingOffering = serviceOfferingDao.findByIdIncludingRemoved(nodeGroup.getServiceOfferingId());
-        ServiceOfferingVO serviceOffering = null;
-        if (cmd.getServiceOfferingId() != null && cmd.getServiceOfferingId() != nodeGroup.getServiceOfferingId()) {
-            serviceOffering = validateNodeGroupServiceOffering(cmd.getServiceOfferingId(), kubernetesCluster);
-            if (serviceOffering.getRamSize() < existingOffering.getRamSize() ||
-                    serviceOffering.getCpu() * serviceOffering.getSpeed() < existingOffering.getCpu() * existingOffering.getSpeed()) {
-                throw new InvalidParameterValueException(String.format("Node group %s cannot be scaled down for service offering. Service offering %s offers lesser resources as compared to service offering %s",
-                        nodeGroup.getName(), serviceOffering.getName(), existingOffering.getName()));
-            }
-        }
-        ServiceOfferingVO newOffering = serviceOffering != null ? serviceOffering : existingOffering;
-        long currentSize = nodeGroupVms.size();
-        long newSize = CollectionUtils.isNotEmpty(nodeIds) ? currentSize - nodeIds.stream().distinct().count() : (size != null ? size : currentSize);
-        if (size != null || CollectionUtils.isNotEmpty(nodeIds)) {
-            validateNodeGroupSize(nodeGroup.isDefault(), nodeGroup.isAutoscalingEnabled(), nodeGroup.getMinSize(), nodeGroup.getMaxSize(), newSize);
-        }
-        if (newSize > currentSize) {
-            validateNodeGroupClusterSize(kubernetesCluster, newSize - currentSize);
-            validateNodeGroupTemplate(nodeGroup.getTemplateId(), kubernetesCluster);
-        }
-        long additionalCpu = (long) newOffering.getCpu() * newSize - (long) existingOffering.getCpu() * currentSize;
-        long additionalRam = (long) newOffering.getRamSize() * newSize - (long) existingOffering.getRamSize() * currentSize;
-        ensureResourceLimitsForNodeGroup(kubernetesCluster, newSize - currentSize, additionalCpu, additionalRam);
-
-        nodeGroup = startNodeGroupOperation(kubernetesCluster.getId(), nodeGroup, KubernetesClusterNodeGroup.State.Scaling, false);
+        nodeGroup = startNodeGroupOperation(kubernetesCluster.getId(), nodeGroup, KubernetesClusterNodeGroup.State.Scaling, false,
+                (cluster, group) -> validateNodeGroupScale(cluster, group, size, nodeIds, serviceOffering));
         boolean success = false;
         try {
             createNodeGroupWorker(kubernetesCluster, nodeGroup).scaleNodeGroup(size, nodeIds, serviceOffering);
@@ -3597,7 +3633,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                     nodeGroup.getName(), kubernetesCluster.getName()));
         }
         final boolean autoscalingEnabled = nodeGroup.isAutoscalingEnabled();
-        nodeGroup = startNodeGroupOperation(kubernetesCluster.getId(), nodeGroup, KubernetesClusterNodeGroup.State.Deleting, false);
+        nodeGroup = startNodeGroupOperation(kubernetesCluster.getId(), nodeGroup, KubernetesClusterNodeGroup.State.Deleting, false,
+                (cluster, group) -> null);
         boolean success = false;
         try {
             KubernetesClusterNodeGroupWorker worker = autoscalingEnabled ? createNodeGroupAutoscalerWorker(kubernetesCluster, nodeGroup) :
@@ -3678,7 +3715,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
 
         final String oldLabels = vmMap.getLabels();
         final String oldTaints = vmMap.getTaints();
-        nodeGroup = startNodeGroupOperation(kubernetesCluster.getId(), nodeGroup, KubernetesClusterNodeGroup.State.Updating, false);
+        nodeGroup = startNodeGroupOperation(kubernetesCluster.getId(), nodeGroup, KubernetesClusterNodeGroup.State.Updating, false,
+                (cluster, group) -> null);
         boolean success = false;
         try {
             vmMap.setLabels(labels);

@@ -521,6 +521,7 @@ CREATE TABLE IF NOT EXISTS `cloud`.`kubernetes_cluster_node_group` (
     `autoscaling_enabled` tinyint(1)      NOT NULL DEFAULT 0 COMMENT 'whether the cluster autoscaler manages the size of the node group',
     `min_size`            bigint unsigned DEFAULT NULL COMMENT 'minimum size of the node group when autoscaling is enabled',
     `max_size`            bigint unsigned DEFAULT NULL COMMENT 'maximum size of the node group when autoscaling is enabled',
+    `target_node_count`   bigint unsigned DEFAULT NULL COMMENT 'number of nodes the operation in progress brings the node group to',
     `created`             datetime        NOT NULL,
     `updated`             datetime        DEFAULT NULL COMMENT 'date of the last state change of the node group',
     `removed`             datetime        DEFAULT NULL COMMENT 'date the node group was removed',
