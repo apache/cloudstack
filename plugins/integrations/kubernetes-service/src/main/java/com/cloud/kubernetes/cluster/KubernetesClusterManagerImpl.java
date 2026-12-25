@@ -134,6 +134,7 @@ import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationSe
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.managed.context.ManagedContextRunnable;
 import org.apache.cloudstack.network.RoutedIpv4Manager;
+import org.apache.cloudstack.utils.identity.ManagementServerNode;
 import org.apache.commons.beanutils.BeanUtils;
 import org.apache.commons.codec.binary.Base64;
 import org.apache.commons.collections.CollectionUtils;
@@ -2221,6 +2222,10 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             }
             return true;
         }
+        if (isNodeGroupOperationInProgress(kubernetesCluster.getId())) {
+            throw new PermissionDeniedException(String.format("Operations are in progress on the node groups of Kubernetes cluster %s, wait for them to complete before stopping it",
+                    kubernetesCluster.getName()));
+        }
         KubernetesClusterStopWorker stopWorker = new KubernetesClusterStopWorker(kubernetesCluster, this);
         stopWorker = ComponentContext.inject(stopWorker);
         return stopWorker.stop();
@@ -3123,6 +3128,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             }
             operationNodeGroup.setState(operationState);
             operationNodeGroup.setTargetNodeCount(targetNodeCount);
+            operationNodeGroup.setManagementServerId(ManagementServerNode.getManagementServerId());
             operationNodeGroup.setUpdated(new Date());
             if (newNodeGroup) {
                 return kubernetesClusterNodeGroupDao.persist(operationNodeGroup);
@@ -3142,6 +3148,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             if (nodeGroup != null) {
                 nodeGroup.setState(success ? KubernetesClusterNodeGroup.State.Ready : KubernetesClusterNodeGroup.State.Error);
                 nodeGroup.setTargetNodeCount(null);
+                nodeGroup.setManagementServerId(null);
                 nodeGroup.setUpdated(new Date());
                 kubernetesClusterNodeGroupDao.update(nodeGroupId, nodeGroup);
             }
@@ -3154,23 +3161,58 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         });
     }
 
+    private List<KubernetesClusterNodeGroupVO> listNodeGroupsWithOperationInProgress() {
+        return kubernetesClusterNodeGroupDao.listByStates(KubernetesClusterNodeGroup.State.Scaling,
+                KubernetesClusterNodeGroup.State.Updating, KubernetesClusterNodeGroup.State.Deleting);
+    }
+
     /**
-     * Marks the operations on node groups which did not complete in time, e.g. due to a management server restart,
-     * as failed so that the node groups and their cluster can be managed again
+     * Marks an operation on a node group which is not running anymore as failed, so that the node group and its cluster
+     * can be managed again
+     */
+    private void failNodeGroupOperation(final KubernetesClusterNodeGroupVO nodeGroup) {
+        try {
+            KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(nodeGroup.getClusterId());
+            if (kubernetesCluster != null) {
+                syncNodeGroupEntries(nodeGroup.getClusterId(), nodeGroup.getId(), null);
+            }
+        } catch (CloudRuntimeException e) {
+            logger.warn("Failed to clean up after the operation on node group {}", nodeGroup, e);
+        }
+        try {
+            finishNodeGroupOperation(nodeGroup.getClusterId(), nodeGroup.getId(), false);
+        } catch (CloudRuntimeException e) {
+            logger.warn("Failed to mark the operation on node group {} as failed", nodeGroup, e);
+        }
+    }
+
+    /**
+     * Marks the operations on node groups which did not complete in time as failed, e.g. when the management server
+     * running them was stopped and did not start again
      */
     protected void failStaleNodeGroupOperations() {
         long staleTime = System.currentTimeMillis() - (KubernetesClusterScaleTimeout.value() + 600) * 1000L;
-        for (KubernetesClusterNodeGroupVO nodeGroup : kubernetesClusterNodeGroupDao.listByStates(KubernetesClusterNodeGroup.State.Scaling,
-                KubernetesClusterNodeGroup.State.Updating, KubernetesClusterNodeGroup.State.Deleting)) {
+        for (KubernetesClusterNodeGroupVO nodeGroup : listNodeGroupsWithOperationInProgress()) {
             if (nodeGroup.getUpdated() != null && nodeGroup.getUpdated().getTime() > staleTime) {
                 continue;
             }
             logger.warn("Operation on node group {} in state {} did not complete in time, marking it as failed", nodeGroup, nodeGroup.getState());
-            try {
-                finishNodeGroupOperation(nodeGroup.getClusterId(), nodeGroup.getId(), false);
-            } catch (CloudRuntimeException e) {
-                logger.warn("Failed to mark the operation on node group {} as failed", nodeGroup, e);
+            failNodeGroupOperation(nodeGroup);
+        }
+    }
+
+    /**
+     * Marks the operations on node groups interrupted by the restart of this management server as failed
+     */
+    protected void failInterruptedNodeGroupOperations() {
+        final long managementServerId = ManagementServerNode.getManagementServerId();
+        for (KubernetesClusterNodeGroupVO nodeGroup : listNodeGroupsWithOperationInProgress()) {
+            if (nodeGroup.getManagementServerId() == null || nodeGroup.getManagementServerId() != managementServerId) {
+                continue;
             }
+            logger.warn("Operation on node group {} in state {} was interrupted by the restart of the management server, marking it as failed",
+                    nodeGroup, nodeGroup.getState());
+            failNodeGroupOperation(nodeGroup);
         }
     }
 
@@ -4093,6 +4135,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
 
         getProjectKubernetesAccountRole();
 
+        failInterruptedNodeGroupOperations();
         scheduleDefaultNodeGroupsLabelling();
 
         _gcExecutor.scheduleWithFixedDelay(new KubernetesClusterGarbageCollector(), 300, 300, TimeUnit.SECONDS);

@@ -86,6 +86,9 @@ public class KubernetesClusterNodeGroupVO implements KubernetesClusterNodeGroup 
     @Column(name = "target_node_count")
     private Long targetNodeCount;
 
+    @Column(name = "mgmt_server_id")
+    private Long managementServerId;
+
     @Column(name = GenericDao.CREATED_COLUMN)
     private Date created;
 
@@ -251,6 +254,17 @@ public class KubernetesClusterNodeGroupVO implements KubernetesClusterNodeGroup 
      */
     public long getReservedNodeCount() {
         return targetNodeCount != null ? Math.max(targetNodeCount, nodeCount) : nodeCount;
+    }
+
+    /**
+     * @return the management server running the operation in progress on the node group
+     */
+    public Long getManagementServerId() {
+        return managementServerId;
+    }
+
+    public void setManagementServerId(Long managementServerId) {
+        this.managementServerId = managementServerId;
     }
 
     @Override
