@@ -118,6 +118,14 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
         }
     }
 
+    /**
+     * External nodes do not belong to any node group, so they join without the labels and taints of the default one
+     */
+    @Override
+    protected String getWorkerNodeKubeletExtraArgs() {
+        return null;
+    }
+
     private void detachCksIsoFromNodesAddedToCluster(List<Long> nodeIds, long kubernetesClusterId, boolean mountCksIsoOnVr) {
         if (mountCksIsoOnVr) {
             detachIsoOnVirtualRouter(kubernetesClusterId);
