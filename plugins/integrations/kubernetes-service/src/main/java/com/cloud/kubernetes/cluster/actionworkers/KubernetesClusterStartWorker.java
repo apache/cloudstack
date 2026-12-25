@@ -91,6 +91,8 @@ import static com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClu
 
 public class KubernetesClusterStartWorker extends KubernetesClusterResourceModifierActionWorker {
 
+    private static final String MIN_KUBERNETES_VERSION_KUBEADM_V1BETA4 = "1.31.0";
+
     private KubernetesSupportedVersion kubernetesClusterVersion;
 
     public KubernetesClusterStartWorker(final KubernetesCluster kubernetesCluster, final KubernetesClusterManagerImpl clusterManager) {
@@ -167,6 +169,13 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         return haSupported;
     }
 
+    protected static String getKubeadmApiVersion(String kubernetesVersion) {
+        if (KubernetesVersionManagerImpl.compareSemanticVersions(kubernetesVersion, MIN_KUBERNETES_VERSION_KUBEADM_V1BETA4) >= 0) {
+            return "kubeadm.k8s.io/v1beta4";
+        }
+        return "kubeadm.k8s.io/v1beta3";
+    }
+
     private Pair<String, String> getKubernetesControlNodeConfig(final String controlNodeIp, final String serverIp,
                                                                 final List<Network.IpAddresses> etcdIps, final String hostName, final boolean haSupported,
                                                                 final boolean ejectIso, final boolean externalCni, final boolean setupCsi) throws IOException {
@@ -188,6 +197,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         final String k8sCertificate = "{{ k8s_control.certificate_key }}";
         final String externalCniPlugin = "{{ k8s.external.cni.plugin }}";
         final String setupCsiDriver = "{{ k8s.setup.csi.driver }}";
+        final String kubeadmApiVersion = "{{ k8s.kubeadm.api.version }}";
 
         final List<String> addresses = new ArrayList<>();
         addresses.add(controlNodeIp);
@@ -240,6 +250,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         k8sControlNodeConfig = k8sControlNodeConfig.replace(k8sCertificate, KubernetesClusterUtil.generateClusterHACertificateKey(kubernetesCluster));
         k8sControlNodeConfig = k8sControlNodeConfig.replace(externalCniPlugin, String.valueOf(externalCni));
         k8sControlNodeConfig = k8sControlNodeConfig.replace(setupCsiDriver, String.valueOf(setupCsi));
+        k8sControlNodeConfig = k8sControlNodeConfig.replace(kubeadmApiVersion, getKubeadmApiVersion(getKubernetesClusterVersion().getSemanticVersion()));
 
         k8sControlNodeConfig = updateKubeConfigWithRegistryDetails(k8sControlNodeConfig);
 
