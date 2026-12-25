@@ -18,7 +18,11 @@ package com.cloud.hypervisor.kvm.storage;
 
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -28,7 +32,13 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
 import org.apache.logging.log4j.LogManager;
+import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mockito;
@@ -142,5 +152,46 @@ public class KVMStoragePoolManagerTest {
 
         verify(pool, times(101)).getPhysicalDisk(VOLUME);
         verify(manager, times(100)).sleepBeforeRetry(anyLong());
+    }
+
+    @Test(timeout = 60000)
+    public void testCreateWaitingForPoolLockDoesNotHoldManagerLock() throws Exception {
+        /*
+         * A teardown of a pool holds that pool's lock, and can sit in an umount for as long as the
+         * storage takes to answer. A create of the same pool has to wait for it, but must do so
+         * without holding the manager wide lock, or the creates of every other pool on the host wait
+         * behind the umount too.
+         */
+        final KVMStoragePoolManager manager = Mockito.mock(KVMStoragePoolManager.class, Mockito.CALLS_REAL_METHODS);
+        final KVMStoragePool pool = Mockito.mock(KVMStoragePool.class);
+        final String uuid = String.valueOf(UUID.randomUUID());
+        Mockito.doReturn(pool).when(manager).createStoragePoolSynchronized(eq(uuid), any(), anyInt(), any(), any(), any(), any(), anyBoolean());
+
+        final AtomicReference<KVMStoragePool> created = new AtomicReference<>();
+        final Thread create;
+        synchronized (KVMStoragePoolLocks.get(uuid)) {
+            // the teardown in progress
+            create = new Thread(() -> created.set(manager.createStoragePool(uuid, "127.0.0.1", 0, "/export/primary",
+                    null, StoragePoolType.NetworkFilesystem)));
+            create.start();
+            while (create.getState() != Thread.State.BLOCKED) {
+                Assert.assertTrue("create finished while the pool's lock was held", create.isAlive());
+                Thread.sleep(10);
+            }
+
+            final CountDownLatch managerLockTaken = new CountDownLatch(1);
+            final Thread otherPool = new Thread(() -> {
+                synchronized (manager) {
+                    managerLockTaken.countDown();
+                }
+            });
+            otherPool.start();
+            Assert.assertTrue("the manager wide lock was held by a create waiting for its pool's lock",
+                    managerLockTaken.await(30, TimeUnit.SECONDS));
+            Assert.assertNull(created.get());
+        }
+
+        create.join(30000);
+        Assert.assertSame(pool, created.get());
     }
 }
