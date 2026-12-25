@@ -36,13 +36,22 @@ import org.mockito.MockitoAnnotations;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.twonote.rgwadmin4j.RgwAdmin;
+import org.twonote.rgwadmin4j.model.S3Credential;
+import org.twonote.rgwadmin4j.model.User;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyLong;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -108,5 +117,28 @@ public class CephObjectStoreDriverImplTest {
         boolean success = cephObjectStoreDriverImpl.deleteBucket(bucket, 1L);
         assertTrue(success);
         verify(rgwAdmin, times(1)).removeBucket(anyString());
+    }
+
+    @Test
+    public void testCreateUserKeepsExistingAccountDetails() {
+        long accountId = 1L;
+        String accountUuid = "account-uuid";
+        S3Credential credential = mock(S3Credential.class);
+        when(credential.getAccessKey()).thenReturn("access");
+        when(credential.getSecretKey()).thenReturn("secret");
+        User newUser = mock(User.class);
+        when(newUser.getS3Credentials()).thenReturn(List.of(credential));
+        when(account.getUuid()).thenReturn(accountUuid);
+        when(accountDao.findById(accountId)).thenReturn(account);
+        doReturn(rgwAdmin).when(cephObjectStoreDriverImpl).getRgwAdminClient(anyLong());
+        when(rgwAdmin.getUserInfo(accountUuid)).thenReturn(Optional.empty(), Optional.of(newUser));
+
+        assertTrue(cephObjectStoreDriverImpl.createUser(accountId, 1L));
+
+        verify(rgwAdmin, times(1)).createUser(accountUuid);
+        // persist(accountId, map) replaces all the details of the account, including its account scoped settings
+        verify(accountDetailsDao, never()).persist(anyLong(), anyMap());
+        verify(accountDetailsDao, times(1)).update(accountId,
+                Map.of("ceph-rgw-accesskey", "access", "ceph-rgw-secretkey", "secret"));
     }
 }
