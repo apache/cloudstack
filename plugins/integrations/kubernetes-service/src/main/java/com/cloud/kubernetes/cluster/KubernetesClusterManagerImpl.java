@@ -3005,6 +3005,24 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     }
 
     /**
+     * @return the CPU cores and memory (MB) of all the nodes of the cluster, from the actual service offering of each node
+     */
+    protected Pair<Long, Long> calculateClusterNodesCapacity(final long clusterId) {
+        long cores = 0;
+        long memory = 0;
+        for (KubernetesClusterVmMapVO vmMap : kubernetesClusterVmMapDao.listByClusterId(clusterId)) {
+            VMInstanceVO vm = vmInstanceDao.findById(vmMap.getVmId());
+            if (vm == null) {
+                continue;
+            }
+            ServiceOfferingVO offering = serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId());
+            cores += offering.getCpu();
+            memory += offering.getRamSize();
+        }
+        return new Pair<>(cores, memory);
+    }
+
+    /**
      * Updates the node count and service offering of the node group from its nodes, and the node count, cores and
      * memory of the cluster accordingly. The cluster row is locked as several node groups can be scaled at the same time
      * @param newServiceOfferingId the new service offering of the node group, null to keep the existing one
@@ -3015,19 +3033,21 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             KubernetesClusterNodeGroupVO nodeGroup = kubernetesClusterNodeGroupDao.findByIdIncludingRemoved(nodeGroupId);
             long oldCount = nodeGroup.getNodeCount();
             long newCount = kubernetesClusterVmMapDao.listByNodeGroupId(nodeGroupId).size();
-            ServiceOfferingVO oldOffering = serviceOfferingDao.findByIdIncludingRemoved(nodeGroup.getServiceOfferingId());
-            ServiceOfferingVO offering = newServiceOfferingId != null ? serviceOfferingDao.findByIdIncludingRemoved(newServiceOfferingId) : oldOffering;
+
 
             nodeGroup.setNodeCount(newCount);
-            nodeGroup.setServiceOfferingId(offering.getId());
+            if (newServiceOfferingId != null) {
+                nodeGroup.setServiceOfferingId(newServiceOfferingId);
+            }
             kubernetesClusterNodeGroupDao.update(nodeGroupId, nodeGroup);
 
-            kubernetesCluster.setCores(Math.max(0, kubernetesCluster.getCores() - (long) oldOffering.getCpu() * oldCount + (long) offering.getCpu() * newCount));
-            kubernetesCluster.setMemory(Math.max(0, kubernetesCluster.getMemory() - (long) oldOffering.getRamSize() * oldCount + (long) offering.getRamSize() * newCount));
+            Pair<Long, Long> capacity = calculateClusterNodesCapacity(clusterId);
+            kubernetesCluster.setCores(capacity.first());
+            kubernetesCluster.setMemory(capacity.second());
             if (nodeGroup.isDefault()) {
                 kubernetesCluster.setNodeCount(Math.max(0, kubernetesCluster.getNodeCount() - oldCount + newCount));
                 if (newServiceOfferingId != null) {
-                    kubernetesCluster.setWorkerNodeServiceOfferingId(offering.getId());
+                    kubernetesCluster.setWorkerNodeServiceOfferingId(newServiceOfferingId);
                 }
             } else {
                 kubernetesCluster.setNodeGroupNodeCount(Math.max(0, kubernetesCluster.getNodeGroupNodeCount() - oldCount + newCount));

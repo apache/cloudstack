@@ -283,7 +283,21 @@ public class KubernetesClusterNodeGroupWorker extends KubernetesClusterScaleWork
         }
     }
 
-    private void scaleNodeGroupOffering(final ServiceOffering serviceOffering) throws CloudRuntimeException {
+    /**
+     * Changes the service offering of the nodes one by one. When it fails half-way the node group keeps its service
+     * offering, so that the operation can be retried, while the cluster accounts the actual service offering of each node
+     */
+    protected void scaleNodeGroupOffering(final ServiceOffering serviceOffering) throws CloudRuntimeException {
+        boolean scaled = false;
+        try {
+            scaleNodeGroupVmsOffering(serviceOffering);
+            scaled = true;
+        } finally {
+            syncNodeGroupEntry(scaled ? serviceOffering : null);
+        }
+    }
+
+    private void scaleNodeGroupVmsOffering(final ServiceOffering serviceOffering) throws CloudRuntimeException {
         for (KubernetesClusterVmMapVO vmMap : getNodeGroupVmMaps()) {
             UserVmVO userVM = userVmDao.findById(vmMap.getVmId());
             if (userVM.getServiceOfferingId() == serviceOffering.getId()) {
@@ -305,7 +319,7 @@ public class KubernetesClusterNodeGroupWorker extends KubernetesClusterScaleWork
                         nodeGroup.getName(), kubernetesCluster.getName()));
             }
         }
-        syncNodeGroupEntry(serviceOffering);
+
     }
 
     /**
