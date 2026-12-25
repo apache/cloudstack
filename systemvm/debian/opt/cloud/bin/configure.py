@@ -20,6 +20,7 @@ import base64
 import logging
 import os
 import re
+import subprocess
 import sys
 import urllib.request
 import urllib.parse
@@ -43,6 +44,7 @@ from cs.CsProcess import CsProcess
 from cs.CsStaticRoutes import CsStaticRoutes
 from cs.CsVpcGuestNetwork import CsVpcGuestNetwork
 from cs.CsBgpPeers import CsBgpPeers
+from merge import DataBag
 
 ICMP_TYPE_ANY = "{ echo-reply, destination-unreachable, source-quench, redirect, echo-request, time-exceeded, \
     parameter-problem, timestamp-request, timestamp-reply, info-request, info-reply, address-mask-request, \
@@ -1631,8 +1633,13 @@ class IpTablesExecutor:
         rvpn = CsRemoteAccessVpn("remoteaccessvpn", self.config)
         rvpn.process()
 
-        lb = CsLoadBalancer("loadbalancer", self.config)
-        lb.process()
+        # The flushes above emptied the IPv6 and egress rules, so finish the firewall before failing on a load balancer error
+        lb_error = None
+        try:
+            CsLoadBalancer("loadbalancer", self.config).process()
+        except Exception as e:
+            logging.error("Load balancer config failed, applying the firewall before failing: %s" % e)
+            lb_error = e
 
         logging.debug("Configuring iptables rules")
         nf = CsNetfilters()
@@ -1665,6 +1672,9 @@ class IpTablesExecutor:
 
         # Save nftables configuration
         CsHelper.save_iptables("nft list ruleset", "/etc/iptables/rules.nftables")
+
+        if lb_error:
+            raise lb_error
 
 def main(argv):
     # The file we are currently processing, if it is "cmd_line.json" everything will be processed.
@@ -1737,6 +1747,37 @@ def main(argv):
     red = CsRedundant(config)
     red.set()
     return 0
+
+
+def converge(argv, bags_before):
+    """
+    Run main(). If it fails, put back the data bags as they were before the merge, given by
+    DataBag.read_all(), and converge again, so the router stays on the config the management server
+    still has. The original error is raised either way.
+    """
+    if bags_before is None:
+        return main(argv)
+    try:
+        return main(argv)
+    except SystemExit as e:
+        if not e.code:
+            raise
+        error = e
+    except Exception as e:
+        error = e
+
+    try:
+        restored = DataBag.restore(bags_before)
+        if restored:
+            logging.error("Config apply of %s failed, rolling back data bags %s: %s" % (argv[1], ", ".join(restored), error))
+            # A new process, so nothing cached by the failed run is reused
+            if subprocess.call([sys.executable, os.path.abspath(__file__), argv[1]]) == 0:
+                logging.error("Config apply of %s rolled back" % argv[1])
+            else:
+                logging.error("Rollback of %s failed, the router may be on part of the new config. Apply error: %s" % (argv[1], error))
+    except Exception as e:
+        logging.error("Rollback of %s failed: %s. Apply error: %s" % (argv[1], e, error))
+    raise error
 
 
 if __name__ == "__main__":
