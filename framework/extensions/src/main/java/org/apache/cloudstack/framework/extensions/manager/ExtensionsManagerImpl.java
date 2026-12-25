@@ -140,10 +140,8 @@ import com.cloud.network.element.NetworkElement;
 import com.cloud.network.dao.PhysicalNetworkDao;
 import com.cloud.network.dao.PhysicalNetworkVO;
 import com.cloud.network.vpc.Vpc;
-import com.cloud.network.vpc.dao.VpcOfferingDao;
 import com.cloud.network.vpc.dao.VpcOfferingServiceMapDao;
 import com.cloud.network.vpc.dao.VpcServiceMapDao;
-import com.cloud.offerings.dao.NetworkOfferingDao;
 import com.cloud.offerings.dao.NetworkOfferingServiceMapDao;
 import com.cloud.org.Cluster;
 import com.cloud.serializer.GsonHelper;
@@ -249,12 +247,6 @@ public class ExtensionsManagerImpl extends ManagerBase implements ExtensionsMana
 
     @Inject
     VpcOfferingServiceMapDao vpcOfferingServiceMapDao;
-
-    @Inject
-    NetworkOfferingDao networkOfferingDao;
-
-    @Inject
-    VpcOfferingDao vpcOfferingDao;
 
     @Inject
     NetworkModel networkModel;
@@ -1314,14 +1306,7 @@ public class ExtensionsManagerImpl extends ManagerBase implements ExtensionsMana
             return;
         }
         for (Service removedService : removedServices) {
-            // offering service map rows are kept when an offering is deleted, so ignore removed offerings
-            boolean usedByNetworkOffering = networkOfferingServiceMapDao
-                    .listOfferingIdsByServiceAndProvider(removedService, extension.getName()).stream()
-                    .anyMatch(offeringId -> networkOfferingDao.findById(offeringId) != null);
-            boolean usedByVpcOffering = vpcOfferingServiceMapDao
-                    .listOfferingIdsByServiceAndProvider(removedService, extension.getName()).stream()
-                    .anyMatch(offeringId -> vpcOfferingDao.findById(offeringId) != null);
-            if (usedByNetworkOffering || usedByVpcOffering) {
+            if (isServiceUsedByAnyOffering(removedService, extension.getName())) {
                 throw new CloudRuntimeException(String.format(
                         "Cannot remove service %s from extension '%s' as it is used by a network/VPC offering",
                         removedService.getName(), extension.getName()));
@@ -1347,6 +1332,15 @@ public class ExtensionsManagerImpl extends ManagerBase implements ExtensionsMana
             logger.info("Updated NetworkServiceProvider '{}' on physical network {} with services {}",
                     extension, physicalNetworkId, enabledServices);
         }
+    }
+
+    /**
+     * Whether a network or VPC offering that is not removed maps {@code service} to {@code provider}.
+     * Deleted offerings keep their service map rows, but those do not count as use.
+     */
+    protected boolean isServiceUsedByAnyOffering(Service service, String provider) {
+        return CollectionUtils.isNotEmpty(networkOfferingServiceMapDao.listOfferingIdsByServiceAndProvider(service, provider))
+                || CollectionUtils.isNotEmpty(vpcOfferingServiceMapDao.listOfferingIdsByServiceAndProvider(service, provider));
     }
 
     /** Keys that are always stored with display=false (sensitive). */

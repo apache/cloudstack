@@ -1294,24 +1294,19 @@ class TestNetworkExtensionNamespace(cloudstackTestCase):
         return self._find_provider(self.physical_network.id,
                                    ext_name).servicelist
 
-    def _assert_custom_action_removable_after_offering_deleted(
-            self, ext_name, offering, map_table, offering_column,
-            offering_table):
-        """Removing CustomAction from the extension must be refused while
-        *offering* exists and allowed once it has been deleted, even though
-        deleting the offering leaves its service map rows behind."""
-        # While the offering exists the service is in use: refuse removal and
-        # leave both the extension detail and the NSP untouched.
+    def _assert_custom_action_removal_refused(self, ext_name):
+        """Removing CustomAction must fail and leave both the extension
+        detail and the NSP service list untouched."""
         with self.assertRaises(Exception) as ctx:
             self._remove_custom_action_from_extension()
         self.assertIn("Cannot remove service CustomAction", str(ctx.exception))
         self.assertIn("CustomAction", self._get_extension_services())
         self.assertIn("CustomAction", self._get_provider_services(ext_name))
 
-        offering.delete(self.apiclient)
-
-        # Deleting an offering only marks it removed; the service map rows that
-        # tie CustomAction to this provider are kept.
+    def _assert_service_map_row_kept(self, ext_name, offering, map_table,
+                                     offering_column, offering_table):
+        """Deleting an offering only marks it removed: its service map row
+        tying CustomAction to the provider must still be there."""
         self.assertEqual(
             1,
             self._count_service_map_rows(map_table, offering_column,
@@ -1320,10 +1315,32 @@ class TestNetworkExtensionNamespace(cloudstackTestCase):
             "Expected the %s row of the deleted offering to remain"
             % map_table)
 
-        # The only offering using CustomAction is gone, so removal must succeed.
+    def _assert_custom_action_removed(self, ext_name):
+        """Removing CustomAction must succeed and drop it from both the
+        extension detail and the NSP service list."""
         self._remove_custom_action_from_extension()
         self.assertNotIn("CustomAction", self._get_extension_services())
         self.assertNotIn("CustomAction", self._get_provider_services(ext_name))
+
+    def _delete_offering_ignoring_errors(self, offering):
+        """Cleanup helper: the test may already have deleted *offering*
+        before failing, so a failed delete is only logged."""
+        try:
+            offering.delete(self.apiclient)
+        except Exception as e:
+            self.logger.warning("Failed to delete offering: %s", e)
+
+    def _assert_custom_action_removable_after_offering_deleted(
+            self, ext_name, offering, map_table, offering_column,
+            offering_table):
+        """Removing CustomAction from the extension must be refused while
+        *offering* exists and allowed once it has been deleted, even though
+        deleting the offering leaves its service map rows behind."""
+        self._assert_custom_action_removal_refused(ext_name)
+        offering.delete(self.apiclient)
+        self._assert_service_map_row_kept(ext_name, offering, map_table,
+                                          offering_column, offering_table)
+        self._assert_custom_action_removed(ext_name)
 
     @attr(tags=["advanced", "smoke"], required_hardware="false")
     def test_12_remove_service_used_by_deleted_network_offering(self):
@@ -1351,7 +1368,7 @@ class TestNetworkExtensionNamespace(cloudstackTestCase):
             offering = None
         finally:
             if offering:
-                offering.delete(self.apiclient)
+                self._delete_offering_ignoring_errors(offering)
             self._teardown_extension()
         self.logger.info("test_12 PASSED")
 
@@ -1376,7 +1393,7 @@ class TestNetworkExtensionNamespace(cloudstackTestCase):
             offering = None
         finally:
             if offering:
-                offering.delete(self.apiclient)
+                self._delete_offering_ignoring_errors(offering)
             self._teardown_extension()
         self.logger.info("test_13 PASSED")
 

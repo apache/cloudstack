@@ -42,6 +42,11 @@ public interface VpcOfferingServiceMapDao extends GenericDao<VpcOfferingServiceM
 
     List<VpcOfferingServiceMapVO> listProvidersForServiceForVpcOffering(long vpcOfferingId, Service service);
 
+    /**
+     * Deleting an offering only marks it removed and keeps its service map rows, so removed offerings are filtered out.
+     *
+     * @return ids of the VPC offerings, removed ones excluded, that map {@code service} to {@code provider}
+     */
     List<Long> listOfferingIdsByServiceAndProvider(Service service, String provider);
 
 }

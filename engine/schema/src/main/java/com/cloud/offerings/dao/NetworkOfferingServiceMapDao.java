@@ -45,5 +45,10 @@ public interface NetworkOfferingServiceMapDao extends GenericDao<NetworkOffering
 
     List<String> getDistinctProviders(long offId);
 
+    /**
+     * Deleting an offering only marks it removed and keeps its service map rows, so removed offerings are filtered out.
+     *
+     * @return ids of the network offerings, removed ones excluded, that map {@code service} to {@code provider}
+     */
     List<Long> listOfferingIdsByServiceAndProvider(Service service, String provider);
 }
