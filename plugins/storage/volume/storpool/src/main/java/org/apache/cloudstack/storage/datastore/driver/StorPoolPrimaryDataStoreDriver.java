@@ -1566,6 +1566,11 @@ public class StorPoolPrimaryDataStoreDriver implements PrimaryDataStoreDriver {
     }
 
     @Override
+    public boolean requiresDetachVolumeFromAllStorageNodesForHA() {
+        return true;
+    }
+
+    @Override
     public void detachVolumeFromAllStorageNodes(Volume volume) {
         StoragePoolVO poolVO = primaryStoreDao.findById(volume.getPoolId());
         if (poolVO != null) {

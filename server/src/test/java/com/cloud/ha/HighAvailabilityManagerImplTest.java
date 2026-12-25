@@ -32,7 +32,11 @@ import java.util.List;
 import javax.inject.Inject;
 
 import org.apache.cloudstack.engine.orchestration.service.VolumeOrchestrationService;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreProvider;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreProviderManager;
+import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreDriver;
+import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.ha.dao.HAConfigDao;
@@ -70,6 +74,7 @@ import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.storage.StorageManager;
 import com.cloud.storage.dao.GuestOSCategoryDao;
 import com.cloud.storage.dao.GuestOSDao;
+import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.storage.secondary.SecondaryStorageVmManager;
 import com.cloud.user.AccountManager;
@@ -133,6 +138,8 @@ public class HighAvailabilityManagerImplTest {
     VolumeDao volumeDao;
     @Mock
     DataStoreProviderManager dataStoreProviderMgr;
+    @Mock
+    PrimaryDataStoreDao storagePoolDao;
     @Mock
     VpcVirtualNetworkApplianceService routerService;
     @Mock
@@ -483,5 +490,34 @@ public class HighAvailabilityManagerImplTest {
         boolean result = highAvailabilityManagerSpy.checkAndCancelWorkIfNeeded(mockWork);
         assertFalse(result);
         Mockito.verify(mockWork, Mockito.never()).setStep(Mockito.any());
+    }
+
+    private PrimaryDataStoreDriver setupDetachDriver(VolumeVO volume, boolean capability) {
+        Mockito.when(volume.getPoolId()).thenReturn(10L);
+        StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
+        Mockito.when(pool.getStorageProviderName()).thenReturn("Flash Array");
+        Mockito.when(storagePoolDao.findById(10L)).thenReturn(pool);
+        DataStoreProvider provider = Mockito.mock(DataStoreProvider.class);
+        PrimaryDataStoreDriver driver = Mockito.mock(PrimaryDataStoreDriver.class);
+        Mockito.when(dataStoreProviderMgr.getDataStoreProvider("Flash Array")).thenReturn(provider);
+        Mockito.when(provider.getDataStoreDriver()).thenReturn(driver);
+        Mockito.when(driver.requiresDetachVolumeFromAllStorageNodesForHA()).thenReturn(capability);
+        return driver;
+    }
+
+    @Test
+    public void detachVolumeFromAllStorageNodesForHACallsDriverWhenCapabilityEnabled() {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        PrimaryDataStoreDriver driver = setupDetachDriver(volume, true);
+        highAvailabilityManager.detachVolumeFromAllStorageNodesForHA(volume);
+        Mockito.verify(driver).detachVolumeFromAllStorageNodes(volume);
+    }
+
+    @Test
+    public void detachVolumeFromAllStorageNodesForHASkipsWhenCapabilityDisabled() {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        PrimaryDataStoreDriver driver = setupDetachDriver(volume, false);
+        highAvailabilityManager.detachVolumeFromAllStorageNodesForHA(volume);
+        Mockito.verify(driver, Mockito.never()).detachVolumeFromAllStorageNodes(Mockito.any());
     }
 }
