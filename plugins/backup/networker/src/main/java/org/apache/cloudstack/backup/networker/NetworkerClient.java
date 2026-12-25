@@ -71,6 +71,7 @@ public class NetworkerClient {
     BackupManager backupManager;
 
     private static final Logger LOG = LogManager.getLogger(NetworkerClient.class);
+    private static final String API_DATE_TIME_FORMAT = "yyyy-MM-dd'T'HH:mm:ssXXX";
     private final URI apiURI;
     private final String apiName;
     private final String apiPassword;
@@ -103,6 +104,14 @@ public class NetworkerClient {
         }
 
         authenticate(username, password);
+    }
+
+    /**
+     * Parses a timestamp as returned by the EMC Networker API. The time zone is either an offset
+     * with a colon, like in 2022-07-12T05:02:03+03:00, or the letter Z for UTC.
+     */
+    public static Date parseDateTime(final String dateTime) throws ParseException {
+        return new SimpleDateFormat(API_DATE_TIME_FORMAT).parse(dateTime);
     }
 
     private void authenticate(final String username, final String password) {
@@ -259,7 +268,7 @@ public class NetworkerClient {
             backup.setExternalId(networkerLatestBackup.getId());
             backup.setType(networkerLatestBackup.getType());
             try {
-                backup.setDate(formatterDateTime.parse(networkerLatestBackup.getCreationTime()));
+                backup.setDate(parseDateTime(networkerLatestBackup.getCreationTime()));
             } catch (ParseException e) {
                 String msg = String.format("Unable to parse date [%s].", networkerLatestBackup.getCreationTime());
                 LOG.error(msg, e);
@@ -303,8 +312,6 @@ public class NetworkerClient {
         return null;
     }
     public ArrayList<String> getBackupsForVm(VirtualMachine vm) {
-        SimpleDateFormat formatterDateTime = new SimpleDateFormat("yyy-MM-dd'T'HH:mm:ss");
-
         LOG.debug(String.format("Trying to list EMC Networker backups for VM %s", vm));
         try {
             final HttpResponse response = get("/global/backups/?q=name:" + vm.getName());
@@ -320,7 +327,7 @@ public class NetworkerClient {
                 LOG.debug(String.format("Found Backup %s", backup));
                 // Backups that have expired on the EMC Networker but not removed yet will not be added
                 try {
-                    Date backupRetentionTime = formatterDateTime.parse(backup.getRetentionTime());
+                    Date backupRetentionTime = parseDateTime(backup.getRetentionTime());
                     Date currentTime = new Date();
                     if (currentTime.compareTo(backupRetentionTime) < 0) {
                         backupsTaken.add(backup.getId());
