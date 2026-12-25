@@ -937,7 +937,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         List<KubernetesClusterNodeGroupVO> nodeGroups = kubernetesClusterNodeGroupDao.listByClusterId(kubernetesCluster.getId());
         Map<Long, KubernetesClusterNodeGroupVO> nodeGroupById = nodeGroups.stream()
                 .collect(Collectors.toMap(KubernetesClusterNodeGroupVO::getId, group -> group));
-        response.setNodeGroups(nodeGroups.stream().map(group -> createKubernetesClusterNodeGroupResponse(group.getId())).collect(Collectors.toList()));
+        // The nodes are not part of these responses, they are already in the virtual machines of the cluster
+        response.setNodeGroups(nodeGroups.stream().map(group -> createNodeGroupSummaryResponse(group, kubernetesCluster)).collect(Collectors.toList()));
 
         List<KubernetesUserVmResponse> vmResponses = new ArrayList<>();
         List<KubernetesClusterVmMapVO> vmList = kubernetesClusterVmMapDao.listByClusterId(kubernetesCluster.getId());
@@ -3875,15 +3876,17 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         return createKubernetesClusterNodeResponse(kubernetesClusterVmMapDao.findById(vmMapId), nodeGroup);
     }
 
-    @Override
-    public KubernetesClusterNodeGroupResponse createKubernetesClusterNodeGroupResponse(long nodeGroupId) {
-        KubernetesClusterNodeGroupVO nodeGroup = kubernetesClusterNodeGroupDao.findByIdIncludingRemoved(nodeGroupId);
+    /**
+     * @return the response of the node group without its nodes
+     */
+    protected KubernetesClusterNodeGroupResponse createNodeGroupSummaryResponse(final KubernetesClusterNodeGroupVO nodeGroup,
+                                                                                final KubernetesClusterVO kubernetesCluster) {
         KubernetesClusterNodeGroupResponse response = new KubernetesClusterNodeGroupResponse();
         response.setId(nodeGroup.getUuid());
         response.setName(nodeGroup.getName());
         response.setDefault(nodeGroup.isDefault());
         response.setState(nodeGroup.getState() != null ? nodeGroup.getState().toString() : null);
-        KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findByIdIncludingRemoved(nodeGroup.getClusterId());
+
         if (kubernetesCluster != null) {
             response.setClusterId(kubernetesCluster.getUuid());
             response.setClusterName(kubernetesCluster.getName());
@@ -3907,6 +3910,15 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         response.setAutoscalingEnabled(nodeGroup.isAutoscalingEnabled());
         response.setMinSize(nodeGroup.getMinSize());
         response.setMaxSize(nodeGroup.getMaxSize());
+        response.setCreated(nodeGroup.getCreated());
+        return response;
+    }
+
+    @Override
+    public KubernetesClusterNodeGroupResponse createKubernetesClusterNodeGroupResponse(long nodeGroupId) {
+        KubernetesClusterNodeGroupVO nodeGroup = kubernetesClusterNodeGroupDao.findByIdIncludingRemoved(nodeGroupId);
+        KubernetesClusterNodeGroupResponse response = createNodeGroupSummaryResponse(nodeGroup,
+                kubernetesClusterDao.findByIdIncludingRemoved(nodeGroup.getClusterId()));
         List<String> vmIds = new ArrayList<>();
         List<KubernetesClusterNodeResponse> nodes = new ArrayList<>();
         for (KubernetesClusterVmMapVO vmMap : kubernetesClusterVmMapDao.listByNodeGroupId(nodeGroupId)) {
@@ -3918,7 +3930,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
         response.setVirtualMachineIds(vmIds);
         response.setNodes(nodes);
-        response.setCreated(nodeGroup.getCreated());
+
         return response;
     }
 
