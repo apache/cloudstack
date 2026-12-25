@@ -23,6 +23,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -38,6 +39,9 @@ import org.apache.cloudstack.storage.to.TemplateObjectTO;
 import org.apache.logging.log4j.Logger;
 import org.junit.Assert;
 import org.junit.Test;
+import org.junit.Rule;
+import org.junit.rules.TemporaryFolder;
+import org.mockito.MockedConstruction;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -50,9 +54,111 @@ import com.cloud.agent.api.to.DataStoreTO;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.utils.EncryptionUtil;
 import com.cloud.utils.net.NetUtils;
+import com.cloud.storage.Storage;
+import com.cloud.storage.StorageLayer;
+import com.cloud.storage.template.TemplateLocation;
+import com.cloud.utils.script.Script;
+import org.apache.cloudstack.storage.template.DownloadManager;
+import org.apache.cloudstack.storage.template.UploadEntity;
+import org.apache.cloudstack.utils.imagestore.ImageStoreUtil;
+import org.apache.commons.codec.digest.DigestUtils;
 
 @RunWith(MockitoJUnitRunner.class)
 public class NfsSecondaryStorageResourceTest {
+
+    @Rule
+    public TemporaryFolder temporaryFolder = new TemporaryFolder();
+
+    @Test
+    public void postUploadChecksumAcceptsSha256AndLegacyMd5() throws Exception {
+        byte[] bytes = "uploaded ISO content".getBytes(StandardCharsets.UTF_8);
+        File file = temporaryFolder.newFile();
+        Files.write(file.toPath(), bytes);
+
+        Assert.assertNull(resource.validatePostUploadChecksum("{SHA-256}" + DigestUtils.sha256Hex(bytes), file.getPath()));
+        Assert.assertNull(resource.validatePostUploadChecksum(DigestUtils.md5Hex(bytes), file.getPath()));
+    }
+
+    @Test
+    public void postUploadChecksumRejectsMismatchAndInvalidAlgorithm() throws Exception {
+        File file = temporaryFolder.newFile();
+        Files.writeString(file.toPath(), "uploaded ISO content");
+
+        Assert.assertNotNull(resource.validatePostUploadChecksum("{SHA-256}" + "0".repeat(64), file.getPath()));
+        Assert.assertNotNull(resource.validatePostUploadChecksum("{INVALID}abcdef", file.getPath()));
+        Assert.assertNotNull(resource.validatePostUploadChecksum("{SHA-256}short", file.getPath()));
+    }
+
+    @Test
+    public void postUploadChecksumHandlesMissingFileAndOmittedChecksum() {
+        String missing = new File(temporaryFolder.getRoot(), "missing.iso").getPath();
+
+        Assert.assertNotNull(resource.validatePostUploadChecksum("{SHA-256}" + "0".repeat(64), missing));
+        Assert.assertNull(resource.validatePostUploadChecksum(null, missing));
+        Assert.assertNull(resource.validatePostUploadChecksum("", missing));
+    }
+
+    @Test
+    public void postUploadRejectsMismatchBeforeInstallation() throws Exception {
+        UploadEntity entity = preparePostUpload("{SHA-256}" + "0".repeat(64));
+        try (MockedStatic<ImageStoreUtil> imageStore = Mockito.mockStatic(ImageStoreUtil.class);
+                MockedConstruction<Script> scripts = Mockito.mockConstruction(Script.class);
+                MockedConstruction<TemplateLocation> locations = Mockito.mockConstruction(TemplateLocation.class)) {
+            Assert.assertNotNull(resource.postUpload(UUID, "upload.iso", 60));
+
+            Assert.assertTrue(scripts.constructed().isEmpty());
+            Assert.assertTrue(locations.constructed().isEmpty());
+            Assert.assertEquals(UploadEntity.Status.IN_PROGRESS, entity.getUploadState());
+        }
+    }
+
+    @Test
+    public void postUploadInstallsVerifiedFileWithoutChecksumScriptOption() throws Exception {
+        verifyPostUploadInstallation("{SHA-256}" + DigestUtils.sha256Hex("uploaded ISO content"));
+    }
+
+    @Test
+    public void postUploadInstallsWithoutOptionalChecksum() throws Exception {
+        verifyPostUploadInstallation(null);
+    }
+
+    private void verifyPostUploadInstallation(String checksum) throws Exception {
+        UploadEntity entity = preparePostUpload(checksum);
+        resource._params = new HashMap<>();
+        DownloadManager downloadManager = Mockito.mock(DownloadManager.class);
+        ReflectionTestUtils.setField(resource, "_dlMgr", downloadManager);
+        try (MockedStatic<ImageStoreUtil> imageStore = Mockito.mockStatic(ImageStoreUtil.class);
+                MockedConstruction<Script> scripts = Mockito.mockConstruction(Script.class);
+                MockedConstruction<TemplateLocation> locations = Mockito.mockConstruction(TemplateLocation.class,
+                        (location, context) -> Mockito.when(location.save()).thenReturn(true))) {
+            Assert.assertNull(resource.postUpload(UUID, "upload.iso", 60));
+
+            Script script = scripts.constructed().get(0);
+            Mockito.verify(script, Mockito.never()).add(Mockito.eq("-c"), Mockito.anyString());
+            TemplateLocation location = locations.constructed().get(0);
+            org.mockito.InOrder order = Mockito.inOrder(resource, script, location);
+            order.verify(resource).validatePostUploadChecksum(checksum, entity.getInstallPathPrefix() + "/upload.iso");
+            order.verify(script).execute();
+            order.verify(location).create(entity.getEntityId(), true, entity.getFilename());
+            order.verify(location).save();
+            Assert.assertEquals(UploadEntity.Status.COMPLETED, entity.getUploadState());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private UploadEntity preparePostUpload(String checksum) throws Exception {
+        File directory = temporaryFolder.newFolder();
+        Files.writeString(new File(directory, "upload.iso").toPath(), "uploaded ISO content");
+        UploadEntity entity = new UploadEntity(UUID, 1L, UploadEntity.Status.IN_PROGRESS, "test.iso", directory.getPath());
+        entity.setFormat(Storage.ImageFormat.ISO);
+        entity.setResourceType(UploadEntity.ResourceType.TEMPLATE);
+        entity.setMaxSizeInGB(1);
+        entity.setChksum(checksum);
+        resource._storage = Mockito.mock(StorageLayer.class);
+        Map<String, UploadEntity> entities = (Map<String, UploadEntity>) ReflectionTestUtils.getField(resource, "uploadEntityStateMap");
+        entities.put(UUID, entity);
+        return entity;
+    }
 
     @Spy
     private NfsSecondaryStorageResource resource;

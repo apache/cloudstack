@@ -179,6 +179,10 @@ public abstract class UploadParamsBase implements UploadParams {
         return checksum;
     }
 
+    void setChecksum(String checksum) {
+        this.checksum = checksum;
+    }
+
     @Override
     public boolean isBootable() {
         return bootable;
