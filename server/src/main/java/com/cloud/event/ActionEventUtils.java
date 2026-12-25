@@ -22,8 +22,10 @@ import java.lang.reflect.Method;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import javax.annotation.PostConstruct;
 import javax.inject.Inject;
@@ -38,6 +40,7 @@ import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.apache.logging.log4j.ThreadContext;
 import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 
 import com.cloud.configuration.Config;
@@ -201,8 +204,44 @@ public class ActionEventUtils {
         if (startEventId != null) {
             event.setStartId(startEventId);
         }
+        event.setContextIds(currentContextIds());
         event = s_eventDao.persist(event);
         return event;
+    }
+
+    static final int CONTEXT_IDS_MAX_LENGTH = 1024;
+
+    /**
+     * The ids the current thread's log lines carry: the log id (logid:...) and
+     * the context stack (ctx-..., job-...; a child job's job-parent/job-child is
+     * split into both), in order, without duplicates, as comma-separated text
+     * that fits the event's context_ids column. Null when there are none.
+     */
+    static String currentContextIds() {
+        Set<String> ids = new LinkedHashSet<>();
+        String logId = ThreadContext.get("logcontextid");
+        if (StringUtils.isNotBlank(logId)) {
+            ids.add("logid:" + logId);
+        }
+        for (String entry : ThreadContext.getImmutableStack().asList()) {
+            for (String id : StringUtils.split(entry, "/ ")) {
+                if (StringUtils.isNotBlank(id) && !id.contains(",")) {
+                    ids.add(id);
+                }
+            }
+        }
+        StringBuilder joined = new StringBuilder();
+        for (String id : ids) {
+            int extra = (joined.length() > 0 ? 1 : 0) + id.length();
+            if (joined.length() + extra > CONTEXT_IDS_MAX_LENGTH) {
+                break;
+            }
+            if (joined.length() > 0) {
+                joined.append(',');
+            }
+            joined.append(id);
+        }
+        return joined.length() > 0 ? joined.toString() : null;
     }
 
     private static void publishOnEventBus(Event eventRecord, long userId, long accountId, Long domainId,
