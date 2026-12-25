@@ -841,6 +841,7 @@ public class AgentProperties{
 
     /**
      * Time interval (in milliseconds) between KVM heartbeats. <br>
+     * A neighbour host considers this host dead when its heartbeat is older than twice this interval. <br>
      * This property is for KVM only.
      * Data type: Long.<br>
      * Default value: <code>60000l</code>
