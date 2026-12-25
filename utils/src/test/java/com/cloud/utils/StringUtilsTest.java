@@ -20,6 +20,7 @@
 package com.cloud.utils;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -308,6 +309,36 @@ public class StringUtilsTest {
         assertEquals("command%3DaddImageStore%26name%3Dstore-1&", StringUtils.cleanString(query));
     }
 
+    @Test
+    public void testCleanSignatureFromJsonObject() {
+        assertEquals("{\"command\":\"deployVirtualMachine\",\"response\":\"json\"}",
+                StringUtils.cleanString("{\"command\":\"deployVirtualMachine\",\"signature\":\"SECRET_SENTINEL\",\"response\":\"json\"}"));
+    }
+
+    @Test
+    public void testCleanCredentialsFromJsonEscapedInJsonString() {
+        String job = "AsyncJob {\"cmdInfo\":\"{\\\"command\\\":\\\"createUser\\\",\\\"signature\\\":\\\"SECRET_SIG\\\","
+                + "\\\"password\\\":\\\"SECRET_PW\\\",\\\"secretkey\\\":\\\"SECRET_KEY\\\",\\\"response\\\":\\\"json\\\"}\"}";
+        String result = StringUtils.cleanString(job);
+        assertFalse(result, result.contains("SECRET"));
+        assertTrue(result, result.contains("\\\"command\\\":\\\"createUser\\\","));
+        assertTrue(result, result.contains("\\\"response\\\":\\\"json\\\""));
+    }
+
+    @Test
+    public void testMaskBootArgSecrets() {
+        String bootArgs = " template=domP name=r-4-VM baremetalnotificationsecuritykey=SECRET_KEY baremetalnotificationapikey=API_KEY host=10.0.0.1 port=8080";
+        String expected = " template=domP name=r-4-VM baremetalnotificationsecuritykey=****** baremetalnotificationapikey=****** host=10.0.0.1 port=8080";
+        assertEquals(expected, StringUtils.maskBootArgSecrets(bootArgs));
+        assertEquals(expected, StringUtils.cleanString(bootArgs));
+    }
+
+    @Test
+    public void testMaskBootArgSecretsInJsonCommand() {
+        assertEquals("{\"bootArgs\":\" baremetalnotificationsecuritykey=****** baremetalnotificationapikey=******\",\"os\":\"Debian\"}",
+                StringUtils.maskBootArgSecrets("{\"bootArgs\":\" baremetalnotificationsecuritykey=SECRET_KEY baremetalnotificationapikey=API_KEY\",\"os\":\"Debian\"}"));
+    }
+
     private static final String CEPH_KEY = "AQBfake+key/ForUnitTests0000000000000000==";
 
     @Test
@@ -354,6 +385,30 @@ public class StringUtilsTest {
         assertEquals(text, StringUtils.maskCephKey(text));
         String tunnel = "ovstunnel create_tunnel --bridge br0 --remote_ip 10.0.0.2 --key 1234 failed";
         assertEquals(tunnel, StringUtils.maskCephKey(tunnel));
+    }
+
+    @Test
+    public void testCleanStringRemovesSignature() {
+        String query = "apiKey=abc&command=listZones&response=json&signatureVersion=3&signature=Zm9vYmFy%2B%3D";
+        assertEquals("apiKey=abc&command=listZones&response=json&signatureVersion=3", StringUtils.cleanString(query));
+    }
+
+    @Test
+    public void testCleanStringMasksUrlUserInfoPassword() {
+        assertEquals("command=createStoragePool&url=rbd://cloudstack:******@10.0.0.1/pool",
+                StringUtils.cleanString("command=createStoragePool&url=rbd://cloudstack:" + CEPH_KEY + "@10.0.0.1/pool"));
+        assertEquals("command=createStoragePool&url=rbd%3A%2F%2Fcloudstack%3A******%4010.0.0.1%2Fpool",
+                StringUtils.cleanString("command=createStoragePool&url=rbd%3A%2F%2Fcloudstack%3AAQDk%2Bk%2Fx%3D%3D%4010.0.0.1%2Fpool"));
+        assertEquals("url=rbd%3a%2f%2fcloudstack%3a******%4010.0.0.1%2fpool",
+                StringUtils.cleanString("url=rbd%3a%2f%2fcloudstack%3aAQDk%2bk%2fx%3d%3d%4010.0.0.1%2fpool"));
+    }
+
+    @Test
+    public void testMaskUrlUserInfoPasswordLeavesOtherUrlsAlone() {
+        String text = "nfs://10.0.0.1/export, http://host:8080/path and user@host";
+        assertEquals(text, StringUtils.maskUrlUserInfoPassword(text));
+        assertEquals("https://admin@host/x", StringUtils.maskUrlUserInfoPassword("https://admin@host/x"));
+        assertNull(StringUtils.maskUrlUserInfoPassword(null));
     }
 
     @Test

@@ -205,22 +205,22 @@ public class TungstenResource implements ServerResource {
 
         String hostname = (String) params.get("hostname");
         if (hostname == null) {
-            throw new ConfigurationException("Missing Tungsten-Fabric hostname from params: " + params);
+            throw new ConfigurationException("Missing Tungsten-Fabric hostname in the configuration parameters");
         }
 
         String port = (String) params.get("port");
         if (port == null) {
-            throw new ConfigurationException("Missing Tungsten-Fabric port from params: " + params);
+            throw new ConfigurationException("Missing Tungsten-Fabric port in the configuration parameters");
         }
 
         vrouterPort = (String) params.get("vrouterPort");
         if (vrouterPort == null) {
-            throw new ConfigurationException("Missing Tungsten-Fabric vrouter port from params: " + params);
+            throw new ConfigurationException("Missing Tungsten-Fabric vrouter port in the configuration parameters");
         }
 
         String introspectPort = (String) params.get("introspectPort");
         if (introspectPort == null) {
-            throw new ConfigurationException("Missing Tungsten-Fabric introspect port from params: " + params);
+            throw new ConfigurationException("Missing Tungsten-Fabric introspect port in the configuration parameters");
         }
 
         tungstenApi = new TungstenApi();

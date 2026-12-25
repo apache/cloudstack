@@ -19,10 +19,16 @@
 package org.apache.cloudstack.storage.resource;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 import java.io.File;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -48,7 +54,9 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import com.cloud.agent.api.to.DataStoreTO;
 import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.storage.StorageLayer;
 import com.cloud.utils.EncryptionUtil;
+import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.NetUtils;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -284,5 +292,62 @@ public class NfsSecondaryStorageResourceTest {
         Assert.assertNull(ReflectionTestUtils.getField(resource, "_storageIp"));
         Assert.assertNull(ReflectionTestUtils.getField(resource, "_storageNetmask"));
         Assert.assertNull(ReflectionTestUtils.getField(resource, "_storageGateway"));
+    }
+
+    private static final String CIFS_PASSWORD = "CifsS3cr3t";
+
+    private static final String CIFS_URL = "cifs://10.1.1.1/share?user=admin&password=" + CIFS_PASSWORD;
+
+    @Test
+    public void getRootDirDoesNotExposeCifsPasswordWhenMountFails() throws Exception {
+        resource._inSystemVM = true;
+        doThrow(new CloudRuntimeException("Unable to mount " + CIFS_URL)).when(resource).mountUri(any(URI.class), any());
+
+        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class, () -> resource.getRootDir(CIFS_URL, null));
+
+        Assert.assertFalse(e.getMessage().contains(CIFS_PASSWORD));
+        Assert.assertTrue(e.getMessage().contains("cifs://10.1.1.1/share"));
+    }
+
+    @Test
+    public void getRootDirReturnsParentWhenNotInSystemVM() {
+        resource._inSystemVM = false;
+        resource.setParentPath("/mnt/SecStorage");
+
+        Assert.assertEquals("/mnt/SecStorage", resource.getRootDir(CIFS_URL, null));
+    }
+
+    @Test
+    public void attemptMountDoesNotExposePasswordForUnsupportedScheme() throws Exception {
+        URI uri = new URI("smb://admin:" + CIFS_PASSWORD + "@10.1.1.1/share");
+
+        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class, () -> resource.attemptMount("/mnt/local", "//10.1.1.1/share", uri, null));
+
+        Assert.assertFalse(e.getMessage().contains(CIFS_PASSWORD));
+        Assert.assertTrue(e.getMessage().startsWith("Unsupported storage device scheme smb"));
+    }
+
+    @Test
+    public void ensureLocalRootPathExistsDoesNotExposeCifsPasswordWhenFolderCannotBeCreated() throws Exception {
+        StorageLayer storage = mock(StorageLayer.class);
+        resource._storage = storage;
+        String localRootPath = Files.createTempDirectory("nfs-sec-storage-test").resolve("missing").toString();
+        URI uri = new URI(CIFS_URL);
+
+        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class, () -> resource.ensureLocalRootPathExists(localRootPath, uri));
+
+        Assert.assertFalse(e.getMessage().contains(CIFS_PASSWORD));
+        verify(storage).mkdir(localRootPath);
+    }
+
+    @Test
+    public void mountSkipsAttemptWhenAlreadyMounted() throws Exception {
+        URI uri = new URI(CIFS_URL);
+        doNothing().when(resource).ensureLocalRootPathExists(anyString(), any(URI.class));
+        doReturn(true).when(resource).mountExists(anyString(), any(URI.class));
+
+        resource.mount("/mnt/local", "//10.1.1.1/share", uri, "3");
+
+        verify(resource, times(0)).attemptMount(anyString(), anyString(), any(URI.class), anyString());
     }
 }
