@@ -133,6 +133,8 @@ export const pollJobPlugin = {
               key: jobId,
               duration: 1
             })
+          } else if (jobId) {
+            message.destroy(jobId)
           }
           var errMessage = errorMessage
           if (action && action.label) {
@@ -190,6 +192,15 @@ export const pollJobPlugin = {
           }, 3000)
         }
       }).catch(e => {
+        // A cancelled or failed status request stops polling, but does not mean the job failed.
+        if (jobId) {
+          message.destroy(jobId)
+          const notices = store.getters.headerNotices
+          const remaining = notices.filter(notice => notice.key !== jobId || notice.status !== 'progress')
+          if (remaining.length !== notices.length) {
+            store.commit('SET_HEADER_NOTICES', remaining)
+          }
+        }
         console.error(`${catchMessage} - ${e}`)
         if (!sourceToken.isCancel(e)) {
           let countNotify = store.getters.countNotify
