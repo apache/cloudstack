@@ -43,6 +43,8 @@ StateDao<ObjectInDataStoreStateMachine.State, ObjectInDataStoreStateMachine.Even
 
     SnapshotDataStoreVO findByStoreSnapshot(DataStoreRole role, long storeId, long snapshotId);
 
+    SnapshotDataStoreVO findByStoreSnapshotInStates(DataStoreRole role, long storeId, long snapshotId, ObjectInDataStoreStateMachine.State... states);
+
     void removeBySnapshotStore(long snapshotId, long storeId, DataStoreRole role);
 
     SnapshotDataStoreVO findParent(DataStoreRole role, Long storeId, Long volumeId);
@@ -57,6 +59,8 @@ StateDao<ObjectInDataStoreStateMachine.State, ObjectInDataStoreStateMachine.Even
     boolean usesContentBasedChain(long volumeId);
 
     SnapshotDataStoreVO findBySnapshotIdAndDataStoreRoleAndState(long snapshotId, DataStoreRole role, ObjectInDataStoreStateMachine.State state);
+
+    SnapshotDataStoreVO findBySnapshotIdAndDataStoreRoleAndInStates(long snapshotId, DataStoreRole role, ObjectInDataStoreStateMachine.State... states);
 
     List<SnapshotDataStoreVO> listBySnapshotIdAndDataStoreRoleAndStateIn(long snapshotId, DataStoreRole role, ObjectInDataStoreStateMachine.State... state);
 

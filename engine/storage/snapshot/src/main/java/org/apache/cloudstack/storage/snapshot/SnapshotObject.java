@@ -206,17 +206,30 @@ public class SnapshotObject implements SnapshotInfo {
 
     @Override
     public long getPhysicalSize() {
-        long physicalSize = 0;
-        for (DataStoreRole role : List.of(DataStoreRole.Image, DataStoreRole.Primary)) {
-            logger.trace("Retrieving snapshot [{}] size from {} storage.", snapshot.getUuid(), role);
-            SnapshotDataStoreVO snapshotStore = snapshotStoreDao.findByStoreSnapshot(role, store.getId(), snapshot.getId());
-            if (snapshotStore != null) {
-                return snapshotStore.getPhysicalSize();
+        return getPhysicalSize(false);
+    }
+
+    @Override
+    public long getPhysicalSize(boolean includeHidden) {
+        // a deleted snapshot that still has children is kept as Hidden, its backup is still part of the chain
+        ObjectInDataStoreStateMachine.State[] states = includeHidden
+                ? new ObjectInDataStoreStateMachine.State[] {ObjectInDataStoreStateMachine.State.Ready, ObjectInDataStoreStateMachine.State.Hidden}
+                : new ObjectInDataStoreStateMachine.State[] {ObjectInDataStoreStateMachine.State.Ready};
+
+        if (DataStoreRole.Primary.equals(store.getRole())) {
+            // the reference on primary storage may be stale after the backup, so the backup size takes precedence
+            SnapshotDataStoreVO imageStore = snapshotStoreDao.findBySnapshotIdAndDataStoreRoleAndInStates(snapshot.getId(), DataStoreRole.Image, states);
+            if (imageStore != null) {
+                return imageStore.getPhysicalSize();
             }
-            logger.trace("Snapshot [{}] size not found on {} storage.", snapshot.getUuid(), role);
         }
-        logger.warn("Snapshot [{}] reference not found in any storage. There may be an inconsistency on the database.", snapshot.getUuid());
-        return physicalSize;
+        logger.trace("Retrieving snapshot [{}] size from {} storage.", snapshot.getUuid(), store.getRole());
+        SnapshotDataStoreVO snapshotStore = snapshotStoreDao.findByStoreSnapshotInStates(store.getRole(), store.getId(), snapshot.getId(), states);
+        if (snapshotStore != null) {
+            return snapshotStore.getPhysicalSize();
+        }
+        logger.warn("Snapshot [{}] reference not found in {} storage. There may be an inconsistency on the database.", snapshot.getUuid(), store.getRole());
+        return 0;
     }
 
     @Override

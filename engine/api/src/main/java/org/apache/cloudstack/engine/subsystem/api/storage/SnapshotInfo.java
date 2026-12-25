@@ -58,6 +58,8 @@ public interface SnapshotInfo extends DataObject, Snapshot {
 
     long getPhysicalSize();
 
+    long getPhysicalSize(boolean includeHidden);
+
     void markBackedUp() throws CloudRuntimeException;
 
     String getCheckpointPath();

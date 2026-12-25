@@ -20,6 +20,7 @@ import java.util.Collections;
 import java.util.List;
 
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
+import org.apache.cloudstack.engine.subsystem.api.storage.ObjectInDataStoreStateMachine;
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotInfo;
 import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreDao;
@@ -97,5 +98,67 @@ public class SnapshotObjectTest {
 
         Assert.assertEquals(parentInfo, snapshotObject.getCorrectIncrementalParent(PARENT_SNAPSHOT_ID));
         Mockito.verify(parentInfo, Mockito.never()).setKvmIncrementalSnapshot(Mockito.anyBoolean());
+    }
+
+    private SnapshotDataStoreVO mockRef(long physicalSize) {
+        SnapshotDataStoreVO ref = Mockito.mock(SnapshotDataStoreVO.class);
+        Mockito.when(ref.getPhysicalSize()).thenReturn(physicalSize);
+        return ref;
+    }
+
+    private static final ObjectInDataStoreStateMachine.State READY = ObjectInDataStoreStateMachine.State.Ready;
+    private static final ObjectInDataStoreStateMachine.State HIDDEN = ObjectInDataStoreStateMachine.State.Hidden;
+
+    @Test
+    public void testGetPhysicalSizeOnPrimaryPrefersImageRefOverPrimaryRef() {
+        Mockito.when(snapshotVO.getId()).thenReturn(1L);
+        Mockito.when(store.getRole()).thenReturn(DataStoreRole.Primary);
+        SnapshotDataStoreVO imageRef = mockRef(1510473728L);
+        Mockito.when(snapshotStoreDao.findBySnapshotIdAndDataStoreRoleAndInStates(1L, DataStoreRole.Image, READY)).thenReturn(imageRef);
+
+        Assert.assertEquals(1510473728L, snapshotObject.getPhysicalSize());
+        Mockito.verify(snapshotStoreDao, Mockito.never()).findByStoreSnapshotInStates(Mockito.any(), Mockito.anyLong(), Mockito.anyLong(), Mockito.any());
+    }
+
+    @Test
+    public void testGetPhysicalSizeOnPrimaryWithoutImageRefUsesReadyPrimaryRef() {
+        Mockito.when(snapshotVO.getId()).thenReturn(1L);
+        Mockito.when(store.getRole()).thenReturn(DataStoreRole.Primary);
+        Mockito.when(store.getId()).thenReturn(2L);
+        SnapshotDataStoreVO primaryRef = mockRef(8589934592L);
+        Mockito.when(snapshotStoreDao.findByStoreSnapshotInStates(DataStoreRole.Primary, 2L, 1L, READY)).thenReturn(primaryRef);
+
+        Assert.assertEquals(8589934592L, snapshotObject.getPhysicalSize());
+    }
+
+    @Test
+    public void testGetPhysicalSizeWithChainUsesHiddenRef() {
+        Mockito.when(snapshotVO.getId()).thenReturn(1L);
+        Mockito.when(store.getRole()).thenReturn(DataStoreRole.Image);
+        Mockito.when(store.getId()).thenReturn(3L);
+        SnapshotDataStoreVO hiddenRef = mockRef(524288L);
+        Mockito.when(snapshotStoreDao.findByStoreSnapshotInStates(DataStoreRole.Image, 3L, 1L, READY, HIDDEN)).thenReturn(hiddenRef);
+
+        Assert.assertEquals(524288L, snapshotObject.getPhysicalSize(true));
+        Assert.assertEquals(0L, snapshotObject.getPhysicalSize());
+    }
+
+    @Test
+    public void testGetPhysicalSizeWithChainOnPrimaryUsesHiddenImageRef() {
+        Mockito.when(snapshotVO.getId()).thenReturn(1L);
+        Mockito.when(store.getRole()).thenReturn(DataStoreRole.Primary);
+        SnapshotDataStoreVO hiddenRef = mockRef(524288L);
+        Mockito.when(snapshotStoreDao.findBySnapshotIdAndDataStoreRoleAndInStates(1L, DataStoreRole.Image, READY, HIDDEN)).thenReturn(hiddenRef);
+
+        Assert.assertEquals(524288L, snapshotObject.getPhysicalSize(true));
+    }
+
+    @Test
+    public void testGetPhysicalSizeWithoutRefReturnsZero() {
+        Mockito.when(snapshotVO.getId()).thenReturn(1L);
+        Mockito.when(store.getRole()).thenReturn(DataStoreRole.Image);
+
+        Assert.assertEquals(0L, snapshotObject.getPhysicalSize());
+        Assert.assertEquals(0L, snapshotObject.getPhysicalSize(true));
     }
 }
