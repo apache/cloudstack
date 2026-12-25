@@ -16,6 +16,13 @@
 // under the License.
 package com.cloud.kubernetes.cluster.actionworkers;
 
+import java.util.List;
+import org.springframework.test.util.ReflectionTestUtils;
+import com.cloud.kubernetes.cluster.KubernetesClusterVmMapVO;
+import com.cloud.utils.Pair;
+import com.cloud.vm.UserVmManager;
+import com.cloud.vm.UserVmVO;
+import com.cloud.vm.dao.UserVmDao;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -105,5 +112,75 @@ public class KubernetesClusterNodeGroupWorkerTest {
             Assert.assertEquals("failure", e.getMessage());
         }
         Mockito.verify(spyWorker, Mockito.never()).stateTransitTo(Mockito.anyLong(), Mockito.any());
+    }
+
+    private KubernetesClusterNodeGroupWorker spyWorkerWithNodes(KubernetesClusterVmMapVO... nodes) {
+        KubernetesClusterNodeGroupWorker spyWorker = Mockito.spy(worker);
+        Mockito.doNothing().when(spyWorker).init();
+        Mockito.doReturn(new Pair<>("10.0.0.1", 2222)).when(spyWorker).getKubernetesClusterServerIpSshPort(null);
+        Mockito.doReturn(List.of(nodes)).when(spyWorker).getNodeGroupVmMaps();
+        return spyWorker;
+    }
+
+    @Test
+    public void testUpdateNodeGroupLabelsRevertedWhenNodeFails() {
+        KubernetesClusterVmMapVO node1 = new KubernetesClusterVmMapVO(1L, 101L, false);
+        KubernetesClusterVmMapVO node2 = new KubernetesClusterVmMapVO(1L, 102L, false);
+        KubernetesClusterVmMapVO node3 = new KubernetesClusterVmMapVO(1L, 103L, false);
+        nodeGroup.setLabels("b=2");
+        nodeGroup.setTaints(null);
+        KubernetesClusterNodeGroupWorker spyWorker = spyWorkerWithNodes(node1, node2, node3);
+        Mockito.doNothing().when(spyWorker).applyNodeLabelsAndTaints(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
+        Mockito.doThrow(new CloudRuntimeException("kubectl failed")).when(spyWorker).applyNodeLabelsAndTaints(node2, "a=1", "b=2", null, null);
+
+        Assert.assertThrows(CloudRuntimeException.class, () -> spyWorker.updateNodeGroupLabelsAndTaints("a=1", null));
+
+        Mockito.verify(spyWorker).applyNodeLabelsAndTaints(node1, "b=2", "a=1", null, null);
+        Mockito.verify(spyWorker).applyNodeLabelsAndTaints(node2, "b=2", "a=1", null, null);
+        Mockito.verify(spyWorker, Mockito.never()).applyNodeLabelsAndTaints(Mockito.eq(node3), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
+    }
+
+    @Test
+    public void testUpdateNodeLabelsRevertedOnFailure() {
+        KubernetesClusterVmMapVO node = new KubernetesClusterVmMapVO(1L, 101L, false);
+        node.setLabels("zone=b");
+        nodeGroup.setTaints(null);
+        KubernetesClusterNodeGroupWorker spyWorker = spyWorkerWithNodes(node);
+        // The failure to revert does not hide the original one
+        Mockito.doThrow(new CloudRuntimeException("kubectl failed")).doThrow(new CloudRuntimeException("revert failed"))
+                .when(spyWorker).applyNodeLabelsAndTaints(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
+
+        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class, () -> spyWorker.updateNodeLabelsAndTaints(node, "zone=a", null));
+
+        Assert.assertEquals("kubectl failed", e.getMessage());
+        Mockito.verify(spyWorker).applyNodeLabelsAndTaints(node, "disktype=ssd,zone=b", "disktype=ssd,zone=a", null, null);
+    }
+
+    @Test
+    public void testScaleNodeGroupOfferingSyncsEntriesOnFailure() throws Exception {
+        KubernetesClusterVmMapVO node1 = new KubernetesClusterVmMapVO(1L, 101L, false);
+        KubernetesClusterVmMapVO node2 = new KubernetesClusterVmMapVO(1L, 102L, false);
+        KubernetesClusterNodeGroupWorker spyWorker = spyWorkerWithNodes(node1, node2);
+        spyWorker.userVmDao = Mockito.mock(UserVmDao.class);
+        spyWorker.userVmManager = Mockito.mock(UserVmManager.class);
+        for (long id : new long[] {101L, 102L}) {
+            UserVmVO vm = Mockito.mock(UserVmVO.class);
+            Mockito.when(vm.getId()).thenReturn(id);
+            Mockito.when(vm.getServiceOfferingId()).thenReturn(10L);
+            Mockito.when(spyWorker.userVmDao.findById(id)).thenReturn(vm);
+        }
+        ServiceOffering offering = Mockito.mock(ServiceOffering.class);
+        Mockito.when(offering.getId()).thenReturn(11L);
+        Mockito.doNothing().when(spyWorker).syncNodeGroupEntry(Mockito.any());
+        ReflectionTestUtils.setField(spyWorker, "scaleTimeoutTime", Long.MAX_VALUE);
+        Mockito.when(spyWorker.userVmManager.upgradeVirtualMachine(Mockito.eq(101L), Mockito.eq(11L), Mockito.any())).thenReturn(true);
+        Mockito.when(spyWorker.userVmManager.upgradeVirtualMachine(Mockito.eq(102L), Mockito.eq(11L), Mockito.any())).thenReturn(false, true);
+
+        Assert.assertThrows(CloudRuntimeException.class, () -> spyWorker.scaleNodeGroupOffering(offering));
+        // The node group keeps its service offering, so the operation can be retried
+        Mockito.verify(spyWorker).syncNodeGroupEntry(null);
+
+        spyWorker.scaleNodeGroupOffering(offering);
+        Mockito.verify(spyWorker).syncNodeGroupEntry(offering);
     }
 }

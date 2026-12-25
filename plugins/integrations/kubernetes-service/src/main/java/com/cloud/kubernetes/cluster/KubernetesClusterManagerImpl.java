@@ -3054,7 +3054,6 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             long oldCount = nodeGroup.getNodeCount();
             long newCount = kubernetesClusterVmMapDao.listByNodeGroupId(nodeGroupId).size();
 
-
             nodeGroup.setNodeCount(newCount);
             if (newServiceOfferingId != null) {
                 nodeGroup.setServiceOfferingId(newServiceOfferingId);
@@ -3123,7 +3122,6 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             }
             if (!isTemplateLaunchPermissionHeldByOthers(nodeGroupId, templateId, accountId)) {
                 launchPermissionDao.removePermissions(templateId, Collections.singletonList(accountId));
-
             }
             setTemplatePermissionHeld(nodeGroup, false);
             return null;
@@ -3498,7 +3496,6 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         KubernetesClusterVO kubernetesCluster = validateClusterForNodeGroupOperation(cmd.getClusterId(), cmd.getActualCommandName());
         final String name = StringUtils.trim(cmd.getName());
         KubernetesClusterNodeGroupUtil.validateNodeGroupName(name);
-
         final Long size = cmd.getSize();
         if (size == null) {
             throw new InvalidParameterValueException("Node group size must be passed");
@@ -3508,12 +3505,10 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             throw new InvalidParameterValueException(String.format("%s and %s can only be passed along with %s=true",
                     ApiConstants.MIN_SIZE, ApiConstants.MAX_SIZE, ApiConstants.AUTOSCALING_ENABLED));
         }
-
         ServiceOfferingVO serviceOffering = validateNodeGroupServiceOffering(cmd.getServiceOfferingId(), kubernetesCluster);
         VMTemplateVO template = validateNodeGroupTemplate(cmd.getTemplateId(), kubernetesCluster);
         String labels = KubernetesClusterNodeGroupUtil.labelsToString(KubernetesClusterNodeGroupUtil.getLabelsFromApiMap(cmd.getLabels()));
         String taints = KubernetesClusterNodeGroupUtil.taintsToString(KubernetesClusterNodeGroupUtil.getTaintsFromApiMap(cmd.getTaints()));
-
 
         KubernetesClusterNodeGroupVO newNodeGroup = new KubernetesClusterNodeGroupVO(kubernetesCluster.getId(),
                 name, serviceOffering.getId(), template.getId(), labels, taints);
@@ -3663,7 +3658,6 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         final boolean oldAutoscalingEnabled = nodeGroup.isAutoscalingEnabled();
         final Long oldMinSize = nodeGroup.getMinSize();
         final Long oldMaxSize = nodeGroup.getMaxSize();
-
         boolean success = false;
         try {
             KubernetesClusterNodeGroupWorker worker = updateAutoscaling ? createNodeGroupAutoscalerWorker(kubernetesCluster, nodeGroup) :
@@ -3708,7 +3702,6 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                 throw new InvalidParameterValueException(String.format("Some of the nodes do not belong to the node group %s", nodeGroup.getName()));
             }
         }
-
         ServiceOfferingVO existingOffering = serviceOfferingDao.findByIdIncludingRemoved(nodeGroup.getServiceOfferingId());
         if (serviceOffering != null && (serviceOffering.getRamSize() < existingOffering.getRamSize() ||
                 serviceOffering.getCpu() * serviceOffering.getSpeed() < existingOffering.getCpu() * existingOffering.getSpeed())) {
@@ -3897,7 +3890,6 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         response.setName(nodeGroup.getName());
         response.setDefault(nodeGroup.isDefault());
         response.setState(nodeGroup.getState() != null ? nodeGroup.getState().toString() : null);
-
         if (kubernetesCluster != null) {
             response.setClusterId(kubernetesCluster.getUuid());
             response.setClusterName(kubernetesCluster.getName());
@@ -3941,7 +3933,6 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
         response.setVirtualMachineIds(vmIds);
         response.setNodes(nodes);
-
         return response;
     }
 

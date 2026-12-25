@@ -319,7 +319,6 @@ public class KubernetesClusterNodeGroupWorker extends KubernetesClusterScaleWork
                         nodeGroup.getName(), kubernetesCluster.getName()));
             }
         }
-
     }
 
     /**

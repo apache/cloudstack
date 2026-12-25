@@ -202,4 +202,16 @@ public class KubernetesClusterNodeGroupUtilTest {
                         "dedicated=team-a:NoSchedule,maintenance:NoSchedule"));
         Assert.assertEquals("gpu=true:NoSchedule", KubernetesClusterNodeGroupUtil.mergeTaints(null, "gpu=true:NoSchedule"));
     }
+
+    @Test
+    public void testValidateContainerImage() {
+        for (String image : List.of("cluster-autoscaler", "registry.k8s.io/autoscaling/cluster-autoscaler:v1.33.0", "localhost:5000/autoscaler",
+                "registry.example.com:5000/team/autoscaler:latest@sha256:" + "a".repeat(64))) {
+            KubernetesClusterNodeGroupUtil.validateContainerImage(image, "setting");
+        }
+        for (String image : List.of("", "autoscaler:v1 -x", "auto'scaler", "repo/auto#scaler", "repo/autoscaler&", "repo/$(id)", "repo/", "repo:v1:v2", "image\n")) {
+            Assert.assertThrows(image, InvalidParameterValueException.class,
+                    () -> KubernetesClusterNodeGroupUtil.validateContainerImage(image, "setting"));
+        }
+    }
 }

@@ -210,4 +210,19 @@ public class KubernetesClusterScaleWorkerTest {
         Assert.assertEquals(1, toRemove.size());
         Assert.assertSame(vm2, toRemove.get(0));
     }
+
+    @Test
+    public void testCalculateNewClusterCapacityIncludesNodeGroups() {
+        Mockito.when(kubernetesCluster.getControlNodeCount()).thenReturn(1L);
+        KubernetesClusterScaleWorker spyWorker = Mockito.spy(worker);
+        Mockito.doReturn(new Pair<>(16L, 32768L)).when(spyWorker).calculateNodeGroupsCapacity();
+        ServiceOffering offering = Mockito.mock(ServiceOffering.class);
+        Mockito.when(offering.getCpu()).thenReturn(2);
+        Mockito.when(offering.getRamSize()).thenReturn(2048);
+
+        Pair<Long, Long> capacity = spyWorker.calculateNewClusterCountAndCapacity(3L, DEFAULT, offering);
+
+        Assert.assertEquals(4 * 2 + 16L, capacity.first().longValue());
+        Assert.assertEquals(4 * 2048 + 32768L, capacity.second().longValue());
+    }
 }
