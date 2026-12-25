@@ -47,6 +47,8 @@ import org.mockito.MockitoAnnotations;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import com.ceph.rbd.Rbd;
+import com.ceph.rbd.RbdException;
 import com.cloud.hypervisor.kvm.resource.LibvirtConnection;
 import com.cloud.hypervisor.kvm.resource.LibvirtStoragePoolDef;
 import com.cloud.storage.Storage;
@@ -197,7 +199,9 @@ public class LibvirtStorageAdaptorTest {
         return rbdPool;
     }
 
-    private String copyPhysicalDiskWithFailedConvertAndGetErrorLog(KVMPhysicalDisk disk, KVMStoragePool destPool) {
+    private String copyPhysicalDiskWithFailedConvertAndGetErrorLog(KVMPhysicalDisk disk, KVMStoragePool destPool) throws Exception {
+        Mockito.lenient().doReturn(false).when(libvirtStorageAdaptor).rbdImageExists(Mockito.any(), Mockito.anyString());
+        Mockito.lenient().doNothing().when(libvirtStorageAdaptor).removeRbdImageQuietly(Mockito.any(), Mockito.anyString());
         Logger originalLogger = libvirtStorageAdaptor.logger;
         Logger loggerMock = Mockito.mock(Logger.class);
         libvirtStorageAdaptor.logger = loggerMock;
@@ -213,7 +217,7 @@ public class LibvirtStorageAdaptorTest {
     }
 
     @Test
-    public void testCopyPhysicalDiskToRbdMasksCephKeyWhenConvertFails() {
+    public void testCopyPhysicalDiskToRbdMasksCephKeyWhenConvertFails() throws Exception {
         KVMStoragePool nfsPool = Mockito.mock(KVMStoragePool.class);
         Mockito.when(nfsPool.getType()).thenReturn(Storage.StoragePoolType.NetworkFilesystem);
         KVMPhysicalDisk disk = new KVMPhysicalDisk("/mnt/primary/vol-1", "vol-1", nfsPool);
@@ -227,7 +231,7 @@ public class LibvirtStorageAdaptorTest {
     }
 
     @Test
-    public void testCopyPhysicalDiskBetweenRbdPoolsMasksCephKeyWhenConvertFails() {
+    public void testCopyPhysicalDiskBetweenRbdPoolsMasksCephKeyWhenConvertFails() throws Exception {
         KVMStoragePool rbdPool = mockRbdPool();
         KVMPhysicalDisk disk = new KVMPhysicalDisk("cloudstack/vol-1", "vol-1", rbdPool);
         disk.setFormat(QemuImg.PhysicalDiskFormat.RAW);
@@ -237,5 +241,74 @@ public class LibvirtStorageAdaptorTest {
         Assert.assertTrue(error.contains("rbd:cloudstack/vol-1:"));
         Assert.assertTrue(error.contains("rbd:cloudstack/vol-2:"));
         Assert.assertFalse(error.contains(CEPH_KEY));
+    }
+
+    private KVMPhysicalDisk nfsQcow2Disk() {
+        KVMStoragePool nfsPool = Mockito.mock(KVMStoragePool.class);
+        Mockito.when(nfsPool.getType()).thenReturn(Storage.StoragePoolType.NetworkFilesystem);
+        KVMPhysicalDisk disk = new KVMPhysicalDisk("/mnt/primary/vol-1", "vol-1", nfsPool);
+        disk.setFormat(QemuImg.PhysicalDiskFormat.QCOW2);
+        return disk;
+    }
+
+    @Test
+    public void testCopyPhysicalDiskToRbdRemovesTheIncompleteImageWhenConvertFails() throws Exception {
+        KVMStoragePool rbdPool = mockRbdPool();
+        Mockito.doReturn(false).when(libvirtStorageAdaptor).rbdImageExists(rbdPool, "vol-2");
+        Mockito.doNothing().when(libvirtStorageAdaptor).removeRbdImageQuietly(rbdPool, "vol-2");
+        KVMPhysicalDisk disk = nfsQcow2Disk();
+
+        try (MockedConstruction<QemuImg> ignored = Mockito.mockConstruction(QemuImg.class, (mock, context) ->
+                Mockito.doThrow(new QemuImgException("convert failed")).when(mock).convert(Mockito.any(QemuImgFile.class), Mockito.any(QemuImgFile.class)))) {
+            Assert.assertThrows(CloudRuntimeException.class, () -> libvirtStorageAdaptor.copyPhysicalDisk(disk, "vol-2", rbdPool, 0));
+        }
+
+        Mockito.verify(libvirtStorageAdaptor).removeRbdImageQuietly(rbdPool, "vol-2");
+    }
+
+    @Test
+    public void testCopyPhysicalDiskToRbdDoesNotTouchAnExistingImage() throws Exception {
+        KVMStoragePool rbdPool = mockRbdPool();
+        Mockito.doReturn(true).when(libvirtStorageAdaptor).rbdImageExists(rbdPool, "vol-2");
+        KVMPhysicalDisk disk = nfsQcow2Disk();
+
+        try (MockedConstruction<QemuImg> qemuImgs = Mockito.mockConstruction(QemuImg.class)) {
+            Assert.assertThrows(CloudRuntimeException.class, () -> libvirtStorageAdaptor.copyPhysicalDisk(disk, "vol-2", rbdPool, 0));
+            Mockito.verify(qemuImgs.constructed().get(0), never()).convert(Mockito.any(QemuImgFile.class), Mockito.any(QemuImgFile.class));
+        } catch (QemuImgException | org.libvirt.LibvirtException e) {
+            Assert.fail(e.getMessage());
+        }
+
+        Mockito.verify(libvirtStorageAdaptor, never()).removeRbdImageQuietly(Mockito.any(), Mockito.anyString());
+    }
+
+    @Test
+    public void removeRbdImageWhileBusyRetriesUntilTheWatchIsGone() throws Exception {
+        Rbd rbd = Mockito.mock(Rbd.class);
+        Mockito.doThrow(new RbdException("image has watchers", -16)).doThrow(new RbdException("image has watchers", -16)).doNothing().when(rbd).remove("image");
+
+        libvirtStorageAdaptor.removeRbdImageWhileBusy(rbd, "image", 5, 1);
+
+        Mockito.verify(rbd, Mockito.times(3)).remove("image");
+    }
+
+    @Test
+    public void removeRbdImageWhileBusyGivesUpAfterTheLastAttempt() throws Exception {
+        Rbd rbd = Mockito.mock(Rbd.class);
+        Mockito.doThrow(new RbdException("image has watchers", -16)).when(rbd).remove("image");
+
+        Assert.assertThrows(RbdException.class, () -> libvirtStorageAdaptor.removeRbdImageWhileBusy(rbd, "image", 3, 1));
+
+        Mockito.verify(rbd, Mockito.times(3)).remove("image");
+    }
+
+    @Test
+    public void removeRbdImageWhileBusyDoesNotRetryOtherErrors() throws Exception {
+        Rbd rbd = Mockito.mock(Rbd.class);
+        Mockito.doThrow(new RbdException("no such image", -2)).when(rbd).remove("image");
+
+        Assert.assertThrows(RbdException.class, () -> libvirtStorageAdaptor.removeRbdImageWhileBusy(rbd, "image", 5, 1));
+
+        Mockito.verify(rbd, Mockito.times(1)).remove("image");
     }
 }

@@ -89,6 +89,11 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
     private static final ConcurrentHashMap<String, Integer> storagePoolRefCounts = new ConcurrentHashMap<>();
 
     private String rbdTemplateSnapName = "cloudstack-base-snap";
+    private static final int ENOENT = 2;
+    private static final int EBUSY = 16;
+    // Ceph drops the watch of a killed client after 30 seconds, so removing the image can fail for about that long
+    private static final int RBD_REMOVE_BUSY_ATTEMPTS = 12;
+    private static final long RBD_REMOVE_BUSY_WAIT_MS = 5000;
     private static final int RBD_FEATURE_LAYERING = 1;
     private static final int RBD_FEATURE_EXCLUSIVE_LOCK = 4;
     private static final int RBD_FEATURE_OBJECT_MAP = 8;
@@ -1321,6 +1326,81 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
     }
 
     /**
+     * The image is looked up by name and opened read only, so the cost does not grow with the number of images in the
+     * pool, as it would when listing them, and it cannot take the exclusive lock.
+     */
+    boolean rbdImageExists(KVMStoragePool pool, String imageName) throws RadosException, RbdException {
+        Rados r = CephUtil.connect(pool.getAuthUserName(), pool.getSourceHost(), pool.getSourcePort(), pool.getAuthSecret());
+        IoCTX io = null;
+        Rbd rbd = null;
+        RbdImage image = null;
+        try {
+            io = r.ioCtxCreate(pool.getSourceDir());
+            rbd = new Rbd(io);
+            image = rbd.openReadOnly(imageName);
+            return true;
+        } catch (RbdException e) {
+            if (e.getReturnValue() == -ENOENT) {
+                return false;
+            }
+            throw e;
+        } finally {
+            CephUtil.closeQuietly(rbd, image, imageName);
+            CephUtil.ioCtxDestroyQuietly(r, io);
+            CephUtil.shutDownQuietly(r);
+        }
+    }
+
+    /**
+     * When qemu-img is killed (for instance on a timeout), Ceph keeps its watch on the image until the watch times out
+     * (30 seconds by default), and removing the image fails with EBUSY until then. Retry the removal while it is busy.
+     */
+    void removeRbdImageWhileBusy(Rbd rbd, String imageName, int attempts, long waitMillis) throws RbdException {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                rbd.remove(imageName);
+                return;
+            } catch (RbdException e) {
+                if (e.getReturnValue() != -EBUSY || attempt >= attempts) {
+                    throw e;
+                }
+                logger.debug("RBD image {} is still in use, retrying to remove it in {} ms (attempt {} of {})", imageName, waitMillis, attempt, attempts);
+                try {
+                    Thread.sleep(waitMillis);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
+    }
+
+    /**
+     * Removes an RBD image left behind by a failed copy, so that it does not make every later copy fail with "File exists"
+     */
+    void removeRbdImageQuietly(KVMStoragePool pool, String imageName) {
+        Rados r = null;
+        IoCTX io = null;
+        try {
+            r = CephUtil.connect(pool.getAuthUserName(), pool.getSourceHost(), pool.getSourcePort(), pool.getAuthSecret());
+            io = r.ioCtxCreate(pool.getSourceDir());
+            removeRbdImageWhileBusy(new Rbd(io), imageName, RBD_REMOVE_BUSY_ATTEMPTS, RBD_REMOVE_BUSY_WAIT_MS);
+            logger.info("Removed the incomplete RBD image {}/{} left by the failed copy", pool.getSourceDir(), imageName);
+        } catch (RbdException e) {
+            if (e.getReturnValue() == -ENOENT) {
+                logger.debug("The RBD image {}/{} is already gone, nothing to remove", pool.getSourceDir(), imageName);
+            } else {
+                logger.warn("Failed to remove the incomplete RBD image {}/{} left by the failed copy, remove it manually: {}", pool.getSourceDir(), imageName, e.getMessage());
+            }
+        } catch (RadosException e) {
+            logger.warn("Failed to remove the incomplete RBD image {}/{} left by the failed copy, remove it manually: {}", pool.getSourceDir(), imageName, e.getMessage());
+        } finally {
+            CephUtil.ioCtxDestroyQuietly(r, io);
+            CephUtil.shutDownQuietly(r);
+        }
+    }
+
+    /**
      * This function copies a physical disk from Secondary Storage to Primary Storage
      * or from Primary to Primary Storage
      *
@@ -1762,15 +1842,24 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
              * To do so it's mandatory that librbd on the system is at least 0.67.7 (Ceph Dumpling)
              */
             logger.debug("The source image is not RBD, but the destination is. We will convert into RBD format 2");
+            String rbdDestPath = destPool.getSourceDir() + "/" + name;
+            // Only an image created by this copy may be removed again when the copy fails
+            boolean destCreatedByCopy = false;
+            boolean copyFailed = false;
             Rados r = null;
             IoCTX io = null;
             Rbd rbd = null;
             RbdImage image = null;
             try {
                 srcFile = new QemuImgFile(sourcePath, sourceFormat);
-                String rbdDestPath = destPool.getSourceDir() + "/" + name;
                 String rbdDestFile = KVMPhysicalDisk.RBDStringBuilder(destPool, rbdDestPath);
                 destFile = new QemuImgFile(rbdDestFile, destFormat);
+
+                if (rbdImageExists(destPool, name)) {
+                    // qemu-img can't convert into an existing image, and it can't be told if it is complete, so don't touch it
+                    throw new CloudRuntimeException(String.format("RBD image %s already exists, it will not be overwritten by the copy of %s", rbdDestPath, srcFile.getFileName()));
+                }
+                destCreatedByCopy = true;
 
                 logger.debug("Starting copy from source image " + srcFile.getFileName() + " to RBD image " + rbdDestPath);
                 qemu.convert(srcFile, destFile);
@@ -1792,16 +1881,23 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
                 String destFilename = destFile != null ? maskCephKey(destFile.getFileName()) : null;
                 logger.error(String.format("Failed to convert from %s to %s the error was: %s", srcFilename, destFilename, e.getMessage()));
                 newDisk = null;
+                copyFailed = true;
             } catch (RadosException e) {
                 logger.error("A Ceph RADOS operation failed (" + e.getReturnValue() + "). The error was: " + e.getMessage());
                 newDisk = null;
+                copyFailed = true;
             } catch (RbdException e) {
                 logger.error("A Ceph RBD operation failed (" + e.getReturnValue() + "). The error was: " + e.getMessage());
                 newDisk = null;
+                copyFailed = true;
             } finally {
                 CephUtil.closeQuietly(rbd, image, name);
                 CephUtil.ioCtxDestroyQuietly(r, io);
                 CephUtil.shutDownQuietly(r);
+            }
+            // Remove the incomplete image only once this copy has released its own handles on it
+            if (copyFailed && destCreatedByCopy) {
+                removeRbdImageQuietly(destPool, name);
             }
         } else {
             /**
