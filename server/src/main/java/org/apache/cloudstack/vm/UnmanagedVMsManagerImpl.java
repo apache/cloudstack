@@ -1835,6 +1835,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                     "vm.import.force.ms.vddk.exclusive", Map.of("param1", ApiConstants.FORCE_MS_TO_IMPORT_VM_FILES, "param2", ApiConstants.USE_VDDK));
         }
 
+        convertStoragePoolId = resolveImplicitConversionStoragePoolId(destinationCluster, convertStoragePoolId, forceConvertToPool, useVddk);
         StoragePoolVO selectedConversionStoragePool = convertStoragePoolId == null ? null : primaryDataStoreDao.findById(convertStoragePoolId);
         boolean directRbdVddkImport = useVddk && forceConvertToPool && selectedConversionStoragePool != null &&
                 selectedConversionStoragePool.getPoolType() == Storage.StoragePoolType.RBD;
@@ -2055,6 +2056,46 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                         Map.of("pool", selectedStoragePool, "poolType", selectedStoragePool.getPoolType(), "useVddkKey", ApiConstants.USE_VDDK));
             }
         }
+    }
+
+    protected Long resolveImplicitConversionStoragePoolId(Cluster destinationCluster, Long convertStoragePoolId,
+                                                          boolean forceConvertToPool, boolean useVddk) {
+        if (!forceConvertToPool || convertStoragePoolId != null) {
+            return convertStoragePoolId;
+        }
+
+        List<StoragePoolVO> candidatePools = getImplicitForceConvertToPoolStoragePools(destinationCluster, useVddk);
+        if (candidatePools.isEmpty()) {
+            logFailureAndThrowException("vm.import.convert.force.pool.none.suitable",
+                    Map.of("cluster", destinationCluster));
+        }
+        if (candidatePools.size() > 1) {
+            logFailureAndThrowException("vm.import.convert.force.pool.multiple.suitable",
+                    Map.of("cluster", destinationCluster));
+        }
+
+        StoragePoolVO implicitPool = candidatePools.get(0);
+        logger.debug("The parameter forceconverttopool is set to true and no conversion storage pool was provided; using the only suitable primary storage pool [{}].",
+                implicitPool.getName());
+        return implicitPool.getId();
+    }
+
+    private List<StoragePoolVO> getImplicitForceConvertToPoolStoragePools(Cluster destinationCluster, boolean useVddk) {
+        Set<StoragePoolVO> pools = new HashSet<>();
+        List<Storage.StoragePoolType> allowedTypes = useVddk ? vddkDirectConvertToPoolAllowedTypes : forceConvertToPoolAllowedTypes;
+        for (Storage.StoragePoolType poolType : allowedTypes) {
+            List<StoragePoolVO> clusterPools = primaryDataStoreDao.findClusterWideStoragePoolsByHypervisorAndPoolType(destinationCluster.getId(),
+                    Hypervisor.HypervisorType.KVM, poolType);
+            if (clusterPools != null) {
+                pools.addAll(clusterPools);
+            }
+            List<StoragePoolVO> zonePools = primaryDataStoreDao.findZoneWideStoragePoolsByHypervisorAndPoolType(destinationCluster.getDataCenterId(),
+                    Hypervisor.HypervisorType.KVM, poolType);
+            if (zonePools != null) {
+                pools.addAll(zonePools);
+            }
+        }
+        return new ArrayList<>(pools);
     }
 
     protected void validateSelectedConversionStoragePoolForVddk(boolean useVddk, Long convertStoragePoolId,

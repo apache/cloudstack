@@ -43,6 +43,7 @@ import org.apache.cloudstack.context.CallContext;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.junit.runner.RunWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -63,6 +64,19 @@ import com.cloud.network.rules.StaticNatImpl;
 import com.cloud.network.vpc.dao.VpcDao;
 import com.cloud.network.vpc.VpcVO;
 import com.cloud.network.vpc.VpcManager;
+import com.cloud.api.ApiDBUtils;
+import com.cloud.dc.DataCenter;
+import com.cloud.dc.DataCenterVO;
+import com.cloud.dc.HostPodVO;
+import com.cloud.dc.Pod;
+import com.cloud.exception.InsufficientAddressCapacityException;
+import com.cloud.network.dao.NetworkDetailsDao;
+import com.cloud.utils.db.EntityManager;
+import com.cloud.utils.db.SearchBuilder;
+import com.cloud.utils.db.SearchCriteria;
+import com.cloud.dc.dao.AccountVlanMapDao;
+import com.cloud.dc.dao.DomainVlanMapDao;
+import com.cloud.dc.Vlan.VlanType;
 import com.cloud.dc.dao.VlanDao;
 import com.cloud.offerings.NetworkOfferingVO;
 import com.cloud.offerings.dao.NetworkOfferingDao;
@@ -639,5 +653,86 @@ public class IpAddressManagerTest {
                 Collections.singletonList(rule), FirewallRule.Purpose.Firewall, applier, true);
 
         assertFalse(result);
+    }
+
+    private Network networkNamed(String name) {
+        Network network = mock(Network.class);
+        when(network.getName()).thenReturn(name);
+        return network;
+    }
+
+    @Test
+    public void insufficientAddressCapacityMessageNamesTheNetworkWhoseIpRangesAreFull() {
+        String message = ipAddressManager.getInsufficientAddressCapacityMessage(VlanType.DirectAttached, networkNamed("shared-net"), null);
+
+        Assert.assertEquals("Insufficient address capacity: no free IP address left in the IP ranges of network shared-net", message);
+    }
+
+    @Test
+    public void insufficientAddressCapacityMessageNamesTheRequestedIpAndNetwork() {
+        String message = ipAddressManager.getInsufficientAddressCapacityMessage(VlanType.DirectAttached, networkNamed("shared-net"), "10.1.1.20");
+
+        Assert.assertEquals("Insufficient address capacity: the requested IP address 10.1.1.20 is not available in the IP ranges of network shared-net", message);
+    }
+
+    @Test
+    public void insufficientAddressCapacityMessageIsUnchangedForPublicIps() {
+        String message = ipAddressManager.getInsufficientAddressCapacityMessage(VlanType.VirtualNetwork, networkNamed("isolated-net"), null);
+
+        Assert.assertEquals("Insufficient address capacity", message);
+    }
+
+    @Test
+    public void insufficientAddressCapacityMessageIsUnchangedWithoutANetwork() {
+        String message = ipAddressManager.getInsufficientAddressCapacityMessage(VlanType.DirectAttached, null, null);
+
+        Assert.assertEquals("Insufficient address capacity", message);
+    }
+
+    private InsufficientAddressCapacityException listAvailablePublicIpsOnAFullRange(Long podId) {
+        SearchBuilder<IPAddressVO> searchBuilder = mock(SearchBuilder.class);
+        when(searchBuilder.create()).thenReturn(mock(SearchCriteria.class));
+        ipAddressManager.AssignIpAddressSearch = searchBuilder;
+        ipAddressManager.AssignIpAddressFromPodVlanSearch = searchBuilder;
+        EntityManager entityManager = mock(EntityManager.class);
+        DataCenter zone = mock(DataCenter.class);
+        when(zone.getNetworkType()).thenReturn(DataCenter.NetworkType.Advanced);
+        when(entityManager.findById(DataCenter.class, 1L)).thenReturn(zone);
+        ReflectionTestUtils.setField(ipAddressManager, "_entityMgr", entityManager);
+        ReflectionTestUtils.setField(ipAddressManager, "_networkDetailsDao", mock(NetworkDetailsDao.class));
+        ReflectionTestUtils.setField(ipAddressManager, "_networksDao", networkDao);
+        ReflectionTestUtils.setField(ipAddressManager, "_accountVlanMapDao", mock(AccountVlanMapDao.class));
+        ReflectionTestUtils.setField(ipAddressManager, "_domainVlanMapDao", mock(DomainVlanMapDao.class));
+        NetworkVO network = mock(NetworkVO.class);
+        when(network.getId()).thenReturn(5L);
+        when(network.getName()).thenReturn("pod-net");
+        when(network.getGuestType()).thenReturn(Network.GuestType.Shared);
+        when(networkDao.findById(5L)).thenReturn(network);
+        try (MockedStatic<ApiDBUtils> apiDbUtils = Mockito.mockStatic(ApiDBUtils.class)) {
+            apiDbUtils.when(() -> ApiDBUtils.findPodById(2L)).thenReturn(mock(HostPodVO.class));
+            apiDbUtils.when(() -> ApiDBUtils.findZoneById(1L)).thenReturn(mock(DataCenterVO.class));
+            ipAddressManager.listAvailablePublicIps(1L, podId, null, newOwnerMock, VlanType.DirectAttached, 5L,
+                    false, true, false, null, null, false, null, true, false, true);
+            Assert.fail("expected an InsufficientAddressCapacityException");
+            return null;
+        } catch (InsufficientAddressCapacityException e) {
+            return e;
+        }
+    }
+
+    @Test
+    public void listAvailablePublicIpsNamesTheNetworkWhenItsPodRangeIsFull() {
+        InsufficientAddressCapacityException e = listAvailablePublicIpsOnAFullRange(2L);
+
+        Assert.assertEquals("Insufficient address capacity: no free IP address left in the IP ranges of network pod-net", e.getMessage());
+        Assert.assertEquals(Pod.class, e.getScope());
+    }
+
+    @Test
+    public void listAvailablePublicIpsNamesTheNetworkWhenItsZoneRangeIsFull() {
+        InsufficientAddressCapacityException e = listAvailablePublicIpsOnAFullRange(null);
+
+        Assert.assertEquals("Insufficient address capacity: no free IP address left in the IP ranges of network pod-net", e.getMessage());
+        Assert.assertEquals(DataCenter.class, e.getScope());
     }
 }
