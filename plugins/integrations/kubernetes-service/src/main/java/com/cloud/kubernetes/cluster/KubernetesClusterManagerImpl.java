@@ -336,6 +336,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     public static final String AUTOSCALER_LOCK = "Autoscaler";
     protected static final int KUBERNETES_CLUSTER_LOCK_TIMEOUT = 600;
     protected static final String NODE_GROUP_TEMPLATE_LAUNCH_PERMISSION_DETAIL = "nodeGroupTemplateLaunchPermission";
+    // Set by the database upgrade for the clusters whose existing worker nodes do not have the node group label yet
+    protected static final String DEFAULT_NODE_GROUP_LABEL_PENDING_DETAIL = "defaultNodeGroupLabelPending";
 
     ScheduledExecutorService _gcExecutor;
     ScheduledExecutorService _stateScanner;
@@ -2920,12 +2922,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             throw new CloudRuntimeException(String.format("Unable to find the worker service offering and template of the Kubernetes cluster %s",
                     kubernetesCluster.getName()));
         }
-        String name = KubernetesClusterNodeGroup.DEFAULT_NODE_GROUP_NAME;
-        if (kubernetesClusterNodeGroupDao.findByClusterIdAndName(kubernetesCluster.getId(), name) != null) {
-            name = String.format("%s-pool", KubernetesClusterNodeGroup.DEFAULT_NODE_GROUP_NAME);
-        }
-        KubernetesClusterNodeGroupVO nodeGroup = new KubernetesClusterNodeGroupVO(kubernetesCluster.getId(), name,
-                serviceOfferingId, templateId, labels, taints);
+        KubernetesClusterNodeGroupVO nodeGroup = new KubernetesClusterNodeGroupVO(kubernetesCluster.getId(),
+                KubernetesClusterNodeGroup.DEFAULT_NODE_GROUP_NAME, serviceOfferingId, templateId, labels, taints);
         nodeGroup.setDefault(true);
         nodeGroup.setNodeCount(nodeCount);
         nodeGroup.setAutoscalingEnabled(kubernetesCluster.getAutoscalingEnabled());
@@ -2936,59 +2934,46 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     }
 
     /**
-     * Creates the default node group of the CloudManaged clusters created before node groups existed, with the
-     * existing worker nodes of the cluster size, and labels these nodes with the node group label
+     * Sets the node group label on the worker nodes of the clusters created before node groups existed, whose default
+     * node group is created by the database upgrade. The clusters which can not be labelled, e.g. as they are not running,
+     * are retried on the next start of a management server
      */
-    protected void createMissingDefaultNodeGroups() {
-        List<Long> labelledClusterIds = new ArrayList<>();
-        for (KubernetesClusterVO kubernetesCluster : kubernetesClusterDao.listAll()) {
-            if (!KubernetesCluster.ClusterType.CloudManaged.equals(kubernetesCluster.getClusterType()) ||
-                    Arrays.asList(KubernetesCluster.State.Destroying, KubernetesCluster.State.Destroyed).contains(kubernetesCluster.getState()) ||
-                    kubernetesClusterNodeGroupDao.findDefaultByClusterId(kubernetesCluster.getId()) != null) {
+    protected void labelPendingDefaultNodeGroups() {
+        for (KubernetesClusterVO kubernetesCluster : kubernetesClusterDao.findManagedKubernetesClustersInState(KubernetesCluster.State.Running)) {
+            if (kubernetesClusterDetailsDao.findDetail(kubernetesCluster.getId(), DEFAULT_NODE_GROUP_LABEL_PENDING_DETAIL) == null) {
+                continue;
+            }
+            KubernetesClusterNodeGroupVO nodeGroup = kubernetesClusterNodeGroupDao.findDefaultByClusterId(kubernetesCluster.getId());
+            if (nodeGroup == null) {
                 continue;
             }
             try {
-                Transaction.execute(new TransactionCallbackNoReturn() {
-                    @Override
-                    public void doInTransactionWithoutResult(TransactionStatus status) {
-                        List<KubernetesClusterVmMapVO> vmMaps = kubernetesClusterVmMapDao.listByClusterId(kubernetesCluster.getId());
-                        List<KubernetesClusterVmMapVO> defaultNodes = vmMaps.stream().filter(vmMap -> !vmMap.isControlNode() &&
-                                !vmMap.isEtcdNode() && !vmMap.isExternalNode() && vmMap.getNodeGroupId() == null).collect(Collectors.toList());
-                        long nodeCount = vmMaps.isEmpty() ? kubernetesCluster.getNodeCount() : defaultNodes.size();
-                        KubernetesClusterNodeGroupVO nodeGroup = createDefaultNodeGroup(kubernetesCluster, null, null, nodeCount);
-                        for (KubernetesClusterVmMapVO vmMap : defaultNodes) {
-                            vmMap.setNodeGroupId(nodeGroup.getId());
-                            kubernetesClusterVmMapDao.update(vmMap.getId(), vmMap);
-                        }
-                        logger.info("Created the default node group {} of Kubernetes cluster {} with {} nodes", nodeGroup, kubernetesCluster, nodeCount);
-                    }
-                });
-                if (KubernetesCluster.State.Running.equals(kubernetesCluster.getState())) {
-                    labelledClusterIds.add(kubernetesCluster.getId());
-                }
+                createNodeGroupWorker(kubernetesCluster, nodeGroup).updateNodeGroupLabelsAndTaints(nodeGroup.getLabels(), nodeGroup.getTaints());
+                kubernetesClusterDetailsDao.removeDetail(kubernetesCluster.getId(), DEFAULT_NODE_GROUP_LABEL_PENDING_DETAIL);
             } catch (Exception e) {
-                logger.warn("Failed to create the default node group of Kubernetes cluster {}", kubernetesCluster, e);
+                logger.warn("Failed to label the nodes of the default node group of Kubernetes cluster {}", kubernetesCluster, e);
             }
         }
-        if (labelledClusterIds.isEmpty()) {
-            return;
-        }
-        // Label the existing nodes in the background, the clusters may not be reachable yet
+    }
+
+    /**
+     * Labels the nodes in the background, on a single management server, as the clusters may not be reachable yet
+     */
+    private void scheduleDefaultNodeGroupsLabelling() {
         _stateScanner.schedule(new ManagedContextRunnable() {
             @Override
             protected void runInContext() {
-                for (Long clusterId : labelledClusterIds) {
-                    KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(clusterId);
-                    KubernetesClusterNodeGroupVO nodeGroup = kubernetesClusterNodeGroupDao.findDefaultByClusterId(clusterId);
-                    if (kubernetesCluster == null || nodeGroup == null || !KubernetesCluster.State.Running.equals(kubernetesCluster.getState())) {
-                        continue;
+                GlobalLock lock = GlobalLock.getInternLock("KubernetesCluster.DefaultNodeGroupsLabelling");
+                try {
+                    if (lock.lock(3)) {
+                        try {
+                            labelPendingDefaultNodeGroups();
+                        } finally {
+                            lock.unlock();
+                        }
                     }
-                    try {
-                        createNodeGroupWorker(kubernetesCluster, nodeGroup).updateNodeGroupLabelsAndTaints(null, null);
-                    } catch (Exception e) {
-                        logger.warn("Failed to label the nodes of the default node group of Kubernetes cluster {}, " +
-                                "they will be labelled on the next update of the node group", kubernetesCluster, e);
-                    }
+                } finally {
+                    lock.releaseRef();
                 }
             }
         }, 120, TimeUnit.SECONDS);
@@ -4000,7 +3985,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
 
         getProjectKubernetesAccountRole();
 
-        createMissingDefaultNodeGroups();
+        scheduleDefaultNodeGroupsLabelling();
 
         _gcExecutor.scheduleWithFixedDelay(new KubernetesClusterGarbageCollector(), 300, 300, TimeUnit.SECONDS);
         _stateScanner.scheduleWithFixedDelay(new KubernetesClusterStatusScanner(), 300, 30, TimeUnit.SECONDS);
