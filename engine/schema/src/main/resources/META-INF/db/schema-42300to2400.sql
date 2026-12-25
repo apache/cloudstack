@@ -570,3 +570,20 @@ UPDATE `cloud`.`kubernetes_cluster_vm_map` m
     JOIN `cloud`.`kubernetes_cluster_node_group` ng ON ng.`cluster_id` = m.`cluster_id` AND ng.`is_default` = 1 AND ng.`removed` IS NULL
 SET m.`node_group_id` = ng.`id`
 WHERE m.`node_group_id` IS NULL AND m.`control_node` = 0 AND m.`etcd_node` = 0 AND m.`external_node` = 0;
+
+-- Allow the existing Kubernetes service role of the projects to use the node group APIs needed by the cluster autoscaler,
+-- with the sort order of the scaleKubernetesCluster rule as the last rule of the role denies all the other APIs
+INSERT INTO `cloud`.`role_permissions` (`uuid`, `role_id`, `rule`, `permission`, `sort_order`)
+    SELECT UUID(), rp.`role_id`, 'listKubernetesClusterNodeGroups', 'ALLOW', rp.`sort_order`
+    FROM `cloud`.`role_permissions` rp
+        JOIN `cloud`.`roles` r ON r.`id` = rp.`role_id`
+    WHERE r.`name` = 'Project Kubernetes Service Role' AND r.`removed` IS NULL
+        AND rp.`rule` = 'scaleKubernetesCluster' AND rp.`permission` = 'ALLOW'
+        AND NOT EXISTS (SELECT 1 FROM `cloud`.`role_permissions` e WHERE e.`role_id` = rp.`role_id` AND e.`rule` = 'listKubernetesClusterNodeGroups');
+INSERT INTO `cloud`.`role_permissions` (`uuid`, `role_id`, `rule`, `permission`, `sort_order`)
+    SELECT UUID(), rp.`role_id`, 'scaleKubernetesClusterNodeGroup', 'ALLOW', rp.`sort_order`
+    FROM `cloud`.`role_permissions` rp
+        JOIN `cloud`.`roles` r ON r.`id` = rp.`role_id`
+    WHERE r.`name` = 'Project Kubernetes Service Role' AND r.`removed` IS NULL
+        AND rp.`rule` = 'scaleKubernetesCluster' AND rp.`permission` = 'ALLOW'
+        AND NOT EXISTS (SELECT 1 FROM `cloud`.`role_permissions` e WHERE e.`role_id` = rp.`role_id` AND e.`rule` = 'scaleKubernetesClusterNodeGroup');

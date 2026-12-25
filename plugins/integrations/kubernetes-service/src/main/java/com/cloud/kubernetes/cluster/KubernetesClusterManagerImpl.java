@@ -311,7 +311,9 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             CreateNetworkACLCmd.class,
             DeleteNetworkACLCmd.class,
             ListKubernetesClustersCmd.class,
-            ScaleKubernetesClusterCmd.class
+            ScaleKubernetesClusterCmd.class,
+            ListKubernetesClusterNodeGroupsCmd.class,
+            ScaleKubernetesClusterNodeGroupCmd.class
     );
     private static final String PROJECT_KUBERNETES_ACCOUNT_FIRST_NAME = "Kubernetes";
     private static final String PROJECT_KUBERNETES_ACCOUNT_LAST_NAME = "Service User";
@@ -3257,6 +3259,25 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
     }
 
+    protected void validateAutoscalerImage() {
+        if (StringUtils.isNotBlank(KubernetesClusterAutoscalerImage.value())) {
+            KubernetesClusterNodeGroupUtil.validateContainerImage(KubernetesClusterAutoscalerImage.value().trim(), KubernetesClusterAutoscalerImage.key());
+        }
+    }
+
+    /**
+     * The upstream cluster autoscaler considers all the nodes of the cluster as members of the only node group it supports,
+     * the default one, and fails to remove the nodes of the other node groups. The autoscaling of the default node group
+     * and the other node groups therefore exclude each other unless an autoscaler image supporting node groups is set
+     */
+    protected void validateNodeGroupsSupportedByAutoscaler(final KubernetesClusterVO kubernetesCluster) {
+        if (StringUtils.isBlank(KubernetesClusterAutoscalerImage.value())) {
+            throw new InvalidParameterValueException(String.format("The default node group of Kubernetes cluster %s can not be autoscaled along with other node groups, " +
+                    "as the default cluster autoscaler considers all the nodes of the cluster as nodes of the default node group. It requires a cluster autoscaler image " +
+                    "supporting node groups, set by the global setting %s", kubernetesCluster.getName(), KubernetesClusterAutoscalerImage.key()));
+        }
+    }
+
     /**
      * Validates the autoscaling settings of a node group: the maximum size of the node group, with the size of the
      * control nodes, external nodes and other node groups (their maximum size when autoscaled), can not exceed the
@@ -3281,6 +3302,10 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
         if (maxSize < 1 || maxSize < minSize) {
             throw new InvalidParameterValueException("Maxsize must be at least 1 and not lower than minsize");
+        }
+        validateAutoscalerImage();
+        if (isDefault && kubernetesClusterNodeGroupDao.listByClusterId(kubernetesCluster.getId()).stream().anyMatch(group -> !group.isDefault())) {
+            validateNodeGroupsSupportedByAutoscaler(kubernetesCluster);
         }
         if (!isDefault && StringUtils.isBlank(KubernetesClusterAutoscalerImage.value())) {
             throw new InvalidParameterValueException(String.format("Autoscaling of node groups other than the default one requires a cluster autoscaler image " +
@@ -3392,6 +3417,9 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                 KubernetesClusterNodeGroup.State.Scaling, true, (cluster, group) -> {
                     if (kubernetesClusterNodeGroupDao.findByClusterIdAndName(cluster.getId(), name) != null) {
                         throw new InvalidParameterValueException(String.format("A node group with name %s already exists in the Kubernetes cluster %s", name, cluster.getName()));
+                    }
+                    if (cluster.getAutoscalingEnabled()) {
+                        validateNodeGroupsSupportedByAutoscaler(cluster);
                     }
                     if (autoscalingEnabled) {
                         validateNodeGroupAutoscaling(cluster, null, false, cmd.getMinSize(), cmd.getMaxSize());

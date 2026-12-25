@@ -49,6 +49,9 @@ public class KubernetesClusterNodeGroupUtil {
     private static final Pattern NODE_GROUP_NAME_PATTERN = Pattern.compile("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$");
     private static final Pattern LABEL_NAME_PATTERN = Pattern.compile("^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$");
     private static final Pattern DNS_SUBDOMAIN_PATTERN = Pattern.compile("^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$");
+    // [registry[:port]/]repository[:tag][@digest]
+    private static final Pattern CONTAINER_IMAGE_PATTERN = Pattern.compile("^[A-Za-z0-9][-A-Za-z0-9._]*(:[0-9]+(?=/))?(/[a-z0-9][-a-z0-9._]*)*" +
+            "(:[A-Za-z0-9_][-A-Za-z0-9_.]{0,127})?(@sha256:[a-f0-9]{64})?$");
     private static final int MAX_LABEL_NAME_LENGTH = 63;
     private static final int MAX_LABEL_PREFIX_LENGTH = 253;
 
@@ -102,6 +105,16 @@ public class KubernetesClusterNodeGroupUtil {
         if (StringUtils.isBlank(name) || name.length() > MAX_NODE_GROUP_NAME_LENGTH || !NODE_GROUP_NAME_PATTERN.matcher(name).matches()) {
             throw new InvalidParameterValueException(String.format("Invalid node group name: %s. It must consist of at most %d lower case " +
                     "alphanumeric characters or '-', and must start and end with an alphanumeric character", name, MAX_NODE_GROUP_NAME_LENGTH));
+        }
+    }
+
+    /**
+     * Validates a container image reference, which is passed to a script run on the control nodes
+     */
+    public static void validateContainerImage(String image, String source) {
+        if (image == null || !CONTAINER_IMAGE_PATTERN.matcher(image).matches()) {
+            throw new InvalidParameterValueException(String.format("Invalid container image set by %s: %s. It must have the " +
+                    "[registry[:port]/]repository[:tag][@digest] format", source, image));
         }
     }
 
@@ -229,7 +242,7 @@ public class KubernetesClusterNodeGroupUtil {
         return taints != null && taints.stream().anyMatch(taint -> !"PreferNoSchedule".equals(taint.getEffect()));
     }
 
-        public static String labelsToString(Map<String, String> labels) {
+    public static String labelsToString(Map<String, String> labels) {
         if (MapUtils.isEmpty(labels)) {
             return null;
         }

@@ -158,8 +158,8 @@ public interface KubernetesClusterService extends PluggableService, Configurable
             "Container image of the cluster autoscaler deployed in the Kubernetes clusters with autoscaling enabled, instead of the image " +
                     "of the autoscaler manifest of the Kubernetes version ISO. The cluster autoscaler gets one --nodes=<min>:<max>:<id> argument " +
                     "per node group with autoscaling enabled, where <id> is the ID of the cluster for its default node group and the ID of the " +
-                    "node group for the other node groups. The image must support node groups to enable autoscaling for node groups other " +
-                    "than the default one, the upstream image only supports the default node group",
+                    "node group for the other node groups. The image must support node groups to enable autoscaling in clusters with " +
+                    "node groups other than the default one, the upstream image only supports the default node group",
             true,
             KubernetesServiceEnabled.key());
 

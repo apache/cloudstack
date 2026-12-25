@@ -100,10 +100,11 @@ example.ver.1 > example.ver.2:
     cluster size, created on upgrade for the existing clusters; the
     scaleKubernetesCluster API applies to it. Nodes can have their own
     labels and taints on top of the ones of their node group through the
-    new updateKubernetesClusterNode API. Autoscaling node groups other than
-    the default one requires a cluster autoscaler image supporting node
-    groups, set by the new cloud.kubernetes.cluster.autoscaler.image global
-    setting.
+    new updateKubernetesClusterNode API. Autoscaling a cluster with node
+    groups other than the default one requires a cluster autoscaler image
+    supporting node groups, set by the new
+    cloud.kubernetes.cluster.autoscaler.image global setting: without it,
+    autoscaling and additional node groups can not be used together.
 
   * New VM allocation algorithm 'balancedweighted' for vm.allocation.algorithm. Existing
     algorithms and the default are unchanged; the new one is opt-in.

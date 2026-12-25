@@ -82,6 +82,7 @@ import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
 import com.cloud.kubernetes.cluster.KubernetesClusterNodeGroupVO;
 import com.cloud.kubernetes.cluster.KubernetesClusterService;
 import com.cloud.kubernetes.cluster.KubernetesClusterVO;
+import com.cloud.kubernetes.cluster.utils.KubernetesClusterNodeGroupUtil;
 import com.cloud.network.IpAddress;
 import com.cloud.network.Network;
 import com.cloud.network.dao.FirewallRulesDao;
@@ -1042,6 +1043,7 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
         }
         String image = KubernetesClusterService.KubernetesClusterAutoscalerImage.value();
         if (StringUtils.isNotBlank(image)) {
+            KubernetesClusterNodeGroupUtil.validateContainerImage(image.trim(), KubernetesClusterService.KubernetesClusterAutoscalerImage.key());
             command.append(String.format(" -I '%s'", image.trim()));
         }
         return command.toString();
