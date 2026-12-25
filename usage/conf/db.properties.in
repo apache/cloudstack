@@ -31,4 +31,7 @@ db.usage.maxWait=10000
 db.usage.minIdleConnections=5
 db.usage.connectionTimeout=30000
 db.usage.keepAliveTime=600000
+# time in ms a connection can stay out before it is logged as a possible leak, 0 turns it off.
+# must be at least 2000 and not above maxWait for the same pool, or it is turned off.
+db.usage.leakDetectionThreshold=0
 db.usage.autoReconnect=true
