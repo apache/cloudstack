@@ -211,6 +211,7 @@
     "vm.destroy.volume.not.found": "Unable to find volume with specified ID.",
     "vm.destroy.volume.type.invalid": "Please specify a volume of type DATADISK or ROOT.",
     "vm.destroy.volumes.not.attached": "The supplied volumes are not DATADISK volumes attached to the Instance.",
+    "vm.destroy.volumes.vm.already.expunged": "{{instance}} is already expunged and its volumes are detached; delete the requested volumes separately.",
     "vm.expunge.admin.only": "Expunging an Instance can only be done by an Admin, or when allow.user.expunge.recover.vm is enabled.",
     "vm.expunge.command.details.failed": "Unable to expunge {{instance}}: {{error}}.",
     "vm.expunge.command.failed": "Unable to expunge {{instance}}: {{error}}.",
