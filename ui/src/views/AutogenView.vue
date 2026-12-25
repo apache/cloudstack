@@ -1795,14 +1795,14 @@ export default {
             if (input === undefined || input === null ||
               (input === '' && !['updateStoragePool', 'updateHost', 'updatePhysicalNetwork',
                 'updateDiskOffering', 'updateNetworkOffering', 'updateServiceOffering',
-                'updateZone', 'updateAccount', 'updateWebhook'].includes(action.api))) {
+                'updateZone', 'updateAccount', 'updateWebhook', 'updateBackupRepository'].includes(action.api))) {
               if (param.type === 'boolean') {
                 params[key] = false
               }
               break
             }
             if (input === '' && !['tags', 'hosttags', 'storagetags', 'storageaccessgroups', 'dns2', 'ip6dns1',
-              'ip6dns2', 'internaldns2', 'networkdomain', 'secretkey'].includes(key)) {
+              'ip6dns2', 'internaldns2', 'networkdomain', 'secretkey', 'mountopts'].includes(key)) {
               break
             }
             if (action.mapping && key in action.mapping && action.mapping[key].options) {
