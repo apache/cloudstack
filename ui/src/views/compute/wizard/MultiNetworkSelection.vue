@@ -230,6 +230,14 @@ export default {
         this.loading = false
       })
     },
+    matchesNetwork (nic, network) {
+      const untagged = nic.vlanid === 0 || nic.vlanid === '0'
+      if (this.hypervisor === 'VMware' && this.filterMatchKey === 'broadcasturi' && untagged) {
+        // vCenter reports untagged port groups as VLAN 0, not a missing VLAN.
+        return ['vlan://untagged', 'vlan://0'].includes(network.broadcasturi?.toLowerCase())
+      }
+      return network[this.filterMatchKey] === nic[this.filterMatchKey]
+    },
     orderNetworks () {
       this.loading = true
       this.validNetworks = {}
@@ -239,7 +247,8 @@ export default {
           this.validNetworks[item.id] = this.validNetworks[item.id].filter(x => (x.state === 'Implemented' || (x.state === 'Setup' && ['Shared', 'L2'].includes(x.type))))
         }
         if (this.filterMatchKey) {
-          const filtered = this.networks.filter(x => x[this.filterMatchKey] === item[this.filterMatchKey])
+          const candidates = this.hypervisor === 'KVM' ? this.networks : this.validNetworks[item.id]
+          const filtered = candidates.filter(network => this.matchesNetwork(item, network))
           if (this.hypervisor === 'KVM') {
             this.unableToMatch = filtered.length === 0
             this.validNetworks[item.id] = filtered.length === 0 ? this.networks : filtered.concat(this.networks.filter(x => filtered.includes(x)))
