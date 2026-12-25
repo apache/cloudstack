@@ -163,6 +163,15 @@ public interface CapacityManager {
     void updateCapacityForHost(Host host);
 
     /**
+     * Returns the allocated capacity of a storage pool, in bytes.
+     * <p>
+     * For a managed pool, the return value contains the used size of the pool. The used bytes can be larger than
+     * the sum of the sizes of all non-destroyed volumes, so getUsedBytes() is returned.
+     * <p>
+     * For an unmanaged pool, the return value contains the used pool size and the template size: the sizes of all
+     * non-destroyed volumes, the VM snapshot sizes, and the sizes of all templates on the pool.
+     * The template to be used for VM creation is included only if it is not already installed on the pool.
+     *
      * @param pool storage pool
      * @param templateForVmCreation template that will be used for vm creation
      * @return total allocated capacity for the storage pool

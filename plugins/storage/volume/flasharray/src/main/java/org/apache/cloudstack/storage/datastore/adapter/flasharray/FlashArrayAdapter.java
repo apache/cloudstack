@@ -62,6 +62,7 @@ import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
 import org.apache.http.message.BasicNameValuePair;
 import org.apache.http.ssl.SSLContextBuilder;
+import org.apache.http.util.EntityUtils;
 
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -161,11 +162,13 @@ public class FlashArrayAdapter implements ProviderAdapter {
         try {
             FlashArrayList<FlashArrayConnection> list = null;
             FlashArrayHost host = getHost(hostname);
-            if (host != null) {
-                list = POST("/connections?host_names=" + host.getName() + "&volume_names=" + volumeName, null,
-                    new TypeReference<FlashArrayList<FlashArrayConnection>>() {
-                });
+            if (host == null) {
+                throw new RuntimeException("Host [" + hostname + "] not found in FlashArray at [" + url
+                        + "]. The host object on the array must have the same name as the CloudStack host");
             }
+            list = POST("/connections?host_names=" + host.getName() + "&volume_names=" + volumeName, null,
+                new TypeReference<FlashArrayList<FlashArrayConnection>>() {
+            });
 
             if (list == null || list.getItems() == null || list.getItems().size() == 0) {
                 throw new RuntimeException("Volume attach did not return connection information "
@@ -201,9 +204,7 @@ public class FlashArrayAdapter implements ProviderAdapter {
                             // earlier release continue to resolve here.
                             if (conn.getHost() != null && conn.getHost().getName() != null
                                     && (conn.getHost().getName().equals(hostname)
-                                        || (hostname.indexOf('.') > 0
-                                            && conn.getHost().getName()
-                                                .equals(hostname.substring(0, hostname.indexOf('.')))))) {
+                                        || conn.getHost().getName().equals(shortHostName(hostname)))) {
                                 return conn.getNsid() != null ? "" + conn.getNsid() : "1";
                             }
                             if (hostgroup != null && conn.getHostGroup() != null
@@ -213,9 +214,7 @@ public class FlashArrayAdapter implements ProviderAdapter {
                             }
                         } else if (conn.getHost() != null && conn.getHost().getName() != null
                                 && (conn.getHost().getName().equals(hostname)
-                                    || (hostname.indexOf('.') > 0
-                                        && conn.getHost().getName()
-                                            .equals(hostname.substring(0, hostname.indexOf('.')))))
+                                    || conn.getHost().getName().equals(shortHostName(hostname)))
                                 && conn.getLun() != null) {
                             return "" + conn.getLun();
                         }
@@ -328,7 +327,7 @@ public class FlashArrayAdapter implements ProviderAdapter {
 
             return volume;
         } catch (Exception e) {
-            // assume any exception is a not found. Flash returns 400's for most errors
+            // assume any exception is a not found. FlashArray returns 400's for most errors
             return null;
         }
     }
@@ -391,7 +390,7 @@ public class FlashArrayAdapter implements ProviderAdapter {
 
             return volume;
         } catch (Exception e) {
-            // assume any exception is a not found. Flash returns 400's for most errors
+            // assume any exception is a not found. FlashArray returns 400's for most errors
             return null;
         }
     }
@@ -451,7 +450,7 @@ public class FlashArrayAdapter implements ProviderAdapter {
         String origVolumeName = snapshot.getSource().getName();
 
         // now "create" a new volume with the snapshot volume as its source (basically a
-        // Flash array copy)
+        // FlashArray copy)
         // and overwrite to true (volume already exists, we are recreating it)
         FlashArrayVolume input = new FlashArrayVolume();
         input.setExternalName(origVolumeName);
@@ -509,7 +508,7 @@ public class FlashArrayAdapter implements ProviderAdapter {
         }
 
         // now "create" a new volume with the snapshot volume as its source (basically a
-        // Flash array copy)
+        // FlashArray copy)
         // and overwrite to true (volume already exists, we are recreating it)
         FlashArrayVolume payload = new FlashArrayVolume();
         payload.setExternalName(normalizeName(pod, destDataObject.getExternalName()));
@@ -632,25 +631,40 @@ public class FlashArrayAdapter implements ProviderAdapter {
         return false;
     }
 
-    private FlashArrayHost getHost(String hostname) {
-        FlashArrayList<FlashArrayHost> list = null;
+    FlashArrayHost getHost(String hostname) {
+        FlashArrayHost host = findHost(hostname);
+        String shortName = shortHostName(hostname);
+        if (host == null && !shortName.equals(hostname)) {
+            host = findHost(shortName);
+        }
+        return host;
+    }
 
+    // The array answers 400 for an unknown host name, which is a normal "not found" here.
+    // Any other failure (array unreachable, login failed) is passed on as it is.
+    FlashArrayHost findHost(String name) {
         try {
-            list = GET("/hosts?names=" + hostname,
-                new TypeReference<FlashArrayList<FlashArrayHost>>() {
-                });
-        } catch (Exception e) {
-
+            return (FlashArrayHost) getFlashArrayItem(listHosts(name));
+        } catch (FlashArrayRequestRejectedException e) {
+            logger.debug("Host [" + name + "] not found in FlashArray at [" + url + "]: " + e.getMessage());
+            return null;
         }
+    }
 
-        if (list == null) {
-            if (hostname.indexOf('.') > 0) {
-                list = GET("/hosts?names=" + hostname.substring(0, (hostname.indexOf('.'))),
-                    new TypeReference<FlashArrayList<FlashArrayHost>>() {
-                });
-            }
+    FlashArrayList<FlashArrayHost> listHosts(String name) {
+        return GET("/hosts?names=" + name, new TypeReference<FlashArrayList<FlashArrayHost>>() {
+        });
+    }
+
+    static class FlashArrayRequestRejectedException extends CloudRuntimeException {
+        FlashArrayRequestRejectedException(String message) {
+            super(message);
         }
-        return (FlashArrayHost) getFlashArrayItem(list);
+    }
+
+    static String shortHostName(String hostname) {
+        int dot = hostname.indexOf('.');
+        return dot > 0 ? hostname.substring(0, dot) : hostname;
     }
 
     private String getAccessToken() {
@@ -722,10 +736,9 @@ public class FlashArrayAdapter implements ProviderAdapter {
                             "Authentication responded successfully but no api token was returned");
                 }
                 return legacyToken.getApiToken();
-            } else if (statusCode == 401 || statusCode == 403) {
-                throw new CloudRuntimeException(
-                        "Authentication or Authorization to FlashArray [" + url + "] with user [" + username
-                                + "] failed, unable to retrieve session token");
+            } else if (statusCode == 400 || statusCode == 401 || statusCode == 403) {
+                // the legacy login endpoint answers 400 {"msg": "invalid credentials"} for a wrong username or password
+                throw new CloudRuntimeException(legacyLoginFailureMessage(statusCode, readBody(response)));
             } else {
                 throw new CloudRuntimeException(
                         "Unexpected HTTP response code from FlashArray [" + url + "] - [" + statusCode
@@ -739,6 +752,31 @@ public class FlashArrayAdapter implements ProviderAdapter {
                     logger.debug("Error closing legacy auth/apitoken response from FlashArray [" + url + "]", e);
                 }
             }
+        }
+    }
+
+    String legacyLoginFailureMessage(int statusCode, String arrayMessage) {
+        String msg;
+        if (statusCode == 403) {
+            // the credentials were accepted but the user is not allowed to create an api token
+            msg = "Authorization to FlashArray [" + url + "] with user [" + username
+                    + "] failed, check that this user is allowed to create an api token (HTTP " + statusCode;
+        } else {
+            msg = "Authentication to FlashArray [" + url + "] with user [" + username
+                    + "] failed, check the username and password configured for this storage pool (HTTP " + statusCode;
+        }
+        if (arrayMessage != null && !arrayMessage.isBlank()) {
+            msg += ": " + arrayMessage.trim();
+        }
+        return msg + ")";
+    }
+
+    private String readBody(CloseableHttpResponse response) {
+        try {
+            return response.getEntity() == null ? null
+                    : EntityUtils.toString(response.getEntity(), "UTF-8");
+        } catch (IOException e) {
+            return null;
         }
     }
 
@@ -1022,7 +1060,7 @@ public class FlashArrayAdapter implements ProviderAdapter {
     }
 
     private Object getFlashArrayItem(FlashArrayList<?> list) {
-        if (list.getItems() != null && list.getItems().size() > 0) {
+        if (list != null && list.getItems() != null && list.getItems().size() > 0) {
             return list.getItems().get(0);
         } else {
             return null;
@@ -1201,6 +1239,10 @@ public class FlashArrayAdapter implements ProviderAdapter {
                 throw new CloudRuntimeException(
                         "Authentication or Authorization to FlashArray [" + url + "] with user [" + username
                                 + "] failed, unable to retrieve session token");
+            } else if (statusCode == 400) {
+                throw new FlashArrayRequestRejectedException(
+                        "Unexpected HTTP response code from FlashArray on GET [" + request.getURI() + "] - ["
+                                + statusCode + "] - " + response.getStatusLine().getReasonPhrase());
             } else {
                 throw new CloudRuntimeException(
                         "Unexpected HTTP response code from FlashArray on GET [" + request.getURI() + "] - ["

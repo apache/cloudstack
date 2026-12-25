@@ -83,8 +83,10 @@ export default {
           fields.splice(2, 0, 'instancename')
           fields.push('hostname')
           fields.push('account')
+          fields.push('domain')
         } else if (store.getters.userInfo.roletype === 'DomainAdmin') {
           fields.push('account')
+          fields.push('domain')
         } else {
           fields.push('serviceofferingname')
         }
@@ -216,7 +218,7 @@ export default {
           show: (record) => {
             return record.hypervisor !== 'External' && (((['Running'].includes(record.state) && record.hypervisor !== 'LXC') ||
               (['Stopped'].includes(record.state) && (!['KVM', 'LXC'].includes(record.hypervisor) ||
-              (record.hypervisor === 'KVM' && ['PowerFlex', 'Filesystem', 'NetworkFilesystem', 'SharedMountPoint'].includes(record.pooltype))))) && record.vmtype !== 'sharedfsvm')
+              (record.hypervisor === 'KVM' && ['PowerFlex', 'Filesystem', 'NetworkFilesystem', 'SharedMountPoint', 'OntapiSCSI'].includes(record.pooltype))))) && record.vmtype !== 'sharedfsvm')
           },
           disabled: (record) => { return record.hostcontrolstate === 'Offline' && record.hypervisor === 'KVM' },
           mapping: {
@@ -518,6 +520,12 @@ export default {
           show: () => { return 'listEvents' in store.getters.apis }
         },
         {
+          name: 'jobs',
+          resourceType: 'VmSnapshot',
+          component: shallowRef(defineAsyncComponent(() => import('@/views/infra/AsyncJobsTab.vue'))),
+          show: () => { return 'listAsyncJobs' in store.getters.apis }
+        },
+        {
           name: 'comments',
           component: shallowRef(defineAsyncComponent(() => import('@/components/view/AnnotationsTab.vue')))
         }
@@ -583,6 +591,7 @@ export default {
         var fields = ['name', 'state', 'clustertype', 'workernodes', 'cpunumber', 'memory', 'kubernetesversionname']
         if (['Admin', 'DomainAdmin'].includes(store.userInfo.roletype)) {
           fields.push('account')
+          fields.push('domain')
         }
         if (store.listAllProjects) {
           fields.push('project')
@@ -898,6 +907,9 @@ export default {
       searchFilters: ['name', 'zoneid', 'domainid', 'account'],
       columns: (store) => {
         var fields = ['name', 'state', 'associatednetworkname', 'publicip', 'publicport', 'privateport', 'minmembers', 'maxmembers', 'availablevirtualmachinecount', 'account']
+        if (['Admin', 'DomainAdmin'].includes(store.userInfo.roletype)) {
+          fields.push('domain')
+        }
         if (store.listAllProjects) {
           fields.push('project')
         }

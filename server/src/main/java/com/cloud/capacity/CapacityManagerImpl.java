@@ -577,33 +577,17 @@ public class CapacityManagerImpl extends ManagerBase implements CapacityManager,
     public long getAllocatedPoolCapacity(StoragePoolVO pool, VMTemplateVO templateForVmCreation) {
         long totalAllocatedSize;
 
-        // if the storage pool is managed, the used bytes can be larger than the sum of the sizes of all of the non-destroyed volumes
-        // in this case, call getUsedBytes(StoragePoolVO)
         if (pool.isManaged()) {
-            totalAllocatedSize = getUsedBytes(pool);
-
-            if (templateForVmCreation != null) {
-                VMTemplateStoragePoolVO templatePoolVO = _templatePoolDao.findByPoolTemplate(pool.getId(), templateForVmCreation.getId(), null);
-                if (templatePoolVO == null) {
-                    // template is not installed in the pool, consider the template size for allocation
-                    long templateForVmCreationSize = templateForVmCreation.getSize() != null ? templateForVmCreation.getSize() : 0;
-                    totalAllocatedSize += templateForVmCreationSize;
-                }
-            }
-
-            return totalAllocatedSize;
+            return getUsedBytes(pool);
         } else {
-            // Get size for all the non-destroyed volumes.
             Pair<Long, Long> sizes = _volumeDao.getNonDestroyedCountAndTotalByPool(pool.getId());
 
             totalAllocatedSize = sizes.second() + sizes.first() * _extraBytesPerVolume;
         }
 
-        // Get size for VM Snapshots.
         totalAllocatedSize += _volumeDao.getVMSnapshotSizeByPool(pool.getId());
 
         boolean tmpInstalled = false;
-        // Iterate through all templates on this storage pool.
         List<VMTemplateStoragePoolVO> templatePoolVOs = _templatePoolDao.listByPoolId(pool.getId());
 
         for (VMTemplateStoragePoolVO templatePoolVO : templatePoolVOs) {
@@ -739,7 +723,7 @@ public class CapacityManagerImpl extends ManagerBase implements CapacityManager,
                 String vmDetailCpu = vmDetails.get(VmDetailConstants.CPU_OVER_COMMIT_RATIO);
                 String vmDetailRam = vmDetails.get(VmDetailConstants.MEMORY_OVER_COMMIT_RATIO);
                 if (vmDetailCpu != null) {
-                    //if vmDetail_cpu is not null it means it is running in a overcommited cluster.
+                    //if vmDetail_cpu is not null it means it is running in a overcommitted cluster.
                     cpuOvercommitRatio = Float.parseFloat(vmDetailCpu);
                 }
                 if (vmDetailRam != null) {
