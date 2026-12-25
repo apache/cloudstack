@@ -3487,6 +3487,12 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         return response;
     }
 
+    private void setNodeGroupLabelsAndTaints(final KubernetesClusterNodeGroupVO nodeGroup, final String labels, final String taints) {
+        nodeGroup.setLabels(labels);
+        nodeGroup.setTaints(taints);
+        kubernetesClusterNodeGroupDao.update(nodeGroup.getId(), nodeGroup);
+    }
+
     private boolean isAutoscalingEnabledAfterUpdate(final KubernetesClusterNodeGroupVO nodeGroup, final UpdateKubernetesClusterNodeGroupCmd cmd) {
         return cmd.isAutoscalingEnabled() != null ? cmd.isAutoscalingEnabled() : nodeGroup.isAutoscalingEnabled();
     }
@@ -3556,11 +3562,14 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             KubernetesClusterNodeGroupWorker worker = updateAutoscaling ? createNodeGroupAutoscalerWorker(kubernetesCluster, nodeGroup) :
                     createNodeGroupWorker(kubernetesCluster, nodeGroup);
             if (updateLabels || updateTaints) {
-                nodeGroup.setLabels(updateLabels ? newLabels : oldLabels);
-                nodeGroup.setTaints(updateTaints ? newTaints : oldTaints);
-                kubernetesClusterNodeGroupDao.update(nodeGroup.getId(), nodeGroup);
-                // Nodes added later are registered with the new labels and taints, apply them to the existing nodes too
-                worker.updateNodeGroupLabelsAndTaints(oldLabels, oldTaints);
+                setNodeGroupLabelsAndTaints(nodeGroup, updateLabels ? newLabels : oldLabels, updateTaints ? newTaints : oldTaints);
+                try {
+                    // Nodes added later are registered with the new labels and taints, apply them to the existing nodes too
+                    worker.updateNodeGroupLabelsAndTaints(oldLabels, oldTaints);
+                } catch (CloudRuntimeException e) {
+                    setNodeGroupLabelsAndTaints(nodeGroup, oldLabels, oldTaints);
+                    throw e;
+                }
             }
             if (updateAutoscaling) {
                 setNodeGroupAutoscaling(nodeGroup, isAutoscalingEnabledAfterUpdate(nodeGroup, cmd),
@@ -3704,6 +3713,12 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         return response;
     }
 
+    private void setNodeLabelsAndTaints(final KubernetesClusterVmMapVO vmMap, final String labels, final String taints) {
+        vmMap.setLabels(labels);
+        vmMap.setTaints(taints);
+        kubernetesClusterVmMapDao.update(vmMap.getId(), vmMap);
+    }
+
     @Override
     @ActionEvent(eventType = KubernetesClusterEventTypes.EVENT_KUBERNETES_CLUSTER_NODE_UPDATE,
             eventDescription = "updating Kubernetes cluster node", async = true)
@@ -3711,7 +3726,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         if (!KubernetesServiceEnabled.value()) {
             logAndThrow(Level.ERROR, "Kubernetes Service plugin is disabled");
         }
-        final KubernetesClusterVmMapVO vmMap = cmd.getId() == null ? null : kubernetesClusterVmMapDao.findByVmId(cmd.getId());
+        KubernetesClusterVmMapVO vmMap = cmd.getId() == null ? null : kubernetesClusterVmMapDao.findByVmId(cmd.getId());
         if (vmMap == null || vmMap.getNodeGroupId() == null) {
             throw new InvalidParameterValueException("The instance is not a node of a node group of a Kubernetes cluster");
         }
@@ -3728,34 +3743,41 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         if (!updateLabels && !updateTaints) {
             throw new InvalidParameterValueException("Nothing to update, labels or taints must be passed");
         }
-        String labels = vmMap.getLabels();
-        if (updateLabels) {
-            labels = cmd.isCleanupLabels() ? null :
-                    KubernetesClusterNodeGroupUtil.labelsToString(KubernetesClusterNodeGroupUtil.getLabelsFromApiMap(cmd.getLabels()));
-        }
-        String taints = vmMap.getTaints();
+        final String newLabels = updateLabels && !cmd.isCleanupLabels() ?
+                KubernetesClusterNodeGroupUtil.labelsToString(KubernetesClusterNodeGroupUtil.getLabelsFromApiMap(cmd.getLabels())) : null;
+        String newTaints = null;
         if (updateTaints) {
             List<KubernetesClusterNodeGroupUtil.Taint> taintList = cmd.isCleanupTaints() ? Collections.emptyList() :
                     KubernetesClusterNodeGroupUtil.getTaintsFromApiMap(cmd.getTaints());
             validateNodeGroupTaints(nodeGroup.isDefault(), taintList);
-            taints = KubernetesClusterNodeGroupUtil.taintsToString(taintList);
+            newTaints = KubernetesClusterNodeGroupUtil.taintsToString(taintList);
         }
 
-        final String oldLabels = vmMap.getLabels();
-        final String oldTaints = vmMap.getTaints();
-        nodeGroup = startNodeGroupOperation(kubernetesCluster.getId(), nodeGroup, KubernetesClusterNodeGroup.State.Updating, false,
-                (cluster, group) -> null);
+        final long vmMapId = vmMap.getId();
+        nodeGroup = startNodeGroupOperation(kubernetesCluster.getId(), nodeGroup, KubernetesClusterNodeGroup.State.Updating, false, (cluster, group) -> {
+            if (kubernetesClusterVmMapDao.findById(vmMapId) == null) {
+                throw new InvalidParameterValueException(String.format("The instance is not a node of node group %s anymore", group.getName()));
+            }
+            return null;
+        });
         boolean success = false;
         try {
-            vmMap.setLabels(labels);
-            vmMap.setTaints(taints);
-            kubernetesClusterVmMapDao.update(vmMap.getId(), vmMap);
-            createNodeGroupWorker(kubernetesCluster, nodeGroup).updateNodeLabelsAndTaints(vmMap, oldLabels, oldTaints);
+            // The labels and taints may have been changed by another operation before this one started
+            vmMap = kubernetesClusterVmMapDao.findById(vmMapId);
+            final String oldLabels = vmMap.getLabels();
+            final String oldTaints = vmMap.getTaints();
+            setNodeLabelsAndTaints(vmMap, updateLabels ? newLabels : oldLabels, updateTaints ? newTaints : oldTaints);
+            try {
+                createNodeGroupWorker(kubernetesCluster, nodeGroup).updateNodeLabelsAndTaints(vmMap, oldLabels, oldTaints);
+            } catch (CloudRuntimeException e) {
+                setNodeLabelsAndTaints(vmMap, oldLabels, oldTaints);
+                throw e;
+            }
             success = true;
         } finally {
             finishNodeGroupOperation(kubernetesCluster.getId(), nodeGroup.getId(), success);
         }
-        return createKubernetesClusterNodeResponse(kubernetesClusterVmMapDao.findById(vmMap.getId()), nodeGroup);
+        return createKubernetesClusterNodeResponse(kubernetesClusterVmMapDao.findById(vmMapId), nodeGroup);
     }
 
     @Override

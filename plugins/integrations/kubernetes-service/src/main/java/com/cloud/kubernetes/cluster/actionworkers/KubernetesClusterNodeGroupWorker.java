@@ -358,8 +358,8 @@ public class KubernetesClusterNodeGroupWorker extends KubernetesClusterScaleWork
      * Brings the labels and taints of a node from the old ones to the new ones, both being the merge of the labels and
      * taints of the node group with the labels and taints of the node. The node group label is (re)applied too
      */
-    private void applyNodeLabelsAndTaints(final KubernetesClusterVmMapVO vmMap, final String oldLabels, final String newLabels,
-                                          final String oldTaints, final String newTaints) throws CloudRuntimeException {
+    protected void applyNodeLabelsAndTaints(final KubernetesClusterVmMapVO vmMap, final String oldLabels, final String newLabels,
+                                            final String oldTaints, final String newTaints) throws CloudRuntimeException {
         UserVmVO userVM = userVmDao.findById(vmMap.getVmId());
         if (userVM == null) {
             return;
@@ -383,8 +383,23 @@ public class KubernetesClusterNodeGroupWorker extends KubernetesClusterScaleWork
     }
 
     /**
+     * Brings a node back to its labels and taints before a failed update. The failure to do so is only logged as the
+     * update already failed
+     */
+    private void revertNodeLabelsAndTaints(final KubernetesClusterVmMapVO vmMap, final String oldLabels, final String newLabels,
+                                           final String oldTaints, final String newTaints) {
+        try {
+            applyNodeLabelsAndTaints(vmMap, newLabels, oldLabels, newTaints, oldTaints);
+        } catch (CloudRuntimeException e) {
+            logger.warn("Failed to revert the labels and taints of the node with VM ID {} in node group {} of Kubernetes cluster {}",
+                    vmMap.getVmId(), nodeGroup, kubernetesCluster, e);
+        }
+    }
+
+    /**
      * Applies the labels and taints of the node group, merged with the labels and taints of each node, as well as the
-     * node group label to the existing nodes of the node group
+     * node group label to the existing nodes of the node group. When it fails for a node, the nodes already updated are
+     * brought back to the labels and taints before the update
      * @param oldLabels labels of the node group before the update, removed from the nodes when not present anymore
      * @param oldTaints taints of the node group before the update, removed from the nodes when not present anymore
      */
@@ -395,12 +410,28 @@ public class KubernetesClusterNodeGroupWorker extends KubernetesClusterScaleWork
             return true;
         }
         initClusterServerIpSshPort();
-        for (KubernetesClusterVmMapVO vmMap : vmMaps) {
-            applyNodeLabelsAndTaints(vmMap,
-                    KubernetesClusterNodeGroupUtil.mergeLabels(oldLabels, vmMap.getLabels()),
-                    KubernetesClusterNodeGroupUtil.mergeLabels(nodeGroup.getLabels(), vmMap.getLabels()),
-                    KubernetesClusterNodeGroupUtil.mergeTaints(oldTaints, vmMap.getTaints()),
-                    KubernetesClusterNodeGroupUtil.mergeTaints(nodeGroup.getTaints(), vmMap.getTaints()));
+        final String newLabels = nodeGroup.getLabels();
+        final String newTaints = nodeGroup.getTaints();
+        List<KubernetesClusterVmMapVO> updatedVmMaps = new ArrayList<>();
+        try {
+            for (KubernetesClusterVmMapVO vmMap : vmMaps) {
+                // Some of the changes may be applied to the node when it fails
+                updatedVmMaps.add(vmMap);
+                applyNodeLabelsAndTaints(vmMap,
+                        KubernetesClusterNodeGroupUtil.mergeLabels(oldLabels, vmMap.getLabels()),
+                        KubernetesClusterNodeGroupUtil.mergeLabels(newLabels, vmMap.getLabels()),
+                        KubernetesClusterNodeGroupUtil.mergeTaints(oldTaints, vmMap.getTaints()),
+                        KubernetesClusterNodeGroupUtil.mergeTaints(newTaints, vmMap.getTaints()));
+            }
+        } catch (CloudRuntimeException e) {
+            for (KubernetesClusterVmMapVO vmMap : updatedVmMaps) {
+                revertNodeLabelsAndTaints(vmMap,
+                        KubernetesClusterNodeGroupUtil.mergeLabels(oldLabels, vmMap.getLabels()),
+                        KubernetesClusterNodeGroupUtil.mergeLabels(newLabels, vmMap.getLabels()),
+                        KubernetesClusterNodeGroupUtil.mergeTaints(oldTaints, vmMap.getTaints()),
+                        KubernetesClusterNodeGroupUtil.mergeTaints(newTaints, vmMap.getTaints()));
+            }
+            throw e;
         }
         return true;
     }
@@ -415,11 +446,16 @@ public class KubernetesClusterNodeGroupWorker extends KubernetesClusterScaleWork
                                              final String oldNodeTaints) throws CloudRuntimeException {
         init();
         initClusterServerIpSshPort();
-        applyNodeLabelsAndTaints(vmMap,
-                KubernetesClusterNodeGroupUtil.mergeLabels(nodeGroup.getLabels(), oldNodeLabels),
-                KubernetesClusterNodeGroupUtil.mergeLabels(nodeGroup.getLabels(), vmMap.getLabels()),
-                KubernetesClusterNodeGroupUtil.mergeTaints(nodeGroup.getTaints(), oldNodeTaints),
-                KubernetesClusterNodeGroupUtil.mergeTaints(nodeGroup.getTaints(), vmMap.getTaints()));
+        final String oldLabels = KubernetesClusterNodeGroupUtil.mergeLabels(nodeGroup.getLabels(), oldNodeLabels);
+        final String newLabels = KubernetesClusterNodeGroupUtil.mergeLabels(nodeGroup.getLabels(), vmMap.getLabels());
+        final String oldTaints = KubernetesClusterNodeGroupUtil.mergeTaints(nodeGroup.getTaints(), oldNodeTaints);
+        final String newTaints = KubernetesClusterNodeGroupUtil.mergeTaints(nodeGroup.getTaints(), vmMap.getTaints());
+        try {
+            applyNodeLabelsAndTaints(vmMap, oldLabels, newLabels, oldTaints, newTaints);
+        } catch (CloudRuntimeException e) {
+            revertNodeLabelsAndTaints(vmMap, oldLabels, newLabels, oldTaints, newTaints);
+            throw e;
+        }
         return true;
     }
 
