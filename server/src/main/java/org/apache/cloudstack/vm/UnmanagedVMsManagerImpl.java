@@ -2066,12 +2066,12 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
         List<StoragePoolVO> candidatePools = getImplicitForceConvertToPoolStoragePools(destinationCluster, useVddk);
         if (candidatePools.isEmpty()) {
-            logFailureAndThrowException(String.format("The parameter forceconverttopool is set to true, but no suitable primary storage pool was found in cluster %s",
-                    destinationCluster.getName()));
+            logFailureAndThrowException("vm.import.convert.force.pool.none.suitable",
+                    Map.of("cluster", destinationCluster));
         }
         if (candidatePools.size() > 1) {
-            logFailureAndThrowException(String.format("The parameter forceconverttopool is set to true, but multiple suitable primary storage pools were found in cluster %s. Please provide convertinstancepoolid.",
-                    destinationCluster.getName()));
+            logFailureAndThrowException("vm.import.convert.force.pool.multiple.suitable",
+                    Map.of("cluster", destinationCluster));
         }
 
         StoragePoolVO implicitPool = candidatePools.get(0);
