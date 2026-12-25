@@ -196,19 +196,19 @@ public class KubernetesClusterNodeGroupWorker extends KubernetesClusterScaleWork
 
     /**
      * Grants the owner of the cluster the permission to deploy the node group nodes from the default CKS template,
-     * which is owned by the system. The permission is revoked by the last node group operation of the cluster using it
+     * which is owned by the system. The permission is revoked by the last node group operation of the owner using it
      * @return whether the template of the node group requires the permission, to be released after the scale up
      */
     private boolean grantTemplateLaunchPermissionIfNeeded() {
         if (owner == null || nodeGroup.getTemplateId() != kubernetesCluster.getTemplateId()) {
             return false;
         }
-        manager.grantNodeGroupTemplateLaunchPermission(kubernetesCluster.getId(), nodeGroup.getTemplateId(), owner.getId());
+        manager.grantNodeGroupTemplateLaunchPermission(nodeGroup.getId(), nodeGroup.getTemplateId(), owner.getId());
         return true;
     }
 
     private void revokeTemplateLaunchPermission() {
-        manager.revokeNodeGroupTemplateLaunchPermission(kubernetesCluster.getId(), nodeGroup.getId(), nodeGroup.getTemplateId(), owner.getId());
+        manager.revokeNodeGroupTemplateLaunchPermission(nodeGroup.getId(), nodeGroup.getTemplateId(), owner.getId());
     }
 
     /**

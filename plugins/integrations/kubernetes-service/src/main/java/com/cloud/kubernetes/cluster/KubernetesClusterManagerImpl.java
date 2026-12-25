@@ -339,7 +339,6 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     public static final String NETWORK_RULES_LOCK = "NetworkRules";
     public static final String AUTOSCALER_LOCK = "Autoscaler";
     protected static final int KUBERNETES_CLUSTER_LOCK_TIMEOUT = 600;
-    protected static final String NODE_GROUP_TEMPLATE_LAUNCH_PERMISSION_DETAIL = "nodeGroupTemplateLaunchPermission";
     // Set by the database upgrade for the clusters whose existing worker nodes do not have the node group label yet
     protected static final String DEFAULT_NODE_GROUP_LABEL_PENDING_DETAIL = "defaultNodeGroupLabelPending";
 
@@ -2897,10 +2896,14 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
      * Runs the action holding the given lock of the Kubernetes cluster, shared by all the management servers
      */
     public <T> T executeWithKubernetesClusterLock(final long clusterId, final String purpose, final Supplier<T> action) {
-        GlobalLock lock = GlobalLock.getInternLock(String.format("KubernetesCluster.%s.%d", purpose, clusterId));
+        return executeWithLock(String.format("KubernetesCluster.%s.%d", purpose, clusterId), action);
+    }
+
+    protected <T> T executeWithLock(final String name, final Supplier<T> action) {
+        GlobalLock lock = GlobalLock.getInternLock(name);
         try {
             if (!lock.lock(KUBERNETES_CLUSTER_LOCK_TIMEOUT)) {
-                throw new CloudRuntimeException(String.format("Unable to acquire the %s lock of the Kubernetes cluster with ID %d", purpose, clusterId));
+                throw new CloudRuntimeException(String.format("Unable to acquire the lock %s", name));
             }
             try {
                 return action.get();
@@ -3062,28 +3065,55 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         });
     }
 
+    private static String getTemplateLaunchPermissionLock(final long templateId, final long accountId) {
+        return String.format("KubernetesCluster.TemplateLaunchPermission.%d.%d", templateId, accountId);
+    }
+
+    /**
+     * @return whether an operation on another node group, of any cluster of the account, relies on the launch permission
+     * granted to the account for the template
+     */
+    private boolean isTemplateLaunchPermissionHeldByOthers(final long nodeGroupId, final long templateId, final long accountId) {
+        return kubernetesClusterNodeGroupDao.listByStates(KubernetesClusterNodeGroup.State.Scaling).stream()
+                .filter(group -> group.getId() != nodeGroupId && group.isTemplatePermissionHeld() && group.getTemplateId() == templateId)
+                .map(group -> kubernetesClusterDao.findById(group.getClusterId()))
+                .anyMatch(cluster -> cluster != null && cluster.getAccountId() == accountId);
+    }
+
+    private void setTemplatePermissionHeld(final KubernetesClusterNodeGroupVO nodeGroup, final boolean held) {
+        nodeGroup.setTemplatePermissionHeld(held);
+        kubernetesClusterNodeGroupDao.update(nodeGroup.getId(), nodeGroup);
+    }
+
     /**
      * Grants the owner of the cluster the permission to deploy nodes from the default CKS template, which is owned
-     * by the system. The permission is revoked by the last node group operation of the cluster using it
+     * by the system. The permission is shared by the operations on the node groups of all the clusters of the owner and
+     * revoked by the last one of them. A permission which was not granted by these operations is never revoked
      */
-    public void grantNodeGroupTemplateLaunchPermission(final long clusterId, final long templateId, final long accountId) {
-        executeWithKubernetesClusterLock(clusterId, NODE_GROUPS_LOCK, () -> {
-            if (launchPermissionDao.findByTemplateAndAccount(templateId, accountId) == null) {
+    public void grantNodeGroupTemplateLaunchPermission(final long nodeGroupId, final long templateId, final long accountId) {
+        executeWithLock(getTemplateLaunchPermissionLock(templateId, accountId), () -> {
+            boolean granted = launchPermissionDao.findByTemplateAndAccount(templateId, accountId) != null;
+            if (!granted) {
                 launchPermissionDao.persist(new LaunchPermissionVO(templateId, accountId));
-                kubernetesClusterDetailsDao.addDetail(clusterId, NODE_GROUP_TEMPLATE_LAUNCH_PERMISSION_DETAIL, String.valueOf(templateId), false);
+            }
+            if (!granted || isTemplateLaunchPermissionHeldByOthers(nodeGroupId, templateId, accountId)) {
+                setTemplatePermissionHeld(kubernetesClusterNodeGroupDao.findById(nodeGroupId), true);
             }
             return null;
         });
     }
 
-    public void revokeNodeGroupTemplateLaunchPermission(final long clusterId, final long nodeGroupId, final long templateId, final long accountId) {
-        executeWithKubernetesClusterLock(clusterId, NODE_GROUPS_LOCK, () -> {
-            boolean otherNodeGroupsScaling = kubernetesClusterNodeGroupDao.listByClusterId(clusterId).stream()
-                    .anyMatch(nodeGroup -> nodeGroup.getId() != nodeGroupId && KubernetesClusterNodeGroup.State.Scaling.equals(nodeGroup.getState()));
-            if (!otherNodeGroupsScaling && kubernetesClusterDetailsDao.findDetail(clusterId, NODE_GROUP_TEMPLATE_LAUNCH_PERMISSION_DETAIL) != null) {
-                launchPermissionDao.removePermissions(templateId, Collections.singletonList(accountId));
-                kubernetesClusterDetailsDao.removeDetail(clusterId, NODE_GROUP_TEMPLATE_LAUNCH_PERMISSION_DETAIL);
+    public void revokeNodeGroupTemplateLaunchPermission(final long nodeGroupId, final long templateId, final long accountId) {
+        executeWithLock(getTemplateLaunchPermissionLock(templateId, accountId), () -> {
+            KubernetesClusterNodeGroupVO nodeGroup = kubernetesClusterNodeGroupDao.findById(nodeGroupId);
+            if (nodeGroup == null || !nodeGroup.isTemplatePermissionHeld()) {
+                return null;
             }
+            if (!isTemplateLaunchPermissionHeldByOthers(nodeGroupId, templateId, accountId)) {
+                launchPermissionDao.removePermissions(templateId, Collections.singletonList(accountId));
+
+            }
+            setTemplatePermissionHeld(nodeGroup, false);
             return null;
         });
     }
@@ -3174,6 +3204,9 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         try {
             KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(nodeGroup.getClusterId());
             if (kubernetesCluster != null) {
+                if (nodeGroup.isTemplatePermissionHeld()) {
+                    revokeNodeGroupTemplateLaunchPermission(nodeGroup.getId(), nodeGroup.getTemplateId(), kubernetesCluster.getAccountId());
+                }
                 syncNodeGroupEntries(nodeGroup.getClusterId(), nodeGroup.getId(), null);
             }
         } catch (CloudRuntimeException e) {

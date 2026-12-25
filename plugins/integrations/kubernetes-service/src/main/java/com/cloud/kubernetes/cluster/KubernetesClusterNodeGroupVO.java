@@ -89,6 +89,9 @@ public class KubernetesClusterNodeGroupVO implements KubernetesClusterNodeGroup 
     @Column(name = "mgmt_server_id")
     private Long managementServerId;
 
+    @Column(name = "template_permission_held")
+    private boolean templatePermissionHeld;
+
     @Column(name = GenericDao.CREATED_COLUMN)
     private Date created;
 
@@ -265,6 +268,18 @@ public class KubernetesClusterNodeGroupVO implements KubernetesClusterNodeGroup 
 
     public void setManagementServerId(Long managementServerId) {
         this.managementServerId = managementServerId;
+    }
+
+    /**
+     * @return whether the operation in progress relies on the launch permission granted to the owner of the cluster
+     * for the template of the node group
+     */
+    public boolean isTemplatePermissionHeld() {
+        return templatePermissionHeld;
+    }
+
+    public void setTemplatePermissionHeld(boolean templatePermissionHeld) {
+        this.templatePermissionHeld = templatePermissionHeld;
     }
 
     @Override
