@@ -774,6 +774,10 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
             throw new CloudRuntimeException("VM has not backup offering configured, cannot create backup before assigning it to a backup offering");
         }
 
+        if (isVmDestroyedOrExpunging(vm)) {
+            throw new CloudRuntimeException(String.format("Cannot create backup as the Instance [%s] is in [%s] state", vm.getUuid(), vm.getState()));
+        }
+
         final BackupOffering offering = backupOfferingDao.findById(vm.getBackupOfferingId());
         if (offering == null) {
             throw new CloudRuntimeException("VM backup offering not found");
@@ -1874,6 +1878,11 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
                 continue;
             }
 
+            if (isVmDestroyedOrExpunging(vm)) {
+                logger.debug("Skip scheduled backup for Instance ({}) as its state is [{}].", vm, vm.getState());
+                continue;
+            }
+
             final BackupOffering offering = backupOfferingDao.findById(vm.getBackupOfferingId());
             if (offering == null || !offering.isUserDrivenBackupAllowed()) {
                 continue;
@@ -1969,6 +1978,15 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
             throw new CloudRuntimeException(String.format("Can't find any VM with ID: [%s].", vmId));
         }
         return vm;
+    }
+
+    /**
+     * Returns whether the VM is already destroyed or being expunged and therefore
+     * must not have new backups scheduled or created.
+     */
+    private boolean isVmDestroyedOrExpunging(final VirtualMachine vm) {
+        return vm != null && (VirtualMachine.State.Destroyed.equals(vm.getState())
+                || VirtualMachine.State.Expunging.equals(vm.getState()));
     }
 
     ////////////////////////////////////////////////////
