@@ -16,10 +16,18 @@
 // under the License.
 package com.cloud.kubernetes.cluster.actionworkers;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.cloudstack.api.ApiConstants;
+import org.apache.commons.io.FileUtils;
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -129,5 +137,89 @@ public class KubernetesClusterActionWorkerTest {
         Mockito.when(ipAddressDao.findByUuid(uuid)).thenReturn(address);
         IpAddress result = actionWorker.getVpcTierKubernetesPublicIp(mockNetworkForGetVpcTierKubernetesPublicIpTest());
         Assert.assertNotNull(result);
+    }
+
+    @Test
+    public void testUpdateKubeConfigWithRegistryDetailsRunsSetupAfterContainerdConfig() throws IOException {
+        Mockito.when(kubernetesClusterDetailsDao.listDetails(DEFAULT_ID)).thenReturn(Arrays.asList(
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_USER_NAME, "user", true),
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_PASSWORD, "pass", false),
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_URL, "http://registry.example:5000", true)));
+        for (String template : Arrays.asList("k8s-node.yml", "k8s-control-node.yml", "k8s-control-node-add.yml")) {
+            String config = actionWorker.updateKubeConfigWithRegistryDetails(actionWorker.readResourceFile("conf/" + template));
+            Assert.assertTrue(template, config.contains("  - sed -i 's/SystemdCgroup = false/SystemdCgroup = true/g' /etc/containerd/config.toml\n" +
+                    "  - bash -x /opt/bin/setup-containerd\n"));
+            Assert.assertTrue(template, config.contains("url='http://registry.example:5000'"));
+            Assert.assertTrue(template, config.contains("\"dXNlcjpwYXNz\" >> \"$config_new\""));
+        }
+    }
+
+    private static String getSetupContainerdScript(String config) {
+        int start = config.indexOf("\n", config.indexOf("    content: |", config.indexOf("  - path: /opt/bin/setup-containerd"))) + 1;
+        StringBuilder script = new StringBuilder();
+        for (String line : config.substring(start).split("\n", -1)) {
+            if (!line.isEmpty() && !line.startsWith("      ")) {
+                break;
+            }
+            script.append(line.isEmpty() ? "" : line.substring(6)).append("\n");
+        }
+        return script.toString();
+    }
+
+    private static void runScript(File script, File dir) throws IOException, InterruptedException {
+        ProcessBuilder builder = new ProcessBuilder("bash", "-e", script.getPath()).redirectErrorStream(true);
+        builder.environment().put("PATH", new File(dir, "bin").getPath() + File.pathSeparator + System.getenv("PATH"));
+        Process process = builder.start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        Assert.assertTrue(output, process.waitFor(60, TimeUnit.SECONDS));
+        Assert.assertEquals(output, 0, process.exitValue());
+    }
+
+    @Test
+    public void testSetupContainerdReplacesExistingRegistryAuth() throws IOException, InterruptedException {
+        Assume.assumeTrue(new File("/bin/bash").canExecute());
+        Mockito.when(kubernetesClusterDetailsDao.listDetails(DEFAULT_ID)).thenReturn(Arrays.asList(
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_USER_NAME, "user", true),
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_PASSWORD, "pass", false),
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_URL, "http://registry.example:5000", true)));
+        String v2 = "version = 2\n\n[plugins]\n  [plugins.\"io.containerd.grpc.v1.cri\"]\n    [plugins.\"io.containerd.grpc.v1.cri\".registry]\n      config_path = \"\"\n\n" +
+                "[plugins.\"io.containerd.grpc.v1.cri\".registry.configs.\"registry.example:5000\".auth]\n  username = \"old-user\"\n  password = \"old-pass\"\n\n" +
+                "[plugins.\"io.containerd.grpc.v1.cri\".registry.configs.\"registry.example:5000\".tls]\n  insecure_skip_verify = true\n";
+        String v3 = "version = 3\n\n[plugins]\n  [plugins.'io.containerd.cri.v1.images']\n    [plugins.'io.containerd.cri.v1.images'.registry]\n      config_path = ''\n\n" +
+                "[plugins.'io.containerd.cri.v1.images'.registry.configs.'registry.example:5000'.auth]\n  auth = \"b2xkLXVzZXI6b2xkLXBhc3M=\"\n\n" +
+                "[plugins.'io.containerd.cri.v1.images'.registry.configs.'registry.example:5000'.tls]\n  insecure_skip_verify = true\n";
+        String v2Auth = "[plugins.\"io.containerd.grpc.v1.cri\".registry.configs.\"registry.example:5000\".auth]\n  auth = \"dXNlcjpwYXNz\"\n";
+        String v3Auth = "[plugins.'io.containerd.cri.v1.images'.registry.configs.'registry.example:5000'.auth]\n  auth = \"dXNlcjpwYXNz\"\n";
+        for (String template : Arrays.asList("k8s-node.yml", "k8s-control-node.yml", "k8s-control-node-add.yml")) {
+            String script = getSetupContainerdScript(actionWorker.updateKubeConfigWithRegistryDetails(actionWorker.readResourceFile("conf/" + template)));
+            for (String[] existing : new String[][] {{v2, v2Auth}, {v3, v3Auth}}) {
+                File dir = Files.createTempDirectory("setup-containerd").toFile();
+                try {
+                    File bin = new File(dir, "bin");
+                    Assert.assertTrue(bin.mkdir());
+                    File systemctl = new File(bin, "systemctl");
+                    Files.writeString(systemctl.toPath(), "#!/bin/sh\nexit 0\n");
+                    Assert.assertTrue(systemctl.setExecutable(true));
+                    File config = new File(dir, "config.toml");
+                    Files.writeString(config.toPath(), existing[0]);
+                    File scriptFile = new File(dir, "setup-containerd");
+                    Files.writeString(scriptFile.toPath(), script.replace("/etc/containerd", dir.getPath()));
+
+                    runScript(scriptFile, dir);
+                    runScript(scriptFile, dir);
+
+                    String result = Files.readString(config.toPath());
+                    Assert.assertFalse(template + "\n" + result, result.contains("old-"));
+                    Assert.assertFalse(template + "\n" + result, result.contains("b2xkLXVzZXI6b2xkLXBhc3M="));
+                    Assert.assertEquals(template + "\n" + result, result.indexOf(".auth]"), result.lastIndexOf(".auth]"));
+                    Assert.assertTrue(template + "\n" + result, result.endsWith(existing[1]));
+                    Assert.assertTrue(template + "\n" + result, result.contains("registry.example:5000'.tls]\n  insecure_skip_verify = true\n")
+                            || result.contains("registry.example:5000\".tls]\n  insecure_skip_verify = true\n"));
+                    Assert.assertTrue(template + "\n" + result, result.contains("config_path = \"" + dir.getPath() + "/certs.d\""));
+                } finally {
+                    FileUtils.deleteQuietly(dir);
+                }
+            }
+        }
     }
 }

@@ -117,7 +117,7 @@ if [ -d "$BINARIES_DIR" ]; then
   PAUSE_IMAGE=`ctr -n k8s.io images ls -q | grep "pause" | sort | tail -n 1`
   echo $PAUSE_IMAGE
   if [ -n "$PAUSE_IMAGE" ]; then
-    sed -i "s|sandbox_image = .*|sandbox_image = \"$PAUSE_IMAGE\"|g" /etc/containerd/config.toml
+    sed -i -e "s|sandbox_image = .*|sandbox_image = \"$PAUSE_IMAGE\"|g" -e "s|^\(\s*\)sandbox = .*|\1sandbox = \"$PAUSE_IMAGE\"|" /etc/containerd/config.toml
   fi
 
   tar -f "${BINARIES_DIR}/cni/cni-plugins-"*64.tgz -C /opt/cni/bin -xz
