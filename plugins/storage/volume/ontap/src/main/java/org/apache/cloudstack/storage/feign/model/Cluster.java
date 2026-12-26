@@ -55,7 +55,6 @@ public class Cluster {
     @JsonIgnore
     private String platformType;
 
-
     public String getHealth() {
         return health;
     }

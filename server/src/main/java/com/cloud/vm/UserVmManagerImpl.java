@@ -25,8 +25,8 @@ import static com.cloud.storage.Volume.IOPS_LIMIT;
 import static com.cloud.utils.NumbersUtil.toHumanReadableSize;
 import static com.cloud.vm.VirtualMachineManager.Topics.VM_ACTION;
 import static com.cloud.vm.VirtualMachineManager.Topics.VM_LIFECYCLE_STATE;
-import static org.apache.cloudstack.api.ApiConstants.MAX_IOPS;
-import static org.apache.cloudstack.api.ApiConstants.MIN_IOPS;
+import static com.cloud.vm.VmDetailConstants.MAX_IOPS;
+import static com.cloud.vm.VmDetailConstants.MIN_IOPS;
 
 import java.io.IOException;
 import java.io.StringReader;
