@@ -170,8 +170,8 @@ public class AdaptiveDataStoreDriverImpl extends CloudStackPrimaryDataStoreDrive
 
     /*
      * For the given data object, return the path with current connection info.  If a snapshot
-     * object is passed, we will determine if a temporary volume is avialable for that
-     * snapshot object and return that conneciton info instead.
+     * object is passed, we will determine if a temporary volume is available for that
+     * snapshot object and return that connection info instead.
      */
     String getPath(DataObject data) {
         StoragePoolVO storagePool = _storagePoolDao.findById(data.getDataStore().getId());
@@ -232,7 +232,7 @@ public class AdaptiveDataStoreDriverImpl extends CloudStackPrimaryDataStoreDrive
                 DiskOfferingVO diskOffering = _diskOfferingDao.findById(volumeVO.getDiskOfferingId());
                 if (diskOffering.isUseLocalStorage()) {
                     throw new CloudRuntimeException(
-                            "Disk offering requires local storage but this storage provider does not suppport local storage.  Please contact the cloud adminstrator to have the disk offering configuration updated to avoid this conflict.");
+                            "Disk offering requires local storage but this storage provider does not support local storage.  Please contact the cloud administrator to have the disk offering configuration updated to avoid this conflict.");
                 }
                 inDiskOffering = new ProviderAdapterDiskOffering(diskOffering);
             }
@@ -298,7 +298,7 @@ public class AdaptiveDataStoreDriverImpl extends CloudStackPrimaryDataStoreDrive
             ProviderAdapterContext context = newManagedVolumeContext(dataObject);
             ProviderAdapterDataObject inData = newManagedDataObject(dataObject, storagePool);
             // skip adapter delete if neither external identifier is set.  Probably means the volume
-            // create failed before this chould be set
+            // create failed before this could be set
             if (!(inData.getExternalName() == null && inData.getExternalUuid() == null)) {
                 api.delete(context, inData);
             }

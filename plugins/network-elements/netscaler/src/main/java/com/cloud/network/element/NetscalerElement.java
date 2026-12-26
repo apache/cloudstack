@@ -231,7 +231,7 @@ IpDeployer, StaticNatServiceProvider, GslbServiceProvider {
                 .canProviderSupportServiceInNetwork(config.getId(), service, Network.Provider.Netscaler));
     }
 
-    private boolean isBasicZoneNetwok(Network config) {
+    private boolean isBasicZoneNetwork(Network config) {
         DataCenter zone = _dcDao.findById(config.getDataCenterId());
         return (zone.getNetworkType() == NetworkType.Basic && config.getGuestType() == Network.GuestType.Shared
                 && config.getTrafficType() == TrafficType.Guest);
@@ -247,7 +247,7 @@ IpDeployer, StaticNatServiceProvider, GslbServiceProvider {
         }
 
         if (_ntwkSrvcDao.canProviderSupportServiceInNetwork(guestConfig.getId(), Service.StaticNat,
-                Network.Provider.Netscaler) && !isBasicZoneNetwok(guestConfig)) {
+                Network.Provider.Netscaler) && !isBasicZoneNetwork(guestConfig)) {
             logger.error("NetScaler provider can not be Static Nat service provider for the network "
                     + guestConfig.getGuestType() + " and traffic type " + guestConfig.getTrafficType());
             return false;
@@ -343,7 +343,7 @@ IpDeployer, StaticNatServiceProvider, GslbServiceProvider {
             lbDeviceVO = getNetScalerControlCenterForNetwork(guestConfig);
             if (lbDeviceVO == null) {
                 logger.warn(
-                        "Network shutdwon requested on external load balancer element, which did not implement the network."
+                        "Network shutdown requested on external load balancer element, which did not implement the network."
                                 + " Either network implement failed half way through or already network shutdown is completed. So just returning.");
                 return true;
             }
@@ -436,7 +436,7 @@ IpDeployer, StaticNatServiceProvider, GslbServiceProvider {
             }
         } catch (InsufficientCapacityException capacityException) {
             // TODO: handle out of capacity exception gracefully in case of
-            // multple providers available
+            // multiple providers available
             return false;
         } catch (ConfigurationException e) {
             e.printStackTrace();
@@ -468,7 +468,7 @@ IpDeployer, StaticNatServiceProvider, GslbServiceProvider {
             return false;
         }
 
-        if (isBasicZoneNetwok(config)) {
+        if (isBasicZoneNetwork(config)) {
             return applyElasticLoadBalancerRules(config, rules);
         } else {
             return applyLoadBalancerRules(config, rules);
@@ -535,7 +535,7 @@ IpDeployer, StaticNatServiceProvider, GslbServiceProvider {
         method = new LbStickinessMethod(StickinessMethodType.AppCookieBased,
                 "This is app session based sticky method, can be used only for http");
         methodList.add(method);
-        method.addParam("name", true, "cookie name passed in http header by apllication to the client", false);
+        method.addParam("name", true, "cookie name passed in http header by application to the client", false);
 
         method = new LbStickinessMethod(StickinessMethodType.SourceBased,
                 "This is source based sticky method, can be used for any type of protocol.");
@@ -605,7 +605,7 @@ IpDeployer, StaticNatServiceProvider, GslbServiceProvider {
                     }
 
                     if (cmd.getSitePublicIp() == null || cmd.getSitePrivateIp() == null) {
-                        String msg = "Public and Privae IP needs to provided for NetScaler that will be GSLB provider";
+                        String msg = "Public and Private IP needs to provided for NetScaler that will be GSLB provider";
                         logger.debug(msg);
                         throw new InvalidParameterValueException(msg);
                     }
@@ -806,12 +806,12 @@ IpDeployer, StaticNatServiceProvider, GslbServiceProvider {
 
     @Override
     public List<ExternalLoadBalancerDeviceVO> listNetscalerLoadBalancers(ListNetscalerLoadBalancersCmd cmd) {
-        Long physcialNetworkId = cmd.getPhysicalNetworkId();
+        Long physicalNetworkId = cmd.getPhysicalNetworkId();
         Long lbDeviceId = cmd.getLoadBalancerDeviceId();
         PhysicalNetworkVO pNetwork = null;
         List<ExternalLoadBalancerDeviceVO> lbDevices = new ArrayList<ExternalLoadBalancerDeviceVO>();
 
-        if (physcialNetworkId == null && lbDeviceId == null) {
+        if (physicalNetworkId == null && lbDeviceId == null) {
             throw new InvalidParameterValueException(
                     "Either physical network Id or load balancer device Id must be specified");
         }
@@ -826,13 +826,13 @@ IpDeployer, StaticNatServiceProvider, GslbServiceProvider {
             return lbDevices;
         }
 
-        if (physcialNetworkId != null) {
-            pNetwork = _physicalNetworkDao.findById(physcialNetworkId);
+        if (physicalNetworkId != null) {
+            pNetwork = _physicalNetworkDao.findById(physicalNetworkId);
             if (pNetwork == null) {
                 throw new InvalidParameterValueException(
-                        "Could not find phyical network with ID: " + physcialNetworkId);
+                        "Could not find physical network with ID: " + physicalNetworkId);
             }
-            lbDevices = _lbDeviceDao.listByPhysicalNetworkAndProvider(physcialNetworkId, Provider.Netscaler.getName());
+            lbDevices = _lbDeviceDao.listByPhysicalNetworkAndProvider(physicalNetworkId, Provider.Netscaler.getName());
             return lbDevices;
         }
 
@@ -864,7 +864,7 @@ IpDeployer, StaticNatServiceProvider, GslbServiceProvider {
 
             if(_networkOfferingDao.isUsingServicePackage(result.getUuid()))
             {
-                throw new CloudRuntimeException("Network offering is using the service package. First delete the NeworkOffering and then delete ServicePackage");
+                throw new CloudRuntimeException("Network offering is using the service package. First delete the NetworkOffering and then delete ServicePackage");
             }
 
             flag = _netscalerServicePackageDao.remove(result.getId());
@@ -1097,7 +1097,7 @@ IpDeployer, StaticNatServiceProvider, GslbServiceProvider {
             try {
                 lbDeviceVO = allocateLoadBalancerForNetwork(network);
             } catch (Exception e) {
-                errMsg = "Could not allocate a NetSclaer load balancer for configuring elastic load balancer rules due to "
+                errMsg = "Could not allocate a NetScaler load balancer for configuring elastic load balancer rules due to "
                         + e.getMessage();
                 logger.error(errMsg);
                 throw new ResourceUnavailableException(errMsg, this.getClass(), 0);
@@ -1171,7 +1171,7 @@ IpDeployer, StaticNatServiceProvider, GslbServiceProvider {
                     try {
                         lbDevice = allocateLoadBalancerForNetwork(config);
                     } catch (Exception e) {
-                        errMsg = "Could not allocate a NetSclaer load balancer for configuring static NAT rules due to"
+                        errMsg = "Could not allocate a NetScaler load balancer for configuring static NAT rules due to"
                                 + e.getMessage();
                         logger.error(errMsg);
                         throw new ResourceUnavailableException(errMsg, this.getClass(), 0);
@@ -1322,7 +1322,7 @@ IpDeployer, StaticNatServiceProvider, GslbServiceProvider {
         if (canHandle(network, Service.Lb) && canHandleLbRules(lbrules)) {
             try {
 
-                if (isBasicZoneNetwok(network)) {
+                if (isBasicZoneNetwork(network)) {
                     return getElasticLBRulesHealthCheck(network, lbrules);
                 } else {
                     return getLBHealthChecks(network, lbrules);

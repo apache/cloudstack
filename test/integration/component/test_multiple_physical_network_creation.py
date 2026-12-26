@@ -147,7 +147,7 @@ class TestMultipleNetworkCreation(cloudstackTestCase):
         Try to add to traffic type Guest to each of the network
         Two physical networks are already created without tags
 
-        1. Try to add traffic type Guest to physcial network
+        1. Try to add traffic type Guest to physical network
         2. Ensure that it throws exception
         3. Now add the tags to the physical network
         4. Add traffic type Guest to the physical network and it should not throw exception
@@ -365,7 +365,7 @@ class TestMultipleNetworkCreation(cloudstackTestCase):
     def test_04_add_invalid_network_tags(self):
         """
         Try to add other traffic types like "Storage", "Public" and "Management"
-        It should throw exception as there are physcial networks existing with this tag
+        It should throw exception as there are physical networks existing with this tag
         :return:
         """
         try:

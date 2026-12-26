@@ -99,7 +99,7 @@ public class OpenDaylightControllerResourceManagerImpl implements OpenDaylightCo
         final Long physicalNetworkId = cmd.getPhysicalNetworkId();
         PhysicalNetworkVO physicalNetwork = physicalNetworkDao.findById(physicalNetworkId);
         if (physicalNetwork == null) {
-            throw new InvalidParameterValueException("Could not find phyical network with ID: " + physicalNetworkId);
+            throw new InvalidParameterValueException("Could not find physical network with ID: " + physicalNetworkId);
         }
         long zoneId = physicalNetwork.getDataCenterId();
 

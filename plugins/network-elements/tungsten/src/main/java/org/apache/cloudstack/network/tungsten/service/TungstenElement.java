@@ -253,7 +253,7 @@ public class TungstenElement extends AdapterBase
         method = new LbStickinessMethod(LbStickinessMethod.StickinessMethodType.AppCookieBased,
             "This is app session based sticky method, can be used only for http");
         methodList.add(method);
-        method.addParam("name", true, "cookie name passed in http header by apllication to the client", false);
+        method.addParam("name", true, "cookie name passed in http header by application to the client", false);
 
         method = new LbStickinessMethod(LbStickinessMethod.StickinessMethodType.SourceBased,
             "This is source based sticky method, can be used for any type of protocol.");

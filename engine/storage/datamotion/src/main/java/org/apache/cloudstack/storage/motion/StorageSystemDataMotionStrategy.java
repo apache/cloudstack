@@ -1965,7 +1965,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
             }
 
         } catch (Throwable e) {
-            logger.warn("Failed to clean up temporary volume created for copy from a snapshot, transction will not be failed but an adminstrator should clean this up: " + snapshotInfo.getUuid() + " - " + snapshotInfo.getPath(), e);
+            logger.warn("Failed to clean up temporary volume created for copy from a snapshot, transaction will not be failed but an administrator should clean this up: " + snapshotInfo.getUuid() + " - " + snapshotInfo.getPath(), e);
         }
     }
 
@@ -3319,7 +3319,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 _volumeService.revokeAccess(destVolumeInfo, hostVO, destVolumeInfo.getDataStore());
                 handleQualityOfServiceForVolumeMigration(destVolumeInfo, PrimaryDataStoreDriver.QualityOfServiceState.NO_MIGRATION);
             } catch (Throwable e) {
-                logger.warn("During cleanup post-migration and exception occured: " + e);
+                logger.warn("During cleanup post-migration and exception occurred: " + e);
                 if (logger.isDebugEnabled()) {
                     logger.debug("Exception during post-migration cleanup.", e);
                 }
