@@ -25,6 +25,7 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.MockitoAnnotations.initMocks;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -33,32 +34,60 @@ import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreDriver;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.StrategyPriority;
+import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
+import org.apache.cloudstack.engine.subsystem.api.storage.VolumeService;
+import org.apache.cloudstack.engine.subsystem.api.storage.ZoneScope;
+import org.apache.cloudstack.framework.async.AsyncCompletionCallback;
 import org.apache.cloudstack.storage.datastore.PrimaryDataStoreImpl;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.storage.image.store.ImageStoreImpl;
 import org.apache.cloudstack.storage.volume.VolumeObject;
+import org.apache.cloudstack.storage.volume.VolumeOnStorageTO;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.GetVolumesOnStorageAnswer;
+import com.cloud.agent.api.GetVolumesOnStorageCommand;
+import com.cloud.agent.api.MigrateAnswer;
 import com.cloud.agent.api.MigrateCommand;
+import com.cloud.agent.api.PrepareForMigrationAnswer;
+import com.cloud.agent.api.PrepareForMigrationCommand;
+import com.cloud.agent.api.to.VirtualMachineTO;
 import com.cloud.host.HostVO;
+import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.storage.DataStoreRole;
+import com.cloud.storage.GuestOSCategoryVO;
+import com.cloud.storage.GuestOSVO;
 import com.cloud.storage.ImageStore;
+import com.cloud.storage.MigrationOptions;
 import com.cloud.storage.ScopeType;
 import com.cloud.storage.Storage;
 import com.cloud.storage.Storage.StoragePoolType;
+import com.cloud.storage.VMTemplateStoragePoolVO;
+import com.cloud.storage.VMTemplateVO;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeVO;
+import com.cloud.storage.dao.GuestOSCategoryDao;
+import com.cloud.storage.dao.GuestOSDao;
+import com.cloud.storage.dao.SnapshotDao;
+import com.cloud.storage.dao.VMTemplateDao;
+import com.cloud.storage.dao.VMTemplatePoolDao;
 import com.cloud.storage.dao.VolumeDao;
+import com.cloud.utils.exception.CloudRuntimeException;
+import com.cloud.vm.VMInstanceVO;
+import com.cloud.vm.dao.VMInstanceDao;
 import java.util.AbstractMap;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -84,6 +113,24 @@ public class StorageSystemDataMotionStrategyTest {
     private PrimaryDataStoreDao primaryDataStoreDao;
     @Mock
     private VolumeDao volumeDaoMock;
+    @Mock
+    private AgentManager agentManager;
+    @Mock
+    private VMInstanceDao vmInstanceDao;
+    @Mock
+    private VMTemplateDao vmTemplateDao;
+    @Mock
+    private VMTemplatePoolDao vmTemplatePoolDao;
+    @Mock
+    private GuestOSDao guestOsDao;
+    @Mock
+    private GuestOSCategoryDao guestOsCategoryDao;
+    @Mock
+    private SnapshotDao snapshotDao;
+    @Mock
+    private VolumeService volumeService;
+    @Mock
+    private VolumeDataFactory _volumeDataFactory; // the strategy has two fields of this type, so the name has to match
 
     @Mock
     StoragePoolVO sourceStoragePoolVoMock, destinationStoragePoolVoMock;
@@ -403,5 +450,163 @@ public class StorageSystemDataMotionStrategyTest {
         strategy.deleteTemporaryVolumeCopyOfSnapshot(tempVolume);
 
         Mockito.verify(volumeDaoMock).remove(45L);
+    }
+
+    private GetVolumesOnStorageAnswer mockAnswerWithVolume(String backingFile) {
+        VolumeOnStorageTO volumeOnStorage = new VolumeOnStorageTO();
+        if (backingFile != null) {
+            volumeOnStorage.addDetail(VolumeOnStorageTO.Detail.BACKING_FILE, backingFile);
+        }
+        GetVolumesOnStorageAnswer answer = mock(GetVolumesOnStorageAnswer.class);
+        doReturn(true).when(answer).getResult();
+        doReturn(Collections.singletonList(volumeOnStorage)).when(answer).getVolumes();
+        return answer;
+    }
+
+    private boolean hasBackingFileOnSourceHost(StoragePoolType sourcePoolType, Answer answer) {
+        doReturn(sourcePoolType).when(sourceStoragePoolVoMock).getPoolType();
+        lenient().doReturn(answer).when(agentManager).easySend(Mockito.anyLong(), Mockito.any(GetVolumesOnStorageCommand.class));
+        return strategy.hasBackingFileOnSourceHost(mock(HostVO.class), mock(VolumeObject.class), sourceStoragePoolVoMock);
+    }
+
+    @Test
+    public void hasBackingFileOnSourceHostTestVolumeWithBackingFile() {
+        assertTrue(hasBackingFileOnSourceHost(StoragePoolType.NetworkFilesystem, mockAnswerWithVolume("/mnt/pool/template")));
+    }
+
+    @Test
+    public void hasBackingFileOnSourceHostTestVolumeWithoutBackingFile() {
+        assertFalse(hasBackingFileOnSourceHost(StoragePoolType.NetworkFilesystem, mockAnswerWithVolume(null)));
+    }
+
+    @Test
+    public void hasBackingFileOnSourceHostTestLocalAndSharedMountPointPoolsAreChecked() {
+        assertFalse(hasBackingFileOnSourceHost(StoragePoolType.Filesystem, mockAnswerWithVolume(null)));
+        assertFalse(hasBackingFileOnSourceHost(StoragePoolType.SharedMountPoint, mockAnswerWithVolume(null)));
+    }
+
+    @Test
+    public void hasBackingFileOnSourceHostTestPoolWithoutVolumeFilesIsNotChecked() {
+        assertTrue(hasBackingFileOnSourceHost(StoragePoolType.RBD, null));
+        Mockito.verify(agentManager, Mockito.never()).easySend(Mockito.anyLong(), Mockito.any());
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void hasBackingFileOnSourceHostTestNoAnswerFromHost() {
+        hasBackingFileOnSourceHost(StoragePoolType.NetworkFilesystem, null);
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void hasBackingFileOnSourceHostTestFailedAnswer() {
+        GetVolumesOnStorageAnswer answer = mock(GetVolumesOnStorageAnswer.class);
+        doReturn(false).when(answer).getResult();
+        hasBackingFileOnSourceHost(StoragePoolType.NetworkFilesystem, answer);
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void hasBackingFileOnSourceHostTestVolumeNotFoundOnHost() {
+        GetVolumesOnStorageAnswer answer = mock(GetVolumesOnStorageAnswer.class);
+        doReturn(true).when(answer).getResult();
+        doReturn(Collections.emptyList()).when(answer).getVolumes();
+        hasBackingFileOnSourceHost(StoragePoolType.NetworkFilesystem, answer);
+    }
+
+    /**
+     * Runs {@link StorageSystemDataMotionStrategy#copyAsync} for a volume whose template is cached on both NFS pools, with the given backing file reported by the source
+     * host. Returns the migration options set on the destination volume and the command sent to the source host.
+     */
+    private Map.Entry<MigrationOptions, MigrateCommand> migrateVolumeWithCachedTemplate(String backingFileOnSourceHost) throws Exception {
+        final long vmId = 1L, templateId = 2L, srcPoolId = 3L, destPoolId = 4L, srcVolumeId = 5L, destVolumeId = 6L, srcHostId = 7L, destHostId = 8L;
+
+        for (Map.Entry<Long, StoragePoolVO> pool : Map.of(srcPoolId, sourceStoragePoolVoMock, destPoolId, destinationStoragePoolVoMock).entrySet()) {
+            lenient().doReturn(pool.getKey()).when(pool.getValue()).getId();
+            doReturn(StoragePoolType.NetworkFilesystem).when(pool.getValue()).getPoolType();
+            doReturn(pool.getValue()).when(primaryDataStoreDao).findById(pool.getKey());
+            VMTemplateStoragePoolVO cachedTemplate = new VMTemplateStoragePoolVO(pool.getKey(), templateId, null);
+            cachedTemplate.setInstallPath("template-on-pool-" + pool.getKey());
+            lenient().doReturn(cachedTemplate).when(vmTemplatePoolDao).findByPoolTemplate(pool.getKey(), templateId, null);
+        }
+
+        VMTemplateVO template = mock(VMTemplateVO.class);
+        doReturn(Storage.ImageFormat.QCOW2).when(template).getFormat();
+        doReturn("template").when(template).getName();
+        doReturn(template).when(vmTemplateDao).findById(templateId);
+
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        doReturn(templateId).when(vm).getTemplateId();
+        doReturn(vm).when(vmInstanceDao).findById(vmId);
+        doReturn(mock(GuestOSVO.class)).when(guestOsDao).findById(Mockito.anyLong());
+        GuestOSCategoryVO guestOsCategory = mock(GuestOSCategoryVO.class);
+        doReturn("Linux").when(guestOsCategory).getName();
+        doReturn(guestOsCategory).when(guestOsCategoryDao).findById(Mockito.anyLong());
+        VirtualMachineTO vmTO = mock(VirtualMachineTO.class);
+        doReturn(vmId).when(vmTO).getId();
+
+        PrimaryDataStore srcDataStore = mock(PrimaryDataStore.class);
+        doReturn(new ZoneScope(1L)).when(srcDataStore).getScope();
+        PrimaryDataStore destDataStore = mock(PrimaryDataStore.class);
+        doReturn(destPoolId).when(destDataStore).getId();
+        doReturn(mock(PrimaryDataStoreDriver.class)).when(destDataStore).getDriver();
+
+        VolumeInfo srcVolume = mock(VolumeInfo.class);
+        doReturn(srcVolumeId).when(srcVolume).getId();
+        doReturn(srcPoolId).when(srcVolume).getPoolId();
+        doReturn(templateId).when(srcVolume).getTemplateId();
+        doReturn("volume").when(srcVolume).getPath();
+        doReturn(HypervisorType.KVM).when(srcVolume).getHypervisorType();
+        doReturn(srcDataStore).when(srcVolume).getDataStore();
+        VolumeInfo destVolume = mock(VolumeInfo.class);
+        doReturn(destVolumeId).when(destVolume).getId();
+        doReturn(destPoolId).when(destVolume).getPoolId();
+        doReturn(destDataStore).when(destVolume).getDataStore();
+        VolumeVO srcVolumeVO = new VolumeVO("volume", 1L, 1L, 1L, 1L, 1L, "folder", "volume", Storage.ProvisioningType.THIN, 1L, Volume.Type.ROOT);
+        VolumeVO destVolumeVO = mock(VolumeVO.class);
+        doReturn(destVolumeId).when(destVolumeVO).getId();
+        doReturn(srcVolumeVO).when(volumeDaoMock).findById(srcVolumeId);
+        doReturn(destVolumeVO).when(volumeDaoMock).findById(destVolumeId);
+        doReturn(destVolumeVO).when(volumeDaoMock).persist(Mockito.any(VolumeVO.class));
+        doReturn(destVolume).when(_volumeDataFactory).getVolume(destVolumeId, destDataStore);
+
+        HostVO srcHost = mock(HostVO.class);
+        doReturn(srcHostId).when(srcHost).getId();
+        doReturn(HypervisorType.KVM).when(srcHost).getHypervisorType();
+        HostVO destHost = mock(HostVO.class);
+        doReturn(destHostId).when(destHost).getId();
+        doReturn("/mnt/destination/volume").when(strategy).connectHostToVolume(Mockito.eq(destHost), Mockito.eq(destPoolId), Mockito.any());
+
+        lenient().doReturn(mockAnswerWithVolume(backingFileOnSourceHost)).when(agentManager).easySend(Mockito.eq(srcHostId), Mockito.any(GetVolumesOnStorageCommand.class));
+        doReturn(new PrepareForMigrationAnswer(null)).when(agentManager).send(Mockito.eq(destHostId), Mockito.any(PrepareForMigrationCommand.class));
+        ArgumentCaptor<MigrateCommand> migrateCommand = ArgumentCaptor.forClass(MigrateCommand.class);
+        doReturn(new MigrateAnswer(null, true, null, null)).when(agentManager).send(Mockito.eq(srcHostId), migrateCommand.capture());
+
+        strategy.copyAsync(Map.of(srcVolume, destDataStore), vmTO, srcHost, destHost, mock(AsyncCompletionCallback.class));
+
+        ArgumentCaptor<MigrationOptions> migrationOptions = ArgumentCaptor.forClass(MigrationOptions.class);
+        Mockito.verify(destVolume).setMigrationOptions(migrationOptions.capture());
+        return new AbstractMap.SimpleEntry<>(migrationOptions.getValue(), migrateCommand.getValue());
+    }
+
+    private void verifyTemplateCopiedToDestinationPool(int times) {
+        Mockito.verify(strategy, Mockito.times(times)).copyTemplateToTargetFilesystemStorageIfNeeded(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
+    }
+
+    @Test
+    public void copyAsyncTestVolumeWithoutBackingFileIsMigratedAsFullClone() throws Exception {
+        Map.Entry<MigrationOptions, MigrateCommand> migration = migrateVolumeWithCachedTemplate(null);
+
+        Assert.assertEquals(MigrationOptions.Type.FullClone, migration.getKey().getType());
+        Assert.assertNull(migration.getKey().getSrcBackingFilePath());
+        assertFalse(migration.getValue().isMigrateNonSharedInc());
+        verifyTemplateCopiedToDestinationPool(0);
+    }
+
+    @Test
+    public void copyAsyncTestVolumeWithBackingFileIsMigratedAsLinkedClone() throws Exception {
+        Map.Entry<MigrationOptions, MigrateCommand> migration = migrateVolumeWithCachedTemplate("/mnt/source/template");
+
+        Assert.assertEquals(MigrationOptions.Type.LinkedClone, migration.getKey().getType());
+        Assert.assertEquals("template-on-pool-4", migration.getKey().getSrcBackingFilePath());
+        assertTrue(migration.getValue().isMigrateNonSharedInc());
+        verifyTemplateCopiedToDestinationPool(1);
     }
 }
