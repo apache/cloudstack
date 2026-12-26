@@ -3280,6 +3280,91 @@ public class VolumeApiServiceImplTest {
         volumeApiServiceImpl.checkKvmLiveMigrationFromManagedPool(Mockito.mock(VolumeVO.class), src, 3L);
     }
 
+    private void invokeValidateIops(Long minIops, Long maxIops) {
+        invokeValidateIops(minIops, maxIops, Storage.StoragePoolType.NetworkFilesystem);
+    }
+
+    private void invokeValidateIops(Long minIops, Long maxIops, Storage.StoragePoolType poolType) {
+        ReflectionTestUtils.invokeMethod(volumeApiServiceImpl, "validateIops", minIops, maxIops, poolType);
+    }
+
+    private void assertValidateIopsRejects(Long minIops, Long maxIops, String expectedMessagePart) {
+        assertValidateIopsRejects(minIops, maxIops, Storage.StoragePoolType.NetworkFilesystem, expectedMessagePart);
+    }
+
+    private void assertValidateIopsRejects(Long minIops, Long maxIops, Storage.StoragePoolType poolType, String expectedMessagePart) {
+        try {
+            invokeValidateIops(minIops, maxIops, poolType);
+            Assert.fail("Expected an InvalidParameterValueException for miniops=" + minIops + ", maxiops=" + maxIops + ", poolType=" + poolType);
+        } catch (InvalidParameterValueException e) {
+            Assert.assertTrue("Unexpected message: " + e.getMessage(), e.getMessage().contains(expectedMessagePart));
+        }
+    }
+
+    @Test
+    public void validateIopsPowerFlexAcceptsNegativeMinIops() {
+        invokeValidateIops(-1L, 200L, Storage.StoragePoolType.PowerFlex);
+    }
+
+    @Test
+    public void validateIopsPowerFlexRejectsNegativeMaxIops() {
+        assertValidateIopsRejects(100L, -1L, Storage.StoragePoolType.PowerFlex, "must not be negative");
+    }
+
+    @Test
+    public void validateIopsPowerFlexRejectsNegativeMinAndMaxIops() {
+        assertValidateIopsRejects(-1L, -1L, Storage.StoragePoolType.PowerFlex, "must not be negative");
+    }
+
+    @Test
+    public void validateIopsPowerFlexSkipsMinIopsValidation() {
+        invokeValidateIops(null, 200L, Storage.StoragePoolType.PowerFlex);
+        invokeValidateIops(500L, 200L, Storage.StoragePoolType.PowerFlex);
+        invokeValidateIops(0L, 0L, Storage.StoragePoolType.PowerFlex);
+    }
+
+    @Test
+    public void validateIopsRejectsNegativeMinIops() {
+        assertValidateIopsRejects(-1L, 200L, "must not be negative");
+    }
+
+    @Test
+    public void validateIopsRejectsNegativeMaxIops() {
+        assertValidateIopsRejects(100L, -1L, "must not be negative");
+    }
+
+    @Test
+    public void validateIopsRejectsNegativeMinAndMaxIops() {
+        assertValidateIopsRejects(-1L, -1L, "must not be negative");
+    }
+
+    @Test
+    public void validateIopsRejectsMinAboveMax() {
+        assertValidateIopsRejects(300L, 200L, "less than or equal");
+    }
+
+    @Test
+    public void validateIopsRejectsOnlyOneValueProvided() {
+        assertValidateIopsRejects(100L, null, "both be provided");
+        assertValidateIopsRejects(null, 200L, "both be provided");
+    }
+
+    @Test
+    public void validateIopsAcceptsZeroMinIops() {
+        invokeValidateIops(0L, 200L);
+    }
+
+    @Test
+    public void validateIopsAcceptsZeroMinAndMaxIops() {
+        invokeValidateIops(0L, 0L);
+    }
+
+    @Test
+    public void validateIopsAcceptsPositiveAndNullValues() {
+        invokeValidateIops(100L, 200L);
+        invokeValidateIops(null, null);
+    }
+
     @Test
     public void testSnapshotCancelledBeforeItsWorkRanIsRemoved() {
         Mockito.doReturn(true).when(volumeApiServiceImpl).isCurrentJobCancelled();
