@@ -18,6 +18,8 @@
 package com.cloud.utils;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 
 import org.apache.commons.lang3.StringUtils;
@@ -44,6 +46,17 @@ public class RbdUtils {
             monitors.add(sourcePort > 0 ? addPortToRbdMonitor(monitor, sourcePort) : monitor);
         }
         return String.join(",", monitors);
+    }
+
+    /**
+     * Whether two pools name the same Ceph monitors, in any order and each with its port.
+     */
+    public static boolean areSameRbdMonitors(String sourceHost, int sourcePort, String otherSourceHost, int otherSourcePort) {
+        if (StringUtils.isBlank(sourceHost) || StringUtils.isBlank(otherSourceHost)) {
+            return false;
+        }
+        return new HashSet<>(Arrays.asList(getRbdMonitors(sourceHost, sourcePort).split(",")))
+                .equals(new HashSet<>(Arrays.asList(getRbdMonitors(otherSourceHost, otherSourcePort).split(","))));
     }
 
     protected static String addPortToRbdMonitor(String monitor, int port) {
