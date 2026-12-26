@@ -123,13 +123,13 @@ public class OAuth2AuthManagerImpl extends ManagerBase implements OAuth2AuthMana
         if (userOAuth2AuthenticationProviders == null) {
             return userOAuth2AuthenticationProviders;
         }
-        List<UserOAuth2Authenticator> notExcluded = new ArrayList<>();
+        List<UserOAuth2Authenticator> available = new ArrayList<>();
         for (UserOAuth2Authenticator provider : userOAuth2AuthenticationProviders) {
-            if (!isProviderExcluded(provider.getName(), null)) {
-                notExcluded.add(provider);
+            if (isProviderAllowed(provider.getName()) && !isProviderExcluded(provider.getName(), null)) {
+                available.add(provider);
             }
         }
-        return notExcluded;
+        return available;
     }
 
     @Override
@@ -145,7 +145,27 @@ public class OAuth2AuthManagerImpl extends ManagerBase implements OAuth2AuthMana
         if (!userOAuth2AuthenticationProvidersMap.containsKey(providerName.toLowerCase()) || isProviderExcluded(providerName, domainId)) {
             throw new CloudRuntimeException(String.format("Failed to find OAuth2 authentication provider by the name: %s.", providerName));
         }
+        if (!isProviderAllowed(providerName)) {
+            throw new CloudRuntimeException(String.format("OAuth2 provider %s is not enabled in %s.", providerName, OAuth2AuthManager.OAuth2Plugins.key()));
+        }
         return userOAuth2AuthenticationProvidersMap.get(providerName.toLowerCase());
+    }
+
+    // oauth2.plugins is an allow-list: a provider must be named in it to be usable at all.
+    protected boolean isProviderAllowed(String providerName) {
+        return isProviderInPluginsList(providerName, OAuth2AuthManager.OAuth2Plugins.value());
+    }
+
+    protected static boolean isProviderInPluginsList(String providerName, String allowedPlugins) {
+        if (StringUtils.isEmpty(allowedPlugins)) {
+            return true;
+        }
+        for (String allowed : allowedPlugins.trim().split("\\s*,\\s*")) {
+            if (allowed.equalsIgnoreCase(providerName)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
