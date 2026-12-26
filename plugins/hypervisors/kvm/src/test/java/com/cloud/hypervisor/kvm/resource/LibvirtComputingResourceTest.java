@@ -53,6 +53,7 @@ import java.util.Random;
 import java.util.UUID;
 import java.util.Vector;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.naming.ConfigurationException;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
@@ -193,6 +194,7 @@ import com.cloud.agent.resource.virtualnetwork.VirtualRoutingResource;
 import com.cloud.cpu.CPU;
 import com.cloud.exception.InternalErrorException;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
+import com.cloud.hypervisor.kvm.resource.disconnecthook.DisconnectHook;
 import com.cloud.hypervisor.kvm.resource.KVMHABase.HAStoragePool;
 import com.cloud.hypervisor.kvm.resource.LibvirtVMDef.ChannelDef;
 import com.cloud.hypervisor.kvm.resource.LibvirtVMDef.ClockDef;
@@ -239,7 +241,6 @@ import com.cloud.utils.script.Script;
 import com.cloud.utils.ssh.SshHelper;
 import com.cloud.vm.DiskProfile;
 import com.cloud.vm.VirtualMachine;
-import com.cloud.vm.VirtualMachine.PowerState;
 import com.cloud.vm.VirtualMachine.Type;
 import com.cloud.vm.VmDetailConstants;
 
@@ -2080,8 +2081,6 @@ public class LibvirtComputingResourceTest {
         } catch (final LibvirtException e) {
             fail(e.getMessage());
         }
-
-        when(libvirtComputingResourceMock.getVmState(conn, command.getVmName())).thenReturn(PowerState.PowerOn);
 
         final LibvirtRequestWrapper wrapper = LibvirtRequestWrapper.getInstance();
         assertNotNull(wrapper);
@@ -8151,5 +8150,38 @@ public class LibvirtComputingResourceTest {
         libvirtComputingResourceSpy.guestBridgeName = "cloudbr1";
         libvirtComputingResourceSpy.setGuestTrafficLabel("   ");
         Assert.assertEquals("cloudbr1", libvirtComputingResourceSpy.getEffectiveGuestBridgeName());
+    }
+
+    @Test
+    public void migrationReceivedAfterTheDisconnectIsAbandonedByItsRequestUntilItEnds() {
+        MigrateCommand command = new MigrateCommand(VM_NAME, "192.0.2.10", false, null, false);
+        Command[] request = new Command[] {command};
+        libvirtComputingResourceSpy.disconnected();
+        libvirtComputingResourceSpy.requestReceived(request);
+        assertFalse(libvirtComputingResourceSpy.isMigrationAbandoned(command));
+
+        libvirtComputingResourceSpy.requestAbandoned(request);
+        assertTrue(libvirtComputingResourceSpy.isMigrationAbandoned(command));
+
+        libvirtComputingResourceSpy.requestFinished(request);
+        assertFalse(libvirtComputingResourceSpy.isMigrationAbandoned(command));
+    }
+
+    @Test
+    public void disconnectedAbandonsWaitingMigrationsBeforeItRunsTheHooks() {
+        MigrateCommand command = new MigrateCommand(VM_NAME, "192.0.2.10", false, null, false);
+        libvirtComputingResourceSpy.requestReceived(new Command[] {command});
+        AtomicBoolean abandonedWhenTheHookRan = new AtomicBoolean();
+        libvirtComputingResourceSpy.addDisconnectHook(new DisconnectHook(VM_NAME) {
+            @Override
+            public void run() {
+                abandonedWhenTheHookRan.set(libvirtComputingResourceSpy.isMigrationAbandoned(command));
+            }
+        });
+
+        libvirtComputingResourceSpy.disconnected();
+
+        assertTrue(abandonedWhenTheHookRan.get());
+        assertTrue(libvirtComputingResourceSpy.isMigrationAbandoned(command));
     }
 }

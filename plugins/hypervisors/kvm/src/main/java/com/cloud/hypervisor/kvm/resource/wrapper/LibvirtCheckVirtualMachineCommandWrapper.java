@@ -21,7 +21,7 @@ package com.cloud.hypervisor.kvm.resource.wrapper;
 
 import org.libvirt.Connect;
 import org.libvirt.Domain;
-import org.libvirt.DomainInfo;
+import org.libvirt.DomainInfo.DomainState;
 import org.libvirt.LibvirtException;
 
 import com.cloud.agent.api.Answer;
@@ -37,23 +37,55 @@ public final class LibvirtCheckVirtualMachineCommandWrapper extends CommandWrapp
 
     @Override
     public Answer execute(final CheckVirtualMachineCommand command, final LibvirtComputingResource libvirtComputingResource) {
+        final String vmName = command.getVmName();
         try {
-            final LibvirtUtilitiesHelper libvirtUtilitiesHelper = libvirtComputingResource.getLibvirtUtilitiesHelper();
-
-            final Connect conn = libvirtUtilitiesHelper.getConnectionByVmName(command.getVmName());
-            final PowerState state = libvirtComputingResource.getVmState(conn, command.getVmName());
-            Integer vncPort = null;
-            if (state == PowerState.PowerOn) {
-                vncPort = libvirtComputingResource.getVncPort(conn, command.getVmName());
-                Domain vm = conn.domainLookupByName(command.getVmName());
-                if (DomainInfo.DomainState.VIR_DOMAIN_PAUSED.equals(vm.getInfo().state)) {
-                    return new CheckVirtualMachineAnswer(command, PowerState.PowerUnknown, vncPort);
-                }
-            }
-
-            return new CheckVirtualMachineAnswer(command, state, vncPort);
+            final Connect conn = libvirtComputingResource.getLibvirtUtilitiesHelper().getConnectionByVmName(vmName);
+            final DomainState domainState = getDomainState(conn, vmName);
+            final PowerState powerState = libvirtComputingResource.convertToPowerState(domainState);
+            final Integer vncPort = powerState == PowerState.PowerOn ? libvirtComputingResource.getVncPort(conn, vmName) : null;
+            return createAnswer(command, powerState, domainState, vncPort);
         } catch (final LibvirtException e) {
             return new CheckVirtualMachineAnswer(command, e.getMessage());
+        }
+    }
+
+    /**
+     * Returns the state of the domain. A domain that does not exist is reported as shut off.
+     */
+    private DomainState getDomainState(final Connect conn, final String vmName) throws LibvirtException {
+        Domain domain = null;
+        try {
+            domain = conn.domainLookupByName(vmName);
+            return domain.getInfo().state;
+        } catch (final LibvirtException e) {
+            if (LibvirtComputingResource.isDomainNotFound(e)) {
+                return DomainState.VIR_DOMAIN_SHUTOFF;
+            }
+            throw e;
+        } finally {
+            free(domain);
+        }
+    }
+
+    private CheckVirtualMachineAnswer createAnswer(final CheckVirtualMachineCommand command, final PowerState powerState,
+            final DomainState domainState, final Integer vncPort) {
+        final boolean paused = domainState == DomainState.VIR_DOMAIN_PAUSED;
+        final CheckVirtualMachineAnswer answer = new CheckVirtualMachineAnswer(command, paused ? PowerState.PowerUnknown : powerState, vncPort);
+        // A domain that is shutting down is PowerOff too, but it is not confirmed
+        if (domainState == DomainState.VIR_DOMAIN_SHUTOFF) {
+            answer.setConfirmedNotRunning(Boolean.TRUE);
+        }
+        return answer;
+    }
+
+    private void free(final Domain domain) {
+        if (domain == null) {
+            return;
+        }
+        try {
+            domain.free();
+        } catch (final LibvirtException e) {
+            logger.trace("Ignoring libvirt error.", e);
         }
     }
 }

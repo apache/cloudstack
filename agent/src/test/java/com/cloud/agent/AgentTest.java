@@ -16,22 +16,29 @@
 // under the License.
 package com.cloud.agent;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.eq;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 
 import javax.naming.ConfigurationException;
 
@@ -39,13 +46,20 @@ import org.apache.logging.log4j.Logger;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.Command;
+import com.cloud.agent.api.MigrateCommand;
+import com.cloud.agent.transport.Request;
 import com.cloud.resource.ServerResource;
 import com.cloud.utils.backoff.impl.ConstantTimeBackoff;
 import com.cloud.utils.nio.Link;
 import com.cloud.utils.nio.NioConnection;
+import com.cloud.utils.nio.Task;
 
 @RunWith(MockitoJUnitRunner.class)
 public class AgentTest {
@@ -253,5 +267,123 @@ public class AgentTest {
         verify(mockConnection).stop();
         verify(mockConnection).cleanUp();
         verify(mockBackoff, times(3)).waitBeforeRetry();
+    }
+
+    private ExecutorService mockRequestThreads() {
+        ExecutorService requestHandler = mock(ExecutorService.class);
+        agent.requestHandler = requestHandler;
+        return requestHandler;
+    }
+
+    private void receiveMigrateRequest(Link link) throws Exception {
+        agent.setLink(link);
+        handleMigrateRequest(link);
+    }
+
+    private void handleMigrateRequest(Link link) throws Exception {
+        MigrateCommand command = new MigrateCommand("i-2-3-VM", "192.0.2.10", false, null, false);
+        byte[] data = new Request(1L, 2L, command, false).getBytes();
+        Agent.ServerHandler handler = agent.new ServerHandler(Task.Type.DATA, link, data);
+        handler.doTask(handler);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Callable<Boolean> captureTask(ExecutorService requestHandler) {
+        ArgumentCaptor<Callable<Boolean>> task = ArgumentCaptor.forClass(Callable.class);
+        verify(requestHandler).submit(task.capture());
+        return task.getValue();
+    }
+
+    private Command[] captureReceived() {
+        ArgumentCaptor<Command[]> commands = ArgumentCaptor.forClass(Command[].class);
+        verify(serverResource).requestReceived(commands.capture());
+        return commands.getValue();
+    }
+
+    @Test
+    public void aRequestIsReportedToTheResourceBeforeItWaitsForAThread() throws Exception {
+        ExecutorService requestHandler = mockRequestThreads();
+
+        receiveMigrateRequest(mock(Link.class));
+
+        InOrder order = inOrder(serverResource, requestHandler);
+        order.verify(serverResource).requestReceived(any());
+        order.verify(requestHandler).submit(any(Callable.class));
+        verify(serverResource, never()).requestAbandoned(any());
+        verify(serverResource, never()).requestFinished(any());
+    }
+
+    @Test
+    public void aRequestIsAbandonedWhenItsConnectionWasLostBeforeTheResourceTookNoteOfIt() throws Exception {
+        ExecutorService requestHandler = mockRequestThreads();
+        agent.setLink(null);
+
+        handleMigrateRequest(mock(Link.class));
+
+        ArgumentCaptor<Command[]> abandoned = ArgumentCaptor.forClass(Command[].class);
+        InOrder order = inOrder(serverResource, requestHandler);
+        order.verify(serverResource).requestReceived(any());
+        order.verify(serverResource).requestAbandoned(abandoned.capture());
+        order.verify(requestHandler).submit(any(Callable.class));
+        assertSame(captureReceived()[0], abandoned.getValue()[0]);
+    }
+
+    @Test
+    public void theResourceGetsTheSameCommandsAtReceiptAtExecutionAndAtTheEnd() throws Exception {
+        ExecutorService requestHandler = mockRequestThreads();
+        when(serverResource.executeRequest(any())).thenAnswer(invocation -> new Answer(invocation.getArgument(0)));
+
+        receiveMigrateRequest(mock(Link.class));
+        Command[] received = captureReceived();
+        captureTask(requestHandler).call();
+
+        ArgumentCaptor<Command> executed = ArgumentCaptor.forClass(Command.class);
+        ArgumentCaptor<Command[]> finished = ArgumentCaptor.forClass(Command[].class);
+        InOrder order = inOrder(serverResource);
+        order.verify(serverResource).executeRequest(executed.capture());
+        order.verify(serverResource).requestFinished(finished.capture());
+        assertSame(received[0], executed.getValue());
+        assertArrayEquals(received, finished.getValue());
+        assertSame(received[0], finished.getValue()[0]);
+    }
+
+    @Test
+    public void aRequestIsReportedAsFinishedAlsoWhenItFails() throws Exception {
+        ExecutorService requestHandler = mockRequestThreads();
+        Link link = mock(Link.class);
+        doThrow(new IllegalStateException("the link broke")).when(link).send(any(java.nio.ByteBuffer[].class));
+        when(serverResource.executeRequest(any())).thenThrow(new IllegalStateException("the command failed"));
+
+        receiveMigrateRequest(link);
+        Callable<Boolean> task = captureTask(requestHandler);
+        try {
+            task.call();
+            fail("processRequest was expected to throw");
+        } catch (IllegalStateException e) {
+            assertEquals("the link broke", e.getMessage());
+        }
+
+        verify(serverResource, times(1)).requestFinished(any());
+    }
+
+    @Test
+    public void aRequestThatFindsNoRoomIsReportedAsFinished() throws Exception {
+        ExecutorService requestHandler = mockRequestThreads();
+        when(requestHandler.submit(any(Callable.class))).thenThrow(new RejectedExecutionException("shutting down"));
+
+        receiveMigrateRequest(mock(Link.class));
+
+        verify(serverResource, times(1)).requestFinished(any());
+    }
+
+    @Test
+    public void aRequestIsHandledWhenTheResourceFailsToTakeTheNotice() throws Exception {
+        ExecutorService requestHandler = mockRequestThreads();
+        doThrow(new IllegalStateException("cannot note it")).when(serverResource).requestReceived(any());
+
+        receiveMigrateRequest(mock(Link.class));
+
+        verify(serverResource).requestReceived(any());
+        verify(requestHandler).submit(any(Callable.class));
     }
 }
