@@ -219,7 +219,8 @@ export default {
       annotations: [],
       dataResource: {},
       dataPreFill: {},
-      securitygroupids: []
+      securitygroupids: [],
+      migrationProgressTimer: null
     }
   },
   created () {
@@ -239,6 +240,7 @@ export default {
           this.dataResource = newData
           this.vm = this.dataResource
           this.fetchData()
+          this.updateMigrationProgressPolling()
         }
       }
     },
@@ -248,6 +250,10 @@ export default {
   },
   mounted () {
     this.setCurrentTab()
+    this.updateMigrationProgressPolling()
+  },
+  beforeDestroy () {
+    this.stopMigrationProgressPolling()
   },
   computed: {
     attachedIsos () {
@@ -266,6 +272,29 @@ export default {
     }
   },
   methods: {
+    updateMigrationProgressPolling () {
+      if (this.resource && this.resource.state === 'Migrating') {
+      if (this.migrationProgressTimer) {
+        return
+      }
+
+      this.migrationProgressTimer = setInterval(() => {
+        if (this.resource && this.resource.state === 'Migrating') {
+          this.parentFetchData()
+        } else {
+          this.stopMigrationProgressPolling()
+        }
+      }, 2000)
+    } else {
+      this.stopMigrationProgressPolling()
+    }
+  },
+  stopMigrationProgressPolling () {
+    if (this.migrationProgressTimer) {
+      clearInterval(this.migrationProgressTimer)
+      this.migrationProgressTimer = null
+    }
+  },
     slotLabel (deviceseq) {
       // 3 -> hdc, 4 -> hdd, ... matches LibvirtVMDef.getDevLabel for the IDE bus on KVM.
       if (typeof deviceseq !== 'number') return ''

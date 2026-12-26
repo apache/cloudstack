@@ -47,8 +47,54 @@
           <strong>{{ item === 'service' ? $t('label.supportedservices') :
            $route.meta.name === 'cniconfiguration' && item === 'userdata' ? $t('label.' + String($route.meta.name).toLowerCase()) :
            $t(getDetailTitle(item)) }}</strong>
-          <br/>
-          <div v-if="Array.isArray(dataResource[item]) && item === 'service'">
+        <br/>
+        <div v-if="$route.meta.name === 'vm' && item === 'state' && dataResource.migrationprogress">
+          <div>{{ dataResource[item] }}</div>
+
+          <div style="margin-top: 12px;">
+            <strong>Migration Progress</strong>
+            <a-progress
+              :percent="Math.round(dataResource.migrationprogress.percent || 0)"
+              :status="'active'"
+              :strokeColor="'#1890ff'"
+            />
+
+            <div>
+              {{ $bytesToHumanReadableSize(dataResource.migrationprogress.dataprocessed || 0) }}
+              of
+              {{ $bytesToHumanReadableSize(dataResource.migrationprogress.datatotal || 0) }}
+              transferred
+              </div>
+
+              <div v-if="dataResource.migrationprogress.remainingtime != null">
+                Estimated time remaining:
+                {{ formatMigrationDuration(dataResource.migrationprogress.remainingtime) }}
+              </div>
+
+              <div v-if="dataResource.migrationprogress.elapsedtime > 0">
+                Average transfer speed:
+                {{ formatMigrationSpeed(dataResource.migrationprogress.dataprocessed, dataResource.migrationprogress.elapsedtime) }}
+              </div>
+
+              <div v-if="dataResource.migrationprogress.memorytotal > 0" style="margin-top: 10px;">
+                <strong>Memory Transfer</strong>
+                <a-progress
+                  :percent="migrationPercent(dataResource.migrationprogress.memoryprocessed, dataResource.migrationprogress.memorytotal)"
+                  size="small"
+                />
+              </div>
+
+              <div v-if="dataResource.migrationprogress.disktotal > 0" style="margin-top: 10px;">
+                <strong>Disk Transfer</strong>
+                <a-progress
+                  :percent="migrationPercent(dataResource.migrationprogress.diskprocessed, dataResource.migrationprogress.disktotal)"
+                  size="small"
+                />
+              </div>
+            </div>
+          </div>
+        <div v-else-if="Array.isArray(dataResource[item]) && item === 'service'">
+
             <div v-for="(service, idx) in dataResource[item]" :key="idx">
               {{ service.name }} : {{ service.provider?.[0]?.name }}
             </div>
@@ -487,6 +533,34 @@ export default {
   },
   methods: {
     resourceAlertLabel,
+    migrationPercent (processed, total) {
+      if (processed == null || total == null || total <= 0) {
+        return 0
+      }
+      return Math.min(100, Math.max(0, Math.round((processed / total) * 100)))
+    },
+    formatMigrationDuration (milliseconds) {
+      if (milliseconds == null || milliseconds < 0) {
+        return 'Unknown'
+      }
+
+      const totalSeconds = Math.floor(milliseconds / 1000)
+      const hours = Math.floor(totalSeconds / 3600)
+      const minutes = Math.floor((totalSeconds % 3600) / 60)
+      const seconds = totalSeconds % 60
+
+      if (hours > 0) return `${hours}h ${minutes}m`
+      if (minutes > 0) return `${minutes}m ${seconds}s`
+      return `${seconds}s`
+    },
+    formatMigrationSpeed (processed, elapsedTime) {
+      if (processed == null || elapsedTime == null || elapsedTime <= 0) {
+        return 'Unknown'
+      }
+
+      const mbPerSecond = processed / (elapsedTime / 1000) / (1024 * 1024)
+      return `${mbPerSecond.toFixed(2)} MB/s`
+    },
     decodeUserData (userdata) {
       const decodedData = Buffer.from(userdata, 'base64')
       return decodedData.toString('utf-8')
