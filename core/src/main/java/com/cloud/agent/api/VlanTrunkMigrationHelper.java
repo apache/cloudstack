@@ -18,7 +18,6 @@ package com.cloud.agent.api;
 
 import java.net.URI;
 import java.util.Collection;
-import java.util.List;
 import java.util.Map;
 
 import org.apache.commons.collections.MapUtils;
@@ -58,43 +57,50 @@ public class VlanTrunkMigrationHelper {
             migrateCommand.setNicBridgeMapping(nicBridgeMapping);
         }
 
-        DetailVO destVlanFilteringDetail = hostDetailsDao.findDetail(destHostId, Host.HOST_VLAN_FILTERING_ENABLED);
-        migrateCommand.setDestVlanFilteringEnabled(destVlanFilteringDetail == null ? null : Boolean.parseBoolean(destVlanFilteringDetail.getValue()));
+        // per-nic, read live off the destination host's own resolved bridge during PrepareForMigration -
+        // not a single host-wide flag, since a host can have vlan_filtering enabled on one Guest physical
+        // network's bridge and not another
+        Map<String, Boolean> nicVlanFilteringMapping = prepareForMigrationAnswer.getNicVlanFilteringMapping();
+        if (MapUtils.isNotEmpty(nicVlanFilteringMapping)) {
+            migrateCommand.setNicVlanFilteringMapping(nicVlanFilteringMapping);
+        }
+
         DetailVO destVlanTrunkXmlDetail = hostDetailsDao.findDetail(destHostId, Host.HOST_VLAN_TRUNK_XML_SUPPORTED);
         migrateCommand.setDestVlanTrunkXmlSupported(destVlanTrunkXmlDetail == null ? null : Boolean.parseBoolean(destVlanTrunkXmlDetail.getValue()));
     }
 
-    public static boolean vmNeedsPostMigrationVlanTrunkMembership(long vmId, long dstHostId, NicDao nicDao, HostDetailsDao hostDetailsDao) {
+    public static boolean vmNeedsPostMigrationVlanTrunkMembership(long vmId, long dstHostId, NicDao nicDao, NetworkDao networkDao, HostDetailsDao hostDetailsDao) {
         DetailVO trunkXmlDetail = hostDetailsDao.findDetail(dstHostId, Host.HOST_VLAN_TRUNK_XML_SUPPORTED);
         if (trunkXmlDetail != null && Boolean.parseBoolean(trunkXmlDetail.getValue())) {
             return false;
         }
-        DetailVO vlanFilteringDetail = hostDetailsDao.findDetail(dstHostId, Host.HOST_VLAN_FILTERING_ENABLED);
-        boolean destVlanFilteringEnabled = vlanFilteringDetail != null && Boolean.parseBoolean(vlanFilteringDetail.getValue());
-        return nicDao.listByVmId(vmId).stream().anyMatch(nic -> nicNeedsManualVlanMembership(nic, destVlanFilteringEnabled));
+        return nicDao.listByVmId(vmId).stream().anyMatch(nic -> nicNeedsManualVlanMembership(nic, dstHostId, networkDao, hostDetailsDao));
     }
 
-    // A multi-VLAN trunk nic needs a VLAN-filtering host; a Guest VLAN 1 nic needs a legacy host, as the shared bridge's PVID is VLAN 1. Null when the host fits.
+    // A multi-VLAN trunk nic needs a VLAN-filtering host (on its own physical network's bridge); a Guest VLAN 1
+    // nic needs a legacy (non-filtering) host on ITS physical network, as the shared bridge's PVID is VLAN 1.
+    // Each nic is checked against its own network's physical network, not one flag for the whole host. Null when the host fits.
     public static String getVlanFilteringUnsuitableReason(long vmId, long hostId, NicDao nicDao, NetworkDao networkDao, HostDetailsDao hostDetailsDao) {
-        List<NicVO> nics = nicDao.listByVmId(vmId);
-        boolean hasTrunkNic = hasTrunkNic(nics);
-        boolean hasNativeVlanNic = hasNativeVlanGuestNic(nics, networkDao);
-        if (!hasTrunkNic && !hasNativeVlanNic) {
-            return null;
-        }
-        boolean vlanFilteringEnabled = isVlanFilteringEnabled(hostId, hostDetailsDao);
-        if (hasTrunkNic && !vlanFilteringEnabled) {
-            return "Instance has a multi-VLAN trunk NIC, but this host does not have VLAN filtering enabled";
-        }
-        if (hasNativeVlanNic && vlanFilteringEnabled) {
-            return NATIVE_VLAN_ON_FILTERING_HOST_REASON;
+        for (NicVO nic : nicDao.listByVmId(vmId)) {
+            Long physicalNetworkId = resolvePhysicalNetworkId(nic, networkDao);
+            if (physicalNetworkId == null) {
+                continue;
+            }
+            boolean vlanFilteringEnabled = isVlanFilteringEnabled(hostId, physicalNetworkId, hostDetailsDao);
+            if (nic.getMultiNetwork() && !vlanFilteringEnabled) {
+                return "Instance has a multi-VLAN trunk NIC, but this host's bridge for that NIC's physical network does not have VLAN filtering enabled";
+            }
+            if (isNativeVlanGuestNic(nic, networkDao) && vlanFilteringEnabled) {
+                return NATIVE_VLAN_ON_FILTERING_HOST_REASON;
+            }
         }
         return null;
     }
 
     // For a network about to be plugged into a running Instance on this host.
     public static String getNativeVlanUnsuitableReason(Network network, long hostId, HostDetailsDao hostDetailsDao) {
-        return isNativeVlanGuestNetwork(network) && isVlanFilteringEnabled(hostId, hostDetailsDao) ? NATIVE_VLAN_ON_FILTERING_HOST_REASON : null;
+        return isNativeVlanGuestNetwork(network) && network.getPhysicalNetworkId() != null
+                && isVlanFilteringEnabled(hostId, network.getPhysicalNetworkId(), hostDetailsDao) ? NATIVE_VLAN_ON_FILTERING_HOST_REASON : null;
     }
 
     public static boolean hasTrunkNic(Collection<NicVO> nics) {
@@ -110,9 +116,14 @@ public class VlanTrunkMigrationHelper {
         return network.getTrafficType() == Networks.TrafficType.Guest && isNativeVlan(network.getBroadcastUri());
     }
 
-    private static boolean isVlanFilteringEnabled(long hostId, HostDetailsDao hostDetailsDao) {
-        DetailVO vlanFilteringDetail = hostDetailsDao.findDetail(hostId, Host.HOST_VLAN_FILTERING_ENABLED);
+    private static boolean isVlanFilteringEnabled(long hostId, long physicalNetworkId, HostDetailsDao hostDetailsDao) {
+        DetailVO vlanFilteringDetail = hostDetailsDao.findDetail(hostId, Host.HOST_VLAN_FILTERING_ENABLED_PREFIX + physicalNetworkId);
         return vlanFilteringDetail != null && Boolean.parseBoolean(vlanFilteringDetail.getValue());
+    }
+
+    private static Long resolvePhysicalNetworkId(NicVO nic, NetworkDao networkDao) {
+        NetworkVO network = networkDao.findById(nic.getNetworkId());
+        return network == null ? null : network.getPhysicalNetworkId();
     }
 
     // a stopped Instance's nics carry no broadcast URI (released on stop), so fall back to the network's
@@ -136,14 +147,20 @@ public class VlanTrunkMigrationHelper {
                 && "1".equals(Networks.BroadcastDomainType.getValue(broadcastUri));
     }
 
-    public static boolean nicNeedsManualVlanMembership(NicVO nic, boolean vlanFilteringEnabled) {
-        return nic.getBroadcastUri() != null && Networks.BroadcastDomainType.getSchemeValue(nic.getBroadcastUri()) == Networks.BroadcastDomainType.Vlan
-                && (nic.getMultiNetwork() || vlanFilteringEnabled);
+    public static boolean nicNeedsManualVlanMembership(NicVO nic, long hostId, NetworkDao networkDao, HostDetailsDao hostDetailsDao) {
+        if (nic.getBroadcastUri() == null || Networks.BroadcastDomainType.getSchemeValue(nic.getBroadcastUri()) != Networks.BroadcastDomainType.Vlan) {
+            return false;
+        }
+        if (nic.getMultiNetwork()) {
+            return true;
+        }
+        Long physicalNetworkId = resolvePhysicalNetworkId(nic, networkDao);
+        return physicalNetworkId != null && isVlanFilteringEnabled(hostId, physicalNetworkId, hostDetailsDao);
     }
 
     public static void sendPostMigrationVlanTrunkMembershipIfNeeded(VirtualMachineTO vmTO, long dstHostId,
-            NicDao nicDao, HostDetailsDao hostDetailsDao, CommandSender commandSender, Logger logger) {
-        if (!vmNeedsPostMigrationVlanTrunkMembership(vmTO.getId(), dstHostId, nicDao, hostDetailsDao)) {
+            NicDao nicDao, NetworkDao networkDao, HostDetailsDao hostDetailsDao, CommandSender commandSender, Logger logger) {
+        if (!vmNeedsPostMigrationVlanTrunkMembership(vmTO.getId(), dstHostId, nicDao, networkDao, hostDetailsDao)) {
             return;
         }
         final String warningMsg = "Post-migration VLAN trunk membership tasks did not complete for VM [{}] "

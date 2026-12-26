@@ -128,6 +128,8 @@ public class StorPoolDataMotionStrategy implements DataMotionStrategy {
     @Inject
     private NicDao nicDao;
     @Inject
+    private com.cloud.network.dao.NetworkDao networkDao;
+    @Inject
     private SnapshotDetailsDao _snapshotDetailsDao;
     @Inject
     private VMTemplateDetailsDao _vmTemplateDetailsDao;
@@ -389,7 +391,7 @@ public class StorPoolDataMotionStrategy implements DataMotionStrategy {
             handlePostMigration(success, srcVolumeInfoToDestVolumeInfo, vmTO, destHost);
 
             if (success) {
-                VlanTrunkMigrationHelper.sendPostMigrationVlanTrunkMembershipIfNeeded(vmTO, destHost.getId(), nicDao, hostDetailsDao, _agentManager::send, logger);
+                VlanTrunkMigrationHelper.sendPostMigrationVlanTrunkMembershipIfNeeded(vmTO, destHost.getId(), nicDao, networkDao, hostDetailsDao, _agentManager::send, logger);
             }
 
             if (migrateAnswer == null) {

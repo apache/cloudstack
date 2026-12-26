@@ -26,6 +26,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import javax.inject.Inject;
 
@@ -55,6 +56,8 @@ import com.cloud.host.Host;
 import com.cloud.host.HostStats;
 import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.hypervisor.Hypervisor;
+import com.cloud.network.Networks;
+import com.cloud.network.dao.PhysicalNetworkTrafficTypeDao;
 import com.cloud.resource.ResourceState;
 import com.cloud.storage.StorageStats;
 import com.cloud.user.AccountManager;
@@ -84,6 +87,8 @@ public class HostJoinDaoImpl extends GenericDaoBase<HostJoinVO, Long> implements
     private AnnotationDao annotationDao;
     @Inject
     private AccountManager accountManager;
+    @Inject
+    private PhysicalNetworkTrafficTypeDao physicalNetworkTrafficTypeDao;
 
     private final SearchBuilder<HostJoinVO> hostSearch;
 
@@ -119,6 +124,13 @@ public class HostJoinDaoImpl extends GenericDaoBase<HostJoinVO, Long> implements
             }
         }
         return result;
+    }
+
+    // Falls back to the physical network id itself if no Guest traffic label is set for it on this
+    // hypervisor type - keeps the map populated rather than silently dropping the entry.
+    private String resolveGuestBridgeName(Long physicalNetworkId, Hypervisor.HypervisorType hypervisorType) {
+        String tag = physicalNetworkTrafficTypeDao.getNetworkTag(physicalNetworkId, Networks.TrafficType.Guest, hypervisorType);
+        return StringUtils.isNotBlank(tag) ? tag : String.valueOf(physicalNetworkId);
     }
 
     private void setNewHostResponseBase(HostJoinVO host, EnumSet<HostDetails> details, HostResponse hostResponse) {
@@ -283,7 +295,18 @@ public class HostJoinDaoImpl extends GenericDaoBase<HostJoinVO, Long> implements
                     } else {
                         hostResponse.setUefiCapability(new Boolean(false));
                     }
-                    hostResponse.setVlanFilteringEnabled(Boolean.parseBoolean((String) hostDetails.get(Host.HOST_VLAN_FILTERING_ENABLED)));
+                    Map<String, Boolean> vlanFilteringEnabledByPhysicalNetwork = hostDetails.entrySet().stream()
+                            .filter(entry -> entry.getKey().startsWith(Host.HOST_VLAN_FILTERING_ENABLED_PREFIX))
+                            .collect(Collectors.toMap(
+                                    entry -> resolveGuestBridgeName(
+                                            Long.valueOf(entry.getKey().substring(Host.HOST_VLAN_FILTERING_ENABLED_PREFIX.length())),
+                                            host.getHypervisorType()),
+                                    entry -> Boolean.parseBoolean(entry.getValue())));
+                    hostResponse.setVlanFilteringEnabledByPhysicalNetwork(vlanFilteringEnabledByPhysicalNetwork);
+                    // true only if vlan_filtering is enabled on every Guest physical network this host has reported -
+                    // each one is independent, so a host with no reported physical networks is not "all enabled"
+                    hostResponse.setVlanFilteringEnabled(!vlanFilteringEnabledByPhysicalNetwork.isEmpty()
+                            && vlanFilteringEnabledByPhysicalNetwork.values().stream().allMatch(Boolean::booleanValue));
                     hostResponse.setVlanTrunkXmlSupported(Boolean.parseBoolean((String) hostDetails.get(Host.HOST_VLAN_TRUNK_XML_SUPPORTED)));
                 }
                 if (details.contains(HostDetails.all) &&

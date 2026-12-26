@@ -222,6 +222,15 @@
           </div>
         </div>
       </a-list-item>
+      <a-list-item v-else-if="item === 'vlanfilteringenabledbyphysicalnetwork' && dataResource[item] && Object.keys(dataResource[item]).length > 0">
+        <div>
+          <strong>{{ $t('label.host.vlanfilteringenabledbyphysicalnetwork') }}</strong>
+          <br/>
+          <div>
+            <object-list-table :data-map="dataResource[item]" />
+          </div>
+        </div>
+      </a-list-item>
       <a-list-item v-else-if="item === 'parameters' && ['customaction'].includes($route.meta.name) && Array.isArray(dataResource[item]) && dataResource[item].length > 0">
         <div>
           <strong>{{ $t('label.' + String(item).toLowerCase()) }}</strong>

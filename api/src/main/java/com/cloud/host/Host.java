@@ -77,9 +77,15 @@ public interface Host extends StateObject<Status>, Identity, Partition, HAResour
     String HOST_QEMU_RBD_SUPPORT = "host.qemu.rbd.support";
     String HOST_SSH_PORT = "host.ssh.port";
     String HOST_CDROM_MAX_COUNT = "host.cdrom.max.count";
-    String HOST_VLAN_FILTERING_ENABLED = "vlan.filtering.enabled";
+    // Prefix for a per-Guest-physical-network host_details key: the full key is this plus "." plus the
+    // physical network id, e.g. "vlan.filtering.enabled.205". A host's guest bridges are independent of
+    // each other, so this is never stored as a single value for the whole host.
+    String HOST_VLAN_FILTERING_ENABLED_PREFIX = "vlan.filtering.enabled.";
     String HOST_VLAN_TRUNK_XML_SUPPORTED = "vlan.trunk.xml.supported";
-    String HOST_GUEST_BRIDGE_STP_ENABLED = "guest.bridge.stp.enabled";
+    // Prefix for a per-Guest-physical-network host_details key: the full key is this plus "." plus the
+    // physical network id, e.g. "guest.bridge.stp.enabled.205". STP is a property of one bridge, not the
+    // whole host, so this is never stored as a single value for the whole host.
+    String HOST_GUEST_BRIDGE_STP_ENABLED_PREFIX = "guest.bridge.stp.enabled.";
     String GUEST_OS_CATEGORY_ID = "guest.os.category.id";
     String GUEST_OS_RULE = "guest.os.rule";
     String HOST_CPU_MAX_SPEED_MHZ = "host.cpu.max.speed.mhz";

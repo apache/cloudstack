@@ -147,7 +147,7 @@ public class BridgeVifDriverTest {
     @Test
     public void plugTrunkVlanNicOnOldLibvirtSkipsXmlAndLeavesManualMembershipToPostAttachHook() throws InternalErrorException {
         Mockito.when(libvirtComputingResource.hostSupportsVlanTrunkXml()).thenReturn(false);
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(true);
+        Mockito.when(libvirtComputingResource.isBridgeVlanFilteringEnabled(BRIDGE_NAME)).thenReturn(true);
         NicTO nic = buildTrunkNic(100, Collections.singletonList(200));
         LibvirtVMDef.InterfaceDef intf = new LibvirtVMDef.InterfaceDef();
 
@@ -159,7 +159,7 @@ public class BridgeVifDriverTest {
 
     @Test(expected = InternalErrorException.class)
     public void plugTrunkVlanNicFailsWhenVlanFilteringNotEnabled() throws InternalErrorException {
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(false);
+        Mockito.when(libvirtComputingResource.isBridgeVlanFilteringEnabled(BRIDGE_NAME)).thenReturn(false);
         NicTO nic = buildTrunkNic(100, Collections.singletonList(200));
         driver.plugTrunkVlanNic(new LibvirtVMDef.InterfaceDef(), nic, null, null, null, 0);
     }
@@ -193,10 +193,10 @@ public class BridgeVifDriverTest {
         NicTO nic = new NicTO();
         nic.setBroadcastType(Networks.BroadcastDomainType.Vlan);
 
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(true);
+        Mockito.when(libvirtComputingResource.isBridgeVlanFilteringEnabled(BRIDGE_NAME)).thenReturn(true);
         Assert.assertTrue(driver.usesSharedVlanAwareBridge(nic));
 
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(false);
+        Mockito.when(libvirtComputingResource.isBridgeVlanFilteringEnabled(BRIDGE_NAME)).thenReturn(false);
         Assert.assertFalse(driver.usesSharedVlanAwareBridge(nic));
 
         nic.setBroadcastType(Networks.BroadcastDomainType.Vxlan);
@@ -205,7 +205,6 @@ public class BridgeVifDriverTest {
 
     @Test
     public void ensureVlanTrunkMembershipSkipsUntaggedOrdinaryNicOnFilteringReadyHost() throws InternalErrorException {
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(true);
         NicTO nic = new NicTO();
         nic.setBroadcastType(Networks.BroadcastDomainType.Vlan);
         nic.setBroadcastUri(URI.create("vlan://untagged"));
@@ -222,7 +221,7 @@ public class BridgeVifDriverTest {
     @Test
     public void ensureVlanTrunkMembershipAppliesNativeVlanForOrdinaryNicOnFilteringReadyHost() throws InternalErrorException {
         Mockito.when(libvirtComputingResource.hostSupportsVlanTrunkXml()).thenReturn(false);
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(true);
+        Mockito.when(libvirtComputingResource.isBridgeVlanFilteringEnabled(BRIDGE_NAME)).thenReturn(true);
         NicTO nic = buildTrunkNic(100, null);
         nic.setTrunkVlan(false);
         LibvirtVMDef.InterfaceDef intf = new LibvirtVMDef.InterfaceDef();
@@ -236,7 +235,7 @@ public class BridgeVifDriverTest {
 
     @Test
     public void ensureVlanTrunkMembershipNoOpsForOrdinaryNicWhenHostNotFilteringReady() throws InternalErrorException {
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(false);
+        Mockito.when(libvirtComputingResource.isBridgeVlanFilteringEnabled(BRIDGE_NAME)).thenReturn(false);
         NicTO nic = buildTrunkNic(100, null);
         nic.setTrunkVlan(false);
         LibvirtVMDef.InterfaceDef intf = new LibvirtVMDef.InterfaceDef();
@@ -281,10 +280,11 @@ public class BridgeVifDriverTest {
     @Test
     public void updateVlanTrunkMembershipRestoresOriginalMembershipWhenLaterAddFailsOnOldLibvirt() throws Exception {
         Mockito.when(libvirtComputingResource.hostSupportsVlanTrunkXml()).thenReturn(false);
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(true);
         NicTO nic = buildTrunkNic(100, java.util.Arrays.asList(200, 300));
         LibvirtVMDef.InterfaceDef intf = new LibvirtVMDef.InterfaceDef();
+        intf.defBridgeNet(BRIDGE_NAME, null, nic.getMac(), LibvirtVMDef.InterfaceDef.NicModel.VIRTIO);
         intf.setDevName("vnet5");
+        Mockito.when(libvirtComputingResource.isBridgeVlanFilteringEnabled(BRIDGE_NAME)).thenReturn(true);
         Map<Integer, Boolean> original = new java.util.LinkedHashMap<>();
         original.put(100, true);
         Map<Integer, Boolean> afterPartialApply = new java.util.LinkedHashMap<>(original);
@@ -314,10 +314,11 @@ public class BridgeVifDriverTest {
     @Test
     public void updateVlanTrunkMembershipUpdatesXmlOnModernLibvirt() throws Exception {
         Mockito.when(libvirtComputingResource.hostSupportsVlanTrunkXml()).thenReturn(true);
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(true);
         NicTO nic = buildTrunkNic(100, Collections.singletonList(200));
         LibvirtVMDef.InterfaceDef intf = new LibvirtVMDef.InterfaceDef();
+        intf.defBridgeNet(BRIDGE_NAME, null, nic.getMac(), LibvirtVMDef.InterfaceDef.NicModel.VIRTIO);
         intf.setDevName("vnet5");
+        Mockito.when(libvirtComputingResource.isBridgeVlanFilteringEnabled(BRIDGE_NAME)).thenReturn(true);
         org.libvirt.Domain vm = Mockito.mock(org.libvirt.Domain.class);
 
         driver.updateVlanTrunkMembership(vm, intf, nic);
@@ -329,10 +330,11 @@ public class BridgeVifDriverTest {
     @Test
     public void updateVlanTrunkMembershipAppliesDiffOnOldLibvirt() throws Exception {
         Mockito.when(libvirtComputingResource.hostSupportsVlanTrunkXml()).thenReturn(false);
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(true);
         NicTO nic = buildTrunkNic(100, Collections.singletonList(200));
         LibvirtVMDef.InterfaceDef intf = new LibvirtVMDef.InterfaceDef();
+        intf.defBridgeNet(BRIDGE_NAME, null, nic.getMac(), LibvirtVMDef.InterfaceDef.NicModel.VIRTIO);
         intf.setDevName("vnet5");
+        Mockito.when(libvirtComputingResource.isBridgeVlanFilteringEnabled(BRIDGE_NAME)).thenReturn(true);
         org.libvirt.Domain vm = Mockito.mock(org.libvirt.Domain.class);
         Map<Integer, Boolean> currentMembership = new HashMap<>();
         currentMembership.put(100, true);
@@ -350,7 +352,7 @@ public class BridgeVifDriverTest {
     @Test
     public void updateVlanTrunkMembershipChecksUplinkMembershipForTheResolvedPif() throws Exception {
         Mockito.when(libvirtComputingResource.hostSupportsVlanTrunkXml()).thenReturn(true);
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(true);
+        Mockito.when(libvirtComputingResource.isBridgeVlanFilteringEnabled(BRIDGE_NAME)).thenReturn(true);
         Mockito.doReturn(Collections.emptyMap()).when(driver).readCurrentVlanMembership(Mockito.anyString());
         NicTO nic = buildTrunkNic(100, Collections.singletonList(200));
         LibvirtVMDef.InterfaceDef intf = new LibvirtVMDef.InterfaceDef();
@@ -368,7 +370,6 @@ public class BridgeVifDriverTest {
     public void updateVlanTrunkMembershipFailsForNonTrunkNic() throws Exception {
         NicTO nic = new NicTO();
         nic.setBroadcastType(Networks.BroadcastDomainType.Vlan);
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(false);
         LibvirtVMDef.InterfaceDef intf = new LibvirtVMDef.InterfaceDef();
         org.libvirt.Domain vm = Mockito.mock(org.libvirt.Domain.class);
 
@@ -385,7 +386,7 @@ public class BridgeVifDriverTest {
 
     @Test(expected = InternalErrorException.class)
     public void plugTrunkVlanNicFailsForNonVlanAssociatedNetwork() throws InternalErrorException {
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(true);
+        Mockito.when(libvirtComputingResource.isBridgeVlanFilteringEnabled(BRIDGE_NAME)).thenReturn(true);
         NicTO nic = buildTrunkNic(100, null);
         NetworkTO badAssociation = new NetworkTO();
         badAssociation.setBroadcastType(Networks.BroadcastDomainType.Vxlan);
@@ -396,7 +397,7 @@ public class BridgeVifDriverTest {
     @Test
     public void plugTrunkVlanNicBuildsInterfaceWithAllVlanTagsOnGuestBridge() throws InternalErrorException {
         Mockito.when(libvirtComputingResource.hostSupportsVlanTrunkXml()).thenReturn(true);
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(true);
+        Mockito.when(libvirtComputingResource.isBridgeVlanFilteringEnabled(BRIDGE_NAME)).thenReturn(true);
         NicTO nic = buildTrunkNic(100, java.util.Arrays.asList(200, 300));
         LibvirtVMDef.InterfaceDef intf = new LibvirtVMDef.InterfaceDef();
 
@@ -410,7 +411,7 @@ public class BridgeVifDriverTest {
 
     @Test
     public void plugTrunkVlanNicFailsClearlyWhenAssociatedNetworkHasNoVlanYet() {
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(true);
+        Mockito.when(libvirtComputingResource.isBridgeVlanFilteringEnabled(BRIDGE_NAME)).thenReturn(true);
         NicTO nic = buildTrunkNic(100, null);
         NetworkTO notYetImplemented = new NetworkTO();
         notYetImplemented.setBroadcastType(Networks.BroadcastDomainType.Vlan);
@@ -429,7 +430,7 @@ public class BridgeVifDriverTest {
     @Test
     public void plugTrunkVlanNicUsesTrafficLabelBridgeWhenPresent() throws InternalErrorException {
         Mockito.when(libvirtComputingResource.hostSupportsVlanTrunkXml()).thenReturn(true);
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(true);
+        Mockito.when(libvirtComputingResource.isBridgeVlanFilteringEnabled("customLabel")).thenReturn(true);
         NicTO nic = buildTrunkNic(100, null);
         LibvirtVMDef.InterfaceDef intf = new LibvirtVMDef.InterfaceDef();
 
@@ -443,7 +444,8 @@ public class BridgeVifDriverTest {
     @Test
     public void plugTrunkVlanNicNeverModifiesTheUplinkItself() throws InternalErrorException {
         Mockito.when(libvirtComputingResource.hostSupportsVlanTrunkXml()).thenReturn(true);
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(true);
+        Mockito.when(libvirtComputingResource.isBridgeVlanFilteringEnabled(BRIDGE_NAME)).thenReturn(true);
+        Mockito.when(libvirtComputingResource.isBridgeVlanFilteringEnabled("customLabel")).thenReturn(true);
         Mockito.doReturn(Collections.emptyMap()).when(driver).readCurrentVlanMembership(Mockito.anyString());
 
         driver.plugTrunkVlanNic(new LibvirtVMDef.InterfaceDef(), buildTrunkNic(100, null), null, null, null, 0);
@@ -458,7 +460,7 @@ public class BridgeVifDriverTest {
     @Test
     public void plugTrunkVlanNicChecksUplinkMembershipForTheResolvedPif() throws InternalErrorException {
         Mockito.when(libvirtComputingResource.hostSupportsVlanTrunkXml()).thenReturn(true);
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(true);
+        Mockito.when(libvirtComputingResource.isBridgeVlanFilteringEnabled(BRIDGE_NAME)).thenReturn(true);
         Mockito.doReturn(Collections.emptyMap()).when(driver).readCurrentVlanMembership(Mockito.anyString());
 
         driver.plugTrunkVlanNic(new LibvirtVMDef.InterfaceDef(), buildTrunkNic(100, Collections.singletonList(200)), null, null, null, 0);
@@ -469,7 +471,7 @@ public class BridgeVifDriverTest {
     @Test
     public void plugTrunkVlanNicSucceedsWhenUplinkMembershipCannotBeRead() throws InternalErrorException {
         Mockito.when(libvirtComputingResource.hostSupportsVlanTrunkXml()).thenReturn(true);
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(true);
+        Mockito.when(libvirtComputingResource.isBridgeVlanFilteringEnabled(BRIDGE_NAME)).thenReturn(true);
         Mockito.doThrow(new InternalErrorException("bridge command failed")).when(driver).readCurrentVlanMembership(Mockito.anyString());
         LibvirtVMDef.InterfaceDef intf = new LibvirtVMDef.InterfaceDef();
 
@@ -482,7 +484,7 @@ public class BridgeVifDriverTest {
     @Test
     public void plugTrunkVlanNicSucceedsWhenUplinkPifUnknownForBridge() throws InternalErrorException {
         Mockito.when(libvirtComputingResource.hostSupportsVlanTrunkXml()).thenReturn(true);
-        Mockito.when(libvirtComputingResource.hostSupportsVlanFiltering()).thenReturn(true);
+        Mockito.when(libvirtComputingResource.isBridgeVlanFilteringEnabled("unknownLabel")).thenReturn(true);
         NicTO nic = buildTrunkNic(100, null);
         LibvirtVMDef.InterfaceDef intf = new LibvirtVMDef.InterfaceDef();
 
