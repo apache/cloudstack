@@ -616,6 +616,56 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
         }
     }
 
+    /**
+     * Asks the investigators whether the instance is alive on the host, until one of them knows. If none does, tries to
+     * fence the instance off, until one of the fencers succeeds.
+     */
+    private HostCheck investigateAndFence(final VirtualMachine vm, final HostVO host) {
+        Boolean alive = investigate(vm, host);
+        if (alive == null) {
+            return fenceOff(vm, host) ? HostCheck.SAFE_TO_STOP : HostCheck.UNKNOWN;
+        }
+        return alive ? HostCheck.ALIVE : HostCheck.SAFE_TO_STOP;
+    }
+
+    /**
+     * Returns whether the instance is alive on the host, or null if no investigator knows.
+     */
+    private Boolean investigate(final VirtualMachine vm, final HostVO host) {
+        for (Investigator investigator : investigators) {
+            try {
+                boolean alive = investigator.isVmAlive(vm, host);
+                logger.info("{} found that {} is {} on host {}", investigator.getName(), vm, alive ? "alive" : "not alive", host);
+                return alive;
+            } catch (UnknownVM e) {
+                logger.info("{} could not determine whether {} is alive on host {}", investigator.getName(), vm, host);
+            }
+        }
+        return null;
+    }
+
+    private boolean fenceOff(final VirtualMachine vm, final HostVO host) {
+        logger.debug("Fencing off {} on host {} because no investigator could determine whether it is alive", vm, host);
+        for (FenceBuilder fenceBuilder : fenceBuilders) {
+            Boolean fenced = fenceBuilder.fenceOff(vm, host);
+            logger.info("Fencer {} returned {} for {} on host {}", fenceBuilder.getName(), fenced, vm, host);
+            if (Boolean.TRUE.equals(fenced)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * While an instance migrates, the host that its record names is the destination and its last host is the source,
+     * and either of them may run it. Only KVM can confirm that a host does not run an instance, so only there is the
+     * source asked.
+     */
+    private boolean isMigratingFromAnotherKvmHost(final VirtualMachine vm, final long destinationHostId) {
+        return vm.getHypervisorType() == HypervisorType.KVM && vm.getState() == VirtualMachine.State.Migrating
+                && !Long.valueOf(destinationHostId).equals(vm.getLastHostId());
+    }
+
     protected Long restart(final HaWorkVO work) {
         logger.debug("RESTART with HA WORK");
         List<HaWorkVO> items = _haDao.listFutureHaWorkForVm(work.getInstanceId(), work.getId());
@@ -688,7 +738,6 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
         HostPodVO podVO = _podDao.findById(host.getPodId());
         String hostDesc = String.format("%s, availability zone: %s, pod: %s", host, dcVO.getName(), podVO.getName());
 
-        Boolean alive = null;
         if (work.getStep() == Step.Investigating) {
             if (!isHostRemoved) {
                 if (vm.getHostId() == null || vm.getHostId() != work.getHostId()) {
@@ -696,34 +745,8 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
                     return null;
                 }
 
-                Investigator investigator = null;
-                for (Investigator it : investigators) {
-                    investigator = it;
-                    try
-                    {
-                        alive = investigator.isVmAlive(vm, host);
-                        logger.info("{} found {} to be alive? {}", investigator.getName(), vm, alive);
-                        break;
-                    } catch (UnknownVM e) {
-                        logger.info("{} could not find {}", investigator.getName(), vm);
-                    }
-                }
-
-                boolean fenced = false;
-                if (alive == null) {
-                    logger.debug("Fencing off VM {} that we don't know the state of", vm);
-                    for (FenceBuilder fb : fenceBuilders) {
-                        Boolean result = fb.fenceOff(vm, host);
-                        logger.info("Fencer {} returned {}", fb.getName(), result);
-                        if (result != null && result) {
-                            fenced = true;
-                            break;
-                        }
-                    }
-                } else if (!alive) {
-                    fenced = true;
-                } else {
-                    logger.debug("VM {} is found to be alive by {} on host {}", vm, investigator.getName(), host);
+                HostCheck check = investigateAndFence(vm, host);
+                if (check == HostCheck.ALIVE) {
                     if (host.getStatus() == Status.Up) {
                         logger.info("{} is alive and host {} is up. No need to restart it.", vm, host);
                         return null;
@@ -733,43 +756,56 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
                     }
                 }
 
-                if (!fenced) {
+                if (check == HostCheck.UNKNOWN) {
                     logger.debug("We were unable to fence off the VM {}", vm);
                     _alertMgr.sendAlert(alertType, vm.getDataCenterId(), vm.getPodIdToDeployIn(), "Unable to restart " + vm.getHostName() +
                         " which was running on host " + hostDesc, "Insufficient capacity to restart VM, name: " + vm.getHostName() + ", id: " + vmId +
                         " which was running on host " + hostDesc);
                     return (System.currentTimeMillis() >> 10) + _restartRetryInterval;
                 }
+            } else {
+                logger.debug("Not investigating {} on host {} because the host has been removed", vm, host);
+            }
 
-                try {
-                    _itMgr.advanceStop(vm.getUuid(), true);
-                } catch (ResourceUnavailableException e) {
-                    assert false : "How do we hit this when force is true?";
-                    throw new CloudRuntimeException("Caught exception even though it should be handled.", e);
-                } catch (OperationTimedoutException e) {
-                    assert false : "How do we hit this when force is true?";
-                    throw new CloudRuntimeException("Caught exception even though it should be handled.", e);
-                } catch (ConcurrentOperationException e) {
-                    assert false : "How do we hit this when force is true?";
-                    throw new CloudRuntimeException("Caught exception even though it should be handled.", e);
+            // A forced stop records the instance Stopped, so the source of a migration has to be ruled out as well
+            if (isMigratingFromAnotherKvmHost(vm, work.getHostId())) {
+                Long sourceHostId = vm.getLastHostId();
+                HostVO sourceHost = sourceHostId == null ? null : _hostDao.findById(sourceHostId);
+                HostCheck check = sourceHost == null ? HostCheck.UNKNOWN : investigateAndFence(vm, sourceHost);
+                if (check == HostCheck.ALIVE) {
+                    logger.info("Not stopping {}: it is migrating, and its source host {} may still run it", vm, sourceHost);
+                    if (sourceHost.getStatus() == Status.Up) {
+                        return null;
+                    }
+                    return (System.currentTimeMillis() >> 10) + _investigateRetryInterval;
                 }
+                if (check == HostCheck.UNKNOWN) {
+                    String source = sourceHost != null ? sourceHost.toString() : "with ID " + sourceHostId;
+                    logger.info("Not stopping {}: it is migrating, and its source host {} could neither be asked nor fenced", vm, source);
+                    String subject = String.format("Unable to restart %s which was migrating to host %s", vm.getHostName(), hostDesc);
+                    String body = String.format("VM %s (id: %d, uuid: %s) was not stopped or restarted because it may still be running on the source host of its migration (host %s). " +
+                        "CloudStack could neither confirm that it is not running there nor fence it off.", vm.getHostName(), vmId, vm.getUuid(), source);
+                    _alertMgr.sendAlert(alertType, vm.getDataCenterId(), vm.getPodIdToDeployIn(), subject, body);
+                    return (System.currentTimeMillis() >> 10) + _restartRetryInterval;
+                }
+            }
 
+            try {
+                _itMgr.advanceStop(vm.getUuid(), true);
+            } catch (ResourceUnavailableException e) {
+                assert false : "How do we hit this when force is true?";
+                throw new CloudRuntimeException("Caught exception even though it should be handled.", e);
+            } catch (OperationTimedoutException e) {
+                assert false : "How do we hit this when force is true?";
+                throw new CloudRuntimeException("Caught exception even though it should be handled.", e);
+            } catch (ConcurrentOperationException e) {
+                assert false : "How do we hit this when force is true?";
+                throw new CloudRuntimeException("Caught exception even though it should be handled.", e);
+            }
+
+            if (!isHostRemoved) {
                 work.setStep(Step.Scheduled);
                 _haDao.update(work.getId(), work);
-            } else {
-                logger.debug("How come that HA step is Investigating and the host is removed? Calling forced Stop on Vm anyways");
-                try {
-                    _itMgr.advanceStop(vm.getUuid(), true);
-                } catch (ResourceUnavailableException e) {
-                    assert false : "How do we hit this when force is true?";
-                    throw new CloudRuntimeException("Caught exception even though it should be handled.", e);
-                } catch (OperationTimedoutException e) {
-                    assert false : "How do we hit this when force is true?";
-                    throw new CloudRuntimeException("Caught exception even though it should be handled.", e);
-                } catch (ConcurrentOperationException e) {
-                    assert false : "How do we hit this when force is true?";
-                    throw new CloudRuntimeException("Caught exception even though it should be handled.", e);
-                }
             }
         }
 
