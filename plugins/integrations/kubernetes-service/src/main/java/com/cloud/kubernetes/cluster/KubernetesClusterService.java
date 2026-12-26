@@ -48,6 +48,8 @@ import com.cloud.utils.exception.CloudRuntimeException;
 
 public interface KubernetesClusterService extends PluggableService, Configurable {
     static final String MIN_KUBERNETES_VERSION_HA_SUPPORT = "1.16.0";
+    static final String MIN_KUBERNETES_VERSION_USER_KUBECONFIG = "1.22.0";
+    static final int MAX_USER_KUBECONFIG_VALIDITY_HOURS = 8760;
     static final int MIN_KUBERNETES_CLUSTER_NODE_CPU = 2;
     static final int MIN_KUBERNETES_CLUSTER_NODE_RAM_SIZE = 2048;
     static final String KUBEADMIN_ACCOUNT_NAME = "kubeadmin";
@@ -143,6 +145,25 @@ public interface KubernetesClusterService extends PluggableService, Configurable
             "Start port for Port forwarding rules for etcd nodes",
             true,
             KubernetesServiceEnabled.key());
+    static final ConfigKey<Boolean> KubernetesClusterUserKubeConfigEnabled = new ConfigKey<Boolean>("Advanced", Boolean.class,
+            "cloud.kubernetes.cluster.user.kubeconfig.enabled",
+            "false",
+            "When true, getKubernetesClusterConfig gives each caller a kubeconfig of their own: a client certificate for " +
+                    "the Kubernetes user cloudstack:user:<user uuid>, valid for cloud.kubernetes.cluster.user.kubeconfig.validity hours. " +
+                    "Callers allowed to scale the cluster get cluster-admin, others the view role. Root admins allowed to scale " +
+                    "the cluster still get the cluster's admin kubeconfig. Needs Kubernetes 1.22 or later. Kubeconfigs handed out " +
+                    "before stay valid until they expire.",
+            true,
+            ConfigKey.Scope.Domain,
+            KubernetesServiceEnabled.key());
+    static final ConfigKey<Integer> KubernetesClusterUserKubeConfigValidity = new ConfigKey<Integer>("Advanced", Integer.class,
+            "cloud.kubernetes.cluster.user.kubeconfig.validity",
+            "24",
+            "Hours a kubeconfig given with cloud.kubernetes.cluster.user.kubeconfig.enabled stays valid (1 to 8760). " +
+                    "The cluster may cap it at its own certificate signing duration.",
+            true,
+            ConfigKey.Scope.Domain,
+            KubernetesClusterUserKubeConfigEnabled.key());
 
     KubernetesCluster findById(final Long id);
 
