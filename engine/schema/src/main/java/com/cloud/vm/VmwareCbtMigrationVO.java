@@ -113,16 +113,16 @@ public class VmwareCbtMigrationVO implements VmwareCbtMigration {
     @Column(name = "guest_os_id")
     private Long guestOsId;
 
-    @Column(name = "data_disk_offering_map")
+    @Column(name = "data_disk_offering_map", length = 65535)
     private String dataDiskOfferingMap;
 
-    @Column(name = "nic_network_map")
+    @Column(name = "nic_network_map", length = 65535)
     private String nicNetworkMap;
 
-    @Column(name = "nic_ip_address_map")
+    @Column(name = "nic_ip_address_map", length = 65535)
     private String nicIpAddressMap;
 
-    @Column(name = "import_details")
+    @Column(name = "import_details", length = 65535)
     private String importDetails;
 
     @Column(name = "forced")
