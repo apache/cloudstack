@@ -345,10 +345,23 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
         if (_accountDetailsDao.findDetails(accountId).containsKey(CEPH_ACCESS_KEY)) {
             return ensureLegacyUser(accountId, storeId);
         }
-        if (BucketApiService.PerBucketCredentials.value() && supportsBucketCredentials(storeId)) {
+        if (BucketApiService.PerBucketCredentials.value() && supportsBucketCredentials(storeId) && !hasLegacyUser(accountId, storeId)) {
             return migrateAccountForBucketCredentials(accountId, storeId);
         }
         return ensureLegacyUser(accountId, storeId);
+    }
+
+    /**
+     * Whether the gateway holds a legacy user for this account. The legacy details are shared by all
+     * Ceph stores, so rotating the account key on one store can remove them while the user remains here.
+     */
+    private boolean hasLegacyUser(long accountId, long storeId) {
+        String uid = _accountDao.findById(accountId).getUuid();
+        try {
+            return getRgwAdminClient(storeId).getUserInfo(uid).isPresent() && !getRgwAccountClient(storeId).isAccountRootUser(uid);
+        } catch (RgwAdminException e) {
+            throw new CloudRuntimeException("Unable to read RGW user " + uid + ": " + e.getMessage(), e);
+        }
     }
 
     private boolean ensureLegacyUser(long accountId, long storeId) {
@@ -361,6 +374,7 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
             Optional<User> user = rgwAdmin.getUserInfo(username);
             if (user.isPresent()) {
                 logger.info("User already exists in Ceph RGW: " + username);
+                recordLegacyKey(accountId, storeId, user.get());
                 return true;
             } else {
                 logger.debug("User does not exist. Creating user in Ceph RGW: " + username);
@@ -372,16 +386,23 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
         try {
             rgwAdmin.createUser(username);
             User newUser = rgwAdmin.getUserInfo(username).get();
-            S3Credential credentials = newUser.getS3Credentials().get(0);
-
-            Map<String, String> details = new HashMap<>();
-            details.put(CEPH_ACCESS_KEY, credentials.getAccessKey());
-            details.put(CEPH_SECRET_KEY, credentials.getSecretKey());
-            _accountDetailsDao.update(accountId, details);
+            recordLegacyKey(accountId, storeId, newUser);
             return true;
         } catch (Exception e) {
             throw new CloudRuntimeException(e);
         }
+    }
+
+    /** Record the user's key on this store, unless the legacy details already hold it. */
+    private void recordLegacyKey(long accountId, long storeId, User user) {
+        S3Credential credentials = findIssuedKey(user.getS3Credentials(), accountId, storeId);
+        if (credentials.getAccessKey().equals(_accountDetailsDao.findDetails(accountId).get(CEPH_ACCESS_KEY))) {
+            return;
+        }
+        Map<String, String> details = new HashMap<>();
+        details.put(CEPH_ACCESS_KEY, credentials.getAccessKey());
+        details.put(CEPH_SECRET_KEY, credentials.getSecretKey());
+        _accountDetailsDao.update(accountId, details);
     }
 
     @Override

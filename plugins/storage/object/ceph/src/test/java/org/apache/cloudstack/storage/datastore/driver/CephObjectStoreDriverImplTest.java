@@ -240,6 +240,52 @@ public class CephObjectStoreDriverImplTest {
     }
 
     @Test
+    public void testCreateUserKeepsAnExistingLegacyUserWhoseDetailsAreGone() {
+        // rotating the account key on another Ceph store removed the shared legacy details
+        when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(new HashMap<>());
+        doReturn(true).when(cephObjectStoreDriverImpl).supportsBucketCredentials(STORE_ID);
+        stubRootUserOnGateway(false);
+        doReturn(rgwAdmin).when(cephObjectStoreDriverImpl).getRgwAdminClient(anyLong());
+        User legacyUser = userWithKey("abc", "def");
+        when(rgwAdmin.getUserInfo(ACCOUNT_UUID)).thenReturn(Optional.of(legacyUser));
+
+        assertTrue(cephObjectStoreDriverImpl.createUser(ACCOUNT_ID, STORE_ID));
+
+        verify(cephObjectStoreDriverImpl, never()).migrateAccountForBucketCredentials(anyLong(), anyLong());
+        verify(accountDetailsDao).update(ACCOUNT_ID, legacyDetails());
+    }
+
+    @Test
+    public void testCreateUserRecordsTheKeyOfThisStore() {
+        Map<String, String> otherStoresKey = new HashMap<>();
+        otherStoresKey.put("ceph-rgw-accesskey", "other-ak");
+        otherStoresKey.put("ceph-rgw-secretkey", "other-sk");
+        when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(otherStoresKey);
+        doReturn(rgwAdmin).when(cephObjectStoreDriverImpl).getRgwAdminClient(anyLong());
+        User legacyUser = userWithKey("abc", "def");
+        when(rgwAdmin.getUserInfo(ACCOUNT_UUID)).thenReturn(Optional.of(legacyUser));
+
+        assertTrue(cephObjectStoreDriverImpl.createUser(ACCOUNT_ID, STORE_ID));
+
+        verify(accountDetailsDao).update(ACCOUNT_ID, legacyDetails());
+    }
+
+    @Test
+    public void testCreateUserFinishesAnInterruptedAccountSetup() {
+        // the account root exists on the gateway but CloudStack stopped before recording it
+        when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(new HashMap<>());
+        doReturn(true).when(cephObjectStoreDriverImpl).supportsBucketCredentials(STORE_ID);
+        doReturn(true).when(cephObjectStoreDriverImpl).migrateAccountForBucketCredentials(ACCOUNT_ID, STORE_ID);
+        stubRootUserOnGateway(true);
+        doReturn(rgwAdmin).when(cephObjectStoreDriverImpl).getRgwAdminClient(anyLong());
+        when(rgwAdmin.getUserInfo(ACCOUNT_UUID)).thenReturn(Optional.of(mock(User.class)));
+
+        assertTrue(cephObjectStoreDriverImpl.createUser(ACCOUNT_ID, STORE_ID));
+
+        verify(cephObjectStoreDriverImpl).migrateAccountForBucketCredentials(ACCOUNT_ID, STORE_ID);
+    }
+
+    @Test
     public void testCreateUserNewAccountOnUnsupportedStoreCreatesLegacyUser() {
         when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(new HashMap<>());
         doReturn(false).when(cephObjectStoreDriverImpl).supportsBucketCredentials(STORE_ID);
