@@ -45,6 +45,11 @@ public class ApiServiceConfiguration implements Configurable {
                     "referenced in structured error message metadata. Requires a management server restart to take effect.",
             false, ConfigKey.Scope.Global);
 
+    public static final ConfigKey<Boolean> ApiLegacyAlgorithmSupported = new ConfigKey<>("Advanced", Boolean.class, "api.legacy.algorithm.supported",
+            "true", "In older versions, the CloudStack API server used the HmacSHA1 algorithm to sign and validate requests. " +
+            "If this setting is enabled, HmacSHA1 will remain supported (alongside the newer HmacSHA512 algorithm), ensuring compatibility with tools " +
+            "such as CloudMonkey, cloudstack-go, and other third-party projects. " +
+            "If disabled, only the HmacSHA512 algorithm will be supported.", true, ConfigKey.Scope.Global);
 
     public static void validateEndpointUrl() {
         String csUrl = getApiServletPathValue();
@@ -66,7 +71,7 @@ public class ApiServiceConfiguration implements Configurable {
     @Override
     public ConfigKey<?>[] getConfigKeys() {
         return new ConfigKey<?>[] {ManagementServerAddresses, ApiServletPath, DefaultUIPageSize, ApiSourceCidrChecksEnabled, ApiAllowedSourceCidrList,
-                ErrorMessageMetadataPreferToString, ErrorMessageMetadataIncludeIdForAdmins};
+                ErrorMessageMetadataPreferToString, ErrorMessageMetadataIncludeIdForAdmins, ApiLegacyAlgorithmSupported};
     }
 
 }
