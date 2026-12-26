@@ -129,6 +129,59 @@ public class AgentManagerImplTest {
         Mockito.verify(hostDao).saveDetails(host);
     }
 
+    private void reportReadyDetails(Map<String, String> details) throws ConnectionException {
+        Mockito.when(hostDao.findById(host.getId())).thenReturn(host);
+        ReadyAnswer answer = new ReadyAnswer(new ReadyCommand(host.getId()), details);
+        Mockito.doReturn(answer).when(mgr).easySend(Mockito.anyLong(), Mockito.any(ReadyCommand.class));
+        Mockito.doReturn(true).when(mgr).agentStatusTransitTo(Mockito.eq(host), Mockito.eq(Status.Event.Ready), Mockito.anyLong());
+        Assert.assertTrue(mgr.notifyMonitorsOfConnection(attache, cmds, false).isReady());
+    }
+
+    @Test
+    public void testReadyClearsPersistedVddkDetailsWhenConfigurationIsRemoved() throws ConnectionException {
+        host.setDetails(new HashMap<>(Map.of(Host.HOST_VDDK_LIB_DIR, "/opt/vddk", Host.HOST_VDDK_VERSION, "8",
+                Host.HOST_VDDK_SUPPORT, "true", "unrelated", "unchanged")));
+        DetailVO directory = Mockito.mock(DetailVO.class);
+        DetailVO version = Mockito.mock(DetailVO.class);
+        Mockito.when(directory.getId()).thenReturn(12L);
+        Mockito.when(version.getId()).thenReturn(13L);
+        Mockito.when(hostDetailsDao.findDetail(host.getId(), Host.HOST_VDDK_LIB_DIR)).thenReturn(directory);
+        Mockito.when(hostDetailsDao.findDetail(host.getId(), Host.HOST_VDDK_VERSION)).thenReturn(version);
+
+        reportReadyDetails(Map.of(Host.HOST_VDDK_SUPPORT, "false", Host.HOST_VDDK_LIB_DIR, "", Host.HOST_VDDK_VERSION, ""));
+
+        Assert.assertEquals(Map.of(Host.HOST_VDDK_SUPPORT, "false", "unrelated", "unchanged"), host.getDetails());
+        Mockito.verify(hostDetailsDao).remove(12L);
+        Mockito.verify(hostDetailsDao).remove(13L);
+        Mockito.verify(hostDao).saveDetails(host);
+    }
+
+    @Test
+    public void testReadyClearsOnlyVersionWhenLibraryCannotLoad() throws ConnectionException {
+        host.setDetails(new HashMap<>(Map.of(Host.HOST_VDDK_LIB_DIR, "/opt/vddk", Host.HOST_VDDK_VERSION, "8")));
+        DetailVO version = Mockito.mock(DetailVO.class);
+        Mockito.when(version.getId()).thenReturn(13L);
+        Mockito.when(hostDetailsDao.findDetail(host.getId(), Host.HOST_VDDK_VERSION)).thenReturn(version);
+
+        reportReadyDetails(Map.of(Host.HOST_VDDK_LIB_DIR, "/opt/vddk", Host.HOST_VDDK_VERSION, "  ", Host.HOST_VDDK_SUPPORT, "false"));
+
+        Assert.assertEquals("/opt/vddk", host.getDetails().get(Host.HOST_VDDK_LIB_DIR));
+        Assert.assertFalse(host.getDetails().containsKey(Host.HOST_VDDK_VERSION));
+        Mockito.verify(hostDetailsDao).remove(13L);
+        Mockito.verify(hostDetailsDao, Mockito.never()).findDetail(host.getId(), Host.HOST_VDDK_LIB_DIR);
+    }
+
+    @Test
+    public void testReadyPreservesVddkFieldsOmittedByOlderAgent() throws ConnectionException {
+        host.setDetails(new HashMap<>(Map.of(Host.HOST_VDDK_LIB_DIR, "/opt/vddk", Host.HOST_VDDK_VERSION, "8")));
+
+        reportReadyDetails(Map.of(Host.HOST_VIRTV2V_VERSION, "2.6"));
+
+        Assert.assertEquals("/opt/vddk", host.getDetails().get(Host.HOST_VDDK_LIB_DIR));
+        Assert.assertEquals("8", host.getDetails().get(Host.HOST_VDDK_VERSION));
+        Mockito.verifyNoInteractions(hostDetailsDao);
+    }
+
     @Test
     public void testGetTimeoutWithPositiveTimeout() {
         Commands commands = Mockito.mock(Commands.class);

@@ -1307,17 +1307,15 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
         vddkLibDir = StringUtils.trimToNull(AgentPropertiesFileHandler.getPropertyValue(AgentProperties.VDDK_LIB_DIR));
         if (StringUtils.isNotBlank(vddkLibDir) && !isVddkLibDirValid(vddkLibDir)) {
-            LOGGER.warn("Configured VDDK library dir [{}] is invalid (missing lib64/libvixDiskLib.so), attempting auto-detection", vddkLibDir);
+            LOGGER.warn("Invalid vddk.lib.dir [{}]. Expected libvixDiskLib.so under lib64", vddkLibDir);
             vddkLibDir = null;
         }
         if (StringUtils.isNotBlank(vddkLibDir)) {
-            LOGGER.info("Detected VDDK library dir: {}", vddkLibDir);
+            LOGGER.info("Configured VDDK library directory [{}]", vddkLibDir);
             vddkVersion = detectVddkVersion(vddkLibDir);
             if (StringUtils.isNotBlank(vddkVersion)) {
-                LOGGER.info("Detected usable VMware VDDK library version: {}", vddkVersion);
+                LOGGER.info("nbdkit loaded VDDK library version [{}]", vddkVersion);
             }
-        } else {
-            LOGGER.warn("Could not detect a valid VDDK library dir; VDDK conversion will be unavailable");
         }
 
         vddkTransports = StringUtils.trimToNull(
