@@ -59,6 +59,12 @@ import org.apache.cloudstack.api.response.UnmanagedInstanceResponse;
 import org.apache.cloudstack.api.response.UsageRecordResponse;
 import org.apache.cloudstack.api.response.TrafficTypeResponse;
 import org.apache.cloudstack.context.CallContext;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreCapabilities;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreDriver;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreManager;
+import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreVO;
 import org.apache.cloudstack.usage.UsageService;
 import org.apache.cloudstack.vm.UnmanagedInstanceTO;
 
@@ -86,7 +92,9 @@ import com.cloud.resource.icon.ResourceIconVO;
 import com.cloud.server.ResourceIcon;
 import com.cloud.server.ResourceIconManager;
 import com.cloud.server.ResourceTag;
+import com.cloud.storage.DataStoreRole;
 import com.cloud.storage.GuestOsCategory;
+import com.cloud.storage.Snapshot;
 import com.cloud.storage.VMTemplateVO;
 import com.cloud.usage.UsageVO;
 import com.cloud.user.Account;
@@ -888,5 +896,46 @@ public class ApiResponseHelperTest {
             verify(ipResponse).setIsSystem(true);
             verify(ipResponse, Mockito.never()).setVirtualMachineId(Mockito.anyString());
         }
+    }
+
+    private DataStoreRole getDataStoreRoleForCapabilities(Map<String, String> capabilities) {
+        Snapshot snapshot = Mockito.mock(Snapshot.class);
+        when(snapshot.getId()).thenReturn(1L);
+        SnapshotDataStoreVO snapshotStore = Mockito.mock(SnapshotDataStoreVO.class);
+        when(snapshotStore.getDataStoreId()).thenReturn(2L);
+        SnapshotDataStoreDao snapshotStoreDao = Mockito.mock(SnapshotDataStoreDao.class);
+        when(snapshotStoreDao.findOneBySnapshotAndDatastoreRole(1L, DataStoreRole.Primary)).thenReturn(snapshotStore);
+        DataStoreDriver driver = Mockito.mock(DataStoreDriver.class);
+        when(driver.getCapabilities()).thenReturn(capabilities);
+        DataStore dataStore = Mockito.mock(DataStore.class);
+        when(dataStore.getDriver()).thenReturn(driver);
+        DataStoreManager dataStoreMgr = Mockito.mock(DataStoreManager.class);
+        when(dataStoreMgr.getDataStore(2L, DataStoreRole.Primary)).thenReturn(dataStore);
+
+        return ApiResponseHelper.getDataStoreRole(snapshot, snapshotStoreDao, dataStoreMgr);
+    }
+
+    private DataStoreRole getDataStoreRoleForStorageSystemSnapshotCapability(String capability) {
+        return getDataStoreRoleForCapabilities(Map.of(DataStoreCapabilities.STORAGE_SYSTEM_SNAPSHOT.toString(), capability));
+    }
+
+    @Test
+    public void getDataStoreRoleTestStorageSystemSnapshotSupported() {
+        assertEquals(DataStoreRole.Primary, getDataStoreRoleForStorageSystemSnapshotCapability("true"));
+        assertEquals(DataStoreRole.Primary, getDataStoreRoleForStorageSystemSnapshotCapability("TRUE"));
+        assertEquals(DataStoreRole.Primary, getDataStoreRoleForStorageSystemSnapshotCapability("True"));
+    }
+
+    @Test
+    public void getDataStoreRoleTestStorageSystemSnapshotNotSupported() {
+        assertEquals(DataStoreRole.Image, getDataStoreRoleForStorageSystemSnapshotCapability("false"));
+        assertEquals(DataStoreRole.Image, getDataStoreRoleForStorageSystemSnapshotCapability("yes"));
+        assertEquals(DataStoreRole.Image, getDataStoreRoleForStorageSystemSnapshotCapability(""));
+    }
+
+    @Test
+    public void getDataStoreRoleTestNoCapabilities() {
+        assertEquals(DataStoreRole.Image, getDataStoreRoleForCapabilities(null));
+        assertEquals(DataStoreRole.Image, getDataStoreRoleForCapabilities(Collections.emptyMap()));
     }
 }
