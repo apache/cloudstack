@@ -75,7 +75,8 @@ from marvin.lib.utils import (validateList,
                               get_process_status,
                               random_gen,
                               format_volume_to_ext3,
-                              get_hypervisor_type)
+                              get_hypervisor_type,
+                              wait_until)
 from marvin.lib.base import (PhysicalNetwork,
                              PublicIPAddress,
                              NetworkOffering,
@@ -394,6 +395,19 @@ def get_test_template(apiclient, zone_id=None, hypervisor=None, test_templates=N
 
     for template in templates:
         if template.isready and template.ispublic:
+            return template
+
+    # The smoke tests run in parallel: another test may have registered the
+    # shared template a moment ago and it is still downloading. Wait for it
+    # instead of failing, so the caller does not fall back to another template.
+    if any(template.ispublic for template in templates):
+        def check_ready():
+            ready = [t for t in (apiclient.listTemplates(cmd) or [])
+                     if t.isready and t.ispublic]
+            return (True, ready[0]) if ready else (False, None)
+
+        found, template = wait_until(10, 90, check_ready)
+        if found:
             return template
 
     return FAILED

@@ -584,6 +584,29 @@ class VirtualMachine:
         return str(getattr(templates[0], "hypervisor", "")).lower() != "simulator"
 
     @classmethod
+    def networks_support_userdata(cls, apiclient, networkids):
+        """Check that every given network offers the UserData service. A network
+        without it (an L2 network, for example) refuses a VM deployed with a userdata"""
+        if not networkids:
+            return True
+        if isinstance(networkids, str):
+            networkids = networkids.split(",")
+        for networkid in networkids:
+            cmd = listNetworks.listNetworksCmd()
+            cmd.id = networkid
+            cmd.listall = True
+            try:
+                networks = apiclient.listNetworks(cmd)
+            except Exception:
+                return False
+            if not networks:
+                return False
+            services = [service.name for service in (getattr(networks[0], "service", None) or [])]
+            if "UserData" not in services:
+                return False
+        return True
+
+    @classmethod
     def create(cls, apiclient, services, templateid=None, accountid=None,
                domainid=None, zoneid=None, networkids=None,
                serviceofferingid=None, securitygroupids=None,
@@ -692,7 +715,8 @@ class VirtualMachine:
 
         if "userdata" in services:
             cmd.userdata = base64.urlsafe_b64encode(services["userdata"].encode()).decode()
-        elif userdataid is None and getattr(cmd, "templateid", None) and cls.needs_default_userdata(apiclient, cmd.templateid):
+        elif userdataid is None and getattr(cmd, "templateid", None) and cls.needs_default_userdata(apiclient, cmd.templateid) \
+                and cls.networks_support_userdata(apiclient, getattr(cmd, "networkids", None)):
             # the built-in templates do not allow ssh login with password by default
             cmd.userdata = base64.urlsafe_b64encode(BUILTIN_TEMPLATE_USERDATA.encode()).decode()
 
