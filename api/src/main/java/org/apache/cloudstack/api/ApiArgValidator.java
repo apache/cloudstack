@@ -49,6 +49,12 @@ public enum ApiArgValidator {
     RFCComplianceDomainName,
 
     /**
+     * Validates that the parameter does not match the following regex '[$|&*`\@!%'"^;<>!()]'
+     * Some special characters are allowed, such as '/'. If you need to disallow all special characters, a new validator should be created.
+     * */
+    LimitedSpecialCharacters,
+
+    /**
      * Validates mount command option strings to avoid unsafe/code-like content.
      */
     SafeMountCommandOptions((param, annotation) -> {

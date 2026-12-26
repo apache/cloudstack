@@ -138,6 +138,7 @@ Requires: bzip2
 Requires: gzip
 Requires: unzip
 Requires: xz
+Requires: guestfs-tools
 Recommends: lsscsi
 Provides: cloud-agent
 Group: System Environment/Libraries
