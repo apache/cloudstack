@@ -1306,11 +1306,7 @@ public class ExtensionsManagerImpl extends ManagerBase implements ExtensionsMana
             return;
         }
         for (Service removedService : removedServices) {
-            boolean usedByNetworkOffering = CollectionUtils.isNotEmpty(
-                    networkOfferingServiceMapDao.listOfferingIdsByServiceAndProvider(removedService, extension.getName()));
-            boolean usedByVpcOffering = CollectionUtils.isNotEmpty(
-                    vpcOfferingServiceMapDao.listOfferingIdsByServiceAndProvider(removedService, extension.getName()));
-            if (usedByNetworkOffering || usedByVpcOffering) {
+            if (isServiceUsedByAnyOffering(removedService, extension.getName())) {
                 throw new CloudRuntimeException(String.format(
                         "Cannot remove service %s from extension '%s' as it is used by a network/VPC offering",
                         removedService.getName(), extension.getName()));
@@ -1336,6 +1332,15 @@ public class ExtensionsManagerImpl extends ManagerBase implements ExtensionsMana
             logger.info("Updated NetworkServiceProvider '{}' on physical network {} with services {}",
                     extension, physicalNetworkId, enabledServices);
         }
+    }
+
+    /**
+     * Whether a network or VPC offering that is not removed maps {@code service} to {@code provider}.
+     * Deleted offerings keep their service map rows, but those do not count as use.
+     */
+    protected boolean isServiceUsedByAnyOffering(Service service, String provider) {
+        return CollectionUtils.isNotEmpty(networkOfferingServiceMapDao.listOfferingIdsByServiceAndProvider(service, provider))
+                || CollectionUtils.isNotEmpty(vpcOfferingServiceMapDao.listOfferingIdsByServiceAndProvider(service, provider));
     }
 
     /** Keys that are always stored with display=false (sensitive). */
