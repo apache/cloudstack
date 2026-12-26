@@ -441,6 +441,34 @@
               </a-input-group>
             </div>
         </a-form-item>
+        <template v-if="form.advancedmode">
+          <a-form-item v-for="field in argFields" :key="field.name" :name="field.name" :ref="field.name">
+            <template #label>
+              <tooltip-label :title="$t('label.' + field.name)" :tooltip="$t('label.' + field.name + '.tooltip')"/>
+            </template>
+            <a-textarea
+              v-model:value="form[field.name]"
+              :auto-size="{ minRows: 2, maxRows: 10 }"
+              :placeholder="field.placeholder" />
+          </a-form-item>
+        </template>
+        <a-form-item v-if="form.advancedmode" name="kubeletconfig" ref="kubeletconfig">
+          <template #label>
+            <tooltip-label :title="$t('label.kubeletconfig')" :tooltip="apiParams.kubeletconfig?.description || ''"/>
+          </template>
+          <a-textarea
+            v-model:value="form.kubeletconfig"
+            :auto-size="{ minRows: 2, maxRows: 10 }"
+            placeholder='{"systemReserved":{"cpu":"500m","memory":"1Gi"}}' />
+        </a-form-item>
+        <a-form-item v-if="form.advancedmode" name="auditpolicy" ref="auditpolicy">
+          <template #label>
+            <tooltip-label :title="$t('label.auditpolicy')" :tooltip="apiParams.auditpolicy?.description || ''"/>
+          </template>
+          <a-textarea
+            v-model:value="form.auditpolicy"
+            :auto-size="{ minRows: 2, maxRows: 10 }" />
+        </a-form-item>
 
         <!-- Experimentation Features -->
         <div v-if="$store.getters.features.kubernetesclusterexperimentalfeaturesenabled">
@@ -507,6 +535,12 @@ export default {
   props: {},
   data () {
     return {
+      argFields: [
+        { name: 'apiserverargs', placeholder: 'oidc-issuer-url=https://idp.example.com' },
+        { name: 'etcdargs', placeholder: 'heartbeat-interval=500\nelection-timeout=5000' },
+        { name: 'controllermanagerargs', placeholder: 'leader-elect-lease-duration=60s' },
+        { name: 'schedulerargs', placeholder: 'leader-elect-lease-duration=60s' }
+      ],
       zones: [],
       zoneLoading: false,
       selectedZone: {},
@@ -597,6 +631,10 @@ export default {
           },
           { type: 'number', validator: this.validateNumber }
         ],
+        apiserverargs: [{ validator: this.validateArgs }],
+        etcdargs: [{ validator: this.validateArgs }],
+        controllermanagerargs: [{ validator: this.validateArgs }],
+        schedulerargs: [{ validator: this.validateArgs }],
         dockerregistryusername: [{ required: true, message: this.$t('label.required') }],
         dockerregistrypassword: [{ required: true, message: this.$t('label.required') }],
         dockerregistryurl: [{ required: true, message: this.$t('label.required') }],
@@ -1063,6 +1101,20 @@ export default {
             idx++
           }
         }
+        if (values.advancedmode) {
+          this.argFields.forEach(field => {
+            this.parseArgs(values[field.name]).forEach(([name, value], i) => {
+              params[field.name + '[' + i + '].key'] = name
+              params[field.name + '[' + i + '].value'] = value
+            })
+          })
+          if (values.kubeletconfig?.trim()) {
+            params.kubeletconfig = values.kubeletconfig
+          }
+          if (values.auditpolicy?.trim()) {
+            params.auditpolicy = values.auditpolicy
+          }
+        }
         if ('asnumber' in values && this.isASNumberRequired()) {
           params.asnumber = values.asnumber
         }
@@ -1085,6 +1137,22 @@ export default {
         })
       }).catch(error => {
         this.formRef.value.scrollToField(error.errorFields[0].name)
+      })
+    },
+    async validateArgs (rule, value) {
+      const bad = this.parseArgs(value).find(([name, argValue]) => !name || !argValue)
+      if (bad) {
+        return Promise.reject(this.$t('message.error.extra.args', [bad[2]]))
+      }
+      return Promise.resolve()
+    },
+    parseArgs (text) {
+      return (text || '').split('\n').map(line => line.trim()).filter(line => line).map(line => {
+        const eq = line.indexOf('=')
+        if (eq < 0) {
+          return ['', '', line]
+        }
+        return [line.substring(0, eq).replace(/^-+/, '').trim(), line.substring(eq + 1).trim(), line]
       })
     },
     closeAction () {

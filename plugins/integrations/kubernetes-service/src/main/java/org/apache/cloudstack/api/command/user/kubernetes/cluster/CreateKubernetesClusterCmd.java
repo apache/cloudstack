@@ -17,6 +17,8 @@
 package org.apache.cloudstack.api.command.user.kubernetes.cluster;
 
 import java.security.InvalidParameterException;
+import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -31,6 +33,7 @@ import com.cloud.exception.ManagementServerException;
 import com.cloud.exception.ResourceUnavailableException;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.kubernetes.cluster.KubernetesServiceHelper;
+import com.cloud.kubernetes.cluster.utils.KubeadmConfigBuilder;
 import com.cloud.network.dao.NetworkDao;
 import com.cloud.network.dao.NetworkVO;
 import com.cloud.offering.NetworkOffering;
@@ -59,6 +62,7 @@ import org.apache.cloudstack.api.response.ZoneResponse;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.framework.config.impl.ConfigurationVO;
+import org.apache.commons.collections.MapUtils;
 import org.apache.commons.lang3.StringUtils;
 
 import com.cloud.kubernetes.cluster.KubernetesCluster;
@@ -224,6 +228,45 @@ public class CreateKubernetesClusterCmd extends BaseAsyncCreateCmd {
     @Parameter(name=ApiConstants.AS_NUMBER, type=CommandType.LONG, description="the AS Number of the network")
     private Long asNumber;
 
+    @Parameter(name = ApiConstants.API_SERVER_ARGS, type = CommandType.MAP,
+            description = "kube-apiserver arguments, without the leading dashes. Flags that point to a file on the node, other than the audit policy, are not supported. " +
+                    "Example: apiserverargs[0].key=oidc-issuer-url&apiserverargs[0].value=https://idp.example.com&" +
+                    "apiserverargs[1].key=oidc-client-id&apiserverargs[1].value=kubernetes",
+            since = "24.0.0")
+    private Map apiServerArgs;
+
+    @Parameter(name = ApiConstants.ETCD_ARGS, type = CommandType.MAP,
+            description = "etcd arguments, without the leading dashes, for the stacked etcd members on the control nodes or for the etcd nodes. " +
+                    "Example: etcdargs[0].key=heartbeat-interval&etcdargs[0].value=500&etcdargs[1].key=election-timeout&etcdargs[1].value=5000",
+            since = "24.0.0")
+    private Map etcdArgs;
+
+    @Parameter(name = ApiConstants.CONTROLLER_MANAGER_ARGS, type = CommandType.MAP,
+            description = "kube-controller-manager arguments, without the leading dashes. " +
+                    "Example: controllermanagerargs[0].key=leader-elect-lease-duration&controllermanagerargs[0].value=60s",
+            since = "24.0.0")
+    private Map controllerManagerArgs;
+
+    @Parameter(name = ApiConstants.SCHEDULER_ARGS, type = CommandType.MAP,
+            description = "kube-scheduler arguments, without the leading dashes. " +
+                    "Example: schedulerargs[0].key=leader-elect-lease-duration&schedulerargs[0].value=60s",
+            since = "24.0.0")
+    private Map schedulerArgs;
+
+    @Parameter(name = ApiConstants.KUBELET_CONFIG, type = CommandType.STRING, length = KubeadmConfigBuilder.MAX_KUBELET_CONFIG_LENGTH,
+            description = "KubeletConfiguration fields as a JSON object, applied to every node of the cluster. " +
+                    "Example: {\"systemReserved\":{\"cpu\":\"500m\",\"memory\":\"1Gi\"},\"kubeReserved\":{\"cpu\":\"250m\",\"memory\":\"512Mi\"}}. " +
+                    "Note that evictionHard replaces all default thresholds, so list every signal you need",
+            since = "24.0.0")
+    private String kubeletConfig;
+
+    @Parameter(name = ApiConstants.AUDIT_POLICY, type = CommandType.STRING, length = KubeadmConfigBuilder.MAX_AUDIT_POLICY_LENGTH,
+            description = "kube-apiserver audit policy (YAML or JSON). Enables audit logging to /var/log/kubernetes/audit on the control nodes; " +
+                    "retention can be changed with the audit-log-max* apiserverargs. " +
+                    "The policy is part of the control node userdata, a large one may need a higher vm.userdata.max.length",
+            since = "24.0.0")
+    private String auditPolicy;
+
     /////////////////////////////////////////////////////
     /////////////////// Accessors ///////////////////////
     /////////////////////////////////////////////////////
@@ -387,6 +430,43 @@ public class CreateKubernetesClusterCmd extends BaseAsyncCreateCmd {
 
     public Long getCniConfigId() {
         return cniConfigId;
+    }
+
+    /**
+     * @return the extra flags given for each component, leaving out components without any
+     */
+    public Map<KubeadmConfigBuilder.Component, Map<String, String>> getComponentArgs() {
+        Map<KubeadmConfigBuilder.Component, Map<String, String>> componentArgs = new EnumMap<>(KubeadmConfigBuilder.Component.class);
+        putComponentArgs(componentArgs, KubeadmConfigBuilder.Component.API_SERVER, apiServerArgs);
+        putComponentArgs(componentArgs, KubeadmConfigBuilder.Component.ETCD, etcdArgs);
+        putComponentArgs(componentArgs, KubeadmConfigBuilder.Component.CONTROLLER_MANAGER, controllerManagerArgs);
+        putComponentArgs(componentArgs, KubeadmConfigBuilder.Component.SCHEDULER, schedulerArgs);
+        return componentArgs;
+    }
+
+    private static void putComponentArgs(Map<KubeadmConfigBuilder.Component, Map<String, String>> componentArgs,
+            KubeadmConfigBuilder.Component component, Map argsParam) {
+        if (MapUtils.isEmpty(argsParam)) {
+            return;
+        }
+        Map<String, String> args = new HashMap<>();
+        for (Object arg : argsParam.values()) {
+            Map<String, String> entry = (Map<String, String>) arg;
+            String name = entry.get(ApiConstants.KEY);
+            if (args.containsKey(name)) {
+                throw new InvalidParameterValueException(String.format("%s argument %s is given more than once", component.getProgram(), name));
+            }
+            args.put(name, entry.get(ApiConstants.VALUE));
+        }
+        componentArgs.put(component, args);
+    }
+
+    public String getKubeletConfig() {
+        return kubeletConfig;
+    }
+
+    public String getAuditPolicy() {
+        return auditPolicy;
     }
 
     public boolean getEnableCsi() {
