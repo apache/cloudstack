@@ -39,7 +39,7 @@ runs:
       uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
       with:
         java-version: ${{ inputs.java-version }}
-        distribution: 'adopt'
+        distribution: 'temurin'
         architecture: x64
         cache: 'maven'
 
