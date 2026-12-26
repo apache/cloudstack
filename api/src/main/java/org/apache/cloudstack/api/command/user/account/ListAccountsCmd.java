@@ -49,9 +49,9 @@ public class ListAccountsCmd extends BaseListDomainResourcesCmd implements UserC
     /////////////////////////////////////////////////////
 
     @Parameter(name = ApiConstants.ACCOUNT_TYPE,
-               type = CommandType.INTEGER,
-               description = "List Accounts by Account type. Valid Account types are 1 (admin), 2 (domain-admin), and 0 (user).")
-    private Integer accountType;
+               type = CommandType.STRING,
+               description = "List Accounts by Account type. Valid Account types are 0 or normal (for user), 1 or 'admin', 2 or 'domain_admin'.")
+    private String accountType;
 
     @Parameter(name = ApiConstants.ID, type = CommandType.UUID, entityType = AccountResponse.class, description = "List Account by Account ID")
     private Long id;
@@ -86,7 +86,7 @@ public class ListAccountsCmd extends BaseListDomainResourcesCmd implements UserC
     /////////////////////////////////////////////////////
 
     public Account.Type getAccountType() {
-        return Account.Type.getFromValue(accountType);
+        return Account.Type.getFromParameter(accountType);
     }
 
     public Long getId() {

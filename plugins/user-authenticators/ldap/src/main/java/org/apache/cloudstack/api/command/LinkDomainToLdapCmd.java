@@ -57,9 +57,8 @@ public class LinkDomainToLdapCmd extends BaseCmd {
     @Parameter(name = ApiConstants.ADMIN, type = CommandType.STRING, description = "Domain admin username in LDAP ")
     private String admin;
 
-    @Parameter(name = ApiConstants.ACCOUNT_TYPE, type = CommandType.INTEGER, required = true, description = "Type of the account to auto import. Specify 0 for user and 2 for " +
-        "domain admin")
-    private int accountType;
+    @Parameter(name = ApiConstants.ACCOUNT_TYPE, type = CommandType.STRING, required = true, description = "Type of the account to auto import. Valid values are 0 or 'normal' for user and 2 or 'domain_admin' for domain admin.")
+    private String accountType;
 
     @Inject
     private LdapManager _ldapManager;
@@ -81,12 +80,13 @@ public class LinkDomainToLdapCmd extends BaseCmd {
     }
 
     public Account.Type getAccountType() {
-        return Account.Type.getFromValue(accountType);
+        return Account.Type.getFromParameter(accountType);
     }
 
 
     @Override
     public void execute() throws ServerApiException {
+        Account.Type.getFromParameter(accountType);
         try {
             LinkDomainToLdapResponse response = _ldapManager.linkDomainToLdap(this);
             if(admin!=null) {

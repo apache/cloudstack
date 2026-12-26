@@ -57,6 +57,7 @@ public class ProjectAccountJoinDaoImpl extends GenericDaoBase<ProjectAccountJoin
         projectAccountResponse.setUserId(proj.getUserUuid());
         projectAccountResponse.setUsername(proj.getUsername());
         projectAccountResponse.setAccountType(proj.getAccountType().ordinal());
+        projectAccountResponse.setAccountTypeName(proj.getAccountType().name());
         projectAccountResponse.setRole(proj.getAccountRole().toString());
         projectAccountResponse.setDomainId(proj.getDomainUuid());
         projectAccountResponse.setDomainName(proj.getDomainName());

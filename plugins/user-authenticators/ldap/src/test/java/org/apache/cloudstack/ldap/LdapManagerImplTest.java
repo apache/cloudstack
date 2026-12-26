@@ -179,7 +179,7 @@ public class LdapManagerImplTest {
         ReflectionTestUtils.setField(cmd, "type", "GROUP");
         ReflectionTestUtils.setField(cmd, "ldapDomain", ldapDomain);
         ReflectionTestUtils.setField(cmd, "accountName", "jdoe");
-        ReflectionTestUtils.setField(cmd, "accountType", Account.Type.NORMAL.ordinal());
+        ReflectionTestUtils.setField(cmd, "accountType", Account.Type.NORMAL.name());
         return cmd;
     }
 }

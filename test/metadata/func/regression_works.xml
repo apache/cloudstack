@@ -32,7 +32,7 @@ under the License.
 			</item>
 			<item>
 				<name>accounttype</name>
-				<value>1</value>
+				<value>ADMIN</value>
 			</item>
 			<item>
 				<name>domainid</name>

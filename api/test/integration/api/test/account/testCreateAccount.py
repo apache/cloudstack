@@ -29,10 +29,10 @@ class AccountFactory(factory.Factory):
     email = factory.lazy_attribute(lambda e: '{0}.{1}@cloudstack.org'.format(e.firstname, e.lastname).lower())
 
 class AdminAccountFactory(AccountFactory):
-    accounttype = 1
+    accounttype = 'ADMIN'
 
 class UserAccountFactory(AccountFactory):
-    accounttype = 0
+    accounttype = 'NORMAL'
 
 class TestCreateAccount(cloudstackTestCase):
     def setUp(self):

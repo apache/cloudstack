@@ -134,7 +134,7 @@ public class UsageDaoImpl extends GenericDaoBase<UsageVO, Long> implements Usage
                 pstmt.setLong(1, acct.getId());
                 pstmt.setString(2, acct.getAccountName());
                 pstmt.setString(3, acct.getUuid());
-                pstmt.setInt(4, acct.getType().ordinal());
+                pstmt.setString(4, acct.getType().name());
 
                 //prevent autoboxing NPE by defaulting to User role
                 if(acct.getRoleId() == null){

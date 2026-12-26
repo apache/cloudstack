@@ -38,8 +38,12 @@ public class LinkAccountToLdapResponse extends BaseResponse {
     private String type;
 
     @SerializedName(ApiConstants.ACCOUNT_TYPE)
-    @Param(description = "Type of the account to auto import")
-    private int accountType;
+    @Param(description = "Type of the account to auto import: 0 (NORMAL), 1 (ADMIN), 2 (DOMAIN_ADMIN), 5 (PROJECT)")
+    private Integer accountType;
+
+    @SerializedName(ApiConstants.ACCOUNT_TYPE_NAME)
+    @Param(description = "Name of type of the account to auto import (NORMAL, ADMIN, DOMAIN_ADMIN, PROJECT)")
+    private String accountTypeName;
 
     @SerializedName(ApiConstants.ACCOUNT_ID)
     @Param(description = "Domain Admin accountId that is created")
@@ -50,11 +54,12 @@ public class LinkAccountToLdapResponse extends BaseResponse {
     private String accountName;
 
 
-    public LinkAccountToLdapResponse(String domainId, String type, String ldapDomain, int accountType, String adminId, String accountName) {
+    public LinkAccountToLdapResponse(String domainId, String type, String ldapDomain, Integer accountType, String accountTypeName, String adminId, String accountName) {
         this.domainId = domainId;
         this.type = type;
         this.ldapDomain = ldapDomain;
         this.accountType = accountType;
+        this.accountTypeName = accountTypeName;
         this.adminId = adminId;
         this.accountName = accountName;
     }
@@ -73,6 +78,10 @@ public class LinkAccountToLdapResponse extends BaseResponse {
 
     public Integer getAccountType() {
         return accountType;
+    }
+
+    public String getAccountTypeName() {
+        return accountTypeName;
     }
 
     public String getAdminId() {

@@ -52,7 +52,7 @@ public class LdapTrustMapVO implements InternalIdentity {
     private long accountId;
 
     @Column(name = "account_type")
-    @Enumerated(value = EnumType.ORDINAL)
+    @Enumerated(value = EnumType.STRING)
     private Account.Type accountType;
 
 
