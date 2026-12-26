@@ -27,6 +27,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
+import java.io.BufferedReader;
+import java.io.StringReader;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -36,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.After;
+import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -910,6 +913,38 @@ public class ClvmStorageAdaptorTest {
     }
 
     @Test
+    public void testCleanupCLVMVolume_LockedByOtherHost() throws Exception {
+        Mockito.when(mockPool.getLocalPath()).thenReturn("testvg");
+        Mockito.when(mockPool.getUuid()).thenReturn(UUID.randomUUID().toString());
+
+        mockScriptConstruction = Mockito.mockConstruction(Script.class, (mock, context) -> {
+            boolean lvremove = "lvremove".equals(context.arguments().get(0));
+            when(mock.execute()).thenReturn(lvremove ? "  LV locked by other host: testvg/template-1" : null);
+        });
+
+        Method method = ClvmStorageAdaptor.class.getDeclaredMethod(
+            "cleanupCLVMVolume", String.class, KVMStoragePool.class);
+        method.setAccessible(true);
+
+        Assert.assertFalse((boolean) method.invoke(clvmStorageAdaptor, "template-1", mockPool));
+    }
+
+    @Test
+    public void testCleanupCLVMVolume_CheckFailsForOtherReason() throws Exception {
+        Mockito.when(mockPool.getLocalPath()).thenReturn("testvg");
+        Mockito.when(mockPool.getUuid()).thenReturn(UUID.randomUUID().toString());
+
+        mockScriptConstruction = Mockito.mockConstruction(Script.class,
+            (mock, context) -> when(mock.execute()).thenReturn("  Lock manager lvmlockd is not running"));
+
+        Method method = ClvmStorageAdaptor.class.getDeclaredMethod(
+            "cleanupCLVMVolume", String.class, KVMStoragePool.class);
+        method.setAccessible(true);
+
+        Assert.assertFalse((boolean) method.invoke(clvmStorageAdaptor, "template-1", mockPool));
+    }
+
+    @Test
     public void testCleanupCLVMVolume_NullSourceDir() throws Exception {
         String volumeUuid = UUID.randomUUID().toString();
 
@@ -1188,5 +1223,71 @@ public class ClvmStorageAdaptorTest {
             qemuImgAddArgs.contains(String.valueOf(peAlignedVirtualSize)));
         assertFalse("qemu-img create must not use non-PE-aligned virtual size",
             qemuImgAddArgs.contains(String.valueOf(nonAlignedVirtualSize)));
+    }
+
+    private boolean secureZeroFill(String blkdiscardResult, String ddResult, String ddOutput) throws Exception {
+        mockScriptConstruction = Mockito.mockConstruction(Script.class, (mock, context) -> {
+            when(mock.execute()).thenReturn(blkdiscardResult);
+            when(mock.execute(Mockito.<OutputInterpreter>any())).thenAnswer(invocation -> {
+                OutputInterpreter parser = invocation.getArgument(0);
+                parser.interpret(new BufferedReader(new StringReader(ddOutput)));
+                return ddResult;
+            });
+        });
+        Method method = ClvmStorageAdaptor.class.getDeclaredMethod("secureZeroFillVolume", String.class, String.class);
+        method.setAccessible(true);
+        return (boolean) method.invoke(clvmStorageAdaptor, "/dev/testvg/vol", "vol");
+    }
+
+    @Test
+    public void testSecureZeroFill_BlkdiscardSucceeds() throws Exception {
+        assertTrue(secureZeroFill(null, "dd must not run", ""));
+        assertEquals(1, mockScriptConstruction.constructed().size());
+    }
+
+    @Test
+    public void testSecureZeroFill_DdExitZero() throws Exception {
+        assertTrue(secureZeroFill("BLKDISCARD ioctl failed", null, ""));
+    }
+
+    @Test
+    public void testSecureZeroFill_DdFillsTheVolume() throws Exception {
+        assertTrue(secureZeroFill("Operation not supported", "exit 1", "dd: error writing '/dev/testvg/vol': No space left on device"));
+    }
+
+    @Test
+    public void testSecureZeroFill_DdFailsAfterPartialWrite() throws Exception {
+        assertFalse(secureZeroFill("Operation not supported", "exit 1",
+                "dd: error writing '/dev/testvg/vol': Input/output error\n12+0 records in\n11+0 records out\n11534336 bytes (12 MB) copied"));
+    }
+
+    @Test
+    public void testSecureZeroFill_DdFailsWithoutOutput() throws Exception {
+        assertFalse(secureZeroFill("Operation not supported", "exit 1", ""));
+    }
+
+    private boolean prepareLvForZeroFill(String lvchangeResult, String testResult) throws Exception {
+        mockScriptConstruction = Mockito.mockConstruction(Script.class, (mock, context) -> {
+            boolean isLvchange = "lvchange".equals(context.arguments().get(0));
+            when(mock.execute()).thenReturn(isLvchange ? lvchangeResult : testResult);
+        });
+        Method method = ClvmStorageAdaptor.class.getDeclaredMethod("prepareLvForZeroFill", String.class, String.class);
+        method.setAccessible(true);
+        return (boolean) method.invoke(clvmStorageAdaptor, "/dev/testvg/vol", "vol");
+    }
+
+    @Test
+    public void testPrepareLvForZeroFill_ExclusiveActivationFails() throws Exception {
+        assertFalse(prepareLvForZeroFill("LV locked by other host", null));
+    }
+
+    @Test
+    public void testPrepareLvForZeroFill_NotABlockDevice() throws Exception {
+        assertFalse(prepareLvForZeroFill(null, "exit 1"));
+    }
+
+    @Test
+    public void testPrepareLvForZeroFill_ExclusiveAndBlockDevice() throws Exception {
+        assertTrue(prepareLvForZeroFill(null, null));
     }
 }
