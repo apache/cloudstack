@@ -246,7 +246,9 @@ public class CephObjectStoreDriverImplTest {
         assertTrue(cephObjectStoreDriverImpl.createUser(ACCOUNT_ID, STORE_ID));
         verify(rgwAdmin, times(1)).createUser(ACCOUNT_UUID);
         ArgumentCaptor<Map<String, String>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(accountDetailsDao).persist(eq(ACCOUNT_ID), captor.capture());
+        // merged, so the root keys of other stores and unrelated details stay in place
+        verify(accountDetailsDao).update(eq(ACCOUNT_ID), captor.capture());
+        verify(accountDetailsDao, never()).persist(anyLong(), any());
         assertEquals("abc", captor.getValue().get("ceph-rgw-accesskey"));
         assertFalse(captor.getValue().containsKey(key(CephObjectStoreDriverImpl.CEPH_ACCOUNT_ID)));
     }
