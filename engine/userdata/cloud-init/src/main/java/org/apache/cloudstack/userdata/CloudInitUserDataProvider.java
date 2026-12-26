@@ -53,6 +53,8 @@ public class CloudInitUserDataProvider extends AdapterBase implements UserDataPr
     private static final String BASH_SCRIPT_CONTENT_TYPE = "text/x-shellscript";
     private static final String INCLUDE_FILE_CONTENT_TYPE = "text/x-include-url";
     private static final String CLOUD_BOOTHOOK_CONTENT_TYPE = "text/cloud-boothook";
+    private static final String JINJA_CONTENT_TYPE = "text/jinja2";
+    private static final String JINJA_TEMPLATE_HEADER = "## template: jinja";
 
     private static final Map<FormatType, String> formatContentTypeMap = Map.ofEntries(
             Map.entry(FormatType.CLOUD_CONFIG, CLOUD_CONFIG_CONTENT_TYPE),
@@ -133,6 +135,14 @@ public class CloudInitUserDataProvider extends AdapterBase implements UserDataPr
         return mapUserDataHeaderToFormatType(header, defaultFormatType);
     }
 
+    protected boolean isJinjaTemplate(String userData) {
+        if (StringUtils.isBlank(userData)) {
+            return false;
+        }
+        String firstLine = userData.split("\\n", 2)[0].trim();
+        return firstLine.equalsIgnoreCase(JINJA_TEMPLATE_HEADER);
+    }
+
     private String getContentType(String userData, FormatType formatType) throws MessagingException {
         if (formatType == FormatType.MIME) {
             NoIdMimeMessage msg = new NoIdMimeMessage(session, new ByteArrayInputStream(userData.getBytes()));
@@ -141,6 +151,9 @@ public class CloudInitUserDataProvider extends AdapterBase implements UserDataPr
         if (!formatContentTypeMap.containsKey(formatType)) {
             throw new CloudRuntimeException(String.format("Cannot get the user data content type as " +
                     "its format type %s is invalid", formatType.name()));
+        }
+        if ((formatType == FormatType.CLOUD_CONFIG || formatType == FormatType.BASH_SCRIPT) && isJinjaTemplate(userData)) {
+            return JINJA_CONTENT_TYPE;
         }
         return formatContentTypeMap.get(formatType);
     }
