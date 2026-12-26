@@ -3984,6 +3984,7 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
             response.setNextHop(result.getNextHop());
         }
         response.setCidr(result.getCidr());
+        response.setDescription(result.getDescription());
 
         StaticRoute.State state = result.getState();
         if (state.equals(StaticRoute.State.Revoke)) {
