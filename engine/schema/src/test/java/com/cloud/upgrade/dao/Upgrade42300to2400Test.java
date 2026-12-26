@@ -32,6 +32,7 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import com.cloud.upgrade.NetworkRateBackfill;
+import com.cloud.utils.crypt.DBEncryptionUtil;
 import com.cloud.utils.exception.CloudRuntimeException;
 
 public class Upgrade42300to2400Test {
@@ -79,6 +80,40 @@ public class Upgrade42300to2400Test {
             Assert.assertEquals(List.of(conn), constructorArgs);
             Mockito.verify(backfills.constructed().get(0)).backfillNetworkRates();
         }
+    }
+
+    private PreparedStatement mockBgpPeerRow(Connection conn, String storedPassword) throws SQLException {
+        final PreparedStatement statement = Mockito.mock(PreparedStatement.class);
+        final ResultSet resultSet = Mockito.mock(ResultSet.class);
+        Mockito.when(conn.prepareStatement(Mockito.anyString())).thenReturn(statement);
+        Mockito.when(statement.executeQuery()).thenReturn(resultSet);
+        Mockito.when(resultSet.next()).thenReturn(true, false);
+        Mockito.when(resultSet.getString(2)).thenReturn(storedPassword);
+        return statement;
+    }
+
+    @Test
+    public void bgpPeerPlainTextPasswordIsEncrypted() throws SQLException {
+        final Connection conn = Mockito.mock(Connection.class);
+        final PreparedStatement statement = mockBgpPeerRow(conn, "peer-secret");
+        try (MockedStatic<DBEncryptionUtil> crypt = Mockito.mockStatic(DBEncryptionUtil.class)) {
+            crypt.when(() -> DBEncryptionUtil.decrypt("peer-secret")).thenThrow(new CloudRuntimeException("not encrypted"));
+            crypt.when(() -> DBEncryptionUtil.encrypt("peer-secret")).thenReturn("encrypted");
+            upgrade.encryptBgpPeerPasswords(conn);
+        }
+        Mockito.verify(statement).setString(1, "encrypted");
+    }
+
+    @Test
+    public void bgpPeerPasswordAlreadyEncryptedIsNotEncryptedTwice() throws SQLException {
+        final Connection conn = Mockito.mock(Connection.class);
+        final PreparedStatement statement = mockBgpPeerRow(conn, "encrypted");
+        try (MockedStatic<DBEncryptionUtil> crypt = Mockito.mockStatic(DBEncryptionUtil.class)) {
+            crypt.when(() -> DBEncryptionUtil.decrypt("encrypted")).thenReturn("peer-secret");
+            crypt.when(() -> DBEncryptionUtil.encrypt("peer-secret")).thenReturn("re-encrypted");
+            upgrade.encryptBgpPeerPasswords(conn);
+        }
+        Mockito.verify(statement).setString(1, "re-encrypted");
     }
 
     /**
