@@ -31,11 +31,6 @@ function configure_apache2() {
    sed -i 's/SSLProtocol .*$/SSLProtocol TLSv1.2/g' /etc/apache2/mods-available/ssl.conf
 }
 
-function configure_strongswan() {
-  # change the charon stroke timeout from 3 minutes to 30 seconds
-  sed -i "s/# timeout = 0/timeout = 30000/" /etc/strongswan.d/charon/stroke.conf
-}
-
 function configure_issue() {
   cat > /etc/issue <<EOF
 
@@ -112,7 +107,7 @@ function configure_services() {
   systemctl disable keepalived
   systemctl disable radvd
   systemctl disable frr
-  systemctl disable strongswan-starter
+  systemctl disable strongswan
   systemctl disable x11-common
   systemctl disable xl2tpd
   systemctl disable vgauth
@@ -158,7 +153,6 @@ EOF
   done
 
   configure_apache2
-  configure_strongswan
   configure_issue
   configure_cacerts
 }
