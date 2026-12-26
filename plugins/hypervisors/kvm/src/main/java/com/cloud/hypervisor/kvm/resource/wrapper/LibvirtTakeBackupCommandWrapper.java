@@ -354,6 +354,13 @@ public class LibvirtTakeBackupCommandWrapper extends CommandWrapper<TakeBackupCo
             argv.add("--quiesce-timeout");
             argv.add(String.valueOf(quiesceTimeout));
         }
+        // The script is killed with SIGKILL when the timeout passes. Tell it, so that it aborts a push
+        // backup job and cleans up before that.
+        int timeoutSeconds = timeout / 1000;
+        if (timeoutSeconds > 0) {
+            argv.add("--timeout");
+            argv.add(String.valueOf(timeoutSeconds));
+        }
         if (StringUtils.isNotBlank(mode)) {
             argv.add("-M");
             argv.add(mode);
