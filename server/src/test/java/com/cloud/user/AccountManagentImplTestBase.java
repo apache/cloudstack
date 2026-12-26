@@ -71,6 +71,7 @@ import org.apache.cloudstack.network.RoutedIpv4Manager;
 import org.apache.cloudstack.network.dao.NetworkPermissionDao;
 import org.apache.cloudstack.region.gslb.GlobalLoadBalancerRuleDao;
 import org.apache.cloudstack.resourcedetail.dao.UserDetailsDao;
+import org.apache.cloudstack.vm.bootgroup.InstanceBootGroupService;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -160,6 +161,8 @@ public class AccountManagentImplTestBase {
     Site2SiteVpnManager _vpnMgr;
     @Mock
     AutoScaleManager _autoscaleMgr;
+    @Mock
+    InstanceBootGroupService instanceBootGroupService;
     @Mock
     VolumeApiService volumeService;
     @Mock

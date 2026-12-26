@@ -29,11 +29,15 @@ import com.cloud.network.as.dao.AutoScaleVmGroupVmMapDao;
 import com.cloud.storage.Storage;
 import com.cloud.storage.VMTemplateVO;
 import com.cloud.storage.dao.VMTemplateDao;
+import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.InstanceGroupVMMapVO;
 import com.cloud.vm.UserVmManager;
 import com.cloud.vm.UserVmVO;
+import com.cloud.vm.dao.InstanceBootGroupDao;
 import com.cloud.vm.dao.InstanceBootGroupMemberDao;
+import com.cloud.vm.dao.InstanceBootGroupReadinessCheckResultDao;
 import com.cloud.vm.dao.InstanceBootGroupReadinessRuleDao;
+import com.cloud.vm.dao.InstanceBootGroupReadinessRuleDetailsDao;
 import com.cloud.vm.dao.InstanceGroupVMMapDao;
 import com.cloud.vm.dao.UserVmDao;
 
@@ -61,10 +65,19 @@ public class InstanceBootGroupMembershipGuard {
     private InstanceBootGroupMemberDao instanceBootGroupMemberDao;
 
     @Inject
+    private InstanceBootGroupDao instanceBootGroupDao;
+
+    @Inject
     private InstanceGroupVMMapDao instanceGroupVMMapDao;
 
     @Inject
     private InstanceBootGroupReadinessRuleDao instanceBootGroupReadinessRuleDao;
+
+    @Inject
+    private InstanceBootGroupReadinessRuleDetailsDao instanceBootGroupReadinessRuleDetailsDao;
+
+    @Inject
+    private InstanceBootGroupReadinessCheckResultDao instanceBootGroupReadinessCheckResultDao;
 
     /**
      * Rejects a VM that is a VNF appliance, currently in any AutoScale VM group, or already an
@@ -170,16 +183,103 @@ public class InstanceBootGroupMembershipGuard {
     }
 
     /**
+     * Bounds how many times {@link #removeInstanceGroupBootGroupMembershipIfPresent} will retarget
+     * its lock after finding the membership moved to a different boot group mid-wait, before giving
+     * up on matching the lock and just cascading unprotected (see that method's own comment on why
+     * it can never simply give up on the cascade itself).
+     */
+    private static final int MAX_LOCK_RETARGET_ATTEMPTS = 3;
+
+    /**
      * Removes the boot-group membership row for an Instance Group being deleted, if any, so the
-     * delete doesn't leave a stale member pointing at a group that no longer exists. Cascades
-     * silently rather than blocking the delete, since {@code UserVmManagerImpl.deleteVmGroup} is
-     * also invoked during account cleanup, where a hard failure here would be worse than the group
-     * simply dropping out of its boot group.
+     * delete doesn't leave a stale member pointing at a group that no longer exists. Rejects the
+     * whole deletion (throwing, same as {@code removeInstanceBootGroupMember}/{@code
+     * deleteBootGroupCascade}) rather than cascading unprotected if its boot group's lock can't be
+     * acquired: proceeding without it would let a concurrent start/stop/reboot read these rules
+     * mid-wait and see the still-running VMs with none, incorrectly releasing the tier. Both callers
+     * ({@code UserVmManagerImpl.deleteVmGroup}'s own API entry point, and the per-group loop in
+     * {@code AccountManagerImpl.cleanupAccount}) handle that exception without aborting unrelated
+     * work -- the account-cleanup loop retries this group on its next cleanup pass instead.
      */
     public void removeInstanceGroupBootGroupMembershipIfPresent(long instanceGroupId) {
         InstanceBootGroupMemberVO member = instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.InstanceGroup, instanceGroupId);
-        if (member != null) {
-            instanceBootGroupMemberDao.expunge(member.getId());
+        if (member == null) {
+            return;
         }
+        long targetBootGroupId = member.getBootGroupId();
+        for (int attempt = 0; attempt < MAX_LOCK_RETARGET_ATTEMPTS; attempt++) {
+            Long movedToBootGroupId = cascadeUnderLockIfStillTargeted(instanceGroupId, targetBootGroupId);
+            if (movedToBootGroupId == null) {
+                return;
+            }
+            // The membership moved to a different boot group while we held its old one's lock --
+            // retry against the one it actually belongs to now instead of leaving that group's rows
+            // unprotected by a lock we never held for it.
+            targetBootGroupId = movedToBootGroupId;
+        }
+        throw new CloudRuntimeException("Instance group " + instanceGroupId
+                + "'s boot group membership kept moving to a different boot group while being removed; try again");
+    }
+
+    /**
+     * Acquires {@code targetBootGroupId}'s lock, throwing if it's busy -- but only once the
+     * membership is confirmed to still actually belong to it (re-read below): the instance group may
+     * have already moved to, or been removed from, a boot group entirely unrelated to the one that's
+     * currently busy, and rejecting the whole deletion over a lock that no longer matters would be a
+     * spurious failure (see the caller's own Javadoc on why busy genuinely does mean reject). If it
+     * still belongs to {@code targetBootGroupId}, cascades it and returns {@code null}. If it has
+     * moved to a different boot group, returns that boot group's id instead of cascading, since
+     * running the cascade here would delete that other, unlocked boot group's rows out from under a
+     * possible active orchestration of it.
+     */
+    private Long cascadeUnderLockIfStillTargeted(long instanceGroupId, long targetBootGroupId) {
+        InstanceBootGroupVO locked = instanceBootGroupDao.acquireInLockTable(targetBootGroupId, InstanceBootGroupManagerImpl.BOOT_GROUP_LOCK_WAIT_SECONDS);
+        try {
+            // Re-read rather than reuse the row the caller already had: a concurrent request can
+            // remove this instance group's membership (or re-add it under a different boot group)
+            // during the lock wait, and acting on the stale row would cascade against the wrong boot
+            // group, leaving the current membership's own rows orphaned instead.
+            InstanceBootGroupMemberVO currentMember = instanceBootGroupMemberDao.findByMember(InstanceBootGroupMember.MemberType.InstanceGroup, instanceGroupId);
+            if (currentMember == null) {
+                return null;
+            }
+            if (currentMember.getBootGroupId() != targetBootGroupId) {
+                return currentMember.getBootGroupId();
+            }
+            if (locked == null) {
+                throw new CloudRuntimeException("Boot group " + targetBootGroupId
+                        + " is busy with a start/stop/reboot operation; refusing this instance group deletion — try again once it completes");
+            }
+            cascadeInstanceGroupBootGroupMembership(currentMember, instanceGroupId);
+            return null;
+        } finally {
+            if (locked != null) {
+                instanceBootGroupDao.releaseFromLockTable(targetBootGroupId);
+            }
+        }
+    }
+
+    private void cascadeInstanceGroupBootGroupMembership(InstanceBootGroupMemberVO member, long instanceGroupId) {
+        for (InstanceBootGroupReadinessRuleVO rule : instanceBootGroupReadinessRuleDao.listByItem(
+                member.getBootGroupId(), InstanceBootGroupMember.MemberType.InstanceGroup, instanceGroupId)) {
+            cascadeDeleteReadinessRule(rule);
+        }
+        // A child VM can also carry its own direct VM-targeted rule (legitimate per
+        // validateItemBelongsToBootGroup); without this it would be orphaned, since the loop
+        // above only covers rules attached to the InstanceGroup item itself. Caller must resolve
+        // these members before expunging the group_vm_map rows this id depends on.
+        for (InstanceGroupVMMapVO mapping : instanceGroupVMMapDao.listByGroupId(instanceGroupId)) {
+            for (InstanceBootGroupReadinessRuleVO rule : instanceBootGroupReadinessRuleDao.listByItem(
+                    member.getBootGroupId(), InstanceBootGroupMember.MemberType.VirtualMachine, mapping.getInstanceId())) {
+                cascadeDeleteReadinessRule(rule);
+            }
+        }
+        instanceBootGroupMemberDao.expunge(member.getId());
+    }
+
+    private void cascadeDeleteReadinessRule(InstanceBootGroupReadinessRuleVO rule) {
+        instanceBootGroupReadinessRuleDetailsDao.removeDetails(rule.getId());
+        instanceBootGroupReadinessCheckResultDao.deleteByRuleId(rule.getId());
+        instanceBootGroupReadinessRuleDao.remove(rule.getId());
     }
 }

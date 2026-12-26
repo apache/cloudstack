@@ -18,6 +18,7 @@
 package org.apache.cloudstack.api.response;
 
 import java.util.Date;
+import java.util.List;
 
 import com.google.gson.annotations.SerializedName;
 
@@ -92,6 +93,10 @@ public class InstanceBootGroupResponse extends BaseResponse implements Controlle
     @Param(description = "Effective delay in seconds after starting or rebooting an instance before its first readiness check of that attempt (per-boot-group override if set, else the global default)")
     private long readinessInitialDelaySeconds;
 
+    @SerializedName("failedmembers")
+    @Param(description = "Instances that a stop could not actually stop (e.g. host unreachable), with the reason; only present on a stopInstanceBootGroup response, and only when non-empty")
+    private List<String> failedMembers;
+
     public void setId(String id) {
         this.id = id;
     }
@@ -156,5 +161,9 @@ public class InstanceBootGroupResponse extends BaseResponse implements Controlle
 
     public void setReadinessInitialDelaySeconds(long readinessInitialDelaySeconds) {
         this.readinessInitialDelaySeconds = readinessInitialDelaySeconds;
+    }
+
+    public void setFailedMembers(List<String> failedMembers) {
+        this.failedMembers = failedMembers;
     }
 }
