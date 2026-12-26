@@ -21,18 +21,40 @@ package com.cloud.utils.concurrency;
 
 import java.util.concurrent.ThreadFactory;
 
+import org.apache.logging.log4j.ThreadContext;
+
 public class NamedThreadFactory implements ThreadFactory {
     private int _number;
     private final String _name;
+    private final boolean _inheritLogContext;
 
     public NamedThreadFactory(String name) {
-        _name = name;
-        _number = 1;
+        this(name, false);
     }
 
+    /**
+     * @param inheritLogContext {@code true} only for a pool created for one request and shut down after it:
+     *                          its threads keep the request's log and trace ids. Long-lived pools must not.
+     */
+    public NamedThreadFactory(String name, boolean inheritLogContext) {
+        _name = name;
+        _number = 1;
+        _inheritLogContext = inheritLogContext;
+    }
+
+    /**
+     * Pool threads start with an empty ThreadContext: with the inheritable MDC the management server enables,
+     * they would otherwise keep the ids of the request that happened to create them for the rest of their life.
+     */
     @Override
     public synchronized Thread newThread(Runnable r) {
-        return new Thread(r, _name + "-" + _number++);
+        if (_inheritLogContext) {
+            return new Thread(r, _name + "-" + _number++);
+        }
+        return new Thread(() -> {
+            ThreadContext.clearAll();
+            r.run();
+        }, _name + "-" + _number++);
     }
 
 }

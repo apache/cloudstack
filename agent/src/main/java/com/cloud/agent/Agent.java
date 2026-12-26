@@ -54,7 +54,9 @@ import org.apache.cloudstack.ca.SetupCertificateAnswer;
 import org.apache.cloudstack.ca.SetupCertificateCommand;
 import org.apache.cloudstack.ca.SetupKeyStoreCommand;
 import org.apache.cloudstack.ca.SetupKeystoreAnswer;
+import org.apache.cloudstack.context.LogContext;
 import org.apache.cloudstack.managed.context.ManagedContextTimerTask;
+import org.apache.cloudstack.trace.TraceScope;
 import org.apache.cloudstack.utils.security.KeyStoreUtils;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.io.FileUtils;
@@ -98,6 +100,8 @@ import com.cloud.utils.nio.NioClient;
 import com.cloud.utils.nio.NioConnection;
 import com.cloud.utils.nio.Task;
 import com.cloud.utils.script.Script;
+
+import io.opentelemetry.api.trace.SpanKind;
 
 /**
  * @config
@@ -154,6 +158,7 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
 
     private final AtomicReference<StartupTask> startupTask = new AtomicReference<>();
     private static final long DEFAULT_STARTUP_WAIT = 180;
+    static final String AGENT_EXEC_SPAN_PREFIX = "agent.exec.";
     long startupWait = DEFAULT_STARTUP_WAIT;
     boolean reconnectAllowed = true;
 
@@ -738,6 +743,9 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
                     if (cmd.getContextParam("logid") != null) {
                         ThreadContext.put("logcontextid", cmd.getContextParam("logid"));
                     }
+                    if (cmd.getContextParam(LogContext.TRACEID_KEY) != null) {
+                        ThreadContext.put(LogContext.TRACEID_KEY, cmd.getContextParam(LogContext.TRACEID_KEY));
+                    }
                     if (logger.isDebugEnabled()) {
                         if (!requestLogged) // ensures request is logged only once per method call
                         {
@@ -808,7 +816,7 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
                         commandsInProgress.incrementAndGet();
                         try {
                             cmd.setRequestSequence(request.getSequence());
-                            answer = serverResource.executeRequest(cmd);
+                            answer = executeInTrace(cmd);
                         } finally {
                             commandsInProgress.decrementAndGet();
                         }
@@ -834,20 +842,46 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
             }
             response = new Response(request, answers);
         } finally {
-            if (logger.isDebugEnabled()) {
-                final String responseMsg = response.toString();
-                if (responseMsg != null) {
-                    logger.debug(response.toString());
+            try {
+                if (logger.isDebugEnabled()) {
+                    final String responseMsg = response.toString();
+                    if (responseMsg != null) {
+                        logger.debug(response.toString());
+                    }
                 }
-            }
 
-            if (response != null) {
-                try {
-                    link.send(response.toBytes());
-                } catch (final ClosedChannelException e) {
-                    logger.warn("Unable to send response: {}", response.toString());
+                if (response != null) {
+                    try {
+                        link.send(response.toBytes());
+                    } catch (final ClosedChannelException e) {
+                        logger.warn("Unable to send response: {}", response.toString());
+                    }
                 }
+            } finally {
+                ThreadContext.remove(LogContext.TRACEID_KEY);
             }
+        }
+    }
+
+    /**
+     * Executes a command from the management server, as an {@code agent.exec.<Command>} span of the trace the command
+     * carries (AgentAttache.setTraceContext), if any, so the resource's own spans (scripts, VM start steps) join it.
+     */
+    protected Answer executeInTrace(final Command cmd) {
+        final TraceScope trace = TraceScope.continueFrom(cmd.getContextMap(), AGENT_EXEC_SPAN_PREFIX + cmd.getClass().getSimpleName(),
+                SpanKind.SERVER);
+        try {
+            final Answer answer = serverResource.executeRequest(cmd);
+            if (answer != null && !answer.getResult()) {
+                // the answer's details are not exported: they can hold command output and arguments
+                trace.error("command failed");
+            }
+            return answer;
+        } catch (RuntimeException | Error e) {
+            trace.error(e);
+            throw e;
+        } finally {
+            trace.close();
         }
     }
 

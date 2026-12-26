@@ -81,6 +81,7 @@ import com.cloud.vm.dao.UserVmDao;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.cloud.vm.dao.VMInstanceDao;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
+import org.apache.cloudstack.managed.context.ManagedContextRunnable;
 import org.apache.cloudstack.network.BgpPeer;
 import org.apache.cloudstack.network.RoutedIpv4Manager;
 import org.apache.cloudstack.utils.identity.ManagementServerNode;
@@ -92,6 +93,7 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
@@ -414,5 +416,16 @@ public class VirtualNetworkApplianceManagerImplTest {
         virtualNetworkApplianceManagerImpl.updateWithLbRuleSslCertificates(loadBalancingData, loadBalancer, sourceIp);
 
         Assert.assertEquals(",sslcert=1_2_3_4-443.pem",  loadBalancingData.toString());
+    }
+
+    @Test
+    public void redundantRouterStatusLoopIsNeverSampledAsOneBackgroundTaskRun() throws Exception {
+        Assert.assertTrue(isLongRunning(virtualNetworkApplianceManagerImpl.new RvRStatusUpdateTask()));
+    }
+
+    private static boolean isLongRunning(Object runnable) throws Exception {
+        Method method = ManagedContextRunnable.class.getDeclaredMethod("isLongRunning");
+        method.setAccessible(true);
+        return (Boolean) method.invoke(runnable);
     }
 }

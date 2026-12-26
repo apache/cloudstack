@@ -16,6 +16,7 @@
 // under the License.
 package org.apache.cloudstack.context;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -53,6 +54,16 @@ public class LogContext {
     private long userId;
     private final Map<String, String> context = new HashMap<String, String>();
 
+    public final static String TRACEID_KEY = "traceid";
+
+    /**
+     * MDC keys under which the active OpenTelemetry trace and span ids are published by
+     * {@link TraceContextDataProvider}. The log4j layouts refer to these names literally
+     * (%X{otel_trace_id} and %X{otel_span_id}), so they are fixed.
+     */
+    public final static String TRACE_ID_KEY = "otel_trace_id";
+    public final static String SPAN_ID_KEY = "otel_span_id";
+
     static EntityManager s_entityMgr;
 
     public static void init(EntityManager entityMgr) {
@@ -78,6 +89,24 @@ public class LogContext {
 
     public void putContextParameter(String key, String value) {
         context.put(key, value);
+        if (value == null) {
+            ThreadContext.remove(key);
+        } else {
+            ThreadContext.put(key, value);
+        }
+    }
+
+    public void removeContextParameter(String key) {
+        context.remove(key);
+        ThreadContext.remove(key);
+    }
+
+    public void removeContextParameters() {
+        // Iterate over a copy of the keys: removeContextParameter mutates the context
+        // map, so iterating the live keySet/entrySet would throw ConcurrentModificationException.
+        for (String key : new ArrayList<>(context.keySet())) {
+            removeContextParameter(key);
+        }
     }
 
     public String getContextParameter(String key) {
@@ -104,6 +133,14 @@ public class LogContext {
             account = s_entityMgr.findById(Account.class, accountId);
         }
         return account;
+    }
+
+    /**
+     * @return the log context registered on this thread, or {@code null}; unlike {@link #current()} this never
+     * registers a new (system) context
+     */
+    public static LogContext currentIfPresent() {
+        return s_currentContext.get();
     }
 
     public static LogContext current() {

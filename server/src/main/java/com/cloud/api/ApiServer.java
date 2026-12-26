@@ -1623,6 +1623,12 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
             _conn = conn;
         }
 
+        /** Handles API requests; each request is traced by {@code handleRequest}, not sampled as a background task. */
+        @Override
+        protected boolean isBackgroundTask() {
+            return false;
+        }
+
         @Override
         protected void runInContext() {
             final HttpContext context = new BasicHttpContext(null);

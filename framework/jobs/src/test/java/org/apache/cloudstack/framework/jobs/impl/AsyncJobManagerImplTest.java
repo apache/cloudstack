@@ -18,6 +18,8 @@
 package org.apache.cloudstack.framework.jobs.impl;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -44,7 +46,9 @@ import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationSe
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
 import org.apache.cloudstack.framework.config.ConfigKey;
+import org.apache.cloudstack.framework.jobs.AsyncJob;
 import org.apache.cloudstack.framework.jobs.dao.AsyncJobDao;
+import org.apache.cloudstack.managed.context.ManagedContextRunnable;
 import org.apache.cloudstack.framework.jobs.dao.SyncQueueItemDao;
 import org.apache.cloudstack.jobs.JobCancellationHandler;
 import org.apache.cloudstack.jobs.JobInfo;
@@ -61,7 +65,6 @@ import org.mockito.Mockito;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
@@ -288,6 +291,17 @@ public class AsyncJobManagerImplTest {
     }
 
     @Test
+    public void jobTraceModeIsADynamicGlobalSelectionOfParentOrLink() {
+        Assert.assertTrue(Arrays.asList(asyncJobManager.getConfigKeys()).contains(AsyncJobManagerImpl.JobTraceMode));
+        Assert.assertEquals("async.job.trace.mode", AsyncJobManagerImpl.JobTraceMode.key());
+        Assert.assertEquals("parent", AsyncJobManagerImpl.JobTraceMode.defaultValue());
+        Assert.assertTrue(AsyncJobManagerImpl.JobTraceMode.isDynamic());
+        Assert.assertEquals(ConfigKey.Kind.Select, AsyncJobManagerImpl.JobTraceMode.kind());
+        Assert.assertEquals("parent,link", AsyncJobManagerImpl.JobTraceMode.options());
+        Assert.assertEquals(ConfigKey.Scope.Global, AsyncJobManagerImpl.JobTraceMode.getScopes().get(0));
+    }
+
+    @Test
     public void configureApiPoolUsesDbDerivedWhenLargerThanConfigured() throws Exception {
         overrideConfigValue(AsyncJobManagerImpl.ApiJobPoolSize, 50);
         overrideConfigValue(AsyncJobManagerImpl.WorkJobPoolSize, 50);
@@ -387,6 +401,16 @@ public class AsyncJobManagerImplTest {
         loadedField.setAccessible(true);
         propsField.set(null, props);
         loadedField.set(null, loaded);
+    }
+
+    @Test
+    public void jobRunnablesAreTracedAsJobsNotSampledAsBackgroundTasks() throws Exception {
+        Method factory = AsyncJobManagerImpl.class.getDeclaredMethod("getExecutorRunnable", AsyncJob.class);
+        factory.setAccessible(true);
+        Object runnable = factory.invoke(asyncJobManager, new AsyncJobVO());
+        Method isBackgroundTask = ManagedContextRunnable.class.getDeclaredMethod("isBackgroundTask");
+        isBackgroundTask.setAccessible(true);
+        Assert.assertFalse((Boolean) isBackgroundTask.invoke(runnable));
     }
 
     private AsyncJobVO childJob(long id, JobInfo.Status status) {

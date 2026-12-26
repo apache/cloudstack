@@ -20,6 +20,8 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URLDecoder;
 
+import org.apache.cloudstack.trace.TraceContextCarrier;
+
 import org.apache.http.HttpEntityEnclosingRequest;
 import org.apache.http.HttpException;
 import org.apache.http.HttpRequest;
@@ -177,6 +179,11 @@ public class ClusterServiceServletHttpHandler implements HttpRequestHandler {
         pdu.setJsonPackage(gsonPackage);
         pdu.setStopOnError("1".equals(stopOnError));
         pdu.setPduType(Integer.parseInt(pduType));
+        // sent by peers of this version; ignored when absent (older peers) or malformed
+        final String traceParent = (String)req.getParams().getParameter(TraceContextCarrier.TRACEPARENT);
+        if (TraceContextCarrier.isValidTraceparent(traceParent)) {
+            pdu.setTraceParent(traceParent);
+        }
 
         manager.OnReceiveClusterServicePdu(pdu);
         return "true";

@@ -17,6 +17,9 @@
 
 package com.cloud.cluster;
 
+import java.lang.reflect.Method;
+
+import org.apache.cloudstack.managed.context.ManagedContextRunnable;
 import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -34,5 +37,20 @@ public class ClusterManagerImplTest {
         String ip = "1.2.3.4";
         ReflectionTestUtils.setField(clusterManager, "_clusterNodeIP", ip);
         Assert.assertEquals(ip, clusterManager.getSelfNodeIP());
+    }
+
+    @Test
+    public void clusterLoopsAreNeverSampledAsOneBackgroundTaskRun() throws Exception {
+        for (String factory : new String[] {"getClusterPduSendingTask", "getClusterPduNotificationTask", "getNotificationTask"}) {
+            Method method = ClusterManagerImpl.class.getDeclaredMethod(factory);
+            method.setAccessible(true);
+            Assert.assertTrue(factory, isLongRunning(method.invoke(clusterManager)));
+        }
+    }
+
+    private static boolean isLongRunning(Object runnable) throws Exception {
+        Method method = ManagedContextRunnable.class.getDeclaredMethod("isLongRunning");
+        method.setAccessible(true);
+        return (Boolean) method.invoke(runnable);
     }
 }

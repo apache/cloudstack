@@ -37,9 +37,17 @@ import com.cloud.exception.OperationCancelledException;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
+import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.context.Scope;
 import org.apache.cloudstack.agent.lb.SetupMSListCommand;
 import org.apache.cloudstack.command.ReconcileAnswer;
 import org.apache.cloudstack.managed.context.ManagedContextRunnable;
+import org.apache.cloudstack.trace.TraceContextCarrier;
+import org.apache.cloudstack.trace.TracingLabels;
 import org.apache.cloudstack.utils.reflectiontostringbuilderutils.ReflectionToStringBuilderUtils;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
@@ -116,6 +124,7 @@ public abstract class AgentAttache {
         }
     };
 
+    static final String TRACER_NAME = "org.apache.cloudstack.agent";
     protected static String LOG_SEQ_FORMATTED_STRING;
 
     protected final long _id;
@@ -477,7 +486,62 @@ public abstract class AgentAttache {
         }
     }
 
+    /**
+     * Sends the request and waits for the answers. Inside a trace (API call, async job) the call is an
+     * {@code agent.out.<Command>} client span; outside one (stats collectors, pings) it gets no span.
+     */
     public Answer[] send(final Request req, final int wait) throws AgentUnavailableException, OperationTimedoutException {
+        final Span span = startSpan(GlobalOpenTelemetry.getTracer(TRACER_NAME), req, _id);
+        if (span == null) {
+            setTraceContext(req.getCommands());
+            return sendAndWait(req, wait);
+        }
+        try (Scope ignored = span.makeCurrent()) {
+            setTraceContext(req.getCommands());
+            return sendAndWait(req, wait);
+        } catch (AgentUnavailableException | OperationTimedoutException | RuntimeException e) {
+            span.recordException(e);
+            span.setStatus(StatusCode.ERROR);
+            throw e;
+        } finally {
+            span.end();
+        }
+    }
+
+    /**
+     * Writes the current trace context into each command's context map (like the logid), replacing any earlier one,
+     * so the agent continues the trace. Callers must not share one command object between concurrent sends.
+     */
+    static void setTraceContext(final Command[] cmds) {
+        if (cmds == null) {
+            return;
+        }
+        for (final Command cmd : cmds) {
+            if (cmd != null) {
+                TraceContextCarrier.injectCurrent(cmd.getContextMap());
+            }
+        }
+    }
+
+    /** The client span of an agent call, or {@code null} when there is no trace to add it to. */
+    static Span startSpan(final Tracer tracer, final Request req, final long hostId) {
+        if (!Span.current().getSpanContext().isValid()) {
+            return null;
+        }
+        final Command[] spanCmds = req.getCommands();
+        final String commandName = (spanCmds != null && spanCmds.length > 0 && spanCmds[0] != null)
+                ? spanCmds[0].getClass().getSimpleName()
+                : "UNKNOWN";
+        return tracer.spanBuilder("agent.out." + commandName)
+                .setSpanKind(SpanKind.CLIENT)
+                .setAttribute(TracingLabels.TRAFFIC, TracingLabels.TRAFFIC_HYPERVISOR)
+                .setAttribute(TracingLabels.AGENT_COMMAND, commandName)
+                .setAttribute(TracingLabels.HOST_ID, hostId)
+                .setAttribute(TracingLabels.AGENT_CALL, true)
+                .startSpan();
+    }
+
+    private Answer[] sendAndWait(final Request req, final int wait) throws AgentUnavailableException, OperationTimedoutException {
         SynchronousListener sl = new SynchronousListener(null);
         long seq = req.getSequence();
         final long started = System.currentTimeMillis();

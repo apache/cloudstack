@@ -199,6 +199,7 @@
         <cs.minio.version>8.6.0</cs.minio.version>
         <cs.opentelemetry.version>1.51.0</cs.opentelemetry.version>
         <cs.opentelemetry-instrumentation.version>2.16.0</cs.opentelemetry-instrumentation.version>
+        <cs.opentelemetry-javaagent.version>2.34.0</cs.opentelemetry-javaagent.version>
     </properties>
 
     <distributionManagement>
@@ -440,6 +441,11 @@
             <dependency>
                 <groupId>io.opentelemetry</groupId>
                 <artifactId>opentelemetry-api</artifactId>
+                <version>${cs.opentelemetry.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.opentelemetry</groupId>
+                <artifactId>opentelemetry-sdk-testing</artifactId>
                 <version>${cs.opentelemetry.version}</version>
             </dependency>
             <dependency>

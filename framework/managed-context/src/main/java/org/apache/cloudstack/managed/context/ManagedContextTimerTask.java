@@ -29,6 +29,11 @@ public abstract class ManagedContextTimerTask extends TimerTask {
             protected void runInContext() {
                 ManagedContextTimerTask.this.runInContext();
             }
+
+            @Override
+            protected Class<?> taskClass() {
+                return ManagedContextTimerTask.this.getClass();
+            }
         }.run();
     }
 

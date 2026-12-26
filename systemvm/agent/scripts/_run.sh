@@ -60,4 +60,30 @@ if [ "$(uname -m | grep '64')" == "" ]; then
   fi
 fi
 
-java -Djavax.net.ssl.trustStore=./certs/systemvm.keystore -Djdk.tls.ephemeralDHKeySize=2048 -Dlog.home=$LOGHOME -mx${maxmem}m -cp $CP com.cloud.agent.AgentShell $keyvalues $@
+# Optional OpenTelemetry Java agent: only if agent.zip bundles it (-Dsystemvm.otel.javaagent) and the management server
+# passes otelendpoint=<OTLP/HTTP URL>. It continues the management server's traces and starts none; only CloudStack's own
+# spans are enabled, as library instrumentation would trace public servers and user-supplied URLs.
+OTEL_OPTS=
+OTEL_ENDPOINT=$(echo "$CMDLINE" | tr ' ' '\n' | sed -n 's/^otelendpoint=//p' | head -1)
+if [ -n "$OTEL_ENDPOINT" ] && [ -f ./otel/opentelemetry-javaagent.jar ] && [[ "$OTEL_ENDPOINT" =~ ^https?://[]A-Za-z0-9.:_/[-]+$ ]]; then
+  VM_TYPE=$(echo "$CMDLINE" | tr ' ' '\n' | sed -n 's/^type=//p' | head -1)
+  VM_NAME=$(echo "$CMDLINE" | tr ' ' '\n' | sed -n 's/^name=//p' | head -1)
+  case "$VM_TYPE" in
+    secstorage) export OTEL_SERVICE_NAME=cloudstack-ssvm ;;
+    consoleproxy) export OTEL_SERVICE_NAME=cloudstack-cpvm ;;
+    *) export OTEL_SERVICE_NAME=cloudstack-systemvm ;;
+  esac
+  export OTEL_RESOURCE_ATTRIBUTES="service.instance.id=${VM_NAME}"
+  export OTEL_EXPORTER_OTLP_ENDPOINT="$OTEL_ENDPOINT"
+  export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+  export OTEL_TRACES_SAMPLER=parentbased_always_off
+  export OTEL_METRICS_EXPORTER=none
+  export OTEL_LOGS_EXPORTER=none
+  export OTEL_INSTRUMENTATION_COMMON_DEFAULT_ENABLED=false
+  export OTEL_INSTRUMENTATION_OPENTELEMETRY_API_ENABLED=true
+  export OTEL_INSTRUMENTATION_OPENTELEMETRY_INSTRUMENTATION_API_ENABLED=true
+  export OTEL_INSTRUMENTATION_OPENTELEMETRY_INSTRUMENTATION_ANNOTATIONS_ENABLED=true
+  OTEL_OPTS="-javaagent:./otel/opentelemetry-javaagent.jar"
+fi
+
+java $OTEL_OPTS -Djavax.net.ssl.trustStore=./certs/systemvm.keystore -Djdk.tls.ephemeralDHKeySize=2048 -Dlog.home=$LOGHOME -mx${maxmem}m -cp $CP com.cloud.agent.AgentShell $keyvalues $@

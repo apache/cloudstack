@@ -165,6 +165,9 @@ import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.UserVmDao;
 import com.cloud.vm.dao.VMInstanceDao;
 
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.instrumentation.annotations.WithSpan;
+
 public class DeploymentPlanningManagerImpl extends ManagerBase implements DeploymentPlanningManager, Manager, Listener,
 StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
 
@@ -329,7 +332,51 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
     }
 
     @Override
+    @WithSpan("DeploymentPlanner.planDeployment")
     public DeployDestination planDeployment(VirtualMachineProfile vmProfile, DeploymentPlan plan, ExcludeList avoids, DeploymentPlanner planner)
+            throws InsufficientServerCapacityException, AffinityConflictException {
+        DeployDestination dest = null;
+        boolean failed = true;
+        try {
+            dest = planDeploymentInternal(vmProfile, plan, avoids, planner);
+            failed = false;
+            return dest;
+        } finally {
+            describePlan(Span.current(), vmProfile, planner, avoids, dest, failed);
+        }
+    }
+
+    /**
+     * Puts what the planner was asked, what it excluded and what it chose on the planning span (only with the
+     * OpenTelemetry Java agent, only when the span is recording), also when planning throws.
+     */
+    static void describePlan(Span span, VirtualMachineProfile vmProfile, DeploymentPlanner planner, ExcludeList avoids, DeployDestination dest,
+            boolean failed) {
+        if (!span.isRecording()) {
+            return;
+        }
+        span.setAttribute("cloudstack.vm.id", vmProfile.getId());
+        span.setAttribute("cloudstack.vm.type", String.valueOf(vmProfile.getType()));
+        span.setAttribute("cloudstack.deploy.planner", planner == null ? "default" : String.valueOf(planner.getName()));
+        span.setAttribute("cloudstack.deploy.result", failed ? "error" : dest == null ? "no_destination" : "found");
+        if (dest != null && dest.getHost() != null) {
+            span.setAttribute("cloudstack.host.id", dest.getHost().getId());
+            if (dest.getHost().getClusterId() != null) {
+                span.setAttribute("cloudstack.deploy.cluster.id", dest.getHost().getClusterId());
+            }
+        }
+        if (avoids != null) {
+            span.setAttribute("cloudstack.deploy.avoid.hosts", sizeOf(avoids.getHostsToAvoid()));
+            span.setAttribute("cloudstack.deploy.avoid.clusters", sizeOf(avoids.getClustersToAvoid()));
+            span.setAttribute("cloudstack.deploy.avoid.pools", sizeOf(avoids.getPoolsToAvoid()));
+        }
+    }
+
+    private static long sizeOf(Set<Long> ids) {
+        return ids == null ? 0 : ids.size();
+    }
+
+    private DeployDestination planDeploymentInternal(VirtualMachineProfile vmProfile, DeploymentPlan plan, ExcludeList avoids, DeploymentPlanner planner)
             throws InsufficientServerCapacityException, AffinityConflictException {
         logger.debug(logDeploymentWithoutException(vmProfile.getVirtualMachine(), plan, avoids, planner));
 
