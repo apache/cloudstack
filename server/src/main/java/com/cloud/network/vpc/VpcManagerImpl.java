@@ -3786,6 +3786,7 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
         return new ConfigKey<?>[]{
                 VpcTierNamePrepend,
                 VpcTierNamePrependDelimiter,
+                VpcCleanupInterval,
                 VpcMaxNetworks
         };
     }
