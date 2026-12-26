@@ -3972,9 +3972,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     AttachOrDetachConfigDriveCommand detachCommand = new AttachOrDetachConfigDriveCommand(vm.getInstanceName(), vmData, VmConfigDriveLabel.value(), false);
                     try {
                         _agentMgr.send(srcHost.getId(), detachCommand);
-                        logger.debug("Deleted config drive ISO for  vm {} in host {}", vm.getInstanceName(), srcHost);
+                        logger.debug("Deleted config drive ISO for VM {} in host with ID {}.", vm.getInstanceName(), srcHost.getId());
                     } catch (OperationTimedoutException e) {
-                        logger.error("A time out occurred while executing command AttachOrDettachConfigDrive {}", e.getMessage(), e);
+                        logger.error("Timeout occurred while executing command AttachOrDettachConfigDrive for VM {} on source host {}", vm.getInstanceName(), srcHost.getId(), e);
                     }
                 }
             }
