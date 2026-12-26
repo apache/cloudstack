@@ -268,6 +268,15 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_BUCKET_DELETE, eventDescription = "deleting bucket")
     public boolean deleteBucket(long bucketId, Account caller) throws ResourceAllocationException {
+        GlobalLock lock = lockBucket(bucketId);
+        try {
+            return deleteLockedBucket(bucketId, caller);
+        } finally {
+            releaseLock(lock);
+        }
+    }
+
+    private boolean deleteLockedBucket(long bucketId, Account caller) throws ResourceAllocationException {
         Bucket bucket = _bucketDao.findById(bucketId);
         if (bucket == null) {
             throw new InvalidParameterValueException("Unable to find bucket with ID: " + bucketId);
@@ -303,6 +312,15 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_BUCKET_UPDATE, eventDescription = "updating bucket")
     public boolean updateBucket(UpdateBucketCmd cmd, Account caller) throws ResourceAllocationException {
+        GlobalLock lock = lockBucket(cmd.getId());
+        try {
+            return updateLockedBucket(cmd, caller);
+        } finally {
+            releaseLock(lock);
+        }
+    }
+
+    private boolean updateLockedBucket(UpdateBucketCmd cmd, Account caller) throws ResourceAllocationException {
         BucketVO bucket = _bucketDao.findById(cmd.getId());
         if (bucket == null) {
             throw new InvalidParameterValueException("Unable to find bucket with ID: " + cmd.getId());
@@ -374,6 +392,15 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_BUCKET_KEY_ROTATE, eventDescription = "rotating bucket key")
     public BucketCredentialKey rotateBucketKey(RotateBucketKeyCmd cmd, Account caller) {
+        GlobalLock lock = lockBucket(cmd.getId());
+        try {
+            return rotateLockedBucketKey(cmd, caller);
+        } finally {
+            releaseLock(lock);
+        }
+    }
+
+    private BucketCredentialKey rotateLockedBucketKey(RotateBucketKeyCmd cmd, Account caller) {
         BucketVO bucket = getCheckedBucket(cmd.getId(), caller);
         BucketCredentialVO credential = getRequiredCredential(bucket);
         ObjectStoreEntity objectStore = getObjectStore(bucket);
@@ -423,6 +450,15 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_BUCKET_KEY_REVOKE, eventDescription = "revoking bucket key")
     public boolean revokeBucketKey(RevokeBucketKeyCmd cmd, Account caller) {
+        GlobalLock lock = lockBucket(cmd.getId());
+        try {
+            return revokeLockedBucketKey(cmd, caller);
+        } finally {
+            releaseLock(lock);
+        }
+    }
+
+    private boolean revokeLockedBucketKey(RevokeBucketKeyCmd cmd, Account caller) {
         BucketVO bucket = getCheckedBucket(cmd.getId(), caller);
         BucketCredentialVO credential = getRequiredCredential(bucket);
         ObjectStoreEntity objectStore = getObjectStore(bucket);
@@ -446,6 +482,15 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_BUCKET_CREDENTIAL_MIGRATE, eventDescription = "migrating bucket to a dedicated credential")
     public Bucket migrateBucketCredential(MigrateBucketCredentialCmd cmd, Account caller) {
+        GlobalLock lock = lockBucket(cmd.getId());
+        try {
+            return migrateLockedBucketCredential(cmd, caller);
+        } finally {
+            releaseLock(lock);
+        }
+    }
+
+    private Bucket migrateLockedBucketCredential(MigrateBucketCredentialCmd cmd, Account caller) {
         BucketVO bucket = getCheckedBucket(cmd.getId(), caller);
         if (bucket.getState() != Bucket.State.Created) {
             throw new InvalidParameterValueException("Bucket " + bucket.getName() + " is not in the Created state");
@@ -534,6 +579,16 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
         } finally {
             releaseLock(lock);
         }
+    }
+
+    /**
+     * Lock a bucket's credential, keys and policy, which also carries the grant for its dedicated
+     * credential. Callers read the bucket and its keys after taking the lock, so each one sees
+     * what the previous one recorded.
+     */
+    private GlobalLock lockBucket(long bucketId) {
+        return acquireLock("ObjectStoreBucket-" + bucketId, ACQUIRE_GLOBAL_LOCK_TIMEOUT_FOR_COOPERATION,
+                "Another operation is already running on this bucket; try again once it has finished");
     }
 
     private static GlobalLock acquireLock(String name, int timeoutSeconds, String busyMessage) {

@@ -72,6 +72,7 @@ import com.cloud.user.AccountManager;
 import com.cloud.user.AccountVO;
 import com.cloud.user.User;
 import com.cloud.utils.db.DbUtil;
+import com.cloud.utils.exception.CloudRuntimeException;
 
 @RunWith(MockitoJUnitRunner.class)
 public class BucketApiServiceImplTest {
@@ -479,6 +480,52 @@ public class BucketApiServiceImplTest {
         order.verify(objectStore).createBucketCredentialKey(any(BucketTO.class), any());
         order.verify(objectStore).removeBucketCredentialKey(any(BucketTO.class), Mockito.eq("AK1"));
         Assert.assertEquals("AK3", bucket.getAccessKey());
+    }
+
+    @Test
+    public void testBucketOperationsAreRefusedWhileAnotherOneRuns() throws ResourceAllocationException {
+        // another management server holds the bucket's lock
+        dbUtilMockedStatic.when(() -> DbUtil.getGlobalLock(Mockito.eq("ObjectStoreBucket-" + BUCKET_ID), anyInt())).thenReturn(false);
+        RotateBucketKeyCmd rotateCmd = Mockito.mock(RotateBucketKeyCmd.class);
+        Mockito.when(rotateCmd.getId()).thenReturn(BUCKET_ID);
+        RevokeBucketKeyCmd revokeCmd = Mockito.mock(RevokeBucketKeyCmd.class);
+        Mockito.when(revokeCmd.getId()).thenReturn(BUCKET_ID);
+        MigrateBucketCredentialCmd migrateCmd = Mockito.mock(MigrateBucketCredentialCmd.class);
+        Mockito.when(migrateCmd.getId()).thenReturn(BUCKET_ID);
+        UpdateBucketCmd updateCmd = Mockito.mock(UpdateBucketCmd.class);
+        Mockito.when(updateCmd.getId()).thenReturn(BUCKET_ID);
+
+        Assert.assertThrows(CloudRuntimeException.class, () -> bucketApiService.rotateBucketKey(rotateCmd, null));
+        Assert.assertThrows(CloudRuntimeException.class, () -> bucketApiService.revokeBucketKey(revokeCmd, null));
+        Assert.assertThrows(CloudRuntimeException.class, () -> bucketApiService.migrateBucketCredential(migrateCmd, null));
+        Assert.assertThrows(CloudRuntimeException.class, () -> bucketApiService.deleteBucket(BUCKET_ID, null));
+        Assert.assertThrows(CloudRuntimeException.class, () -> bucketApiService.updateBucket(updateCmd, null));
+
+        // refused before anything was read, so nothing acts on rows the other operation is changing
+        Mockito.verify(bucketDao, Mockito.never()).findById(BUCKET_ID);
+    }
+
+    @Test
+    public void testUpdateBucketWritesThePolicyUnderTheBucketLock() throws ResourceAllocationException {
+        BucketVO bucket = dedicatedBucket();
+        ObjectStoreEntity objectStore = objectStoreFor(bucket);
+        credentialFor(bucket);
+        UpdateBucketCmd cmd = Mockito.mock(UpdateBucketCmd.class);
+        Mockito.when(cmd.getId()).thenReturn(BUCKET_ID);
+        Mockito.when(cmd.getPolicy()).thenReturn("public");
+        Mockito.when(cmd.getQuota()).thenReturn(null);
+        Mockito.doAnswer(invocation -> {
+            Assert.assertTrue(mockedGlobalLocks.contains("ObjectStoreBucket-" + BUCKET_ID));
+            BucketTO bucketTO = invocation.getArgument(0);
+            Assert.assertEquals("the policy keeps the credential's grant", "iam-user", bucketTO.getProviderCredentialId());
+            return null;
+        }).when(objectStore).setBucketPolicy(any(BucketTO.class), Mockito.eq("public"));
+
+        Assert.assertTrue(bucketApiService.updateBucket(cmd, null));
+
+        Mockito.verify(objectStore).setBucketPolicy(any(BucketTO.class), Mockito.eq("public"));
+        Assert.assertEquals("public", bucket.getPolicy());
+        Assert.assertFalse(mockedGlobalLocks.contains("ObjectStoreBucket-" + BUCKET_ID));
     }
 
     @Test
