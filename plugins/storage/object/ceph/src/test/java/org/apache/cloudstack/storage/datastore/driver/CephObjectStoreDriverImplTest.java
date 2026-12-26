@@ -373,37 +373,13 @@ public class CephObjectStoreDriverImplTest {
     }
 
     @Test
-    public void testAccountSupportsBucketCredentialsRequiresGatewayAgreement() {
-        when(accountDetailsDao.findDetail(ACCOUNT_ID, key(CephObjectStoreDriverImpl.CEPH_ACCOUNT_ID))).thenReturn(new AccountDetailVO(ACCOUNT_ID, key(CephObjectStoreDriverImpl.CEPH_ACCOUNT_ID), RGW_ACCOUNT_ID));
-        stubRootUserOnGateway(false);
-        assertFalse("stale rows without a root user on the gateway are not migrated", cephObjectStoreDriverImpl.accountSupportsBucketCredentials(ACCOUNT_ID, STORE_ID));
-    }
-
-    @Test
-    public void testAccountSupportsBucketCredentialsRequiresMarker() {
-        stubRootUserOnGateway(true);
+    public void testAccountSupportsBucketCredentialsAnswersFromTheRecordAlone() {
         when(accountDetailsDao.findDetail(ACCOUNT_ID, key(CephObjectStoreDriverImpl.CEPH_ACCOUNT_ID))).thenReturn(null);
         assertFalse(cephObjectStoreDriverImpl.accountSupportsBucketCredentials(ACCOUNT_ID, STORE_ID));
         when(accountDetailsDao.findDetail(ACCOUNT_ID, key(CephObjectStoreDriverImpl.CEPH_ACCOUNT_ID))).thenReturn(new AccountDetailVO(ACCOUNT_ID, key(CephObjectStoreDriverImpl.CEPH_ACCOUNT_ID), RGW_ACCOUNT_ID));
         assertTrue(cephObjectStoreDriverImpl.accountSupportsBucketCredentials(ACCOUNT_ID, STORE_ID));
-    }
-
-    @Test
-    public void testMigratedAccountSurvivesAnUnreachableGateway() {
-        doReturn(rgwAccountClient).when(cephObjectStoreDriverImpl).getRgwAccountClient(anyLong());
-        when(rgwAccountClient.isAccountRootUser(ACCOUNT_UUID)).thenThrow(new CloudRuntimeException("gateway down"));
-        when(accountDetailsDao.findDetail(ACCOUNT_ID, key(CephObjectStoreDriverImpl.CEPH_ACCOUNT_ID)))
-                .thenReturn(new AccountDetailVO(ACCOUNT_ID, key(CephObjectStoreDriverImpl.CEPH_ACCOUNT_ID), RGW_ACCOUNT_ID));
-        // a momentary failure must not downgrade the account into sharing its account key again
-        assertTrue(cephObjectStoreDriverImpl.accountSupportsBucketCredentials(ACCOUNT_ID, STORE_ID));
-    }
-
-    @Test
-    public void testMigratedAccountDoesNotNeedTheSupportProbe() {
-        stubRootUserOnGateway(true);
-        when(accountDetailsDao.findDetail(ACCOUNT_ID, key(CephObjectStoreDriverImpl.CEPH_ACCOUNT_ID)))
-                .thenReturn(new AccountDetailVO(ACCOUNT_ID, key(CephObjectStoreDriverImpl.CEPH_ACCOUNT_ID), RGW_ACCOUNT_ID));
-        assertTrue(cephObjectStoreDriverImpl.accountSupportsBucketCredentials(ACCOUNT_ID, STORE_ID));
+        // bucket listings ask this per bucket, so a slow or unreachable gateway must not be involved
+        verify(cephObjectStoreDriverImpl, never()).getRgwAccountClient(anyLong());
         verify(cephObjectStoreDriverImpl, never()).supportsBucketCredentials(anyLong());
     }
 

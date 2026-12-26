@@ -5707,8 +5707,7 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
             bucketResponse.setCredentialScope(BucketCredential.SCOPE_ACCOUNT);
             // whether this bucket could be given its own credential, so callers and the UI can
             // tell apart "not migrated yet" from "the account is ready and this bucket is not".
-            // Only asked for buckets still on the account credential, and an account with no
-            // record of being set up answers from the database without calling the gateway.
+            // Answered from CloudStack's own records, so a listing never waits on the gateway.
             ObjectStoreEntity objectStore = (ObjectStoreEntity)_dataStoreMgr.getDataStore(objectStoreVO.getId(), DataStoreRole.Object);
             boolean accountReady = objectStore.accountSupportsBucketCredentials(bucket.getAccountId());
             bucketResponse.setAccountCredentialScope(accountReady ? BucketCredential.SCOPE_BUCKET : BucketCredential.SCOPE_ACCOUNT);

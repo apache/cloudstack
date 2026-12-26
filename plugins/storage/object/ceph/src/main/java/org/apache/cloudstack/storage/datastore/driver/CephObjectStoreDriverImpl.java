@@ -58,7 +58,6 @@ import org.apache.cloudstack.storage.object.ObjectStore;
 import com.cloud.storage.BucketVO;
 import com.cloud.storage.dao.BucketDao;
 import com.cloud.user.Account;
-import com.cloud.user.AccountDetailVO;
 import com.cloud.user.AccountDetailsDao;
 import com.cloud.user.dao.AccountDao;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -435,31 +434,13 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
 
     /**
      * Whether this account has been migrated to an RGW account on this store. Migration is
-     * permanent on the backend, so the recorded marker wins over the live support probe: a probe
-     * that fails or flaps during a gateway upgrade must never downgrade a migrated account, which
-     * would put its new buckets back on the shared account key. The gateway still overrules a
-     * stale record, but only when it answers; when it cannot be asked, the record stands.
+     * permanent on the backend, so CloudStack's own record is the answer: bucket listings ask this
+     * for every bucket on the account key, and bucket creation asks it twice and needs the same
+     * answer both times. Account key rotation confirms the record with the gateway itself.
      */
     @Override
     public boolean accountSupportsBucketCredentials(long accountId, long storeId) {
-        AccountDetailVO accountDetail = _accountDetailsDao.findDetail(accountId, detailKey(storeId, CEPH_ACCOUNT_ID));
-        if (accountDetail == null) {
-            return false;
-        }
-        Account account = _accountDao.findById(accountId);
-        if (account == null) {
-            return false;
-        }
-        try {
-            boolean rootOnGateway = getRgwAccountClient(storeId).isAccountRootUser(account.getUuid());
-            if (!rootOnGateway) {
-                logger.warn("Account {} is recorded as migrated on Ceph RGW store {} but its user is not an account root on the gateway; treating it as not migrated", account, storeId);
-            }
-            return rootOnGateway;
-        } catch (Exception e) {
-            logger.warn("Unable to confirm with Ceph RGW store {} whether account {} is an account root; keeping its recorded migrated state", storeId, account, e);
-            return true;
-        }
+        return _accountDetailsDao.findDetail(accountId, detailKey(storeId, CEPH_ACCOUNT_ID)) != null;
     }
 
     /**

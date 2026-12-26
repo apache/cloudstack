@@ -77,10 +77,11 @@ public interface ObjectStoreDriver extends DataStoreDriver {
     }
 
     /**
-     * Whether buckets of the given account can be provisioned with dedicated
-     * credentials right now: the store supports them and the account's backend
-     * identity is in the required state (for example, already migrated to a
-     * backend account container where the provider needs one).
+     * Whether buckets of the given account are provisioned with dedicated
+     * credentials: the account's backend identity is recorded as being in the
+     * required state (for example, already migrated to a backend account
+     * container where the provider needs one). Bucket listings ask this once
+     * per bucket, so answer it without calling the backend.
      */
     boolean accountSupportsBucketCredentials(long accountId, long storeId);
 
