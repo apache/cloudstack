@@ -82,6 +82,7 @@ public interface VmDetailConstants {
 
     String CONFIG_DRIVE_LOCATION = "configDriveLocation";
     String LAST_CONFIG_DRIVE_LOCATION = "lastConfigDriveLocation";
+    String CONFIG_DRIVE_STORES = "configDriveStores";
 
     String SKIP_DRS = "skipFromDRS";
 

@@ -22,6 +22,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import javax.inject.Inject;
 
@@ -31,6 +32,7 @@ import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreManager;
 import org.apache.cloudstack.engine.subsystem.api.storage.EndPoint;
 import org.apache.cloudstack.engine.subsystem.api.storage.EndPointSelector;
+import org.apache.cloudstack.engine.subsystem.api.storage.ZoneScope;
 import org.apache.cloudstack.storage.configdrive.ConfigDrive;
 import org.apache.cloudstack.storage.configdrive.ConfigDriveBuilder;
 import org.apache.cloudstack.storage.datastore.db.ImageStoreDao;
@@ -39,6 +41,7 @@ import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.collections.MapUtils;
 
 import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.HandleConfigDriveIsoAnswer;
 import com.cloud.agent.api.HandleConfigDriveIsoCommand;
 import com.cloud.agent.api.to.DiskTO;
@@ -174,7 +177,7 @@ public class ConfigDriveNetworkElement extends AdapterBase implements NetworkEle
 
         try {
             return deleteConfigDriveIso(vm.getVirtualMachine());
-        } catch (ResourceUnavailableException e) {
+        } catch (ResourceUnavailableException | CloudRuntimeException e) {
             logger.error("Failed to delete config drive due to: ", e);
             return false;
         }
@@ -446,6 +449,13 @@ public class ConfigDriveNetworkElement extends AdapterBase implements NetworkEle
         return dataStore;
     }
 
+    private void addToSavedImageStores(long vmId, DataStore imageStore) {
+        final VMInstanceDetailVO vmDetailConfigDriveStores = _vmInstanceDetailsDao.findDetail(vmId, VmDetailConstants.CONFIG_DRIVE_STORES);
+        final String storeIds = StringUtils.updateCommaSeparatedStringWithValue(
+                vmDetailConfigDriveStores == null ? null : vmDetailConfigDriveStores.getValue(), String.valueOf(imageStore.getId()), true);
+        _vmInstanceDetailsDao.addDetail(vmId, VmDetailConstants.CONFIG_DRIVE_STORES, storeIds, false);
+    }
+
     private DataStore getPlannedDataStore(DeployDestination dest, DataStore dataStore) {
         for (final Volume volume : dest.getStorageForDisks().keySet()) {
             if (volume.getVolumeType() == Volume.Type.ROOT) {
@@ -669,7 +679,15 @@ public class ConfigDriveNetworkElement extends AdapterBase implements NetworkEle
         boolean preferHostCache = VirtualMachineManager.VmConfigDriveForceHostCacheUse.valueIn(dest.getDataCenter().getId());
         final HandleConfigDriveIsoCommand configDriveIsoCommand = new HandleConfigDriveIsoCommand(isoPath, isoData, dataStore.getTO(), useHostCacheOnUnsupportedPool, preferHostCache, true);
 
+        if (DataStoreRole.Image.equals(dataStore.getRole())) {
+            // Saved before the ISO is created so that it is also deleted when the answer is lost
+            addToSavedImageStores(profile.getId(), dataStore);
+        }
         final HandleConfigDriveIsoAnswer answer = (HandleConfigDriveIsoAnswer) agentManager.easySend(agentId, configDriveIsoCommand);
+        if (answer == null) {
+            throw new CloudRuntimeException(String.format("Unable to get an answer to handle config drive creation for vm: %s", profile));
+        }
+
         if (!answer.getResult()) {
             throw new ResourceUnavailableException(String.format("Config drive ISO creation failed, details: %s",
                     answer.getDetails()), ConfigDriveNetworkElement.class, 0L);
@@ -732,6 +750,11 @@ public class ConfigDriveNetworkElement extends AdapterBase implements NetworkEle
     }
 
     private boolean deleteConfigDriveIso(final VirtualMachine vm) throws ResourceUnavailableException {
+        final VMInstanceDetailVO vmDetailConfigDriveStores = _vmInstanceDetailsDao.findDetail(vm.getId(), VmDetailConstants.CONFIG_DRIVE_STORES);
+        if (vmDetailConfigDriveStores != null && !vmDetailConfigDriveStores.getValue().isEmpty()) {
+            deleteConfigDriveIsoOnSavedImageStores(vm, vmDetailConfigDriveStores.getValue());
+        }
+
         Long hostId  = (vm.getHostId() != null) ? vm.getHostId() : vm.getLastHostId();
         Location location = getConfigDriveLocation(vm.getId());
         if (hostId == null) {
@@ -746,6 +769,10 @@ public class ConfigDriveNetworkElement extends AdapterBase implements NetworkEle
         DataStore dataStore = null;
 
         if (location == Location.SECONDARY) {
+            if (vmDetailConfigDriveStores != null) {
+                return true;
+            }
+            // The config drive ISO was created before the image stores were saved
             dataStore = _dataStoreMgr.getImageStoreWithFreeCapacity(vm.getDataCenterId());
             if (dataStore != null) {
                 agentId = findAgentIdForImageStore(dataStore);
@@ -763,17 +790,52 @@ public class ConfigDriveNetworkElement extends AdapterBase implements NetworkEle
                     ConfigDriveNetworkElement.class, 0L);
         }
 
-        logger.debug("Deleting config drive ISO for Instance: {}", vm);
+        return deleteConfigDriveIsoOnDataStore(vm, agentId, dataStore);
+    }
+
+    private boolean deleteConfigDriveIsoOnDataStore(final VirtualMachine vm, final Long agentId, final DataStore dataStore) {
+        logger.debug("Deleting config drive ISO for Instance: {} on data store: {}", vm, dataStore);
 
         final String isoPath = ConfigDrive.createConfigDrivePath(vm.getInstanceName());
         final HandleConfigDriveIsoCommand configDriveIsoCommand = new HandleConfigDriveIsoCommand(isoPath, null, dataStore.getTO(), false, false, false);
+        if (DataStoreRole.Image.equals(dataStore.getRole())) {
+            configDriveIsoCommand.setWait(60);
+        }
 
-        final HandleConfigDriveIsoAnswer answer = (HandleConfigDriveIsoAnswer) agentManager.easySend(agentId, configDriveIsoCommand);
+        final Answer answer = agentManager.easySend(agentId, configDriveIsoCommand);
+        if (!(answer instanceof HandleConfigDriveIsoAnswer)) {
+            throw new CloudRuntimeException(String.format("Unable to get an answer to handle config drive deletion for vm: %s", vm));
+        }
+
         if (!answer.getResult()) {
             logger.error("Failed to remove config drive for instance: {}", vm);
             return false;
         }
         return true;
+    }
+
+    /**
+     * Deletes the config drive ISO of the Instance from all the image stores saved for it. When the deletion fails on any
+     * of them, these stay saved and an exception is thrown so that the Instance is not expunged while an ISO is left.
+     */
+    private void deleteConfigDriveIsoOnSavedImageStores(final VirtualMachine vm, final String savedStoreIds) {
+        final List<String> savedStoreIdList = Arrays.asList(savedStoreIds.split(","));
+        final List<DataStore> imageStores = _dataStoreMgr.getImageStoresByScope(new ZoneScope(vm.getDataCenterId())).stream()
+                .filter(imageStore -> savedStoreIdList.contains(String.valueOf(imageStore.getId()))).collect(Collectors.toList());
+        imageStores.removeIf(imageStore -> {
+            try {
+                return deleteConfigDriveIsoOnDataStore(vm, findAgentIdForImageStore(imageStore), imageStore);
+            } catch (ResourceUnavailableException | CloudRuntimeException e) {
+                logger.error("Failed to delete config drive ISO for Instance: {} on image store: {} due to: ", vm, imageStore, e);
+                return false;
+            }
+        });
+
+        final String storeIds = imageStores.stream().map(imageStore -> String.valueOf(imageStore.getId())).collect(Collectors.joining(","));
+        _vmInstanceDetailsDao.addDetail(vm.getId(), VmDetailConstants.CONFIG_DRIVE_STORES, storeIds, false);
+        if (!imageStores.isEmpty()) {
+            throw new CloudRuntimeException(String.format("Unable to delete config drive ISO for Instance: %s", vm));
+        }
     }
 
     private void addConfigDriveDisk(final VirtualMachineProfile profile, final DataStore dataStore) throws ResourceUnavailableException {

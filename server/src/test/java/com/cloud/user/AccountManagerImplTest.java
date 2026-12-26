@@ -233,6 +233,32 @@ public class AccountManagerImplTest extends AccountManagentImplTestBase {
         Mockito.verify(_accountDao, Mockito.atLeastOnce()).markForCleanup(Mockito.eq(42L));
     }
 
+    @Test
+    public void deleteUserAccountContinuesWhenAnInstanceCannotBeExpunged() {
+        AccountVO account = new AccountVO();
+        account.setId(42L);
+        DomainVO domain = new DomainVO();
+        UserVmVO failingVm = Mockito.mock(UserVmVO.class);
+        UserVmVO otherVm = Mockito.mock(UserVmVO.class);
+        Mockito.when(_accountDao.findById(42L)).thenReturn(account);
+        Mockito.doNothing().when(accountManagerImpl).checkAccess(Mockito.any(Account.class), Mockito.isNull(), Mockito.anyBoolean(), Mockito.any(Account.class));
+        Mockito.when(_accountDao.remove(42L)).thenReturn(true);
+        Mockito.when(_configMgr.releaseAccountSpecificVirtualRanges(account)).thenReturn(true);
+        Mockito.when(_userVmDao.listByAccountId(42L)).thenReturn(Arrays.asList(failingVm, otherVm));
+        Mockito.when(_vmMgr.expunge(failingVm)).thenThrow(new CloudRuntimeException("image store is not available"));
+        Mockito.when(_vmMgr.expunge(otherVm)).thenReturn(true);
+        Mockito.lenient().when(_domainMgr.getDomain(Mockito.anyLong())).thenReturn(domain);
+        Mockito.lenient().when(securityChecker.checkAccess(Mockito.any(Account.class), Mockito.any(Domain.class))).thenReturn(true);
+        Mockito.doNothing().when(accountManagerImpl).deleteWebhooksForAccount(Mockito.anyLong());
+        Mockito.doNothing().when(accountManagerImpl).verifyCallerPrivilegeForUserOrAccountOperations((Account) any());
+
+        Assert.assertTrue(accountManagerImpl.deleteUserAccount(42L));
+
+        Mockito.verify(_vmMgr).expunge(otherVm);
+        Mockito.verify(accountManagerImpl).deleteWebhooksForAccount(42L);
+        Mockito.verify(_accountDao, Mockito.atLeastOnce()).markForCleanup(Mockito.eq(42L));
+    }
+
     @Test (expected = InvalidParameterValueException.class)
     public void deleteUserAccountTestIfAccountIdIsEqualToCallerIdShouldThrowException() {
         try (MockedStatic<CallContext> callContextMocked = Mockito.mockStatic(CallContext.class)) {
