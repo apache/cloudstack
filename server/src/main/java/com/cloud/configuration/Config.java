@@ -194,14 +194,6 @@ public enum Config {
             "In second, timeout for creating volume from snapshot",
             null),
     CopyVolumeWait("Storage", StorageManager.class, Integer.class, "copy.volume.wait", "10800", "In second, timeout for copy volume command", null),
-    CreatePrivateTemplateFromVolumeWait(
-            "Storage",
-            UserVmManager.class,
-            Integer.class,
-            "create.private.template.from.volume.wait",
-            "10800",
-            "In second, timeout for CreatePrivateTemplateFromVolumeCommand",
-            null),
     CreatePrivateTemplateFromSnapshotWait(
             "Storage",
             UserVmManager.class,
@@ -273,14 +265,6 @@ public enum Config {
             "The number of bits to reserve for the VLAN identifier in the guest subnet.",
             null),
     //MulticastThrottlingRate("Network", ManagementServer.class, Integer.class, "multicast.throttling.rate", "10", "Default multicast rate in megabits per second allowed.", null),
-    DirectNetworkNoDefaultRoute(
-            "Network",
-            ManagementServer.class,
-            Boolean.class,
-            "direct.network.no.default.route",
-            "false",
-            "Direct Network Dhcp Server should not send a default route",
-            "true/false"),
     OvsTunnelNetworkDefaultLabel(
             "Network",
             ManagementServer.class,
@@ -329,17 +313,6 @@ public enum Config {
             "network.securitygroups.defaultadding",
             "true",
             "If true, the user VM would be added to the default security group by default",
-            null),
-
-    GuestOSNeedGatewayOnNonDefaultNetwork(
-            "Network",
-            NetworkOrchestrationService.class,
-            String.class,
-            "network.dhcp.nondefaultnetwork.setgateway.guestos",
-            "Windows",
-            "The guest OS's name start with this fields would result in DHCP server response gateway information even when the network it's on is not default network. Names are separated by comma.",
-            null,
-            ConfigKey.Kind.CSV,
             null),
 
     //VPN
@@ -464,7 +437,6 @@ public enum Config {
             "60000",
             "The interval (in milliseconds) when host stats are retrieved from agents.",
             null),
-    HostRetry("Advanced", AgentManager.class, Integer.class, "host.retry", "2", "Number of times to retry hosts for creating a volume", null),
     RouterCpuMHz(
             "Advanced",
             NetworkOrchestrationService.class,
@@ -726,14 +698,6 @@ public enum Config {
             null),
     VmDiskStatsInterval("Advanced", ManagementServer.class, Integer.class, "vm.disk.stats.interval", "0", "Interval (in seconds) to report vm disk statistics.", null),
     VolumeStatsInterval("Advanced", ManagementServer.class, Integer.class, "volume.stats.interval", "60000", "Interval (in milliseconds) to report volume statistics.", null),
-    VmTransitionWaitInterval(
-            "Advanced",
-            ManagementServer.class,
-            Integer.class,
-            "vm.tranisition.wait.interval",
-            "3600",
-            "Time (in seconds) to wait before taking over a VM in transition state",
-            null),
     VmDiskThrottlingIopsReadRate(
             "Advanced",
             ManagementServer.class,
@@ -1659,8 +1623,6 @@ public enum Config {
             "600",
             "timeout in seconds for each Virtual Router command being aggregated. The final aggregation command timeout would be determined by this timeout * commands counts ",
             null),
-
-    ManagementServerVendor("Advanced", ManagementServer.class, String.class, "mgt.server.vendor", "ACS", "the vendor of management server", null),
     PublishActionEvent("Advanced", ManagementServer.class, Boolean.class, "publish.action.events", "true", "enable or disable publishing of action events on the event bus", null),
     PublishAlertEvent("Advanced", ManagementServer.class, Boolean.class, "publish.alert.events", "true", "enable or disable publishing of alert events on the event bus", null),
     PublishResourceStateEvent("Advanced", ManagementServer.class, Boolean.class, "publish.resource.state.events", "true", "enable or disable publishing of alert events on the event bus", null),
