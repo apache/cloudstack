@@ -182,6 +182,8 @@ public interface RoutedIpv4Manager extends PluggableService, Configurable {
 
     void validateBgpPeerAsNumber(Long asNumber);
 
+    void validateBgpPeerPassword(String password);
+
     void persistBgpPeersForGuestNetwork(long networkId, List<Long> bgpPeerIds);
 
     void releaseBgpPeersForGuestNetwork(long networkId);

@@ -69,7 +69,7 @@ public class UpdateBgpPeerCmd extends BaseAsyncCmd {
 
     @Parameter(name = ApiConstants.PASSWORD,
             type = CommandType.STRING,
-            description = "The password of the Bgp Peer.")
+            description = "The password of the Bgp Peer. An empty string removes the password.")
     private String password;
 
     @Parameter(name = ApiConstants.DETAILS, type = CommandType.MAP,
