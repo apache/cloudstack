@@ -50,12 +50,14 @@ import org.apache.cloudstack.backup.BackupProvider;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.storage.command.CopyCommand;
 import org.apache.cloudstack.storage.command.StorageSubSystemCommand;
+import org.apache.cloudstack.utils.numa.NumaSettings;
 import org.apache.cloudstack.utils.reflectiontostringbuilderutils.ReflectionToStringBuilderUtils;
 import org.apache.commons.collections.MapUtils;
 import javax.inject.Inject;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -183,6 +185,7 @@ public class KVMGuru extends HypervisorGuruBase implements HypervisorGuru {
     public VirtualMachineTO implement(VirtualMachineProfile vm) {
         VirtualMachineTO to = toVirtualMachineTO(vm);
         setVmQuotaPercentage(to, vm);
+        applyNumaSettingsOfServiceOffering(to, vm);
 
         enableDpdkIfNeeded(vm, to);
 
@@ -198,6 +201,25 @@ public class KVMGuru extends HypervisorGuruBase implements HypervisorGuru {
         to.setMetadata(makeVirtualMachineMetadata(vm));
 
         return to;
+    }
+
+    /**
+     * Passes the NUMA settings of the compute offering to the KVM agent with the VM details.
+     * Only the compute offering can make a VM NUMA-aware, so the same keys set as VM details are left out.
+     */
+    protected void applyNumaSettingsOfServiceOffering(VirtualMachineTO virtualMachineTo, VirtualMachineProfile virtualMachineProfile) {
+        Map<String, String> details = virtualMachineTo.getDetails() == null ? new HashMap<>() : new HashMap<>(virtualMachineTo.getDetails());
+        boolean changed = details.keySet().removeAll(NumaSettings.KEYS);
+
+        Map<String, String> offeringDetails = _serviceOfferingDetailsDao.listDetailsKeyPairs(virtualMachineProfile.getServiceOfferingId(), NumaSettings.KEYS);
+        if (MapUtils.isNotEmpty(offeringDetails)) {
+            details.putAll(offeringDetails);
+            changed = true;
+        }
+
+        if (changed) {
+            virtualMachineTo.setDetails(details);
+        }
     }
 
     protected void configureVmOsDescription(VirtualMachine virtualMachine, VirtualMachineTO virtualMachineTo, HostVO hostVo) {
