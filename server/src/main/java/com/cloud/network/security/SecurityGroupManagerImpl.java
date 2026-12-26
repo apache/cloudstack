@@ -1168,6 +1168,7 @@ public class SecurityGroupManagerImpl extends ManagerBase implements SecurityGro
     public SecurityGroup updateSecurityGroup(UpdateSecurityGroupCmd cmd) {
         final Long groupId = cmd.getId();
         final String newName = cmd.getName();
+        final String newDescription = cmd.getDescription();
         Account caller = CallContext.current().getCallingAccount();
 
         SecurityGroupVO group = _securityGroupDao.findById(groupId);
@@ -1175,12 +1176,12 @@ public class SecurityGroupManagerImpl extends ManagerBase implements SecurityGro
             throw new InvalidParameterValueException("Unable to find security group: " + groupId + "; failed to update security group.");
         }
 
-        if (newName == null) {
-            logger.debug("security group [{}] name is not changed.", group);
+        if (newName == null && newDescription == null) {
+            logger.debug("security group [{}] is not changed.", group);
             return group;
         }
 
-        if (StringUtils.isBlank(newName)) {
+        if (newName != null && StringUtils.isBlank(newName)) {
             throw new InvalidParameterValueException("Security group name cannot be empty");
         }
 
@@ -1195,18 +1196,22 @@ public class SecurityGroupManagerImpl extends ManagerBase implements SecurityGro
                     throw new InvalidParameterValueException("Unable to find security group by id " + groupId);
                 }
 
-                if (newName.equals(group.getName())) {
+                if (newName != null && newName.equals(group.getName())) {
                     logger.debug("security group [{}] name is not changed.", group);
-                    return group;
-                } else if (newName.equalsIgnoreCase(SecurityGroupManager.DEFAULT_GROUP_NAME)) {
+                } else if (newName != null && newName.equalsIgnoreCase(SecurityGroupManager.DEFAULT_GROUP_NAME)) {
                     throw new InvalidParameterValueException("The security group name " + SecurityGroupManager.DEFAULT_GROUP_NAME + " is reserved");
                 }
 
-                if (group.getName().equalsIgnoreCase(SecurityGroupManager.DEFAULT_GROUP_NAME)) {
+                if (newName != null && group.getName().equalsIgnoreCase(SecurityGroupManager.DEFAULT_GROUP_NAME)) {
                     throw new InvalidParameterValueException("The default security group cannot be renamed");
                 }
 
-                group.setName(newName);
+                if (newName != null) {
+                    group.setName(newName);
+                }
+                if (newDescription != null) {
+                    group.setDescription(newDescription);
+                }
                 _securityGroupDao.update(groupId, group);
 
                 logger.debug("Updated security group {}", group);
