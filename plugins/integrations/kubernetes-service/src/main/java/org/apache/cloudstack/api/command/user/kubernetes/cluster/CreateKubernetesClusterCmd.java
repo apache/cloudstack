@@ -71,7 +71,7 @@ import com.cloud.utils.exception.CloudRuntimeException;
         responseObject = KubernetesClusterResponse.class,
         responseView = ResponseView.Restricted,
         entityType = {KubernetesCluster.class},
-        requestHasSensitiveInfo = false,
+        requestHasSensitiveInfo = true,
         responseHasSensitiveInfo = true,
         authorized = {RoleType.Admin, RoleType.ResourceAdmin, RoleType.DomainAdmin, RoleType.User})
 public class CreateKubernetesClusterCmd extends BaseAsyncCreateCmd {
@@ -220,6 +220,24 @@ public class CreateKubernetesClusterCmd extends BaseAsyncCreateCmd {
 
     @Parameter(name = ApiConstants.ENABLE_CSI, type = CommandType.BOOLEAN, description = "if true, setups up CloudStack CSI driver", since = "4.22.0")
     private Boolean enableCsi;
+
+    @Parameter(name = ApiConstants.CEPH_CSI_MONITORS, type = CommandType.STRING,
+            description = "Comma-separated Ceph monitor addresses (host or host:port, with the v1 port, 6789 by default). If set, the Ceph CSI RBD driver is deployed " +
+                    "in the cluster with a default StorageClass named ceph-rbd. Needs cephcsipool, cephcsiuser and cephcsisecretkey, " +
+                    "and a Kubernetes version ISO that includes ceph-csi", since = "24.0.0")
+    private String cephCsiMonitors;
+
+    @Parameter(name = ApiConstants.CEPH_CSI_POOL, type = CommandType.STRING,
+            description = "Ceph RBD pool in which the Ceph CSI driver creates the cluster's volumes", since = "24.0.0")
+    private String cephCsiPool;
+
+    @Parameter(name = ApiConstants.CEPH_CSI_USER, type = CommandType.STRING,
+            description = "Ceph user for the Ceph CSI driver, without the client. prefix", since = "24.0.0")
+    private String cephCsiUser;
+
+    @Parameter(name = ApiConstants.CEPH_CSI_SECRET_KEY, type = CommandType.STRING,
+            description = "Key of the Ceph user given in cephcsiuser", since = "24.0.0")
+    private String cephCsiSecretKey;
 
     @Parameter(name=ApiConstants.AS_NUMBER, type=CommandType.LONG, description="the AS Number of the network")
     private Long asNumber;
@@ -391,6 +409,22 @@ public class CreateKubernetesClusterCmd extends BaseAsyncCreateCmd {
 
     public boolean getEnableCsi() {
         return Objects.nonNull(enableCsi) ? enableCsi : Boolean.FALSE;
+    }
+
+    public String getCephCsiMonitors() {
+        return cephCsiMonitors;
+    }
+
+    public String getCephCsiPool() {
+        return cephCsiPool;
+    }
+
+    public String getCephCsiUser() {
+        return cephCsiUser;
+    }
+
+    public String getCephCsiSecretKey() {
+        return cephCsiSecretKey;
     }
 
     /////////////////////////////////////////////////////

@@ -914,4 +914,51 @@ public class KubernetesClusterManagerImplTest {
         Mockito.verify(kubernetesClusterAffinityGroupMapDao).listAffinityGroupIdsByClusterIdAndNodeType(1L, WORKER.name());
     }
 
+
+    private static final String CEPH_KEY = "AQBzc2VjcmV0a2V5Zm9ydGVzdGluZ29ubHk9PQ==";
+
+    @Test
+    public void testValidateCephCsiParamsAcceptsNoCephCsi() {
+        kubernetesClusterManager.validateCephCsiParams(null, null, null, null);
+    }
+
+    @Test
+    public void testValidateCephCsiParamsAcceptsCompleteConfiguration() {
+        kubernetesClusterManager.validateCephCsiParams("10.0.0.1:6789, mon2.example.com,[fd00::1]:6789", "k8s-rbd", "k8s.rbd_user", CEPH_KEY);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateCephCsiParamsRejectsMissingKey() {
+        kubernetesClusterManager.validateCephCsiParams("10.0.0.1:6789", "k8s-rbd", "k8s", null);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateCephCsiParamsRejectsMonitorThatWouldBreakTheManifest() {
+        kubernetesClusterManager.validateCephCsiParams("10.0.0.1:6789\"]", "k8s-rbd", "k8s", CEPH_KEY);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateCephCsiParamsRejectsEmptyMonitorEntry() {
+        kubernetesClusterManager.validateCephCsiParams("10.0.0.1:6789,,10.0.0.2", "k8s-rbd", "k8s", CEPH_KEY);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateCephCsiParamsRejectsMonitorsMadeOfCommasOnly() {
+        kubernetesClusterManager.validateCephCsiParams(",", "k8s-rbd", "k8s", CEPH_KEY);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateCephCsiParamsRejectsUserWithClientPrefix() {
+        kubernetesClusterManager.validateCephCsiParams("10.0.0.1", "k8s-rbd", "client.k8s", CEPH_KEY);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateCephCsiParamsRejectsPoolWithQuote() {
+        kubernetesClusterManager.validateCephCsiParams("10.0.0.1", "k8s\"rbd", "k8s", CEPH_KEY);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateCephCsiParamsRejectsKeyThatIsNotBase64() {
+        kubernetesClusterManager.validateCephCsiParams("10.0.0.1", "k8s-rbd", "k8s", "not a key");
+    }
 }
