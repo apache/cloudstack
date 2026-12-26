@@ -19,9 +19,11 @@ package org.apache.cloudstack.gui.theme.dao;
 import com.cloud.utils.Pair;
 import com.cloud.utils.db.Filter;
 import com.cloud.utils.db.GenericDaoBase;
+import com.cloud.utils.db.JoinBuilder;
 import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
 import org.apache.cloudstack.api.ApiConstants;
+import org.apache.cloudstack.gui.theme.GuiThemeDetailsVO;
 import org.apache.cloudstack.gui.theme.GuiThemeJoinVO;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -48,6 +50,27 @@ public class GuiThemeJoinDaoImpl extends GenericDaoBase<GuiThemeJoinVO, Long> im
         SearchCriteria<GuiThemeJoinVO> searchCriteria = searchBuilder.create();
 
         return findOneBy(searchCriteria);
+    }
+
+    @Override
+    public List<GuiThemeJoinVO> listNonRemovedGuiThemesByCommonName(String commonName) {
+        SearchBuilder<GuiThemeDetailsVO> detailsSearchBuilder = guiThemeDetailsDao.createSearchBuilder();
+        detailsSearchBuilder.and("commonNameType", detailsSearchBuilder.entity().getType(), SearchCriteria.Op.EQ);
+        detailsSearchBuilder.and().op("firstReplace", detailsSearchBuilder.entity().getValue(), SearchCriteria.Op.LIKE_REPLACE);
+        detailsSearchBuilder.or("secondReplace", detailsSearchBuilder.entity().getValue(), SearchCriteria.Op.LIKE_REPLACE).cp();
+
+        SearchBuilder<GuiThemeJoinVO> searchBuilder = createSearchBuilder();
+        searchBuilder.join("detailsJoin", detailsSearchBuilder, searchBuilder.entity().getId(), detailsSearchBuilder.entity().getGuiThemeId(), JoinBuilder.JoinType.INNER);
+
+        detailsSearchBuilder.done();
+        searchBuilder.done();
+
+        SearchCriteria<GuiThemeJoinVO> searchCriteria = searchBuilder.create();
+        searchCriteria.setJoinParameters("detailsJoin", "commonNameType", "commonName");
+        searchCriteria.setJoinParameters("detailsJoin", "firstReplace", commonName, "*", "%");
+        searchCriteria.setJoinParameters("detailsJoin", "secondReplace", commonName, "*.", "%");
+
+        return listBy(searchCriteria);
     }
 
     public Pair<List<GuiThemeJoinVO>, Integer> listGuiThemesWithNoAuthentication(String commonName) {

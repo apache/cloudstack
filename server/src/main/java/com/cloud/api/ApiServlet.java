@@ -220,6 +220,11 @@ public class ApiServlet extends HttpServlet {
                     HttpUtils.RESPONSE_TYPE_XML, ApiServer.JSONContentType.value());
             return;
         }
+        String requestAuthority = req.getHeader("Host");
+        if (StringUtils.isBlank(requestAuthority)) {
+            requestAuthority = req.getServerName();
+        }
+        CallContext.current().setRequestAuthority(requestAuthority);
 
         final StringBuilder auditTrailSb = new StringBuilder(128);
         auditTrailSb.append(" ").append(remoteAddress.getHostAddress());
