@@ -502,3 +502,90 @@ CALL `cloud`.`IDEMPOTENT_ADD_KEY`('i_event__async_job_id', 'cloud.event', '(`asy
 
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_requested', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Cancel requested flag'' ');
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_delivered', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Set once the cancel stopped or refused a command of the job, on any management server'' ');
+
+-- CKS node groups: pools of worker nodes with their own service offering, template, labels, taints and autoscaling settings.
+-- Every CloudManaged cluster has a default node group (is_default = 1) holding the worker nodes of the cluster size,
+-- which is created below for the existing clusters.
+CREATE TABLE IF NOT EXISTS `cloud`.`kubernetes_cluster_node_group` (
+    `id`                  bigint unsigned NOT NULL AUTO_INCREMENT,
+    `uuid`                varchar(40)     NOT NULL,
+    `cluster_id`          bigint unsigned NOT NULL COMMENT 'kubernetes cluster id',
+    `name`                varchar(255)    NOT NULL,
+    `is_default`          tinyint(1)      NOT NULL DEFAULT 0 COMMENT 'whether the node group is the default node group of the cluster',
+    `state`               varchar(32)     NOT NULL DEFAULT 'Ready' COMMENT 'state of the node group',
+    `service_offering_id` bigint unsigned NOT NULL COMMENT 'service offering of the node group nodes',
+    `template_id`         bigint unsigned NOT NULL COMMENT 'template of the node group nodes',
+    `node_count`          bigint unsigned NOT NULL DEFAULT 0 COMMENT 'number of nodes in the node group',
+    `labels`              varchar(4096)   DEFAULT NULL COMMENT 'comma separated key=value Kubernetes node labels',
+    `taints`              varchar(4096)   DEFAULT NULL COMMENT 'comma separated key[=value]:effect Kubernetes node taints',
+    `autoscaling_enabled` tinyint(1)      NOT NULL DEFAULT 0 COMMENT 'whether the cluster autoscaler manages the size of the node group',
+    `min_size`            bigint unsigned DEFAULT NULL COMMENT 'minimum size of the node group when autoscaling is enabled',
+    `max_size`            bigint unsigned DEFAULT NULL COMMENT 'maximum size of the node group when autoscaling is enabled',
+    `target_node_count`   bigint unsigned DEFAULT NULL COMMENT 'number of nodes the operation in progress brings the node group to',
+    `mgmt_server_id`      bigint unsigned DEFAULT NULL COMMENT 'management server running the operation in progress',
+    `template_permission_held` tinyint(1) NOT NULL DEFAULT 0 COMMENT 'whether the operation in progress relies on the launch permission granted to the owner for the template',
+    `created`             datetime        NOT NULL,
+    `updated`             datetime        DEFAULT NULL COMMENT 'date of the last state change of the node group',
+    `removed`             datetime        DEFAULT NULL COMMENT 'date the node group was removed',
+    PRIMARY KEY (`id`),
+    CONSTRAINT `uc_kubernetes_cluster_node_group__uuid` UNIQUE (`uuid`),
+    CONSTRAINT `fk_kubernetes_cluster_node_group__cluster_id` FOREIGN KEY (`cluster_id`) REFERENCES `kubernetes_cluster`(`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_kubernetes_cluster_node_group__service_offering_id` FOREIGN KEY (`service_offering_id`) REFERENCES `service_offering`(`id`),
+    CONSTRAINT `fk_kubernetes_cluster_node_group__template_id` FOREIGN KEY (`template_id`) REFERENCES `vm_template`(`id`),
+    INDEX `i_kubernetes_cluster_node_group__cluster_id`(`cluster_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.kubernetes_cluster_vm_map', 'node_group_id', 'bigint unsigned DEFAULT NULL COMMENT "node group of the worker node, NULL for the control, etcd and external nodes"');
+CALL `cloud`.`IDEMPOTENT_ADD_FOREIGN_KEY`('cloud.kubernetes_cluster_vm_map', 'fk_kubernetes_cluster_vm_map__node_group_id', '(node_group_id)', '`kubernetes_cluster_node_group`(`id`)');
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.kubernetes_cluster_vm_map', 'labels', 'varchar(4096) DEFAULT NULL COMMENT "comma separated key=value Kubernetes labels of the node, in addition to the labels of its node group"');
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.kubernetes_cluster_vm_map', 'taints', 'varchar(4096) DEFAULT NULL COMMENT "comma separated key[=value]:effect Kubernetes taints of the node, in addition to the taints of its node group"');
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.kubernetes_cluster', 'node_group_node_count', 'bigint unsigned NOT NULL DEFAULT 0 COMMENT "number of worker nodes in the node groups of the cluster other than the default one"');
+
+-- Create the default node group of the existing CloudManaged clusters, with their worker nodes except the external ones
+INSERT INTO `cloud`.`kubernetes_cluster_node_group` (`uuid`, `cluster_id`, `name`, `is_default`, `state`, `service_offering_id`, `template_id`,
+        `node_count`, `autoscaling_enabled`, `min_size`, `max_size`, `created`, `updated`)
+    SELECT UUID(), kc.`id`, 'default', 1, 'Ready', COALESCE(kc.`worker_node_service_offering_id`, kc.`service_offering_id`),
+        COALESCE(kc.`worker_node_template_id`, kc.`template_id`),
+        IF(EXISTS (SELECT 1 FROM `cloud`.`kubernetes_cluster_vm_map` m WHERE m.`cluster_id` = kc.`id`),
+            (SELECT COUNT(*) FROM `cloud`.`kubernetes_cluster_vm_map` m WHERE m.`cluster_id` = kc.`id`
+                AND m.`control_node` = 0 AND m.`etcd_node` = 0 AND m.`external_node` = 0),
+            kc.`node_count`),
+        COALESCE(kc.`autoscaling_enabled`, 0), kc.`minsize`, kc.`maxsize`, UTC_TIMESTAMP(), UTC_TIMESTAMP()
+    FROM `cloud`.`kubernetes_cluster` kc
+    WHERE kc.`removed` IS NULL AND kc.`cluster_type` = 'CloudManaged' AND kc.`state` NOT IN ('Destroying', 'Destroyed')
+        AND COALESCE(kc.`worker_node_service_offering_id`, kc.`service_offering_id`) IS NOT NULL
+        AND COALESCE(kc.`worker_node_template_id`, kc.`template_id`) IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM `cloud`.`kubernetes_cluster_node_group` ng
+            WHERE ng.`cluster_id` = kc.`id` AND ng.`is_default` = 1 AND ng.`removed` IS NULL);
+
+-- The management server sets the node group label on the nodes of these clusters, which requires accessing the clusters
+INSERT INTO `cloud`.`kubernetes_cluster_details` (`cluster_id`, `name`, `value`, `display`)
+    SELECT DISTINCT ng.`cluster_id`, 'defaultNodeGroupLabelPending', 'true', 0
+    FROM `cloud`.`kubernetes_cluster_node_group` ng
+        JOIN `cloud`.`kubernetes_cluster_vm_map` m ON m.`cluster_id` = ng.`cluster_id`
+    WHERE ng.`is_default` = 1 AND ng.`removed` IS NULL AND m.`node_group_id` IS NULL
+        AND m.`control_node` = 0 AND m.`etcd_node` = 0 AND m.`external_node` = 0
+        AND NOT EXISTS (SELECT 1 FROM `cloud`.`kubernetes_cluster_details` d
+            WHERE d.`cluster_id` = ng.`cluster_id` AND d.`name` = 'defaultNodeGroupLabelPending');
+
+UPDATE `cloud`.`kubernetes_cluster_vm_map` m
+    JOIN `cloud`.`kubernetes_cluster_node_group` ng ON ng.`cluster_id` = m.`cluster_id` AND ng.`is_default` = 1 AND ng.`removed` IS NULL
+SET m.`node_group_id` = ng.`id`
+WHERE m.`node_group_id` IS NULL AND m.`control_node` = 0 AND m.`etcd_node` = 0 AND m.`external_node` = 0;
+
+-- Allow the existing Kubernetes service role of the projects to use the node group APIs needed by the cluster autoscaler,
+-- with the sort order of the scaleKubernetesCluster rule as the last rule of the role denies all the other APIs
+INSERT INTO `cloud`.`role_permissions` (`uuid`, `role_id`, `rule`, `permission`, `sort_order`)
+    SELECT UUID(), rp.`role_id`, 'listKubernetesClusterNodeGroups', 'ALLOW', rp.`sort_order`
+    FROM `cloud`.`role_permissions` rp
+        JOIN `cloud`.`roles` r ON r.`id` = rp.`role_id`
+    WHERE r.`name` = 'Project Kubernetes Service Role' AND r.`removed` IS NULL
+        AND rp.`rule` = 'scaleKubernetesCluster' AND rp.`permission` = 'ALLOW'
+        AND NOT EXISTS (SELECT 1 FROM `cloud`.`role_permissions` e WHERE e.`role_id` = rp.`role_id` AND e.`rule` = 'listKubernetesClusterNodeGroups');
+INSERT INTO `cloud`.`role_permissions` (`uuid`, `role_id`, `rule`, `permission`, `sort_order`)
+    SELECT UUID(), rp.`role_id`, 'scaleKubernetesClusterNodeGroup', 'ALLOW', rp.`sort_order`
+    FROM `cloud`.`role_permissions` rp
+        JOIN `cloud`.`roles` r ON r.`id` = rp.`role_id`
+    WHERE r.`name` = 'Project Kubernetes Service Role' AND r.`removed` IS NULL
+        AND rp.`rule` = 'scaleKubernetesCluster' AND rp.`permission` = 'ALLOW'
+        AND NOT EXISTS (SELECT 1 FROM `cloud`.`role_permissions` e WHERE e.`role_id` = rp.`role_id` AND e.`rule` = 'scaleKubernetesClusterNodeGroup');
