@@ -16,6 +16,10 @@
 // under the License.
 package com.cloud.kubernetes.cluster.utils;
 
+import java.util.Arrays;
+import java.util.List;
+
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.utils.Pair;
 import org.junit.Assert;
 import org.junit.Test;
@@ -51,5 +55,40 @@ public class KubernetesClusterUtilTest {
         executeAndTestVersionMatch(false, v1233WorkerNodeOutput, false);
 
         executeThrowAndTestVersionMatch();
+    }
+
+    @Test
+    public void testNormalizeApiServerSansReturnsEmptyListWhenNoneGiven() {
+        Assert.assertTrue(KubernetesClusterUtil.normalizeApiServerSans(null).isEmpty());
+    }
+
+    @Test
+    public void testNormalizeApiServerSansAcceptsDnsNamesAndIpAddresses() {
+        List<String> sans = KubernetesClusterUtil.normalizeApiServerSans(
+                Arrays.asList(" K8s.Example.COM", "api-1.example.com ", "localhost", "203.0.113.10", "2001:DB8::10"));
+        Assert.assertEquals(Arrays.asList("k8s.example.com", "api-1.example.com", "localhost", "203.0.113.10", "2001:db8::10"), sans);
+    }
+
+    private void assertApiServerSanRefused(String san) {
+        Assert.assertThrows(san, InvalidParameterValueException.class,
+                () -> KubernetesClusterUtil.normalizeApiServerSans(Arrays.asList("api.example.com", san)));
+    }
+
+    @Test
+    public void testNormalizeApiServerSansRefusesInvalidNames() {
+        assertApiServerSanRefused("");
+        assertApiServerSanRefused("api_server.example.com");
+        assertApiServerSanRefused("-api.example.com");
+        assertApiServerSanRefused("api.example.com.");
+        assertApiServerSanRefused("api..example.com");
+        assertApiServerSanRefused("*.example.com");
+        assertApiServerSanRefused("https://api.example.com");
+        assertApiServerSanRefused("a".repeat(250) + ".com");
+    }
+
+    @Test
+    public void testNormalizeApiServerSansRefusesMistypedIpAddresses() {
+        assertApiServerSanRefused("203.0.113.256");
+        assertApiServerSanRefused("203.0.113");
     }
 }

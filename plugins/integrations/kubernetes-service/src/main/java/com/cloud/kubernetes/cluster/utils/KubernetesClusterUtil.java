@@ -25,6 +25,10 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URL;
 import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import javax.net.ssl.HttpsURLConnection;
@@ -33,14 +37,17 @@ import javax.net.ssl.TrustManager;
 
 import com.cloud.kubernetes.cluster.KubernetesClusterVmMapVO;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterVmMapDao;
+import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.utils.security.SSLUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
 
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.kubernetes.cluster.KubernetesCluster;
 import com.cloud.uservm.UserVm;
 import com.cloud.utils.Pair;
+import com.cloud.utils.net.NetUtils;
 import com.cloud.utils.nio.TrustAllManager;
 import com.cloud.utils.ssh.SshHelper;
 
@@ -50,6 +57,9 @@ public class KubernetesClusterUtil {
 
     public static final String CLUSTER_NODE_READY_COMMAND = "sudo /opt/bin/kubectl get nodes | awk '{if ($1 == \"%s\" && $2 == \"Ready\") print $1}'";
     public static final String CLUSTER_NODE_VERSION_COMMAND = "sudo /opt/bin/kubectl get nodes | awk '{if ($1 == \"%s\") print $5}'";
+    // The DNS-1123 subdomain kubeadm requires of a certSANs entry that is not an IP address
+    private static final Pattern DNS_SUBDOMAIN_PATTERN = Pattern.compile("[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*");
+    private static final int DNS_SUBDOMAIN_MAX_LENGTH = 253;
 
     public static boolean isKubernetesClusterNodeReady(final KubernetesCluster kubernetesCluster, String ipAddress, int port,
                                                        String user, File sshKeyFile, String nodeName) throws Exception {
@@ -383,5 +393,32 @@ public class KubernetesClusterUtil {
         }
         String response = result.second();
         return new Pair<>(response.contains(String.format("v%s", version)), response);
+    }
+
+    /**
+     * @return the extra API server certificate SANs, trimmed and in lower case
+     * @throws InvalidParameterValueException for an entry that is neither an IP address nor a DNS name
+     */
+    public static List<String> normalizeApiServerSans(List<String> sans) {
+        List<String> normalized = new ArrayList<>();
+        if (sans == null) {
+            return normalized;
+        }
+        for (String san : sans) {
+            String value = san.trim().toLowerCase(Locale.ROOT);
+            if (!NetUtils.isValidIp4(value) && !NetUtils.isValidIp6(value) && !isDnsName(value)) {
+                throw new InvalidParameterValueException(String.format("Invalid %s entry '%s': give a DNS name or an IP address",
+                        ApiConstants.API_SERVER_SANS, san));
+            }
+            normalized.add(value);
+        }
+        return normalized;
+    }
+
+    private static boolean isDnsName(String value) {
+        // No top-level domain is all digits, so such a name is a mistyped IP address
+        String lastLabel = value.substring(value.lastIndexOf('.') + 1);
+        return value.length() <= DNS_SUBDOMAIN_MAX_LENGTH && DNS_SUBDOMAIN_PATTERN.matcher(value).matches()
+                && !lastLabel.chars().allMatch(Character::isDigit);
     }
 }
