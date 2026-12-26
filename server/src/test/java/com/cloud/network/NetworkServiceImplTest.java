@@ -47,6 +47,7 @@ import org.apache.cloudstack.api.command.admin.network.AssociateNetworkToNicCmd;
 import org.apache.cloudstack.api.command.admin.network.ChangeNicPrimaryNetworkCmd;
 import org.apache.cloudstack.api.command.admin.network.DisassociateNetworkFromNicCmd;
 import org.apache.cloudstack.api.command.admin.network.CreateNetworkCmdByAdmin;
+import org.apache.cloudstack.api.command.admin.network.UpdateNetworkCmdByAdmin;
 import org.apache.cloudstack.api.command.user.address.UpdateQuarantinedIpCmd;
 import org.apache.cloudstack.api.command.user.network.CreateNetworkCmd;
 import org.apache.cloudstack.api.command.user.network.UpdateNetworkCmd;
@@ -108,11 +109,13 @@ import com.cloud.network.dao.LoadBalancerDao;
 import com.cloud.network.rules.dao.PortForwardingRulesDao;
 import com.cloud.network.dao.IPAddressVO;
 import com.cloud.network.dao.NetworkDao;
+import com.cloud.network.dao.NetworkDetailsDao;
 import com.cloud.network.dao.NetworkVO;
 import com.cloud.network.dao.NsxProviderDao;
 import com.cloud.network.dao.PhysicalNetworkDao;
 import com.cloud.network.dao.PhysicalNetworkVO;
 import com.cloud.network.dao.PublicIpQuarantineDao;
+import com.cloud.network.guru.NetworkGuru;
 import com.cloud.network.nsx.NsxService;
 import com.cloud.network.router.CommandSetupHelper;
 import com.cloud.network.router.NetworkHelper;
@@ -145,6 +148,7 @@ import com.cloud.user.Account;
 import com.cloud.user.AccountManager;
 import com.cloud.user.AccountService;
 import com.cloud.user.AccountVO;
+import com.cloud.user.ResourceLimitService;
 import com.cloud.user.User;
 import com.cloud.user.UserVO;
 import com.cloud.user.dao.AccountDao;
@@ -2595,5 +2599,63 @@ public class NetworkServiceImplTest {
         assertAsyncActionEvent("associateNetworkToNic", AssociateNetworkToNicCmd.class, EventTypes.EVENT_NIC_NETWORK_ASSOCIATE);
         assertAsyncActionEvent("disassociateNetworkFromNic", DisassociateNetworkFromNicCmd.class, EventTypes.EVENT_NIC_NETWORK_DISASSOCIATE);
         assertAsyncActionEvent("changeNicPrimaryNetwork", ChangeNicPrimaryNetworkCmd.class, EventTypes.EVENT_NIC_PRIMARY_NETWORK_CHANGE);
+    }
+
+    @Test
+    public void updateLetsTheGuruRefuseAnOfferingChangeOrIpReservation() {
+        NetworkGuru guru = Mockito.mock(NetworkGuru.class);
+        Mockito.when(guru.getName()).thenReturn("TestGuru");
+        ReflectionTestUtils.setField(service, "_networkGurus", List.of(guru));
+        Network network = Mockito.mock(Network.class);
+        Mockito.when(network.getGuruName()).thenReturn("TestGuru");
+        NetworkOffering offering = Mockito.mock(NetworkOffering.class);
+
+        UpdateNetworkCmd refused = Mockito.mock(UpdateNetworkCmd.class);
+        Mockito.doThrow(new InvalidParameterValueException("no")).when(guru).validateNetworkUpdate(network, null, refused);
+        Assert.assertThrows(InvalidParameterValueException.class, () -> service.validateUpdateWithGuru(network, null, refused));
+
+        UpdateNetworkCmd accepted = Mockito.mock(UpdateNetworkCmd.class);
+        service.validateUpdateWithGuru(network, offering, accepted);
+        Mockito.verify(guru).validateNetworkUpdate(network, offering, accepted);
+    }
+
+    @Test
+    public void aGuruRefusalStopsUpdateGuestNetworkBeforeAnythingIsStored() {
+        NetworkGuru guru = Mockito.mock(NetworkGuru.class);
+        Mockito.when(guru.getName()).thenReturn("TestGuru");
+        ReflectionTestUtils.setField(service, "_networkGurus", List.of(guru));
+        AccountService accounts = Mockito.mock(AccountService.class);
+        Mockito.when(accounts.getActiveUser(Mockito.anyLong())).thenReturn(Mockito.mock(User.class));
+        service._accountService = accounts;
+        NetworkDetailsDao details = Mockito.mock(NetworkDetailsDao.class);
+        service._networkDetailsDao = details;
+        ResourceLimitService limits = Mockito.mock(ResourceLimitService.class);
+        service._resourceLimitMgr = limits;
+
+        NetworkVO stored = Mockito.mock(NetworkVO.class);
+        Mockito.when(stored.getGuruName()).thenReturn("TestGuru");
+        Mockito.when(stored.getTrafficType()).thenReturn(Networks.TrafficType.Guest);
+        Mockito.when(stored.getNetworkOfferingId()).thenReturn(1L);
+        Mockito.when(networkDao.findById(42L)).thenReturn(stored);
+        Mockito.when(networkOfferingDao.findByIdIncludingRemoved(1L)).thenReturn(offering);
+
+        // a source NAT move, a details change and a display change (a resource count update), all refused;
+        // lenient: they are only read if the guru were asked after they were stored
+        UpdateNetworkCmdByAdmin cmd = Mockito.mock(UpdateNetworkCmdByAdmin.class);
+        Mockito.when(cmd.getId()).thenReturn(42L);
+        Mockito.when(cmd.getNetworkOfferingId()).thenReturn(null);      // a mock's Long is 0 and its Boolean false, not unset
+        Mockito.when(cmd.getKeepMacAddressOnPublicNic()).thenReturn(null);
+        Mockito.lenient().when(cmd.getSourceNatIP()).thenReturn("203.0.113.5");
+        Mockito.lenient().when(cmd.getHideIpAddressUsage()).thenReturn(true);
+        Mockito.when(cmd.getDisplayNetwork()).thenReturn(true);
+        Mockito.doThrow(new InvalidParameterValueException("refused by the guru")).when(guru).validateNetworkUpdate(stored, null, cmd);
+
+        InvalidParameterValueException e = Assert.assertThrows(InvalidParameterValueException.class, () -> service.updateGuestNetwork(cmd));
+
+        Assert.assertEquals("refused by the guru", e.getMessage());
+        Mockito.verify(guru).validateNetworkUpdate(stored, null, cmd);
+        Mockito.verifyNoInteractions(ipAddressDao, ipAddressManagerMock, details, limits);
+        Mockito.verify(stored, Mockito.never()).setDisplayNetwork(Mockito.anyBoolean());
+        Mockito.verify(networkDao, Mockito.never()).update(Mockito.anyLong(), Mockito.any(NetworkVO.class));
     }
 }
