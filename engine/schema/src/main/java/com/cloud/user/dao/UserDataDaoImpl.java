@@ -16,6 +16,8 @@
 // under the License.
 package com.cloud.user.dao;
 
+import java.util.Objects;
+
 import com.cloud.user.UserDataVO;
 import com.cloud.utils.db.GenericDaoBase;
 import com.cloud.utils.db.SearchBuilder;
@@ -34,7 +36,6 @@ public class UserDataDaoImpl extends GenericDaoBase<UserDataVO, Long> implements
         userdataSearch = createSearchBuilder();
         userdataSearch.and("accountId", userdataSearch.entity().getAccountId(), SearchCriteria.Op.EQ);
         userdataSearch.and("domainId", userdataSearch.entity().getDomainId(), SearchCriteria.Op.EQ);
-        userdataSearch.and("userData", userdataSearch.entity().getUserData(), SearchCriteria.Op.EQ);
         userdataSearch.done();
 
         userdataByNameSearch = createSearchBuilder();
@@ -44,14 +45,17 @@ public class UserDataDaoImpl extends GenericDaoBase<UserDataVO, Long> implements
         userdataByNameSearch.done();
 
     }
+    /**
+     * The user_data column is encrypted non-deterministically, so it can't be matched in SQL; the decrypted values of
+     * the account's user data are compared instead.
+     */
     @Override
     public UserDataVO findByUserData(long accountId, long domainId, String userData) {
         SearchCriteria<UserDataVO> sc = userdataSearch.create();
         sc.setParameters("accountId", accountId);
         sc.setParameters("domainId", domainId);
-        sc.setParameters("userData", userData);
 
-        return findOneBy(sc);
+        return listBy(sc).stream().filter(vo -> Objects.equals(vo.getUserData(), userData)).findFirst().orElse(null);
     }
 
     @Override
