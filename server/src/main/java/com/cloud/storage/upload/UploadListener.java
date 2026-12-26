@@ -230,7 +230,7 @@ public class UploadListener implements Listener {
     @Override
     public boolean processAnswers(long agentId, long seq, Answer[] answers) {
         boolean processed = false;
-        if (answers != null & answers.length > 0) {
+        if (answers != null && answers.length > 0) {
             if (answers[0] instanceof UploadAnswer) {
                 final UploadAnswer answer = (UploadAnswer)answers[0];
                 if (getJobId() == null) {
