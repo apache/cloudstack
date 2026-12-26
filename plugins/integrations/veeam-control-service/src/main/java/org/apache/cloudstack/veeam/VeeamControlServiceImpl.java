@@ -151,6 +151,8 @@ public class VeeamControlServiceImpl extends ManagerBase implements VeeamControl
                 InstanceRestoreAssignOwner,
                 InstanceEncryptVolumes,
                 AllowedClientCidrs,
+                JobWaitTimeout,
+                GuestOsTypeOverrides,
                 DeveloperLogs
         };
     }
