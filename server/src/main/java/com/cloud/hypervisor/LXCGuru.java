@@ -16,7 +16,10 @@
 // under the License.
 package com.cloud.hypervisor;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import javax.inject.Inject;
 
@@ -27,6 +30,7 @@ import com.cloud.storage.GuestOSHypervisorVO;
 import com.cloud.storage.GuestOSVO;
 import com.cloud.storage.dao.GuestOSDao;
 import com.cloud.storage.dao.GuestOSHypervisorDao;
+import com.cloud.storage.dao.GuestOSMappingChain;
 import com.cloud.vm.VirtualMachineProfile;
 
 public class LXCGuru extends HypervisorGuruBase implements HypervisorGuru {
@@ -53,14 +57,17 @@ public class LXCGuru extends HypervisorGuruBase implements HypervisorGuru {
         to.setOs(guestOS.getDisplayName());
 
         HostVO host = hostDao.findById(vm.getVirtualMachine().getHostId());
-        GuestOSHypervisorVO guestOsMapping = null;
+        List<GuestOSHypervisorVO> mappings = Collections.emptyList();
         if (host != null) {
-            guestOsMapping = _guestOsHypervisorDao.findByOsIdAndHypervisor(guestOS.getId(), getHypervisorType().toString(), host.getHypervisorVersion());
+            mappings = GuestOSMappingChain.resolve(guestOS, _guestOsDao,
+                    os -> _guestOsHypervisorDao.findByOsIdAndHypervisor(os.getId(), getHypervisorType().toString(), host.getHypervisorVersion()));
         }
-        if (guestOsMapping == null || host == null) {
+        if (mappings.isEmpty() || host == null) {
             to.setPlatformEmulator("Other");
         } else {
-            to.setPlatformEmulator(guestOsMapping.getGuestOsName());
+            to.setPlatformEmulator(mappings.get(0).getGuestOsName());
+            to.setPreviousPlatformEmulators(mappings.subList(1, mappings.size()).stream()
+                    .map(GuestOSHypervisorVO::getGuestOsName).collect(Collectors.toList()));
         }
 
         return to;

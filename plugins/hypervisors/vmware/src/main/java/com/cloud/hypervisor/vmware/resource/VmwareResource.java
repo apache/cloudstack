@@ -3024,7 +3024,39 @@ public class VmwareResource extends ServerResourceBase implements StoragePoolRes
     }
 
     private String getGuestOsIdFromVmSpec(VirtualMachineTO vmSpec, boolean deployAsIs) {
-        return translateGuestOsIdentifier(vmSpec.getArch(), vmSpec.getOs(), vmSpec.getPlatformEmulator()).value();
+        String cloudGuestOs = selectGuestOsMappingName(vmSpec.getPlatformEmulator(), vmSpec.getPreviousPlatformEmulators());
+        if (!Objects.equals(cloudGuestOs, vmSpec.getPlatformEmulator())) {
+            logger.info("Guest OS mapping name " + vmSpec.getPlatformEmulator() + " is not supported by VMware, using previous guest OS mapping name " + cloudGuestOs);
+        }
+        return translateGuestOsIdentifier(vmSpec.getArch(), vmSpec.getOs(), cloudGuestOs).value();
+    }
+
+    /**
+     * Returns the guest OS mapping name to use on VMware: the platform emulator if VMware supports it,
+     * otherwise the first previous guest OS mapping name that VMware supports. If none is supported,
+     * the platform emulator is returned so that translateGuestOsIdentifier applies its defaults.
+     */
+    static String selectGuestOsMappingName(String platformEmulator, List<String> previousPlatformEmulators) {
+        if (findGuestOsIdentifier(platformEmulator) != null || previousPlatformEmulators == null) {
+            return platformEmulator;
+        }
+        for (String previous : previousPlatformEmulators) {
+            if (findGuestOsIdentifier(previous) != null) {
+                return previous;
+            }
+        }
+        return platformEmulator;
+    }
+
+    private static VirtualMachineGuestOsIdentifier findGuestOsIdentifier(String cloudGuestOs) {
+        if (cloudGuestOs == null) {
+            return null;
+        }
+        try {
+            return VirtualMachineGuestOsIdentifier.fromValue(cloudGuestOs);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     protected Pair<DiskControllerType, DiskControllerType> getControllerInfoFromVmSpec(VirtualMachineTO vmSpec) throws CloudRuntimeException {
@@ -6641,17 +6673,13 @@ public class VmwareResource extends ServerResourceBase implements StoragePoolRes
             logger.warn("Guest OS mapping name is not set for guest os: " + guestOs);
         }
 
-        VirtualMachineGuestOsIdentifier identifier = null;
-        try {
-            if (cloudGuestOs != null) {
-                identifier = VirtualMachineGuestOsIdentifier.fromValue(cloudGuestOs);
-                logger.debug("Using mapping name : " + identifier.toString());
-            }
-        } catch (IllegalArgumentException e) {
-            logger.warn("Unable to find Guest OS Identifier in VMware for mapping name: " + cloudGuestOs + ". Continuing with defaults.");
-        }
+        VirtualMachineGuestOsIdentifier identifier = findGuestOsIdentifier(cloudGuestOs);
         if (identifier != null) {
+            logger.debug("Using mapping name : " + identifier.toString());
             return identifier;
+        }
+        if (cloudGuestOs != null) {
+            logger.warn("Unable to find Guest OS Identifier in VMware for mapping name: " + cloudGuestOs + ". Continuing with defaults.");
         }
 
         if (cpuArchitecture.equalsIgnoreCase("x86_64")) {
