@@ -503,7 +503,7 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
             throw new CloudRuntimeException("Unable to set up the Ceph RGW root user for account " + account.getAccountName() + ": " + e.getMessage(), e);
         }
 
-        S3Credential rootKey = rootUser.getS3Credentials().get(0);
+        S3Credential rootKey = findIssuedKey(rootUser.getS3Credentials(), accountId, storeId);
         Map<String, String> newDetails = new HashMap<>();
         newDetails.put(CEPH_ACCOUNT_ID, rgwAccount.getId());
         newDetails.put(CEPH_ROOT_ACCESS_KEY, rootKey.getAccessKey());
@@ -513,6 +513,28 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
         }
         persistAccountModeDetails(accountId, storeId, newDetails);
         return true;
+    }
+
+    /**
+     * The key CloudStack handed out for the account on this store, which is the one a later
+     * rotation has to revoke. The gateway user may hold other keys added by an operator. The
+     * account's legacy details come first, then the keys on its buckets here, because those
+     * details are shared by all Ceph stores and may describe another one.
+     */
+    private S3Credential findIssuedKey(List<S3Credential> credentials, long accountId, long storeId) {
+        List<String> issuedKeys = new ArrayList<>();
+        issuedKeys.add(_accountDetailsDao.findDetails(accountId).get(CEPH_ACCESS_KEY));
+        for (BucketVO bucket : _bucketDao.listByObjectStoreIdAndAccountId(storeId, accountId)) {
+            issuedKeys.add(bucket.getAccessKey());
+        }
+        for (String issuedKey : issuedKeys) {
+            for (S3Credential credential : credentials) {
+                if (credential.getAccessKey().equals(issuedKey)) {
+                    return credential;
+                }
+            }
+        }
+        return credentials.get(0);
     }
 
     @Override

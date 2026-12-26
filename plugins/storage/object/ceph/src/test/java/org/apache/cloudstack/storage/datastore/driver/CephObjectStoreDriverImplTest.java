@@ -63,9 +63,11 @@ import org.twonote.rgwadmin4j.impl.RgwAdminException;
 import org.twonote.rgwadmin4j.model.S3Credential;
 import org.twonote.rgwadmin4j.model.User;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -80,6 +82,7 @@ import static org.mockito.Mockito.anyLong;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -302,6 +305,50 @@ public class CephObjectStoreDriverImplTest {
         verify(accountDetailsDao).update(eq(ACCOUNT_ID), details.capture());
         assertEquals(RGW_ACCOUNT_ID, details.getValue().get(key(CephObjectStoreDriverImpl.CEPH_ACCOUNT_ID)));
         assertEquals("abc", details.getValue().get(key(CephObjectStoreDriverImpl.CEPH_ROOT_ACCESS_KEY)));
+    }
+
+    private String adoptedRootKey(Map<String, String> details, String... gatewayKeys) {
+        when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(details);
+        doReturn(true).when(cephObjectStoreDriverImpl).supportsBucketCredentials(STORE_ID);
+        doReturn(rgwAdmin).when(cephObjectStoreDriverImpl).getRgwAdminClient(anyLong());
+        doReturn(rgwAccountClient).when(cephObjectStoreDriverImpl).getRgwAccountClient(anyLong());
+        when(rgwAccountClient.createAccount(anyString(), eq(ACCOUNT_UUID))).thenReturn(new RgwAccountClient.RgwAccount(RGW_ACCOUNT_ID, ACCOUNT_UUID));
+        List<S3Credential> credentials = new ArrayList<>();
+        for (String gatewayKey : gatewayKeys) {
+            S3Credential credential = mock(S3Credential.class);
+            when(credential.getAccessKey()).thenReturn(gatewayKey);
+            lenient().when(credential.getSecretKey()).thenReturn("secret-" + gatewayKey);
+            credentials.add(credential);
+        }
+        User user = mock(User.class);
+        when(user.getS3Credentials()).thenReturn(credentials);
+        when(rgwAdmin.getUserInfo(ACCOUNT_UUID)).thenReturn(Optional.of(user));
+        when(rgwAdmin.modifyUser(eq(ACCOUNT_UUID), any())).thenReturn(user);
+
+        cephObjectStoreDriverImpl.migrateAccountForBucketCredentials(ACCOUNT_ID, STORE_ID);
+
+        ArgumentCaptor<Map<String, String>> written = ArgumentCaptor.forClass(Map.class);
+        verify(accountDetailsDao).update(eq(ACCOUNT_ID), written.capture());
+        return written.getValue().get(key(CephObjectStoreDriverImpl.CEPH_ROOT_ACCESS_KEY));
+    }
+
+    @Test
+    public void testMigrateAccountRecordsTheKeyCloudStackIssued() {
+        assertEquals("abc", adoptedRootKey(legacyDetails(), "operator-ak", "abc"));
+    }
+
+    @Test
+    public void testMigrateAccountFindsTheIssuedKeyOnTheBucketsOfTheStore() {
+        // the legacy details describe the account's user on another Ceph store
+        BucketVO legacyBucket = new BucketVO("legacy-bucket");
+        legacyBucket.setAccessKey("bucket-ak");
+        when(bucketDao.listByObjectStoreIdAndAccountId(STORE_ID, ACCOUNT_ID)).thenReturn(Collections.singletonList(legacyBucket));
+        assertEquals("bucket-ak", adoptedRootKey(legacyDetails(), "operator-ak", "bucket-ak"));
+    }
+
+    @Test
+    public void testMigrateAccountFallsBackToTheFirstKey() {
+        assertEquals("first-ak", adoptedRootKey(legacyDetails(), "first-ak", "second-ak"));
     }
 
     @Test
