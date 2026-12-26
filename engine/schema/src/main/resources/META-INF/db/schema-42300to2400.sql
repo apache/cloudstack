@@ -502,3 +502,15 @@ CALL `cloud`.`IDEMPOTENT_ADD_KEY`('i_event__async_job_id', 'cloud.event', '(`asy
 
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_requested', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Cancel requested flag'' ');
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_delivered', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Set once the cancel stopped or refused a command of the job, on any management server'' ');
+
+-- LXD/Incus hypervisor capabilities, guest OS mappings, and SystemVM router template config
+INSERT IGNORE INTO `cloud`.`hypervisor_capabilities` (uuid, hypervisor_type, hypervisor_version, max_guests_limit, security_group_enabled, max_data_volumes_limit, max_hosts_per_cluster, storage_motion_supported, vm_snapshot_enabled)
+VALUES (UUID(), 'LXD', 'default', 50, 1, 6, NULL, 0, 0);
+
+INSERT IGNORE INTO `cloud`.`guest_os_hypervisor` (uuid, hypervisor_type, hypervisor_version, guest_os_name, guest_os_id, created, is_user_defined)
+SELECT UUID(), 'LXD', 'default', guest_os_name, guest_os_id, utc_timestamp(), is_user_defined
+FROM `cloud`.`guest_os_hypervisor`
+WHERE hypervisor_type = 'LXC';
+
+INSERT IGNORE INTO `cloud`.`configuration` (`category`, `instance`, `component`, `name`, `value`, `description`)
+VALUES ('Advanced', 'DEFAULT', 'NetworkManager', 'router.template.lxd', 'SystemVM Template (LXD)', 'Name of the default router template on LXD.');

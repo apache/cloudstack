@@ -1,0 +1,185 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>CloudStack VPS Console</title>
+    <link rel="stylesheet" href="xterm/xterm.css" />
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background-color: #282a36;
+            overflow: hidden;
+            font-family: monospace;
+        }
+        #top_bar { display: none !important; }
+        #terminal-container {
+            width: 100%;
+            height: 100vh;
+            padding: 8px 12px;
+            box-sizing: border-box;
+            background-color: #282a36;
+        }
+        .xterm {
+            height: 100%;
+        }
+        .xterm-viewport {
+            overflow-y: auto !important;
+        }
+    </style>
+</head>
+<body>
+    <div id="terminal-container"></div>
+    <script src="xterm/xterm.js"></script>
+    <script>
+        const term = new Terminal({
+            cursorBlink: true,
+            cursorStyle: 'block',
+            fontSize: 14,
+            fontFamily: 'Consolas, "DejaVu Sans Mono", monospace',
+            cols: 114,
+            rows: 35,
+            theme: {
+                background: '#282a36',
+                foreground: '#f8f8f2',
+                cursor: '#50fa7b',
+                cursorAccent: '#282a36',
+                selectionBackground: 'rgba(139, 233, 253, 0.4)',
+                black: '#21222c',
+                red: '#ff5555',
+                green: '#50fa7b',
+                yellow: '#f1fa8c',
+                blue: '#bd93f9',
+                magenta: '#ff79c6',
+                cyan: '#8be9fd',
+                white: '#f8f8f2',
+                brightBlack: '#6272a4',
+                brightRed: '#ff6e6e',
+                brightGreen: '#69ff94',
+                brightYellow: '#ffffa5',
+                brightBlue: '#d6acff',
+                brightMagenta: '#ff92d0',
+                brightCyan: '#a4ffff',
+                brightWhite: '#ffffff'
+            }
+        });
+
+        term.open(document.getElementById('terminal-container'));
+
+        const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
+        const params = new URLSearchParams(window.location.search);
+        const token = params.get('token');
+        const wsHost = window.location.port === '5050'
+            ? `${window.location.hostname || 'localhost'}:8080`
+            : window.location.host;
+        const wsUrl = token
+            ? `${protocol}://${wsHost}/client/lxd-console?token=${encodeURIComponent(token)}`
+            : `${protocol}://${window.location.hostname || 'localhost'}:8008/websockify`;
+
+        const ws = new WebSocket(wsUrl);
+
+        ws.onopen = () => {
+            term.focus();
+        };
+
+        ws.onmessage = (event) => {
+            term.write(event.data);
+        };
+
+        ws.onclose = () => {
+            term.write('\r\n\x1b[31m[Conexão encerrada]\x1b[0m\r\n');
+        };
+
+        // Helper function to clean text on paste (strip bracketed paste codes and trailing newlines)
+        function sendCleanPastedText(rawText) {
+            if (!rawText) return;
+            let clean = rawText
+                .replace(/\x1b\[20[01]~/g, '')
+                .replace(/\x1b\[\?2004[hl]/g, '')
+                .replace(/\^\[\[20[01]~/g, '')
+                .replace(/[\r\n]+$/, '');
+
+            if (clean && ws.readyState === WebSocket.OPEN) {
+                ws.send(clean);
+            }
+        }
+
+        // Custom keyboard event handler for Ctrl+C, Ctrl+V, etc.
+        term.attachCustomKeyEventHandler((e) => {
+            // Handle Ctrl+C (Copy if selection exists, send SIGINT \x03 if no selection)
+            if (e.ctrlKey && (e.key === 'c' || e.key === 'C') && e.type === 'keydown') {
+                if (term.hasSelection()) {
+                    const selection = term.getSelection();
+                    if (navigator.clipboard && selection) {
+                        navigator.clipboard.writeText(selection);
+                    }
+                } else {
+                    // Send explicit Ctrl+C (SIGINT \x03) to WebSocket
+                    if (ws.readyState === WebSocket.OPEN) {
+                        ws.send('\x03');
+                    }
+                }
+                return false; // Prevent browser default and xterm duplicate processing
+            }
+
+            // Handle Ctrl+V (Paste without auto-execute)
+            if (e.ctrlKey && (e.key === 'v' || e.key === 'V') && e.type === 'keydown') {
+                if (navigator.clipboard) {
+                    navigator.clipboard.readText().then(text => {
+                        sendCleanPastedText(text);
+                    }).catch(() => {});
+                }
+                return false;
+            }
+
+            return true;
+        });
+
+        // Handle Right-click Context Menu Paste / Browser Paste event when supported
+        if (typeof term.onPaste === 'function') {
+            term.onPaste((data) => {
+                sendCleanPastedText(data);
+            });
+        }
+
+        term.onData(data => {
+            // Filter out bracketed paste escape sequences if xterm emits them
+            if (data.includes('\x1b[200~') || data.includes('\x1b[201~') || data.includes('^[200~')) {
+                sendCleanPastedText(data);
+                return;
+            }
+            if (ws.readyState === WebSocket.OPEN) {
+                ws.send(data);
+            }
+        });
+
+        const forceFocus = () => {
+            try { term.focus(); } catch(e) {}
+        };
+
+        window.addEventListener('load', () => setTimeout(forceFocus, 50));
+        window.addEventListener('focus', forceFocus);
+        document.addEventListener('click', forceFocus);
+    </script>
+</body>
+</html>

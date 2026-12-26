@@ -48,6 +48,13 @@ public interface ConsoleAccessManager extends Manager, Configurable {
             true,
             ConfigKey.Scope.Global);
 
+    ConfigKey<Boolean> LxdDirectConsoleEnabled = new ConfigKey<>("Advanced", Boolean.class,
+            "lxd.direct.console.enabled",
+            "true",
+            "Determines whether the Management Server exposes the direct authenticated WebSocket console bridge for LXD/Incus containers",
+            true,
+            ConfigKey.Scope.Global);
+
     ConsoleEndpoint generateConsoleEndpoint(Long vmId, String extraSecurityToken, String clientAddress);
 
     boolean isSessionAllowed(String sessionUuid);

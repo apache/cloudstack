@@ -1020,6 +1020,16 @@ export default {
             description: 'TAR'
           })
           break
+        case 'LXD':
+          format.push({
+            id: 'DIR',
+            description: 'DIR'
+          })
+          format.push({
+            id: 'TAR',
+            description: 'TAR'
+          })
+          break
         case this.customHypervisorName:
           this.hyperCustomShow = true
           format.push({

@@ -89,7 +89,7 @@ export default {
   },
   methods: {
     pushData (hypervisor) {
-      if (['BareMetal', 'LXC'].includes(hypervisor)) {
+      if (['BareMetal', 'LXC', 'LXD'].includes(hypervisor)) {
         this.data[hypervisor].cpusockets = 'N/A'
       }
       if (hypervisor === 'Hyperv') {
@@ -151,7 +151,7 @@ export default {
 
       this.items = []
       this.data = {}
-      const hypervisors = ['BareMetal', 'Hyperv', 'KVM', 'LXC', 'Ovm3', 'Simulator', 'VMware', 'XenServer']
+      const hypervisors = ['BareMetal', 'Hyperv', 'KVM', 'LXC', 'LXD', 'Ovm3', 'Simulator', 'VMware', 'XenServer']
       for (const hypervisor of hypervisors) {
         this.data[hypervisor] = {
           name: hypervisor,
