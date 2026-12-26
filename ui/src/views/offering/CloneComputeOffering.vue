@@ -66,6 +66,7 @@ import ResourceIcon from '@/components/view/ResourceIcon'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
 import DetailsInput from '@/components/widgets/DetailsInput'
 import store from '@/store'
+import { validateMultiqueueValue } from '@/utils/network'
 
 export default {
   name: 'CloneComputeOffering',
@@ -219,6 +220,7 @@ export default {
           this.naturalNumberRule
         ],
         networkrate: [this.naturalNumberRule],
+        nicmultiqueuenumber: [{ validator: validateMultiqueueValue }],
         rootdisksize: [this.naturalNumberRule],
         diskbytesreadrate: [this.naturalNumberRule],
         diskbyteswriterate: [this.naturalNumberRule],
@@ -298,6 +300,7 @@ export default {
 
       if (r.hosttags) this.form.hosttags = r.hosttags
       if (r.networkrate) this.form.networkrate = r.networkrate
+      if (r.serviceofferingdetails?.['nic.multiqueue.number']) this.form.nicmultiqueuenumber = r.serviceofferingdetails['nic.multiqueue.number']
       if (r.offerha !== undefined) this.form.offerha = r.offerha
       if (r.dynamicscalingenabled !== undefined) {
         this.form.dynamicscalingenabled = r.dynamicscalingenabled
@@ -584,13 +587,19 @@ export default {
            values.deploymentplanner != null && values.deploymentplanner.length > 0) {
           params.deploymentplanner = values.deploymentplanner
         }
+        var detailIndex = 0
         if ('deploymentplanner' in values &&
            values.deploymentplanner !== undefined &&
            values.deploymentplanner === 'ImplicitDedicationPlanner' &&
            values.plannermode !== undefined &&
            values.plannermode !== '') {
-          params['serviceofferingdetails[0].key'] = 'ImplicitDedicationMode'
-          params['serviceofferingdetails[0].value'] = values.plannermode
+          params['serviceofferingdetails[' + detailIndex + '].key'] = 'ImplicitDedicationMode'
+          params['serviceofferingdetails[' + detailIndex + '].value'] = values.plannermode
+          detailIndex++
+        }
+        if (values.nicmultiqueuenumber !== undefined && values.nicmultiqueuenumber !== null && values.nicmultiqueuenumber !== '') {
+          params['serviceofferingdetails[' + detailIndex + '].key'] = 'nic.multiqueue.number'
+          params['serviceofferingdetails[' + detailIndex + '].value'] = values.nicmultiqueuenumber
         }
         if ('isvolatile' in values && values.isvolatile !== undefined) {
           params.isvolatile = values.isvolatile === true
