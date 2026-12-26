@@ -501,11 +501,15 @@ public class CephObjectStoreDriverImplTest {
 
     @Test
     public void testSetBucketPolicyWithoutCredentialMatchesLegacyShape() {
-        doReturn(rgwClient).when(cephObjectStoreDriverImpl).getS3Client(anyLong(), anyLong());
-        cephObjectStoreDriverImpl.setBucketPolicy(new BucketTO("legacy-bucket"), "private", STORE_ID);
+        BucketVO legacyBucket = new BucketVO("legacy-bucket");
+        legacyBucket.setAccessKey("bucket-ak");
+        legacyBucket.setSecretKey("bucket-sk");
+        doReturn(rgwClient).when(cephObjectStoreDriverImpl).getS3Client("http://localhost:8000", "bucket-ak", "bucket-sk");
+        cephObjectStoreDriverImpl.setBucketPolicy(new BucketTO(legacyBucket), "private", STORE_ID);
         ArgumentCaptor<SetBucketPolicyRequest> bucketPolicy = ArgumentCaptor.forClass(SetBucketPolicyRequest.class);
         verify(rgwClient).setBucketPolicy(bucketPolicy.capture());
         assertEquals("{\"Version\":\"2012-10-17\",\"Statement\":[]}", bucketPolicy.getValue().getPolicyText());
+        // signed with the bucket's own key: the account details may hold another store's key
         verify(accountDetailsDao, never()).findDetails(anyLong());
     }
 

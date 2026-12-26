@@ -288,7 +288,11 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
         document.addProperty("Version", "2012-10-17");
         document.add("Statement", statements);
 
-        AmazonS3 client = getS3Client(storeId, bucket.getAccountId());
+        // A bucket on the shared credential signs with the key on its own row: the account's legacy
+        // details hold one key only, which may belong to another Ceph store.
+        AmazonS3 client = credentialUserName == null
+                ? getS3Client(getStoreURL(storeId), bucket.getAccessKey(), bucket.getSecretKey())
+                : getS3Client(storeId, bucket.getAccountId());
         client.setBucketPolicy(new SetBucketPolicyRequest(bucket.getName(), document.toString()));
     }
 
