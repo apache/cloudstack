@@ -409,19 +409,21 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
         List<BucketCredentialKeyVO> keys = _bucketCredentialKeyDao.listByCredentialId(credential.getId());
         int slot = resolveRotationSlot(cmd.getKeySlot(), keys);
         BucketCredentialKeyVO target = findKeyInSlot(keys, slot);
-        BucketCredentialKeyVO other = findKeyInSlot(keys, slot == BucketCredentialKey.KEY_SLOT_ONE ? BucketCredentialKey.KEY_SLOT_TWO : BucketCredentialKey.KEY_SLOT_ONE);
+        int otherSlot = slot == BucketCredentialKey.KEY_SLOT_ONE ? BucketCredentialKey.KEY_SLOT_TWO : BucketCredentialKey.KEY_SLOT_ONE;
+        BucketCredentialKeyVO other = findKeyInSlot(keys, otherSlot);
 
         // Identities are commonly limited to two keys, so a slot can only be replaced in place
         // when the other slot is also active. Everywhere else the new key is created first so the
         // credential never has zero valid keys and the mirror never points at a dead key.
         boolean targetActive = target != null && target.getState() == BucketCredentialKey.State.Active;
         boolean otherActive = other != null && other.getState() == BucketCredentialKey.State.Active;
-        String oldAccessKey = targetActive ? target.getAccessKey() : null;
+        BucketKeyTO oldKey = targetActive ? new BucketKeyTO(target.getAccessKey(), target.getSecretKey()) : null;
+        Date oldKeyCreated = targetActive ? target.getCreated() : null;
         if (targetActive && otherActive) {
-            objectStore.removeBucketCredentialKey(bucketTO, oldAccessKey);
+            objectStore.removeBucketCredentialKey(bucketTO, oldKey.getAccessKey());
             revokeKeyRow(target);
             updateBucketKeyMirror(bucket, credential);
-            oldAccessKey = null;
+            oldKey = null;
         }
 
         Set<String> knownAccessKeys = new HashSet<>();
@@ -433,7 +435,7 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
         BucketKeyTO newKey = objectStore.createBucketCredentialKey(bucketTO, knownAccessKeys);
         BucketCredentialKeyVO keyVO;
         try {
-            keyVO = persistKeyInSlot(credential, slot, target, newKey);
+            keyVO = persistKeyInSlot(credential, slot, target, newKey, new Date());
             updateBucketKeyMirror(bucket, credential);
         } catch (RuntimeException e) {
             logger.warn("Failed to record new key {} for bucket {}; removing it from the backend", newKey.getAccessKey(), bucket.getName(), e);
@@ -441,8 +443,17 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
             throw e;
         }
 
-        if (oldAccessKey != null) {
-            objectStore.removeBucketCredentialKey(bucketTO, oldAccessKey);
+        if (oldKey != null) {
+            try {
+                objectStore.removeBucketCredentialKey(bucketTO, oldKey.getAccessKey());
+            } catch (RuntimeException e) {
+                // the other slot is free here, so the key that may still work goes there, where it
+                // is listed and can be revoked
+                logger.warn("Failed to remove replaced key {} of bucket {}; recording it in key slot {}", oldKey.getAccessKey(), bucket.getName(), otherSlot, e);
+                persistKeyInSlot(credential, otherSlot, other, oldKey, oldKeyCreated);
+                throw new CloudRuntimeException("A new key was created in key slot " + slot + " of bucket " + bucket.getName()
+                        + ", but the previous key could not be removed and may still work. It is now in key slot " + otherSlot + ": revoke it there", e);
+            }
         }
         return keyVO;
     }
@@ -722,14 +733,16 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
         _bucketDao.update(bucket.getId(), bucket);
     }
 
-    private BucketCredentialKeyVO persistKeyInSlot(BucketCredentialVO credential, int slot, BucketCredentialKeyVO existing, BucketKeyTO newKey) {
+    private BucketCredentialKeyVO persistKeyInSlot(BucketCredentialVO credential, int slot, BucketCredentialKeyVO existing, BucketKeyTO key, Date created) {
         if (existing == null) {
-            return _bucketCredentialKeyDao.persist(new BucketCredentialKeyVO(credential.getId(), slot, newKey.getAccessKey(), newKey.getSecretKey()));
+            BucketCredentialKeyVO keyVO = new BucketCredentialKeyVO(credential.getId(), slot, key.getAccessKey(), key.getSecretKey());
+            keyVO.setCreated(created);
+            return _bucketCredentialKeyDao.persist(keyVO);
         }
-        existing.setAccessKey(newKey.getAccessKey());
-        existing.setSecretKey(newKey.getSecretKey());
+        existing.setAccessKey(key.getAccessKey());
+        existing.setSecretKey(key.getSecretKey());
         existing.setState(BucketCredentialKey.State.Active);
-        existing.setCreated(new Date());
+        existing.setCreated(created);
         existing.setLastUsed(null);
         _bucketCredentialKeyDao.update(existing.getId(), existing);
         return existing;

@@ -44,6 +44,7 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -480,6 +481,45 @@ public class BucketApiServiceImplTest {
         order.verify(objectStore).createBucketCredentialKey(any(BucketTO.class), any());
         order.verify(objectStore).removeBucketCredentialKey(any(BucketTO.class), Mockito.eq("AK1"));
         Assert.assertEquals("AK3", bucket.getAccessKey());
+    }
+
+    @Test
+    public void testRotateKeepsTheOldKeyVisibleWhenItCannotBeRemoved() {
+        for (boolean otherSlotUsedBefore : new boolean[] {true, false}) {
+            BucketVO bucket = dedicatedBucket();
+            ObjectStoreEntity objectStore = objectStoreFor(bucket);
+            BucketCredentialKeyVO slot1 = key(1, "AK1", BucketCredentialKey.State.Active, 0);
+            java.util.Date created = slot1.getCreated();
+            BucketCredentialKeyVO slot2 = key(2, "AK2", BucketCredentialKey.State.Revoked, 10);
+            if (otherSlotUsedBefore) {
+                credentialFor(bucket, slot1, slot2);
+            } else {
+                credentialFor(bucket, slot1);
+            }
+            Mockito.when(objectStore.createBucketCredentialKey(any(BucketTO.class), any())).thenReturn(new BucketKeyTO("AK3", "SK3"));
+            Mockito.when(objectStore.removeBucketCredentialKey(any(BucketTO.class), Mockito.eq("AK1"))).thenThrow(new CloudRuntimeException("gateway down"));
+
+            try {
+                bucketApiService.rotateBucketKey(rotateCmd(1), null);
+                Assert.fail("expected the failed removal to be reported");
+            } catch (CloudRuntimeException expected) {
+                Assert.assertTrue(expected.getMessage().contains("key slot 2"));
+            }
+
+            Assert.assertEquals("AK3", slot1.getAccessKey());
+            Assert.assertEquals("the bucket row carries the new key", "AK3", bucket.getAccessKey());
+            BucketCredentialKeyVO kept = slot2;
+            if (!otherSlotUsedBefore) {
+                ArgumentCaptor<BucketCredentialKeyVO> persisted = ArgumentCaptor.forClass(BucketCredentialKeyVO.class);
+                Mockito.verify(bucketCredentialKeyDao).persist(persisted.capture());
+                kept = persisted.getValue();
+            }
+            Assert.assertEquals(2, kept.getKeySlot());
+            Assert.assertEquals("AK1", kept.getAccessKey());
+            Assert.assertEquals("secret-AK1", kept.getSecretKey());
+            Assert.assertEquals(BucketCredentialKey.State.Active, kept.getState());
+            Assert.assertEquals(created, kept.getCreated());
+        }
     }
 
     @Test
