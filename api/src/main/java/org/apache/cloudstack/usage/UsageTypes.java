@@ -48,6 +48,9 @@ public class UsageTypes {
     public static final int BUCKET = 29;
     public static final int NETWORK = 30;
     public static final int VPC = 31;
+    public static final int PRIVATE_GATEWAY = 32;
+    public static final int PRIVATE_GATEWAY_BYTES_SENT = 33;
+    public static final int PRIVATE_GATEWAY_BYTES_RECEIVED = 34;
 
     public static List<UsageTypeResponse> listUsageTypes() {
         List<UsageTypeResponse> responseList = new ArrayList<UsageTypeResponse>();
@@ -76,6 +79,9 @@ public class UsageTypes {
         responseList.add(new UsageTypeResponse(BUCKET, "BUCKET", "Bucket storage usage"));
         responseList.add(new UsageTypeResponse(NETWORK, "NETWORK", "Network usage"));
         responseList.add(new UsageTypeResponse(VPC, "VPC", "VPC usage"));
+        responseList.add(new UsageTypeResponse(PRIVATE_GATEWAY, "PRIVATE_GATEWAY", "Private gateway usage"));
+        responseList.add(new UsageTypeResponse(PRIVATE_GATEWAY_BYTES_SENT, "PRIVATE_GATEWAY_BYTES_SENT", "Private gateway usage (Bytes Sent)"));
+        responseList.add(new UsageTypeResponse(PRIVATE_GATEWAY_BYTES_RECEIVED, "PRIVATE_GATEWAY_BYTES_RECEIVED", "Private gateway usage (Bytes Received)"));
         return responseList;
     }
 }

@@ -37,6 +37,7 @@ import com.cloud.network.Network;
 import com.cloud.usage.dao.UsageNetworksDao;
 import com.cloud.usage.parser.UsageParser;
 import com.cloud.network.vpc.Vpc;
+import com.cloud.usage.dao.UsagePrivateGatewayDao;
 import com.cloud.usage.dao.UsageVpcDao;
 import javax.inject.Inject;
 import javax.naming.ConfigurationException;
@@ -165,6 +166,8 @@ public class UsageManagerImpl extends ManagerBase implements UsageManager, Runna
 
     @Inject
     private UsageVpcDao usageVpcDao;
+    @Inject
+    private UsagePrivateGatewayDao usagePrivateGatewayDao;
 
     @Inject
     private List<UsageParser> usageParsers;
@@ -986,6 +989,8 @@ public class UsageManagerImpl extends ManagerBase implements UsageManager, Runna
                 handleNetworkEvent(event);
             } else if (EventTypes.isVpcEvent(eventType)) {
                 handleVpcEvent(event);
+            } else if (EventTypes.isPrivateGatewayEvent(eventType)) {
+                handlePrivateGatewayEvent(event);
             }
         } catch (EntityExistsException e) {
             logger.warn(String.format("Failed to create usage event id: %d type: %s due to %s", event.getId(), eventType, e.getMessage()), e);
@@ -2234,6 +2239,44 @@ public class UsageManagerImpl extends ManagerBase implements UsageManager, Runna
         logger.debug(String.format("Creating a helper entry for VPC [%s].", vpcId));
         UsageVpcVO usageVPCVO = new UsageVpcVO(vpcId, event.getZoneId(), event.getAccountId(), domainId, Vpc.State.Enabled.name(), event.getCreateDate(), null);
         usageVpcDao.persist(usageVPCVO);
+    }
+
+    protected void handlePrivateGatewayEvent(UsageEventVO event) {
+        String eventType = event.getType();
+        if (EventTypes.EVENT_PRIVATE_GATEWAY_DELETE.equals(eventType)) {
+            removePrivateGatewayHelperEntry(event);
+        } else if (EventTypes.EVENT_PRIVATE_GATEWAY_CREATE.equals(eventType)) {
+            createPrivateGatewayHelperEntry(event);
+        } else {
+            logger.error("Unknown event type [{}] in private gateway event parser. Skipping it.", eventType);
+        }
+    }
+
+    protected void removePrivateGatewayHelperEntry(UsageEventVO event) {
+        long gatewayId = event.getResourceId();
+        logger.debug("Removing helper entries of private gateway [{}].", gatewayId);
+        usagePrivateGatewayDao.remove(gatewayId, event.getCreateDate());
+    }
+
+    protected void createPrivateGatewayHelperEntry(UsageEventVO event) {
+        long gatewayId = event.getResourceId();
+        Account account = _accountDao.findByIdIncludingRemoved(event.getAccountId());
+        long domainId = account.getDomainId();
+
+        List<UsagePrivateGatewayVO> entries = usagePrivateGatewayDao.listAll(gatewayId);
+        if (!entries.isEmpty()) {
+            logger.warn("Active helper entries already exist for private gateway [{}]; therefore, we will not create a new one.", gatewayId);
+            return;
+        }
+
+        Long networkId = findNetworkIdEventDetail(event);
+        if (networkId == null) {
+            logger.warn("Private gateway event for gateway [{}] is missing its network id detail, so its traffic will be metered as network bytes.", gatewayId);
+        }
+
+        logger.debug("Creating a helper entry for private gateway [{}].", gatewayId);
+        UsagePrivateGatewayVO usagePrivateGatewayVO = new UsagePrivateGatewayVO(gatewayId, networkId, event.getZoneId(), event.getAccountId(), domainId, event.getCreateDate(), null);
+        usagePrivateGatewayDao.persist(usagePrivateGatewayVO);
     }
 
     private class Heartbeat extends ManagedContextRunnable {

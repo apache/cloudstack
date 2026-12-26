@@ -382,6 +382,7 @@ import com.cloud.network.vpc.PrivateGateway;
 import com.cloud.network.vpc.StaticRoute;
 import com.cloud.network.vpc.Vpc;
 import com.cloud.network.vpc.VpcGateway;
+import com.cloud.network.vpc.VpcGatewayVO;
 import com.cloud.network.vpc.VpcOffering;
 import com.cloud.network.vpc.VpcVO;
 import com.cloud.network.vpc.dao.VpcOfferingDao;
@@ -4354,7 +4355,8 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
             usageRecResponse.setSourceNat((usageRecord.getType().equals("SourceNat")) ? true : false);
             //isSystem
             usageRecResponse.setSystem((usageRecord.getSize() == 1) ? true : false);
-        } else if (usageRecord.getUsageType() == UsageTypes.NETWORK_BYTES_SENT || usageRecord.getUsageType() == UsageTypes.NETWORK_BYTES_RECEIVED) {
+        } else if (usageRecord.getUsageType() == UsageTypes.NETWORK_BYTES_SENT || usageRecord.getUsageType() == UsageTypes.NETWORK_BYTES_RECEIVED
+                || usageRecord.getUsageType() == UsageTypes.PRIVATE_GATEWAY_BYTES_SENT || usageRecord.getUsageType() == UsageTypes.PRIVATE_GATEWAY_BYTES_RECEIVED) {
             //Device Type
             resourceType = ResourceObjectType.UserVm;
             usageRecResponse.setType(usageRecord.getType());
@@ -4388,6 +4390,16 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
                     } else {
                         usageRecResponse.setNetworkId(network.getUuid());
                         resourceId = network.getId();
+                        if (vm != null && (usageRecord.getUsageType() == UsageTypes.PRIVATE_GATEWAY_BYTES_SENT
+                                || usageRecord.getUsageType() == UsageTypes.PRIVATE_GATEWAY_BYTES_RECEIVED)) {
+                            VirtualRouter router = ApiDBUtils.findDomainRouterById(vm.getId());
+                            if (router != null && router.getVpcId() != null) {
+                                Vpc vpc = ApiDBUtils.findVpcByIdIncludingRemoved(router.getVpcId());
+                                if (vpc != null) {
+                                    usageRecResponse.setVpcId(vpc.getUuid());
+                                }
+                            }
+                        }
                     }
                     usageRecResponse.setResourceName(network.getName());
                 }
@@ -4398,6 +4410,10 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
                     builder.append("Bytes sent by network ");
                 } else if (usageRecord.getUsageType() == UsageTypes.NETWORK_BYTES_RECEIVED) {
                     builder.append("Bytes received by network ");
+                } else if (usageRecord.getUsageType() == UsageTypes.PRIVATE_GATEWAY_BYTES_SENT) {
+                    builder.append("Bytes sent by private gateway network ");
+                } else if (usageRecord.getUsageType() == UsageTypes.PRIVATE_GATEWAY_BYTES_RECEIVED) {
+                    builder.append("Bytes received by private gateway network ");
                 }
                 if (network != null) {
                     if (network.getName() != null) {
@@ -4715,6 +4731,30 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
                 if (vmInstance != null) {
                     builder.append(" for VM ").append(vmInstance.getHostName()).append(" (").append(vmInstance.getUuid()).append(") ")
                             .append("with size ").append(toHumanReadableSize(usageRecord.getVirtualSize()));
+                }
+                usageRecResponse.setDescription(builder.toString());
+            }
+        } else if (usageRecord.getUsageType() == UsageTypes.PRIVATE_GATEWAY) {
+            VpcGatewayVO gateway = _entityMgr.findByIdIncludingRemoved(VpcGatewayVO.class, usageRecord.getUsageId().toString());
+            resourceType = ResourceObjectType.PrivateGateway;
+            if (gateway != null) {
+                usageRecResponse.setUsageId(gateway.getUuid());
+                usageRecResponse.setResourceName(gateway.getIp4Address());
+                resourceId = gateway.getId();
+                Vpc vpc = ApiDBUtils.findVpcByIdIncludingRemoved(gateway.getVpcId());
+                if (vpc != null) {
+                    usageRecResponse.setVpcId(vpc.getUuid());
+                }
+                NetworkVO network = _entityMgr.findByIdIncludingRemoved(NetworkVO.class, gateway.getNetworkId());
+                if (network != null) {
+                    usageRecResponse.setNetworkId(network.getUuid());
+                }
+            }
+            if (!oldFormat) {
+                final StringBuilder builder = new StringBuilder();
+                builder.append("Private gateway usage ");
+                if (gateway != null) {
+                    builder.append(gateway.getIp4Address()).append(" (").append(gateway.getUuid()).append(")");
                 }
                 usageRecResponse.setDescription(builder.toString());
             }

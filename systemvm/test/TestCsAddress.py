@@ -113,6 +113,34 @@ class TestCsAddress(unittest.TestCase):
                                          "gateway": "172.16.0.1", "public_ip": "172.16.0.10", "source_nat": False})
         self.assertEqual(rules, [["mangle", "", "-A ACL_OUTBOUND_eth3 -j RETURN"]])
 
+    def stats_rules(self, address):
+        config = FakeConfig()
+        with mock.patch.object(CsIP, "list"):
+            ip = CsIP("eth3", config)
+        ip.setAddress(address)
+        with mock.patch("cs.CsAddress.CsStaticRoutes"):
+            ip.fw_vpcrouter()
+        return [fw for fw in config.fw if "NETWORK_STATS_eth3" in fw[2]]
+
+    def test_private_gateway_has_no_iptables_counters(self):
+        # CsPrivateGatewayUsage counts the private gateway's traffic
+        rules = self.stats_rules({"nw_type": "public", "is_private_gateway": True, "network": "172.16.0.0/24",
+                                  "gateway": "172.16.0.1", "public_ip": "172.16.0.10", "source_nat": False})
+        self.assertEqual(rules, [])
+
+    def test_public_interface_traffic_counters_unchanged(self):
+        rules = self.stats_rules({"nw_type": "public", "network": "203.0.113.0/24", "gateway": "203.0.113.1",
+                                  "public_ip": "203.0.113.10", "source_nat": True})
+        self.assertEqual([fw[0] for fw in rules], [""] * 7)
+        self.assertEqual([fw[2] for fw in rules], [
+            "-A FORWARD -j NETWORK_STATS_eth3",
+            "-A INPUT -j NETWORK_STATS_eth3",
+            "-A OUTPUT -j NETWORK_STATS_eth3",
+            "-A NETWORK_STATS_eth3 -s 10.0.0.0/16 -o eth3",
+            "-A NETWORK_STATS_eth3 -d 10.0.0.0/16 -i eth3",
+            "-A NETWORK_STATS_eth3 ! -s 10.0.0.0/16 -o eth3 -p tcp",
+            "-A NETWORK_STATS_eth3 ! -d 10.0.0.0/16 -i eth3 -p tcp"])
+
 
 class TestCsIPRouted(unittest.TestCase):
 

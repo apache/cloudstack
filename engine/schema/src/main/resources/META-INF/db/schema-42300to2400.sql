@@ -502,3 +502,26 @@ CALL `cloud`.`IDEMPOTENT_ADD_KEY`('i_event__async_job_id', 'cloud.event', '(`asy
 
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_requested', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Cancel requested flag'' ');
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_delivered', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Set once the cancel stopped or refused a command of the job, on any management server'' ');
+
+-- Private gateway usage
+CREATE TABLE IF NOT EXISTS `cloud_usage`.`usage_private_gateway` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `gateway_id` bigint(20) unsigned NOT NULL,
+  `network_id` bigint(20) unsigned DEFAULT NULL,
+  `zone_id` bigint(20) unsigned NOT NULL,
+  `account_id` bigint(20) unsigned NOT NULL,
+  `domain_id` bigint(20) unsigned NOT NULL,
+  `created` datetime NOT NULL,
+  `removed` datetime DEFAULT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB CHARSET=utf8;
+
+-- Add a create event for each existing private gateway. Usage starts from the upgrade
+INSERT INTO `cloud`.`usage_event` (type, created, account_id, zone_id, resource_id, resource_name, processed)
+SELECT 'PRIVATE.GATEWAY.CREATE', utc_timestamp(), g.account_id, g.zone_id, g.id, g.ip4_address, 0 FROM `cloud`.`vpc_gateways` g
+WHERE g.type = 'Private' AND g.removed IS NULL
+AND NOT EXISTS (SELECT 1 FROM `cloud`.`usage_event` e WHERE e.type = 'PRIVATE.GATEWAY.CREATE' AND e.resource_id = g.id);
+INSERT INTO `cloud`.`usage_event_details` (usage_event_id, name, value)
+SELECT e.id, 'networkId', g.network_id FROM `cloud`.`usage_event` e JOIN `cloud`.`vpc_gateways` g ON g.id = e.resource_id
+WHERE e.type = 'PRIVATE.GATEWAY.CREATE'
+AND NOT EXISTS (SELECT 1 FROM `cloud`.`usage_event_details` d WHERE d.usage_event_id = e.id AND d.name = 'networkId');

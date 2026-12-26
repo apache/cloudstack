@@ -38,6 +38,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import com.cloud.event.UsageEventUtils;
+import com.cloud.event.UsageEventVO;
 import javax.annotation.PostConstruct;
 import javax.inject.Inject;
 import javax.naming.ConfigurationException;
@@ -3071,8 +3072,18 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
             throw new IllegalStateException(e);
         }
 
+        publishPrivateGatewayCreateUsageEvent(gatewayVO);
         CallContext.current().setEventDetails("Private Gateway ID: " + gatewayVO.getUuid());
         return getVpcPrivateGateway(gatewayVO.getId());
+    }
+
+    /**
+     * Publish the create event with the network id. The usage server uses it to find the gateway's traffic.
+     */
+    protected void publishPrivateGatewayCreateUsageEvent(VpcGatewayVO gatewayVO) {
+        Map<String, String> usageDetails = Collections.singletonMap(UsageEventVO.DynamicParameters.networkId.name(), String.valueOf(gatewayVO.getNetworkId()));
+        UsageEventUtils.publishUsageEventWithDetails(EventTypes.EVENT_PRIVATE_GATEWAY_CREATE, gatewayVO.getAccountId(), gatewayVO.getZoneId(), gatewayVO.getId(),
+                gatewayVO.getIp4Address(), null, null, null, PrivateGateway.class.getName(), gatewayVO.getUuid(), usageDetails, true);
     }
 
     /**
@@ -3310,6 +3321,8 @@ public class VpcManagerImpl extends ManagerBase implements VpcManager, VpcProvis
         boolean deleteNetworkFinal;
         try {
             deleteNetworkFinal = futureResult.get();
+            UsageEventUtils.publishUsageEvent(EventTypes.EVENT_PRIVATE_GATEWAY_DELETE, gateway.getAccountId(), gateway.getZoneId(), gateway.getId(),
+                    gateway.getIp4Address(), PrivateGateway.class.getName(), gateway.getUuid());
             if (deleteNetworkFinal) {
                 final User callerUser = _accountMgr.getActiveUser(CallContext.current().getCallingUserId());
                 final Account owner = _accountMgr.getAccount(Account.ACCOUNT_ID_SYSTEM);

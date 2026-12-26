@@ -33,8 +33,10 @@ import com.cloud.host.HostTagVO;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.network.Network;
 import com.cloud.network.dao.NetworkVO;
+import com.cloud.network.vpc.VpcGatewayVO;
 import com.cloud.network.vpc.VpcOfferingVO;
 import com.cloud.network.vpc.VpcVO;
+import com.cloud.network.vpc.dao.VpcGatewayDao;
 import com.cloud.network.vpc.dao.VpcOfferingDao;
 import com.cloud.storage.StoragePoolTagVO;
 import com.cloud.vm.VirtualMachine;
@@ -204,6 +206,9 @@ public class PresetVariableHelperTest {
 
     @Mock
     VpcOfferingDao vpcOfferingDaoMock;
+
+    @Mock
+    VpcGatewayDao vpcGatewayDaoMock;
 
     List<Integer> runningAndAllocatedVmUsageTypes = Arrays.asList(UsageTypes.RUNNING_VM, UsageTypes.ALLOCATED_VM);
     List<Integer> templateAndIsoUsageTypes = Arrays.asList(UsageTypes.TEMPLATE, UsageTypes.ISO);
@@ -555,6 +560,7 @@ public class PresetVariableHelperTest {
         Mockito.doNothing().when(presetVariableHelperSpy).loadPresetVariableValueForBackup(Mockito.any(UsageVO.class), Mockito.any(Value.class));
         Mockito.doNothing().when(presetVariableHelperSpy).loadPresetVariableValueForNetwork(Mockito.any(UsageVO.class), Mockito.any(Value.class));
         Mockito.doNothing().when(presetVariableHelperSpy).loadPresetVariableValueForVpc(Mockito.any(UsageVO.class), Mockito.any(Value.class));
+        Mockito.doNothing().when(presetVariableHelperSpy).loadPresetVariableValueForPrivateGateway(Mockito.any(UsageVO.class), Mockito.any(Value.class));
 
         Value result = presetVariableHelperSpy.getPresetVariableValue(usageVoMock);
 
@@ -1413,6 +1419,41 @@ public class PresetVariableHelperTest {
 
         Value result = new Value();
         presetVariableHelperSpy.loadPresetVariableValueForVpc(usageVoMock, result);
+
+        assertPresetVariableIdAndName(expected, result);
+        Assert.assertEquals(expected.getVpcOffering(), result.getVpcOffering());
+    }
+
+    @Test
+    public void loadPresetVariableValueForPrivateGatewayTestRecordIsNotAPrivateGatewayDoNothing() {
+        getQuotaTypesForTests(UsageTypes.PRIVATE_GATEWAY).forEach(type -> {
+            Mockito.doReturn(type.getKey()).when(usageVoMock).getUsageType();
+            presetVariableHelperSpy.loadPresetVariableValueForPrivateGateway(usageVoMock, null);
+        });
+
+        Mockito.verifyNoInteractions(vpcGatewayDaoMock);
+    }
+
+    @Test
+    public void loadPresetVariableValueForPrivateGatewayTestRecordIsPrivateGatewaySetFields() {
+        Value expected = getValueForTests();
+
+        VpcGatewayVO gatewayVoMock = Mockito.mock(VpcGatewayVO.class);
+        Mockito.doReturn(gatewayVoMock).when(vpcGatewayDaoMock).findByIdIncludingRemoved(Mockito.anyLong());
+        Mockito.doReturn(2L).when(gatewayVoMock).getVpcId();
+        Mockito.doReturn(expected.getId()).when(gatewayVoMock).getUuid();
+        Mockito.doReturn(expected.getName()).when(gatewayVoMock).getIp4Address();
+
+        VpcVO vpcVoMock = Mockito.mock(VpcVO.class);
+        Mockito.doReturn(vpcVoMock).when(vpcDaoMock).findByIdIncludingRemoved(2L);
+        Mockito.doReturn(expected.getVpcOffering()).when(presetVariableHelperSpy).getPresetVariableValueVpcOffering(Mockito.anyLong());
+
+        mockMethodValidateIfObjectIsNull();
+        Mockito.doReturn(1L).when(usageVoMock).getUsageId();
+        Mockito.doReturn(UsageTypes.PRIVATE_GATEWAY).when(usageVoMock).getUsageType();
+
+        Value result = new Value();
+        presetVariableHelperSpy.loadPresetVariableValueForPrivateGateway(usageVoMock, result);
 
         assertPresetVariableIdAndName(expected, result);
         Assert.assertEquals(expected.getVpcOffering(), result.getVpcOffering());

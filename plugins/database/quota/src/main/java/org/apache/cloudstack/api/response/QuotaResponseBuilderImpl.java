@@ -56,7 +56,9 @@ import com.cloud.network.rules.PortForwardingRuleVO;
 import com.cloud.network.rules.dao.PortForwardingRulesDao;
 import com.cloud.network.security.SecurityGroupVO;
 import com.cloud.network.security.dao.SecurityGroupDao;
+import com.cloud.network.vpc.VpcGatewayVO;
 import com.cloud.network.vpc.VpcVO;
+import com.cloud.network.vpc.dao.VpcGatewayDao;
 import com.cloud.offerings.dao.NetworkOfferingDao;
 import com.cloud.offerings.NetworkOfferingVO;
 import com.cloud.storage.BucketVO;
@@ -195,6 +197,8 @@ public class QuotaResponseBuilderImpl implements QuotaResponseBuilder {
     private NetworkDao networkDao;
     @Inject
     private VpcDao vpcDao;
+    @Inject
+    private VpcGatewayDao vpcGatewayDao;
     @Inject
     private NetworkOfferingDao networkOfferingDao;
     @Inject
@@ -491,6 +495,8 @@ public class QuotaResponseBuilderImpl implements QuotaResponseBuilder {
         switch (usageType) {
             case QuotaTypes.NETWORK_BYTES_SENT:
             case QuotaTypes.NETWORK_BYTES_RECEIVED:
+            case QuotaTypes.PRIVATE_GATEWAY_BYTES_SENT:
+            case QuotaTypes.PRIVATE_GATEWAY_BYTES_RECEIVED:
                 return quotaUsageJoinVo.getNetworkId();
             case QuotaTypes.NETWORK_OFFERING:
                 return quotaUsageJoinVo.getOfferingId();
@@ -530,6 +536,8 @@ public class QuotaResponseBuilderImpl implements QuotaResponseBuilder {
                 break;
             case QuotaTypes.NETWORK_BYTES_SENT:
             case QuotaTypes.NETWORK_BYTES_RECEIVED:
+            case QuotaTypes.PRIVATE_GATEWAY_BYTES_SENT:
+            case QuotaTypes.PRIVATE_GATEWAY_BYTES_RECEIVED:
             case QuotaTypes.NETWORK:
                 NetworkVO network = networkDao.findByIdIncludingRemoved(resourceId);
                 if (network != null) {
@@ -540,6 +548,12 @@ public class QuotaResponseBuilderImpl implements QuotaResponseBuilder {
                 VpcVO vpc = vpcDao.findByIdIncludingRemoved(resourceId);
                 if (vpc != null) {
                     return new QuotaUsageResourceVO(vpc.getUuid(), vpc.getName(), vpc.getRemoved());
+                }
+                break;
+            case QuotaTypes.PRIVATE_GATEWAY:
+                VpcGatewayVO gateway = vpcGatewayDao.findByIdIncludingRemoved(resourceId);
+                if (gateway != null) {
+                    return new QuotaUsageResourceVO(gateway.getUuid(), gateway.getIp4Address(), gateway.getRemoved());
                 }
                 break;
             case QuotaTypes.TEMPLATE:
@@ -1308,6 +1322,8 @@ public class QuotaResponseBuilderImpl implements QuotaResponseBuilder {
                 break;
             case UsageTypes.NETWORK_BYTES_RECEIVED:
             case UsageTypes.NETWORK_BYTES_SENT:
+            case UsageTypes.PRIVATE_GATEWAY_BYTES_RECEIVED:
+            case UsageTypes.PRIVATE_GATEWAY_BYTES_SENT:
                 networkId = id;
                 break;
             default:
