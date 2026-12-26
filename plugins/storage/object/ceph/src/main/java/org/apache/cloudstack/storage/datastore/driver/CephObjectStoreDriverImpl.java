@@ -124,6 +124,8 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
     // set once the pre-migration account key has been rotated away; a brand-new account is
     // created with a key nobody else ever held, so it is marked rotated from the start
     protected static final String CEPH_ROOT_KEY_ROTATED = "root-key-rotated";
+    // the root key a rotation has replaced and still has to delete from the gateway
+    protected static final String CEPH_ROOT_KEY_PENDING_REMOVAL = "root-key-pending-removal";
 
     // Bounds on the IAM calls, which run under the per-account-per-store lock. The SDK's own
     // defaults are a 50s socket timeout with three retries and no ceiling on the call as a whole.
@@ -423,7 +425,8 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
     @Override
     public boolean isAccountKeyRotationPending(long accountId, long storeId) {
         Map<String, String> details = accountModeDetails(accountId, storeId);
-        return details.containsKey(CEPH_ACCOUNT_ID) && !details.containsKey(CEPH_ROOT_KEY_ROTATED);
+        return details.containsKey(CEPH_ACCOUNT_ID)
+                && (!details.containsKey(CEPH_ROOT_KEY_ROTATED) || details.containsKey(CEPH_ROOT_KEY_PENDING_REMOVAL));
     }
 
     /**
@@ -582,7 +585,9 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
     /**
      * Issue a fresh key pair for the account's RGW root user, persist it and revoke the old one.
      * Create-before-remove, so CloudStack never loses its own management access: if persisting
-     * the new key fails the new key is removed again and the old one stays in force.
+     * the new key fails the new key is removed again and the old one stays in force. The old key
+     * is recorded as pending removal until the gateway has deleted it, so a rotation that fails
+     * there still shows as pending and the next one deletes that key first.
      */
     @Override
     public BucketKeyTO rotateAccountKey(long accountId, long storeId) {
@@ -597,6 +602,10 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
         }
         String oldAccessKey = details.get(CEPH_ROOT_ACCESS_KEY);
         AmazonIdentityManagement iam = getIamClient(storeId, accountId);
+        String pendingRemoval = details.get(CEPH_ROOT_KEY_PENDING_REMOVAL);
+        if (pendingRemoval != null) {
+            removeReplacedRootKey(iam, account, storeId, pendingRemoval);
+        }
 
         // An RGW account root is not a listed IAM user (it does not appear in ListUsers and IAM
         // operations addressed to it by UserName - uid or display name alike - fail with
@@ -607,7 +616,9 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
             Map<String, String> newDetails = new HashMap<>();
             newDetails.put(CEPH_ROOT_ACCESS_KEY, newKey.getAccessKeyId());
             newDetails.put(CEPH_ROOT_SECRET_KEY, DBEncryptionUtil.encrypt(newKey.getSecretAccessKey()));
-            newDetails.put(CEPH_ROOT_KEY_ROTATED, "true");
+            if (oldAccessKey != null) {
+                newDetails.put(CEPH_ROOT_KEY_PENDING_REMOVAL, oldAccessKey);
+            }
             persistAccountModeDetails(accountId, storeId, newDetails);
         } catch (RuntimeException e) {
             logger.warn("Failed to record the new root key for account {}; removing it from Ceph RGW", account, e);
@@ -622,13 +633,10 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
 
         // the new key is recorded: from here on CloudStack authenticates with it
         AmazonIdentityManagement iamWithNewKey = getIamClient(storeId, accountId);
-        if (oldAccessKey != null && !oldAccessKey.equals(newKey.getAccessKeyId())) {
-            try {
-                iamWithNewKey.deleteAccessKey(new DeleteAccessKeyRequest().withAccessKeyId(oldAccessKey));
-            } catch (NoSuchEntityException e) {
-                logger.info("Old root access key {} of account {} no longer exists", oldAccessKey, account);
-            }
+        if (oldAccessKey != null) {
+            removeReplacedRootKey(iamWithNewKey, account, storeId, oldAccessKey);
         }
+        persistAccountModeDetails(accountId, storeId, Collections.singletonMap(CEPH_ROOT_KEY_ROTATED, "true"));
         // Only the key CloudStack issued is removed. Anything else on the root user was put there
         // by someone else, or left by a rotation that was interrupted before it recorded its key,
         // and either way it still opens every bucket of the account. Report it rather than delete
@@ -648,17 +656,40 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
         } catch (Exception e) {
             logger.debug("Unable to check for other access keys on the root user of account {}", account, e);
         }
-        // the legacy rows held the pre-migration key material, which is now revoked: drop them
-        // (persist replaces the whole detail map; update would only merge)
-        Map<String, String> allDetails = _accountDetailsDao.findDetails(accountId);
-        if (allDetails.containsKey(CEPH_ACCESS_KEY) || allDetails.containsKey(CEPH_SECRET_KEY)) {
-            Map<String, String> remaining = new HashMap<>(allDetails);
-            remaining.remove(CEPH_ACCESS_KEY);
-            remaining.remove(CEPH_SECRET_KEY);
-            _accountDetailsDao.persist(accountId, remaining);
-        }
         logger.info("Rotated the Ceph RGW root key of account {} on store {}", account, storeId);
         return new BucketKeyTO(newKey.getAccessKeyId(), newKey.getSecretAccessKey());
+    }
+
+    /** Delete a root key that a rotation has replaced, then the records that still refer to it. */
+    private void removeReplacedRootKey(AmazonIdentityManagement iam, Account account, long storeId, String accessKey) {
+        try {
+            iam.deleteAccessKey(new DeleteAccessKeyRequest().withAccessKeyId(accessKey));
+        } catch (NoSuchEntityException e) {
+            logger.info("Old root access key {} of account {} no longer exists", accessKey, account);
+        } catch (RuntimeException e) {
+            logger.warn("Failed to remove the replaced root access key {} of account {} on store {}", accessKey, account, storeId, e);
+            throw new CloudRuntimeException("The previous account key of account " + account.getAccountName()
+                    + " could not be removed from the object store and may still work. Rotate the account key again to remove it", e);
+        }
+        long accountId = account.getId();
+        // the legacy rows are shared by all Ceph stores: drop them only when they hold the key just
+        // revoked and no other store relies on them to know the account is still in legacy mode
+        if (accessKey.equals(_accountDetailsDao.findDetails(accountId).get(CEPH_ACCESS_KEY)) && !hasLegacyBucketsOnOtherStores(accountId, storeId)) {
+            _accountDetailsDao.removeDetail(accountId, CEPH_ACCESS_KEY);
+            _accountDetailsDao.removeDetail(accountId, CEPH_SECRET_KEY);
+        }
+        _accountDetailsDao.removeDetail(accountId, detailKey(storeId, CEPH_ROOT_KEY_PENDING_REMOVAL));
+    }
+
+    private boolean hasLegacyBucketsOnOtherStores(long accountId, long storeId) {
+        for (ObjectStoreVO store : _storeDao.findByProvider(_storeDao.findById(storeId).getProviderName())) {
+            if (store.getId() != storeId
+                    && !accountModeDetails(accountId, store.getId()).containsKey(CEPH_ACCOUNT_ID)
+                    && !_bucketDao.listByObjectStoreIdAndAccountId(store.getId(), accountId).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

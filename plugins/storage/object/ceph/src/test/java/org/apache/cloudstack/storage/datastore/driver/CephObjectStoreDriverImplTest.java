@@ -537,8 +537,9 @@ public class CephObjectStoreDriverImplTest {
     public void testRotateAccountKeyCreatesPersistsThenRemovesOld() {
         stubRootUserOnGateway(true);
         Map<String, String> details = accountModeDetails();
-        details.put("ceph-rgw-accesskey", "legacy-ak");
-        details.put("ceph-rgw-secretkey", "legacy-sk");
+        details.put("ceph-rgw-accesskey", "root-ak");
+        details.put("ceph-rgw-secretkey", "root-sk");
+        when(account.getId()).thenReturn(ACCOUNT_ID);
         when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(details);
         doReturn(iam).when(cephObjectStoreDriverImpl).getIamClient(anyLong(), anyLong());
         when(iam.createAccessKey(new CreateAccessKeyRequest())).thenReturn(new CreateAccessKeyResult().withAccessKey(new AccessKey().withAccessKeyId("root-ak-2").withSecretAccessKey("root-sk-2")));
@@ -559,11 +560,91 @@ public class CephObjectStoreDriverImplTest {
         // a key CloudStack did not issue is reported, never deleted: it may be someone's own
         verify(iam, never()).deleteAccessKey(new DeleteAccessKeyRequest().withAccessKeyId("untracked-ak"));
         verify(iam, never()).deleteAccessKey(new DeleteAccessKeyRequest().withAccessKeyId("root-ak-2"));
-        ArgumentCaptor<Map<String, String>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(accountDetailsDao, times(1)).persist(eq(ACCOUNT_ID), captor.capture());
-        Map<String, String> remaining = captor.getValue();
-        assertFalse("legacy access key row removed", remaining.containsKey("ceph-rgw-accesskey"));
-        assertFalse("legacy secret key row removed", remaining.containsKey("ceph-rgw-secretkey"));
+        // the old key stays on record until the gateway has deleted it, and only then is the
+        // account marked as rotated
+        ArgumentCaptor<Map<String, String>> written = ArgumentCaptor.forClass(Map.class);
+        verify(accountDetailsDao, times(2)).update(eq(ACCOUNT_ID), written.capture());
+        Map<String, String> beforeRemoval = written.getAllValues().get(0);
+        assertEquals("root-ak-2", beforeRemoval.get(key(CephObjectStoreDriverImpl.CEPH_ROOT_ACCESS_KEY)));
+        assertEquals("root-ak", beforeRemoval.get(key(CephObjectStoreDriverImpl.CEPH_ROOT_KEY_PENDING_REMOVAL)));
+        assertFalse(beforeRemoval.containsKey(key(CephObjectStoreDriverImpl.CEPH_ROOT_KEY_ROTATED)));
+        assertEquals("true", written.getAllValues().get(1).get(key(CephObjectStoreDriverImpl.CEPH_ROOT_KEY_ROTATED)));
+        verify(accountDetailsDao).removeDetail(ACCOUNT_ID, key(CephObjectStoreDriverImpl.CEPH_ROOT_KEY_PENDING_REMOVAL));
+        verify(accountDetailsDao).removeDetail(ACCOUNT_ID, "ceph-rgw-accesskey");
+        verify(accountDetailsDao).removeDetail(ACCOUNT_ID, "ceph-rgw-secretkey");
+    }
+
+    private void stubRotation(Map<String, String> details) {
+        stubRootUserOnGateway(true);
+        when(account.getId()).thenReturn(ACCOUNT_ID);
+        when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(details);
+        doReturn(iam).when(cephObjectStoreDriverImpl).getIamClient(anyLong(), anyLong());
+        when(iam.createAccessKey(new CreateAccessKeyRequest())).thenReturn(new CreateAccessKeyResult().withAccessKey(new AccessKey().withAccessKeyId("root-ak-2").withSecretAccessKey("root-sk-2")));
+    }
+
+    @Test
+    public void testRotateAccountKeyStaysPendingWhenTheOldKeyCannotBeRemoved() {
+        stubRotation(accountModeDetails());
+        when(iam.deleteAccessKey(any(DeleteAccessKeyRequest.class))).thenThrow(new RuntimeException("gateway down"));
+        try {
+            cephObjectStoreDriverImpl.rotateAccountKey(ACCOUNT_ID, STORE_ID);
+            fail("expected the failed removal to be reported");
+        } catch (CloudRuntimeException expected) {
+            assertTrue(expected.getMessage().contains("Rotate the account key again"));
+        }
+        ArgumentCaptor<Map<String, String>> written = ArgumentCaptor.forClass(Map.class);
+        verify(accountDetailsDao, times(1)).update(eq(ACCOUNT_ID), written.capture());
+        assertEquals("root-ak", written.getValue().get(key(CephObjectStoreDriverImpl.CEPH_ROOT_KEY_PENDING_REMOVAL)));
+        assertFalse(written.getValue().containsKey(key(CephObjectStoreDriverImpl.CEPH_ROOT_KEY_ROTATED)));
+        verify(accountDetailsDao, never()).removeDetail(anyLong(), anyString());
+    }
+
+    @Test
+    public void testRotateAccountKeyFirstRemovesTheKeyAnEarlierRotationLeft() {
+        Map<String, String> details = accountModeDetails();
+        details.put(key(CephObjectStoreDriverImpl.CEPH_ROOT_KEY_PENDING_REMOVAL), "root-ak-0");
+        stubRotation(details);
+
+        cephObjectStoreDriverImpl.rotateAccountKey(ACCOUNT_ID, STORE_ID);
+
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(iam);
+        order.verify(iam).deleteAccessKey(new DeleteAccessKeyRequest().withAccessKeyId("root-ak-0"));
+        order.verify(iam).createAccessKey(new CreateAccessKeyRequest());
+        order.verify(iam).deleteAccessKey(new DeleteAccessKeyRequest().withAccessKeyId("root-ak"));
+    }
+
+    @Test
+    public void testRotatedAccountIsPendingAgainWhileAReplacedKeyRemains() {
+        Map<String, String> details = accountModeDetails();
+        details.put(key(CephObjectStoreDriverImpl.CEPH_ROOT_KEY_ROTATED), "true");
+        details.put(key(CephObjectStoreDriverImpl.CEPH_ROOT_KEY_PENDING_REMOVAL), "root-ak-0");
+        when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(details);
+        assertTrue(cephObjectStoreDriverImpl.isAccountKeyRotationPending(ACCOUNT_ID, STORE_ID));
+    }
+
+    @Test
+    public void testRotateAccountKeyKeepsLegacyDetailsOfAnotherStore() {
+        Map<String, String> details = accountModeDetails();
+        details.putAll(legacyDetails());
+        stubRotation(details);
+        cephObjectStoreDriverImpl.rotateAccountKey(ACCOUNT_ID, STORE_ID);
+        verify(accountDetailsDao, never()).removeDetail(ACCOUNT_ID, "ceph-rgw-accesskey");
+        verify(accountDetailsDao, never()).removeDetail(ACCOUNT_ID, "ceph-rgw-secretkey");
+    }
+
+    @Test
+    public void testRotateAccountKeyKeepsLegacyDetailsWhileAnotherStoreIsInLegacyMode() {
+        Map<String, String> details = accountModeDetails();
+        details.put("ceph-rgw-accesskey", "root-ak");
+        details.put("ceph-rgw-secretkey", "root-sk");
+        stubRotation(details);
+        ObjectStoreVO otherStore = mock(ObjectStoreVO.class);
+        when(otherStore.getId()).thenReturn(2L);
+        when(objectStoreVO.getProviderName()).thenReturn("Ceph");
+        when(objectStoreDao.findByProvider("Ceph")).thenReturn(Collections.singletonList(otherStore));
+        when(bucketDao.listByObjectStoreIdAndAccountId(2L, ACCOUNT_ID)).thenReturn(Collections.singletonList(new BucketVO("legacy-bucket")));
+        cephObjectStoreDriverImpl.rotateAccountKey(ACCOUNT_ID, STORE_ID);
+        verify(accountDetailsDao, never()).removeDetail(ACCOUNT_ID, "ceph-rgw-accesskey");
     }
 
     @Test
