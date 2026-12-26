@@ -2932,6 +2932,7 @@
 "label.upgrade.router.newer.template": "Upgrade router to use newer Template",
 "label.upgrading": "Upgrading",
 "label.upload": "Upload",
+"label.upload.folder": "Upload a folder",
 "label.upload.description": "Path to upload objects at",
 "label.upload.path": "Upload path",
 "label.upload.icon": "Upload icon",
