@@ -217,6 +217,7 @@ import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotInfo;
 import org.apache.cloudstack.framework.jobs.AsyncJob;
 import org.apache.cloudstack.framework.jobs.AsyncJobManager;
 import org.apache.cloudstack.framework.jobs.dao.AsyncJobDao;
+import org.apache.cloudstack.framework.jobs.impl.JobTraceContext;
 import org.apache.cloudstack.gui.theme.GuiThemeJoin;
 import org.apache.cloudstack.management.ManagementServerHost;
 import org.apache.cloudstack.network.BgpPeerVO;
@@ -2430,7 +2431,9 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
 
     public AsyncJobResponse createAsyncJobResponse(AsyncJob job) {
         AsyncJobJoinVO vJob = ApiDBUtils.newAsyncJobView(job);
-        return ApiDBUtils.newAsyncJobResponse(vJob);
+        AsyncJobResponse response = ApiDBUtils.newAsyncJobResponse(vJob);
+        response.setTraceId(JobTraceContext.responseTraceIdOf(job.getContextJson()));
+        return response;
     }
 
     @Override

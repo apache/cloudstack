@@ -54,6 +54,7 @@ import org.apache.cloudstack.ca.SetupCertificateAnswer;
 import org.apache.cloudstack.ca.SetupCertificateCommand;
 import org.apache.cloudstack.ca.SetupKeyStoreCommand;
 import org.apache.cloudstack.ca.SetupKeystoreAnswer;
+import org.apache.cloudstack.context.LogContext;
 import org.apache.cloudstack.managed.context.ManagedContextTimerTask;
 import org.apache.cloudstack.utils.security.KeyStoreUtils;
 import org.apache.commons.collections.CollectionUtils;
@@ -738,6 +739,9 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
                     if (cmd.getContextParam("logid") != null) {
                         ThreadContext.put("logcontextid", cmd.getContextParam("logid"));
                     }
+                    if (cmd.getContextParam(LogContext.TRACEID_KEY) != null) {
+                        ThreadContext.put(LogContext.TRACEID_KEY, cmd.getContextParam(LogContext.TRACEID_KEY));
+                    }
                     if (logger.isDebugEnabled()) {
                         if (!requestLogged) // ensures request is logged only once per method call
                         {
@@ -834,19 +838,23 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
             }
             response = new Response(request, answers);
         } finally {
-            if (logger.isDebugEnabled()) {
-                final String responseMsg = response.toString();
-                if (responseMsg != null) {
-                    logger.debug(response.toString());
+            try {
+                if (logger.isDebugEnabled()) {
+                    final String responseMsg = response.toString();
+                    if (responseMsg != null) {
+                        logger.debug(response.toString());
+                    }
                 }
-            }
 
-            if (response != null) {
-                try {
-                    link.send(response.toBytes());
-                } catch (final ClosedChannelException e) {
-                    logger.warn("Unable to send response: {}", response.toString());
+                if (response != null) {
+                    try {
+                        link.send(response.toBytes());
+                    } catch (final ClosedChannelException e) {
+                        logger.warn("Unable to send response: {}", response.toString());
+                    }
                 }
+            } finally {
+                ThreadContext.remove(LogContext.TRACEID_KEY);
             }
         }
     }

@@ -79,6 +79,8 @@ import com.cloud.utils.db.EntityManager;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.NetUtils;
 
+import io.opentelemetry.api.trace.Span;
+
 @Component("apiServlet")
 public class ApiServlet extends HttpServlet {
     protected static Logger LOGGER = LogManager.getLogger(ApiServlet.class);
@@ -235,6 +237,7 @@ public class ApiServlet extends HttpServlet {
 
         final Object[] commandObj = params.get(ApiConstants.COMMAND);
         final String command = commandObj == null ? null : (String) commandObj[0];
+        nameRequestSpan(Span.current(), req.getMethod(), command);
 
         // logging the request start and end in management log for easy debugging
         String reqStr = "";
@@ -450,6 +453,22 @@ public class ApiServlet extends HttpServlet {
             default:
                 return "SameSite=Lax";
         }
+    }
+
+    /**
+     * Names the HTTP server span of the request after the API command, for example
+     * "POST /client/api deployVirtualMachine", so that requests can be told apart in a trace backend. Only commands
+     * CloudStack knows are used, which keeps span names bounded. Does nothing without an active span (no Java agent).
+     */
+    void nameRequestSpan(Span span, String method, String command) {
+        if (org.apache.commons.lang3.StringUtils.isBlank(command) || !span.getSpanContext().isValid()) {
+            return;
+        }
+        if (apiServer.getCmdClass(command) == null && authManager.getAPIAuthenticator(command) == null) {
+            return;
+        }
+        String verb = "GET".equalsIgnoreCase(method) ? "GET" : "POST".equalsIgnoreCase(method) ? "POST" : "HTTP";
+        span.updateName(verb + " /client/api " + command);
     }
 
     private void setGuiThemeParameterIfApiCallIsUnauthenticated(Long userId, String command, HttpServletRequest req, Map<String, Object[]> params) {
