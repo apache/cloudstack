@@ -22,6 +22,8 @@ import com.cloud.user.Account;
 import com.cloud.user.AccountService;
 import com.cloud.user.DomainService;
 import org.apache.cloudstack.acl.RoleService;
+import org.apache.cloudstack.acl.RoleType;
+import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.response.ListResponse;
 import org.junit.Before;
 import org.junit.Test;
@@ -33,6 +35,8 @@ import org.apache.cloudstack.ldap.LdapUser;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.UUID;
 
@@ -81,5 +85,11 @@ public class LdapImportUsersCmdTest implements LdapConfigurationChanger {
         ldapImportUsersCmd.execute();
         ListResponse<LdapUserResponse> resp = (ListResponse<LdapUserResponse>)ldapImportUsersCmd.getResponseObject();
         assertEquals(" when LdapListUsersCmd is executed, a list of size 2 should be returned", 2, resp.getResponses().size());
+    }
+
+    @Test
+    public void isAuthorizedForAdminAndDomainAdminOnly() {
+        RoleType[] authorized = LdapImportUsersCmd.class.getAnnotation(APICommand.class).authorized();
+        assertEquals(EnumSet.of(RoleType.Admin, RoleType.DomainAdmin), EnumSet.copyOf(Arrays.asList(authorized)));
     }
 }
