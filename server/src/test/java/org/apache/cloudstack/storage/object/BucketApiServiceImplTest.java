@@ -169,10 +169,16 @@ public class BucketApiServiceImplTest {
         Mockito.when(objectStoreDao.findById(poolId)).thenReturn(objectStoreVO);
         ObjectStoreEntity objectStore = Mockito.mock(ObjectStoreEntity.class);
         Mockito.when(dataStoreMgr.getDataStore(objectStoreId, DataStoreRole.Object)).thenReturn(objectStore);
-        Mockito.when(objectStore.createUser(ACCOUNT_ID)).thenReturn(true);
+
+        Mockito.when(mockAccountVO.getId()).thenReturn(ACCOUNT_ID);
+        Mockito.when(objectStore.createUser(ACCOUNT_ID)).thenAnswer(invocation -> {
+            Assert.assertTrue("the account is set up under its lock", mockedGlobalLocks.contains("ObjectStoreAccount-" + ACCOUNT_ID));
+            return true;
+        });
 
         bucketApiService.allocBucket(cmd);
 
+        Assert.assertFalse(mockedGlobalLocks.contains("ObjectStoreAccount-" + ACCOUNT_ID));
         long size = quota * Resource.ResourceType.bytesToGiB;
         Mockito.verify(resourceLimitManager, Mockito.times(1))
                 .checkResourceLimitWithTag(mockAccountVO, DOMAIN_ID, true,
@@ -473,6 +479,17 @@ public class BucketApiServiceImplTest {
         order.verify(objectStore).createBucketCredentialKey(any(BucketTO.class), any());
         order.verify(objectStore).removeBucketCredentialKey(any(BucketTO.class), Mockito.eq("AK1"));
         Assert.assertEquals("AK3", bucket.getAccessKey());
+    }
+
+    @Test
+    public void testAccountLockCoversAllObjectStores() {
+        ObjectStoreEntity objectStore = accountModeStore();
+        Mockito.when(objectStore.rotateAccountKey(ACCOUNT_ID)).thenAnswer(invocation -> {
+            Assert.assertTrue(mockedGlobalLocks.contains("ObjectStoreAccount-" + ACCOUNT_ID));
+            return new BucketKeyTO("AK", "SK");
+        });
+        Assert.assertTrue(bucketApiService.rotateObjectStoreAccountKey(rotateAccountCmd(), mock(Account.class)));
+        Assert.assertFalse(mockedGlobalLocks.contains("ObjectStoreAccount-" + ACCOUNT_ID));
     }
 
     @Test

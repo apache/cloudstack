@@ -104,6 +104,8 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
     private ScheduledExecutorService _executor = null;
 
     private static final int ACQUIRE_GLOBAL_LOCK_TIMEOUT_FOR_COOPERATION = 3;
+    // creating a bucket waits for another one that is setting up the same account
+    private static final int ACQUIRE_GLOBAL_LOCK_TIMEOUT_FOR_ACCOUNT_SETUP = 30;
 
     protected BucketApiServiceImpl() {
 
@@ -160,7 +162,7 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
         ObjectStoreVO objectStoreVO = _objectStoreDao.findById(cmd.getObjectStoragePoolId());
         ObjectStoreEntity  objectStore = (ObjectStoreEntity)_dataStoreMgr.getDataStore(objectStoreVO.getId(), DataStoreRole.Object);
         try {
-            if(!objectStore.createUser(ownerId)) {
+            if (!withAccountLock(owner, "set up the account", ACQUIRE_GLOBAL_LOCK_TIMEOUT_FOR_ACCOUNT_SETUP, () -> objectStore.createUser(ownerId))) {
                 logger.error("Failed to create user in objectstore {}", objectStore);
                 return null;
             }
@@ -483,7 +485,7 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
                     + " does not support per-bucket credentials"
                     + (reason != null ? ": " + reason : ". Contact your platform administrator"));
         }
-        return withAccountStoreLock(account, objectStoreVO, "migrate the account", () -> objectStore.migrateAccountForBucketCredentials(account.getId()));
+        return withAccountLock(account, "migrate the account", ACQUIRE_GLOBAL_LOCK_TIMEOUT_FOR_COOPERATION, () -> objectStore.migrateAccountForBucketCredentials(account.getId()));
     }
 
     @Override
@@ -511,29 +513,41 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
         if (!legacyBuckets.isEmpty()) {
             throw new InvalidParameterValueException("Cannot rotate the account key yet: " + legacyBuckets.size() + " bucket(s) still use it (" + String.join(", ", legacyBuckets) + "). Move each of them to a per-bucket credential first");
         }
-        return withAccountStoreLock(account, objectStoreVO, "rotate the account key", () -> {
+        return withAccountLock(account, "rotate the account key", ACQUIRE_GLOBAL_LOCK_TIMEOUT_FOR_COOPERATION, () -> {
             objectStore.rotateAccountKey(account.getId());
             return true;
         });
     }
 
     /**
-     * Run an account-level object store operation under a lock covering that account on that
-     * store. Two of these running at once, whether from two API calls or two management servers,
-     * would each issue a key and then revoke the other's, leaving the account with a key nobody
-     * holds. Refusing the second is better than repairing that afterwards.
+     * Run an account-level object store operation under a lock covering that account. Two of these
+     * running at once, whether from two API calls or two management servers, would each issue a
+     * key and then revoke the other's, leaving the account with a key nobody holds. The lock spans
+     * all object stores because saving an account's details rewrites all of them, including the
+     * keys of the other stores.
      */
-    protected boolean withAccountStoreLock(Account account, ObjectStoreVO objectStore, String operation, Supplier<Boolean> work) {
-        GlobalLock lock = GlobalLock.getInternLock("ObjectStoreAccount-" + account.getId() + "-" + objectStore.getId());
-        if (!lock.lock(ACQUIRE_GLOBAL_LOCK_TIMEOUT_FOR_COOPERATION)) {
-            throw new CloudRuntimeException("Another object storage operation is already running for account "
-                    + account.getAccountName() + " on " + objectStore.getName() + "; unable to " + operation + " right now");
-        }
+    protected boolean withAccountLock(Account account, String operation, int timeoutSeconds, Supplier<Boolean> work) {
+        GlobalLock lock = acquireLock("ObjectStoreAccount-" + account.getId(), timeoutSeconds,
+                "Another object storage operation is already running for account " + account.getAccountName() + "; unable to " + operation + " right now");
         try {
             return work.get();
         } finally {
-            lock.unlock();
+            releaseLock(lock);
         }
+    }
+
+    private static GlobalLock acquireLock(String name, int timeoutSeconds, String busyMessage) {
+        GlobalLock lock = GlobalLock.getInternLock(name);
+        if (!lock.lock(timeoutSeconds)) {
+            lock.releaseRef();
+            throw new CloudRuntimeException(busyMessage);
+        }
+        return lock;
+    }
+
+    private static void releaseLock(GlobalLock lock) {
+        lock.unlock();
+        lock.releaseRef();
     }
 
     @Override
