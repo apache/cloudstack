@@ -73,8 +73,6 @@
 
     <bean id="cloudZonesStartupProcessor" class="com.cloud.hypervisor.CloudZonesStartupProcessor" />
 
-    <bean id="managementServerNode" class="org.apache.cloudstack.utils.identity.ManagementServerNode" />
-
     <bean id="ExternalIpAddressAllocator" class="com.cloud.network.ExternalIpAddressAllocator">
         <property name="name" value="Basic" />
     </bean>
