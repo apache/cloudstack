@@ -65,6 +65,7 @@ import org.apache.cloudstack.utils.identity.ManagementServerNode;
 import org.apache.cloudstack.utils.security.SSLUtils;
 import org.apache.commons.collections.CollectionUtils;
 
+import com.cloud.agent.Listener;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.CancelCommand;
 import com.cloud.agent.api.CancelJobCommand;
@@ -660,6 +661,11 @@ public class ClusteredAgentManagerImpl extends AgentManagerImpl implements Clust
                         final CancelCommand cancel = (CancelCommand) cmds[0];
                         logD(data, "Cancel request received");
                         agent.cancel(cancel.getSequence());
+                        final String owner = agent.forForward() ? findPeer(hostId) : null;
+                        if (owner != null) {
+                            // the command may have been forwarded to the current owner
+                            cancel(owner, hostId, cancel.getSequence(), cancel.getReason());
+                        }
                         final Long current = agent._currentSequence;
                         // if the request is the current request, always have to trigger sending next request in
                         // sequence,
@@ -1171,20 +1177,27 @@ public class ClusteredAgentManagerImpl extends AgentManagerImpl implements Clust
 
         if (success) {
 
-            // 1) Set transfer mode to false - so the agent can start processing requests normally
-            forwardAttache.setTransferMode(false);
+            // Get all transfer requests and route them to peer
+            try {
+                Request requestToTransfer = forwardAttache.getRequestToTransfer();
+                while (requestToTransfer != null) {
+                    logger.debug("Forwarding request {} held in transfer attache [id: {}, uuid: {}, name: {}] from the management server {} to {}",
+                            requestToTransfer.getSequence(), hostId, attache.getUuid(), attache.getName(), _nodeId, futureOwnerId);
+                    final Listener listener = forwardAttache.getListener(requestToTransfer.getSequence());
+                    if (requestToTransfer.executeInSequence() && listener instanceof SynchronousListener) {
+                        // a later cancellation must reach the new owner
+                        ((SynchronousListener)listener).setPeer(Long.toString(futureOwnerId));
+                    }
+                    final boolean routeResult = routeToPeer(Long.toString(futureOwnerId), requestToTransfer.getBytes());
+                    if (!routeResult) {
+                        logD(requestToTransfer.getBytes(), "Failed to route request to peer");
+                    }
 
-            // 2) Get all transfer requests and route them to peer
-            Request requestToTransfer = forwardAttache.getRequestToTransfer();
-            while (requestToTransfer != null) {
-                logger.debug("Forwarding request {} held in transfer attache [id: {}, uuid: {}, name: {}] from the management server {} to {}",
-                        requestToTransfer.getSequence(), hostId, attache.getUuid(), attache.getName(), _nodeId, futureOwnerId);
-                final boolean routeResult = routeToPeer(Long.toString(futureOwnerId), requestToTransfer.getBytes());
-                if (!routeResult) {
-                    logD(requestToTransfer.getBytes(), "Failed to route request to peer");
+                    requestToTransfer = forwardAttache.getRequestToTransfer();
                 }
-
-                requestToTransfer = forwardAttache.getRequestToTransfer();
+            } finally {
+                // if routing fails, later requests must not be held forever
+                forwardAttache.setTransferMode(false);
             }
 
             logger.debug("Management server {} completed agent [id: {}, uuid: {}, name: {}] rebalance to {}",

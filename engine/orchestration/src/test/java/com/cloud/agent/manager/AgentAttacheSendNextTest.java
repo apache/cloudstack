@@ -58,6 +58,43 @@ public class AgentAttacheSendNextTest {
         }
     }
 
+    private static Request request(long seq) {
+        Request request = Mockito.mock(Request.class);
+        Mockito.when(request.getSequence()).thenReturn(seq);
+        return request;
+    }
+
+    @Test
+    public void queuedCommandsAreSentInTheOrderTheyCameIn() {
+        // sequences of different management servers are unrelated, so the later command can have the lower one
+        TestAgentAttache attache = new TestAgentAttache(-1L);
+        attache._currentSequence = 1L;
+        attache.addRequest(request(200L));
+        attache.addRequest(request(100L));
+
+        attache.sendNext(1L);
+        Assert.assertEquals("the command that waited longest goes first", Long.valueOf(200L), attache.sentSeq);
+        attache.sendNext(200L);
+        Assert.assertEquals(Long.valueOf(100L), attache.sentSeq);
+    }
+
+    @Test
+    public void cancelledCommandIsTakenOutOfTheQueue() {
+        TestAgentAttache attache = new TestAgentAttache(-1L);
+        attache._currentSequence = 1L;
+        attache.addRequest(request(200L));
+        attache.addRequest(request(100L));
+        attache.addRequest(request(300L));
+
+        attache.cancel(100L);
+
+        Assert.assertEquals(2, attache._requests.size());
+        attache.sendNext(1L);
+        Assert.assertEquals(Long.valueOf(200L), attache.sentSeq);
+        attache.sendNext(200L);
+        Assert.assertEquals(Long.valueOf(300L), attache.sentSeq);
+    }
+
     @Test
     public void sendNextAdvancesPastAFailedCommandToTheNextQueued() {
         long failSeq = 100L;

@@ -18,8 +18,6 @@ package com.cloud.agent.manager;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
@@ -85,36 +83,6 @@ public abstract class AgentAttache {
 
     private static final ScheduledExecutorService s_listenerExecutor = Executors.newScheduledThreadPool(10, new NamedThreadFactory("ListenerTimer"));
     private static final Random s_rand = new Random(System.currentTimeMillis());
-
-    protected static final Comparator<Request> s_reqComparator = new Comparator<Request>() {
-        @Override
-        public int compare(final Request o1, final Request o2) {
-            long seq1 = o1.getSequence();
-            long seq2 = o2.getSequence();
-            if (seq1 < seq2) {
-                return -1;
-            } else if (seq1 > seq2) {
-                return 1;
-            } else {
-                return 0;
-            }
-        }
-    };
-
-    protected static final Comparator<Object> s_seqComparator = new Comparator<Object>() {
-        @Override
-        public int compare(final Object o1, final Object o2) {
-            long seq1 = ((Request)o1).getSequence();
-            long seq2 = (Long)o2;
-            if (seq1 < seq2) {
-                return -1;
-            } else if (seq1 > seq2) {
-                return 1;
-            } else {
-                return 0;
-            }
-        }
-    };
 
     protected static String LOG_SEQ_FORMATTED_STRING;
 
@@ -212,10 +180,10 @@ public abstract class AgentAttache {
         }
     }
 
+    /** Not sorted by sequence: each management server numbers its commands from its own random start. */
     protected synchronized void addRequest(final Request req) {
-        int index = findRequest(req);
-        assert (index < 0) : "How can we get index again? " + index + ":" + req.toString();
-        _requests.add(-index - 1, req);
+        assert findRequest(req.getSequence()) < 0 : "How can we get index again? " + req.toString();
+        _requests.add(req);
     }
 
     protected void cancel(final Request req) {
@@ -299,12 +267,15 @@ public abstract class AgentAttache {
         return new OperationCancelledException(req.getCommands(), _id, req.getSequence(), (System.currentTimeMillis() - started) / 1000, isActive, reason);
     }
 
-    protected synchronized int findRequest(final Request req) {
-        return Collections.binarySearch(_requests, req, s_reqComparator);
-    }
-
     protected synchronized int findRequest(final long seq) {
-        return Collections.binarySearch(_requests, seq, s_seqComparator);
+        int index = 0;
+        for (final Request request : _requests) {
+            if (request.getSequence() == seq) {
+                return index;
+            }
+            index++;
+        }
+        return -1;
     }
 
     protected void registerListener(final long seq, final Listener listener) {
@@ -416,6 +387,10 @@ public abstract class AgentAttache {
 
     public void cleanup(final Status state) {
         cancelAllCommands(state, true);
+        clearRequests();
+    }
+
+    protected synchronized void clearRequests() {
         _requests.clear();
     }
 
