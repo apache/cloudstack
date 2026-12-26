@@ -354,4 +354,24 @@ public class LinstorUtilTest {
                 .collect(Collectors.toList());
         Assert.assertEquals(names, Arrays.asList("nodeA::thinpool", "nodeB::thinpool", "nodeC::thinpool"));
     }
+
+    @Test
+    public void testSupportsCbt() throws ApiException {
+        DevelopersApi newCtrl = mock(DevelopersApi.class);
+        when(newCtrl.controllerVersion()).thenReturn(controllerVersion("1.30.0"));
+        Assert.assertTrue(LinstorUtil.supportsCbt(newCtrl));
+
+        DevelopersApi newerCtrl = mock(DevelopersApi.class);
+        when(newerCtrl.controllerVersion()).thenReturn(controllerVersion("1.31.2"));
+        Assert.assertTrue(LinstorUtil.supportsCbt(newerCtrl));
+
+        DevelopersApi oldCtrl = mock(DevelopersApi.class);
+        when(oldCtrl.controllerVersion()).thenReturn(controllerVersion("1.29.1"));
+        Assert.assertFalse(LinstorUtil.supportsCbt(oldCtrl));
+
+        DevelopersApi unreachable = mock(DevelopersApi.class);
+        when(unreachable.controllerVersion()).thenThrow(new ApiException(503, "unavailable"));
+        // an unreachable controller must not look like one without CBT
+        Assert.assertThrows(ApiException.class, () -> LinstorUtil.supportsCbt(unreachable));
+    }
 }
