@@ -3984,8 +3984,6 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
                 setDiskIoDriver(disk, getIoDriverForTheStorage(ioDriver));
 
-                // A bus set for the disk with the rootDiskController/dataDiskController VM details is used on every
-                // pool type; the choices based on the guest OS, the boot mode and the pool type only apply without it.
                 final DiskDef.DiskBus explicitDiskBus = getExplicitDiskBus(vmSpec, volume.getType(), isWindowsTemplate, isUefiEnabled);
 
                 if (pool.getType() == StoragePoolType.RBD) {

@@ -5906,8 +5906,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         if (!Boolean.parseBoolean(getVmDetailValue(sourceVmId, VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER))) {
             return false;
         }
-        // the source VM may have been deployed with another root disk controller than its template names
         String rootDiskController = parameters.getOrDefault(VmDetailConstants.ROOT_DISK_CONTROLLER, templateDetails.get(VmDetailConstants.ROOT_DISK_CONTROLLER));
+        // The disk is only known to boot from the root disk controller of the source VM, so the new VM must get the same one
         return StringUtils.equalsIgnoreCase(rootDiskController, getVmDetailValue(sourceVmId, VmDetailConstants.ROOT_DISK_CONTROLLER));
     }
 

@@ -2267,7 +2267,7 @@ public class UserVmManagerImplTest {
 
             Mockito.verify(userVmDao).findById(vmId);
             Mockito.verify(hostDao).findByIdIncludingRemoved(lastHostId);
-            // template 2 does not have the detail, so the VM loses it, before it gets the new root disk and template
+            // the new template does not have the detail, so the VM loses it before it gets the new root disk and template
             InOrder inOrder = Mockito.inOrder(vmInstanceDetailsDao, volumeMgr, vm);
             inOrder.verify(vmInstanceDetailsDao).removeDetail(vmId, HONOUR);
             inOrder.verify(volumeMgr).allocateDuplicateVolume(rootVol, null, newTemplateId);

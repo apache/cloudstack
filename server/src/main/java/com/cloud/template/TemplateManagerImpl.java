@@ -2428,7 +2428,8 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
                         }
                     }
                 }
-                // The disk of the template comes from the VM: honour its disk controller details only when the VM does
+                // KVM_HONOUR_DISK_CONTROLLER may have been copied above from the source template or the VM. Keep it only when the volume
+                // is the root disk of a VM that has it: only such a disk is known to boot from the disk controller the details name.
                 if (!isVmHonouringDiskController(volume)) {
                     details.remove(VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER);
                 }
