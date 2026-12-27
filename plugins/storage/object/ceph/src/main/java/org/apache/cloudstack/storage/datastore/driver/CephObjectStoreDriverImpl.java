@@ -52,7 +52,9 @@ import com.cloud.agent.api.to.BucketTO;
 import com.cloud.agent.api.to.DataStoreTO;
 import com.cloud.utils.crypt.DBEncryptionUtil;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.apache.cloudstack.storage.object.Bucket;
 import org.apache.cloudstack.storage.object.ObjectStore;
 import com.cloud.storage.BucketVO;
@@ -312,9 +314,7 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
             logger.debug("Setting private policy on bucket " + bucket.getName());
         }
         if (credentialUserName != null) {
-            String accountId = accountModeDetails(bucket.getAccountId(), storeId).get(CEPH_ACCOUNT_ID);
-            String principal = "arn:aws:iam::" + accountId + ":user/" + credentialUserName;
-            statements.add(statement(principal, new String[] {"s3:*"}, new String[] {bucketArn, bucketArn + "/*"}));
+            statements.add(credentialGrant(bucket, storeId, credentialUserName));
         }
         JsonObject document = new JsonObject();
         document.addProperty("Version", "2012-10-17");
@@ -326,6 +326,39 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
                 ? getS3Client(getStoreURL(storeId), bucket.getAccessKey(), bucket.getSecretKey())
                 : getS3Client(storeId, bucket.getAccountId());
         client.setBucketPolicy(new SetBucketPolicyRequest(bucket.getName(), document.toString()));
+    }
+
+    private JsonObject credentialGrant(BucketTO bucket, long storeId, String credentialUserName) {
+        String bucketArn = "arn:aws:s3:::" + bucket.getName();
+        String accountId = accountModeDetails(bucket.getAccountId(), storeId).get(CEPH_ACCOUNT_ID);
+        String principal = "arn:aws:iam::" + accountId + ":user/" + credentialUserName;
+        return statement(principal, new String[] {"s3:*"}, new String[] {bucketArn, bucketArn + "/*"});
+    }
+
+    /**
+     * The policy the bucket has on the gateway with the credential's grant added. The customer may
+     * have set statements of their own over S3, so everything already there is kept.
+     */
+    private String policyWithCredentialGrant(AmazonS3 client, BucketTO bucket, long storeId, String credentialUserName) {
+        String current = client.getBucketPolicy(new GetBucketPolicyRequest(bucket.getName())).getPolicyText();
+        JsonObject document = new JsonObject();
+        document.addProperty("Version", "2012-10-17");
+        if (current != null) {
+            document = JsonParser.parseString(current).getAsJsonObject();
+        }
+        JsonObject grant = credentialGrant(bucket, storeId, credentialUserName);
+        JsonArray statements = new JsonArray();
+        JsonElement existing = document.get("Statement");
+        if (existing != null && existing.isJsonArray()) {
+            statements = existing.getAsJsonArray();
+        } else if (existing != null) {
+            statements.add(existing);
+        }
+        if (!statements.contains(grant)) {
+            statements.add(grant);
+        }
+        document.add("Statement", statements);
+        return document.toString();
     }
 
     private static JsonObject statement(String principal, String[] actions, String[] resources) {
@@ -622,6 +655,9 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
     @Override
     public BucketCredentialTO createBucketCredential(BucketTO bucket, long storeId) {
         String userName = bucket.getUuid();
+        // read before anything is created, so a policy that cannot be read leaves the bucket as it was
+        AmazonS3 client = getS3Client(storeId, bucket.getAccountId());
+        String policy = policyWithCredentialGrant(client, bucket, storeId, userName);
         AmazonIdentityManagement iam = getIamClient(storeId, bucket.getAccountId());
         boolean created = false;
         try {
@@ -642,8 +678,7 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
         }
         AccessKey key = iam.createAccessKey(new CreateAccessKeyRequest(userName)).getAccessKey();
 
-        BucketVO bucketVO = _bucketDao.findByUuid(bucket.getUuid());
-        writeBucketPolicy(bucket, storeId, bucketVO != null ? bucketVO.getPolicy() : null, userName);
+        client.setBucketPolicy(new SetBucketPolicyRequest(bucket.getName(), policy));
         return new BucketCredentialTO(userName, Collections.singletonList(new BucketKeyTO(key.getAccessKeyId(), key.getSecretAccessKey())));
     }
 

@@ -33,6 +33,9 @@ import com.amazonaws.services.identitymanagement.model.ListUserPoliciesResult;
 import com.amazonaws.services.identitymanagement.model.NoSuchEntityException;
 import com.amazonaws.services.identitymanagement.model.PutUserPolicyRequest;
 import com.amazonaws.services.s3.AmazonS3;
+import com.amazonaws.services.s3.model.AmazonS3Exception;
+import com.amazonaws.services.s3.model.BucketPolicy;
+import com.amazonaws.services.s3.model.GetBucketPolicyRequest;
 import com.amazonaws.services.s3.model.SetBucketPolicyRequest;
 import com.cloud.agent.api.to.BucketCredentialTO;
 import com.cloud.agent.api.to.BucketKeyTO;
@@ -614,15 +617,62 @@ public class CephObjectStoreDriverImplTest {
     private void stubBucketPolicyWrite() {
         doReturn(rgwClient).when(cephObjectStoreDriverImpl).getS3Client(anyLong(), anyLong());
         when(accountDetailsDao.findDetails(anyLong())).thenReturn(accountModeDetails());
+        lenient().when(rgwClient.getBucketPolicy(any(GetBucketPolicyRequest.class))).thenReturn(new BucketPolicy());
+    }
+
+    private String policyAfterCreatingTheCredential(String policyOnGateway) {
+        doReturn(iam).when(cephObjectStoreDriverImpl).getIamClient(anyLong(), anyLong());
+        stubBucketPolicyWrite();
+        BucketPolicy current = new BucketPolicy();
+        current.setPolicyText(policyOnGateway);
+        when(rgwClient.getBucketPolicy(any(GetBucketPolicyRequest.class))).thenReturn(current);
+        when(iam.createAccessKey(any(CreateAccessKeyRequest.class))).thenReturn(new CreateAccessKeyResult().withAccessKey(new AccessKey().withAccessKeyId("AK1").withSecretAccessKey("SK1")));
+        cephObjectStoreDriverImpl.createBucketCredential(bucketTO, STORE_ID);
+        ArgumentCaptor<SetBucketPolicyRequest> written = ArgumentCaptor.forClass(SetBucketPolicyRequest.class);
+        verify(rgwClient).setBucketPolicy(written.capture());
+        return written.getValue().getPolicyText();
+    }
+
+    private static final String CUSTOMER_STATEMENT = "{\"Sid\":\"customer-deny\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"s3:DeleteObject\",\"Resource\":\"arn:aws:s3:::test-bucket/*\"}";
+    private static final String CREDENTIAL_GRANT = "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::" + RGW_ACCOUNT_ID + ":user/" + BUCKET_UUID
+            + "\"},\"Action\":[\"s3:*\"],\"Resource\":[\"arn:aws:s3:::test-bucket\",\"arn:aws:s3:::test-bucket/*\"]}";
+
+    @Test
+    public void testCreateBucketCredentialKeepsTheCustomersPolicy() {
+        assertEquals("{\"Version\":\"2012-10-17\",\"Id\":\"mine\",\"Statement\":[" + CUSTOMER_STATEMENT + "," + CREDENTIAL_GRANT + "]}",
+                policyAfterCreatingTheCredential("{\"Version\":\"2012-10-17\",\"Id\":\"mine\",\"Statement\":[" + CUSTOMER_STATEMENT + "]}"));
+    }
+
+    @Test
+    public void testCreateBucketCredentialKeepsASingleStatementPolicy() {
+        assertEquals("{\"Version\":\"2012-10-17\",\"Statement\":[" + CUSTOMER_STATEMENT + "," + CREDENTIAL_GRANT + "]}",
+                policyAfterCreatingTheCredential("{\"Version\":\"2012-10-17\",\"Statement\":" + CUSTOMER_STATEMENT + "}"));
+    }
+
+    @Test
+    public void testCreateBucketCredentialAddsItsGrantOnce() {
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[" + CREDENTIAL_GRANT + "]}";
+        assertEquals(policy, policyAfterCreatingTheCredential(policy));
+    }
+
+    @Test
+    public void testCreateBucketCredentialStopsWhenThePolicyCannotBeRead() {
+        lenient().doReturn(iam).when(cephObjectStoreDriverImpl).getIamClient(anyLong(), anyLong());
+        stubBucketPolicyWrite();
+        when(rgwClient.getBucketPolicy(any(GetBucketPolicyRequest.class))).thenThrow(new AmazonS3Exception("unavailable"));
+        try {
+            cephObjectStoreDriverImpl.createBucketCredential(bucketTO, STORE_ID);
+            fail("expected the failed read to propagate");
+        } catch (AmazonS3Exception expected) {
+            verify(iam, never()).createUser(any(CreateUserRequest.class));
+            verify(rgwClient, never()).setBucketPolicy(any(SetBucketPolicyRequest.class));
+        }
     }
 
     @Test
     public void testCreateBucketCredentialCreatesIamUserPolicyKeyAndBucketGrant() {
         doReturn(iam).when(cephObjectStoreDriverImpl).getIamClient(anyLong(), anyLong());
         stubBucketPolicyWrite();
-        BucketVO publicBucket = new BucketVO("test-bucket");
-        publicBucket.setPolicy("public");
-        when(bucketDao.findByUuid(BUCKET_UUID)).thenReturn(publicBucket);
         when(iam.createAccessKey(any(CreateAccessKeyRequest.class))).thenReturn(new CreateAccessKeyResult().withAccessKey(new AccessKey().withAccessKeyId("AK1").withSecretAccessKey("SK1")));
 
         BucketCredentialTO credential = cephObjectStoreDriverImpl.createBucketCredential(bucketTO, STORE_ID);
@@ -641,7 +691,7 @@ public class CephObjectStoreDriverImplTest {
         verify(rgwClient).setBucketPolicy(bucketPolicy.capture());
         String document = bucketPolicy.getValue().getPolicyText();
         assertTrue("grant for the IAM user", document.contains("arn:aws:iam::" + RGW_ACCOUNT_ID + ":user/" + BUCKET_UUID));
-        assertTrue("public statements preserved", document.contains("s3:GetObject") && document.contains("\"Principal\":\"*\""));
+        assertFalse("a bucket without a policy stays private", document.contains("\"Principal\":\"*\""));
     }
 
     @Test
