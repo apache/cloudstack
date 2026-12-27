@@ -441,9 +441,72 @@ public class CephObjectStoreDriverImplTest {
     @Test
     public void testMigrateAccountIsIdempotent() {
         when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(accountModeDetails());
+        stubRootUserOnGateway(true);
+        doReturn(rgwAdmin).when(cephObjectStoreDriverImpl).getRgwAdminClient(anyLong());
+        User rootUser = userWithKey("root-ak", "root-sk");
+        when(rgwAdmin.getUserInfo(ACCOUNT_UUID)).thenReturn(Optional.of(rootUser));
         assertTrue(cephObjectStoreDriverImpl.migrateAccountForBucketCredentials(ACCOUNT_ID, STORE_ID));
-        verify(cephObjectStoreDriverImpl, never()).getRgwAccountClient(anyLong());
+        verify(rgwAccountClient, never()).createAccount(anyString(), anyString());
+        verify(rgwAdmin, never()).createS3Credential(anyString());
         verify(accountDetailsDao, never()).update(anyLong(), any());
+    }
+
+    private Map<String, String> repairedDetails(User onGateway, User afterSetup) {
+        when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(accountModeDetails());
+        doReturn(true).when(cephObjectStoreDriverImpl).supportsBucketCredentials(STORE_ID);
+        doReturn(rgwAdmin).when(cephObjectStoreDriverImpl).getRgwAdminClient(anyLong());
+        doReturn(rgwAccountClient).when(cephObjectStoreDriverImpl).getRgwAccountClient(anyLong());
+        when(rgwAccountClient.createAccount(anyString(), eq(ACCOUNT_UUID))).thenReturn(new RgwAccountClient.RgwAccount(RGW_ACCOUNT_ID, ACCOUNT_UUID));
+        when(rgwAdmin.getUserInfo(ACCOUNT_UUID)).thenReturn(Optional.ofNullable(onGateway));
+        lenient().when(rgwAdmin.modifyUser(eq(ACCOUNT_UUID), any())).thenReturn(afterSetup);
+        lenient().when(rgwAdmin.createUser(eq(ACCOUNT_UUID), any())).thenReturn(afterSetup);
+
+        assertTrue(cephObjectStoreDriverImpl.migrateAccountForBucketCredentials(ACCOUNT_ID, STORE_ID));
+
+        ArgumentCaptor<Map<String, String>> written = ArgumentCaptor.forClass(Map.class);
+        verify(accountDetailsDao).update(eq(ACCOUNT_ID), written.capture());
+        return written.getValue();
+    }
+
+    @Test
+    public void testMigrateAccountReplacesALostRootKey() {
+        // the only key left was added by an operator, so it is not taken over
+        User rootUser = userWithKey("operator-ak", "operator-sk");
+        List<S3Credential> afterCreate = new ArrayList<>(rootUser.getS3Credentials());
+        afterCreate.addAll(userWithKey("new-ak", "new-sk").getS3Credentials());
+        when(rgwAdmin.createS3Credential(ACCOUNT_UUID)).thenReturn(afterCreate);
+
+        assertEquals("new-ak", repairedDetails(rootUser, rootUser).get(key(CephObjectStoreDriverImpl.CEPH_ROOT_ACCESS_KEY)));
+        verify(rgwAdmin, never()).removeS3Credential(anyString(), anyString());
+    }
+
+    @Test
+    public void testMigrateAccountRecreatesALostRootUser() {
+        User newUser = userWithKey("new-ak", "new-sk");
+        assertEquals("new-ak", repairedDetails(null, newUser).get(key(CephObjectStoreDriverImpl.CEPH_ROOT_ACCESS_KEY)));
+        verify(rgwAdmin).createUser(eq(ACCOUNT_UUID), any());
+    }
+
+    @Test
+    public void testMigrateAccountRestoresTheRootOfTheAccountAndKeepsItsKey() {
+        // the user and its key are there, but it is no account root
+        User plainUser = userWithKey("root-ak", "root-sk");
+        assertEquals("root-ak", repairedDetails(plainUser, plainUser).get(key(CephObjectStoreDriverImpl.CEPH_ROOT_ACCESS_KEY)));
+        verify(rgwAdmin).modifyUser(eq(ACCOUNT_UUID), any());
+        verify(rgwAdmin, never()).createS3Credential(anyString());
+    }
+
+    @Test
+    public void testMigrateAccountKeepsTheRecordWhileTheGatewayCannotAnswer() {
+        when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(accountModeDetails());
+        doReturn(rgwAdmin).when(cephObjectStoreDriverImpl).getRgwAdminClient(anyLong());
+        when(rgwAdmin.getUserInfo(ACCOUNT_UUID)).thenThrow(new RgwAdminException(503, "ServiceUnavailable"));
+        try {
+            cephObjectStoreDriverImpl.migrateAccountForBucketCredentials(ACCOUNT_ID, STORE_ID);
+            fail("expected the failed lookup to propagate");
+        } catch (CloudRuntimeException expected) {
+            verify(accountDetailsDao, never()).update(anyLong(), any());
+        }
     }
 
     @Test

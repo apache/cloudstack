@@ -503,10 +503,13 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
      * Create the RGW account for the CloudStack account and make its RGW user the account root.
      * An existing legacy user is adopted (its buckets move to the account, its keys keep working);
      * a missing one is created directly in the account. Idempotent; permanent on the backend.
+     * An account already recorded as migrated is set up again when the gateway has lost its root
+     * user or key.
      */
     @Override
     public boolean migrateAccountForBucketCredentials(long accountId, long storeId) {
-        if (accountModeDetails(accountId, storeId).containsKey(CEPH_ACCOUNT_ID)) {
+        Map<String, String> recorded = accountModeDetails(accountId, storeId);
+        if (recorded.containsKey(CEPH_ACCOUNT_ID) && isRecordedRootOnGateway(accountId, storeId, recorded)) {
             logger.debug("Account {} is already in Ceph RGW account mode on store {}", accountId, storeId);
             return true;
         }
@@ -543,7 +546,9 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
             throw new CloudRuntimeException("Unable to set up the Ceph RGW root user for account " + account.getAccountName() + ": " + e.getMessage(), e);
         }
 
-        S3Credential rootKey = findIssuedKey(rootUser.getS3Credentials(), accountId, storeId);
+        S3Credential rootKey = adopted && recorded.containsKey(CEPH_ACCOUNT_ID)
+                ? findOrReplaceRootKey(rgwAdmin, rootUser, uid, recorded.get(CEPH_ROOT_ACCESS_KEY))
+                : findIssuedKey(rootUser.getS3Credentials(), accountId, storeId);
         Map<String, String> newDetails = new HashMap<>();
         newDetails.put(CEPH_ACCOUNT_ID, rgwAccount.getId());
         newDetails.put(CEPH_ROOT_ACCESS_KEY, rootKey.getAccessKey());
@@ -553,6 +558,44 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
         }
         persistAccountModeDetails(accountId, storeId, newDetails);
         return true;
+    }
+
+    private boolean isRecordedRootOnGateway(long accountId, long storeId, Map<String, String> recorded) {
+        String uid = _accountDao.findById(accountId).getUuid();
+        try {
+            Optional<User> user = getRgwAdminClient(storeId).getUserInfo(uid);
+            S3Credential rootKey = user.isPresent() ? findKey(user.get().getS3Credentials(), recorded.get(CEPH_ROOT_ACCESS_KEY)) : null;
+            return rootKey != null && rootKey.getSecretKey().equals(DBEncryptionUtil.decrypt(recorded.get(CEPH_ROOT_SECRET_KEY)))
+                    && getRgwAccountClient(storeId).isAccountRootUser(uid);
+        } catch (RgwAdminException e) {
+            throw new CloudRuntimeException("Unable to read RGW user " + uid + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * The recorded root key, or a new one when the gateway has lost it. Any other key on the user
+     * was not issued by CloudStack, so it is left alone and not used.
+     */
+    private S3Credential findOrReplaceRootKey(RgwAdmin rgwAdmin, User rootUser, String uid, String recordedKey) {
+        S3Credential rootKey = findKey(rootUser.getS3Credentials(), recordedKey);
+        if (rootKey != null) {
+            return rootKey;
+        }
+        logger.warn("Ceph RGW root user {} no longer has the key {} recorded for it; issuing a new one", uid, recordedKey);
+        try {
+            for (S3Credential credential : rgwAdmin.createS3Credential(uid)) {
+                if (findKey(rootUser.getS3Credentials(), credential.getAccessKey()) == null) {
+                    return credential;
+                }
+            }
+        } catch (RgwAdminException e) {
+            throw new CloudRuntimeException("Unable to issue a key for RGW user " + uid + ": " + e.getMessage(), e);
+        }
+        throw new CloudRuntimeException("Ceph RGW returned no new key for user " + uid);
+    }
+
+    private static S3Credential findKey(List<S3Credential> credentials, String accessKey) {
+        return credentials.stream().filter(credential -> credential.getAccessKey().equals(accessKey)).findFirst().orElse(null);
     }
 
     /**
@@ -568,10 +611,9 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
             issuedKeys.add(bucket.getAccessKey());
         }
         for (String issuedKey : issuedKeys) {
-            for (S3Credential credential : credentials) {
-                if (credential.getAccessKey().equals(issuedKey)) {
-                    return credential;
-                }
+            S3Credential credential = findKey(credentials, issuedKey);
+            if (credential != null) {
+                return credential;
             }
         }
         return credentials.get(0);
