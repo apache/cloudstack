@@ -789,9 +789,12 @@ public class RabbitMQEventBus extends ManagerBase implements EventBus {
         public void run() {
             try {
                 super.run();
-            } catch (Throwable t) {
+            } catch (Exception e) {
                 // the executor would never run the task again if it ended with an exception
-                logger.error("Failed to reconnect to AMQP server or to send buffered events", t);
+                logger.error("Failed to reconnect to AMQP server or to send buffered events, will retry", e);
+            } catch (Error e) {
+                logger.fatal("Reconnecting to AMQP server and sending buffered events stopped until the management server is restarted", e);
+                throw e;
             }
         }
 
