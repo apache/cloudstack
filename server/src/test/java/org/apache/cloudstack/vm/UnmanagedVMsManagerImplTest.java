@@ -1633,7 +1633,6 @@ public class UnmanagedVMsManagerImplTest {
     @Test(expected = CloudRuntimeException.class)
     public void testResolveImplicitConversionStoragePoolIdFailsWhenMultiplePoolsFound() {
         ClusterVO cluster = getClusterForTests();
-        when(cluster.getName()).thenReturn("cluster-1");
         StoragePoolVO firstStoragePool = mock(StoragePoolVO.class);
         StoragePoolVO secondStoragePool = mock(StoragePoolVO.class);
         when(primaryDataStoreDao.findClusterWideStoragePoolsByHypervisorAndPoolType(cluster.getId(),
@@ -1661,7 +1660,7 @@ public class UnmanagedVMsManagerImplTest {
         CloudRuntimeException exception = Assert.assertThrows(CloudRuntimeException.class,
                 () -> unmanagedVMsManager.resolveImplicitConversionStoragePoolId(cluster, null, true, true));
 
-        Assert.assertTrue(exception.getMessage().contains("Please provide convertinstancepoolid"));
+        Assert.assertEquals("vm.import.convert.force.pool.multiple.suitable", exception.getMessageKey());
     }
 
     @Test
@@ -1679,7 +1678,7 @@ public class UnmanagedVMsManagerImplTest {
         CloudRuntimeException exception = Assert.assertThrows(CloudRuntimeException.class,
                 () -> unmanagedVMsManager.resolveImplicitConversionStoragePoolId(cluster, null, true, true));
 
-        Assert.assertTrue(exception.getMessage().contains("Please provide convertinstancepoolid"));
+        Assert.assertEquals("vm.import.convert.force.pool.multiple.suitable", exception.getMessageKey());
     }
 
     @Test
@@ -1689,7 +1688,7 @@ public class UnmanagedVMsManagerImplTest {
         CloudRuntimeException exception = Assert.assertThrows(CloudRuntimeException.class,
                 () -> unmanagedVMsManager.resolveImplicitConversionStoragePoolId(cluster, null, true, true));
 
-        Assert.assertTrue(exception.getMessage().contains("no suitable primary storage pool"));
+        Assert.assertEquals("vm.import.convert.force.pool.none.suitable", exception.getMessageKey());
     }
 
     @Test
@@ -1745,7 +1744,7 @@ public class UnmanagedVMsManagerImplTest {
         CloudRuntimeException exception = Assert.assertThrows(CloudRuntimeException.class,
                 () -> unmanagedVMsManager.resolveImplicitConversionStoragePoolId(cluster, null, true, false));
 
-        Assert.assertTrue(exception.getMessage().contains("no suitable primary storage pool"));
+        Assert.assertEquals("vm.import.convert.force.pool.none.suitable", exception.getMessageKey());
     }
 
     @Test
