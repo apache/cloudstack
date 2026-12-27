@@ -1814,7 +1814,7 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
             }
             // delete all files in the directory
             String lPath = absoluteSnapshotPath + "/*";
-            String result = deleteLocalFile(lPath);
+            String result = deleteFilesInDirectory(snapshotDir, "");
             if (result != null) {
                 String errMsg = "Failed to delete all Snapshots " + lPath + " , err=" + result;
                 logger.warn(errMsg);
@@ -2099,7 +2099,7 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
             }
             // delete snapshot in the directory if exists
             String lPath = absoluteSnapshotDirPath + "/*" + snapshotFile.getName() + "*";
-            String snapshotDeleteResult = deleteLocalFile(lPath);
+            String snapshotDeleteResult = deleteFilesInDirectory(snapshotDir, snapshotFile.getName());
             String checkpointDeleteResult = null;
             if (obj instanceof SnapshotObjectTO) {
                 checkpointDeleteResult = deleteCheckpointIfExists(obj, parent);
@@ -2337,10 +2337,33 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
 
     }
 
-    private String deleteLocalFile(String fullPath) {
-        Script command = new Script("/bin/bash", logger);
-        command.add("-c");
-        command.add("rm -rf " + fullPath);
+    /**
+     * Deletes the files in the directory whose name contains the given text. Hidden files are skipped.
+     *
+     * @return an error message or <code>null</code> on success.
+     */
+    protected String deleteFilesInDirectory(File directory, String text) {
+        File[] files = directory.listFiles((dir, name) -> !name.startsWith(".") && name.contains(text));
+        if (files == null) {
+            String errMsg = "Failed to list files in directory " + directory;
+            logger.warn(errMsg);
+            return errMsg;
+        }
+        String result = null;
+        for (File file : files) {
+            String fileResult = deleteLocalFile(file.getPath());
+            if (fileResult != null) {
+                result = fileResult;
+            }
+        }
+        return result;
+    }
+
+    protected String deleteLocalFile(String fullPath) {
+        // The path can contain user input such as the snapshot name, so it must not go through a shell.
+        Script command = new Script("rm", logger);
+        command.add("-rf");
+        command.add(fullPath);
         String result = command.execute();
         if (result != null) {
             String errMsg = "Failed to delete file " + fullPath + ", err=" + result;
