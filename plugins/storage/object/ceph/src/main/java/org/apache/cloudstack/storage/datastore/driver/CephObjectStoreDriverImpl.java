@@ -534,7 +534,6 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
                 adopted = true;
             } else {
                 logger.info("Creating Ceph RGW root user {} in account {}", uid, rgwAccount.getId());
-                userParams.put("display-name", account.getAccountName());
                 rootUser = rgwAdmin.createUser(uid, userParams);
             }
             if (rootUser == null || rootUser.getS3Credentials() == null || rootUser.getS3Credentials().isEmpty()) {

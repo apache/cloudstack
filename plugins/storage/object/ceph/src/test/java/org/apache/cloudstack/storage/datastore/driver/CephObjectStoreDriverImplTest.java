@@ -358,6 +358,8 @@ public class CephObjectStoreDriverImplTest {
         verify(rgwAdmin).createUser(eq(ACCOUNT_UUID), userParams.capture());
         assertEquals(RGW_ACCOUNT_ID, userParams.getValue().get("account-id"));
         assertEquals("true", userParams.getValue().get("account-root"));
+        // the gateway refuses the request when the name holds a space
+        assertFalse(userParams.getValue().containsValue("tenant"));
         verify(rgwAdmin, never()).modifyUser(anyString(), any());
         ArgumentCaptor<Map<String, String>> details = ArgumentCaptor.forClass(Map.class);
         verify(accountDetailsDao).update(eq(ACCOUNT_ID), details.capture());
