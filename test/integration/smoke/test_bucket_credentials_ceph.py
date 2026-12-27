@@ -28,7 +28,7 @@ from marvin.lib.base import (Account,
                              Domain,
                              ObjectStoragePool,
                              Project)
-from marvin.cloudstackAPI import updateAccount
+from marvin.cloudstackAPI import createAccount, updateAccount
 from nose.plugins.attrib import attr
 
 # Import System Modules
@@ -682,7 +682,7 @@ class PerBucketCredentialScenarios:
 
     @attr(tags=["advanced", "smoke"], required_hardware="false")
     def test_16_object_store_details_are_reserved(self):
-        """updateAccount leaves the details CloudStack keeps for an object store alone"""
+        """The details CloudStack keeps for an object store cannot be set through the API"""
         account = self.create_account()
         bucket = self.create_bucket(account)
         store_id = self.dbclient.execute("select id from object_store where uuid = '%s'" % self.store.id)[0][0]
@@ -694,11 +694,18 @@ class PerBucketCredentialScenarios:
         bucket.rotate_key(self.apiclient)
 
         cmd.networkdomain = "two.example.com"
-        cmd.accountdetails = [{"objectstore-%s-root-accesskey" % store_id: "changed"}]
-        try:
-            self.apiclient.updateAccount(cmd)
-        except Exception as e:
-            self.debug("updateAccount was refused: %s" % e)
+        for name in ("objectstore-%s-root-accesskey", "OBJECTSTORE-%s-root-accesskey"):
+            cmd.accountdetails = [{name % store_id: "changed"}]
+            self.assertRefused("cannot be set", self.apiclient.updateAccount, cmd)
+
+        cmd = createAccount.createAccountCmd()
+        cmd.username = cmd.firstname = cmd.lastname = "reserved-%s" % uuid.uuid4().hex[:8]
+        cmd.password = "password"
+        cmd.email = "reserved@example.com"
+        cmd.accounttype = 0
+        cmd.accountdetails = [{"objectstore-%s-account-id" % store_id: "changed"}]
+        self.assertRefused("cannot be set", self.apiclient.createAccount, cmd)
+
         bucket.rotate_key(self.apiclient, keyslot=1)
         self.assertFullAccess(self.s3(self.read_bucket(bucket)), bucket)
 

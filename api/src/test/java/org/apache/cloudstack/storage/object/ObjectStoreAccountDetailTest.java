@@ -35,6 +35,7 @@ public class ObjectStoreAccountDetailTest {
     public void testInternalDetailsAreRecognised() {
         assertTrue(ObjectStore.isInternalAccountDetail(ObjectStore.accountDetailKey(1L, "root-secretkey")));
         assertTrue(ObjectStore.isInternalAccountDetail(ObjectStore.accountDetailKey(1L, "account-id")));
+        assertTrue(ObjectStore.isInternalAccountDetail("OBJECTSTORE-1-account-id"));
     }
 
     @Test

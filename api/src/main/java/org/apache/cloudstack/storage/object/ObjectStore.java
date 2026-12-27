@@ -18,6 +18,7 @@ package org.apache.cloudstack.storage.object;
 
 import org.apache.cloudstack.api.Identity;
 import org.apache.cloudstack.api.InternalIdentity;
+import org.apache.commons.lang3.StringUtils;
 
 public interface ObjectStore extends Identity, InternalIdentity {
 
@@ -38,9 +39,12 @@ public interface ObjectStore extends Identity, InternalIdentity {
         return accountDetailPrefix(storeId) + name;
     }
 
-    /** Whether an account detail key holds an object store credential CloudStack keeps internally. */
+    /**
+     * Whether an account detail key holds an object store credential CloudStack keeps internally.
+     * The database compares keys without regard to case, so this does too.
+     */
     static boolean isInternalAccountDetail(String key) {
-        return key != null && key.startsWith(ACCOUNT_DETAIL_PREFIX);
+        return StringUtils.startsWithIgnoreCase(key, ACCOUNT_DETAIL_PREFIX);
     }
 
     /**
