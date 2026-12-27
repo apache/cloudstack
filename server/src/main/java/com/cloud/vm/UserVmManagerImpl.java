@@ -163,7 +163,7 @@ import org.apache.cloudstack.reservation.dao.ReservationDao;
 import org.apache.cloudstack.resourcelimit.Reserver;
 import org.apache.cloudstack.snapshot.SnapshotHelper;
 import org.apache.cloudstack.storage.command.DeleteCommand;
-import org.apache.cloudstack.storage.command.DettachCommand;
+import org.apache.cloudstack.storage.command.DetachCommand;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.storage.datastore.db.TemplateDataStoreDao;
@@ -4728,7 +4728,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         Map<String, Map<Integer, String>> dhcpOptionMap, Map<Long, DiskOffering> datadiskTemplateToDiskOfferringMap,
         Map<String, String> userVmOVFPropertiesMap, boolean dynamicScalingEnabled, String vmType, VMTemplateVO template,
         HypervisorType hypervisorType, long accountId, ServiceOfferingVO offering, boolean isIso,
-        Long rootDiskOfferingId, Long rootDiskKmsKeyId, long volumesSize, Volume volume, Snapshot snapshot) throws ResourceAllocationException {
+        Long rootDiskOfferingId, Long rootDiskKmsKeyId, long volumesSize, Volume volume, Snapshot snapshot) throws ResourceAllocationException, InsufficientCapacityException {
         if (!VirtualMachineManager.ResourceCountRunningVMsonly.value() && !(VALIDATION_VM.equals(vmType) && !EnforceResourceLimitOnValidationVm.valueIn(accountId))) {
             List<String> resourceLimitHostTags = resourceLimitService.getResourceLimitHostTags(offering, template);
             try (CheckedReservation vmReservation = new CheckedReservation(owner, ResourceType.user_vm, resourceLimitHostTags, 1l, reservationDao, resourceLimitService);
@@ -4738,7 +4738,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                          new CheckedReservation(owner, ResourceType.gpu, resourceLimitHostTags, Long.valueOf(offering.getGpuCount()), reservationDao, resourceLimitService) : null;
             ) {
                 return getUncheckedUserVmResource(zone, hostName, displayName, owner, diskOfferingId, diskSize, dataDiskInfoList, networkList, securityGroupIdList, group, httpmethod, userData, userDataId, userDataDetails, sshKeyPairs, caller, requestedIps, defaultIps, isDisplayVm, keyboard, affinityGroupIdList, customParameters, customId, dhcpOptionMap, datadiskTemplateToDiskOfferringMap, userVmOVFPropertiesMap, dynamicScalingEnabled, vmType, template, hypervisorType, accountId, offering, isIso, rootDiskOfferingId, rootDiskKmsKeyId, volumesSize, volume, snapshot);
-            } catch (ResourceAllocationException | CloudRuntimeException  e) {
+            } catch (ResourceAllocationException | InsufficientCapacityException | CloudRuntimeException e) {
                 throw e;
             } catch (Exception e) {
                 logger.error("error during resource reservation and allocation", e);
@@ -4800,7 +4800,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         Map<String, Map<Integer, String>> dhcpOptionMap, Map<Long, DiskOffering> datadiskTemplateToDiskOfferringMap,
         Map<String, String> userVmOVFPropertiesMap, boolean dynamicScalingEnabled, String vmType, VMTemplateVO template,
         HypervisorType hypervisorType, long accountId, ServiceOfferingVO offering, boolean isIso,
-        Long rootDiskOfferingId, Long rootDiskKmsKeyId, long volumesSize, Volume volume, Snapshot snapshot) throws ResourceAllocationException {
+        Long rootDiskOfferingId, Long rootDiskKmsKeyId, long volumesSize, Volume volume, Snapshot snapshot) throws ResourceAllocationException, InsufficientCapacityException {
         List<Reserver> checkedReservations = new ArrayList<>();
 
 
@@ -5081,7 +5081,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
             assignInstanceToGroup(group, id);
             return vm;
-        } catch (ResourceAllocationException | CloudRuntimeException e) {
+        } catch (ResourceAllocationException | InsufficientCapacityException | CloudRuntimeException e) {
             throw e;
         } catch (Exception e) {
             logger.error("error during resource reservation and allocation", e);
@@ -8610,7 +8610,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         validateIfVolumesHaveNoSnapshots(volumes);
 
         final ServiceOfferingVO offering = serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId());
-        VirtualMachineTemplate template = _templateDao.findByIdIncludingRemoved(vm.getTemplateId());
+        VMTemplateVO template = _templateDao.findByIdIncludingRemoved(vm.getTemplateId());
 
         validateIfNewOwnerHasAccessToTemplate(vm, newAccount, template);
 
@@ -8753,11 +8753,16 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         return VirtualMachineManager.ResourceCountRunningVMsonly.value();
     }
 
-    protected void validateIfNewOwnerHasAccessToTemplate(UserVmVO vm, Account newAccount, VirtualMachineTemplate template) {
+    protected void validateIfNewOwnerHasAccessToTemplate(UserVmVO vm, Account newAccount, VMTemplateVO template) {
         logger.trace("Validating if new owner [{}] has access to the template specified for VM [{}].", newAccount, vm);
 
         if (template == null) {
             throw Exceptions.invalidParameterValueException("vm.assign.template.not.found", Map.of("instance", vm));
+        }
+
+        if (template.getRemoved() != null) {
+            logger.debug("Template [{}] of VM [{}] has been removed; there is no template access left to verify for the new owner [{}].", template.getUuid(), vm, newAccount);
+            return;
         }
 
         logger.debug("Verifying if new owner [{}] has access to the template [{}].", newAccount, template.getUuid());
@@ -9981,9 +9986,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
                     // it's OK in this case to send a detach command to the host for a root volume as this
                     // will simply lead to the SR that supports the root volume being removed
-                    cmd = new DettachCommand(disk, vm.getInstanceName());
+                    cmd = new DetachCommand(disk, vm.getInstanceName());
 
-                    DettachCommand detachCommand = (DettachCommand)cmd;
+                    DetachCommand detachCommand = (DetachCommand)cmd;
 
                     detachCommand.setManaged(true);
 
