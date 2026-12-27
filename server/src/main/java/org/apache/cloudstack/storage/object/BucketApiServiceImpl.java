@@ -295,8 +295,10 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
                      Resource.ResourceType.object_storage, bucket.getId(), null,
                      -1*(ObjectUtils.defaultIfNull(bucket.getQuota(), 0) * Resource.ResourceType.bytesToGiB), reservationDao, resourceLimitManager)) {
             BucketTO bucketTO = toBucketTO(bucket);
+            // credential first: if that fails the bucket still holds its name, so no other account
+            // can take it before the delete is retried
+            removeBucketCredential(objectStore, bucket, bucketTO, true);
             if (objectStore.deleteBucket(bucketTO)) {
-                removeBucketCredential(objectStore, bucket, bucketTO, true);
                 resourceLimitManager.decrementResourceCount(bucket.getAccountId(), Resource.ResourceType.bucket);
                 if (bucket.getQuota() != null) {
                     resourceLimitManager.decrementResourceCount(bucket.getAccountId(), Resource.ResourceType.object_storage, (bucket.getQuota() * Resource.ResourceType.bytesToGiB));

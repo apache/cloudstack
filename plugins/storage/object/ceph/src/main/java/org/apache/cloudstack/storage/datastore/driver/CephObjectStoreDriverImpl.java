@@ -233,6 +233,12 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
         RgwAdmin rgwAdmin = getRgwAdminClient(storeId);
 
         try {
+            Optional<BucketInfo> bucketInfo = rgwAdmin.getBucketInfo(bucket.getName());
+            if (bucketInfo.isPresent() && !isOwnedByAccount(bucketInfo.get(), bucket.getAccountId(), storeId)) {
+                logger.warn("Bucket {} now belongs to {} in Ceph RGW, not to account {}; leaving it alone and treating removal as done",
+                        bucket.getName(), bucketInfo.get().getOwner(), bucket.getAccountId());
+                return true;
+            }
             rgwAdmin.removeBucket(bucket.getName());
         } catch (RgwAdminException e) {
             if (e.status() == 404) {
@@ -244,6 +250,17 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
             throw new CloudRuntimeException(e);
         }
         return true;
+    }
+
+    /**
+     * The gateway removes a bucket by name, with everything in it. Once an account's bucket is gone
+     * another account can take its name, so the owner decides whether it is still the same bucket:
+     * the account's RGW user, or its RGW account after a migration.
+     */
+    private boolean isOwnedByAccount(BucketInfo bucketInfo, long accountId, long storeId) {
+        String uid = _accountDao.findByIdIncludingRemoved(accountId).getUuid();
+        String rgwAccountId = accountModeDetails(accountId, storeId).getOrDefault(CEPH_ACCOUNT_ID, RgwAccountClient.accountIdFor(uid));
+        return uid.equals(bucketInfo.getOwner()) || rgwAccountId.equals(bucketInfo.getOwner());
     }
 
     @Override

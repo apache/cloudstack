@@ -60,6 +60,7 @@ import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.twonote.rgwadmin4j.RgwAdmin;
 import org.twonote.rgwadmin4j.impl.RgwAdminException;
+import org.twonote.rgwadmin4j.model.BucketInfo;
 import org.twonote.rgwadmin4j.model.S3Credential;
 import org.twonote.rgwadmin4j.model.User;
 
@@ -198,6 +199,44 @@ public class CephObjectStoreDriverImplTest {
         boolean success = cephObjectStoreDriverImpl.deleteBucket(bucket, 1L);
         assertTrue(success);
         verify(rgwAdmin, times(1)).removeBucket(anyString());
+    }
+
+    private void deleteBucketOwnedBy(String owner, Map<String, String> details) {
+        BucketInfo bucketInfo = mock(BucketInfo.class);
+        when(bucketInfo.getOwner()).thenReturn(owner);
+        when(rgwAdmin.getBucketInfo("test-bucket")).thenReturn(Optional.of(bucketInfo));
+        when(accountDao.findByIdIncludingRemoved(anyLong())).thenReturn(account);
+        when(accountDetailsDao.findDetails(anyLong())).thenReturn(details);
+        doReturn(rgwAdmin).when(cephObjectStoreDriverImpl).getRgwAdminClient(anyLong());
+        assertTrue(cephObjectStoreDriverImpl.deleteBucket(bucketTO, STORE_ID));
+    }
+
+    @Test
+    public void testDeleteBucketLeavesABucketOfAnotherAccountAlone() {
+        deleteBucketOwnedBy("another-account-uuid", legacyDetails());
+        deleteBucketOwnedBy("RGW99999999999999999", accountModeDetails());
+        verify(rgwAdmin, never()).removeBucket(anyString());
+    }
+
+    @Test
+    public void testDeleteBucketRemovesTheAccountsOwnBucket() {
+        deleteBucketOwnedBy(ACCOUNT_UUID, legacyDetails());
+        deleteBucketOwnedBy(RGW_ACCOUNT_ID, accountModeDetails());
+        // migrated on the gateway but not recorded yet
+        deleteBucketOwnedBy(RgwAccountClient.accountIdFor(ACCOUNT_UUID), legacyDetails());
+        verify(rgwAdmin, times(3)).removeBucket("test-bucket");
+    }
+
+    @Test
+    public void testDeleteBucketStopsWhenTheOwnerCannotBeRead() {
+        doReturn(rgwAdmin).when(cephObjectStoreDriverImpl).getRgwAdminClient(anyLong());
+        when(rgwAdmin.getBucketInfo(anyString())).thenThrow(new RgwAdminException(503, "ServiceUnavailable"));
+        try {
+            cephObjectStoreDriverImpl.deleteBucket(bucketTO, STORE_ID);
+            fail("expected the failed lookup to propagate");
+        } catch (CloudRuntimeException expected) {
+            verify(rgwAdmin, never()).removeBucket(anyString());
+        }
     }
 
     @Test

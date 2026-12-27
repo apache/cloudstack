@@ -426,10 +426,27 @@ public class BucketApiServiceImplTest {
 
         bucketApiService.deleteBucket(BUCKET_ID, null);
 
-        Mockito.verify(objectStore).deleteBucketCredential(any(BucketTO.class));
+        org.mockito.InOrder order = Mockito.inOrder(objectStore);
+        order.verify(objectStore).deleteBucketCredential(any(BucketTO.class));
+        order.verify(objectStore).deleteBucket(any(BucketTO.class));
         Mockito.verify(bucketCredentialKeyDao).expunge(1L);
         Mockito.verify(bucketCredentialDao).expunge(CREDENTIAL_ID);
         Mockito.verify(bucketDao).remove(BUCKET_ID);
+    }
+
+    @Test
+    public void testDeleteBucketKeepsTheBucketWhenItsCredentialCannotBeRemoved() {
+        BucketVO bucket = dedicatedBucket();
+        Mockito.when(accountManager.getAccount(ACCOUNT_ID)).thenReturn(mock(AccountVO.class));
+        ObjectStoreEntity objectStore = objectStoreFor(bucket);
+        credentialFor(bucket);
+        Mockito.when(objectStore.deleteBucketCredential(any(BucketTO.class))).thenThrow(new CloudRuntimeException("gateway down"));
+
+        Assert.assertThrows(CloudRuntimeException.class, () -> bucketApiService.deleteBucket(BUCKET_ID, null));
+
+        Mockito.verify(objectStore, Mockito.never()).deleteBucket(any(BucketTO.class));
+        Mockito.verify(bucketCredentialDao, Mockito.never()).expunge(Mockito.anyLong());
+        Mockito.verify(bucketDao, Mockito.never()).remove(Mockito.anyLong());
     }
 
     @Test
