@@ -268,6 +268,8 @@
     "vm.import.convert.command.send.failed": "Could not send the convert instance command to host {{host}}: {{error}}.",
     "vm.import.convert.data.disk.offering.not.found": "Cannot find disk offering with ID {{id}}.",
     "vm.import.convert.data.disk.storage.pool.not.found": "Cannot find suitable storage pool for disk offering {{diskOffering}}.",
+    "vm.import.convert.force.pool.multiple.suitable": "The parameter forceconverttopool is set to true, but multiple suitable primary storage pools were found in cluster {{cluster}}. Please provide convertinstancepoolid.",
+    "vm.import.convert.force.pool.none.suitable": "The parameter forceconverttopool is set to true, but no suitable primary storage pool was found in cluster {{cluster}}.",
     "vm.import.convert.force.pool.required": "The parameter forceconverttopool is set to true, but a primary storage pool has not been provided for conversion.",
     "vm.import.convert.host.invalid.state": "Cannot perform the conversion on host {{host}} as the host is in {{state}} state.",
     "vm.import.convert.host.linstor.pool.not.accessible": "Cannot perform the direct Linstor VDDK import on host {{host}} as it does not have access to {{storagePool}}. The host must be a LINSTOR satellite connected to the pool.",
