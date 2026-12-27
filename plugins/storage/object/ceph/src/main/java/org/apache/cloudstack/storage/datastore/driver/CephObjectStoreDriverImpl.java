@@ -162,9 +162,25 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
 
     protected static final String BUCKET_POLICY_NAME = "cloudstack-bucket-access";
     private static final long ACCOUNT_SUPPORT_CACHE_MILLIS = 5 * 60 * 1000L;
+    private static final long GATEWAY_UNREACHABLE_CACHE_MILLIS = 30 * 1000L;
 
-    private final Map<Long, long[]> accountSupportCache = new ConcurrentHashMap<>();
-    private final Map<Long, String[]> unsupportedReasonCache = new ConcurrentHashMap<>();
+    private final Map<Long, AccountSupport> accountSupportCache = new ConcurrentHashMap<>();
+
+    /** What a gateway last said about RGW accounts, or that it could not be asked. */
+    private static class AccountSupport {
+        private final boolean reachable;
+        private final String unsupportedReason;
+        private final long checkedAt = System.currentTimeMillis();
+
+        AccountSupport(boolean reachable, String unsupportedReason) {
+            this.reachable = reachable;
+            this.unsupportedReason = unsupportedReason;
+        }
+
+        boolean isCurrent() {
+            return System.currentTimeMillis() - checkedAt < (reachable ? ACCOUNT_SUPPORT_CACHE_MILLIS : GATEWAY_UNREACHABLE_CACHE_MILLIS);
+        }
+    }
 
     @Override
     public DataStoreTO getStoreTO(DataStore store) {
@@ -362,10 +378,26 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
         if (_accountDetailsDao.findDetails(accountId).containsKey(CEPH_ACCESS_KEY)) {
             return ensureLegacyUser(accountId, storeId);
         }
-        if (BucketApiService.PerBucketCredentials.value() && supportsBucketCredentials(storeId) && !hasLegacyUser(accountId, storeId)) {
+        if (BucketApiService.PerBucketCredentials.value() && canSetUpRgwAccount(storeId) && !hasLegacyUser(accountId, storeId)) {
             return migrateAccountForBucketCredentials(accountId, storeId);
         }
         return ensureLegacyUser(accountId, storeId);
+    }
+
+    /**
+     * Whether a new account can be set up as an RGW account. The choice is lasting, so a gateway
+     * that cannot be reached is asked again, and fails the setup when it still gives no answer.
+     */
+    private boolean canSetUpRgwAccount(long storeId) {
+        accountSupportCache.computeIfPresent(storeId, (id, last) -> last.reachable ? last : null);
+        if (supportsBucketCredentials(storeId)) {
+            return true;
+        }
+        AccountSupport support = accountSupportCache.get(storeId);
+        if (support != null && !support.reachable) {
+            throw new CloudRuntimeException("Unable to set up the account: " + support.unsupportedReason);
+        }
+        return false;
     }
 
     /**
@@ -424,43 +456,29 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
 
     @Override
     public boolean supportsBucketCredentials(long storeId) {
-        long[] cached = accountSupportCache.get(storeId);
-        long now = System.currentTimeMillis();
-        if (cached != null && cached[0] == 1 && now - cached[1] < ACCOUNT_SUPPORT_CACHE_MILLIS) {
-            return true;
-        }
-        if (cached != null && cached[0] == 0 && now - cached[1] < ACCOUNT_SUPPORT_CACHE_MILLIS) {
-            return false;
-        }
-        boolean supported;
-        try {
-            RgwAccountClient accountClient = getRgwAccountClient(storeId);
-            supported = accountClient.isAvailable() && accountClient.hasAccountsWriteCapability();
-        } catch (Exception e) {
-            logger.debug("Ceph RGW account API probe failed for store {}: {}", storeId, e.getMessage());
-            supported = false;
-        }
-        logger.debug("Ceph RGW store {} {} the account API needed for per-bucket credentials", storeId, supported ? "supports" : "does not support");
-        accountSupportCache.put(storeId, new long[] {supported ? 1 : 0, now});
-        return supported;
+        return getAccountSupport(storeId).unsupportedReason == null;
     }
 
     @Override
     public String bucketCredentialsUnsupportedReason(long storeId) {
-        String[] cached = unsupportedReasonCache.get(storeId);
-        long now = System.currentTimeMillis();
-        if (cached != null && now - Long.parseLong(cached[1]) < ACCOUNT_SUPPORT_CACHE_MILLIS) {
-            return cached[0].isEmpty() ? null : cached[0];
+        return getAccountSupport(storeId).unsupportedReason;
+    }
+
+    /** Listing the stores asks this of every one of them, so the answer is kept for a while. */
+    private AccountSupport getAccountSupport(long storeId) {
+        AccountSupport support = accountSupportCache.get(storeId);
+        if (support != null && support.isCurrent()) {
+            return support;
         }
-        String reason;
         try {
-            reason = getRgwAccountClient(storeId).unsupportedReason();
+            support = new AccountSupport(true, getRgwAccountClient(storeId).unsupportedReason());
         } catch (Exception e) {
-            reason = "the object store's admin API could not be reached: " + e.getMessage();
+            support = new AccountSupport(false, "the object store's admin API could not be reached: " + e.getMessage());
         }
-        // listing the stores asks this of every one of them, so keep it as briefly as the probe
-        unsupportedReasonCache.put(storeId, new String[] {reason == null ? "" : reason, Long.toString(now)});
-        return reason;
+        logger.debug("Ceph RGW store {} {}", storeId, support.unsupportedReason == null ? "supports per-bucket credentials"
+                : "does not support per-bucket credentials: " + support.unsupportedReason);
+        accountSupportCache.put(storeId, support);
+        return support;
     }
 
     @Override

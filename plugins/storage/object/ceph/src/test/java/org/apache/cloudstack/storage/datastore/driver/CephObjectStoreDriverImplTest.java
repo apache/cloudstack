@@ -486,18 +486,16 @@ public class CephObjectStoreDriverImplTest {
     @Test
     public void testSupportsBucketCredentialsProbesAndCaches() {
         doReturn(rgwAccountClient).when(cephObjectStoreDriverImpl).getRgwAccountClient(anyLong());
-        when(rgwAccountClient.isAvailable()).thenReturn(true);
-        when(rgwAccountClient.hasAccountsWriteCapability()).thenReturn(true);
+        when(rgwAccountClient.unsupportedReason()).thenReturn(null);
         assertTrue(cephObjectStoreDriverImpl.supportsBucketCredentials(STORE_ID));
         assertTrue(cephObjectStoreDriverImpl.supportsBucketCredentials(STORE_ID));
-        verify(rgwAccountClient, times(1)).isAvailable();
+        verify(rgwAccountClient, times(1)).unsupportedReason();
     }
 
     @Test
     public void testSupportsBucketCredentialsRequiresAccountsCapability() {
         doReturn(rgwAccountClient).when(cephObjectStoreDriverImpl).getRgwAccountClient(anyLong());
-        when(rgwAccountClient.isAvailable()).thenReturn(true);
-        when(rgwAccountClient.hasAccountsWriteCapability()).thenReturn(false);
+        when(rgwAccountClient.unsupportedReason()).thenReturn("the object store's admin credential is missing the 'accounts' capability");
         assertFalse(cephObjectStoreDriverImpl.supportsBucketCredentials(STORE_ID));
     }
 
@@ -512,8 +510,40 @@ public class CephObjectStoreDriverImplTest {
     @Test
     public void testSupportsBucketCredentialsFalseWhenProbeFails() {
         doReturn(rgwAccountClient).when(cephObjectStoreDriverImpl).getRgwAccountClient(anyLong());
-        when(rgwAccountClient.isAvailable()).thenThrow(new CloudRuntimeException("connection refused"));
+        when(rgwAccountClient.unsupportedReason()).thenThrow(new CloudRuntimeException("connection refused"));
         assertFalse(cephObjectStoreDriverImpl.supportsBucketCredentials(STORE_ID));
+        // the reason comes from the same check, so a dead gateway is waited for once
+        assertTrue(cephObjectStoreDriverImpl.bucketCredentialsUnsupportedReason(STORE_ID).contains("connection refused"));
+        verify(rgwAccountClient, times(1)).unsupportedReason();
+    }
+
+    @Test
+    public void testCreateUserAsksAgainAfterTheGatewayWasUnreachable() {
+        when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(new HashMap<>());
+        stubRootUserOnGateway(false);
+        when(rgwAccountClient.unsupportedReason()).thenThrow(new CloudRuntimeException("connection refused")).thenReturn(null);
+        doReturn(true).when(cephObjectStoreDriverImpl).migrateAccountForBucketCredentials(ACCOUNT_ID, STORE_ID);
+        doReturn(rgwAdmin).when(cephObjectStoreDriverImpl).getRgwAdminClient(anyLong());
+        assertFalse(cephObjectStoreDriverImpl.supportsBucketCredentials(STORE_ID));
+
+        assertTrue(cephObjectStoreDriverImpl.createUser(ACCOUNT_ID, STORE_ID));
+
+        verify(cephObjectStoreDriverImpl).migrateAccountForBucketCredentials(ACCOUNT_ID, STORE_ID);
+    }
+
+    @Test
+    public void testCreateUserFailsWhileTheGatewayIsUnreachable() {
+        when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(new HashMap<>());
+        doReturn(rgwAccountClient).when(cephObjectStoreDriverImpl).getRgwAccountClient(anyLong());
+        when(rgwAccountClient.unsupportedReason()).thenThrow(new CloudRuntimeException("connection refused"));
+        try {
+            cephObjectStoreDriverImpl.createUser(ACCOUNT_ID, STORE_ID);
+            fail("expected the setup to fail");
+        } catch (CloudRuntimeException expected) {
+            assertTrue(expected.getMessage().contains("connection refused"));
+        }
+        verify(cephObjectStoreDriverImpl, never()).getRgwAdminClient(anyLong());
+        verify(accountDetailsDao, never()).update(anyLong(), any());
     }
 
     private void stubBucketPolicyWrite() {

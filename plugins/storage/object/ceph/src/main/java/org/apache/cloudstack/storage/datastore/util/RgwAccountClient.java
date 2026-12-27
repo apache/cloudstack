@@ -61,6 +61,7 @@ public class RgwAccountClient {
     private static final Logger LOGGER = LogManager.getLogger(RgwAccountClient.class);
     private static final DateTimeFormatter RFC_1123 = DateTimeFormatter.RFC_1123_DATE_TIME;
     private static final int TIMEOUT_MILLIS = 30000;
+    private static final int PROBE_TIMEOUT_MILLIS = 5000;
     private static final BigInteger ACCOUNT_ID_SPACE = BigInteger.TEN.pow(17);
 
     private final String adminEndpoint;
@@ -109,26 +110,14 @@ public class RgwAccountClient {
     }
 
     /**
-     * Whether this gateway serves the account API: {@code /admin/info} exists from Squid on,
-     * and a gateway without accounts answers 405 on the account endpoint.
-     */
-    public boolean isAvailable() {
-        if (call("GET", "info", new LinkedHashMap<>()).status != 200) {
-            return false;
-        }
-        Map<String, String> params = new LinkedHashMap<>();
-        params.put("name", "cloudstack-probe");
-        return call("GET", "account", params).status != 405;
-    }
-
-    /**
      * Why this gateway and credential cannot drive per-bucket credentials, or {@code null} when
      * they can. The three causes look identical from the outside, and an operator who reads
      * "unsupported" tends to blame the Ceph version when the real cause is a missing capability
-     * on the store's admin credential, so they are told apart here.
+     * on the store's admin credential, so they are told apart here. Throws when the gateway gives
+     * no answer.
      */
     public String unsupportedReason() {
-        Response info = call("GET", "info", new LinkedHashMap<>());
+        Response info = probe("info", new LinkedHashMap<>());
         if (info.status == 403) {
             return "the object store's admin credential is missing the 'info' capability";
         }
@@ -140,7 +129,7 @@ public class RgwAccountClient {
         }
         Map<String, String> params = new LinkedHashMap<>();
         params.put("name", "cloudstack-probe");
-        if (call("GET", "account", params).status == 405) {
+        if (probe("account", params).status == 405) {
             return "this gateway does not implement RGW accounts (Ceph Squid or later is required)";
         }
         if (!hasAccountsWriteCapability()) {
@@ -153,10 +142,10 @@ public class RgwAccountClient {
      * Whether the admin credential holds write permission on the {@code accounts} capability,
      * which the account endpoint requires.
      */
-    public boolean hasAccountsWriteCapability() {
+    private boolean hasAccountsWriteCapability() {
         Map<String, String> params = new LinkedHashMap<>();
         params.put("access-key", accessKey);
-        Response response = call("GET", "user", params);
+        Response response = probe("user", params);
         if (response.status != 200) {
             LOGGER.debug("Unable to read the admin user's capabilities: HTTP {}", response.status);
             return false;
@@ -174,6 +163,18 @@ public class RgwAccountClient {
             }
         }
         return false;
+    }
+
+    /**
+     * A read that decides what the gateway supports. Listing the object stores waits for it, so it
+     * gives up early, and a gateway error counts as no answer.
+     */
+    private Response probe(String resource, Map<String, String> params) {
+        Response response = call("GET", resource, params, PROBE_TIMEOUT_MILLIS);
+        if (response.status >= 500) {
+            throw new CloudRuntimeException("the gateway answered HTTP " + response.status + " on /admin/" + resource);
+        }
+        return response;
     }
 
     /**
@@ -234,6 +235,10 @@ public class RgwAccountClient {
     }
 
     private Response call(String method, String resource, Map<String, String> params) {
+        return call(method, resource, params, TIMEOUT_MILLIS);
+    }
+
+    private Response call(String method, String resource, Map<String, String> params, int timeoutMillis) {
         String path = adminEndpoint.replaceFirst("^https?://[^/]+", "") + "/" + resource;
         StringBuilder query = new StringBuilder("?format=json");
         for (Map.Entry<String, String> param : params.entrySet()) {
@@ -246,8 +251,8 @@ public class RgwAccountClient {
         try {
             HttpURLConnection connection = (HttpURLConnection) new URL(adminEndpoint + "/" + resource + query).openConnection();
             connection.setRequestMethod(method);
-            connection.setConnectTimeout(TIMEOUT_MILLIS);
-            connection.setReadTimeout(TIMEOUT_MILLIS);
+            connection.setConnectTimeout(timeoutMillis);
+            connection.setReadTimeout(timeoutMillis);
             connection.setRequestProperty("Date", date);
             connection.setRequestProperty("Authorization", "AWS " + accessKey + ":" + sign(method + "\n\n" + contentType + "\n" + date + "\n" + path));
             if ("POST".equals(method)) {
