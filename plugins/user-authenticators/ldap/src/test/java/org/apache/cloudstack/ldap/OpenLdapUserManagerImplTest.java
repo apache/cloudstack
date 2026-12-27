@@ -55,6 +55,7 @@ import static org.mockito.Mockito.when;
  * still honours that group scope.
  */
 @RunWith(MockitoJUnitRunner.class)
+@SuppressWarnings("BanJNDI")
 public class OpenLdapUserManagerImplTest {
 
     private static final Long DOMAIN_ID = 1L;

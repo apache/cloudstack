@@ -149,8 +149,6 @@ public final class LibvirtPlugNicCommandWrapper extends CommandWrapper<PlugNicCo
                 return null;
             }
             if (hasPcieRootComplex(domXml)) {
-                // q35: bus 0 is the PCIe root complex, which takes no hot-plugged device. Libvirt puts the NIC on the lowest
-                // free hot-pluggable root port, which is above the ports used at start.
                 logger.debug("Domain uses a PCI Express root complex, letting libvirt choose a free root port for the NIC");
                 return null;
             }

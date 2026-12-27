@@ -95,7 +95,7 @@ import org.apache.cloudstack.secstorage.heuristics.HeuristicType;
 import org.apache.cloudstack.snapshot.SnapshotHelper;
 import org.apache.cloudstack.storage.command.AttachCommand;
 import org.apache.cloudstack.storage.command.CommandResult;
-import org.apache.cloudstack.storage.command.DettachCommand;
+import org.apache.cloudstack.storage.command.DetachCommand;
 import org.apache.cloudstack.storage.command.TemplateOrVolumePostUploadCommand;
 import org.apache.cloudstack.storage.datastore.db.ImageStoreDao;
 import org.apache.cloudstack.storage.datastore.db.ImageStoreVO;
@@ -565,7 +565,7 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
         }
 
         if (imageStore == null) {
-            throw new CloudRuntimeException(String.format("Cannot find an image store for zone [%s].", zoneId));
+            throwExceptionForImageStoreRetrievalFailure(zoneId, "upload volume");
         }
 
         return imageStore;
@@ -1550,8 +1550,8 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
             cmd = new AttachCommand(disk, vmName, vmTO.getDetails());
             ((AttachCommand)cmd).setForced(forced);
         } else {
-            cmd = new DettachCommand(disk, vmName, vmTO.getDetails());
-            ((DettachCommand)cmd).setForced(forced);
+            cmd = new DetachCommand(disk, vmName, vmTO.getDetails());
+            ((DetachCommand)cmd).setForced(forced);
         }
         Answer a = _agentMgr.easySend(vm.getHostId(), cmd);
         return (a != null && a.getResult());
@@ -2064,7 +2064,7 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
             }
             DataStore store = _dataStoreMgr.getImageStoreWithFreeCapacity(zoneId);
             if (store == null) {
-                throw new CloudRuntimeException("cannot find an image store for zone " + zoneId);
+                throwExceptionForImageStoreRetrievalFailure(zoneId, "create template");
             }
             AsyncCallFuture<TemplateApiResult> future;
 
@@ -2920,5 +2920,10 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
         _tmpltDao.update(template.getId(), template);
 
         return _tmpltDao.findById(template.getId());
+    }
+
+    private void throwExceptionForImageStoreRetrievalFailure(Long zoneId, String operation) {
+        logger.error("Could not find an available image store to {} in zone [{}].", operation, zoneId);
+        throw new CloudRuntimeException(String.format("Failed to %s. Please contact the cloud administrator.", operation));
     }
 }

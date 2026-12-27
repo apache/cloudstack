@@ -1,3 +1,4 @@
+//
 // Licensed to the Apache Software Foundation (ASF) under one
 // or more contributor license agreements.  See the NOTICE file
 // distributed with this work for additional information
@@ -14,15 +15,34 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+//
 
-import resourceAlerts from '@/config/section/infra/resourceAlertRules'
+package org.apache.cloudstack.storage.command;
 
-export default {
-  name: 'monitoring',
-  title: 'label.monitoring',
-  icon: 'BarChartOutlined',
-  permission: ['listResourceAlertRules'],
-  children: [
-    resourceAlerts
-  ]
+import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.to.DiskTO;
+
+public final class DetachAnswer extends Answer {
+    private DiskTO disk;
+
+    public DetachAnswer() {
+        super(null);
+    }
+
+    public DetachAnswer(DiskTO disk) {
+        super(null);
+        setDisk(disk);
+    }
+
+    public DetachAnswer(String errMsg) {
+        super(null, false, errMsg);
+    }
+
+    public DiskTO getDisk() {
+        return disk;
+    }
+
+    public void setDisk(DiskTO disk) {
+        this.disk = disk;
+    }
 }
