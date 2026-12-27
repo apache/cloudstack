@@ -2038,6 +2038,14 @@ test_data = {
             "url": "",
             "name": "Primary iSCSI"
         },
+        # started by setup/dev/ceph-rgw.sh
+        "ceph_rgw": {
+            "reef": "http://172.31.250.18:8000",
+            "squid": "http://172.31.250.19:8000",
+            "tentacle": "http://172.31.250.20:8000",
+            "accesskey": "cloudstackadmin",
+            "secretkey": "cloudstacksecret"
+        },
         "host": {
             "publicport": 22,
             "username": "root",
