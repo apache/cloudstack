@@ -113,6 +113,10 @@ import java.util.Map;
 
 public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements RoutedIpv4Manager {
 
+    private static final long MAX_AS_NUMBER = 4294967295L;
+    // AS_TRANS (RFC 6793) and the last 2-byte and 4-byte AS numbers (RFC 7300)
+    private static final List<Long> RESERVED_AS_NUMBERS = List.of(23456L, 65535L, MAX_AS_NUMBER);
+
     @Inject
     DataCenterIpv4GuestSubnetDao dataCenterIpv4GuestSubnetDao;
     @Inject
@@ -1048,6 +1052,7 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
         Map<String, String> detailsStr = createBgpPeerCmd.getDetails();
 
         checkIfRoutedNetworkVpcEnabled(zoneId);
+        validateBgpPeerAsNumber(asNumber);
 
         if (ObjectUtils.allNull(ip4Address, ip6Address)) {
             throw new InvalidParameterValueException("At least one of IPv4 and IPv6 address must be specified.");
@@ -1191,6 +1196,9 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
         boolean isIp4AddressChanged = StringUtils.isNotBlank(newIp4Address) && !newIp4Address.equals(bgpPeerVO.getIp4Address());
         boolean isIp6AddressChanged = StringUtils.isNotBlank(newIp6Address) && !newIp6Address.equals(bgpPeerVO.getIp6Address());
 
+        if (isAsNumberChanged) {
+            validateBgpPeerAsNumber(newAsNumber);
+        }
         if (newAsNumber == null) {
             newAsNumber = bgpPeerVO.getAsNumber();
         }
@@ -1493,6 +1501,13 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
         }
 
         return networkDao.findById(network.getId());
+    }
+
+    @Override
+    public void validateBgpPeerAsNumber(Long asNumber) {
+        if (asNumber == null || asNumber < 1 || asNumber > MAX_AS_NUMBER || RESERVED_AS_NUMBERS.contains(asNumber)) {
+            throw new InvalidParameterValueException("AS number is not valid.");
+        }
     }
 
     @Override
