@@ -1261,6 +1261,27 @@ public class VMInstanceDaoImpl extends GenericDaoBase<VMInstanceVO, Long> implem
     }
 
     @Override
+    public List<VMInstanceVO> listArrivingOnHosts(List<Long> hostIds, Date changedStateAfter) {
+        if (CollectionUtils.isEmpty(hostIds)) {
+            return Collections.emptyList();
+        }
+        SearchBuilder<VMInstanceVO> sb = createSearchBuilder();
+        sb.and("hostId", sb.entity().getHostId(), Op.IN);
+        sb.and().op("arriving", sb.entity().getState(), Op.IN);
+        sb.or().op("running", sb.entity().getState(), Op.EQ);
+        sb.and("changedAfter", sb.entity().getUpdateTime(), Op.GT);
+        sb.cp();
+        sb.cp();
+        sb.done();
+        SearchCriteria<VMInstanceVO> sc = sb.create();
+        sc.setParameters("hostId", hostIds.toArray());
+        sc.setParameters("arriving", State.Starting, State.Migrating);
+        sc.setParameters("running", State.Running);
+        sc.setParameters("changedAfter", changedStateAfter);
+        return listBy(sc);
+    }
+
+    @Override
     public List<VMInstanceVO> listByHostOrLastHostOrHostPod(List<Long> hostIds, long podId) {
         SearchBuilder<VMInstanceVO> sb = createSearchBuilder();
         sb.and().op("hostId", sb.entity().getHostId(), Op.IN);

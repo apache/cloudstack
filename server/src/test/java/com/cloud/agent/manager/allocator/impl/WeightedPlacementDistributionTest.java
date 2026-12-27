@@ -19,11 +19,30 @@ package com.cloud.agent.manager.allocator.impl;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.stream.Collectors;
 
 import org.junit.Test;
+import org.mockito.Mockito;
+import org.springframework.test.util.ReflectionTestUtils;
 
+import com.cloud.capacity.Capacity;
+import com.cloud.capacity.CapacityVO;
+import com.cloud.capacity.dao.CapacityDao;
+import com.cloud.dc.ClusterDetailsDao;
+import com.cloud.dc.ClusterDetailsVO;
+import com.cloud.host.Host;
+import com.cloud.service.ServiceOfferingVO;
+import com.cloud.service.dao.ServiceOfferingDao;
+import com.cloud.utils.Ternary;
+import com.cloud.vm.VMInstanceVO;
+import com.cloud.vm.VirtualMachine;
+import com.cloud.vm.dao.VMInstanceDao;
+
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -315,5 +334,196 @@ public class WeightedPlacementDistributionTest {
 
     private static double min(double[] values) {
         return Arrays.stream(values).min().orElse(0);
+    }
+
+    private static final long ZONE = 1L;
+    private static final long CLUSTER = 1L;
+    private static final long MIB = 1024L * 1024L;
+    private static final long DRAIN_HOST_MEMORY = 1132L * 1024L * MIB;
+    private static final long DRAIN_HOST_CPU = 192L * 2400L;
+
+    /** Three large VMs among ten smaller ones, 582 GiB in all. */
+    private static final int[] DRAINED_VMS_GIB = {16, 128, 32, 24, 126, 16, 32, 16, 125, 24, 16, 11, 16};
+
+    private static final class DrainHost {
+        final Host host;
+        final HostLoad frozenLoad;
+        long memoryAllocated;
+        long cpuAllocated;
+        long vms;
+        long recentStarts;
+        long arrivingMb;
+
+        /**
+         * A host at 30% of its overprovisioned CPU and 20% of its overprovisioned memory.
+         */
+        DrainHost(long id, double cpuUsed, double memoryUsed) {
+            host = Mockito.mock(Host.class);
+            Mockito.lenient().when(host.getId()).thenReturn(id);
+            Mockito.lenient().when(host.getName()).thenReturn("h" + id);
+            frozenLoad = new HostLoad(cpuUsed, memoryUsed, 10, System.currentTimeMillis());
+            cpuAllocated = (long) (DRAIN_HOST_CPU * CPU_OVERCOMMIT * 0.30);
+            memoryAllocated = (long) (DRAIN_HOST_MEMORY * MEMORY_OVERCOMMIT * 0.20);
+            vms = 30;
+        }
+
+        /** Real memory in use once everything on its way has arrived. */
+        double memoryInUse() {
+            return frozenLoad.getMemoryUtilisation() + arrivingMb * MIB / (double) DRAIN_HOST_MEMORY;
+        }
+    }
+
+    /**
+     * Twelve targets. Three are quiet on CPU but have little memory to spare: they rank best
+     * while memory arriving is invisible, and together they cannot hold the drained VMs. The
+     * other nine are busier on CPU and have room.
+     */
+    private List<DrainHost> drainTargets() {
+        List<DrainHost> targets = new ArrayList<>();
+        for (long id = 1; id <= 12; id++) {
+            targets.add(id <= 3 ? new DrainHost(id, 0.10, 0.75) : new DrainHost(id, 0.80, 0.40));
+        }
+        return targets;
+    }
+
+    private WeightedHostScorer drainScorer(List<DrainHost> targets, List<VMInstanceVO> arriving, long seed) {
+        Map<Long, DrainHost> byId = targets.stream().collect(Collectors.toMap(t -> t.host.getId(), t -> t));
+        CapacityDao capacityDao = Mockito.mock(CapacityDao.class);
+        Mockito.when(capacityDao.listHostCapacityByCapacityTypes(Mockito.eq(ZONE), Mockito.eq(CLUSTER), Mockito.any()))
+                .thenAnswer(invocation -> {
+                    List<CapacityVO> rows = new ArrayList<>();
+                    for (DrainHost t : targets) {
+                        rows.add(capacityRow(t.host.getId(), Capacity.CAPACITY_TYPE_CPU, t.cpuAllocated, DRAIN_HOST_CPU));
+                        rows.add(capacityRow(t.host.getId(), Capacity.CAPACITY_TYPE_MEMORY, t.memoryAllocated,
+                                DRAIN_HOST_MEMORY));
+                    }
+                    return rows;
+                });
+        ClusterDetailsDao clusterDetailsDao = Mockito.mock(ClusterDetailsDao.class);
+        Mockito.when(clusterDetailsDao.findDetail(Mockito.eq(CLUSTER), Mockito.anyString())).thenAnswer(invocation ->
+                new ClusterDetailsVO(CLUSTER, invocation.getArgument(1), String.valueOf(
+                        invocation.getArgument(1).toString().contains("cpu") ? CPU_OVERCOMMIT : MEMORY_OVERCOMMIT)));
+        VMInstanceDao vmInstanceDao = Mockito.mock(VMInstanceDao.class);
+        Mockito.when(vmInstanceDao.countVmsByHost(Mockito.eq(ZONE), Mockito.any(), Mockito.eq(CLUSTER), Mockito.any()))
+                .thenAnswer(invocation -> {
+                    Map<Long, Ternary<Long, Long, Long>> counts = new HashMap<>();
+                    targets.forEach(t -> counts.put(t.host.getId(), new Ternary<>(t.vms, t.recentStarts, 0L)));
+                    return counts;
+                });
+        Mockito.when(vmInstanceDao.listArrivingOnHosts(Mockito.any(), Mockito.any())).thenReturn(arriving);
+        HostLoadTracker hostLoadTracker = Mockito.mock(HostLoadTracker.class);
+        Mockito.when(hostLoadTracker.getLoad(Mockito.anyLong()))
+                .thenAnswer(invocation -> byId.get((Long) invocation.getArgument(0)).frozenLoad);
+        ServiceOfferingDao serviceOfferingDao = offeringDaoWithSizeAsId();
+
+        WeightedHostScorer scorer = new WeightedHostScorer();
+        ReflectionTestUtils.setField(scorer, "capacityDao", capacityDao);
+        ReflectionTestUtils.setField(scorer, "clusterDetailsDao", clusterDetailsDao);
+        ReflectionTestUtils.setField(scorer, "vmInstanceDao", vmInstanceDao);
+        ReflectionTestUtils.setField(scorer, "hostLoadTracker", hostLoadTracker);
+        ReflectionTestUtils.setField(scorer, "serviceOfferingDao", serviceOfferingDao);
+        scorer.random = new Random(seed);
+        return scorer;
+    }
+
+    /**
+     * An offering DAO whose offering ids are the VM's size in MiB.
+     */
+    private static ServiceOfferingDao offeringDaoWithSizeAsId() {
+        ServiceOfferingDao serviceOfferingDao = Mockito.mock(ServiceOfferingDao.class);
+        Mockito.when(serviceOfferingDao.findByIdIncludingRemoved(Mockito.anyLong(), Mockito.anyLong())).thenAnswer(invocation -> {
+            ServiceOfferingVO offering = Mockito.mock(ServiceOfferingVO.class);
+            Mockito.when(offering.getRamSize()).thenReturn(((Long) invocation.getArgument(1)).intValue());
+            return offering;
+        });
+        return serviceOfferingDao;
+    }
+
+    private static CapacityVO capacityRow(long hostId, short type, long used, long total) {
+        CapacityVO capacity = new CapacityVO(hostId, ZONE, 1L, CLUSTER, used, total, type);
+        capacity.setReservedCapacity(0L);
+        return capacity;
+    }
+
+    /**
+     * Places the drained VMs one after another, as a maintenance drain does, and returns the targets. Many migrations
+     * start within a minute, so every placement after the first sees the earlier ones only as VMs in Migrating. Load
+     * samples do not move in that time.
+     *
+     * @param countArriving false reproduces ranking that cannot see memory on its way: no VMs
+     *        are reported arriving and the size of the VM being placed is not given
+     */
+    private List<DrainHost> drain(long seed, boolean countArriving) {
+        List<DrainHost> targets = drainTargets();
+        List<VMInstanceVO> arriving = new ArrayList<>();
+        WeightedHostScorer scorer = drainScorer(targets, arriving, seed);
+        Map<Long, DrainHost> byId = targets.stream().collect(Collectors.toMap(t -> t.host.getId(), t -> t));
+        List<Host> hosts = targets.stream().map(t -> t.host).collect(Collectors.toList());
+
+        long nextVmId = 1;
+        for (int gib : DRAINED_VMS_GIB) {
+            int mb = gib * 1024;
+            List<Host> ranked = countArriving
+                    ? scorer.rank(ZONE, 1L, CLUSTER, hosts, mb)
+                    : scorer.rank(ZONE, 1L, CLUSTER, hosts);
+            DrainHost chosen = byId.get(ranked.get(0).getId());
+
+            startMigrationTo(chosen, mb);
+            if (countArriving) {
+                long hostId = chosen.host.getId();
+                VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+                Mockito.when(vm.getId()).thenReturn(nextVmId++);
+                Mockito.when(vm.getHostId()).thenReturn(hostId);
+                Mockito.when(vm.getState()).thenReturn(VirtualMachine.State.Migrating);
+                Mockito.when(vm.getServiceOfferingId()).thenReturn((long) mb);
+                arriving.add(vm);
+            }
+        }
+        return targets;
+    }
+
+    /**
+     * What entering Migrating does to the target: allocation is charged and the VM is counted on it, while its load
+     * samples stay as they were.
+     */
+    private static void startMigrationTo(DrainHost target, int mb) {
+        target.memoryAllocated += mb * MIB;
+        target.cpuAllocated += 8 * 2400L;
+        target.vms++;
+        target.recentStarts++;
+        target.arrivingMb += mb;
+    }
+
+    private static String memoryInUse(List<DrainHost> targets) {
+        return targets.stream().map(t -> String.format("%s=%.3f", t.host.getName(), t.memoryInUse()))
+                .collect(Collectors.joining(", "));
+    }
+
+    private static boolean anyOver(List<DrainHost> targets, double limit) {
+        return targets.stream().anyMatch(t -> t.memoryInUse() > limit);
+    }
+
+    /**
+     * The control: the scenario must overfill a host when arriving memory is invisible, or the next test proves
+     * nothing.
+     */
+    @Test
+    public void testDrainWithoutArrivingMemoryOverfillsAHost() {
+        double limit = WeightedHostScorer.MemoryUtilisationThreshold.value();
+        for (long seed : new long[] {1L, 7L, 42L, 99L, 12345L}) {
+            List<DrainHost> targets = drain(seed, false);
+            assertTrue(String.format("seed %d: expected a host over %.2f, got %s", seed, limit, memoryInUse(targets)),
+                    anyOver(targets, limit));
+        }
+    }
+
+    @Test
+    public void testDrainCountingArrivingMemoryKeepsEveryHostUnderItsLimit() {
+        double limit = WeightedHostScorer.MemoryUtilisationThreshold.value();
+        for (long seed : new long[] {1L, 7L, 42L, 99L, 12345L}) {
+            List<DrainHost> targets = drain(seed, true);
+            assertFalse(String.format("seed %d: a host went over %.2f of its real memory: %s",
+                    seed, limit, memoryInUse(targets)), anyOver(targets, limit));
+        }
     }
 }
