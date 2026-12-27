@@ -6517,6 +6517,8 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
                 storeResponse.setAccountCredentialScope(migrated ? BucketCredential.SCOPE_BUCKET : BucketCredential.SCOPE_ACCOUNT);
                 storeResponse.setLegacyBuckets(bucketApiService.countAccountScopedBuckets(account.getId(), store.getId()));
                 storeResponse.setAccountKeyRotationPending(migrated && objectStore.isAccountKeyRotationPending(account.getId()));
+                storeResponse.setOtherStoresUsingAccountKey(objectStore.listOtherStoresUsingAccountKey(account.getId()).stream()
+                        .map(storeId -> objectStoreDao.findById(storeId).getUuid()).collect(Collectors.toList()));
             }
         }
         response.setResponses(poolResponses, result.second());

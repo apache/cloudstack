@@ -123,4 +123,10 @@ public interface ObjectStoreDriver extends DataStoreDriver {
      * held outside CloudStack, and that key has not been rotated away yet.
      */
     boolean isAccountKeyRotationPending(long accountId, long storeId);
+
+    /**
+     * Other stores with buckets that still use this store's account key, which is possible when
+     * they were added for the same backend. The key cannot be rotated until those have moved too.
+     */
+    Set<Long> listOtherStoresUsingAccountKey(long accountId, long storeId);
 }

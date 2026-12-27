@@ -69,7 +69,19 @@
 
         <div v-else-if="stageOf(store) === 1">
           <p>{{ $t('message.account.object.storage.now.buckets', { count: store.legacybuckets }) }}</p>
-          <router-link :to="{ path: '/buckets', query: bucketListQuery(store) }">
+          <router-link :to="{ path: '/buckets', query: bucketListQuery([store]) }">
+            <a-button>{{ $t('label.account.object.storage.show.buckets') }}</a-button>
+          </router-link>
+        </div>
+
+        <div v-else-if="stageOf(store) === 2 && storesUsingKeyOf(store).length > 0">
+          <a-alert
+            type="warning"
+            show-icon
+            style="margin-bottom: 12px"
+            :message="$t('label.account.key.in.use.elsewhere', { count: legacyBucketsOn(storesUsingKeyOf(store)) })"
+            :description="$t('message.account.key.in.use.elsewhere', { store: store.name, others: storesUsingKeyOf(store).map(s => s.name).join(', ') })" />
+          <router-link :to="{ path: '/buckets', query: bucketListQuery(storesUsingKeyOf(store)) }">
             <a-button>{{ $t('label.account.object.storage.show.buckets') }}</a-button>
           </router-link>
         </div>
@@ -174,12 +186,19 @@ export default {
     },
     // matches what the card counts: the account's buckets still on the account key. objectstorageid
     // on listBuckets is root-admin only, so domain admins get the same list across every store.
-    bucketListQuery (store) {
+    bucketListQuery (stores) {
       const query = { account: this.resource.name, domainid: this.resource.domainid, credentialscope: 'account' }
-      if (this.$store.getters.userInfo.roletype === 'Admin') {
-        query.objectstorageid = store.id
+      if (this.$store.getters.userInfo.roletype === 'Admin' && stores.length === 1) {
+        query.objectstorageid = stores[0].id
       }
       return query
+    },
+    // one gateway can be added as several stores, which then share the account key
+    storesUsingKeyOf (store) {
+      return this.stores.filter(other => (store.otherstoresusingaccountkey || []).includes(other.id))
+    },
+    legacyBucketsOn (stores) {
+      return stores.reduce((count, store) => count + store.legacybuckets, 0)
     },
     // 0 = account still on the shared key, 1 = migrated but buckets remain on the account key,
     // 2 = every bucket migrated but the pre-migration key is still valid, 3 = complete

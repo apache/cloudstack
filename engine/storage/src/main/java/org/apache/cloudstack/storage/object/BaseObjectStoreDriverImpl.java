@@ -34,6 +34,7 @@ import org.apache.cloudstack.storage.command.CommandResult;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
 
@@ -92,6 +93,11 @@ public abstract class BaseObjectStoreDriverImpl implements ObjectStoreDriver {
     @Override
     public boolean isAccountKeyRotationPending(long accountId, long storeId) {
         return false;
+    }
+
+    @Override
+    public Set<Long> listOtherStoresUsingAccountKey(long accountId, long storeId) {
+        return Collections.emptySet();
     }
 
     @Override

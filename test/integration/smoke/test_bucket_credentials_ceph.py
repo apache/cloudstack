@@ -834,6 +834,29 @@ class PerBucketCredentialScenarios:
             bucket.rotate_key(self.apiclient)
             self.assertFullAccess(self.s3(self.read_bucket(bucket)), bucket)
 
+        account = self.create_account()
+        with self.shared_credentials():
+            first, second = self.create_bucket(account), self.create_bucket(account, store=alias)
+        shared = self.s3(second)
+
+        def stores_using_key():
+            store = ObjectStoragePool.list(self.apiclient, id=self.store.id, accountid=account.id)[0]
+            return getattr(store, "otherstoresusingaccountkey", None) or []
+
+        Bucket.migrate_account(self.apiclient, account.id, self.store.id)
+        first.migrate_credential(self.apiclient)
+        self.assertEqual([alias.id], stores_using_key())
+        self.assertRefused("still use it", Bucket.rotate_account_key, self.apiclient, account.id, self.store.id)
+        self.assertFullAccess(shared, second)
+        Bucket.migrate_account(self.apiclient, account.id, alias.id)
+        second.migrate_credential(self.apiclient)
+        self.assertEqual([], stores_using_key())
+        Bucket.rotate_account_key(self.apiclient, account.id, self.store.id)
+        self.assertKeyStopped(shared, second)
+        for bucket in (first, second):
+            bucket.rotate_key(self.apiclient)
+            self.assertFullAccess(self.s3(self.read_bucket(bucket)), bucket)
+
 
 class TestBucketCredentialsSquid(PerBucketCredentialScenarios, CephObjectStoreTestCase):
     release = "squid"

@@ -904,6 +904,81 @@ public class CephObjectStoreDriverImplTest {
         verify(accountDetailsDao, never()).removeDetail(ACCOUNT_ID, "ceph-rgw-accesskey");
     }
 
+    private void stubOtherStore() {
+        ObjectStoreVO otherStore = mock(ObjectStoreVO.class);
+        when(otherStore.getId()).thenReturn(2L);
+        when(objectStoreVO.getProviderName()).thenReturn("Ceph");
+        when(objectStoreDao.findByProvider("Ceph")).thenReturn(Collections.singletonList(otherStore));
+    }
+
+    private static String keyOnOtherStore(String name) {
+        return CephObjectStoreDriverImpl.detailKey(2L, name);
+    }
+
+    private List<Map<String, String>> detailsWrittenByRotation(String rootKeyOnOtherStore) {
+        Map<String, String> details = accountModeDetails();
+        details.put(keyOnOtherStore(CephObjectStoreDriverImpl.CEPH_ACCOUNT_ID), RGW_ACCOUNT_ID);
+        details.put(keyOnOtherStore(CephObjectStoreDriverImpl.CEPH_ROOT_ACCESS_KEY), rootKeyOnOtherStore);
+        details.put(keyOnOtherStore(CephObjectStoreDriverImpl.CEPH_ROOT_SECRET_KEY), "other-sk");
+        stubRotation(details);
+        stubOtherStore();
+        cephObjectStoreDriverImpl.rotateAccountKey(ACCOUNT_ID, STORE_ID);
+        ArgumentCaptor<Map<String, String>> written = ArgumentCaptor.forClass(Map.class);
+        verify(accountDetailsDao, times(2)).update(eq(ACCOUNT_ID), written.capture());
+        return written.getAllValues();
+    }
+
+    @Test
+    public void testRotateAccountKeyUpdatesEveryStoreOfTheSameGateway() {
+        List<Map<String, String>> written = detailsWrittenByRotation("root-ak");
+        for (long storeId : new long[] {STORE_ID, 2L}) {
+            assertEquals("root-ak-2", written.get(0).get(CephObjectStoreDriverImpl.detailKey(storeId, CephObjectStoreDriverImpl.CEPH_ROOT_ACCESS_KEY)));
+            assertEquals("root-sk-2", written.get(0).get(CephObjectStoreDriverImpl.detailKey(storeId, CephObjectStoreDriverImpl.CEPH_ROOT_SECRET_KEY)));
+            assertEquals("true", written.get(1).get(CephObjectStoreDriverImpl.detailKey(storeId, CephObjectStoreDriverImpl.CEPH_ROOT_KEY_ROTATED)));
+        }
+        assertFalse(written.get(0).containsKey(keyOnOtherStore(CephObjectStoreDriverImpl.CEPH_ROOT_KEY_PENDING_REMOVAL)));
+    }
+
+    @Test
+    public void testRotateAccountKeyLeavesAnotherGatewayAlone() {
+        for (Map<String, String> written : detailsWrittenByRotation("other-ak")) {
+            for (String name : written.keySet()) {
+                assertTrue(name, name.startsWith(key("")));
+            }
+        }
+    }
+
+    @Test
+    public void testRotateAccountKeyRefusedWhileABucketOnAnotherStoreUsesTheKey() {
+        stubRotation(accountModeDetails());
+        stubOtherStore();
+        BucketVO sharedKeyBucket = new BucketVO("shared-key-bucket");
+        sharedKeyBucket.setAccessKey("root-ak");
+        when(bucketDao.listByObjectStoreIdAndAccountId(2L, ACCOUNT_ID)).thenReturn(Collections.singletonList(sharedKeyBucket));
+        try {
+            cephObjectStoreDriverImpl.rotateAccountKey(ACCOUNT_ID, STORE_ID);
+            fail("expected refusal while a bucket still uses the key");
+        } catch (CloudRuntimeException expected) {
+            assertTrue(expected.getMessage().contains("shared-key-bucket"));
+        }
+        verify(iam, never()).createAccessKey(any(CreateAccessKeyRequest.class));
+        verify(iam, never()).deleteAccessKey(any(DeleteAccessKeyRequest.class));
+        verify(accountDetailsDao, never()).update(anyLong(), any());
+    }
+
+    @Test
+    public void testListOtherStoresUsingAccountKey() {
+        when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(accountModeDetails());
+        stubOtherStore();
+        BucketVO sharedKeyBucket = mock(BucketVO.class);
+        when(sharedKeyBucket.getObjectStoreId()).thenReturn(2L);
+        when(sharedKeyBucket.getAccessKey()).thenReturn("root-ak");
+        when(bucketDao.listByObjectStoreIdAndAccountId(2L, ACCOUNT_ID)).thenReturn(Collections.singletonList(sharedKeyBucket));
+        assertEquals(Collections.singleton(2L), cephObjectStoreDriverImpl.listOtherStoresUsingAccountKey(ACCOUNT_ID, STORE_ID));
+        when(sharedKeyBucket.getAccessKey()).thenReturn("bucket-ak");
+        assertTrue(cephObjectStoreDriverImpl.listOtherStoresUsingAccountKey(ACCOUNT_ID, STORE_ID).isEmpty());
+    }
+
     @Test
     public void testRotateAccountKeyCompensatesWhenPersistFails() {
         stubRootUserOnGateway(true);

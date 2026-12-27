@@ -24,6 +24,8 @@ import com.google.gson.annotations.SerializedName;
 import org.apache.cloudstack.api.BaseResponseWithAnnotations;
 import org.apache.cloudstack.api.EntityReference;
 
+import java.util.List;
+
 @EntityReference(value = ObjectStore.class)
 public class ObjectStoreResponse extends BaseResponseWithAnnotations {
     @SerializedName(ApiConstants.ID)
@@ -73,6 +75,10 @@ public class ObjectStoreResponse extends BaseResponseWithAnnotations {
     @SerializedName("legacybuckets")
     @Param(description = "only with accountid: number of the account's buckets on this store that still use the account-level key", since = "24.0.0")
     private Long legacyBuckets;
+
+    @SerializedName("otherstoresusingaccountkey")
+    @Param(description = "only with accountid: IDs of other object stores with buckets that still use this store's account key, which cannot be rotated until they have been moved to per-bucket credentials", since = "24.0.0")
+    private List<String> otherStoresUsingAccountKey;
 
     @SerializedName("storageused")
     @Param(description = "the object store currently used size")
@@ -164,5 +170,9 @@ public class ObjectStoreResponse extends BaseResponseWithAnnotations {
 
     public void setAccountKeyRotationPending(Boolean accountKeyRotationPending) {
         this.accountKeyRotationPending = accountKeyRotationPending;
+    }
+
+    public void setOtherStoresUsingAccountKey(List<String> otherStoresUsingAccountKey) {
+        this.otherStoresUsingAccountKey = otherStoresUsingAccountKey;
     }
 }

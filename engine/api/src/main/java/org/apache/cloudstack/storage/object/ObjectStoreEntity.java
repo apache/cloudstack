@@ -70,4 +70,6 @@ public interface ObjectStoreEntity extends DataStore, ObjectStore {
     BucketKeyTO rotateAccountKey(long accountId);
 
     boolean isAccountKeyRotationPending(long accountId);
+
+    Set<Long> listOtherStoresUsingAccountKey(long accountId);
 }

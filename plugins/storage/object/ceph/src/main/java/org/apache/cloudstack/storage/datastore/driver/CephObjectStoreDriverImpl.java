@@ -88,6 +88,7 @@ import java.util.Map;
 import java.util.HashMap;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
 
@@ -726,7 +727,8 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
      * Create-before-remove, so CloudStack never loses its own management access: if persisting
      * the new key fails the new key is removed again and the old one stays in force. The old key
      * is recorded as pending removal until the gateway has deleted it, so a rotation that fails
-     * there still shows as pending and the next one deletes that key first.
+     * there still shows as pending and the next one deletes that key first. One gateway can be
+     * added as several stores, which then share the root user and its key: they all get the new key.
      */
     @Override
     public BucketKeyTO rotateAccountKey(long accountId, long storeId) {
@@ -740,6 +742,12 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
             throw new CloudRuntimeException("Account " + account.getAccountName() + " is not the root of a Ceph RGW account on this store; migrate the account on this store first");
         }
         String oldAccessKey = details.get(CEPH_ROOT_ACCESS_KEY);
+        List<BucketVO> bucketsOnOtherStores = listBucketsOnOtherStoresUsing(oldAccessKey, accountId, storeId);
+        if (!bucketsOnOtherStores.isEmpty()) {
+            throw new CloudRuntimeException("Cannot rotate the account key yet: " + bucketsOnOtherStores.size() + " bucket(s) on another object store still use it ("
+                    + bucketsOnOtherStores.stream().map(BucketVO::getName).collect(Collectors.joining(", ")) + "). Move each of them to a per-bucket credential first");
+        }
+        List<Long> sameKeyStoreIds = listStoresWithRootKey(oldAccessKey, accountId, storeId);
         AmazonIdentityManagement iam = getIamClient(storeId, accountId);
         String pendingRemoval = details.get(CEPH_ROOT_KEY_PENDING_REMOVAL);
         if (pendingRemoval != null) {
@@ -753,12 +761,14 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
         AccessKey newKey = iam.createAccessKey(new CreateAccessKeyRequest()).getAccessKey();
         try {
             Map<String, String> newDetails = new HashMap<>();
-            newDetails.put(CEPH_ROOT_ACCESS_KEY, newKey.getAccessKeyId());
-            newDetails.put(CEPH_ROOT_SECRET_KEY, DBEncryptionUtil.encrypt(newKey.getSecretAccessKey()));
-            if (oldAccessKey != null) {
-                newDetails.put(CEPH_ROOT_KEY_PENDING_REMOVAL, oldAccessKey);
+            for (long sameKeyStoreId : sameKeyStoreIds) {
+                newDetails.put(detailKey(sameKeyStoreId, CEPH_ROOT_ACCESS_KEY), newKey.getAccessKeyId());
+                newDetails.put(detailKey(sameKeyStoreId, CEPH_ROOT_SECRET_KEY), DBEncryptionUtil.encrypt(newKey.getSecretAccessKey()));
             }
-            persistAccountModeDetails(accountId, storeId, newDetails);
+            if (oldAccessKey != null) {
+                newDetails.put(detailKey(storeId, CEPH_ROOT_KEY_PENDING_REMOVAL), oldAccessKey);
+            }
+            _accountDetailsDao.update(accountId, newDetails);
         } catch (RuntimeException e) {
             logger.warn("Failed to record the new root key for account {}; removing it from Ceph RGW", account, e);
             try {
@@ -775,7 +785,11 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
         if (oldAccessKey != null) {
             removeReplacedRootKey(iamWithNewKey, account, storeId, oldAccessKey);
         }
-        persistAccountModeDetails(accountId, storeId, Collections.singletonMap(CEPH_ROOT_KEY_ROTATED, "true"));
+        Map<String, String> rotated = new HashMap<>();
+        for (long sameKeyStoreId : sameKeyStoreIds) {
+            rotated.put(detailKey(sameKeyStoreId, CEPH_ROOT_KEY_ROTATED), "true");
+        }
+        _accountDetailsDao.update(accountId, rotated);
         // Only the key CloudStack issued is removed. Anything else on the root user was put there
         // by someone else, or left by a rotation that was interrupted before it recorded its key,
         // and either way it still opens every bucket of the account. Report it rather than delete
@@ -818,6 +832,41 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
             _accountDetailsDao.removeDetail(accountId, CEPH_SECRET_KEY);
         }
         _accountDetailsDao.removeDetail(accountId, detailKey(storeId, CEPH_ROOT_KEY_PENDING_REMOVAL));
+    }
+
+    /** This store and any other one that has the same root key on record, so is the same gateway. */
+    private List<Long> listStoresWithRootKey(String accessKey, long accountId, long storeId) {
+        List<Long> storeIds = new ArrayList<>();
+        storeIds.add(storeId);
+        for (ObjectStoreVO store : _storeDao.findByProvider(_storeDao.findById(storeId).getProviderName())) {
+            if (store.getId() != storeId && accessKey != null
+                    && accessKey.equals(accountModeDetails(accountId, store.getId()).get(CEPH_ROOT_ACCESS_KEY))) {
+                storeIds.add(store.getId());
+            }
+        }
+        return storeIds;
+    }
+
+    /** One gateway can be added as several stores, so buckets on another one can use this key too. */
+    private List<BucketVO> listBucketsOnOtherStoresUsing(String accessKey, long accountId, long storeId) {
+        List<BucketVO> buckets = new ArrayList<>();
+        for (ObjectStoreVO store : _storeDao.findByProvider(_storeDao.findById(storeId).getProviderName())) {
+            if (store.getId() == storeId) {
+                continue;
+            }
+            for (BucketVO bucket : _bucketDao.listByObjectStoreIdAndAccountId(store.getId(), accountId)) {
+                if (accessKey != null && accessKey.equals(bucket.getAccessKey())) {
+                    buckets.add(bucket);
+                }
+            }
+        }
+        return buckets;
+    }
+
+    @Override
+    public Set<Long> listOtherStoresUsingAccountKey(long accountId, long storeId) {
+        String accessKey = accountModeDetails(accountId, storeId).get(CEPH_ROOT_ACCESS_KEY);
+        return listBucketsOnOtherStoresUsing(accessKey, accountId, storeId).stream().map(BucketVO::getObjectStoreId).collect(Collectors.toSet());
     }
 
     private boolean hasLegacyBucketsOnOtherStores(long accountId, long storeId) {

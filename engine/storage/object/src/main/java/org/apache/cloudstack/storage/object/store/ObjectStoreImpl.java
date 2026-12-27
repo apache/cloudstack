@@ -222,6 +222,11 @@ public class ObjectStoreImpl implements ObjectStoreEntity {
     }
 
     @Override
+    public Set<Long> listOtherStoresUsingAccountKey(long accountId) {
+        return driver.listOtherStoresUsingAccountKey(accountId, objectStoreVO.getId());
+    }
+
+    @Override
     public boolean delete(DataObject obj) {
         return false;
     }
