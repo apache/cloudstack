@@ -56,8 +56,8 @@
               size="small"
               @onClick="$message.success($t('label.copied.clipboard'))"
               :copyResource="record.secretkey" />
-            <a-button type="link" size="small" @click="record.reveal = !record.reveal">
-              {{ record.reveal ? record.secretkey : '••••••••••••••••' }}
+            <a-button type="link" size="small" @click="revealed[record.keyslot] = !revealed[record.keyslot]">
+              {{ revealed[record.keyslot] ? record.secretkey : '••••••••••••••••' }}
             </a-button>
           </span>
           <span v-else>-</span>
@@ -114,7 +114,7 @@
 </template>
 
 <script>
-import { getAPI, postAPI } from '@/api'
+import { postAPI } from '@/api'
 import Status from '@/components/widgets/Status'
 import TooltipButton from '@/components/widgets/TooltipButton'
 
@@ -130,10 +130,12 @@ export default {
       required: true
     }
   },
+  inject: ['parentFetchData'],
   data () {
     return {
       loading: false,
       keys: [],
+      revealed: {},
       confirm: { visible: false, action: null, slot: null },
       columns: [
         { key: 'keyslot', title: this.$t('label.keyslot'), dataIndex: 'keyslot' },
@@ -156,7 +158,7 @@ export default {
       // always render both slots so an empty one offers "create key"
       return [1, 2].map(slot => {
         const key = this.keys.find(k => k.keyslot === slot)
-        return key ? { reveal: false, ...key } : { keyslot: slot, state: 'Empty' }
+        return key || { keyslot: slot, state: 'Empty' }
       })
     },
     activeCount () {
@@ -198,22 +200,16 @@ export default {
       if (action === 'revoke') this.revoke(slot)
       else this.rotate(slot)
     },
-    fetchKeys () {
-      this.loading = true
-      getAPI('listBuckets', { id: this.resource.id }).then(json => {
-        const buckets = json.listbucketsresponse.bucket || []
-        this.keys = buckets.length > 0 ? (buckets[0].keys || []) : []
-      }).catch(error => {
-        this.$notifyError(error)
-      }).finally(() => {
-        this.loading = false
-      })
+    // reloads the whole bucket: the object browser uses its keys too
+    refresh () {
+      this.loading = false
+      this.parentFetchData({ irefresh: true })
     },
     rotate (slot) {
       this.loading = true
       postAPI('rotateBucketKey', { id: this.resource.id, keyslot: slot }).then(() => {
         this.$message.success(this.$t('label.bucket.key.rotated', { slot: slot }))
-        this.fetchKeys()
+        this.refresh()
       }).catch(error => {
         this.$notifyError(error)
         this.loading = false
@@ -223,7 +219,7 @@ export default {
       this.loading = true
       postAPI('revokeBucketKey', { id: this.resource.id, keyslot: slot }).then(() => {
         this.$message.success(this.$t('label.bucket.key.revoked', { slot: slot }))
-        this.fetchKeys()
+        this.refresh()
       }).catch(error => {
         this.$notifyError(error)
         this.loading = false
