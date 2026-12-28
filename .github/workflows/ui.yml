@@ -66,7 +66,7 @@ jobs:
           npm run test:unit
 
       - uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
-        if: github.repository == 'apache/cloudstack'
+        if: github.repository == 'apache/cloudstack' && github.actor != 'dependabot[bot]'
         with:
           working-directory: ui
           files: ./coverage/lcov.info
