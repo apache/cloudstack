@@ -353,6 +353,7 @@ public class VnfTemplateManagerImplTest {
         UserVm vm = Mockito.mock(UserVm.class);
         when(vm.getId()).thenReturn(vmId);
         DeployVnfApplianceCmd cmd = Mockito.mock(DeployVnfApplianceCmd.class);
+        when(cmd.getVnfConfigureManagement()).thenReturn(true);
 
         Map<Network, String> networkAndIpMap = new HashMap<>();
         NetworkVO network = Mockito.mock(NetworkVO.class);
@@ -385,5 +386,19 @@ public class VnfTemplateManagerImplTest {
         Mockito.verify(rulesService, Mockito.times(1)).enableStaticNat(publicIpId, vmId, networkId, ipAddress);
         Mockito.verify(firewallRulesDao, Mockito.times(3)).persist(any());
         Mockito.verify(firewallService, Mockito.times(1)).applyIngressFwRules(publicIpId, owner);
+    }
+
+    @Test
+    public void testCreateIsolatedNetworkRulesForVnfApplianceWithoutConfigureManagement() throws InsufficientAddressCapacityException,
+            ResourceUnavailableException, ResourceAllocationException, NetworkRuleConflictException {
+        DataCenter zone = Mockito.mock(DataCenter.class);
+        Account owner = Mockito.mock(Account.class);
+        UserVm vm = Mockito.mock(UserVm.class);
+        DeployVnfApplianceCmd cmd = Mockito.mock(DeployVnfApplianceCmd.class);
+        when(cmd.getVnfConfigureManagement()).thenReturn(false);
+
+        vnfTemplateManagerImpl.createIsolatedNetworkRulesForVnfAppliance(zone, template, owner, vm, cmd);
+
+        Mockito.verifyNoInteractions(networkService, ipAddressManager, rulesService, firewallRulesDao, firewallService);
     }
 }
