@@ -445,7 +445,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     @Inject
     BackupDao backupDao;
 
-    private SingleCache<List<Long>> vmIdsInProgressCache;
+    protected SingleCache<List<Long>> vmIdsInProgressCache;
 
     @Inject
     private SnapshotDataStoreDao snapshotDataStoreDao;
@@ -505,7 +505,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             Long.class, "systemvm.root.disk.size", "-1",
             "Size of root volume (in GB) of system VMs and virtual routers", true);
 
-    private boolean syncTransitioningVmPowerState;
+    protected boolean syncTransitioningVmPowerState;
 
     ScheduledExecutorService _executor = null;
 
@@ -4447,14 +4447,32 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         for (final Command cmd : cmds) {
             if (cmd instanceof PingRoutingCommand) {
                 final PingRoutingCommand ping = (PingRoutingCommand)cmd;
-                if (ping.getHostVmStateReport() != null) {
-                    _syncMgr.processHostVmStatePingReport(agentId, ping.getHostVmStateReport(), ping.getOutOfBand());
+                if (!isInstanceReportFailed(agentId, ping)) {
+                    if (ping.getHostVmStateReport() != null) {
+                        _syncMgr.processHostVmStatePingReport(agentId, ping.getHostVmStateReport(), ping.getOutOfBand());
+                    }
+                    scanStalledVMInTransitionStateOnUpHost(agentId);
                 }
-                scanStalledVMInTransitionStateOnUpHost(agentId);
                 processed = true;
             }
         }
         return processed;
+    }
+
+    /**
+     * Tells whether the host could not list its instances for this ping. A missing report means that only for
+     * KVM and LXC hosts; other resources send a null report on every ping.
+     */
+    protected boolean isInstanceReportFailed(final long hostId, final PingRoutingCommand ping) {
+        if (ping.getHostVmStateReport() != null) {
+            return false;
+        }
+        final HostVO host = _hostDao.findById(hostId);
+        if (host == null || (host.getHypervisorType() != HypervisorType.KVM && host.getHypervisorType() != HypervisorType.LXC)) {
+            return false;
+        }
+        logger.warn("{} sent no instance report; leaving its instances unchanged", host);
+        return true;
     }
 
     @Override

@@ -50,6 +50,8 @@ import java.util.Random;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import com.cloud.agent.api.HostVmStateReportEntry;
+import com.cloud.agent.api.PingRoutingCommand;
 import com.cloud.agent.api.UnmanageInstanceAnswer;
 import com.cloud.agent.api.UnmanageInstanceCommand;
 import com.cloud.agent.api.to.DataTO;
@@ -78,6 +80,7 @@ import org.apache.cloudstack.framework.jobs.impl.VmWorkJobVO;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.storage.to.VolumeObjectTO;
+import org.apache.cloudstack.utils.cache.SingleCache;
 import org.apache.commons.collections.MapUtils;
 import org.junit.After;
 import org.junit.Assert;
@@ -300,6 +303,8 @@ public class VirtualMachineManagerImplTest {
     private HighAvailabilityManager _haMgr;
     @Mock
     VirtualMachineGuru guru;
+    @Mock
+    private VirtualMachinePowerStateSync powerStateSyncMock;
 
     private ConfigDepotImpl configDepotImpl;
     private boolean updatedConfigKeyDepot = false;
@@ -2550,5 +2555,57 @@ public class VirtualMachineManagerImplTest {
         work = VmWorkSerializer.deserialize(VmWorkStop.class, VmWorkSerializer.serialize(new VmWorkStop(base, true)));
         assertTrue(work.isCleanup());
         assertFalse(work.isReleaseOnlyIfHostIsGone());
+    }
+
+    private PingRoutingCommand prepareRoutingPingFromUpHost(HypervisorType hypervisorType, Map<String, HostVmStateReportEntry> report) {
+        virtualMachineManagerImpl.syncTransitioningVmPowerState = true;
+        virtualMachineManagerImpl.vmIdsInProgressCache = new SingleCache<>(10, Collections::emptyList);
+        Mockito.lenient().when(hostMock.getHypervisorType()).thenReturn(hypervisorType);
+        Mockito.lenient().when(hostDaoMock.isHostUp(hostMockId)).thenReturn(true);
+        return new PingRoutingCommand(Host.Type.Routing, hostMockId, report);
+    }
+
+    private void verifyStalledVmScan(int times) {
+        verify(vmInstanceDaoMock, times(times)).listByHostAndState(hostMockId, State.Starting, State.Stopping, State.Migrating);
+    }
+
+    @Test
+    public void processCommandsSkipsPowerSyncAndScanWhenKvmHostSendsNoReport() {
+        PingRoutingCommand ping = prepareRoutingPingFromUpHost(HypervisorType.KVM, null);
+
+        assertTrue(virtualMachineManagerImpl.processCommands(hostMockId, 1L, new Command[] {ping}));
+
+        verify(powerStateSyncMock, never()).processHostVmStatePingReport(anyLong(), any(), anyBoolean());
+        verifyStalledVmScan(0);
+    }
+
+    @Test
+    public void processCommandsStillSyncsAnEmptyReport() {
+        Map<String, HostVmStateReportEntry> report = new HashMap<>();
+        PingRoutingCommand ping = prepareRoutingPingFromUpHost(HypervisorType.KVM, report);
+
+        assertTrue(virtualMachineManagerImpl.processCommands(hostMockId, 1L, new Command[] {ping}));
+
+        verify(powerStateSyncMock).processHostVmStatePingReport(hostMockId, report, false);
+        verifyStalledVmScan(1);
+    }
+
+    @Test
+    public void processCommandsStillScansWhenBaremetalHostSendsNoReport() {
+        PingRoutingCommand ping = prepareRoutingPingFromUpHost(HypervisorType.BareMetal, null);
+
+        assertTrue(virtualMachineManagerImpl.processCommands(hostMockId, 1L, new Command[] {ping}));
+
+        verify(powerStateSyncMock, never()).processHostVmStatePingReport(anyLong(), any(), anyBoolean());
+        verifyStalledVmScan(1);
+    }
+
+    @Test
+    public void processCommandsSkipsScanWhenLxcHostSendsNoReport() {
+        PingRoutingCommand ping = prepareRoutingPingFromUpHost(HypervisorType.LXC, null);
+
+        assertTrue(virtualMachineManagerImpl.processCommands(hostMockId, 1L, new Command[] {ping}));
+
+        verifyStalledVmScan(0);
     }
 }

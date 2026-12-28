@@ -4484,50 +4484,32 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         return domainNames;
     }
 
+    /**
+     * Returns null when the domains of the host cannot be listed, so that this is not taken for a host without instances.
+     */
     private HashMap<String, HostVmStateReportEntry> getHostVmStateReport() {
-        final HashMap<String, HostVmStateReportEntry> vmStates = new HashMap<String, HostVmStateReportEntry>();
-        Connect conn = null;
-
-        if (hypervisorType == HypervisorType.LXC) {
-            try {
-                conn = LibvirtConnection.getConnectionByType(HypervisorType.LXC.toString());
-                vmStates.putAll(getHostVmStateReport(conn));
-                conn = LibvirtConnection.getConnectionByType(HypervisorType.KVM.toString());
-                vmStates.putAll(getHostVmStateReport(conn));
-            } catch (final LibvirtException e) {
-                LOGGER.debug("Failed to get connection: " + e.getMessage());
+        final List<HypervisorType> connectionTypes = hypervisorType == HypervisorType.LXC
+                ? List.of(HypervisorType.LXC, HypervisorType.KVM) : List.of(hypervisorType);
+        final HashMap<String, HostVmStateReportEntry> vmStates = new HashMap<>();
+        try {
+            for (final HypervisorType type : connectionTypes) {
+                addInstanceStates(LibvirtConnection.getConnectionByType(type.toString()), vmStates);
             }
+        } catch (final LibvirtException e) {
+            LOGGER.warn("Unable to list the instances of the host; sending no instance report", e);
+            return null;
         }
-
-        if (hypervisorType == HypervisorType.KVM) {
-            try {
-                conn = LibvirtConnection.getConnectionByType(HypervisorType.KVM.toString());
-                vmStates.putAll(getHostVmStateReport(conn));
-            } catch (final LibvirtException e) {
-                LOGGER.debug("Failed to get connection: " + e.getMessage());
-            }
-        }
-
         return vmStates;
     }
 
-    private HashMap<String, HostVmStateReportEntry> getHostVmStateReport(final Connect conn) {
-        final HashMap<String, HostVmStateReportEntry> vmStates = new HashMap<String, HostVmStateReportEntry>();
-
-        String[] vms = null;
-        int[] ids = null;
-
+    private void addInstanceStates(final Connect conn, final Map<String, HostVmStateReportEntry> vmStates) throws LibvirtException {
+        final int[] ids = conn.listDomains();
+        final String[] vms = conn.listDefinedDomains();
+        String hostName = null;
         try {
-            ids = conn.listDomains();
+            hostName = conn.getHostName();
         } catch (final LibvirtException e) {
-            LOGGER.warn("Unable to listDomains", e);
-            return null;
-        }
-        try {
-            vms = conn.listDefinedDomains();
-        } catch (final LibvirtException e) {
-            LOGGER.warn("Unable to listDomains", e);
-            return null;
+            LOGGER.warn("Unable to get the host name; sending the Instance report without it", e);
         }
 
         Domain dm = null;
@@ -4547,7 +4529,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                 // Stopped VM around, to work-around that, reporting only powered-on VM
                 //
                 if (state == PowerState.PowerOn) {
-                    vmStates.put(vmName, new HostVmStateReportEntry(state, conn.getHostName()));
+                    vmStates.put(vmName, new HostVmStateReportEntry(state, hostName));
                 }
             } catch (final LibvirtException e) {
                 LOGGER.warn("Unable to get Instances", e);
@@ -4577,7 +4559,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                 // Stopped VM around, to work-around that, reporting only powered-on VM
                 //
                 if (state == PowerState.PowerOn) {
-                    vmStates.put(vmName, new HostVmStateReportEntry(state, conn.getHostName()));
+                    vmStates.put(vmName, new HostVmStateReportEntry(state, hostName));
                 }
             } catch (final LibvirtException e) {
                 LOGGER.warn("Unable to get Instances", e);
@@ -4591,8 +4573,6 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                 }
             }
         }
-
-        return vmStates;
     }
 
     public String rebootVM(final Connect conn, final String vmName) throws LibvirtException{

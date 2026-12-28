@@ -134,6 +134,7 @@ import com.cloud.agent.api.GetStorageStatsCommand;
 import com.cloud.agent.api.GetVmDiskStatsCommand;
 import com.cloud.agent.api.GetVmStatsCommand;
 import com.cloud.agent.api.GetVncPortCommand;
+import com.cloud.agent.api.HostVmStateReportEntry;
 import com.cloud.agent.api.MaintainCommand;
 import com.cloud.agent.api.ManageSnapshotCommand;
 import com.cloud.agent.api.MigrateCommand;
@@ -153,6 +154,7 @@ import com.cloud.agent.api.OvsVpcPhysicalTopologyConfigCommand.Tier;
 import com.cloud.agent.api.OvsVpcPhysicalTopologyConfigCommand.Vm;
 import com.cloud.agent.api.OvsVpcRoutingPolicyConfigCommand;
 import com.cloud.agent.api.OvsVpcRoutingPolicyConfigCommand.Acl;
+import com.cloud.agent.api.PingRoutingCommand;
 import com.cloud.agent.api.PingTestCommand;
 import com.cloud.agent.api.PlugNicCommand;
 import com.cloud.agent.api.PrepareForMigrationCommand;
@@ -7314,5 +7316,94 @@ public class LibvirtComputingResourceTest {
         Mockito.when(physicalDisk.getPath()).thenReturn(PHYSICAL_DISK_PATH);
         libvirtComputingResourceSpy.defineDiskForDefaultPoolType(diskDef, volume, false, false, false, physicalDisk, DEV_ID, DISK_BUS_TYPE, DISK_BUS_TYPE_DATA, null);
         Mockito.verify(diskDef).defFileBasedDisk(PHYSICAL_DISK_PATH, DEV_ID, DISK_BUS_TYPE_DATA, DiskDef.DiskFmtType.QCOW2);
+    }
+
+    @Test
+    public void getCurrentStatusSendsNoInstanceReportWhenLibvirtConnectionFails() {
+        libvirtComputingResourceSpy.hypervisorType = HypervisorType.KVM;
+        LibvirtException failure = Mockito.mock(LibvirtException.class);
+
+        try (MockedStatic<LibvirtConnection> mockedConnection = Mockito.mockStatic(LibvirtConnection.class)) {
+            mockedConnection.when(() -> LibvirtConnection.getConnectionByType("KVM")).thenThrow(failure);
+
+            PingRoutingCommand ping = (PingRoutingCommand) libvirtComputingResourceSpy.getCurrentStatus(1L);
+
+            assertNull(ping.getHostVmStateReport());
+        }
+    }
+
+    private PingRoutingCommand getKvmPing() {
+        libvirtComputingResourceSpy.hypervisorType = HypervisorType.KVM;
+        try (MockedStatic<LibvirtConnection> mockedConnection = Mockito.mockStatic(LibvirtConnection.class)) {
+            mockedConnection.when(() -> LibvirtConnection.getConnectionByType("KVM")).thenReturn(connMock);
+            return (PingRoutingCommand) libvirtComputingResourceSpy.getCurrentStatus(1L);
+        }
+    }
+
+    private void mockOneRunningDomain() throws LibvirtException {
+        DomainInfo domainInfo = new DomainInfo();
+        domainInfo.state = DomainState.VIR_DOMAIN_RUNNING;
+        Mockito.lenient().when(connMock.listDomains()).thenReturn(new int[] {1});
+        Mockito.lenient().when(connMock.listDefinedDomains()).thenReturn(new String[0]);
+        Mockito.lenient().when(connMock.domainLookupByID(1)).thenReturn(domainMock);
+        Mockito.lenient().when(domainMock.getInfo()).thenReturn(domainInfo);
+        Mockito.lenient().when(domainMock.getName()).thenReturn(VM_NAME);
+    }
+
+    @Test
+    public void getCurrentStatusSendsNoInstanceReportWhenListingRunningDomainsFails() throws LibvirtException {
+        LibvirtException failure = Mockito.mock(LibvirtException.class);
+        when(connMock.listDomains()).thenThrow(failure);
+
+        assertNull(getKvmPing().getHostVmStateReport());
+    }
+
+    @Test
+    public void getCurrentStatusSendsNoInstanceReportWhenListingDefinedDomainsFails() throws LibvirtException {
+        LibvirtException failure = Mockito.mock(LibvirtException.class);
+        when(connMock.listDomains()).thenReturn(new int[0]);
+        when(connMock.listDefinedDomains()).thenThrow(failure);
+
+        assertNull(getKvmPing().getHostVmStateReport());
+    }
+
+    @Test
+    public void getCurrentStatusSendsNoInstanceReportWhenSecondLxcConnectionFails() throws LibvirtException {
+        libvirtComputingResourceSpy.hypervisorType = HypervisorType.LXC;
+        LibvirtException failure = Mockito.mock(LibvirtException.class);
+        mockOneRunningDomain();
+        when(connMock.getHostName()).thenReturn("host");
+
+        try (MockedStatic<LibvirtConnection> mockedConnection = Mockito.mockStatic(LibvirtConnection.class)) {
+            mockedConnection.when(() -> LibvirtConnection.getConnectionByType("LXC")).thenReturn(connMock);
+            mockedConnection.when(() -> LibvirtConnection.getConnectionByType("KVM")).thenThrow(failure);
+
+            PingRoutingCommand ping = (PingRoutingCommand) libvirtComputingResourceSpy.getCurrentStatus(1L);
+
+            assertNull(ping.getHostVmStateReport());
+        }
+    }
+
+    @Test
+    public void getCurrentStatusReportsAnEmptyMapWhenTheHostHasNoDomains() throws LibvirtException {
+        when(connMock.listDomains()).thenReturn(new int[0]);
+        when(connMock.listDefinedDomains()).thenReturn(new String[0]);
+
+        Map<String, HostVmStateReportEntry> report = getKvmPing().getHostVmStateReport();
+
+        assertNotNull(report);
+        assertTrue(report.isEmpty());
+    }
+
+    @Test
+    public void getCurrentStatusStillReportsTheInstancesWhenHostNameLookupFails() throws LibvirtException {
+        LibvirtException failure = Mockito.mock(LibvirtException.class);
+        mockOneRunningDomain();
+        when(connMock.getHostName()).thenThrow(failure);
+
+        Map<String, HostVmStateReportEntry> report = getKvmPing().getHostVmStateReport();
+
+        assertNotNull(report);
+        assertEquals(VirtualMachine.PowerState.PowerOn, report.get(VM_NAME).getState());
     }
 }
