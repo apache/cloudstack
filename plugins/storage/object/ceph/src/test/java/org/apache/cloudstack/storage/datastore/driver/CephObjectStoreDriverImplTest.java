@@ -46,6 +46,7 @@ import com.cloud.user.AccountDetailVO;
 import com.cloud.user.AccountDetailsDao;
 import com.cloud.user.AccountVO;
 import com.cloud.user.dao.AccountDao;
+import com.cloud.utils.crypt.DBEncryptionUtil;
 import com.cloud.utils.exception.CloudRuntimeException;
 import org.apache.cloudstack.storage.object.ObjectStore;
 import org.apache.cloudstack.storage.datastore.db.ObjectStoreDao;
@@ -58,6 +59,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.MockitoAnnotations;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
@@ -76,7 +78,6 @@ import java.util.Optional;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.eq;
@@ -87,6 +88,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -343,6 +345,14 @@ public class CephObjectStoreDriverImplTest {
         assertFalse(captor.getValue().containsKey(key(CephObjectStoreDriverImpl.CEPH_ACCOUNT_ID)));
     }
 
+    private void withEncryption(Runnable call) {
+        try (MockedStatic<DBEncryptionUtil> encryption = mockStatic(DBEncryptionUtil.class)) {
+            encryption.when(() -> DBEncryptionUtil.encrypt(anyString())).thenAnswer(invocation -> "encrypted:" + invocation.getArgument(0));
+            encryption.when(() -> DBEncryptionUtil.decrypt(anyString())).thenAnswer(invocation -> invocation.<String>getArgument(0).replace("encrypted:", ""));
+            call.run();
+        }
+    }
+
     @Test
     public void testCreateUserNewAccountOnSupportedStoreCreatesAccountRoot() {
         when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(new HashMap<>());
@@ -354,7 +364,7 @@ public class CephObjectStoreDriverImplTest {
         User rootUser = userWithKey("root-ak", "root-sk");
         when(rgwAdmin.createUser(eq(ACCOUNT_UUID), any())).thenReturn(rootUser);
 
-        assertTrue(cephObjectStoreDriverImpl.createUser(ACCOUNT_ID, STORE_ID));
+        withEncryption(() -> assertTrue(cephObjectStoreDriverImpl.createUser(ACCOUNT_ID, STORE_ID)));
 
         ArgumentCaptor<Map<String, String>> userParams = ArgumentCaptor.forClass(Map.class);
         verify(rgwAdmin).createUser(eq(ACCOUNT_UUID), userParams.capture());
@@ -367,7 +377,7 @@ public class CephObjectStoreDriverImplTest {
         verify(accountDetailsDao).update(eq(ACCOUNT_ID), details.capture());
         assertEquals(RGW_ACCOUNT_ID, details.getValue().get(key(CephObjectStoreDriverImpl.CEPH_ACCOUNT_ID)));
         assertEquals("root-ak", details.getValue().get(key(CephObjectStoreDriverImpl.CEPH_ROOT_ACCESS_KEY)));
-        assertNotNull(details.getValue().get(key(CephObjectStoreDriverImpl.CEPH_ROOT_SECRET_KEY)));
+        assertEquals("encrypted:root-sk", details.getValue().get(key(CephObjectStoreDriverImpl.CEPH_ROOT_SECRET_KEY)));
     }
 
     @Test
@@ -684,7 +694,8 @@ public class CephObjectStoreDriverImplTest {
         ArgumentCaptor<PutUserPolicyRequest> policy = ArgumentCaptor.forClass(PutUserPolicyRequest.class);
         verify(iam).putUserPolicy(policy.capture());
         assertEquals(BUCKET_UUID, policy.getValue().getUserName());
-        assertTrue(policy.getValue().getPolicyDocument().contains("arn:aws:s3:::test-bucket/*"));
+        assertEquals("the user reaches this bucket only", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
+                + "\"Resource\":[\"arn:aws:s3:::test-bucket\",\"arn:aws:s3:::test-bucket/*\"]}]}", policy.getValue().getPolicyDocument());
         verify(iam, never()).listAccessKeys(any(ListAccessKeysRequest.class));
         ArgumentCaptor<SetBucketPolicyRequest> bucketPolicy = ArgumentCaptor.forClass(SetBucketPolicyRequest.class);
         verify(rgwClient).setBucketPolicy(bucketPolicy.capture());
@@ -958,7 +969,7 @@ public class CephObjectStoreDriverImplTest {
         details.put(keyOnOtherStore(CephObjectStoreDriverImpl.CEPH_ROOT_SECRET_KEY), "other-sk");
         stubRotation(details);
         stubOtherStore();
-        cephObjectStoreDriverImpl.rotateAccountKey(ACCOUNT_ID, STORE_ID);
+        withEncryption(() -> cephObjectStoreDriverImpl.rotateAccountKey(ACCOUNT_ID, STORE_ID));
         ArgumentCaptor<Map<String, String>> written = ArgumentCaptor.forClass(Map.class);
         verify(accountDetailsDao, times(2)).update(eq(ACCOUNT_ID), written.capture());
         return written.getAllValues();
@@ -969,7 +980,7 @@ public class CephObjectStoreDriverImplTest {
         List<Map<String, String>> written = detailsWrittenByRotation("root-ak");
         for (long storeId : new long[] {STORE_ID, 2L}) {
             assertEquals("root-ak-2", written.get(0).get(CephObjectStoreDriverImpl.detailKey(storeId, CephObjectStoreDriverImpl.CEPH_ROOT_ACCESS_KEY)));
-            assertEquals("root-sk-2", written.get(0).get(CephObjectStoreDriverImpl.detailKey(storeId, CephObjectStoreDriverImpl.CEPH_ROOT_SECRET_KEY)));
+            assertEquals("encrypted:root-sk-2", written.get(0).get(CephObjectStoreDriverImpl.detailKey(storeId, CephObjectStoreDriverImpl.CEPH_ROOT_SECRET_KEY)));
             assertEquals("true", written.get(1).get(CephObjectStoreDriverImpl.detailKey(storeId, CephObjectStoreDriverImpl.CEPH_ROOT_KEY_ROTATED)));
         }
         assertFalse(written.get(0).containsKey(keyOnOtherStore(CephObjectStoreDriverImpl.CEPH_ROOT_KEY_PENDING_REMOVAL)));

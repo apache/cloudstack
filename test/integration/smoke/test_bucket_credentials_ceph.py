@@ -667,6 +667,11 @@ class PerBucketCredentialScenarios:
 
         for caller in (as_owner, as_neighbour, as_other_admin):
             self.assertRaises(Exception, Bucket.rotate_account_key, caller, owner.id, self.store.id)
+        for caller in (as_neighbour, as_other_admin):
+            self.assertRefused(NO_PERMISSION, ObjectStoragePool.list, caller, id=self.store.id, accountid=owner.id)
+        for caller in (as_owner, as_admin):
+            store = ObjectStoragePool.list(caller, id=self.store.id, accountid=owner.id)[0]
+            self.assertEqual("bucket", store.accountcredentialscope)
         Bucket.rotate_account_key(as_admin, owner.id, self.store.id)
         for caller in (as_neighbour, as_other_admin):
             self.assertRefused(NO_PERMISSION, Bucket.list, caller, id=bucket.id, listall=True)
@@ -684,7 +689,7 @@ class PerBucketCredentialScenarios:
 
     @attr(tags=["advanced", "smoke"], required_hardware="false")
     def test_16_object_store_details_are_reserved(self):
-        """The details CloudStack keeps for an object store cannot be set through the API"""
+        """The details CloudStack keeps for an object store cannot be read or set through the API"""
         account = self.create_account()
         bucket = self.create_bucket(account)
         store_id = self.dbclient.execute("select id from object_store where uuid = '%s'" % self.store.id)[0][0]
@@ -694,6 +699,13 @@ class PerBucketCredentialScenarios:
         cmd.accountdetails = [{"contact": "Jane"}]
         self.apiclient.updateAccount(cmd)
         bucket.rotate_key(self.apiclient)
+
+        kept = self.dbclient.execute("select count(*) from account_details d join account a on a.id = d.account_id "
+                                     "where a.uuid = '%s' and d.name like 'objectstore-%%'" % account.id)[0][0]
+        self.assertGreater(kept, 0)
+        as_user = self.testClient.getUserApiClient(account.user[0].username, account.domain, 0)
+        for caller in (self.apiclient, as_user):
+            self.assertEqual({"contact": "Jane"}, vars(Account.list(caller, id=account.id)[0].accountdetails))
 
         cmd.networkdomain = "two.example.com"
         for name in ("objectstore-%s-root-accesskey", "OBJECTSTORE-%s-root-accesskey"):
@@ -948,3 +960,19 @@ class TestBucketCredentialsReef(CephObjectStoreTestCase):
         self.assertRefused("still uses the account key", bucket.rotate_key, self.apiclient)
         self.assertEqual("account", self.read_bucket(bucket).credentialscope)
         self.assertFullAccess(self.s3(bucket), bucket)
+
+    @attr(tags=["advanced", "smoke"], required_hardware="false")
+    def test_03_only_root_admins_see_what_the_store_lacks(self):
+        """What keeps a store from per-bucket credentials is shown to root admins only"""
+        store = ObjectStoragePool.list(self.apiclient, id=self.store.id)[0]
+        self.assertFalse(store.perbucketcredentialsready)
+        self.assertTrue(store.perbucketcredentialsissue)
+
+        domain = Domain.create(self.apiclient, {"name": "pbc-" + uuid.uuid4().hex[:6]})
+        self.cleanup.append(domain)
+        for account_type in (0, 2):
+            account = self.create_account(domainid=domain.id, admin=account_type == 2)
+            caller = self.testClient.getUserApiClient(account.user[0].username, domain.name, account_type)
+            store = ObjectStoragePool.list(caller, id=self.store.id)[0]
+            for name in ("perbucketcredentialsready", "perbucketcredentialsissue"):
+                self.assertIsNone(getattr(store, name, None), name)
