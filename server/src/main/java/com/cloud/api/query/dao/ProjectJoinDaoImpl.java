@@ -122,6 +122,7 @@ public class ProjectJoinDaoImpl extends GenericDaoBase<ProjectJoinVO, Long> impl
             AccountJoinVO accountJn = ApiDBUtils.newAccountView(account);
             _accountJoinDao.setResourceLimits(accountJn, false, response);
         }
+        response.setProjectAccountId(account.getUuid());
         response.setProjectAccountName(account.getAccountName());
 
         response.setObjectName("project");

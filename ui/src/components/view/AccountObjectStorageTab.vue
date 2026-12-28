@@ -152,6 +152,10 @@ export default {
     }
   },
   computed: {
+    // a project's buckets belong to the project's own account
+    accountId () {
+      return this.resource.projectaccountid || this.resource.id
+    },
     anyStoreSupported () {
       return this.stores.some(store => store.perbucketcredentialssupported !== false)
     },
@@ -187,7 +191,8 @@ export default {
     // matches what the card counts: the account's buckets still on the account key. objectstorageid
     // on listBuckets is root-admin only, so domain admins get the same list across every store.
     bucketListQuery (stores) {
-      const query = { account: this.resource.name, domainid: this.resource.domainid, credentialscope: 'account' }
+      const owner = this.resource.projectaccountid ? { projectid: this.resource.id } : { account: this.resource.name, domainid: this.resource.domainid }
+      const query = { ...owner, credentialscope: 'account' }
       if (this.$store.getters.userInfo.roletype === 'Admin' && stores.length === 1) {
         query.objectstorageid = stores[0].id
       }
@@ -213,7 +218,7 @@ export default {
         return
       }
       this.loading = true
-      getAPI('listObjectStoragePools', { accountid: this.resource.id }).then(json => {
+      getAPI('listObjectStoragePools', { accountid: this.accountId }).then(json => {
         const stores = (json.listobjectstoragepoolsresponse.objectstore || []).filter(s => s.accountcredentialscope)
         // the ones that can be acted on first; those that cannot support the feature at the end
         stores.sort((a, b) => (b.perbucketcredentialssupported === false ? 0 : 1) - (a.perbucketcredentialssupported === false ? 0 : 1))
@@ -226,7 +231,7 @@ export default {
     },
     openConfirm (action, store) {
       const key = action === 'migrate' ? 'message.account.object.storage.migrate' : 'message.account.key.rotate'
-      this.confirm = { visible: true, action, store, message: this.$t(key, { account: this.resource.name, store: store.name }) }
+      this.confirm = { visible: true, action, store, message: this.$t(key, { account: this.resource.projectaccountname || this.resource.name, store: store.name }) }
     },
     closeConfirm () {
       this.confirm = { visible: false, action: null, store: null, message: '' }
@@ -239,7 +244,7 @@ export default {
     },
     migrate (store) {
       this.loading = true
-      postAPI('migrateObjectStoreAccount', { accountid: this.resource.id, objectstorageid: store.id }).then(() => {
+      postAPI('migrateObjectStoreAccount', { accountid: this.accountId, objectstorageid: store.id }).then(() => {
         this.$message.success(this.$t('message.account.object.storage.migrated', { store: store.name }))
         this.fetchData()
       }).catch(error => {
@@ -249,7 +254,7 @@ export default {
     },
     rotate (store) {
       this.loading = true
-      postAPI('rotateObjectStoreAccountKey', { accountid: this.resource.id, objectstorageid: store.id }).then(() => {
+      postAPI('rotateObjectStoreAccountKey', { accountid: this.accountId, objectstorageid: store.id }).then(() => {
         this.$message.success(this.$t('message.account.key.rotated', { store: store.name }))
         this.fetchData()
       }).catch(error => {

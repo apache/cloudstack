@@ -866,6 +866,43 @@ class PerBucketCredentialScenarios:
             bucket.rotate_key(self.apiclient)
             self.assertFullAccess(self.s3(self.read_bucket(bucket)), bucket)
 
+    # Projects
+
+    @attr(tags=["advanced", "smoke"], required_hardware="false")
+    def test_25_project_migration(self):
+        """A project whose buckets share one key is moved to a key per bucket, apart from its owner"""
+        domain = Domain.create(self.apiclient, {"name": "pbc-" + uuid.uuid4().hex[:6]})
+        self.cleanup.append(domain)
+        owner, admin = [self.create_account(domainid=domain.id, admin=is_admin) for is_admin in (False, True)]
+        as_owner = self.testClient.getUserApiClient(owner.user[0].username, domain.name, 0)
+        as_admin = self.testClient.getUserApiClient(admin.user[0].username, domain.name, 2)
+        project = Project.create(self.apiclient, self.services["project"], account=owner.name, domainid=domain.id)
+        self.cleanup.append(project)
+        with self.shared_credentials():
+            bucket, own_bucket = self.create_bucket(projectid=project.id), self.create_bucket(owner)
+        shared = self.s3(bucket)
+        self.upload(shared, bucket)
+
+        def state():
+            store = ObjectStoragePool.list(self.apiclient, id=self.store.id, accountid=project.projectaccountid)[0]
+            return store.accountcredentialscope, store.legacybuckets, store.accountkeyrotationpending
+
+        self.assertEqual(("account", 1, False), state())
+        self.assertRaises(Exception, Bucket.migrate_account, as_owner, project.projectaccountid, self.store.id)
+        Bucket.migrate_account(as_admin, project.projectaccountid, self.store.id)
+        self.assertEqual(("bucket", 1, True), state())
+        bucket.migrate_credential(as_owner)
+        bucket = self.read_bucket(bucket)
+        self.assertEqual("bucket", bucket.credentialscope)
+        self.assertEqual(("bucket", 0, True), state())
+        Bucket.rotate_account_key(as_admin, project.projectaccountid, self.store.id)
+        self.assertEqual(("bucket", 0, False), state())
+        self.assertKeyStopped(shared, bucket)
+        self.assertEqual(b"content", self.download(self.s3(bucket), bucket))
+        self.assertFullAccess(self.s3(bucket), bucket)
+        self.assertEqual("account", self.read_bucket(own_bucket).credentialscope)
+        self.assertFullAccess(self.s3(own_bucket), own_bucket)
+
 
 class TestBucketCredentialsSquid(PerBucketCredentialScenarios, CephObjectStoreTestCase):
     release = "squid"

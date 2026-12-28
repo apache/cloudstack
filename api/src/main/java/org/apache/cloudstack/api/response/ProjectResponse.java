@@ -56,6 +56,10 @@ public class ProjectResponse extends BaseResponse implements ResourceLimitAndCou
     @Param(description = "The Account name of the project's owners")
     private List<Map<String, String>> owners;
 
+    @SerializedName("projectaccountid")
+    @Param(description = "The ID of the project Account of the project, which owns the project's resources", since = "24.0.0")
+    private String projectAccountId;
+
     @SerializedName("projectaccountname")
     @Param(description = "The project Account name of the project")
     private String projectAccountName;
@@ -302,6 +306,10 @@ public class ProjectResponse extends BaseResponse implements ResourceLimitAndCou
 
     public void setDomain(String domain) {
         this.domain = domain;
+    }
+
+    public void setProjectAccountId(String projectAccountId) {
+        this.projectAccountId = projectAccountId;
     }
 
     public void setProjectAccountName(String projectAccountName) {
