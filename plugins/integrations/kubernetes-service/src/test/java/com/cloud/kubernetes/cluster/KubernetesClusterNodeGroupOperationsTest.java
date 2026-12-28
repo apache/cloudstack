@@ -612,6 +612,20 @@ public class KubernetesClusterNodeGroupOperationsTest {
     }
 
     @Test
+    public void testRunningOperationIsNotStale() {
+        manager.startNodeGroupOperation(CLUSTER_ID, group, KubernetesClusterNodeGroup.State.Scaling, false, (c, g) -> 5L);
+        group.setUpdated(new Date(0));
+        manager.refreshRunningNodeGroupOperations();
+        manager.failStaleNodeGroupOperations();
+        Assert.assertEquals(KubernetesClusterNodeGroup.State.Scaling, group.getState());
+
+        manager.finishNodeGroupOperation(CLUSTER_ID, GROUP_ID, true);
+        group.setUpdated(new Date(0));
+        manager.refreshRunningNodeGroupOperations();
+        Assert.assertEquals(new Date(0), group.getUpdated());
+    }
+
+    @Test
     public void testFailInterruptedNodeGroupOperations() {
         long self = ManagementServerNode.getManagementServerId();
         setBusy(group, self, new Date());

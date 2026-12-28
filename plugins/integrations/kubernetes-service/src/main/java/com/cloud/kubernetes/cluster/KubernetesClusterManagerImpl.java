@@ -349,6 +349,10 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
 
     ScheduledExecutorService _gcExecutor;
     ScheduledExecutorService _stateScanner;
+    ScheduledExecutorService _nodeGroupExecutor;
+
+    // IDs of the node groups whose operation in progress is run by this management server
+    private final Set<Long> runningNodeGroupOperations = ConcurrentHashMap.newKeySet();
 
     @Inject
     public KubernetesClusterDao kubernetesClusterDao;
@@ -3064,6 +3068,33 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     }
 
     /**
+     * Records that the operations on node groups run by this management server are still running, however long they
+     * take, so that they are not considered as stale by {@link #failStaleNodeGroupOperations()}
+     */
+    protected void refreshRunningNodeGroupOperations() {
+        for (Long nodeGroupId : runningNodeGroupOperations) {
+            try {
+                KubernetesClusterNodeGroupVO nodeGroup = kubernetesClusterNodeGroupDao.findById(nodeGroupId);
+                if (nodeGroup != null && nodeGroup.getState().isBusy()) {
+                    nodeGroup.setUpdated(new Date());
+                    kubernetesClusterNodeGroupDao.update(nodeGroupId, nodeGroup);
+                }
+            } catch (Exception e) {
+                logger.warn("Failed to refresh the operation in progress on the node group with ID {}", nodeGroupId, e);
+            }
+        }
+    }
+
+    private void scheduleRunningNodeGroupOperationsRefresh() {
+        _nodeGroupExecutor.scheduleWithFixedDelay(new ManagedContextRunnable() {
+            @Override
+            protected void runInContext() {
+                refreshRunningNodeGroupOperations();
+            }
+        }, 60, 60, TimeUnit.SECONDS);
+    }
+
+    /**
      * Updates the default node group of the cluster after an operation on the worker nodes of the cluster size,
      * such as scaling the cluster or adding and removing external nodes
      */
@@ -3304,6 +3335,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             if (settingsUpdate != null) {
                 settingsUpdate.accept(operationNodeGroup);
             }
+            runningNodeGroupOperations.add(operationNodeGroup.getId());
             return operationNodeGroup;
         });
     }
@@ -3313,6 +3345,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
      * in progress on its node groups anymore
      */
     protected void finishNodeGroupOperation(final long clusterId, final long nodeGroupId, final boolean success) {
+        runningNodeGroupOperations.remove(nodeGroupId);
         executeWithKubernetesClusterLock(clusterId, NODE_GROUPS_LOCK, () -> {
             KubernetesClusterNodeGroupVO nodeGroup = kubernetesClusterNodeGroupDao.findById(nodeGroupId);
             if (nodeGroup != null) {
@@ -3360,8 +3393,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     }
 
     /**
-     * Marks the operations on node groups which did not complete in time as failed, e.g. when the management server
-     * running them was stopped and did not start again
+     * Marks the operations on node groups which are not running anymore as failed, when the management server running
+     * them was stopped and did not start again. The running ones are regularly refreshed by their management server
      */
     protected void failStaleNodeGroupOperations() {
         long staleTime = System.currentTimeMillis() - (KubernetesClusterScaleTimeout.value() + 600) * 1000L;
@@ -3369,7 +3402,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             if (nodeGroup.getUpdated() != null && nodeGroup.getUpdated().getTime() > staleTime) {
                 continue;
             }
-            logger.warn("Operation on node group {} in state {} did not complete in time, marking it as failed", nodeGroup, nodeGroup.getState());
+            logger.warn("Operation on node group {} in state {} is not running anymore, marking it as failed", nodeGroup, nodeGroup.getState());
             failNodeGroupOperation(nodeGroup);
         }
     }
@@ -4371,6 +4404,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         getProjectKubernetesAccountRole();
 
         failInterruptedNodeGroupOperations();
+        scheduleRunningNodeGroupOperationsRefresh();
         scheduleDefaultNodeGroupsLabelling();
 
         _gcExecutor.scheduleWithFixedDelay(new KubernetesClusterGarbageCollector(), 300, 300, TimeUnit.SECONDS);
@@ -4435,6 +4469,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         _configParams = params;
         _gcExecutor = Executors.newScheduledThreadPool(1, new NamedThreadFactory("Kubernetes-Cluster-Scavenger"));
         _stateScanner = Executors.newScheduledThreadPool(1, new NamedThreadFactory("Kubernetes-Cluster-State-Scanner"));
+        _nodeGroupExecutor = Executors.newScheduledThreadPool(1, new NamedThreadFactory("Kubernetes-Cluster-Node-Groups"));
 
         return true;
     }
