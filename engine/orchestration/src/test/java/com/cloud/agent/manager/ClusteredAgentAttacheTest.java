@@ -301,14 +301,26 @@ public class ClusteredAgentAttacheTest {
     }
 
     @Test
-    public void commandIsRefusedAfterADisconnectDuringATransfer() throws Exception {
+    public void commandSentWhileTheListenersAreToldOfADisconnectIsRefused() throws Exception {
         ClusteredAgentAttache attache = attacheInTransferMode();
-        Mockito.doReturn(null).when(manager).findPeer(HOST_ID);
-        attache.send(request(THIS_SERVER, 100L), null);
+        List<Exception> refusals = new ArrayList<>();
+        attache.send(request(THIS_SERVER, 100L), new SynchronousListener(null) {
+            @Override
+            public boolean processDisconnect(long agentId, Status state) {
+                try {
+                    attache.send(request(THIS_SERVER, 101L), new SynchronousListener(null));
+                } catch (AgentUnavailableException e) {
+                    refusals.add(e);
+                }
+                return true;
+            }
+        });
 
         attache.disconnect(Status.Disconnected);
 
-        Assert.assertThrows(AgentUnavailableException.class, () -> attache.send(request(THIS_SERVER, 101L), null));
+        Assert.assertEquals(1, refusals.size());
+        Assert.assertNull(attache.getListener(101L));
+        Assert.assertThrows(AgentUnavailableException.class, () -> attache.send(request(THIS_SERVER, 102L), null));
         Assert.assertEquals(List.of(), heldSequences(attache));
     }
 

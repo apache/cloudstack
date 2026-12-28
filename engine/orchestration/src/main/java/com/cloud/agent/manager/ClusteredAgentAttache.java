@@ -39,6 +39,7 @@ public class ClusteredAgentAttache extends ConnectedAgentAttache implements Rout
     private boolean _forward = false;
     protected final LinkedList<Request> _transferRequests;
     protected boolean _transferMode = false;
+    private boolean disconnected = false;
 
     static public void initialize(final ClusteredAgentManagerImpl agentMgr) {
         s_clusteredAgentMgr = agentMgr;
@@ -155,6 +156,10 @@ public class ClusteredAgentAttache extends ConnectedAgentAttache implements Rout
         }
 
         synchronized (this) {
+            if (disconnected) {
+                unregisterListener(seq);
+                throw new AgentUnavailableException("The host was disconnected", _id);
+            }
             if (_transferMode) {
                 logger.debug(LOG_SEQ_FORMATTED_STRING, seq, "Holding request as the corresponding agent is in transfer mode: ");
                 addRequestToTransfer(req);
@@ -249,17 +254,13 @@ public class ClusteredAgentAttache extends ConnectedAgentAttache implements Rout
 
     @Override
     public void disconnect(final Status state) {
+        // before the listeners are told, or the sender of a command that comes in meanwhile would wait for the timeout
+        refuseRequests();
         super.disconnect(state);
-        clearRequestsToTransfer();
     }
 
-    @Override
-    public void cleanup(final Status state) {
-        super.cleanup(state);
-        clearRequestsToTransfer();
-    }
-
-    private synchronized void clearRequestsToTransfer() {
+    private synchronized void refuseRequests() {
+        disconnected = true;
         _transferMode = false;
         _transferRequests.clear();
     }
