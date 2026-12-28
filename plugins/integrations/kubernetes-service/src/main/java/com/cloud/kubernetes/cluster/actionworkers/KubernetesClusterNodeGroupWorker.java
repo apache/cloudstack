@@ -126,7 +126,7 @@ public class KubernetesClusterNodeGroupWorker extends KubernetesClusterScaleWork
 
     /**
      * The launch permission of the default template is granted and revoked by
-     * {@link #grantTemplateLaunchPermissionIfNeeded()} as other node groups may be using it at the same time
+     * {@link #grantTemplateLaunchPermissionIfNeeded()} as other operations may be using it at the same time
      */
     @Override
     protected void deleteTemplateLaunchPermission() {

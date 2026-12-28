@@ -71,7 +71,6 @@ import com.cloud.network.IpAddress;
 import com.cloud.network.Network;
 import com.cloud.network.addr.PublicIp;
 import com.cloud.offering.ServiceOffering;
-import com.cloud.storage.LaunchPermissionVO;
 import com.cloud.user.Account;
 import com.cloud.user.SSHKeyPairVO;
 import com.cloud.uservm.UserVm;
@@ -803,8 +802,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         }
         // Allow account creating the kubernetes cluster to access systemVM template
         if (isDefaultTemplateUsed()) {
-            LaunchPermissionVO launchPermission = new LaunchPermissionVO(kubernetesCluster.getTemplateId(), owner.getId());
-            launchPermissionDao.persist(launchPermission);
+            manager.grantClusterTemplateLaunchPermission(kubernetesCluster.getId(), kubernetesCluster.getTemplateId(), owner.getId());
         }
 
         List<UserVm> etcdVms = new ArrayList<>();

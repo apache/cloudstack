@@ -103,7 +103,6 @@ import com.cloud.resource.ResourceManager;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeApiService;
 import com.cloud.storage.VolumeVO;
-import com.cloud.storage.dao.LaunchPermissionDao;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.Account;
 import com.cloud.uservm.UserVm;
@@ -154,8 +153,6 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
     protected LoadBalancerDao loadBalancerDao;
     @Inject
     protected UserVmManager userVmManager;
-    @Inject
-    protected LaunchPermissionDao launchPermissionDao;
     @Inject
     protected VolumeApiService volumeService;
     @Inject

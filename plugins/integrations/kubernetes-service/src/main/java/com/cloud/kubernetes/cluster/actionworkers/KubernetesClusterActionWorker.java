@@ -118,7 +118,6 @@ import com.cloud.projects.ProjectService;
 import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.storage.Storage;
 import com.cloud.storage.VMTemplateVO;
-import com.cloud.storage.dao.LaunchPermissionDao;
 import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.template.TemplateApiService;
 import com.cloud.template.VirtualMachineTemplate;
@@ -210,8 +209,6 @@ public class KubernetesClusterActionWorker {
     protected UserVmManager userVmManager;
     @Inject
     protected VlanDao vlanDao;
-    @Inject
-    protected LaunchPermissionDao launchPermissionDao;
     @Inject
     public ProjectService projectService;
     @Inject
@@ -382,10 +379,7 @@ public class KubernetesClusterActionWorker {
     }
 
     protected void deleteTemplateLaunchPermission() {
-        if (isDefaultTemplateUsed() && owner != null) {
-            logger.info("Revoking launch permission for systemVM Template");
-            launchPermissionDao.removePermissions(clusterTemplate.getId(), Collections.singletonList(owner.getId()));
-        }
+        manager.revokeClusterTemplateLaunchPermission(kubernetesCluster.getId());
     }
 
     protected void logTransitStateAndThrow(final Level logLevel, final String message, final Long kubernetesClusterId, final KubernetesCluster.Event event, final Exception e) throws CloudRuntimeException {

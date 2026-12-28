@@ -16,6 +16,9 @@
 // under the License.
 package com.cloud.kubernetes.cluster;
 
+import java.util.Map;
+import java.util.HashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -79,6 +82,7 @@ import com.cloud.vm.dao.VMInstanceDao;
 public class KubernetesClusterNodeGroupOperationsTest {
 
     private static final long CLUSTER_ID = 1L;
+    private static final long OTHER_CLUSTER_ID = 2L;
     private static final long ACCOUNT_ID = 7L;
     private static final long DEFAULT_GROUP_ID = 10L;
     private static final long GROUP_ID = 11L;
@@ -591,6 +595,97 @@ public class KubernetesClusterNodeGroupOperationsTest {
         manager.revokeNodeGroupTemplateLaunchPermission(GROUP_ID, TEMPLATE_ID, ACCOUNT_ID);
 
         Mockito.verify(launchPermissionDao, Mockito.never()).removePermissions(Mockito.anyLong(), Mockito.any());
+    }
+
+    /**
+     * Keeps the launch permissions and the details of the clusters in memory
+     */
+    private AtomicBoolean mockTemplateLaunchPermission() {
+        AtomicBoolean granted = new AtomicBoolean();
+        Mockito.when(launchPermissionDao.findByTemplateAndAccount(TEMPLATE_ID, ACCOUNT_ID))
+                .thenAnswer(invocation -> granted.get() ? Mockito.mock(LaunchPermissionVO.class) : null);
+        Mockito.when(launchPermissionDao.persist(Mockito.any())).thenAnswer(invocation -> {
+            granted.set(true);
+            return invocation.getArgument(0);
+        });
+        Mockito.doAnswer(invocation -> {
+            granted.set(false);
+            return null;
+        }).when(launchPermissionDao).removePermissions(TEMPLATE_ID, List.of(ACCOUNT_ID));
+
+        Map<Long, KubernetesClusterDetailsVO> details = new HashMap<>();
+        String name = KubernetesClusterManagerImpl.TEMPLATE_PERMISSION_HELD_DETAIL;
+        Mockito.doAnswer(invocation -> details.put(invocation.getArgument(0),
+                        new KubernetesClusterDetailsVO(invocation.getArgument(0), name, invocation.getArgument(2), false)))
+                .when(kubernetesClusterDetailsDao).addDetail(Mockito.anyLong(), Mockito.eq(name), Mockito.anyString(), Mockito.anyBoolean());
+        Mockito.doAnswer(invocation -> details.remove((Long) invocation.getArgument(0)))
+                .when(kubernetesClusterDetailsDao).removeDetail(Mockito.anyLong(), Mockito.eq(name));
+        Mockito.when(kubernetesClusterDetailsDao.findDetail(Mockito.anyLong(), Mockito.eq(name)))
+                .thenAnswer(invocation -> details.get((Long) invocation.getArgument(0)));
+        Mockito.when(kubernetesClusterDetailsDao.findDetails(name, String.valueOf(TEMPLATE_ID), null))
+                .thenAnswer(invocation -> new ArrayList<>(details.values()));
+        return granted;
+    }
+
+    private void mockOtherCluster(KubernetesCluster.State state) {
+        KubernetesClusterVO other = Mockito.mock(KubernetesClusterVO.class);
+        Mockito.when(other.getAccountId()).thenReturn(ACCOUNT_ID);
+        Mockito.when(other.getState()).thenReturn(state);
+        Mockito.when(kubernetesClusterDao.findById(OTHER_CLUSTER_ID)).thenReturn(other);
+    }
+
+    @Test
+    public void testClusterOperationKeepsTemplateLaunchPermissionOfNodeGroup() {
+        AtomicBoolean granted = mockTemplateLaunchPermission();
+        mockOtherCluster(KubernetesCluster.State.Scaling);
+        group.setState(KubernetesClusterNodeGroup.State.Scaling);
+
+        manager.grantNodeGroupTemplateLaunchPermission(GROUP_ID, TEMPLATE_ID, ACCOUNT_ID);
+        manager.grantClusterTemplateLaunchPermission(OTHER_CLUSTER_ID, TEMPLATE_ID, ACCOUNT_ID);
+        manager.revokeClusterTemplateLaunchPermission(OTHER_CLUSTER_ID);
+        Assert.assertTrue(granted.get());
+
+        manager.revokeNodeGroupTemplateLaunchPermission(GROUP_ID, TEMPLATE_ID, ACCOUNT_ID);
+        Assert.assertFalse(granted.get());
+    }
+
+    @Test
+    public void testNodeGroupOperationSharesTemplateLaunchPermissionOfCluster() {
+        AtomicBoolean granted = mockTemplateLaunchPermission();
+        mockOtherCluster(KubernetesCluster.State.Starting);
+        group.setState(KubernetesClusterNodeGroup.State.Scaling);
+
+        manager.grantClusterTemplateLaunchPermission(OTHER_CLUSTER_ID, TEMPLATE_ID, ACCOUNT_ID);
+        manager.grantNodeGroupTemplateLaunchPermission(GROUP_ID, TEMPLATE_ID, ACCOUNT_ID);
+        Assert.assertTrue(group.isTemplatePermissionHeld());
+        manager.revokeClusterTemplateLaunchPermission(OTHER_CLUSTER_ID);
+        Assert.assertTrue(granted.get());
+
+        manager.revokeNodeGroupTemplateLaunchPermission(GROUP_ID, TEMPLATE_ID, ACCOUNT_ID);
+        Assert.assertFalse(granted.get());
+    }
+
+    @Test
+    public void testClusterWithoutOperationDoesNotHoldTemplateLaunchPermission() {
+        AtomicBoolean granted = mockTemplateLaunchPermission();
+        // Left by a management server stopped during the operation
+        mockOtherCluster(KubernetesCluster.State.Alert);
+        manager.grantClusterTemplateLaunchPermission(OTHER_CLUSTER_ID, TEMPLATE_ID, ACCOUNT_ID);
+        granted.set(false);
+
+        group.setState(KubernetesClusterNodeGroup.State.Scaling);
+        manager.grantNodeGroupTemplateLaunchPermission(GROUP_ID, TEMPLATE_ID, ACCOUNT_ID);
+        manager.revokeNodeGroupTemplateLaunchPermission(GROUP_ID, TEMPLATE_ID, ACCOUNT_ID);
+        Assert.assertFalse(granted.get());
+    }
+
+    @Test
+    public void testClusterOperationKeepsExistingTemplateLaunchPermission() {
+        AtomicBoolean granted = mockTemplateLaunchPermission();
+        granted.set(true);
+        manager.grantClusterTemplateLaunchPermission(CLUSTER_ID, TEMPLATE_ID, ACCOUNT_ID);
+        manager.revokeClusterTemplateLaunchPermission(CLUSTER_ID);
+        Assert.assertTrue(granted.get());
     }
 
     // Responses
