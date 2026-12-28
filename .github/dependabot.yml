@@ -41,6 +41,38 @@ updates:
       interval: "daily"
     cooldown:
       default-days: 7
+  - package-ecosystem: "npm"
+    directory: "/ui"
+    open-pull-requests-limit: 0 # Security updates only.
+    schedule:
+      interval: "weekly"
+    groups:
+      ui-security:
+        applies-to: "security-updates"
+        patterns:
+          - "*"
+        exclude-patterns: # Updates of these have broken the UI build; keep them in separate pull requests.
+          - "fast-xml-parser"
+          - "minio"
+        update-types:
+          - "minor"
+          - "patch"
+  - package-ecosystem: "pip"
+    directories:
+      - "/"
+      - "/tools/marvin"
+      - "/plugins/hypervisors/baremetal/src/main/resources/security_group_agent"
+    open-pull-requests-limit: 0 # Security updates only.
+    schedule:
+      interval: "weekly"
+    groups:
+      python-security:
+        applies-to: "security-updates"
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
   - package-ecosystem: "pre-commit"
     directory: "/"
     open-pull-requests-limit: 2
