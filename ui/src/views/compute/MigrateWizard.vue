@@ -319,7 +319,8 @@ export default {
       getAPI('listVolumes', {
         listAll: true,
         virtualmachineid: this.resource.id,
-        listsystemvms: !this.isUserVm
+        listsystemvms: !this.isUserVm,
+        projectid: this.resource.projectid
       }).then(response => {
         this.volumes = response?.listvolumesresponse?.volume || []
       }).finally(() => {

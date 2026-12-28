@@ -54,7 +54,7 @@ public abstract class BaseUpdateTemplateOrIsoPermissionsCmd extends BaseCmd {
 
     @Parameter(name = ApiConstants.IS_EXTRACTABLE,
                type = CommandType.BOOLEAN,
-               description = "True if the Template/ISO is extractable, false otherwise. Can be set only by root admin")
+               description = "True if the Template/ISO is extractable, false otherwise. For Templates, it can be set only by admins, the Template owner or, for a project-owned Template, a Project Admin of that project")
     private Boolean isExtractable;
 
     @Parameter(name = ApiConstants.OP, type = CommandType.STRING, description = "Permission operator (add, remove, reset)")

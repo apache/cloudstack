@@ -48,6 +48,7 @@ import com.cloud.hypervisor.kvm.resource.LibvirtGpuDef;
 import com.cloud.hypervisor.kvm.resource.LibvirtXMLParser;
 import com.cloud.resource.CommandWrapper;
 import com.cloud.resource.ResourceWrapper;
+import com.cloud.storage.StoragePoolInformation;
 import com.cloud.storage.Storage;
 import com.cloud.utils.Ternary;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -358,14 +359,28 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
             }
 
         } catch (final LibvirtException e) {
-            logger.error(String.format("Can't migrate domain [%s] due to: [%s].", vmName, e.getMessage()), e);
+            if (libvirtComputingResource.wasRequestCancelled(command.getRequestSequence())) {
+                logger.info("Migration of VM {} cancelled on request (seq {}): {}", vmName, command.getRequestSequence(), e.getMessage());
+            } else {
+                logger.error(String.format("Can't migrate domain [%s] due to: [%s].", vmName, e.getMessage()), e);
+            }
             result = e.getMessage();
             if (result.startsWith("unable to connect to server") && result.endsWith("refused")) {
                 logger.debug("Migration failed as connection to destination [{}] was refused. Please check libvirt configuration compatibility and firewall rules on the source and destination hosts.", destinationUri);
                 result = String.format("Failed to migrate domain [%s].", vmName);
             }
+        } catch (final ExecutionException e) {
+            // the migration thread's libvirt failure; after an abort that is "operation aborted: migration out job: canceled by client"
+            final Throwable cause = e.getCause() != null ? e.getCause() : e;
+            if (libvirtComputingResource.wasRequestCancelled(command.getRequestSequence())) {
+                logger.info("Migration of VM {} cancelled on request (seq {}): {}", vmName, command.getRequestSequence(), cause.getMessage());
+            } else {
+                logger.error(String.format("Can't migrate domain [%s] due to: [%s].", vmName, cause.getMessage()), e);
+            }
+            if (result == null) {
+                result = "Exception during migrate: " + cause.getMessage();
+            }
         } catch (final InterruptedException
-            | ExecutionException
             | TimeoutException
             | IOException
             | ParserConfigurationException
@@ -423,7 +438,11 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
             commandState = Command.State.COMPLETED;
             libvirtComputingResource.createOrUpdateLogFileForCommand(command, commandState);
         } else if (commandState == null) {
-            logger.error("Migration of VM {} failed with result: {}", vmName, result);
+            if (libvirtComputingResource.wasRequestCancelled(command.getRequestSequence())) {
+                logger.info("Migration of VM {} was cancelled (seq {}): {}", vmName, command.getRequestSequence(), result);
+            } else {
+                logger.error("Migration of VM {} failed with result: {}", vmName, result);
+            }
             commandState = Command.State.FAILED;
             libvirtComputingResource.createOrUpdateLogFileForCommand(command, commandState);
         }
@@ -974,6 +993,11 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
 
                             diskNodeAttribute.setTextContent(migrateDiskInfo.getDiskType().toString());
 
+                            boolean networkDestination = MigrateCommand.MigrateDiskInfo.DiskType.NETWORK.equals(migrateDiskInfo.getDiskType());
+                            if (networkDestination) {
+                                replaceDiskSourceWithRbd(doc, diskNode, migrateDiskInfo);
+                            }
+
                             NodeList diskChildNodes = diskNode.getChildNodes();
 
                             for (int z = 0; z < diskChildNodes.getLength(); z++) {
@@ -989,7 +1013,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                                     Node driverNodeAttribute = driverNodeAttributes.getNamedItem("type");
 
                                     driverNodeAttribute.setTextContent(migrateDiskInfo.getDriverType().toString());
-                                } else if ("source".equals(diskChildNode.getNodeName())) {
+                                } else if (!networkDestination && "source".equals(diskChildNode.getNodeName())) {
                                     diskNode.removeChild(diskChildNode);
 
                                     Element newChildSourceNode = doc.createElement("source");
@@ -997,7 +1021,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                                     newChildSourceNode.setAttribute(migrateDiskInfo.getSource().toString(), migrateDiskInfo.getSourceText());
 
                                     diskNode.appendChild(newChildSourceNode);
-                                } else if (migrateStorageManaged && "auth".equals(diskChildNode.getNodeName())) {
+                                } else if ((migrateStorageManaged || !networkDestination) && "auth".equals(diskChildNode.getNodeName())) {
                                     diskNode.removeChild(diskChildNode);
                                 } else if ("backingStore".equals(diskChildNode.getNodeName()) && migrateDiskInfo.getBackingStoreText() != null) {
                                     for (int b = 0; b < diskChildNode.getChildNodes().getLength(); b++) {
@@ -1009,7 +1033,19 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                                             diskChildNode.appendChild(newChildBackingElement);
                                         }
                                     }
-                                } else if ("encryption".equals(diskChildNode.getNodeName())) {
+                                } else if ("encryption".equals(diskChildNode.getNodeName()) && diskChildNode instanceof Element) {
+                                    // librbd encrypts an RBD image natively (LUKS2); a file or block pool is encrypted by
+                                    // qemu's own, generic LUKS (version 1) reader instead. Left at its source value, a
+                                    // volume migrating onto RBD keeps whichever of the two the source pool needed, and
+                                    // qemu's generic reader may not support every KDF a librbd-written LUKS2 header can use.
+                                    Element encryptionElement = (Element) diskChildNode;
+                                    if (Storage.StoragePoolType.RBD.equals(migrateDiskInfo.getDestPoolType())) {
+                                        encryptionElement.setAttribute("format", "luks2");
+                                        encryptionElement.setAttribute("engine", "librbd");
+                                    } else {
+                                        encryptionElement.setAttribute("format", "luks");
+                                        encryptionElement.removeAttribute("engine");
+                                    }
                                     for (int s = 0; s < diskChildNode.getChildNodes().getLength(); s++) {
                                         Node encryptionChild = diskChildNode.getChildNodes().item(s);
                                         if ("secret".equals(encryptionChild.getNodeName())) {
@@ -1029,6 +1065,48 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
         }
 
         return LibvirtXMLParser.getXml(doc);
+    }
+
+    /**
+     * Points the disk at an image on a Ceph RBD pool: the source is "pool/image" with the monitors of the destination pool,
+     * and the Ceph authentication of the source pool is replaced by the one of the destination pool (the secret is
+     * defined on the destination host, which is where the Instance will open the image).
+     */
+    protected void replaceDiskSourceWithRbd(Document doc, Node diskNode, MigrateCommand.MigrateDiskInfo migrateDiskInfo) {
+        List<Node> toRemove = new ArrayList<>();
+        NodeList diskChildNodes = diskNode.getChildNodes();
+        for (int i = 0; i < diskChildNodes.getLength(); i++) {
+            Node child = diskChildNodes.item(i);
+            // a backing chain of the source (a qcow2 volume cloned from a template) is flattened into the raw image
+            if ("source".equals(child.getNodeName()) || "auth".equals(child.getNodeName()) || "backingStore".equals(child.getNodeName())) {
+                toRemove.add(child);
+            }
+        }
+        toRemove.forEach(diskNode::removeChild);
+
+        StoragePoolInformation destPool = migrateDiskInfo.getDestPoolInformation();
+        Element sourceNode = doc.createElement("source");
+        sourceNode.setAttribute("protocol", "rbd");
+        sourceNode.setAttribute("name", migrateDiskInfo.getSourceText());
+        for (String monitorHost : StringUtils.split(destPool.getHost(), ',')) {
+            Element hostNode = doc.createElement("host");
+            hostNode.setAttribute("name", monitorHost.trim());
+            if (destPool.getPort() > 0) {
+                hostNode.setAttribute("port", String.valueOf(destPool.getPort()));
+            }
+            sourceNode.appendChild(hostNode);
+        }
+        diskNode.appendChild(sourceNode);
+
+        if (StringUtils.isNotBlank(destPool.getUserInfo())) {
+            Element authNode = doc.createElement("auth");
+            authNode.setAttribute("username", destPool.getUserInfo());
+            Element secretNode = doc.createElement("secret");
+            secretNode.setAttribute("type", "ceph");
+            secretNode.setAttribute("uuid", destPool.getName());
+            authNode.appendChild(secretNode);
+            diskNode.appendChild(authNode);
+        }
     }
 
     private  String getOldVolumePath(List<DiskDef> disks, String vmName) {
@@ -1305,7 +1383,11 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
         boolean destIsClvm = Storage.StoragePoolType.CLVM == migrateDiskInfo.getDestPoolType() ||
                 Storage.StoragePoolType.CLVM_NG == migrateDiskInfo.getDestPoolType();
 
+        // an RBD image is raw, whereas a volume on a file based pool is qcow2
+        boolean isRbdRelatedMigration = Storage.StoragePoolType.RBD == migrateDiskInfo.getSourcePoolType() ||
+                Storage.StoragePoolType.RBD == migrateDiskInfo.getDestPoolType();
+
         boolean isClvmRelatedMigration = sourceIsClvm || destIsClvm;
-        return migrateStorageManaged || isClvmRelatedMigration;
+        return migrateStorageManaged || isClvmRelatedMigration || isRbdRelatedMigration;
     }
 }

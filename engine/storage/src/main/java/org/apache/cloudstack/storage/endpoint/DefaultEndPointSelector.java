@@ -603,7 +603,7 @@ public class DefaultEndPointSelector implements EndPointSelector {
             }
             case MIGRATEVOLUME: {
                 VolumeInfo volume = (VolumeInfo) object;
-                if (volume.getHypervisorType() == Hypervisor.HypervisorType.Hyperv || volume.getHypervisorType() == Hypervisor.HypervisorType.VMware) {
+                if (List.of(Hypervisor.HypervisorType.VMware, Hypervisor.HypervisorType.Hyperv, Hypervisor.HypervisorType.KVM).contains(volume.getHypervisorType())) {
                     VirtualMachine vm = volume.getAttachedVM();
                     if ((vm != null) && (vm.getState() == VirtualMachine.State.Running)) {
                         Long hostId = vm.getHostId();
@@ -651,7 +651,12 @@ public class DefaultEndPointSelector implements EndPointSelector {
             VirtualMachine attachedVM = volumeInfo.getAttachedVM();
             if (attachedVM.getHostId() != null) {
                 return getEndPointFromHostId(attachedVM.getHostId());
-            } else if (attachedVM.getLastHostId() != null) {
+            }
+            EndPoint clvmEp = tryRouteToClvmLockHolder(volumeInfo, _storagePoolDao.findById(volumeInfo.getPoolId()), "bitmap removal");
+            if (clvmEp != null) {
+                return clvmEp;
+            }
+            if (attachedVM.getLastHostId() != null) {
                 return getEndPointFromHostId(attachedVM.getLastHostId());
             }
         }
