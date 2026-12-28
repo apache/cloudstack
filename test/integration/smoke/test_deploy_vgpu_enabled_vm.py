@@ -135,8 +135,7 @@ class TestDeployvGPUenabledVM(cloudstackTestCase):
             # 'Windows 7 (32-bit)'
             self.template = get_template(
                 self.apiclient,
-                self.zone.id,
-                self.testdata["ostype"])
+                self.zone.id)
             self.cleanup.append(self.template)
 
             self.testdata["mode"] = self.zone.networktype
@@ -191,8 +190,7 @@ class TestDeployvGPUenabledVM(cloudstackTestCase):
         elif self.hypervisor.lower() in ["kvm", "simulator"]:
             self.template = get_template(
                 self.apiclient,
-                self.zone.id,
-                self.testdata["ostype"])
+                self.zone.id)
             self.cleanup.append(self.template)
 
             # 1. Fetch available vgpu profile IDs from gpu devices on hosts

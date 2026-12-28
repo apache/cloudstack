@@ -83,4 +83,9 @@ public interface VpcGateway extends Identity, ControlledEntity, InternalIdentity
      * @return
      */
     long getNetworkACLId();
+
+    /**
+     * @return the user-provided description of the gateway, may be null
+     */
+    String getDescription();
 }

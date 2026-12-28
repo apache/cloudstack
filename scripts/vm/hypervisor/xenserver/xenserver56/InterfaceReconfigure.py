@@ -261,7 +261,7 @@ def _otherconfig_from_xml(n, attrs):
 # Each object is defined by a dictionary mapping an attribute name in
 # the xapi database to a tuple containing two items:
 #  - a function which takes this attribute and encodes it as XML.
-#  - a function which takes XML and decocdes it into a value.
+#  - a function which takes XML and decodes it into a value.
 #
 # other-config attributes are specified as a simple array of strings
 
@@ -625,7 +625,7 @@ def ethtool_settings(oc):
 # PIF and Bridge. However it is possible to override this by using
 # {VIF,PIF,Network}.other-config:mtu.
 #
-# type parameter is a string describing the object that the oc parameter
+# The type parameter is a string describing the object that the oc parameter
 # is from. e.g. "PIF", "Network"
 def mtu_setting(nw, type, oc):
     mtu = None

@@ -227,6 +227,21 @@ export default class Websock {
         }
     }
 
+    sendActivity() {
+        if (this._websocket === null || this.readyState !== 'open') {
+            return;
+        }
+
+        const now = Date.now();
+        if (this._lastActivitySignal &&
+            now - this._lastActivitySignal < 500) {
+            return;
+        }
+
+        this._lastActivitySignal = now;
+        this._websocket.send("CLOUDSTACK_ACTIVITY");
+    }
+
     // Event handlers
     off(evt) {
         this._eventHandlers[evt] = () => {};
