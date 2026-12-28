@@ -43,8 +43,6 @@ public interface BucketCredentialKey extends Identity, InternalIdentity {
 
     Date getCreated();
 
-    Date getLastUsed();
-
     enum State {
         Active, Revoked;
         @Override

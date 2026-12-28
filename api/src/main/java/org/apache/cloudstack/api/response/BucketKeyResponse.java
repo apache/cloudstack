@@ -51,10 +51,6 @@ public class BucketKeyResponse extends BaseResponse {
     @Param(description = "the date the key was created")
     private Date created;
 
-    @SerializedName(ApiConstants.LAST_USED)
-    @Param(description = "the date the key was last used, if known")
-    private Date lastUsed;
-
     public BucketKeyResponse() {
         setObjectName("bucketkey");
     }
@@ -81,10 +77,6 @@ public class BucketKeyResponse extends BaseResponse {
 
     public void setCreated(Date created) {
         this.created = created;
-    }
-
-    public void setLastUsed(Date lastUsed) {
-        this.lastUsed = lastUsed;
     }
 
     public String getId() {

@@ -71,7 +71,7 @@ public abstract class BaseObjectStoreDriverImpl implements ObjectStoreDriver {
     }
 
     @Override
-    public BucketKeyTO createBucketCredentialKey(BucketTO bucket, long storeId, Set<String> knownAccessKeys) {
+    public BucketKeyTO createBucketCredentialKey(BucketTO bucket, long storeId) {
         throw new CloudRuntimeException(BUCKET_CREDENTIALS_UNSUPPORTED);
     }
 

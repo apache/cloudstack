@@ -30,10 +30,8 @@ import java.util.Map;
 public class BucketCredentialKeyDaoImpl extends GenericDaoBase<BucketCredentialKeyVO, Long> implements BucketCredentialKeyDao {
 
     private SearchBuilder<BucketCredentialKeyVO> credentialIdSearch;
-    private SearchBuilder<BucketCredentialKeyVO> credentialIdSlotSearch;
 
     private static final String CREDENTIAL_ID = "bucket_credential_id";
-    private static final String KEY_SLOT = "key_slot";
 
     protected BucketCredentialKeyDaoImpl() {
     }
@@ -46,11 +44,6 @@ public class BucketCredentialKeyDaoImpl extends GenericDaoBase<BucketCredentialK
         credentialIdSearch.and(CREDENTIAL_ID, credentialIdSearch.entity().getBucketCredentialId(), SearchCriteria.Op.EQ);
         credentialIdSearch.done();
 
-        credentialIdSlotSearch = createSearchBuilder();
-        credentialIdSlotSearch.and(CREDENTIAL_ID, credentialIdSlotSearch.entity().getBucketCredentialId(), SearchCriteria.Op.EQ);
-        credentialIdSlotSearch.and(KEY_SLOT, credentialIdSlotSearch.entity().getKeySlot(), SearchCriteria.Op.EQ);
-        credentialIdSlotSearch.done();
-
         return true;
     }
 
@@ -59,13 +52,5 @@ public class BucketCredentialKeyDaoImpl extends GenericDaoBase<BucketCredentialK
         SearchCriteria<BucketCredentialKeyVO> sc = credentialIdSearch.create();
         sc.setParameters(CREDENTIAL_ID, bucketCredentialId);
         return listBy(sc);
-    }
-
-    @Override
-    public BucketCredentialKeyVO findByCredentialIdAndSlot(long bucketCredentialId, int keySlot) {
-        SearchCriteria<BucketCredentialKeyVO> sc = credentialIdSlotSearch.create();
-        sc.setParameters(CREDENTIAL_ID, bucketCredentialId);
-        sc.setParameters(KEY_SLOT, keySlot);
-        return findOneBy(sc);
     }
 }

@@ -19,11 +19,9 @@ package org.apache.cloudstack.storage.object;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Date;
-import java.util.HashSet;
 import java.util.List;
 import java.util.function.Supplier;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -428,13 +426,7 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
             oldKey = null;
         }
 
-        Set<String> knownAccessKeys = new HashSet<>();
-        for (BucketCredentialKeyVO key : keys) {
-            if (key.getAccessKey() != null && key.getState() == BucketCredentialKey.State.Active) {
-                knownAccessKeys.add(key.getAccessKey());
-            }
-        }
-        BucketKeyTO newKey = objectStore.createBucketCredentialKey(bucketTO, knownAccessKeys);
+        BucketKeyTO newKey = objectStore.createBucketCredentialKey(bucketTO);
         BucketCredentialKeyVO keyVO;
         try {
             keyVO = persistKeyInSlot(credential, slot, target, newKey, new Date());
@@ -745,7 +737,6 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
         existing.setSecretKey(key.getSecretKey());
         existing.setState(BucketCredentialKey.State.Active);
         existing.setCreated(created);
-        existing.setLastUsed(null);
         _bucketCredentialKeyDao.update(existing.getId(), existing);
         return existing;
     }

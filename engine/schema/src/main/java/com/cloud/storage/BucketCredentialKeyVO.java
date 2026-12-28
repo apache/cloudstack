@@ -28,8 +28,6 @@ import javax.persistence.GeneratedValue;
 import javax.persistence.GenerationType;
 import javax.persistence.Id;
 import javax.persistence.Table;
-import javax.persistence.Temporal;
-import javax.persistence.TemporalType;
 import java.util.Date;
 import java.util.UUID;
 
@@ -64,10 +62,6 @@ public class BucketCredentialKeyVO implements BucketCredentialKey {
 
     @Column(name = GenericDao.CREATED_COLUMN)
     private Date created;
-
-    @Column(name = "last_used")
-    @Temporal(value = TemporalType.TIMESTAMP)
-    private Date lastUsed;
 
     @Column(name = GenericDao.REMOVED_COLUMN)
     private Date removed;
@@ -139,15 +133,6 @@ public class BucketCredentialKeyVO implements BucketCredentialKey {
 
     public void setCreated(Date created) {
         this.created = created;
-    }
-
-    @Override
-    public Date getLastUsed() {
-        return lastUsed;
-    }
-
-    public void setLastUsed(Date lastUsed) {
-        this.lastUsed = lastUsed;
     }
 
     public Date getRemoved() {

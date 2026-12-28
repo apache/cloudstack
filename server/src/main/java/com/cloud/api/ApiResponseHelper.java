@@ -5733,7 +5733,6 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
         response.setSecretKey(key.getSecretKey());
         response.setState(key.getState().toString());
         response.setCreated(key.getCreated());
-        response.setLastUsed(key.getLastUsed());
         return response;
     }
 

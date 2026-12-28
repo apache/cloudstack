@@ -698,7 +698,7 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
     }
 
     @Override
-    public BucketKeyTO createBucketCredentialKey(BucketTO bucket, long storeId, Set<String> knownAccessKeys) {
+    public BucketKeyTO createBucketCredentialKey(BucketTO bucket, long storeId) {
         String userName = requireCredentialId(bucket);
         AmazonIdentityManagement iam = getIamClient(storeId, bucket.getAccountId());
         AccessKey key = iam.createAccessKey(new CreateAccessKeyRequest(userName)).getAccessKey();

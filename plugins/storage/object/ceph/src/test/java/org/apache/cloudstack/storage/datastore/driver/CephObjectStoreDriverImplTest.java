@@ -70,7 +70,6 @@ import org.twonote.rgwadmin4j.model.User;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -775,7 +774,7 @@ public class CephObjectStoreDriverImplTest {
     public void testCreateBucketCredentialKeyReturnsNewPair() {
         doReturn(iam).when(cephObjectStoreDriverImpl).getIamClient(anyLong(), anyLong());
         when(iam.createAccessKey(new CreateAccessKeyRequest(BUCKET_UUID))).thenReturn(new CreateAccessKeyResult().withAccessKey(new AccessKey().withAccessKeyId("AK3").withSecretAccessKey("SK3")));
-        BucketKeyTO key = cephObjectStoreDriverImpl.createBucketCredentialKey(bucketTO, STORE_ID, new HashSet<>(Collections.singletonList("AK1")));
+        BucketKeyTO key = cephObjectStoreDriverImpl.createBucketCredentialKey(bucketTO, STORE_ID);
         assertEquals("AK3", key.getAccessKey());
         assertEquals("SK3", key.getSecretKey());
     }
@@ -1132,7 +1131,7 @@ public class CephObjectStoreDriverImplTest {
     public void testBucketCredentialOperationsRequireCredentialId() {
         BucketTO withoutCredential = new BucketTO("orphan");
         try {
-            cephObjectStoreDriverImpl.createBucketCredentialKey(withoutCredential, STORE_ID, new HashSet<>());
+            cephObjectStoreDriverImpl.createBucketCredentialKey(withoutCredential, STORE_ID);
             fail("expected failure without a provider credential id");
         } catch (CloudRuntimeException expected) {
             assertTrue(expected.getMessage().contains("no dedicated credential"));

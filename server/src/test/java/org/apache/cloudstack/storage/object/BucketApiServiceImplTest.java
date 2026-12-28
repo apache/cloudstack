@@ -454,7 +454,7 @@ public class BucketApiServiceImplTest {
         BucketVO bucket = dedicatedBucket();
         ObjectStoreEntity objectStore = objectStoreFor(bucket);
         credentialFor(bucket, key(1, "AK1", BucketCredentialKey.State.Active, 0));
-        Mockito.when(objectStore.createBucketCredentialKey(any(BucketTO.class), any())).thenReturn(new BucketKeyTO("AK2", "SK2"));
+        Mockito.when(objectStore.createBucketCredentialKey(any(BucketTO.class))).thenReturn(new BucketKeyTO("AK2", "SK2"));
         Mockito.when(bucketCredentialKeyDao.persist(any(BucketCredentialKeyVO.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         BucketCredentialKey newKey = bucketApiService.rotateBucketKey(rotateCmd(null), null);
@@ -462,7 +462,7 @@ public class BucketApiServiceImplTest {
         Assert.assertEquals(2, newKey.getKeySlot());
         Assert.assertEquals("AK2", newKey.getAccessKey());
         Mockito.verify(objectStore, Mockito.never()).removeBucketCredentialKey(any(BucketTO.class), anyString());
-        Mockito.verify(objectStore).createBucketCredentialKey(any(BucketTO.class), any());
+        Mockito.verify(objectStore).createBucketCredentialKey(any(BucketTO.class));
     }
 
     @Test
@@ -472,14 +472,14 @@ public class BucketApiServiceImplTest {
         BucketCredentialKeyVO slot1 = key(1, "AK1", BucketCredentialKey.State.Active, 0);
         BucketCredentialKeyVO slot2 = key(2, "AK2", BucketCredentialKey.State.Active, 10);
         credentialFor(bucket, slot1, slot2);
-        Mockito.when(objectStore.createBucketCredentialKey(any(BucketTO.class), any())).thenReturn(new BucketKeyTO("AK3", "SK3"));
+        Mockito.when(objectStore.createBucketCredentialKey(any(BucketTO.class))).thenReturn(new BucketKeyTO("AK3", "SK3"));
 
         BucketCredentialKey newKey = bucketApiService.rotateBucketKey(rotateCmd(1), null);
 
         Assert.assertEquals(1, newKey.getKeySlot());
         Assert.assertEquals("AK3", newKey.getAccessKey());
         Mockito.verify(objectStore).removeBucketCredentialKey(any(BucketTO.class), Mockito.eq("AK1"));
-        Mockito.verify(objectStore).createBucketCredentialKey(any(BucketTO.class), any());
+        Mockito.verify(objectStore).createBucketCredentialKey(any(BucketTO.class));
         Assert.assertEquals("AK3", bucket.getAccessKey());
     }
 
@@ -490,12 +490,12 @@ public class BucketApiServiceImplTest {
         BucketCredentialKeyVO slot1 = key(1, "AK1", BucketCredentialKey.State.Active, 0);
         BucketCredentialKeyVO slot2 = key(2, "AK2", BucketCredentialKey.State.Revoked, 10);
         credentialFor(bucket, slot1, slot2);
-        Mockito.when(objectStore.createBucketCredentialKey(any(BucketTO.class), any())).thenReturn(new BucketKeyTO("AK3", "SK3"));
+        Mockito.when(objectStore.createBucketCredentialKey(any(BucketTO.class))).thenReturn(new BucketKeyTO("AK3", "SK3"));
 
         bucketApiService.rotateBucketKey(rotateCmd(1), null);
 
         org.mockito.InOrder order = Mockito.inOrder(objectStore);
-        order.verify(objectStore).createBucketCredentialKey(any(BucketTO.class), any());
+        order.verify(objectStore).createBucketCredentialKey(any(BucketTO.class));
         order.verify(objectStore).removeBucketCredentialKey(any(BucketTO.class), Mockito.eq("AK1"));
         Assert.assertEquals("AK3", bucket.getAccessKey());
     }
@@ -513,7 +513,7 @@ public class BucketApiServiceImplTest {
             } else {
                 credentialFor(bucket, slot1);
             }
-            Mockito.when(objectStore.createBucketCredentialKey(any(BucketTO.class), any())).thenReturn(new BucketKeyTO("AK3", "SK3"));
+            Mockito.when(objectStore.createBucketCredentialKey(any(BucketTO.class))).thenReturn(new BucketKeyTO("AK3", "SK3"));
             Mockito.when(objectStore.removeBucketCredentialKey(any(BucketTO.class), Mockito.eq("AK1"))).thenThrow(new CloudRuntimeException("gateway down"));
 
             try {
@@ -614,7 +614,7 @@ public class BucketApiServiceImplTest {
         BucketVO bucket = dedicatedBucket();
         ObjectStoreEntity objectStore = objectStoreFor(bucket);
         credentialFor(bucket, key(1, "AK1", BucketCredentialKey.State.Active, 0));
-        Mockito.when(objectStore.createBucketCredentialKey(any(BucketTO.class), any())).thenReturn(new BucketKeyTO("AK2", "SK2"));
+        Mockito.when(objectStore.createBucketCredentialKey(any(BucketTO.class))).thenReturn(new BucketKeyTO("AK2", "SK2"));
         Mockito.when(bucketCredentialKeyDao.persist(any(BucketCredentialKeyVO.class))).thenThrow(new RuntimeException("db down"));
 
         try {

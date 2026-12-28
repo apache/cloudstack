@@ -38,7 +38,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 public class SimulatorObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
@@ -165,7 +164,7 @@ public class SimulatorObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
     }
 
     @Override
-    public BucketKeyTO createBucketCredentialKey(BucketTO bucket, long storeId, Set<String> knownAccessKeys) {
+    public BucketKeyTO createBucketCredentialKey(BucketTO bucket, long storeId) {
         return generateKey();
     }
 

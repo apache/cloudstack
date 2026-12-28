@@ -404,7 +404,6 @@ CREATE TABLE IF NOT EXISTS `cloud`.`bucket_credential_key` (
     `secret_key` varchar(255) COMMENT 'encrypted bucket secret key',
     `state` varchar(32) NOT NULL,
     `created` datetime NOT NULL,
-    `last_used` datetime,
     `removed` datetime,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uc_bucket_credential_key__cred_slot` (`bucket_credential_id`, `key_slot`),

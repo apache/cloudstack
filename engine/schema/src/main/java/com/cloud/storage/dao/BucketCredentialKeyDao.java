@@ -23,6 +23,4 @@ import java.util.List;
 
 public interface BucketCredentialKeyDao extends GenericDao<BucketCredentialKeyVO, Long> {
     List<BucketCredentialKeyVO> listByCredentialId(long bucketCredentialId);
-
-    BucketCredentialKeyVO findByCredentialIdAndSlot(long bucketCredentialId, int keySlot);
 }

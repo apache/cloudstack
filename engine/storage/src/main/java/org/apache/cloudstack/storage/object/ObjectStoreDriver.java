@@ -98,12 +98,8 @@ public interface ObjectStoreDriver extends DataStoreDriver {
      */
     BucketCredentialTO createBucketCredential(BucketTO bucket, long storeId);
 
-    /**
-     * Create an additional key pair on the bucket's identity and return exactly
-     * the new pair. {@code knownAccessKeys} lists the access keys CloudStack
-     * already tracks, for providers whose key-create call returns the full set.
-     */
-    BucketKeyTO createBucketCredentialKey(BucketTO bucket, long storeId, Set<String> knownAccessKeys);
+    /** Create an additional key pair on the bucket's identity and return the new pair. */
+    BucketKeyTO createBucketCredentialKey(BucketTO bucket, long storeId);
 
     /** Remove one key pair from the bucket's identity. Key not found counts as success. */
     boolean removeBucketCredentialKey(BucketTO bucket, long storeId, String accessKey);

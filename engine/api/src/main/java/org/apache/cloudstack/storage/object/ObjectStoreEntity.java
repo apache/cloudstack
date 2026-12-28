@@ -61,7 +61,7 @@ public interface ObjectStoreEntity extends DataStore, ObjectStore {
 
     BucketCredentialTO createBucketCredential(BucketTO bucket);
 
-    BucketKeyTO createBucketCredentialKey(BucketTO bucket, Set<String> knownAccessKeys);
+    BucketKeyTO createBucketCredentialKey(BucketTO bucket);
 
     boolean removeBucketCredentialKey(BucketTO bucket, String accessKey);
 

@@ -197,8 +197,8 @@ public class ObjectStoreImpl implements ObjectStoreEntity {
     }
 
     @Override
-    public BucketKeyTO createBucketCredentialKey(BucketTO bucket, Set<String> knownAccessKeys) {
-        return driver.createBucketCredentialKey(bucket, objectStoreVO.getId(), knownAccessKeys);
+    public BucketKeyTO createBucketCredentialKey(BucketTO bucket) {
+        return driver.createBucketCredentialKey(bucket, objectStoreVO.getId());
     }
 
     @Override
