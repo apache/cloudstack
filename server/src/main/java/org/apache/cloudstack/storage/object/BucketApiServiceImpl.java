@@ -73,6 +73,7 @@ import com.cloud.utils.component.ManagerBase;
 import com.cloud.utils.concurrency.NamedThreadFactory;
 import com.cloud.utils.db.GlobalLock;
 import com.cloud.utils.db.Transaction;
+import com.cloud.utils.db.TransactionCallback;
 import com.cloud.utils.db.TransactionCallbackNoReturn;
 import com.cloud.utils.db.TransactionStatus;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -421,16 +422,18 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
         Date oldKeyCreated = targetActive ? target.getCreated() : null;
         if (targetActive && otherActive) {
             objectStore.removeBucketCredentialKey(bucketTO, oldKey.getAccessKey());
-            revokeKeyRow(target);
-            updateBucketKeyMirror(bucket, credential);
+            recordRevokedKey(bucket, credential, target);
             oldKey = null;
         }
 
         BucketKeyTO newKey = objectStore.createBucketCredentialKey(bucketTO);
         BucketCredentialKeyVO keyVO;
         try {
-            keyVO = persistKeyInSlot(credential, slot, target, newKey, new Date());
-            updateBucketKeyMirror(bucket, credential);
+            keyVO = Transaction.execute((TransactionCallback<BucketCredentialKeyVO>) status -> {
+                BucketCredentialKeyVO recorded = persistKeyInSlot(credential, slot, target, newKey, new Date());
+                updateBucketKeyMirror(bucket, credential);
+                return recorded;
+            });
         } catch (RuntimeException e) {
             logger.warn("Failed to record new key {} for bucket {}; removing it from the backend", newKey.getAccessKey(), bucket.getName(), e);
             objectStore.removeBucketCredentialKey(bucketTO, newKey.getAccessKey());
@@ -479,8 +482,7 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
         }
 
         objectStore.removeBucketCredentialKey(bucketTO, target.getAccessKey());
-        revokeKeyRow(target);
-        updateBucketKeyMirror(bucket, credential);
+        recordRevokedKey(bucket, credential, target);
         return true;
     }
 
@@ -741,10 +743,16 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
         return existing;
     }
 
-    private void revokeKeyRow(BucketCredentialKeyVO key) {
-        key.setState(BucketCredentialKey.State.Revoked);
-        key.setSecretKey(null);
-        _bucketCredentialKeyDao.update(key.getId(), key);
+    private void recordRevokedKey(BucketVO bucket, BucketCredentialVO credential, BucketCredentialKeyVO key) {
+        Transaction.execute(new TransactionCallbackNoReturn() {
+            @Override
+            public void doInTransactionWithoutResult(TransactionStatus status) {
+                key.setState(BucketCredentialKey.State.Revoked);
+                key.setSecretKey(null);
+                _bucketCredentialKeyDao.update(key.getId(), key);
+                updateBucketKeyMirror(bucket, credential);
+            }
+        });
     }
 
     private int resolveRotationSlot(Integer requested, List<BucketCredentialKeyVO> keys) {

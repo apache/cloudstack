@@ -73,6 +73,7 @@ import com.cloud.user.AccountManager;
 import com.cloud.user.AccountVO;
 import com.cloud.user.User;
 import com.cloud.utils.db.DbUtil;
+import com.cloud.utils.db.TransactionLegacy;
 import com.cloud.utils.exception.CloudRuntimeException;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -624,6 +625,50 @@ public class BucketApiServiceImplTest {
             Assert.assertEquals("db down", expected.getMessage());
         }
         Mockito.verify(objectStore).removeBucketCredentialKey(any(BucketTO.class), Mockito.eq("AK2"));
+    }
+
+    private Answer<Object> recordTransaction(List<TransactionLegacy> transactions, Object result) {
+        return invocation -> {
+            TransactionLegacy transaction = TransactionLegacy.currentTxn();
+            Assert.assertTrue(transaction.dbTxnStarted());
+            transactions.add(transaction);
+            return result != null ? result : invocation.getArgument(0);
+        };
+    }
+
+    @Test
+    public void testRotateSavesTheKeyAndTheBucketTogether() {
+        BucketVO bucket = dedicatedBucket();
+        ObjectStoreEntity objectStore = objectStoreFor(bucket);
+        credentialFor(bucket, key(1, "AK1", BucketCredentialKey.State.Active, 0));
+        Mockito.when(objectStore.createBucketCredentialKey(any(BucketTO.class))).thenReturn(new BucketKeyTO("AK2", "SK2"));
+        List<TransactionLegacy> transactions = new ArrayList<>();
+        Mockito.when(bucketCredentialKeyDao.persist(any(BucketCredentialKeyVO.class))).thenAnswer(recordTransaction(transactions, null));
+        Mockito.when(bucketDao.update(Mockito.eq(BUCKET_ID), any(BucketVO.class))).thenAnswer(recordTransaction(transactions, true));
+
+        bucketApiService.rotateBucketKey(rotateCmd(null), null);
+
+        Assert.assertEquals(2, transactions.size());
+        Assert.assertSame(transactions.get(0), transactions.get(1));
+    }
+
+    @Test
+    public void testRevokeSavesTheKeyAndTheBucketTogether() {
+        BucketVO bucket = dedicatedBucket();
+        objectStoreFor(bucket);
+        credentialFor(bucket, key(1, "AK1", BucketCredentialKey.State.Active, 0), key(2, "AK2", BucketCredentialKey.State.Active, 10));
+        List<TransactionLegacy> transactions = new ArrayList<>();
+        Mockito.when(bucketCredentialKeyDao.update(Mockito.anyLong(), any(BucketCredentialKeyVO.class))).thenAnswer(recordTransaction(transactions, true));
+        Mockito.when(bucketDao.update(Mockito.eq(BUCKET_ID), any(BucketVO.class))).thenAnswer(recordTransaction(transactions, true));
+        RevokeBucketKeyCmd cmd = Mockito.mock(RevokeBucketKeyCmd.class);
+        Mockito.when(cmd.getId()).thenReturn(BUCKET_ID);
+        Mockito.when(cmd.getKeySlot()).thenReturn(2);
+
+        bucketApiService.revokeBucketKey(cmd, null);
+
+        Assert.assertEquals("AK1", bucket.getAccessKey());
+        Assert.assertEquals(2, transactions.size());
+        Assert.assertSame(transactions.get(0), transactions.get(1));
     }
 
     @Test
