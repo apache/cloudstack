@@ -42,7 +42,7 @@ class TestObjectStore(cloudstackTestCase):
             raise Exception("Warning: Exception during cleanup : %s" % e)
         return
 
-    @attr(tags=["smoke"], required_hardware="false")
+    @attr(tags=["advanced", "smoke"], required_hardware="false")
     def test_01_create_bucket(self):
         """Test to create bucket in object store
 
@@ -109,7 +109,7 @@ class TestObjectStore(cloudstackTestCase):
         self.cleanup.append(bucket)
         self.cleanup.append(object_store)
 
-    @attr(tags=["smoke"], required_hardware="false")
+    @attr(tags=["advanced", "smoke"], required_hardware="false")
     def test_02_bucket_key_rotation(self):
         """Test per-bucket credentials and two-slot key rotation on the simulator object store
 
