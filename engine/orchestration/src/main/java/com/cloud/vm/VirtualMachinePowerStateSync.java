@@ -16,6 +16,7 @@
 // under the License.
 package com.cloud.vm;
 
+import java.util.Collection;
 import java.util.Map;
 
 import com.cloud.agent.api.HostVmStateReportEntry;
@@ -27,6 +28,9 @@ public interface VirtualMachinePowerStateSync {
 
     void processHostVmStateReport(long hostId, Map<String, HostVmStateReportEntry> report);
 
-    // to adapt legacy ping report
-    void processHostVmStatePingReport(long hostId, Map<String, HostVmStateReportEntry> report, boolean force);
+    /**
+     * Leaves alone the instances that the host listed as not checked.
+     */
+    void processHostVmStatePingReport(long hostId, Map<String, HostVmStateReportEntry> report, boolean force,
+            Collection<String> uncheckedInstanceNames);
 }

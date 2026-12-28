@@ -122,6 +122,7 @@ import org.libvirt.DomainInfo;
 import org.libvirt.DomainInfo.DomainState;
 import org.libvirt.DomainInterfaceStats;
 import org.libvirt.DomainSnapshot;
+import org.libvirt.Error;
 import org.libvirt.LibvirtException;
 import org.libvirt.MemoryStatistic;
 import org.libvirt.Network;
@@ -2790,15 +2791,28 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         return state == null ? PowerState.PowerUnknown : state;
     }
 
-    public PowerState getVmState(final Connect conn, final String vmName) {
+    /**
+     * Whether libvirt answered that the domain does not exist. Any other error says nothing about the domain.
+     */
+    private static boolean isDomainNotFound(final LibvirtException e) {
+        return e.getError() != null && e.getError().getCode() == Error.ErrorNumber.VIR_ERR_NO_DOMAIN;
+    }
+
+    /**
+     * Answers PowerOff only when libvirt says that the domain does not exist or is off. When the state cannot be read,
+     * the last libvirt error is thrown, so that the caller does not take the instance for stopped.
+     */
+    public PowerState getVmState(final Connect conn, final String vmName) throws LibvirtException {
         int retry = 3;
-        Domain vms = null;
+        LibvirtException lastFailure = null;
         while (retry-- > 0) {
+            Domain vms = null;
             try {
                 vms = conn.domainLookupByName(vmName);
                 final PowerState s = convertToPowerState(vms.getInfo().state);
                 return s;
             } catch (final LibvirtException e) {
+                lastFailure = e;
                 LOGGER.error("Could not get state for VM [{}] (retry={}) due to:", vmName, retry, e);
             } finally {
                 try {
@@ -2810,7 +2824,10 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                 }
             }
         }
-        return PowerState.PowerOff;
+        if (isDomainNotFound(lastFailure)) {
+            return PowerState.PowerOff;
+        }
+        throw lastFailure;
     }
 
     public String networkUsage(final String privateIpAddress, final String option, final String vif) {
@@ -4180,11 +4197,15 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     @Override
     public PingCommand getCurrentStatus(final long id) {
         PingRoutingCommand pingRoutingCommand;
+        final List<String> uncheckedInstanceNames = new ArrayList<>();
         if (!canBridgeFirewall) {
-            pingRoutingCommand = new PingRoutingCommand(com.cloud.host.Host.Type.Routing, id, this.getHostVmStateReport());
+            pingRoutingCommand = new PingRoutingCommand(com.cloud.host.Host.Type.Routing, id, this.getHostVmStateReport(uncheckedInstanceNames));
         } else {
             final HashMap<String, Pair<Long, Long>> nwGrpStates = syncNetworkGroups(id);
-            pingRoutingCommand = new PingRoutingWithNwGroupsCommand(getType(), id, this.getHostVmStateReport(), nwGrpStates);
+            pingRoutingCommand = new PingRoutingWithNwGroupsCommand(getType(), id, this.getHostVmStateReport(uncheckedInstanceNames), nwGrpStates);
+        }
+        if (!uncheckedInstanceNames.isEmpty()) {
+            pingRoutingCommand.setUncheckedInstanceNames(uncheckedInstanceNames);
         }
         HealthCheckResult healthCheckResult = getHostHealthCheckResult();
         if (healthCheckResult != HealthCheckResult.IGNORE) {
@@ -4486,14 +4507,15 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
     /**
      * Returns null when the domains of the host cannot be listed, so that this is not taken for a host without instances.
+     * Instances that are listed but cannot be checked are added to uncheckedInstanceNames.
      */
-    private HashMap<String, HostVmStateReportEntry> getHostVmStateReport() {
+    private HashMap<String, HostVmStateReportEntry> getHostVmStateReport(final List<String> uncheckedInstanceNames) {
         final List<HypervisorType> connectionTypes = hypervisorType == HypervisorType.LXC
                 ? List.of(HypervisorType.LXC, HypervisorType.KVM) : List.of(hypervisorType);
         final HashMap<String, HostVmStateReportEntry> vmStates = new HashMap<>();
         try {
             for (final HypervisorType type : connectionTypes) {
-                addInstanceStates(LibvirtConnection.getConnectionByType(type.toString()), vmStates);
+                addInstanceStates(LibvirtConnection.getConnectionByType(type.toString()), vmStates, uncheckedInstanceNames);
             }
         } catch (final LibvirtException e) {
             LOGGER.warn("Unable to list the instances of the host; sending no instance report", e);
@@ -4502,7 +4524,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         return vmStates;
     }
 
-    private void addInstanceStates(final Connect conn, final Map<String, HostVmStateReportEntry> vmStates) throws LibvirtException {
+    private void addInstanceStates(final Connect conn, final Map<String, HostVmStateReportEntry> vmStates,
+            final List<String> uncheckedInstanceNames) throws LibvirtException {
         final int[] ids = conn.listDomains();
         final String[] vms = conn.listDefinedDomains();
         String hostName = null;
@@ -4512,27 +4535,24 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             LOGGER.warn("Unable to get the host name; sending the Instance report without it", e);
         }
 
-        Domain dm = null;
         for (int i = 0; i < ids.length; i++) {
+            Domain dm = null;
+            String vmName = null;
             try {
                 dm = conn.domainLookupByID(ids[i]);
-
-                final DomainState ps = dm.getInfo().state;
-
-                final PowerState state = convertToPowerState(ps);
-
-                LOGGER.trace("VM " + dm.getName() + ": powerstate = " + ps + "; vm state=" + state.toString());
-                final String vmName = dm.getName();
-
-                // TODO : for XS/KVM (host-based resource), we require to remove
-                // VM completely from host, for some reason, KVM seems to still keep
-                // Stopped VM around, to work-around that, reporting only powered-on VM
-                //
-                if (state == PowerState.PowerOn) {
-                    vmStates.put(vmName, new HostVmStateReportEntry(state, hostName));
-                }
+                vmName = dm.getName();
+                addInstanceState(dm, vmName, hostName, vmStates, uncheckedInstanceNames);
             } catch (final LibvirtException e) {
-                LOGGER.warn("Unable to get Instances", e);
+                if (isDomainNotFound(e)) {
+                    LOGGER.warn("Unable to get Instances", e);
+                } else if (vmName != null) {
+                    LOGGER.warn("Unable to check Instance [{}]; reporting it as not checked", vmName, e);
+                    uncheckedInstanceNames.add(vmName);
+                } else {
+                    // an instance that can be neither reported nor listed would look missing to the management server
+                    LOGGER.warn("Unable to look up the running domain with ID [{}]", ids[i]);
+                    throw e;
+                }
             } finally {
                 try {
                     if (dm != null) {
@@ -4545,24 +4565,17 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         }
 
         for (int i = 0; i < vms.length; i++) {
+            Domain dm = null;
             try {
-
                 dm = conn.domainLookupByName(vms[i]);
-
-                final DomainState ps = dm.getInfo().state;
-                final PowerState state = convertToPowerState(ps);
-                final String vmName = dm.getName();
-                LOGGER.trace("VM " + vmName + ": powerstate = " + ps + "; vm state=" + state.toString());
-
-                // TODO : for XS/KVM (host-based resource), we require to remove
-                // VM completely from host, for some reason, KVM seems to still keep
-                // Stopped VM around, to work-around that, reporting only powered-on VM
-                //
-                if (state == PowerState.PowerOn) {
-                    vmStates.put(vmName, new HostVmStateReportEntry(state, hostName));
-                }
+                addInstanceState(dm, vms[i], hostName, vmStates, uncheckedInstanceNames);
             } catch (final LibvirtException e) {
-                LOGGER.warn("Unable to get Instances", e);
+                if (isDomainNotFound(e)) {
+                    LOGGER.warn("Unable to get Instances", e);
+                } else {
+                    LOGGER.warn("Unable to check Instance [{}]; reporting it as not checked", vms[i], e);
+                    uncheckedInstanceNames.add(vms[i]);
+                }
             } finally {
                 try {
                     if (dm != null) {
@@ -4572,6 +4585,30 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                     LOGGER.trace("Ignoring libvirt error.", e);
                 }
             }
+        }
+    }
+
+    /**
+     * Reports the instance if it is powered on, and lists it as not checked if its state is unclear. A paused domain may
+     * be the destination of an unfinished migration, so both are done for it; a management server that does not read the
+     * list would otherwise take it as missing.
+     */
+    private void addInstanceState(final Domain dm, final String vmName, final String hostName,
+            final Map<String, HostVmStateReportEntry> vmStates, final List<String> uncheckedInstanceNames) throws LibvirtException {
+        final DomainState ps = dm.getInfo().state;
+        final PowerState state = convertToPowerState(ps);
+        LOGGER.trace("VM " + vmName + ": powerstate = " + ps + "; vm state=" + state.toString());
+
+        // TODO : for XS/KVM (host-based resource), we require to remove
+        // VM completely from host, for some reason, KVM seems to still keep
+        // Stopped VM around, to work-around that, reporting only powered-on VM
+        //
+        if (state == PowerState.PowerOn) {
+            vmStates.put(vmName, new HostVmStateReportEntry(state, hostName));
+        }
+        if (ps == DomainState.VIR_DOMAIN_PAUSED || ps == DomainState.VIR_DOMAIN_NOSTATE) {
+            LOGGER.debug("Instance [{}] is in state {}; reporting it as not checked", vmName, ps);
+            uncheckedInstanceNames.add(vmName);
         }
     }
 

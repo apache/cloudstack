@@ -16,6 +16,8 @@
 // under the License.
 package com.cloud.vm;
 
+import java.util.Collection;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -83,14 +85,26 @@ public class VirtualMachinePowerStateSyncImpl implements VirtualMachinePowerStat
     public void processHostVmStateReport(long hostId, Map<String, HostVmStateReportEntry> report) {
         logger.debug("Process host VM state report. host: {}", hostCache.get(hostId));
         Map<Long, VirtualMachine.PowerState> translatedInfo = convertVmStateReport(hostId, report);
-        processReport(hostId, translatedInfo, false);
+        processReport(hostId, translatedInfo, false, Collections.emptySet());
     }
 
     @Override
-    public void processHostVmStatePingReport(long hostId, Map<String, HostVmStateReportEntry> report, boolean force) {
+    public void processHostVmStatePingReport(long hostId, Map<String, HostVmStateReportEntry> report, boolean force,
+            Collection<String> uncheckedInstanceNames) {
         logger.debug("Process host VM state report from ping process. host: {}", hostCache.get(hostId));
-        Map<Long, VirtualMachine.PowerState> translatedInfo = convertVmStateReport(hostId, report);
-        processReport(hostId, translatedInfo, force);
+        Map<String, HostVmStateReportEntry> checkedReport = new HashMap<>(report);
+
+        Set<Long> uncheckedIds = new HashSet<>();
+        if (CollectionUtils.isNotEmpty(uncheckedInstanceNames)) {
+            Map<String, Long> uncheckedNameIdMap = _instanceDao.getNameIdMapForVmInstanceNames(uncheckedInstanceNames);
+            // only names with a record are removed, so that an unknown instance in the report is still reported as such
+            checkedReport.keySet().removeAll(uncheckedNameIdMap.keySet());
+            uncheckedIds.addAll(uncheckedNameIdMap.values());
+            logger.debug("Host [id: {}] could not check instances {}; leaving them unchanged", hostId, uncheckedInstanceNames);
+        }
+
+        Map<Long, VirtualMachine.PowerState> translatedInfo = convertVmStateReport(hostId, checkedReport);
+        processReport(hostId, translatedInfo, force, uncheckedIds);
     }
 
     protected void updateAndPublishVmPowerStates(long hostId, Map<Long, VirtualMachine.PowerState> instancePowerStates,
@@ -202,7 +216,8 @@ public class VirtualMachinePowerStateSyncImpl implements VirtualMachinePowerStat
         updateAndPublishVmPowerStates(hostId, instancePowerStates, startTime);
     }
 
-    private void processReport(long hostId, Map<Long, VirtualMachine.PowerState> translatedInfo, boolean force) {
+    private void processReport(long hostId, Map<Long, VirtualMachine.PowerState> translatedInfo, boolean force,
+            Set<Long> uncheckedIds) {
         logger.debug("Process VM state report. {}, number of records in report: {}. VMs: [{}]",
                 () -> hostCache.get(hostId),
                 translatedInfo::size,
@@ -210,7 +225,10 @@ public class VirtualMachinePowerStateSyncImpl implements VirtualMachinePowerStat
                         .collect(Collectors.joining(", ")) + "]");
         updateAndPublishVmPowerStates(hostId, translatedInfo, DateUtil.currentGMTTime());
 
-        processMissingVmReport(hostId, translatedInfo.keySet(), force);
+        // an instance that could not be checked is not in the report, which says nothing about whether it is missing
+        Set<Long> accountedForIds = new HashSet<>(translatedInfo.keySet());
+        accountedForIds.addAll(uncheckedIds);
+        processMissingVmReport(hostId, accountedForIds, force);
 
         logger.debug("Done with process of VM state report. host: {}", () -> hostCache.get(hostId));
     }

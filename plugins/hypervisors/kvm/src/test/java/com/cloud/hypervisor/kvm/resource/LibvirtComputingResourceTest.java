@@ -46,6 +46,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -1801,7 +1802,7 @@ public class LibvirtComputingResourceTest {
     }
 
     @Test
-    public void testCheckVirtualMachineCommand() {
+    public void testCheckVirtualMachineCommand() throws LibvirtException {
         final Connect conn = Mockito.mock(Connect.class);
         final Domain vm = Mockito.mock(Domain.class);
         final DomainInfo domainInfo = Mockito.mock(DomainInfo.class);
@@ -7405,5 +7406,164 @@ public class LibvirtComputingResourceTest {
 
         assertNotNull(report);
         assertEquals(VirtualMachine.PowerState.PowerOn, report.get(VM_NAME).getState());
+    }
+
+    private LibvirtException libvirtFailure(ErrorNumber errorNumber) {
+        org.libvirt.Error error = Mockito.mock(org.libvirt.Error.class);
+        Mockito.lenient().when(error.getCode()).thenReturn(errorNumber);
+        LibvirtException failure = Mockito.mock(LibvirtException.class);
+        Mockito.lenient().when(failure.getError()).thenReturn(error);
+        // the spy reads the stack trace of an exception that a real method throws
+        Mockito.lenient().when(failure.getStackTrace()).thenReturn(new StackTraceElement[0]);
+        return failure;
+    }
+
+    @Test
+    public void getCurrentStatusListsAnInstanceWhoseStateCannotBeRead() throws LibvirtException {
+        LibvirtException failure = libvirtFailure(ErrorNumber.VIR_ERR_INTERNAL_ERROR);
+        Domain unreadableDomain = Mockito.mock(Domain.class);
+        mockOneRunningDomain();
+        when(connMock.listDomains()).thenReturn(new int[] {1, 2});
+        when(connMock.domainLookupByID(2)).thenReturn(unreadableDomain);
+        Mockito.lenient().when(unreadableDomain.getName()).thenReturn("i-2-2-VM");
+        when(unreadableDomain.getInfo()).thenThrow(failure);
+
+        PingRoutingCommand ping = getKvmPing();
+
+        assertEquals(Collections.singleton(VM_NAME), ping.getHostVmStateReport().keySet());
+        assertEquals(Collections.singletonList("i-2-2-VM"), ping.getUncheckedInstanceNames());
+    }
+
+    @Test
+    public void getCurrentStatusListsADefinedInstanceWhoseLookupFails() throws LibvirtException {
+        LibvirtException failure = libvirtFailure(ErrorNumber.VIR_ERR_INTERNAL_ERROR);
+        when(connMock.listDomains()).thenReturn(new int[0]);
+        when(connMock.listDefinedDomains()).thenReturn(new String[] {"i-2-2-VM"});
+        when(connMock.domainLookupByName("i-2-2-VM")).thenThrow(failure);
+
+        PingRoutingCommand ping = getKvmPing();
+
+        assertEquals(Collections.singletonList("i-2-2-VM"), ping.getUncheckedInstanceNames());
+    }
+
+    @Test
+    public void getCurrentStatusSkipsAnInstanceThatDisappeared() throws LibvirtException {
+        LibvirtException gone = libvirtFailure(ErrorNumber.VIR_ERR_NO_DOMAIN);
+        when(connMock.listDomains()).thenReturn(new int[] {1});
+        when(connMock.listDefinedDomains()).thenReturn(new String[] {"i-2-2-VM"});
+        when(connMock.domainLookupByID(1)).thenThrow(gone);
+        when(connMock.domainLookupByName("i-2-2-VM")).thenThrow(gone);
+
+        PingRoutingCommand ping = getKvmPing();
+
+        assertNotNull(ping.getHostVmStateReport());
+        assertTrue(ping.getHostVmStateReport().isEmpty());
+        assertNull(ping.getUncheckedInstanceNames());
+    }
+
+    @Test
+    public void getCurrentStatusSendsNoReportWhenARunningDomainCannotBeLookedUp() throws LibvirtException {
+        LibvirtException failure = libvirtFailure(ErrorNumber.VIR_ERR_INTERNAL_ERROR);
+        when(connMock.listDomains()).thenReturn(new int[] {1});
+        when(connMock.listDefinedDomains()).thenReturn(new String[0]);
+        when(connMock.domainLookupByID(1)).thenThrow(failure);
+
+        PingRoutingCommand ping = getKvmPing();
+
+        assertNull(ping.getHostVmStateReport());
+    }
+
+    @Test
+    public void getCurrentStatusListsAPausedInstance() throws LibvirtException {
+        DomainInfo pausedInfo = new DomainInfo();
+        pausedInfo.state = DomainState.VIR_DOMAIN_PAUSED;
+        mockOneRunningDomain();
+        when(domainMock.getInfo()).thenReturn(pausedInfo);
+
+        PingRoutingCommand ping = getKvmPing();
+
+        // the entry stays in the report for older management servers, which do not read the list
+        assertEquals(PowerState.PowerOn, ping.getHostVmStateReport().get(VM_NAME).getState());
+        assertEquals(Collections.singletonList(VM_NAME), ping.getUncheckedInstanceNames());
+    }
+
+    @Test
+    public void getCurrentStatusListsAnInstanceWithoutAState() throws LibvirtException {
+        DomainInfo infoWithoutState = new DomainInfo();
+        infoWithoutState.state = DomainState.VIR_DOMAIN_NOSTATE;
+        mockOneRunningDomain();
+        when(domainMock.getInfo()).thenReturn(infoWithoutState);
+
+        PingRoutingCommand ping = getKvmPing();
+
+        assertTrue(ping.getHostVmStateReport().isEmpty());
+        assertEquals(Collections.singletonList(VM_NAME), ping.getUncheckedInstanceNames());
+    }
+
+    @Test
+    public void getCurrentStatusDoesNotListACrashedInstance() throws LibvirtException {
+        DomainInfo crashedInfo = new DomainInfo();
+        crashedInfo.state = DomainState.VIR_DOMAIN_CRASHED;
+        mockOneRunningDomain();
+        when(domainMock.getInfo()).thenReturn(crashedInfo);
+
+        PingRoutingCommand ping = getKvmPing();
+
+        assertTrue(ping.getHostVmStateReport().isEmpty());
+        assertNull(ping.getUncheckedInstanceNames());
+    }
+
+    private void assertGetVmStateThrows(LibvirtException expected) {
+        try {
+            fail("answered " + libvirtComputingResourceSpy.getVmState(connMock, VM_NAME) + " although libvirt kept failing");
+        } catch (final Exception e) {
+            Assert.assertSame(expected, e);
+        }
+    }
+
+    @Test
+    public void getVmStateThrowsWhenLibvirtKeepsFailing() throws LibvirtException {
+        LibvirtException first = libvirtFailure(ErrorNumber.VIR_ERR_INTERNAL_ERROR);
+        LibvirtException second = libvirtFailure(ErrorNumber.VIR_ERR_INTERNAL_ERROR);
+        LibvirtException last = libvirtFailure(ErrorNumber.VIR_ERR_SYSTEM_ERROR);
+        when(connMock.domainLookupByName(VM_NAME)).thenThrow(first, second, last);
+
+        assertGetVmStateThrows(last);
+    }
+
+    @Test
+    public void getVmStateThrowsWhenTheErrorHasNoDetails() throws LibvirtException {
+        LibvirtException failure = libvirtFailure(ErrorNumber.VIR_ERR_INTERNAL_ERROR);
+        when(failure.getError()).thenReturn(null);
+        when(connMock.domainLookupByName(VM_NAME)).thenThrow(failure);
+
+        assertGetVmStateThrows(failure);
+    }
+
+    @Test
+    public void getVmStateIsPowerOffWhenTheDomainDoesNotExist() throws LibvirtException {
+        LibvirtException gone = libvirtFailure(ErrorNumber.VIR_ERR_NO_DOMAIN);
+        when(connMock.domainLookupByName(VM_NAME)).thenThrow(gone);
+
+        assertEquals(PowerState.PowerOff, libvirtComputingResourceSpy.getVmState(connMock, VM_NAME));
+    }
+
+    @Test
+    public void getVmStateIsPowerOffWhenTheDomainIsShutOff() throws LibvirtException {
+        DomainInfo shutOff = new DomainInfo();
+        shutOff.state = DomainState.VIR_DOMAIN_SHUTOFF;
+        when(connMock.domainLookupByName(VM_NAME)).thenReturn(domainMock);
+        when(domainMock.getInfo()).thenReturn(shutOff);
+
+        assertEquals(PowerState.PowerOff, libvirtComputingResourceSpy.getVmState(connMock, VM_NAME));
+    }
+
+    @Test
+    public void getVmStateRecoversWithinItsRetries() throws LibvirtException {
+        LibvirtException failure = Mockito.mock(LibvirtException.class);
+        mockOneRunningDomain();
+        when(connMock.domainLookupByName(VM_NAME)).thenThrow(failure).thenReturn(domainMock);
+
+        assertEquals(PowerState.PowerOn, libvirtComputingResourceSpy.getVmState(connMock, VM_NAME));
     }
 }

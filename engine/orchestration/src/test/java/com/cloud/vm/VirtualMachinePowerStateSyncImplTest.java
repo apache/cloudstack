@@ -17,6 +17,7 @@
 package com.cloud.vm;
 
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
@@ -30,6 +31,7 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
@@ -211,7 +213,7 @@ public class VirtualMachinePowerStateSyncImplTest {
                 Mockito.eq(VirtualMachine.State.Running), Mockito.eq(VirtualMachine.State.Stopping),
                 Mockito.eq(VirtualMachine.State.Starting))).thenReturn(Collections.singletonList(instance));
 
-        virtualMachinePowerStateSync.processHostVmStatePingReport(1L, new HashMap<>(), true);
+        virtualMachinePowerStateSync.processHostVmStatePingReport(1L, new HashMap<>(), true, Collections.emptyList());
 
         Mockito.verify(instanceDao, Mockito.never()).updatePowerState(Mockito.anyMap(), Mockito.anyLong(),
                 Mockito.any(Date.class));
@@ -231,7 +233,7 @@ public class VirtualMachinePowerStateSyncImplTest {
         Mockito.when(instanceDao.updatePowerState(Mockito.anyMap(), Mockito.anyLong(),
                 Mockito.any(Date.class))).thenReturn(new HashMap<>());
 
-        virtualMachinePowerStateSync.processHostVmStatePingReport(1L, new HashMap<>(), true);
+        virtualMachinePowerStateSync.processHostVmStatePingReport(1L, new HashMap<>(), true, Collections.emptyList());
 
         Mockito.verify(instanceDao, Mockito.times(1)).updatePowerState(
                 Mockito.argThat(states -> VirtualMachine.PowerState.PowerReportMissing.equals(states.get(1L))),
@@ -250,7 +252,7 @@ public class VirtualMachinePowerStateSyncImplTest {
                 Mockito.eq(VirtualMachine.State.Starting))).thenReturn(Collections.singletonList(instance));
         Mockito.lenient().when(instanceDao.isPowerStateUpToDate(instance)).thenReturn(true);
 
-        virtualMachinePowerStateSync.processHostVmStatePingReport(1L, new HashMap<>(), false);
+        virtualMachinePowerStateSync.processHostVmStatePingReport(1L, new HashMap<>(), false, Collections.emptyList());
 
         Mockito.verify(instanceDao, Mockito.never()).updatePowerState(Mockito.anyMap(), Mockito.anyLong(),
                 Mockito.any(Date.class));
@@ -332,5 +334,93 @@ public class VirtualMachinePowerStateSyncImplTest {
         Assert.assertFalse(VirtualMachinePowerStateSyncImpl.isRunningCloudStackInstance("i-2-3-VM",
                 new HostVmStateReportEntry(VirtualMachine.PowerState.PowerOff, "host")));
         Assert.assertFalse(VirtualMachinePowerStateSyncImpl.isRunningCloudStackInstance(null, on));
+    }
+
+    private Map<String, HostVmStateReportEntry> reportOfRunning(String... instanceNames) {
+        Map<String, HostVmStateReportEntry> report = new HashMap<>();
+        for (String instanceName : instanceNames) {
+            report.put(instanceName, new HostVmStateReportEntry(VirtualMachine.PowerState.PowerOn, "host"));
+        }
+        return report;
+    }
+
+    private void mockInstanceIds(Map<String, Long> knownInstances) {
+        Mockito.lenient().when(instanceDao.getNameIdMapForVmInstanceNames(Mockito.anyCollection())).thenAnswer(invocation -> {
+            Collection<String> names = invocation.getArgument(0);
+            Map<String, Long> nameIdMap = new HashMap<>(knownInstances);
+            nameIdMap.keySet().retainAll(names);
+            return nameIdMap;
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private Collection<Long> idsExcludedFromTheMissingReport() {
+        ArgumentCaptor<Collection<Long>> excludedIds = ArgumentCaptor.forClass(Collection.class);
+        Mockito.verify(instanceDao).findByHostInStatesExcluding(Mockito.eq(1L), excludedIds.capture(),
+                Mockito.eq(VirtualMachine.State.Running), Mockito.eq(VirtualMachine.State.Stopping),
+                Mockito.eq(VirtualMachine.State.Starting));
+        return excludedIds.getValue();
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<Long, VirtualMachine.PowerState> updatedPowerStates() {
+        ArgumentCaptor<Map<Long, VirtualMachine.PowerState>> powerStates = ArgumentCaptor.forClass(Map.class);
+        Mockito.verify(instanceDao).updatePowerState(powerStates.capture(), Mockito.eq(1L), Mockito.any(Date.class));
+        return powerStates.getValue();
+    }
+
+    @Test
+    public void uncheckedInstanceIsNotReportedMissing() {
+        mockInstanceIds(Collections.singletonMap("i-2-2-VM", 2L));
+
+        virtualMachinePowerStateSync.processHostVmStatePingReport(1L, new HashMap<>(), true,
+                Collections.singletonList("i-2-2-VM"));
+
+        Assert.assertTrue(idsExcludedFromTheMissingReport().contains(2L));
+    }
+
+    @Test
+    public void uncheckedInstanceIsNotUpdatedEvenWhenItIsInTheReport() {
+        Map<String, Long> knownInstances = new HashMap<>();
+        knownInstances.put("i-2-1-VM", 1L);
+        knownInstances.put("i-2-2-VM", 2L);
+        mockInstanceIds(knownInstances);
+
+        virtualMachinePowerStateSync.processHostVmStatePingReport(1L, reportOfRunning("i-2-1-VM", "i-2-2-VM"), false,
+                Collections.singletonList("i-2-2-VM"));
+
+        Assert.assertEquals(Collections.singletonMap(1L, VirtualMachine.PowerState.PowerOn), updatedPowerStates());
+        Assert.assertTrue(idsExcludedFromTheMissingReport().contains(2L));
+    }
+
+    @Test
+    public void unknownUncheckedNameIsIgnored() {
+        mockInstanceIds(Collections.singletonMap("i-2-1-VM", 1L));
+
+        virtualMachinePowerStateSync.processHostVmStatePingReport(1L, reportOfRunning("i-2-1-VM", "i-2-9-VM"), false,
+                Collections.singletonList("i-2-9-VM"));
+
+        Assert.assertEquals(Collections.singletonMap(1L, VirtualMachine.PowerState.PowerOn), updatedPowerStates());
+        Assert.assertEquals(Collections.singleton(1L), new HashSet<>(idsExcludedFromTheMissingReport()));
+        // the running instance that CloudStack has no record of is still recorded, so seeing it again is not a change
+        Assert.assertFalse(virtualMachinePowerStateSync.reportUnknownInstances(1L,
+                new HashSet<>(Collections.singletonList("i-2-9-VM"))));
+    }
+
+    /**
+     * The destination of a live migration holds the guest paused while the database has the instance in Migrating.
+     * The ping carries it in the report, for older servers, and in the list, which must win.
+     */
+    @Test
+    public void pausedInstanceOnTheDestinationIsNotRecordedAsRunning() {
+        mockInstanceIds(Collections.singletonMap("i-2-1-VM", 1L));
+
+        virtualMachinePowerStateSync.processHostVmStatePingReport(1L, reportOfRunning("i-2-1-VM"), false,
+                Collections.singletonList("i-2-1-VM"));
+
+        Mockito.verify(instanceDao, Mockito.never()).updatePowerState(Mockito.anyMap(), Mockito.anyLong(),
+                Mockito.any(Date.class));
+        Mockito.verify(messageBus, Mockito.never()).publish(Mockito.nullable(String.class), Mockito.anyString(),
+                Mockito.any(PublishScope.class), Mockito.any());
     }
 }

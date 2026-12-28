@@ -4448,10 +4448,11 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             if (cmd instanceof PingRoutingCommand) {
                 final PingRoutingCommand ping = (PingRoutingCommand)cmd;
                 if (!isInstanceReportFailed(agentId, ping)) {
+                    final List<String> uncheckedInstanceNames = ObjectUtils.defaultIfNull(ping.getUncheckedInstanceNames(), Collections.emptyList());
                     if (ping.getHostVmStateReport() != null) {
-                        _syncMgr.processHostVmStatePingReport(agentId, ping.getHostVmStateReport(), ping.getOutOfBand());
+                        _syncMgr.processHostVmStatePingReport(agentId, ping.getHostVmStateReport(), ping.getOutOfBand(), uncheckedInstanceNames);
                     }
-                    scanStalledVMInTransitionStateOnUpHost(agentId);
+                    scanStalledVMInTransitionStateOnUpHost(agentId, uncheckedInstanceNames);
                 }
                 processed = true;
             }
@@ -5732,8 +5733,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
      * it is assumed to be powered off, which is generally a safe assumption.</p>
      *
      * @param hostId the ID of the host to scan for stalled VMs in transition states.
+     * @param uncheckedInstanceNames instances the host could not check for this ping, which are left as they are.
      */
-    private void scanStalledVMInTransitionStateOnUpHost(final long hostId) {
+    private void scanStalledVMInTransitionStateOnUpHost(final long hostId, final Collection<String> uncheckedInstanceNames) {
         if (!syncTransitioningVmPowerState) {
             return;
         }
@@ -5742,7 +5744,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         }
         final long stallThresholdInMs = VmJobStateReportInterval.value() * 2;
         final long cutTime = new Date(DateUtil.currentGMTTime().getTime() - stallThresholdInMs).getTime();
-        final List<VMInstanceVO> hostTransitionVms = _vmDao.listByHostAndState(hostId, State.Starting, State.Stopping, State.Migrating);
+        final List<VMInstanceVO> hostTransitionVms = _vmDao.listByHostAndState(hostId, State.Starting, State.Stopping, State.Migrating)
+                .stream()
+                .filter(vm -> !uncheckedInstanceNames.contains(vm.getInstanceName()))
+                .collect(Collectors.toList());
 
         final List<VMInstanceVO> mostLikelyStoppedVMs = listStalledVMInTransitionStateOnUpHost(hostTransitionVms, cutTime);
         for (final VMInstanceVO vm : mostLikelyStoppedVMs) {
