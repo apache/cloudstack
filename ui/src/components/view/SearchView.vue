@@ -320,12 +320,15 @@ export default {
         if (item === 'backupofferingid' && !('listBackupOfferings' in this.$store.getters.apis)) {
           return true
         }
+        if (item === 'roleid' && !('listRoles' in this.$store.getters.apis)) {
+          return true
+        }
         if (['zoneid', 'domainid', 'imagestoreid', 'storageid', 'state', 'account', 'hypervisor', 'level',
           'clusterid', 'podid', 'groupid', 'entitytype', 'accounttype', 'systemvmtype', 'scope', 'provider',
           'type', 'scope', 'managementserverid', 'serviceofferingid',
           'diskofferingid', 'networkid', 'usagetype', 'restartrequired', 'gpuenabled',
           'displaynetwork', 'guestiptype', 'usersource', 'arch', 'oscategoryid', 'templatetype', 'gpucardid', 'vgpuprofileid',
-          'extensionid', 'backupoffering', 'volumeid', 'virtualmachineid'].includes(item)
+          'extensionid', 'backupoffering', 'volumeid', 'virtualmachineid', 'roleid'].includes(item)
         ) {
           type = 'list'
         } else if (item === 'tags') {
@@ -516,6 +519,7 @@ export default {
       let gpuCardIndex = -1
       let vgpuProfileIndex = -1
       let extensionIndex = -1
+      let roleIndex = -1
 
       if (arrayField.includes('type')) {
         if (this.$route.path === '/alert') {
@@ -659,6 +663,12 @@ export default {
         volumeIndex = this.fields.findIndex(item => item.name === 'volumeid')
         this.fields[volumeIndex].loading = true
         promises.push(await this.fetchVolumes(searchKeyword))
+      }
+
+      if (arrayField.includes('roleid')) {
+        roleIndex = this.fields.findIndex(item => item.name === 'roleid')
+        this.fields[roleIndex].loading = true
+        promises.push(await this.fetchRoles(searchKeyword))
       }
 
       Promise.all(promises).then(response => {
@@ -805,6 +815,13 @@ export default {
             this.fields[virtualmachineIndex].opts = this.sortArray(virtualMachines[0].data)
           }
         }
+
+        if (roleIndex > -1) {
+          const roles = response.filter(item => item.type === 'roleid')
+          if (roles && roles.length > 0) {
+            this.fields[roleIndex].opts = this.sortArray(roles[0].data)
+          }
+        }
       }).finally(() => {
         if (typeIndex > -1) {
           this.fields[typeIndex].loading = false
@@ -871,6 +888,9 @@ export default {
         }
         if (virtualmachineIndex > -1) {
           this.fields[virtualmachineIndex].loading = false
+        }
+        if (roleIndex > -1) {
+          this.fields[roleIndex].loading = false
         }
         if (Array.isArray(arrayField)) {
           this.fillFormFieldValues()
@@ -962,6 +982,19 @@ export default {
           resolve({
             type: 'account',
             data: account
+          })
+        }).catch(error => {
+          reject(error.response.headers['x-description'])
+        })
+      })
+    },
+    fetchRoles (searchKeyword) {
+      return new Promise((resolve, reject) => {
+        getAPI('listRoles', { keyword: searchKeyword }).then(json => {
+          const roles = json.listrolesresponse.role
+          resolve({
+            type: 'roleid',
+            data: roles
           })
         }).catch(error => {
           reject(error.response.headers['x-description'])

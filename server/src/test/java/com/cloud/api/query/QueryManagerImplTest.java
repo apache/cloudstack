@@ -789,7 +789,9 @@ public class QueryManagerImplTest {
         String accountName = "Admin";
         Account.Type accountType = Account.Type.ADMIN;
         String apiKeyAccess = "Enabled";
+        Long roleId = 5L;
         Mockito.when(cmd.getId()).thenReturn(null);
+        Mockito.when(cmd.getRoleId()).thenReturn(roleId);
         Mockito.when(cmd.getDomainId()).thenReturn(domainId);
         Mockito.when(cmd.getSearchName()).thenReturn(accountName);
         Mockito.when(cmd.getAccountType()).thenReturn(accountType);
@@ -814,6 +816,7 @@ public class QueryManagerImplTest {
         verify(sc).setParameters("domainId", domainId);
         verify(sc).setParameters("accountName", accountName);
         verify(sc).setParameters("type", accountType);
+        verify(sc).setParameters("roleId", roleId);
         verify(sc).setParameters("apiKeyAccess", true);
         verify(accountDao, Mockito.times(1)).searchAndCount(
                 any(SearchCriteria.class), any(Filter.class));

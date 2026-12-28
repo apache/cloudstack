@@ -25,7 +25,7 @@ export default {
   docHelp: 'adminguide/accounts.html',
   permission: ['listAccounts'],
   searchFilters: () => {
-    var filters = ['name', 'accounttype', 'domainid']
+    var filters = ['name', 'accounttype', 'roleid', 'domainid']
     if (store.getters.userInfo.roletype === 'Admin') {
       filters.push('apikeyaccess')
     }

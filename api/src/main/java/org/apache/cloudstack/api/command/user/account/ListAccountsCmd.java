@@ -32,6 +32,7 @@ import org.apache.cloudstack.api.command.user.UserCmd;
 import org.apache.cloudstack.api.response.AccountResponse;
 import org.apache.cloudstack.api.response.ListResponse;
 import org.apache.cloudstack.api.response.ResourceIconResponse;
+import org.apache.cloudstack.api.response.RoleResponse;
 import org.apache.commons.collections.CollectionUtils;
 
 import com.cloud.exception.InvalidParameterValueException;
@@ -80,6 +81,10 @@ public class ListAccountsCmd extends BaseListDomainResourcesCmd implements UserC
 
     @Parameter(name = ApiConstants.TAG, type = CommandType.STRING, description = "Tag for resource type to return usage", since = "4.20.0")
     private String tag;
+
+    @Parameter(name = ApiConstants.ROLE_ID, type = CommandType.UUID, entityType = RoleResponse.class,
+            description = "List Accounts by the ID of their role", since = "4.22.3")
+    private Long roleId;
 
     /////////////////////////////////////////////////////
     /////////////////// Accessors ///////////////////////
@@ -134,6 +139,10 @@ public class ListAccountsCmd extends BaseListDomainResourcesCmd implements UserC
 
     public String getTag() {
         return tag;
+    }
+
+    public Long getRoleId() {
+        return roleId;
     }
 
     /////////////////////////////////////////////////////
