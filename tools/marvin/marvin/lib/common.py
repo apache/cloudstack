@@ -351,6 +351,11 @@ def get_template(
     return list_templatesout[0]
 
 
+# Shared test templates that failed to become ready in this process: the
+# tests that ask for them again return FAILED at once instead of waiting again.
+_FAILED_TEST_TEMPLATES = set()
+
+
 def get_test_template(apiclient, zone_id=None, hypervisor=None, test_templates=None, deploy_as_is=False):
     """
     @Name : get_test_template
@@ -399,16 +404,41 @@ def get_test_template(apiclient, zone_id=None, hypervisor=None, test_templates=N
 
     # The smoke tests run in parallel: another test may have registered the
     # shared template a moment ago and it is still downloading. Wait for it
-    # instead of failing, so the caller does not fall back to another template.
+    # while the download makes progress, instead of failing, so the caller
+    # does not fall back to another template.
     if any(template.ispublic for template in templates):
-        def check_ready():
-            ready = [t for t in (apiclient.listTemplates(cmd) or [])
-                     if t.isready and t.ispublic]
-            return (True, ready[0]) if ready else (False, None)
+        key = (zone_id, hypervisor, test_template['name'])
+        if key in _FAILED_TEST_TEMPLATES:
+            return FAILED
 
-        found, template = wait_until(10, 90, check_ready)
-        if found:
+        progress = {"status": None, "unchanged": 0}
+
+        def check_ready():
+            public = [t for t in (apiclient.listTemplates(cmd) or []) if t.ispublic]
+            if not public:
+                # the template was removed
+                return True, FAILED
+            for t in public:
+                if t.isready:
+                    return True, t
+            status = " | ".join(str(getattr(t, "status", "") or "") for t in public)
+            if any(word in status.lower() for word in ("fail", "error", "abandon", "corrupt")):
+                # the download failed, no point in waiting for it
+                return True, FAILED
+            if status == progress["status"]:
+                progress["unchanged"] += 1
+                if progress["unchanged"] >= 60:
+                    # no progress for 10 minutes
+                    return True, FAILED
+            else:
+                progress["status"], progress["unchanged"] = status, 0
+            return False, None
+
+        # at most as long as Template.download allows (300 x 5 seconds)
+        found, template = wait_until(10, 150, check_ready)
+        if found and template != FAILED:
             return template
+        _FAILED_TEST_TEMPLATES.add(key)
 
     return FAILED
 
