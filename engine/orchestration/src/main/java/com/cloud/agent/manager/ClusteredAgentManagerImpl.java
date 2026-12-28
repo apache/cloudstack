@@ -1183,18 +1183,12 @@ public class ClusteredAgentManagerImpl extends AgentManagerImpl implements Clust
                 logger.debug("Forwarding request {} held in transfer attache [id: {}, uuid: {}, name: {}] from the management server {} to {}",
                         requestToTransfer.getSequence(), hostId, attache.getUuid(), attache.getName(), _nodeId, futureOwnerId);
                 try {
-                    final Listener listener = forwardAttache.getListener(requestToTransfer.getSequence());
-                    if (requestToTransfer.executeInSequence() && listener instanceof SynchronousListener) {
-                        // a later cancellation must reach the new owner
-                        ((SynchronousListener)listener).setPeer(Long.toString(futureOwnerId));
-                    }
-                    final boolean routeResult = routeToPeer(Long.toString(futureOwnerId), requestToTransfer.getBytes());
-                    if (!routeResult) {
-                        logD(requestToTransfer.getBytes(), "Failed to route request to peer");
+                    if (!forwardHeldRequest(forwardAttache, requestToTransfer, Long.toString(futureOwnerId))) {
+                        releaseSenderOfHeldRequest(forwardAttache, requestToTransfer);
                     }
                 } catch (final RuntimeException e) {
                     // the other requests must still be forwarded, and the transfer completed
-                    logger.warn("Failed to route request {} to the management server {}", requestToTransfer.getSequence(), futureOwnerId, e);
+                    logger.warn("Failed to release the sender of request {}", requestToTransfer.getSequence(), e);
                 }
 
                 requestToTransfer = forwardAttache.getRequestToTransfer();
@@ -1209,6 +1203,35 @@ public class ClusteredAgentManagerImpl extends AgentManagerImpl implements Clust
 
         logger.debug("Management server {} completed agent [id: {}, uuid: {}, name: {}] rebalance", _nodeId, hostId, attache.getUuid(), attache.getName());
         _hostTransferDao.completeAgentTransfer(hostId);
+    }
+
+    private boolean forwardHeldRequest(final ClusteredAgentAttache attache, final Request request, final String newOwner) {
+        final Listener listener = attache.getListener(request.getSequence());
+        if (request.executeInSequence() && listener instanceof SynchronousListener) {
+            // a later cancellation must reach the new owner
+            ((SynchronousListener)listener).setPeer(newOwner);
+        }
+        try {
+            return routeToPeer(newOwner, request.getBytes());
+        } catch (final RuntimeException e) {
+            logger.warn("Failed to route request {} to the management server {}", request.getSequence(), newOwner, e);
+            return false;
+        }
+    }
+
+    /** Otherwise, the sender would wait for the timeout of a request that was not forwarded. */
+    private void releaseSenderOfHeldRequest(final ClusteredAgentAttache attache, final Request request) {
+        final long seq = request.getSequence();
+        logD(request.getBytes(), "Failed to route request to peer");
+        final Listener listener = attache.getListener(seq);
+        if (listener instanceof SynchronousListener) {
+            // do not try to reach the new owner again
+            ((SynchronousListener)listener).setPeer(null);
+        }
+        attache.cancel(seq);
+        if (request.getManagementServerId() != _nodeId) {
+            cancel(Long.toString(request.getManagementServerId()), attache.getId(), seq, "Unable to forward the request to the new owner of the host");
+        }
     }
 
     protected void failRebalance(final long hostId) {

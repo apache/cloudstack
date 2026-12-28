@@ -23,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.apache.cloudstack.command.ReconcileCommandService;
 import org.apache.logging.log4j.Logger;
 import org.junit.After;
 import org.junit.Assert;
@@ -41,6 +42,7 @@ import com.cloud.agent.api.MaintainCommand;
 import com.cloud.agent.transport.Request;
 import com.cloud.cluster.agentlb.dao.HostTransferMapDao;
 import com.cloud.exception.AgentUnavailableException;
+import com.cloud.exception.OperationTimedoutException;
 import com.cloud.host.Status;
 import com.cloud.host.Status.Event;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
@@ -59,12 +61,16 @@ public class ClusteredAgentAttacheTest {
     @Mock
     private HostTransferMapDao hostTransferDao;
 
+    @Mock
+    private ReconcileCommandService reconcileCommandService;
+
     @Spy
     @InjectMocks
     private ClusteredAgentManagerImpl manager;
 
     @Before
     public void setUp() {
+        manager._nodeId = THIS_SERVER;
         ClusteredAgentAttache.initialize(manager);
     }
 
@@ -175,7 +181,7 @@ public class ClusteredAgentAttacheTest {
         CompletableFuture<Void> disconnecting = CompletableFuture.runAsync(() -> {
             for (int i = 0; i < 100000; i++) {
                 attache.addRequestToTransfer(request);
-                attache.cleanup(Status.Disconnected);
+                attache.disconnect(Status.Disconnected);
             }
         });
 
@@ -199,11 +205,11 @@ public class ClusteredAgentAttacheTest {
         });
 
         while (!cancelling.isDone()) {
-            attache.cleanup(Status.Disconnected);
+            attache.disconnect(Status.Disconnected);
         }
         cancelling.get();
 
-        attache.cleanup(Status.Disconnected);
+        attache.disconnect(Status.Disconnected);
         Assert.assertEquals(0, attache.getQueueSize());
     }
 
@@ -304,6 +310,45 @@ public class ClusteredAgentAttacheTest {
 
         Assert.assertThrows(AgentUnavailableException.class, () -> attache.send(request(THIS_SERVER, 101L), null));
         Assert.assertEquals(List.of(), heldSequences(attache));
+    }
+
+    @Test(timeout = 20000)
+    public void senderOfACommandThatCannotBeForwardedDoesNotWaitForTheTimeout() throws Exception {
+        ClusteredAgentAttache attache = attacheWhoseTransferCanFinish();
+        Mockito.doReturn(new Answer(null, false, "nothing to stop")).when(manager).send(Mockito.eq(HOST_ID), Mockito.any(CancelCommand.class));
+        Mockito.doThrow(new CloudRuntimeException("Unable to resolve")).when(manager).routeToPeer(Mockito.any(), Mockito.any());
+        CompletableFuture<Void> sender = CompletableFuture.runAsync(() ->
+                Assert.assertThrows(OperationTimedoutException.class, () -> attache.send(request(THIS_SERVER, 100L), 60)));
+        while (attache._transferRequests.isEmpty()) {
+            Thread.sleep(10);
+        }
+
+        manager.finishRebalance(HOST_ID, NEW_OWNER, Event.RebalanceCompleted);
+
+        sender.get(10, TimeUnit.SECONDS);
+        Mockito.verify(manager, Mockito.times(1)).routeToPeer(Mockito.any(), Mockito.any());
+    }
+
+    @Test
+    public void otherServerIsToldWhenItsCommandCannotBeForwarded() throws Exception {
+        ClusteredAgentAttache attache = attacheWhoseTransferCanFinish();
+        List<Request> told = new ArrayList<>();
+        List<Long> routed = new ArrayList<>();
+        Mockito.doAnswer(invocation -> told.add(Request.parse(invocation.getArgument(1))))
+                .when(manager).routeToPeer(Mockito.eq(Long.toString(OTHER_SERVER)), Mockito.any());
+        Mockito.doAnswer(invocation -> {
+            long seq = Request.getSequence(invocation.getArgument(1));
+            return seq != 200L && routed.add(seq);
+        }).when(manager).routeToPeer(Mockito.eq(Long.toString(NEW_OWNER)), Mockito.any());
+        attache.send(request(OTHER_SERVER, 200L), null);
+        attache.send(request(THIS_SERVER, 100L), null);
+
+        manager.finishRebalance(HOST_ID, NEW_OWNER, Event.RebalanceCompleted);
+
+        Assert.assertEquals(1, told.size());
+        Assert.assertTrue(told.get(0).isControl());
+        Assert.assertEquals(200L, ((CancelCommand)told.get(0).getCommands()[0]).getSequence());
+        Assert.assertEquals(List.of(100L), routed);
     }
 
     @Test
