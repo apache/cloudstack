@@ -235,7 +235,7 @@ public class ClusteredAgentAttache extends ConnectedAgentAttache implements Rout
     }
 
     protected synchronized void addRequestToTransfer(final Request req) {
-        _transferRequests.add(req);
+        addInOrder(_transferRequests, req);
     }
 
     private synchronized boolean isHeldForTransfer(final long seq) {

@@ -100,6 +100,16 @@ public class ClusteredAgentAttacheTest {
     }
 
     @Test
+    public void heldCommandsOfOneServerLeaveInTheOrderItNumberedThem() throws Exception {
+        ClusteredAgentAttache attache = attacheInTransferMode();
+        attache.send(request(OTHER_SERVER, 201L), null);
+        attache.send(request(THIS_SERVER, 100L), null);
+        attache.send(request(OTHER_SERVER, 200L), null);
+
+        Assert.assertEquals(List.of(200L, 201L, 100L), heldSequences(attache));
+    }
+
+    @Test
     public void commandOfACancelledJobIsNoLongerHeld() throws Exception {
         ClusteredAgentAttache attache = attacheInTransferMode();
         SynchronousListener sender = new SynchronousListener(null);

@@ -16,6 +16,9 @@
 // under the License.
 package com.cloud.agent.manager;
 
+import java.util.List;
+import java.util.stream.Collectors;
+
 import org.junit.Assert;
 import org.junit.Test;
 import org.mockito.Mockito;
@@ -26,6 +29,9 @@ import com.cloud.host.Status;
 import com.cloud.hypervisor.Hypervisor;
 
 public class AgentAttacheSendNextTest {
+
+    private static final long THIS_SERVER = 10L;
+    private static final long OTHER_SERVER = 20L;
 
     /**
      * Minimal concrete AgentAttache: send() fails for one designated sequence and succeeds otherwise,
@@ -58,10 +64,19 @@ public class AgentAttacheSendNextTest {
         }
     }
 
-    private static Request request(long seq) {
+    private static Request request(long managementServerId, long seq) {
         Request request = Mockito.mock(Request.class);
+        Mockito.when(request.getManagementServerId()).thenReturn(managementServerId);
         Mockito.when(request.getSequence()).thenReturn(seq);
         return request;
+    }
+
+    private static List<Long> queuedSequences(Request... requests) {
+        TestAgentAttache attache = new TestAgentAttache(-1L);
+        for (Request request : requests) {
+            attache.addRequest(request);
+        }
+        return attache._requests.stream().map(Request::getSequence).collect(Collectors.toList());
     }
 
     @Test
@@ -69,8 +84,8 @@ public class AgentAttacheSendNextTest {
         // sequences of different management servers are unrelated, so the later command can have the lower one
         TestAgentAttache attache = new TestAgentAttache(-1L);
         attache._currentSequence = 1L;
-        attache.addRequest(request(200L));
-        attache.addRequest(request(100L));
+        attache.addRequest(request(OTHER_SERVER, 200L));
+        attache.addRequest(request(THIS_SERVER, 100L));
 
         attache.sendNext(1L);
         Assert.assertEquals("the command that waited longest goes first", Long.valueOf(200L), attache.sentSeq);
@@ -79,12 +94,27 @@ public class AgentAttacheSendNextTest {
     }
 
     @Test
+    public void commandsOfOneServerAreSentInTheOrderItNumberedThem() {
+        Assert.assertEquals(List.of(200L, 100L, 201L, 202L), queuedSequences(request(OTHER_SERVER, 200L), request(THIS_SERVER, 100L),
+                request(OTHER_SERVER, 202L), request(OTHER_SERVER, 201L)));
+    }
+
+    @Test
+    public void commandSentAfterARestartDoesNotOvertakeEarlierOnes() {
+        long beforeRestart = (700L << 48) + 1;
+        long afterRestart = (3L << 48) + 1;
+
+        Assert.assertEquals(List.of(beforeRestart, afterRestart),
+                queuedSequences(request(OTHER_SERVER, beforeRestart), request(OTHER_SERVER, afterRestart)));
+    }
+
+    @Test
     public void cancelledCommandIsTakenOutOfTheQueue() {
         TestAgentAttache attache = new TestAgentAttache(-1L);
         attache._currentSequence = 1L;
-        attache.addRequest(request(200L));
-        attache.addRequest(request(100L));
-        attache.addRequest(request(300L));
+        attache.addRequest(request(OTHER_SERVER, 200L));
+        attache.addRequest(request(THIS_SERVER, 100L));
+        attache.addRequest(request(OTHER_SERVER, 300L));
 
         attache.cancel(100L);
 

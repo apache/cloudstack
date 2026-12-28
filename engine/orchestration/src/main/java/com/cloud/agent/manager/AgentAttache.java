@@ -84,6 +84,9 @@ public abstract class AgentAttache {
     private static final ScheduledExecutorService s_listenerExecutor = Executors.newScheduledThreadPool(10, new NamedThreadFactory("ListenerTimer"));
     private static final Random s_rand = new Random(System.currentTimeMillis());
 
+    /** The bits above hold the random start of a sequence, the ones below the counter. */
+    private static final int SEQUENCE_START_SHIFT = 48;
+
     protected static String LOG_SEQ_FORMATTED_STRING;
 
     protected final long _id;
@@ -123,7 +126,7 @@ public abstract class AgentAttache {
         _maintenance = maintenance;
         _requests = new LinkedList<Request>();
         _agentMgr = agentMgr;
-        _nextSequence = new Long(s_rand.nextInt(Short.MAX_VALUE)).longValue() << 48;
+        _nextSequence = new Long(s_rand.nextInt(Short.MAX_VALUE)).longValue() << SEQUENCE_START_SHIFT;
         LOG_SEQ_FORMATTED_STRING = String.format("Seq %d-{}: {}", _id);
     }
 
@@ -180,10 +183,35 @@ public abstract class AgentAttache {
         }
     }
 
-    /** Not sorted by sequence: each management server numbers its commands from its own random start. */
     protected synchronized void addRequest(final Request req) {
         assert findRequest(req.getSequence()) < 0 : "How can we get index again? " + req.toString();
-        _requests.add(req);
+        addInOrder(_requests, req);
+    }
+
+    /**
+     * First in, first out, except that commands with comparable sequences (same management server run) are sorted by them.
+     */
+    protected static void addInOrder(final LinkedList<Request> requests, final Request req) {
+        int index = requests.size();
+        int position = index;
+        final Iterator<Request> fromLast = requests.descendingIterator();
+        while (fromLast.hasNext()) {
+            final Request queued = fromLast.next();
+            position--;
+            if (haveComparableSequences(queued, req)) {
+                if (queued.getSequence() <= req.getSequence()) {
+                    break;
+                }
+                index = position;
+            }
+        }
+        requests.add(index, req);
+    }
+
+    /** Each management server counts up from its own random start, and from a new one after a restart or reconnection. */
+    private static boolean haveComparableSequences(final Request one, final Request other) {
+        return one.getManagementServerId() == other.getManagementServerId()
+                && one.getSequence() >>> SEQUENCE_START_SHIFT == other.getSequence() >>> SEQUENCE_START_SHIFT;
     }
 
     protected void cancel(final Request req) {
