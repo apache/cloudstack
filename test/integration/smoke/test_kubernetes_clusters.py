@@ -31,6 +31,8 @@ from marvin.cloudstackAPI import (listInfrastructure,
                                   deleteKubernetesCluster,
                                   upgradeKubernetesCluster,
                                   scaleKubernetesCluster,
+                                  updateKubernetesCluster,
+                                  listUserKeys,
                                   getKubernetesClusterConfig,
                                   destroyVirtualMachine,
                                   deleteNetwork,
@@ -38,6 +40,8 @@ from marvin.cloudstackAPI import (listInfrastructure,
                                   removeVirtualMachinesFromKubernetesCluster,
                                   addNodesToKubernetesCluster,
                                   removeNodesFromKubernetesCluster)
+from marvin.cloudstackAPI.cloudstackAPIClient import CloudStackAPIClient
+from marvin.cloudstackConnection import CSConnection
 from marvin.cloudstackException import CloudstackAPIException
 from marvin.codes import PASS, FAILED
 from marvin.lib.base import (Template,
@@ -45,6 +49,7 @@ from marvin.lib.base import (Template,
                              Network,
                              ServiceOffering,
                              Account,
+                             User,
                              StoragePool,
                              Configurations,
                              VpcOffering,
@@ -67,12 +72,39 @@ from nose.plugins.attrib import attr
 from marvin.lib.decoratorGenerators import skipTestIf
 
 from kubernetes import client, config
-import time, io, yaml, random
+import base64, copy, importlib, io, logging, random, time, yaml
 
 _multiprocess_shared_ = True
 
 k8s_cluster = None
 k8s_cluster_node_offerings = None
+
+# APIs the key of a cluster must allow for a user account. Keep in sync with KubernetesClusterApiKeyPermissions
+CLUSTER_API_KEY_ALLOWED_APIS = {
+    # Common
+    "queryAsyncJobResult", "listVirtualMachines",
+    # Kubernetes provider
+    "listCapabilities", "listNetworks",
+    "listPublicIpAddresses", "associateIpAddress", "disassociateIpAddress",
+    "listLoadBalancerRules", "createLoadBalancerRule", "updateLoadBalancerRule", "deleteLoadBalancerRule",
+    "assignToLoadBalancerRule", "removeFromLoadBalancerRule", "listLoadBalancerRuleInstances",
+    "listLBStickinessPolicies", "createLBStickinessPolicy", "deleteLBStickinessPolicy",
+    "listFirewallRules", "createFirewallRule", "deleteFirewallRule",
+    "listNetworkACLLists", "listNetworkACLs", "createNetworkACL", "updateNetworkACLItem", "deleteNetworkACL",
+    # CSI driver
+    "listZones", "listDiskOfferings",
+    "listVolumes", "createVolume", "deleteVolume", "attachVolume", "detachVolume", "resizeVolume",
+    "listSnapshots", "createSnapshot", "deleteSnapshot",
+    # Cluster autoscaler
+    "listKubernetesClusters", "scaleKubernetesCluster"
+}
+# Read-only APIs without required parameters, called with the key of the cluster
+CLUSTER_API_KEY_CALLABLE_APIS = ["listCapabilities", "listVirtualMachines", "listNetworks", "listPublicIpAddresses",
+                                 "listLoadBalancerRules", "listFirewallRules", "listNetworkACLLists", "listNetworkACLs",
+                                 "listZones", "listDiskOfferings", "listVolumes", "listSnapshots",
+                                 "listKubernetesClusters"]
+# APIs allowed for a user account, but not for the key of the cluster
+CLUSTER_API_KEY_DENIED_APIS = ["listAccounts", "listServiceOfferings", "listSSHKeyPairs", "listUserKeys"]
 VPC_DATA = {
     "cidr": "10.1.0.0/22",
     "tier1_gateway": "10.1.1.1",
@@ -608,6 +640,43 @@ class TestKubernetesCluster(cloudstackTestCase):
 
     @attr(tags=["advanced", "smoke"], required_hardware="true")
     @skipTestIf("hypervisorNotSupported")
+    def test_05_rotate_api_key_kubernetes_cluster(self):
+        """Test the API key of a Kubernetes cluster and its rotation
+
+        # Validate the following:
+        # 1. The cluster has its own API key, which can call all the APIs needed by its components and no others
+        # 2. updateKubernetesCluster with rotateapikey replaces the key in the cluster
+        # 3. The old key is deleted and the new one has the same restrictions
+        # 4. The Kubernetes provider is available with the new key
+        """
+        if self.setup_failed == True:
+            self.fail("Setup incomplete")
+        global k8s_cluster
+        k8s_cluster = self.getValidKubernetesCluster()
+
+        old_key = self.getKubernetesClusterApiKey(k8s_cluster.id)
+        self.verifyKubernetesClusterApiKey(k8s_cluster.id, old_key)
+
+        self.debug("Rotating the API key of Kubernetes cluster with ID: %s" % k8s_cluster.id)
+        cmd = updateKubernetesCluster.updateKubernetesClusterCmd()
+        cmd.id = k8s_cluster.id
+        cmd.rotateapikey = True
+        k8s_cluster = self.apiclient.updateKubernetesCluster(cmd)
+        self.verifyKubernetesClusterState(k8s_cluster, 'Running')
+
+        # Fails if there is more than one key, i.e. the old one was not deleted
+        new_key = self.getKubernetesClusterApiKey(k8s_cluster.id)
+        self.assertNotEqual(old_key.apikey, new_key.apikey, "API key of the Kubernetes cluster was not replaced")
+        self.verifyKubernetesClusterApiKey(k8s_cluster.id, new_key)
+        with self.assertRaises(Exception, msg="Old API key of the Kubernetes cluster still works"):
+            self.callApi(self.getApiClientForKey(old_key), "listVirtualMachines")
+
+        provider = client.AppsV1Api().read_namespaced_deployment("cloud-controller-manager", "kube-system")
+        self.assertTrue((provider.status.available_replicas or 0) > 0, "Kubernetes provider is not available after the API key rotation")
+        return
+
+    @attr(tags=["advanced", "smoke"], required_hardware="true")
+    @skipTestIf("hypervisorNotSupported")
     def test_06_delete_kubernetes_cluster(self):
         """Test to delete an existing Kubernetes cluster
 
@@ -971,13 +1040,59 @@ class TestKubernetesCluster(cloudstackTestCase):
         response = self.apiclient.getKubernetesClusterConfig(getKubernetesClusterConfigCmd)
         return response
 
-    def waitForAutoscalerPodInRunningState(self, cluster_id, retries=5, interval=60):
+    def loadKubernetesClientConfig(self, cluster_id):
         k8s_config = self.fetchKubernetesClusterConfig(cluster_id)
         cfg = io.StringIO(k8s_config.configdata)
         cfg = yaml.safe_load(cfg)
         # Adding this so we don't get certificate exceptions
         cfg['clusters'][0]['cluster']['insecure-skip-tls-verify']=True
         config.load_kube_config_from_dict(cfg)
+
+    def getKubernetesClusterApiKey(self, cluster_id):
+        """Returns the only API key pair of the cluster"""
+        users = User.list(self.apiclient, username="%s-kubeadmin" % self.account.name, domainid=self.domain.id, listall=True)
+        self.assertEqual(validateList(users)[0], PASS, "Kubernetes service user not found")
+        cmd = listUserKeys.listUserKeysCmd()
+        cmd.userid = users[0].id
+        cmd.showpermissions = True
+        keys = [key for key in self.apiclient.listUserKeys(cmd) or [] if key.name == "CKS-%s" % cluster_id]
+        self.assertEqual(len(keys), 1, "Expected a single API key for the Kubernetes cluster, found %d" % len(keys))
+        return keys[0]
+
+    def getApiClientForKey(self, key):
+        mgmt_details = copy.copy(self.config.mgtSvr[0])
+        mgmt_details.apiKey = key.apikey
+        mgmt_details.securityKey = key.secretkey
+        return CloudStackAPIClient(CSConnection(mgmt_details, logger=logging.getLogger("TestKubernetesCluster")))
+
+    def callApi(self, api_client, api):
+        module = importlib.import_module("marvin.cloudstackAPI.%s" % api)
+        return getattr(api_client, api)(getattr(module, api + "Cmd")())
+
+    def verifyKubernetesClusterApiKey(self, cluster_id, key):
+        """Check that the key is restricted and that it is the one used in the cluster"""
+        allowed = {permission.rule for permission in key.permissions if permission.permission.lower() == "allow"}
+        # Only effective for admin accounts
+        allowed.discard("listManagementServersMetrics")
+        self.assertEqual(allowed, CLUSTER_API_KEY_ALLOWED_APIS, "Unexpected APIs allowed for the API key of the Kubernetes cluster")
+
+        api_client = self.getApiClientForKey(key)
+        for api in CLUSTER_API_KEY_CALLABLE_APIS:
+            try:
+                self.callApi(api_client, api)
+            except Exception as e:
+                self.fail("API key of the Kubernetes cluster cannot call %s: %s" % (api, e))
+        for api in CLUSTER_API_KEY_DENIED_APIS:
+            with self.assertRaises(Exception, msg="API key of the Kubernetes cluster can call %s" % api):
+                self.callApi(api_client, api)
+
+        self.loadKubernetesClientConfig(cluster_id)
+        secret = client.CoreV1Api().read_namespaced_secret("cloudstack-secret", "kube-system")
+        cloud_config = base64.b64decode(secret.data["cloud-config"]).decode()
+        self.assertTrue(key.apikey in cloud_config, "cloudstack-secret does not have the API key of the Kubernetes cluster")
+
+    def waitForAutoscalerPodInRunningState(self, cluster_id, retries=5, interval=60):
+        self.loadKubernetesClientConfig(cluster_id)
         v1 = client.CoreV1Api()
 
         while retries > 0:

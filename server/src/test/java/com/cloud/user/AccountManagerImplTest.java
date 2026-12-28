@@ -1455,6 +1455,26 @@ public class AccountManagerImplTest extends AccountManagentImplTestBase {
         Mockito.verify(apiKeyPairPermissionsDaoMock, Mockito.times(0)).persist(Mockito.any(ApiKeyPairPermissionVO.class));
     }
 
+    @Test
+    public void createApiKeyPairWithAllowedApisPersistsOneRulePerApi() {
+        CallContext.register(callingUser, callingAccount);
+        Mockito.when(userDaoMock.findById(111L)).thenReturn(userVoMock);
+        Mockito.when(_accountDao.findById(Mockito.anyLong())).thenReturn(accountVoMock);
+        Mockito.doNothing().when(accountManagerImpl).checkAccess(Mockito.any(Account.class), Mockito.isNull(), Mockito.anyBoolean(), Mockito.any(Account.class));
+
+        ApiKeyPair keyPair = accountManagerImpl.createApiKeyPairWithAllowedApis(111L, "name", "description", List.of("api1", "api2"));
+        Assert.assertEquals("name", keyPair.getName());
+        Assert.assertNotNull(keyPair.getApiKey());
+        Assert.assertNotNull(keyPair.getSecretKey());
+        Mockito.verify(apiKeyPairPermissionsDaoMock, Mockito.times(2)).persist(Mockito.argThat((ApiKeyPairPermissionVO p) ->
+                p.getApiKeyPairId() == 1L && RolePermissionEntity.Permission.ALLOW.equals(p.getPermission())));
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void createApiKeyPairWithAllowedApisRejectsEmptyList() {
+        accountManagerImpl.createApiKeyPairWithAllowedApis(111L, "name", "description", List.of());
+    }
+
     @Test(expected = InvalidParameterValueException.class)
     public void createApiKeyAndSecretKeyTestPermissionNotPresentOnAccount() {
         CallContext.register(callingUser, callingAccount);

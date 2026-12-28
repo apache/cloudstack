@@ -140,6 +140,11 @@ public class MockAccountManager extends ManagerBase implements AccountManager {
     }
 
     @Override
+    public ApiKeyPair createApiKeyPairWithAllowedApis(long userId, String name, String description, List<String> allowedApis) {
+        return null;
+    }
+
+    @Override
     public User createUser(String arg0, String arg1, String arg2, String arg3, String arg4, String arg5, String arg6, Long arg7, String arg8, boolean arg9) {
         // TODO Auto-generated method stub
         return null;

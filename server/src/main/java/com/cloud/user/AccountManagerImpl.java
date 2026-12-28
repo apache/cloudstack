@@ -3696,6 +3696,34 @@ public class AccountManagerImpl extends ManagerBase implements AccountManager, M
         return keys;
     }
 
+    @Override
+    @DB
+    @ActionEvent(eventType = EventTypes.EVENT_REGISTER_FOR_SECRET_API_KEY, eventDescription = "register for the developer API keys")
+    public ApiKeyPair createApiKeyPairWithAllowedApis(long userId, String name, String description, List<String> allowedApis) {
+        // A key pair without rules has all the permissions of the account
+        if (CollectionUtils.isEmpty(allowedApis)) {
+            throw new InvalidParameterValueException("At least one allowed API must be specified for the API key pair.");
+        }
+        User user = _userDao.findById(userId);
+        if (user == null) {
+            throw new InvalidParameterValueException(String.format("Unable to find user by ID: %d", userId));
+        }
+        Account account = _accountDao.findById(user.getAccountId());
+        checkAccess(getCurrentCallingAccount(), null, true, account);
+
+        final ApiKeyPairVO newApiKeyPair = new ApiKeyPairVO(name, userId, description, null, null, account);
+        return Transaction.execute((TransactionCallback<ApiKeyPairVO>) status -> {
+            createUserApiKey(userId, newApiKeyPair);
+            createUserSecretKey(userId, newApiKeyPair);
+            ApiKeyPairVO savedApiKeyPair = apiKeyPairDao.persist(newApiKeyPair);
+            for (String api : allowedApis) {
+                apiKeyPairPermissionsDao.persist(new ApiKeyPairPermissionVO(savedApiKeyPair.getId(), api,
+                        RolePermissionEntity.Permission.ALLOW, null));
+            }
+            return savedApiKeyPair;
+        });
+    }
+
     /**
      * Persists the API key pair and its corresponding permissions. Verifies whether
      * the key pair being created is a superset of its owner's permissions.
