@@ -405,7 +405,7 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
         BucketVO bucket = getCheckedBucket(cmd.getId(), caller);
         BucketCredentialVO credential = getRequiredCredential(bucket);
         ObjectStoreEntity objectStore = getObjectStore(bucket);
-        BucketTO bucketTO = getBucketTO(bucket, credential);
+        BucketTO bucketTO = toBucketTO(bucket);
 
         List<BucketCredentialKeyVO> keys = _bucketCredentialKeyDao.listByCredentialId(credential.getId());
         int slot = resolveRotationSlot(cmd.getKeySlot(), keys);
@@ -470,7 +470,7 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
         BucketVO bucket = getCheckedBucket(cmd.getId(), caller);
         BucketCredentialVO credential = getRequiredCredential(bucket);
         ObjectStoreEntity objectStore = getObjectStore(bucket);
-        BucketTO bucketTO = getBucketTO(bucket, credential);
+        BucketTO bucketTO = toBucketTO(bucket);
 
         List<BucketCredentialKeyVO> keys = _bucketCredentialKeyDao.listByCredentialId(credential.getId());
         BucketCredentialKeyVO target = findKeyInSlot(keys, cmd.getKeySlot());
@@ -519,15 +519,8 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_OBJECT_STORE_ACCOUNT_MIGRATE, eventDescription = "migrating account on object store for per-bucket credentials")
     public boolean migrateObjectStoreAccount(MigrateObjectStoreAccountCmd cmd, Account caller) {
-        Account account = _accountMgr.getActiveAccountById(cmd.getAccountId());
-        if (account == null) {
-            throw new InvalidParameterValueException("Unable to find account with ID: " + cmd.getAccountId());
-        }
-        _accountMgr.checkAccess(caller, null, true, account);
-        ObjectStoreVO objectStoreVO = _objectStoreDao.findById(cmd.getObjectStoreId());
-        if (objectStoreVO == null) {
-            throw new InvalidParameterValueException("Unable to find object store with ID: " + cmd.getObjectStoreId());
-        }
+        Account account = getCheckedAccount(cmd.getAccountId(), caller);
+        ObjectStoreVO objectStoreVO = getRequiredObjectStore(cmd.getObjectStoreId());
         ObjectStoreEntity objectStore = (ObjectStoreEntity)_dataStoreMgr.getDataStore(objectStoreVO.getId(), DataStoreRole.Object);
         if (!objectStore.supportsBucketCredentials()) {
             // the cause names the gateway's own admin credential and its capabilities, which belong
@@ -543,15 +536,8 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_OBJECT_STORE_ACCOUNT_KEY_ROTATE, eventDescription = "rotating account key on object store")
     public boolean rotateObjectStoreAccountKey(RotateObjectStoreAccountKeyCmd cmd, Account caller) {
-        Account account = _accountMgr.getActiveAccountById(cmd.getAccountId());
-        if (account == null) {
-            throw new InvalidParameterValueException("Unable to find account with ID: " + cmd.getAccountId());
-        }
-        _accountMgr.checkAccess(caller, null, true, account);
-        ObjectStoreVO objectStoreVO = _objectStoreDao.findById(cmd.getObjectStoreId());
-        if (objectStoreVO == null) {
-            throw new InvalidParameterValueException("Unable to find object store with ID: " + cmd.getObjectStoreId());
-        }
+        Account account = getCheckedAccount(cmd.getAccountId(), caller);
+        ObjectStoreVO objectStoreVO = getRequiredObjectStore(cmd.getObjectStoreId());
         ObjectStoreEntity objectStore = (ObjectStoreEntity)_dataStoreMgr.getDataStore(objectStoreVO.getId(), DataStoreRole.Object);
         if (!objectStore.accountSupportsBucketCredentials(account.getId())) {
             throw new InvalidParameterValueException("Account " + account.getAccountName() + " has not been migrated to per-bucket credentials on object store " + objectStoreVO.getName() + " yet. Migrate the account on this store first");
@@ -790,6 +776,23 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
         return active;
     }
 
+    private Account getCheckedAccount(long accountId, Account caller) {
+        Account account = _accountMgr.getActiveAccountById(accountId);
+        if (account == null) {
+            throw new InvalidParameterValueException("Unable to find account with ID: " + accountId);
+        }
+        _accountMgr.checkAccess(caller, null, true, account);
+        return account;
+    }
+
+    private ObjectStoreVO getRequiredObjectStore(long objectStoreId) {
+        ObjectStoreVO objectStoreVO = _objectStoreDao.findById(objectStoreId);
+        if (objectStoreVO == null) {
+            throw new InvalidParameterValueException("Unable to find object store with ID: " + objectStoreId);
+        }
+        return objectStoreVO;
+    }
+
     private BucketVO getCheckedBucket(long bucketId, Account caller) {
         BucketVO bucket = _bucketDao.findById(bucketId);
         if (bucket == null) {
@@ -810,12 +813,6 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
     private ObjectStoreEntity getObjectStore(BucketVO bucket) {
         ObjectStoreVO objectStoreVO = _objectStoreDao.findById(bucket.getObjectStoreId());
         return (ObjectStoreEntity)_dataStoreMgr.getDataStore(objectStoreVO.getId(), DataStoreRole.Object);
-    }
-
-    private static BucketTO getBucketTO(BucketVO bucket, BucketCredentialVO credential) {
-        BucketTO bucketTO = new BucketTO(bucket);
-        bucketTO.setProviderCredentialId(credential.getProviderCredentialId());
-        return bucketTO;
     }
 
     /**

@@ -154,7 +154,7 @@
             {{ $t('label.credentialscope.' + dataResource[item]) }}
           </div>
           <div v-else-if="item === 'perbucketcredentialsready'">
-            {{ dataResource[item] ? $t('label.ready') : $t('label.not.ready') }}
+            {{ dataResource[item] ? $t('label.isready') : $t('label.not.ready') }}
           </div>
           <div v-else-if="['networkrate', 'publicnetworkrate'].includes(item)">
             {{ String(dataResource[item]) === '-1' ? $t('label.unlimited') : dataResource[item] }}

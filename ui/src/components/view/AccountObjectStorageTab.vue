@@ -54,7 +54,7 @@
           <a-step :title="$t('label.account.object.storage.stage.legacy')" :description="$t('message.account.object.storage.stage.legacy')" />
           <a-step :title="$t('label.account.object.storage.stage.buckets')" :description="stageOf(store) === 1 ? $t('message.account.object.storage.stage.buckets.remaining', { count: store.legacybuckets }) : $t('message.account.object.storage.stage.buckets')" />
           <a-step :title="$t('label.account.object.storage.stage.rotate')" :description="$t('message.account.object.storage.stage.rotate')" />
-          <a-step :title="$t('label.account.object.storage.stage.complete')" :description="$t('message.account.object.storage.stage.complete')" />
+          <a-step :title="$t('label.complete')" :description="$t('message.account.object.storage.stage.complete')" />
         </a-steps>
 
         <div v-if="stageOf(store) === 0">

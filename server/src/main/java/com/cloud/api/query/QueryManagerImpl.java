@@ -6467,16 +6467,16 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
         ListResponse<ObjectStoreResponse> response = new ListResponse<>();
 
         List<ObjectStoreResponse> poolResponses = ViewResponseHelper.createObjectStoreResponse(result.first().toArray(new ObjectStoreVO[0]));
+        Map<String, ObjectStoreVO> storesByUuid = new HashMap<>();
+        for (ObjectStoreVO store : result.first()) {
+            storesByUuid.put(store.getUuid(), store);
+        }
 
         // Whether a store is ready for per-bucket credentials, and what is stopping it, is
         // operator information: it names the gateway's own admin credential and its capabilities.
         if (accountMgr.isRootAdmin(CallContext.current().getCallingAccount().getId())) {
-            Map<String, ObjectStoreVO> byUuid = new HashMap<>();
-            for (ObjectStoreVO store : result.first()) {
-                byUuid.put(store.getUuid(), store);
-            }
             for (ObjectStoreResponse storeResponse : poolResponses) {
-                ObjectStoreVO store = byUuid.get(storeResponse.getId());
+                ObjectStoreVO store = storesByUuid.get(storeResponse.getId());
                 if (store == null) {
                     continue;
                 }
@@ -6499,10 +6499,6 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
                 throw new InvalidParameterValueException("Unable to find account with ID: " + cmd.getAccountId());
             }
             accountMgr.checkAccess(CallContext.current().getCallingAccount(), null, true, account);
-            Map<String, ObjectStoreVO> storesByUuid = new HashMap<>();
-            for (ObjectStoreVO store : result.first()) {
-                storesByUuid.put(store.getUuid(), store);
-            }
             for (ObjectStoreResponse storeResponse : poolResponses) {
                 ObjectStoreVO store = storesByUuid.get(storeResponse.getId());
                 if (store == null) {
