@@ -225,4 +225,11 @@ public class KubernetesClusterScaleWorkerTest {
         Assert.assertEquals(4 * 2 + 16L, capacity.first().longValue());
         Assert.assertEquals(4 * 2048 + 32768L, capacity.second().longValue());
     }
+
+    @Test
+    public void testClusterStateManagedByCaller() {
+        // Neither the DAOs nor the state machine are used, they would fail as they are not set
+        worker.setClusterStateManagedByCaller(true);
+        Assert.assertTrue(worker.stateTransitTo(1L, KubernetesCluster.Event.OperationSucceeded));
+    }
 }

@@ -79,6 +79,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
     private Long maxSize;
     private Boolean isAutoscalingEnabled;
     protected long scaleTimeoutTime;
+    private boolean clusterStateManagedByCaller;
 
     protected KubernetesClusterScaleWorker(final KubernetesCluster kubernetesCluster, final KubernetesClusterManagerImpl clusterManager) {
         super(kubernetesCluster, clusterManager);
@@ -105,6 +106,19 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
             this.clusterSize = clusterSize;
         }
 
+    }
+
+    /**
+     * @param clusterStateManagedByCaller whether the caller moves the cluster to the Scaling state before the operation
+     * and back to the Running state after it, in which case the worker does not change the state of the cluster
+     */
+    public void setClusterStateManagedByCaller(final boolean clusterStateManagedByCaller) {
+        this.clusterStateManagedByCaller = clusterStateManagedByCaller;
+    }
+
+    @Override
+    protected boolean stateTransitTo(long kubernetesClusterId, KubernetesCluster.Event e) {
+        return clusterStateManagedByCaller || super.stateTransitTo(kubernetesClusterId, e);
     }
 
     protected void init() {

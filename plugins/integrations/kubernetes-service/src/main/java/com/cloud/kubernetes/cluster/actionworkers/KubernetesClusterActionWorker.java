@@ -807,6 +807,13 @@ public class KubernetesClusterActionWorker {
         }
     }
 
+    /**
+     * Moves the cluster to the state of the operation, which is refused while operations on its node groups are in progress
+     */
+    protected void startClusterOperation(final KubernetesCluster.Event event) {
+        manager.startClusterOperation(kubernetesCluster, event);
+    }
+
     protected boolean createCloudStackSecret(String[] keys) {
         File pkFile = getManagementServerSshPublicKeyFile();
         Pair<String, Integer> publicIpSshPort = getKubernetesClusterServerIpSshPort(null);

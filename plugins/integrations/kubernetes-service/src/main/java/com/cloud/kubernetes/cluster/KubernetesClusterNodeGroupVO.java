@@ -241,7 +241,8 @@ public class KubernetesClusterNodeGroupVO implements KubernetesClusterNodeGroup 
     }
 
     /**
-     * @return the number of nodes the operation in progress brings the node group to, null when it does not change it
+     * @return the number of nodes the operation in progress brings the node group to, or its maximum size while its
+     * autoscaling settings are being updated, null when the operation does not change them
      */
     public Long getTargetNodeCount() {
         return targetNodeCount;

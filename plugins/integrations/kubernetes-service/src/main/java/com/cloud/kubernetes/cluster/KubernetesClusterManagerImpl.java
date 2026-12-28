@@ -43,6 +43,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -332,8 +333,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
 
     /**
      * Locks of a Kubernetes cluster: the node groups lock serializes the start and completion of the operations on
-     * its node groups, the network rules lock the updates of its SSH rules and the autoscaler lock the deployments
-     * of its cluster autoscaler
+     * its node groups and the start of the operations on the cluster itself, the network rules lock the updates of its
+     * SSH rules and the autoscaler lock the deployments of its cluster autoscaler
      */
     public static final String NODE_GROUPS_LOCK = "NodeGroups";
     public static final String NETWORK_RULES_LOCK = "NetworkRules";
@@ -1418,7 +1419,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
     }
 
-    private void validateKubernetesClusterScaleParameters(ScaleKubernetesClusterCmd cmd) {
+    protected void validateKubernetesClusterScaleParameters(ScaleKubernetesClusterCmd cmd) {
         final Long kubernetesClusterId = cmd.getId();
         final Long clusterSize = cmd.getClusterSize();
         final List<Long> nodeIds = cmd.getNodeIds();
@@ -2241,10 +2242,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             }
             return true;
         }
-        if (isNodeGroupOperationInProgress(kubernetesCluster.getId())) {
-            throw new PermissionDeniedException(String.format("Operations are in progress on the node groups of Kubernetes cluster %s, wait for them to complete before stopping it",
-                    kubernetesCluster.getName()));
-        }
+        checkNoNodeGroupOperationInProgress(kubernetesCluster);
         KubernetesClusterStopWorker stopWorker = new KubernetesClusterStopWorker(kubernetesCluster, this);
         stopWorker = ComponentContext.inject(stopWorker);
         return stopWorker.stop();
@@ -2413,11 +2411,29 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         if (!KubernetesServiceEnabled.value()) {
             logAndThrow(Level.ERROR, "Kubernetes Service plugin is disabled");
         }
-        validateKubernetesClusterScaleParameters(cmd);
-        KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(cmd.getId());
-        Map<String, ServiceOffering> nodeToOfferingMap = createNodeTypeToServiceOfferingMap(cmd.getServiceOfferingNodeTypeMap(), cmd.getServiceOfferingId(), kubernetesCluster);
+        final Pair<KubernetesClusterVO, Boolean> clusterAndRunning = startKubernetesClusterScale(cmd);
+        final KubernetesClusterVO kubernetesCluster = clusterAndRunning.first();
+        final boolean running = clusterAndRunning.second();
+        boolean success = false;
+        try {
+            KubernetesClusterScaleWorker scaleWorker = createScaleWorker(cmd, kubernetesCluster);
+            scaleWorker.setClusterStateManagedByCaller(running);
+            success = scaleWorker.scaleCluster();
+            return success;
+        } finally {
+            revokeClusterTemplateLaunchPermission(kubernetesCluster.getId());
+            try {
+                syncDefaultNodeGroupWithCluster(kubernetesCluster.getId());
+            } finally {
+                if (running) {
+                    finishKubernetesClusterScale(kubernetesCluster.getId(), success);
+                }
+            }
+        }
+    }
 
-        String[] keys = getServiceUserKeys(kubernetesCluster);
+    protected KubernetesClusterScaleWorker createScaleWorker(final ScaleKubernetesClusterCmd cmd, final KubernetesClusterVO kubernetesCluster) {
+        Map<String, ServiceOffering> nodeToOfferingMap = createNodeTypeToServiceOfferingMap(cmd.getServiceOfferingNodeTypeMap(), cmd.getServiceOfferingId(), kubernetesCluster);
         KubernetesClusterScaleWorker scaleWorker =
             new KubernetesClusterScaleWorker(kubernetesCluster,
                 nodeToOfferingMap,
@@ -2427,14 +2443,50 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                 cmd.getMinSize(),
                 cmd.getMaxSize(),
                 this);
-        scaleWorker.setKeys(keys);
-        scaleWorker = ComponentContext.inject(scaleWorker);
-        try {
-            return scaleWorker.scaleCluster();
-        } finally {
-            revokeClusterTemplateLaunchPermission(kubernetesCluster.getId());
-            syncDefaultNodeGroupWithCluster(kubernetesCluster.getId());
+        scaleWorker.setKeys(getServiceUserKeys(kubernetesCluster));
+        return ComponentContext.inject(scaleWorker);
+    }
+
+    /**
+     * Validates the scale operation and moves a Running cluster to the Scaling state under the node groups lock, so that
+     * no operation on a node group can start in between, or until the cluster is scaled
+     * @return the cluster, as it was before the operation, and whether it was Running
+     */
+    protected Pair<KubernetesClusterVO, Boolean> startKubernetesClusterScale(final ScaleKubernetesClusterCmd cmd) {
+        return executeWithKubernetesClusterLock(cmd.getId(), NODE_GROUPS_LOCK, () -> {
+            validateKubernetesClusterScaleParameters(cmd);
+            KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(cmd.getId());
+            boolean running = KubernetesCluster.State.Running.equals(kubernetesCluster.getState());
+            checkNoNodeGroupOperationInProgress(kubernetesCluster);
+            if (running && !stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.ScaleUpRequested)) {
+                throw new CloudRuntimeException(String.format("Unable to start scaling Kubernetes cluster %s", kubernetesCluster.getName()));
+            }
+            return new Pair<>(kubernetesCluster, running);
+        });
+    }
+
+    private void finishKubernetesClusterScale(final long clusterId, final boolean success) {
+        executeWithKubernetesClusterLock(clusterId, NODE_GROUPS_LOCK, () ->
+                stateTransitTo(clusterId, success ? KubernetesCluster.Event.OperationSucceeded : KubernetesCluster.Event.OperationFailed));
+    }
+
+    private void checkNoNodeGroupOperationInProgress(final KubernetesCluster kubernetesCluster) {
+        if (isNodeGroupOperationInProgress(kubernetesCluster.getId())) {
+            throw new PermissionDeniedException(String.format("Operations are in progress on the node groups of Kubernetes cluster %s, wait for them to complete",
+                    kubernetesCluster.getName()));
         }
+    }
+
+    /**
+     * Moves the cluster to the state of an operation on the cluster itself, which is refused while operations on its
+     * node groups are in progress. The operations on the node groups can not start once the cluster left the Running state
+     * @return whether the state of the cluster was changed
+     */
+    public boolean startClusterOperation(final KubernetesCluster kubernetesCluster, final KubernetesCluster.Event event) {
+        return executeWithKubernetesClusterLock(kubernetesCluster.getId(), NODE_GROUPS_LOCK, () -> {
+            checkNoNodeGroupOperationInProgress(kubernetesCluster);
+            return stateTransitTo(kubernetesCluster.getId(), event);
+        });
     }
 
     /**
@@ -3016,12 +3068,21 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
      * such as scaling the cluster or adding and removing external nodes
      */
     protected void syncDefaultNodeGroupWithCluster(final long clusterId) {
-        KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(clusterId);
-        KubernetesClusterNodeGroupVO nodeGroup = kubernetesClusterNodeGroupDao.findDefaultByClusterId(clusterId);
-        if (kubernetesCluster == null || nodeGroup == null) {
-            return;
-        }
-        nodeGroup.setNodeCount(Math.max(0, kubernetesCluster.getNodeCount() - getExternalNodeCount(clusterId)));
+        Transaction.execute(new TransactionCallbackNoReturn() {
+            @Override
+            public void doInTransactionWithoutResult(TransactionStatus status) {
+                // The cluster row is locked as in syncNodeGroupEntries, both update the default node group from it
+                KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.lockRow(clusterId, true);
+                KubernetesClusterNodeGroupVO nodeGroup = kubernetesClusterNodeGroupDao.findDefaultByClusterId(clusterId);
+                if (kubernetesCluster != null && nodeGroup != null) {
+                    updateDefaultNodeGroupFromCluster(kubernetesCluster, nodeGroup);
+                }
+            }
+        });
+    }
+
+    private void updateDefaultNodeGroupFromCluster(final KubernetesClusterVO kubernetesCluster, final KubernetesClusterNodeGroupVO nodeGroup) {
+        nodeGroup.setNodeCount(Math.max(0, kubernetesCluster.getNodeCount() - getExternalNodeCount(kubernetesCluster.getId())));
         Long serviceOfferingId = kubernetesCluster.getWorkerNodeServiceOfferingId() != null ?
                 kubernetesCluster.getWorkerNodeServiceOfferingId() : kubernetesCluster.getServiceOfferingId();
         if (serviceOfferingId != null) {
@@ -3198,6 +3259,17 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     protected KubernetesClusterNodeGroupVO startNodeGroupOperation(final long clusterId, final KubernetesClusterNodeGroupVO nodeGroup,
                                                                    final KubernetesClusterNodeGroup.State operationState, final boolean newNodeGroup,
                                                                    final BiFunction<KubernetesClusterVO, KubernetesClusterNodeGroupVO, Long> validation) {
+        return startNodeGroupOperation(clusterId, nodeGroup, operationState, newNodeGroup, validation, null);
+    }
+
+    /**
+     * @param settingsUpdate saves the settings the next operations are validated against, while no other operation can
+     * be started on the cluster, null when the operation does not change them
+     */
+    protected KubernetesClusterNodeGroupVO startNodeGroupOperation(final long clusterId, final KubernetesClusterNodeGroupVO nodeGroup,
+                                                                   final KubernetesClusterNodeGroup.State operationState, final boolean newNodeGroup,
+                                                                   final BiFunction<KubernetesClusterVO, KubernetesClusterNodeGroupVO, Long> validation,
+                                                                   final Consumer<KubernetesClusterNodeGroupVO> settingsUpdate) {
         return executeWithKubernetesClusterLock(clusterId, NODE_GROUPS_LOCK, () -> {
             KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(clusterId);
             KubernetesClusterNodeGroupVO operationNodeGroup = nodeGroup;
@@ -3225,9 +3297,13 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             operationNodeGroup.setManagementServerId(ManagementServerNode.getManagementServerId());
             operationNodeGroup.setUpdated(new Date());
             if (newNodeGroup) {
-                return kubernetesClusterNodeGroupDao.persist(operationNodeGroup);
+                operationNodeGroup = kubernetesClusterNodeGroupDao.persist(operationNodeGroup);
+            } else {
+                kubernetesClusterNodeGroupDao.update(operationNodeGroup.getId(), operationNodeGroup);
             }
-            kubernetesClusterNodeGroupDao.update(operationNodeGroup.getId(), operationNodeGroup);
+            if (settingsUpdate != null) {
+                settingsUpdate.accept(operationNodeGroup);
+            }
             return operationNodeGroup;
         });
     }
@@ -3394,6 +3470,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
         // Nodes being added by the operations in progress on the other node groups
         long reservedNodes = kubernetesClusterNodeGroupDao.listByClusterId(kubernetesCluster.getId()).stream()
+                .filter(group -> KubernetesClusterNodeGroup.State.Scaling.equals(group.getState()))
                 .mapToLong(group -> group.getReservedNodeCount() - group.getNodeCount()).sum();
         int maxClusterSize = KubernetesMaxClusterSize.valueIn(kubernetesCluster.getAccountId());
         if (kubernetesCluster.getControlNodeCount() + kubernetesCluster.getNodeCount() + kubernetesCluster.getNodeGroupNodeCount() +
@@ -3519,6 +3596,19 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     }
 
     /**
+     * The settings are saved when their update starts and restored if it fails, so the default node group may still be
+     * autoscaled when they are being updated
+     */
+    private void validateDefaultNodeGroupAutoscalingNotUpdating(final KubernetesClusterVO kubernetesCluster) {
+        KubernetesClusterNodeGroupVO defaultNodeGroup = kubernetesClusterNodeGroupDao.findDefaultByClusterId(kubernetesCluster.getId());
+        if (StringUtils.isBlank(KubernetesClusterAutoscalerImage.value()) && defaultNodeGroup != null &&
+                KubernetesClusterNodeGroup.State.Updating.equals(defaultNodeGroup.getState()) && defaultNodeGroup.getTargetNodeCount() != null) {
+            throw new PermissionDeniedException(String.format("The autoscaling settings of the default node group of Kubernetes cluster %s are being updated, " +
+                    "wait for the operation in progress to complete", kubernetesCluster.getName()));
+        }
+    }
+
+    /**
      * Updates the autoscaling settings of the node group, and of the cluster for its default node group
      */
     protected void setNodeGroupAutoscaling(final KubernetesClusterNodeGroupVO nodeGroup, final boolean enabled, final Long minSize, final Long maxSize) {
@@ -3530,7 +3620,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                 nodeGroup.setMaxSize(enabled ? maxSize : null);
                 kubernetesClusterNodeGroupDao.update(nodeGroup.getId(), nodeGroup);
                 if (nodeGroup.isDefault()) {
-                    KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(nodeGroup.getClusterId());
+                    KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.lockRow(nodeGroup.getClusterId(), true);
                     kubernetesCluster.setAutoscalingEnabled(enabled);
                     kubernetesCluster.setMinSize(enabled ? minSize : null);
                     kubernetesCluster.setMaxSize(enabled ? maxSize : null);
@@ -3577,6 +3667,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                     if (cluster.getAutoscalingEnabled()) {
                         validateNodeGroupsSupportedByAutoscaler(cluster);
                     }
+                    validateDefaultNodeGroupAutoscalingNotUpdating(cluster);
                     if (autoscalingEnabled) {
                         validateNodeGroupAutoscaling(cluster, null, false, cmd.getMinSize(), cmd.getMaxSize());
                     }
@@ -3671,6 +3762,38 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
     }
 
+    /**
+     * @return the largest size the autoscaler may bring the node group to while its settings are being updated, whether
+     * the update succeeds or fails
+     */
+    private long getMaxSizeDuringAutoscalingUpdate(final KubernetesClusterNodeGroupVO nodeGroup, final UpdateKubernetesClusterNodeGroupCmd cmd) {
+        long size = nodeGroup.getNodeCount();
+        if (nodeGroup.isAutoscalingEnabled() && nodeGroup.getMaxSize() != null) {
+            size = Math.max(size, nodeGroup.getMaxSize());
+        }
+        if (isAutoscalingEnabledAfterUpdate(nodeGroup, cmd)) {
+            size = Math.max(size, ObjectUtils.defaultIfNull(cmd.getMaxSize(), nodeGroup.getMaxSize()));
+        }
+        return size;
+    }
+
+    /**
+     * Restores the autoscaling settings after a failed update. The autoscaler may have been deployed with the new ones,
+     * also by an operation on another node group, so it is deployed again
+     */
+    private void restoreNodeGroupAutoscaling(final KubernetesClusterNodeGroupVO nodeGroup, final KubernetesClusterNodeGroupVO oldSettings,
+                                             final KubernetesClusterNodeGroupWorker worker) {
+        setNodeGroupAutoscaling(nodeGroup, oldSettings.isAutoscalingEnabled(), oldSettings.getMinSize(), oldSettings.getMaxSize());
+        if (worker == null) {
+            return;
+        }
+        try {
+            worker.updateClusterAutoscaler();
+        } catch (CloudRuntimeException e) {
+            logger.warn("Failed to deploy the cluster autoscaler with the previous settings of node group {}", nodeGroup, e);
+        }
+    }
+
     @Override
     @ActionEvent(eventType = KubernetesClusterEventTypes.EVENT_KUBERNETES_CLUSTER_NODE_GROUP_UPDATE,
             eventDescription = "updating Kubernetes cluster node group", async = true)
@@ -3701,20 +3824,24 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             newTaints = KubernetesClusterNodeGroupUtil.taintsToString(taintList);
         }
 
+        final KubernetesClusterNodeGroupVO oldAutoscaling = new KubernetesClusterNodeGroupVO();
         nodeGroup = startNodeGroupOperation(kubernetesCluster.getId(), nodeGroup, KubernetesClusterNodeGroup.State.Updating, false, (cluster, group) -> {
-            if (updateAutoscaling) {
-                validateNodeGroupAutoscalingUpdate(cluster, group, cmd);
+            if (!updateAutoscaling) {
+                return null;
             }
-            return null;
-        });
+            validateNodeGroupAutoscalingUpdate(cluster, group, cmd);
+            oldAutoscaling.setAutoscalingEnabled(group.isAutoscalingEnabled());
+            oldAutoscaling.setMinSize(group.getMinSize());
+            oldAutoscaling.setMaxSize(group.getMaxSize());
+            return getMaxSizeDuringAutoscalingUpdate(group, cmd);
+        }, !updateAutoscaling ? null : group -> setNodeGroupAutoscaling(group, isAutoscalingEnabledAfterUpdate(group, cmd),
+                ObjectUtils.defaultIfNull(cmd.getMinSize(), group.getMinSize()), ObjectUtils.defaultIfNull(cmd.getMaxSize(), group.getMaxSize())));
         final String oldLabels = nodeGroup.getLabels();
         final String oldTaints = nodeGroup.getTaints();
-        final boolean oldAutoscalingEnabled = nodeGroup.isAutoscalingEnabled();
-        final Long oldMinSize = nodeGroup.getMinSize();
-        final Long oldMaxSize = nodeGroup.getMaxSize();
+        KubernetesClusterNodeGroupWorker worker = null;
         boolean success = false;
         try {
-            KubernetesClusterNodeGroupWorker worker = updateAutoscaling ? createNodeGroupAutoscalerWorker(kubernetesCluster, nodeGroup) :
+            worker = updateAutoscaling ? createNodeGroupAutoscalerWorker(kubernetesCluster, nodeGroup) :
                     createNodeGroupWorker(kubernetesCluster, nodeGroup);
             if (updateLabels || updateTaints) {
                 setNodeGroupLabelsAndTaints(nodeGroup, updateLabels ? newLabels : oldLabels, updateTaints ? newTaints : oldTaints);
@@ -3727,18 +3854,17 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                 }
             }
             if (updateAutoscaling) {
-                setNodeGroupAutoscaling(nodeGroup, isAutoscalingEnabledAfterUpdate(nodeGroup, cmd),
-                        ObjectUtils.defaultIfNull(cmd.getMinSize(), oldMinSize), ObjectUtils.defaultIfNull(cmd.getMaxSize(), oldMaxSize));
-                try {
-                    worker.updateClusterAutoscaler();
-                } catch (CloudRuntimeException e) {
-                    setNodeGroupAutoscaling(nodeGroup, oldAutoscalingEnabled, oldMinSize, oldMaxSize);
-                    throw e;
-                }
+                worker.updateClusterAutoscaler();
             }
             success = true;
         } finally {
-            finishNodeGroupOperation(kubernetesCluster.getId(), nodeGroup.getId(), success);
+            try {
+                if (updateAutoscaling && !success) {
+                    restoreNodeGroupAutoscaling(nodeGroup, oldAutoscaling, worker);
+                }
+            } finally {
+                finishNodeGroupOperation(kubernetesCluster.getId(), nodeGroup.getId(), success);
+            }
         }
         return kubernetesClusterNodeGroupDao.findById(nodeGroup.getId());
     }
@@ -3823,9 +3949,11 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             throw new InvalidParameterValueException(String.format("Node group %s is the default node group of Kubernetes cluster %s and can not be deleted",
                     nodeGroup.getName(), kubernetesCluster.getName()));
         }
-        final boolean autoscalingEnabled = nodeGroup.isAutoscalingEnabled();
         nodeGroup = startNodeGroupOperation(kubernetesCluster.getId(), nodeGroup, KubernetesClusterNodeGroup.State.Deleting, false,
                 (cluster, group) -> null);
+        final boolean autoscalingEnabled = nodeGroup.isAutoscalingEnabled();
+        final Long minSize = nodeGroup.getMinSize();
+        final Long maxSize = nodeGroup.getMaxSize();
         boolean success = false;
         try {
             KubernetesClusterNodeGroupWorker worker = autoscalingEnabled ? createNodeGroupAutoscalerWorker(kubernetesCluster, nodeGroup) :
@@ -3833,7 +3961,13 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             if (autoscalingEnabled) {
                 // Stop autoscaling the node group before removing its nodes
                 setNodeGroupAutoscaling(nodeGroup, false, null, null);
-                worker.updateClusterAutoscaler();
+                try {
+                    worker.updateClusterAutoscaler();
+                } catch (CloudRuntimeException e) {
+                    // The node group is still autoscaled, the next attempt to delete it has to stop it too
+                    setNodeGroupAutoscaling(nodeGroup, true, minSize, maxSize);
+                    throw e;
+                }
             }
             success = worker.deleteNodeGroup();
         } finally {

@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
+import org.apache.cloudstack.api.command.user.kubernetes.cluster.ScaleKubernetesClusterCmd;
 import org.apache.cloudstack.config.ApiServiceConfiguration;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.StopKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.nodegroup.CreateKubernetesClusterNodeGroupCmd;
@@ -51,6 +52,7 @@ import org.mockito.Mockito;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import com.cloud.kubernetes.cluster.actionworkers.KubernetesClusterScaleWorker;
 import com.cloud.api.ApiDBUtils;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.PermissionDeniedException;
@@ -493,6 +495,90 @@ public class KubernetesClusterNodeGroupOperationsTest {
         assertOperationFinished(defaultGroup, KubernetesClusterNodeGroup.State.Error);
     }
 
+    private UpdateKubernetesClusterNodeGroupCmd mockAutoscalingCmd(long nodeGroupId, Boolean enabled, Long minSize, Long maxSize) {
+        UpdateKubernetesClusterNodeGroupCmd cmd = Mockito.mock(UpdateKubernetesClusterNodeGroupCmd.class);
+        Mockito.when(cmd.getId()).thenReturn(nodeGroupId);
+        Mockito.when(cmd.isAutoscalingEnabled()).thenReturn(enabled);
+        Mockito.when(cmd.getMinSize()).thenReturn(minSize);
+        Mockito.when(cmd.getMaxSize()).thenReturn(maxSize);
+        return cmd;
+    }
+
+    @Test
+    public void testAutoscalingSavedBeforeOtherOperationsStart() {
+        groups.remove(group);
+        CreateKubernetesClusterNodeGroupCmd createCmd = mockCreateCmd("web", 1L);
+        Mockito.when(worker.updateClusterAutoscaler()).thenAnswer(invocation -> {
+            Assert.assertTrue(cluster.getAutoscalingEnabled());
+            Assert.assertThrows(InvalidParameterValueException.class, () -> manager.createKubernetesClusterNodeGroup(createCmd));
+            return true;
+        });
+
+        manager.updateKubernetesClusterNodeGroup(mockAutoscalingCmd(DEFAULT_GROUP_ID, true, 1L, 3L));
+
+        Assert.assertTrue(defaultGroup.isAutoscalingEnabled());
+        assertOperationFinished(defaultGroup, KubernetesClusterNodeGroup.State.Ready);
+    }
+
+    @Test
+    public void testNodeGroupNotCreatedWhileDisablingAutoscaling() {
+        groups.remove(group);
+        manager.setNodeGroupAutoscaling(defaultGroup, true, 1L, 3L);
+        CreateKubernetesClusterNodeGroupCmd createCmd = mockCreateCmd("web", 1L);
+        Mockito.when(worker.updateClusterAutoscaler()).thenAnswer(invocation -> {
+            // The autoscaling is enabled again when the update fails
+            Assert.assertThrows(PermissionDeniedException.class, () -> manager.createKubernetesClusterNodeGroup(createCmd));
+            throw new CloudRuntimeException("failed");
+        }).thenReturn(true);
+
+        Assert.assertThrows(CloudRuntimeException.class,
+                () -> manager.updateKubernetesClusterNodeGroup(mockAutoscalingCmd(DEFAULT_GROUP_ID, false, null, null)));
+
+        Assert.assertTrue(cluster.getAutoscalingEnabled());
+        Assert.assertEquals(Long.valueOf(3), defaultGroup.getMaxSize());
+        assertOperationFinished(defaultGroup, KubernetesClusterNodeGroup.State.Error);
+    }
+
+    @Test
+    public void testConcurrentAutoscalingUpdatesRespectMaxClusterSize() throws Exception {
+        setDefault(KubernetesClusterService.KubernetesClusterAutoscalerImage, "registry.example.com/cluster-autoscaler:v1");
+        // 1 control node, up to 5 nodes in the default node group, so at most 4 nodes in the other one
+        UpdateKubernetesClusterNodeGroupCmd other = mockAutoscalingCmd(GROUP_ID, true, 1L, 5L);
+        Mockito.when(worker.updateClusterAutoscaler()).thenAnswer(invocation -> {
+            Assert.assertThrows(InvalidParameterValueException.class, () -> manager.updateKubernetesClusterNodeGroup(other));
+            return true;
+        }).thenReturn(true);
+
+        manager.updateKubernetesClusterNodeGroup(mockAutoscalingCmd(DEFAULT_GROUP_ID, true, 1L, 5L));
+        Assert.assertFalse(group.isAutoscalingEnabled());
+
+        manager.updateKubernetesClusterNodeGroup(mockAutoscalingCmd(GROUP_ID, true, 1L, 4L));
+        Assert.assertTrue(group.isAutoscalingEnabled());
+
+        // The previous maximum size is still reserved while it is being lowered
+        Mockito.when(worker.updateClusterAutoscaler()).thenAnswer(invocation -> {
+            Assert.assertThrows(InvalidParameterValueException.class, () -> manager.updateKubernetesClusterNodeGroup(other));
+            return true;
+        });
+        manager.updateKubernetesClusterNodeGroup(mockAutoscalingCmd(DEFAULT_GROUP_ID, null, null, 2L));
+        Assert.assertEquals(Long.valueOf(2), defaultGroup.getMaxSize());
+    }
+
+    @Test
+    public void testDeleteNodeGroupKeepsAutoscalingWhenAutoscalerFails() {
+        manager.setNodeGroupAutoscaling(group, true, 1L, 3L);
+        DeleteKubernetesClusterNodeGroupCmd cmd = Mockito.mock(DeleteKubernetesClusterNodeGroupCmd.class);
+        Mockito.when(cmd.getId()).thenReturn(GROUP_ID);
+        Mockito.when(worker.updateClusterAutoscaler()).thenThrow(new CloudRuntimeException("failed"));
+
+        Assert.assertThrows(CloudRuntimeException.class, () -> manager.deleteKubernetesClusterNodeGroup(cmd));
+
+        Mockito.verify(worker, Mockito.never()).deleteNodeGroup();
+        Assert.assertTrue(group.isAutoscalingEnabled());
+        Assert.assertEquals(Long.valueOf(3), group.getMaxSize());
+        assertOperationFinished(group, KubernetesClusterNodeGroup.State.Error);
+    }
+
     @Test
     public void testUpdateNodeLabelsRestoredOnFailure() {
         KubernetesClusterVmMapVO node = kubernetesClusterVmMapDao.findByVmId(103L);
@@ -686,6 +772,60 @@ public class KubernetesClusterNodeGroupOperationsTest {
         manager.grantClusterTemplateLaunchPermission(CLUSTER_ID, TEMPLATE_ID, ACCOUNT_ID);
         manager.revokeClusterTemplateLaunchPermission(CLUSTER_ID);
         Assert.assertTrue(granted.get());
+    }
+
+    // Operations on the cluster itself
+
+    private ScaleKubernetesClusterCmd mockScaleClusterCmd(KubernetesClusterScaleWorker scaleWorker) {
+        ScaleKubernetesClusterCmd cmd = Mockito.mock(ScaleKubernetesClusterCmd.class);
+        Mockito.when(cmd.getId()).thenReturn(CLUSTER_ID);
+        Mockito.doNothing().when(manager).validateKubernetesClusterScaleParameters(cmd);
+        Mockito.doReturn(scaleWorker).when(manager).createScaleWorker(Mockito.eq(cmd), Mockito.any());
+        return cmd;
+    }
+
+    @Test
+    public void testNodeGroupOperationRefusedWhileScalingCluster() {
+        KubernetesClusterScaleWorker scaleWorker = Mockito.mock(KubernetesClusterScaleWorker.class);
+        ScaleKubernetesClusterCmd cmd = mockScaleClusterCmd(scaleWorker);
+        CreateKubernetesClusterNodeGroupCmd createCmd = mockCreateCmd("web", 1L);
+        Mockito.when(scaleWorker.scaleCluster()).thenAnswer(invocation -> {
+            Assert.assertEquals(KubernetesCluster.State.Scaling, cluster.getState());
+            Assert.assertThrows(PermissionDeniedException.class, () -> manager.createKubernetesClusterNodeGroup(createCmd));
+            return true;
+        });
+
+        Assert.assertTrue(manager.scaleKubernetesCluster(cmd));
+
+        Mockito.verify(scaleWorker).setClusterStateManagedByCaller(true);
+        Mockito.verify(manager).stateTransitTo(CLUSTER_ID, KubernetesCluster.Event.OperationSucceeded);
+        Assert.assertEquals(KubernetesCluster.State.Running, cluster.getState());
+    }
+
+    @Test
+    public void testScaleClusterFailureReleasesCluster() {
+        KubernetesClusterScaleWorker scaleWorker = Mockito.mock(KubernetesClusterScaleWorker.class);
+        ScaleKubernetesClusterCmd cmd = mockScaleClusterCmd(scaleWorker);
+        Mockito.when(scaleWorker.scaleCluster()).thenThrow(new CloudRuntimeException("failed"));
+
+        Assert.assertThrows(CloudRuntimeException.class, () -> manager.scaleKubernetesCluster(cmd));
+
+        Mockito.verify(manager).stateTransitTo(CLUSTER_ID, KubernetesCluster.Event.OperationFailed);
+        Assert.assertEquals(KubernetesCluster.State.Running, cluster.getState());
+    }
+
+    @Test
+    public void testClusterOperationsRefusedWithNodeGroupOperationInProgress() {
+        setBusy(group, 1L, new Date());
+        KubernetesClusterScaleWorker scaleWorker = Mockito.mock(KubernetesClusterScaleWorker.class);
+        ScaleKubernetesClusterCmd cmd = mockScaleClusterCmd(scaleWorker);
+
+        Assert.assertThrows(PermissionDeniedException.class, () -> manager.scaleKubernetesCluster(cmd));
+        Assert.assertThrows(PermissionDeniedException.class, () -> manager.startClusterOperation(cluster, KubernetesCluster.Event.UpgradeRequested));
+
+        Mockito.verifyNoInteractions(scaleWorker);
+        Mockito.verify(manager, Mockito.never()).stateTransitTo(Mockito.anyLong(), Mockito.any());
+        Assert.assertEquals(KubernetesCluster.State.Scaling, cluster.getState());
     }
 
     // Responses
