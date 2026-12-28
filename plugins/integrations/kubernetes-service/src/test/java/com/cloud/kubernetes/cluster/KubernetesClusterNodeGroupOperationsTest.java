@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
+import org.apache.cloudstack.api.command.user.kubernetes.cluster.UpgradeKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.ScaleKubernetesClusterCmd;
 import org.apache.cloudstack.config.ApiServiceConfiguration;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.StopKubernetesClusterCmd;
@@ -53,6 +54,11 @@ import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import com.cloud.kubernetes.cluster.actionworkers.KubernetesClusterScaleWorker;
+import com.cloud.kubernetes.version.KubernetesSupportedVersion;
+import com.cloud.dc.dao.DataCenterDao;
+import com.cloud.dc.DataCenterVO;
+import com.cloud.api.query.vo.TemplateJoinVO;
+import com.cloud.api.query.dao.TemplateJoinDao;
 import com.cloud.api.ApiDBUtils;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.PermissionDeniedException;
@@ -108,6 +114,10 @@ public class KubernetesClusterNodeGroupOperationsTest {
     VMInstanceDao vmInstanceDao;
     @Mock
     VMTemplateDao templateDao;
+    @Mock
+    TemplateJoinDao templateJoinDao;
+    @Mock
+    DataCenterDao dataCenterDao;
     @Mock
     LaunchPermissionDao launchPermissionDao;
     @Mock
@@ -652,15 +662,19 @@ public class KubernetesClusterNodeGroupOperationsTest {
 
     @Test
     public void testLabelPendingDefaultNodeGroups() {
-        Mockito.when(kubernetesClusterDao.findManagedKubernetesClustersInState(KubernetesCluster.State.Running)).thenReturn(List.of(cluster));
         manager.labelPendingDefaultNodeGroups();
         Mockito.verifyNoInteractions(worker);
 
-        Mockito.when(kubernetesClusterDetailsDao.findDetail(CLUSTER_ID, KubernetesClusterManagerImpl.DEFAULT_NODE_GROUP_LABEL_PENDING_DETAIL))
-                .thenReturn(Mockito.mock(KubernetesClusterDetailsVO.class));
-        Mockito.when(worker.updateNodeGroupLabelsAndTaints(null, null)).thenThrow(new CloudRuntimeException("unreachable")).thenReturn(true);
+        Mockito.when(kubernetesClusterDetailsDao.findDetails(KubernetesClusterManagerImpl.DEFAULT_NODE_GROUP_LABEL_PENDING_DETAIL))
+                .thenReturn(List.of(new KubernetesClusterDetailsVO(CLUSTER_ID, KubernetesClusterManagerImpl.DEFAULT_NODE_GROUP_LABEL_PENDING_DETAIL, "true", false)));
+        // The labels can not be updated while the nodes are being labelled
+        Mockito.when(worker.updateNodeGroupLabelsAndTaints(null, null)).thenAnswer(invocation -> {
+            Assert.assertEquals(KubernetesClusterNodeGroup.State.Updating, defaultGroup.getState());
+            throw new CloudRuntimeException("unreachable");
+        }).thenReturn(true);
         manager.labelPendingDefaultNodeGroups();
         Mockito.verify(kubernetesClusterDetailsDao, Mockito.never()).removeDetail(Mockito.anyLong(), Mockito.anyString());
+        assertOperationFinished(defaultGroup, KubernetesClusterNodeGroup.State.Ready);
 
         manager.labelPendingDefaultNodeGroups();
         Mockito.verify(kubernetesClusterDetailsDao).removeDetail(CLUSTER_ID, KubernetesClusterManagerImpl.DEFAULT_NODE_GROUP_LABEL_PENDING_DETAIL);
@@ -857,7 +871,30 @@ public class KubernetesClusterNodeGroupOperationsTest {
 
     @Test
     public void testUpgradeChecksNodeGroupOfferings() {
+        cluster.setServiceOfferingId(LARGE_OFFERING_ID);
+        Mockito.doReturn(true).when(manager).isCommandSupported(Mockito.any(), Mockito.any());
+        Mockito.doReturn(List.of(serviceOfferingDao.findById(LARGE_OFFERING_ID))).when(manager).getEffectiveServiceOfferingsForCluster(cluster);
+        Mockito.when(dataCenterDao.findById(Mockito.anyLong())).thenReturn(Mockito.mock(DataCenterVO.class));
+        KubernetesSupportedVersionVO upgradeVersion = Mockito.mock(KubernetesSupportedVersionVO.class);
+        Mockito.when(upgradeVersion.getState()).thenReturn(KubernetesSupportedVersion.State.Enabled);
+        Mockito.when(upgradeVersion.getSemanticVersion()).thenReturn("1.34.0");
+        Mockito.when(upgradeVersion.getName()).thenReturn("v1.34.0");
+        Mockito.when(upgradeVersion.getMinimumCpu()).thenReturn(4);
+        Mockito.when(upgradeVersion.getMinimumRamSize()).thenReturn(4096);
+        Mockito.when(kubernetesSupportedVersionDao.findById(6L)).thenReturn(upgradeVersion);
+        VMTemplateVO iso = Mockito.mock(VMTemplateVO.class);
+        Mockito.when(templateDao.findById(Mockito.anyLong())).thenReturn(iso);
+        Mockito.when(templateJoinDao.newTemplateView(Mockito.eq(iso), Mockito.anyLong(), Mockito.eq(true))).thenReturn(List.of(Mockito.mock(TemplateJoinVO.class)));
+        UpgradeKubernetesClusterCmd cmd = Mockito.mock(UpgradeKubernetesClusterCmd.class);
+        Mockito.when(cmd.getId()).thenReturn(CLUSTER_ID);
+        Mockito.when(cmd.getKubernetesVersionId()).thenReturn(6L);
+
+        // Only the offering of the node group is too small
+        InvalidParameterValueException e = Assert.assertThrows(InvalidParameterValueException.class,
+                () -> manager.validateKubernetesClusterUpgradeParameters(cmd));
+        Assert.assertTrue(e.getMessage(), e.getMessage().contains("needs minimum 4 vCPUs"));
+
         group.setServiceOfferingId(LARGE_OFFERING_ID);
-        Assert.assertEquals(List.of(serviceOfferingDao.findById(LARGE_OFFERING_ID)), manager.getNodeGroupServiceOfferings(cluster));
+        manager.validateKubernetesClusterUpgradeParameters(cmd);
     }
 }

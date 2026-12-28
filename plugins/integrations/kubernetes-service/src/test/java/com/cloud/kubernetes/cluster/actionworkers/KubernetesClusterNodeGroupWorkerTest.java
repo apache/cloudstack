@@ -32,7 +32,9 @@ import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import com.cloud.kubernetes.cluster.KubernetesCluster;
+import com.cloud.kubernetes.cluster.KubernetesClusterDetailsVO;
 import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
+import com.cloud.kubernetes.cluster.dao.KubernetesClusterDetailsDao;
 import com.cloud.kubernetes.cluster.KubernetesClusterNodeGroupVO;
 import com.cloud.offering.ServiceOffering;
 import com.cloud.service.ServiceOfferingVO;
@@ -51,6 +53,8 @@ public class KubernetesClusterNodeGroupWorkerTest {
     private KubernetesClusterManagerImpl clusterManager;
     @Mock
     private ServiceOfferingDao serviceOfferingDao;
+    @Mock
+    private KubernetesClusterDetailsDao kubernetesClusterDetailsDao;
 
     private KubernetesClusterNodeGroupVO nodeGroup;
     private KubernetesClusterNodeGroupWorker worker;
@@ -60,6 +64,7 @@ public class KubernetesClusterNodeGroupWorkerTest {
         nodeGroup = new KubernetesClusterNodeGroupVO(1L, "gpu", 10L, 20L, "disktype=ssd", "gpu=true:NoSchedule");
         worker = new KubernetesClusterNodeGroupWorker(kubernetesCluster, nodeGroup, clusterManager);
         worker.serviceOfferingDao = serviceOfferingDao;
+        worker.kubernetesClusterDetailsDao = kubernetesClusterDetailsDao;
     }
 
     @Test
@@ -154,6 +159,33 @@ public class KubernetesClusterNodeGroupWorkerTest {
 
         Assert.assertEquals("kubectl failed", e.getMessage());
         Mockito.verify(spyWorker).applyNodeLabelsAndTaints(node, "disktype=ssd,zone=b", "disktype=ssd,zone=a", null, null);
+    }
+
+    @Test
+    public void testLeftoverLabelsRemovedByNextUpdate() {
+        KubernetesClusterVmMapVO node = new KubernetesClusterVmMapVO(1L, 101L, false);
+        String labelsDetail = KubernetesClusterNodeGroupWorker.LEFTOVER_LABELS_DETAIL_PREFIX + 101;
+        String taintsDetail = KubernetesClusterNodeGroupWorker.LEFTOVER_TAINTS_DETAIL_PREFIX + 101;
+        KubernetesClusterNodeGroupWorker spyWorker = spyWorkerWithNodes(node);
+        Mockito.doThrow(new CloudRuntimeException("kubectl failed")).when(spyWorker)
+                .applyNodeLabelsAndTaints(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
+
+        // Neither the update from a=1 to a=2,b=2 nor its revert succeed
+        nodeGroup.setLabels("a=2,b=2");
+        nodeGroup.setTaints("t=1:NoSchedule");
+        Assert.assertThrows(CloudRuntimeException.class, () -> spyWorker.updateNodeGroupLabelsAndTaints("a=1", null));
+        Mockito.verify(kubernetesClusterDetailsDao).addDetail(0L, labelsDetail, "b=2", false);
+        Mockito.verify(kubernetesClusterDetailsDao).addDetail(0L, taintsDetail, "t=1:NoSchedule", false);
+
+        Mockito.when(kubernetesClusterDetailsDao.findDetail(0L, labelsDetail)).thenReturn(new KubernetesClusterDetailsVO(0L, labelsDetail, "b=2", false));
+        Mockito.when(kubernetesClusterDetailsDao.findDetail(0L, taintsDetail)).thenReturn(new KubernetesClusterDetailsVO(0L, taintsDetail, "t=1:NoSchedule", false));
+        Mockito.doNothing().when(spyWorker).applyNodeLabelsAndTaints(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
+        nodeGroup.setLabels("c=3");
+        nodeGroup.setTaints(null);
+        spyWorker.updateNodeGroupLabelsAndTaints("a=1", null);
+        Mockito.verify(spyWorker).applyNodeLabelsAndTaints(node, "b=2,a=1", "c=3", "t=1:NoSchedule", null);
+        Mockito.verify(kubernetesClusterDetailsDao).removeDetail(0L, labelsDetail);
+        Mockito.verify(kubernetesClusterDetailsDao).removeDetail(0L, taintsDetail);
     }
 
     @Test

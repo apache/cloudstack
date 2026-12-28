@@ -42,6 +42,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -1686,7 +1687,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         return map.values().stream().anyMatch(Objects::isNull);
     }
 
-    private void validateKubernetesClusterUpgradeParameters(UpgradeKubernetesClusterCmd cmd) {
+    protected void validateKubernetesClusterUpgradeParameters(UpgradeKubernetesClusterCmd cmd) {
         // Validate parameters
         ApiServiceConfiguration.validateEndpointUrl();
 
@@ -3023,12 +3024,13 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
 
     /**
      * Sets the node group label on the worker nodes of the clusters created before node groups existed, whose default
-     * node group is created by the database upgrade. The clusters which can not be labelled, e.g. as they are not running,
-     * are retried on the next start of a management server
+     * node group is created by the database upgrade. The clusters which can not be labelled yet, e.g. as they are not
+     * running or reachable, are retried on the next run
      */
     protected void labelPendingDefaultNodeGroups() {
-        for (KubernetesClusterVO kubernetesCluster : kubernetesClusterDao.findManagedKubernetesClustersInState(KubernetesCluster.State.Running)) {
-            if (kubernetesClusterDetailsDao.findDetail(kubernetesCluster.getId(), DEFAULT_NODE_GROUP_LABEL_PENDING_DETAIL) == null) {
+        for (KubernetesClusterDetailsVO detail : kubernetesClusterDetailsDao.findDetails(DEFAULT_NODE_GROUP_LABEL_PENDING_DETAIL)) {
+            KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(detail.getResourceId());
+            if (kubernetesCluster == null || !KubernetesCluster.State.Running.equals(kubernetesCluster.getState())) {
                 continue;
             }
             KubernetesClusterNodeGroupVO nodeGroup = kubernetesClusterNodeGroupDao.findDefaultByClusterId(kubernetesCluster.getId());
@@ -3036,11 +3038,29 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                 continue;
             }
             try {
-                createNodeGroupWorker(kubernetesCluster, nodeGroup).updateNodeGroupLabelsAndTaints(nodeGroup.getLabels(), nodeGroup.getTaints());
+                labelDefaultNodeGroup(kubernetesCluster, nodeGroup);
                 kubernetesClusterDetailsDao.removeDetail(kubernetesCluster.getId(), DEFAULT_NODE_GROUP_LABEL_PENDING_DETAIL);
             } catch (Exception e) {
-                logger.warn("Failed to label the nodes of the default node group of Kubernetes cluster {}", kubernetesCluster, e);
+                logger.warn("Failed to label the nodes of the default node group of Kubernetes cluster {}, it will be retried", kubernetesCluster, e);
             }
+        }
+    }
+
+    /**
+     * Labels the nodes as an operation on the node group, so that its labels can not be updated at the same time
+     */
+    private void labelDefaultNodeGroup(final KubernetesClusterVO kubernetesCluster, final KubernetesClusterNodeGroupVO defaultNodeGroup) {
+        final AtomicBoolean failedBefore = new AtomicBoolean();
+        final KubernetesClusterNodeGroupVO nodeGroup = startNodeGroupOperation(kubernetesCluster.getId(), defaultNodeGroup,
+                KubernetesClusterNodeGroup.State.Updating, false, (cluster, group) -> {
+                    failedBefore.set(KubernetesClusterNodeGroup.State.Error.equals(group.getState()));
+                    return null;
+                });
+        try {
+            createNodeGroupWorker(kubernetesCluster, nodeGroup).updateNodeGroupLabelsAndTaints(nodeGroup.getLabels(), nodeGroup.getTaints());
+        } finally {
+            // This operation was not requested by the user, it does not change whether the last one they requested failed
+            finishNodeGroupOperation(kubernetesCluster.getId(), nodeGroup.getId(), !failedBefore.get());
         }
     }
 
@@ -3048,7 +3068,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
      * Labels the nodes in the background, on a single management server, as the clusters may not be reachable yet
      */
     private void scheduleDefaultNodeGroupsLabelling() {
-        _stateScanner.schedule(new ManagedContextRunnable() {
+        _nodeGroupExecutor.scheduleWithFixedDelay(new ManagedContextRunnable() {
             @Override
             protected void runInContext() {
                 GlobalLock lock = GlobalLock.getInternLock("KubernetesCluster.DefaultNodeGroupsLabelling");
@@ -3060,11 +3080,13 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                             lock.unlock();
                         }
                     }
+                } catch (Exception e) {
+                    logger.warn("Failed to label the nodes of the default node groups", e);
                 } finally {
                     lock.releaseRef();
                 }
             }
-        }, 120, TimeUnit.SECONDS);
+        }, 120, 600, TimeUnit.SECONDS);
     }
 
     /**
@@ -4469,7 +4491,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         _configParams = params;
         _gcExecutor = Executors.newScheduledThreadPool(1, new NamedThreadFactory("Kubernetes-Cluster-Scavenger"));
         _stateScanner = Executors.newScheduledThreadPool(1, new NamedThreadFactory("Kubernetes-Cluster-State-Scanner"));
-        _nodeGroupExecutor = Executors.newScheduledThreadPool(1, new NamedThreadFactory("Kubernetes-Cluster-Node-Groups"));
+        // One thread for the refresh of the running operations, which must not wait for the labelling of the nodes
+        _nodeGroupExecutor = Executors.newScheduledThreadPool(2, new NamedThreadFactory("Kubernetes-Cluster-Node-Groups"));
 
         return true;
     }

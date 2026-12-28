@@ -60,7 +60,7 @@
               </a-tag>
             </template>
             <template v-if="column.key === 'actions'">
-              <a-tooltip placement="bottom" v-if="'updateKubernetesClusterNode' in $store.getters.apis">
+              <a-tooltip placement="bottom" v-if="canUpdateNodes">
                 <template #title>{{ $t('label.kubernetes.node.update') }}</template>
                 <a-button shape="circle" size="small" :disabled="!canManageNodeGroup(nodeGroup)" @click="openNodeModal(nodeGroup, node)">
                   <template #icon><edit-outlined /></template>
@@ -195,6 +195,10 @@ export default {
       return this.resource.clustertype === 'CloudManaged' && (this.resource.state === 'Running' ||
         (this.resource.state === 'Scaling' && this.nodeGroupOperationsInProgress))
     },
+    canUpdateNodes () {
+      // The current labels and taints of the nodes, which the update replaces, are only returned by the list API
+      return 'updateKubernetesClusterNode' in this.$store.getters.apis && 'listKubernetesClusterNodeGroups' in this.$store.getters.apis
+    },
     columns () {
       const columns = [
         { key: 'name', title: this.$t('label.name'), dataIndex: 'name' },
@@ -256,7 +260,11 @@ export default {
         return
       }
       if (!('listKubernetesClusterNodeGroups' in this.$store.getters.apis)) {
-        this.nodeGroups = this.resource.nodegroups || []
+        // The node groups of the cluster response do not have their nodes, which are in the instances of the cluster
+        this.nodeGroups = (this.resource.nodegroups || []).map(nodeGroup => ({
+          ...nodeGroup,
+          nodes: (this.resource.virtualmachines || []).filter(vm => vm.nodegroupid === nodeGroup.id)
+        }))
         return
       }
       this.fetchLoading = true

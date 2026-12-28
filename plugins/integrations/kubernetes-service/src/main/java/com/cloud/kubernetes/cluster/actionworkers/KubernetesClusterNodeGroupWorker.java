@@ -33,6 +33,7 @@ import com.cloud.exception.ManagementServerException;
 import com.cloud.exception.ResourceUnavailableException;
 import com.cloud.exception.VirtualMachineMigrationException;
 import com.cloud.kubernetes.cluster.KubernetesCluster;
+import com.cloud.kubernetes.cluster.KubernetesClusterDetailsVO;
 import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
 import com.cloud.kubernetes.cluster.KubernetesClusterNodeGroupVO;
 import com.cloud.kubernetes.cluster.KubernetesClusterService;
@@ -62,6 +63,9 @@ public class KubernetesClusterNodeGroupWorker extends KubernetesClusterScaleWork
 
     private static final int MAX_HOST_NAME_LENGTH = 63;
     private static final int NODE_READY_WAIT_DURATION = 15000;
+    // Details of the cluster with the labels and taints which could not be removed from a node, followed by its VM ID
+    protected static final String LEFTOVER_LABELS_DETAIL_PREFIX = "leftoverNodeLabels.";
+    protected static final String LEFTOVER_TAINTS_DETAIL_PREFIX = "leftoverNodeTaints.";
 
     private KubernetesClusterNodeGroupVO nodeGroup;
 
@@ -395,17 +399,62 @@ public class KubernetesClusterNodeGroupWorker extends KubernetesClusterScaleWork
         }
     }
 
+    private String getNodeDetail(final String prefix, final KubernetesClusterVmMapVO vmMap) {
+        KubernetesClusterDetailsVO detail = kubernetesClusterDetailsDao.findDetail(kubernetesCluster.getId(), prefix + vmMap.getVmId());
+        return detail != null ? detail.getValue() : null;
+    }
+
+    private void setNodeDetail(final String prefix, final KubernetesClusterVmMapVO vmMap, final String value) {
+        if (StringUtils.isNotEmpty(value)) {
+            kubernetesClusterDetailsDao.addDetail(kubernetesCluster.getId(), prefix + vmMap.getVmId(), value, false);
+        } else {
+            kubernetesClusterDetailsDao.removeDetail(kubernetesCluster.getId(), prefix + vmMap.getVmId());
+        }
+    }
+
+    /**
+     * Brings the labels and taints of a node from the old ones to the new ones, and removes the ones left on the node by
+     * a previous update which failed and could not be reverted
+     */
+    private void updateNode(final KubernetesClusterVmMapVO vmMap, final String oldLabels, final String newLabels,
+                            final String oldTaints, final String newTaints) throws CloudRuntimeException {
+        final String leftoverLabels = getNodeDetail(LEFTOVER_LABELS_DETAIL_PREFIX, vmMap);
+        final String leftoverTaints = getNodeDetail(LEFTOVER_TAINTS_DETAIL_PREFIX, vmMap);
+        applyNodeLabelsAndTaints(vmMap, KubernetesClusterNodeGroupUtil.mergeLabels(leftoverLabels, oldLabels), newLabels,
+                KubernetesClusterNodeGroupUtil.mergeTaints(leftoverTaints, oldTaints), newTaints);
+        if (leftoverLabels != null) {
+            setNodeDetail(LEFTOVER_LABELS_DETAIL_PREFIX, vmMap, null);
+        }
+        if (leftoverTaints != null) {
+            setNodeDetail(LEFTOVER_TAINTS_DETAIL_PREFIX, vmMap, null);
+        }
+    }
+
     /**
      * Brings a node back to its labels and taints before a failed update. The failure to do so is only logged as the
-     * update already failed
+     * update already failed, and the labels and taints which may be left on the node are removed by its next update
      */
     private void revertNodeLabelsAndTaints(final KubernetesClusterVmMapVO vmMap, final String oldLabels, final String newLabels,
                                            final String oldTaints, final String newTaints) {
         try {
-            applyNodeLabelsAndTaints(vmMap, newLabels, oldLabels, newTaints, oldTaints);
+            updateNode(vmMap, newLabels, oldLabels, newTaints, oldTaints);
         } catch (CloudRuntimeException e) {
             logger.warn("Failed to revert the labels and taints of the node with VM ID {} in node group {} of Kubernetes cluster {}",
                     vmMap.getVmId(), nodeGroup, kubernetesCluster, e);
+            recordLeftoverLabelsAndTaints(vmMap, oldLabels, newLabels, oldTaints, newTaints);
+        }
+    }
+
+    private void recordLeftoverLabelsAndTaints(final KubernetesClusterVmMapVO vmMap, final String oldLabels, final String newLabels,
+                                               final String oldTaints, final String newTaints) {
+        try {
+            setNodeDetail(LEFTOVER_LABELS_DETAIL_PREFIX, vmMap, KubernetesClusterNodeGroupUtil.getLabelsNotIn(oldLabels,
+                    KubernetesClusterNodeGroupUtil.mergeLabels(getNodeDetail(LEFTOVER_LABELS_DETAIL_PREFIX, vmMap), newLabels)));
+            setNodeDetail(LEFTOVER_TAINTS_DETAIL_PREFIX, vmMap, KubernetesClusterNodeGroupUtil.getTaintsNotIn(oldTaints,
+                    KubernetesClusterNodeGroupUtil.mergeTaints(getNodeDetail(LEFTOVER_TAINTS_DETAIL_PREFIX, vmMap), newTaints)));
+        } catch (CloudRuntimeException e) {
+            logger.warn("Failed to record the labels and taints left on the node with VM ID {} of Kubernetes cluster {}",
+                    vmMap.getVmId(), kubernetesCluster, e);
         }
     }
 
@@ -430,7 +479,7 @@ public class KubernetesClusterNodeGroupWorker extends KubernetesClusterScaleWork
             for (KubernetesClusterVmMapVO vmMap : vmMaps) {
                 // Some of the changes may be applied to the node when it fails
                 updatedVmMaps.add(vmMap);
-                applyNodeLabelsAndTaints(vmMap,
+                updateNode(vmMap,
                         KubernetesClusterNodeGroupUtil.mergeLabels(oldLabels, vmMap.getLabels()),
                         KubernetesClusterNodeGroupUtil.mergeLabels(newLabels, vmMap.getLabels()),
                         KubernetesClusterNodeGroupUtil.mergeTaints(oldTaints, vmMap.getTaints()),
@@ -464,7 +513,7 @@ public class KubernetesClusterNodeGroupWorker extends KubernetesClusterScaleWork
         final String oldTaints = KubernetesClusterNodeGroupUtil.mergeTaints(nodeGroup.getTaints(), oldNodeTaints);
         final String newTaints = KubernetesClusterNodeGroupUtil.mergeTaints(nodeGroup.getTaints(), vmMap.getTaints());
         try {
-            applyNodeLabelsAndTaints(vmMap, oldLabels, newLabels, oldTaints, newTaints);
+            updateNode(vmMap, oldLabels, newLabels, oldTaints, newTaints);
         } catch (CloudRuntimeException e) {
             revertNodeLabelsAndTaints(vmMap, oldLabels, newLabels, oldTaints, newTaints);
             throw e;

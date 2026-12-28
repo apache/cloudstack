@@ -235,6 +235,26 @@ public class KubernetesClusterNodeGroupUtil {
     }
 
     /**
+     * @return the labels whose key is not one of the reference labels
+     */
+    public static String getLabelsNotIn(String referenceLabels, String labels) {
+        Map<String, String> result = labelsFromString(labels);
+        result.keySet().removeAll(labelsFromString(referenceLabels).keySet());
+        return labelsToString(result);
+    }
+
+    /**
+     * @return the taints whose key and effect are not the ones of one of the reference taints
+     */
+    public static String getTaintsNotIn(String referenceTaints, String taints) {
+        List<Taint> result = taintsFromString(taints);
+        for (Taint taint : taintsFromString(referenceTaints)) {
+            result.removeIf(t -> t.getKey().equals(taint.getKey()) && t.getEffect().equals(taint.getEffect()));
+        }
+        return taintsToString(result);
+    }
+
+    /**
      * @return whether some of the taints prevent the pods without matching tolerations from running on the nodes,
      * which is not allowed for the default node group as it has to accept the system pods
      */
