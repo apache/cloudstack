@@ -4188,7 +4188,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                 if (dataStore != null
                         && !dataStore.getDriver().getCapabilities().containsKey(DataStoreCapabilities.CAN_COPY_SNAPSHOT_BETWEEN_ZONES_AND_SAME_POOL_TYPE.toString())
                         && sPool.getPoolType() != volume.getStoragePoolType()
-                && volume.getPoolId() == poolId) {
+                && Objects.equals(volume.getPoolId(), poolId)) {
                     throw new InvalidParameterValueException("The specified pool doesn't support copying snapshots between zones" + poolId);
                 }
             }

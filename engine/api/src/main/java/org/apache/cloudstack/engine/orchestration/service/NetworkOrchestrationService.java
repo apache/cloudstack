@@ -69,6 +69,7 @@ public interface NetworkOrchestrationService {
     String GuestDomainSuffixCK = "guest.domain.suffix";
     String NetworkThrottlingRateCK = "network.throttling.rate";
     String MinVRVersionCK = "minreq.sysvmtemplate.version";
+    String NIC_DETAIL_RELEASED_BROADCAST_URI = "releasedBroadcastUri";
 
     /**
      * The redundant router handover time which is defined by VRRP2 spec as:
@@ -264,6 +265,12 @@ public interface NetworkOrchestrationService {
     NicProfile prepareNic(VirtualMachineProfile vmProfile, DeployDestination dest, ReservationContext context, long nicId, Network network)
         throws InsufficientVirtualNetworkCapacityException, InsufficientAddressCapacityException, ConcurrentOperationException, InsufficientCapacityException,
         ResourceUnavailableException;
+
+    /**
+     * Re-reserves the Allocated nics of a VM that is Running, e.g. after its nics were released on a power report
+     * that was later reverted, and restores the active nics count of their networks.
+     */
+    void reconcileNicsForRunningVm(VirtualMachineProfile vmProfile, DeployDestination dest, ReservationContext context);
 
     /**
      * Removes the provided nic from the given vm

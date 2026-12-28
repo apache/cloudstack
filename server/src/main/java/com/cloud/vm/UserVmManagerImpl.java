@@ -9352,8 +9352,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
                 // host row may have been hard-deleted from DB, treat like removed
                 if (host == null) {
-                    logger.warn(String.format("Host with id {} not found in DB for VM %s ({})",
-                            hostId, vm.getUuid(), vm.getName()));
+                    logger.warn("Host with id {} not found in DB for VM {} ({})",
+                            hostId, vm.getUuid(), vm.getName());
                     return;
                 }
                 // host could be in removed state, in which case no operation is performed.
