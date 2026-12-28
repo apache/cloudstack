@@ -302,7 +302,7 @@ public class SnapshotJoinDaoImpl extends GenericDaoBaseWithTagInformation<Snapsh
         if (CollectionUtils.isEmpty(snapshotJoinVOS)) {
             return new ArrayList<>();
         }
-        // one row per snapshot, the lowest store pair (Image before Primary) as in findById(); GROUP BY does not guarantee which row is returned
+        // keep one row per snapshot, the lowest store pair, so the Image row comes before the Primary row as in findById()
         List<SnapshotJoinVO> sorted = new ArrayList<>(snapshotJoinVOS);
         sorted.sort(Comparator.comparing(SnapshotJoinVO::getSnapshotStorePair));
         Map<Long, SnapshotJoinVO> uniqueSnapshots = new LinkedHashMap<>();
