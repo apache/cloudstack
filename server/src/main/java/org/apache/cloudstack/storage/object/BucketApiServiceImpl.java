@@ -431,7 +431,9 @@ public class BucketApiServiceImpl extends ManagerBase implements BucketApiServic
         try {
             keyVO = Transaction.execute((TransactionCallback<BucketCredentialKeyVO>) status -> {
                 BucketCredentialKeyVO recorded = persistKeyInSlot(credential, slot, target, newKey, new Date());
-                updateBucketKeyMirror(bucket, credential);
+                bucket.setAccessKey(newKey.getAccessKey());
+                bucket.setSecretKey(newKey.getSecretKey());
+                _bucketDao.update(bucket.getId(), bucket);
                 return recorded;
             });
         } catch (RuntimeException e) {

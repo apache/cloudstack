@@ -485,6 +485,22 @@ public class BucketApiServiceImplTest {
     }
 
     @Test
+    public void testRotateShowsTheNewKeyWhenBothKeysHaveTheSameTime() {
+        BucketVO bucket = dedicatedBucket();
+        ObjectStoreEntity objectStore = objectStoreFor(bucket);
+        BucketCredentialKeyVO slot1 = key(1, "AK1", BucketCredentialKey.State.Active, 0);
+        BucketCredentialKeyVO slot2 = Mockito.spy(key(2, "AK2", BucketCredentialKey.State.Active, 0));
+        Mockito.lenient().when(slot2.getCreated()).thenReturn(slot1.getCreated());
+        credentialFor(bucket, slot1, slot2);
+        Mockito.when(objectStore.createBucketCredentialKey(any(BucketTO.class))).thenReturn(new BucketKeyTO("AK3", "SK3"));
+
+        bucketApiService.rotateBucketKey(rotateCmd(2), null);
+
+        Assert.assertEquals("AK3", bucket.getAccessKey());
+        Assert.assertEquals("SK3", bucket.getSecretKey());
+    }
+
+    @Test
     public void testRotateOnlyActiveKeyCreatesFirstThenRemovesOld() {
         BucketVO bucket = dedicatedBucket();
         ObjectStoreEntity objectStore = objectStoreFor(bucket);
