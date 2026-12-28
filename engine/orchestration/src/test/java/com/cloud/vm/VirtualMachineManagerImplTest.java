@@ -2448,6 +2448,7 @@ public class VirtualMachineManagerImplTest {
         verify(networkOrchestrationServiceMock).cleanupNics(Mockito.argThat(profile -> profile.getVirtualMachine() == vmInstanceMock));
     }
 
+    @Test
     public void testEnsureInstanceIsStoppedOnLastKnownHost_skipsExternal() throws Exception {
         when(vmInstanceMock.getHypervisorType()).thenReturn(HypervisorType.External);
         virtualMachineManagerImpl.ensureInstanceIsStoppedOnLastKnownHost(vmInstanceMock);
