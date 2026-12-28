@@ -660,6 +660,22 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
         AmazonS3 client = getS3Client(storeId, bucket.getAccountId());
         String policy = policyWithCredentialGrant(client, bucket, storeId, userName);
         AmazonIdentityManagement iam = getIamClient(storeId, bucket.getAccountId());
+        try {
+            BucketKeyTO key = createBucketUser(iam, userName, bucket);
+            client.setBucketPolicy(new SetBucketPolicyRequest(bucket.getName(), policy));
+            return new BucketCredentialTO(userName, Collections.singletonList(key));
+        } catch (RuntimeException e) {
+            logger.warn("Failed to set up IAM user {} for bucket {}; removing it from Ceph RGW", userName, bucket.getName(), e);
+            try {
+                deleteBucketUser(iam, userName, bucket);
+            } catch (Exception cleanup) {
+                logger.warn("Failed to remove IAM user {} of bucket {}; it needs manual cleanup", userName, bucket.getName(), cleanup);
+            }
+            throw e;
+        }
+    }
+
+    private BucketKeyTO createBucketUser(AmazonIdentityManagement iam, String userName, BucketTO bucket) {
         boolean created = false;
         try {
             iam.createUser(new CreateUserRequest(userName));
@@ -678,9 +694,7 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
             }
         }
         AccessKey key = iam.createAccessKey(new CreateAccessKeyRequest(userName)).getAccessKey();
-
-        client.setBucketPolicy(new SetBucketPolicyRequest(bucket.getName(), policy));
-        return new BucketCredentialTO(userName, Collections.singletonList(new BucketKeyTO(key.getAccessKeyId(), key.getSecretAccessKey())));
+        return new BucketKeyTO(key.getAccessKeyId(), key.getSecretAccessKey());
     }
 
     @Override
@@ -705,8 +719,11 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
 
     @Override
     public boolean deleteBucketCredential(BucketTO bucket, long storeId) {
-        String userName = requireCredentialId(bucket);
-        AmazonIdentityManagement iam = getIamClient(storeId, bucket.getAccountId());
+        deleteBucketUser(getIamClient(storeId, bucket.getAccountId()), requireCredentialId(bucket), bucket);
+        return true;
+    }
+
+    private void deleteBucketUser(AmazonIdentityManagement iam, String userName, BucketTO bucket) {
         try {
             for (AccessKeyMetadata key : iam.listAccessKeys(new ListAccessKeysRequest().withUserName(userName)).getAccessKeyMetadata()) {
                 iam.deleteAccessKey(new DeleteAccessKeyRequest(userName, key.getAccessKeyId()));
@@ -719,7 +736,6 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
         } catch (NoSuchEntityException e) {
             logger.info("IAM user {} of bucket {} no longer exists; treating removal as done", userName, bucket.getName());
         }
-        return true;
     }
 
     /**

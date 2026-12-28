@@ -719,6 +719,43 @@ public class CephObjectStoreDriverImplTest {
         verify(accountDetailsDao, never()).findDetails(anyLong());
     }
 
+    private void assertFailedCredentialIsReported(String reason) {
+        try {
+            cephObjectStoreDriverImpl.createBucketCredential(bucketTO, STORE_ID);
+            fail("expected the failure to propagate");
+        } catch (AmazonS3Exception expected) {
+            assertTrue(expected.getMessage().contains(reason));
+        }
+    }
+
+    private void stubFailedBucketGrant() {
+        doReturn(iam).when(cephObjectStoreDriverImpl).getIamClient(anyLong(), anyLong());
+        stubBucketPolicyWrite();
+        when(iam.createAccessKey(any(CreateAccessKeyRequest.class))).thenReturn(new CreateAccessKeyResult().withAccessKey(new AccessKey().withAccessKeyId("AK1").withSecretAccessKey("SK1")));
+        doThrow(new AmazonS3Exception("policy refused")).when(rgwClient).setBucketPolicy(any(SetBucketPolicyRequest.class));
+    }
+
+    @Test
+    public void testCreateBucketCredentialRemovesTheIamUserWhenItFails() {
+        stubFailedBucketGrant();
+        when(iam.listAccessKeys(any(ListAccessKeysRequest.class))).thenReturn(new ListAccessKeysResult().withAccessKeyMetadata(new AccessKeyMetadata().withAccessKeyId("AK1")));
+        when(iam.listUserPolicies(any(ListUserPoliciesRequest.class))).thenReturn(new ListUserPoliciesResult().withPolicyNames(CephObjectStoreDriverImpl.BUCKET_POLICY_NAME));
+
+        assertFailedCredentialIsReported("policy refused");
+
+        verify(iam).deleteAccessKey(new DeleteAccessKeyRequest(BUCKET_UUID, "AK1"));
+        verify(iam).deleteUserPolicy(new DeleteUserPolicyRequest(BUCKET_UUID, CephObjectStoreDriverImpl.BUCKET_POLICY_NAME));
+        verify(iam).deleteUser(new DeleteUserRequest(BUCKET_UUID));
+    }
+
+    @Test
+    public void testCreateBucketCredentialReportsTheFirstFailureWhenTheCleanupFailsToo() {
+        stubFailedBucketGrant();
+        when(iam.listAccessKeys(any(ListAccessKeysRequest.class))).thenThrow(new CloudRuntimeException("gateway down"));
+
+        assertFailedCredentialIsReported("policy refused");
+    }
+
     @Test
     public void testCreateBucketCredentialClearsOrphanKeysOnRetry() {
         doReturn(iam).when(cephObjectStoreDriverImpl).getIamClient(anyLong(), anyLong());

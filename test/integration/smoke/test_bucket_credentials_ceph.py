@@ -464,11 +464,13 @@ class PerBucketCredentialScenarios:
         self.assertFullAccess(shared, bucket)
         Bucket.migrate_account(self.apiclient, account.id, self.store.id)
 
+        users = self.gateway_users()
         for fault in (policy_request("GET"), iam_action("CreateUser"), iam_action("CreateAccessKey"), policy_request("PUT")):
             with self.proxy.fault(fault):
                 self.assertRaises(Exception, bucket.migrate_credential, self.apiclient)
             self.assertEqual("account", self.read_bucket(bucket).credentialscope)
             self.assertFullAccess(shared, bucket)
+            self.assertEqual(users, self.gateway_users())
 
         bucket.migrate_credential(self.apiclient)
         bucket = self.read_bucket(bucket)
