@@ -296,6 +296,31 @@ class CephObjectStoreTestCase(cloudstackTestCase):
         response.raise_for_status()
         return response.json() if response.content else None
 
+    def assertForeignUserIsLeftAlone(self):
+        """An account whose id is the name of a Ceph user CloudStack did not create gets none of its keys"""
+        uid = "other-" + uuid.uuid4().hex[:12]
+        self.rgw_admin("PUT", "user", uid=uid, **{"display-name": uid})
+        try:
+            before = self.rgw_admin("GET", "user", uid=uid)
+            cmd = createAccount.createAccountCmd()
+            cmd.accountid = uid
+            cmd.accounttype = 0
+            for field in ("email", "firstname", "lastname", "password"):
+                setattr(cmd, field, self.services["account"][field])
+            cmd.username = cmd.account = uid
+            account = Account(self.apiclient.createAccount(cmd).__dict__)
+            self.cleanup.append(account)
+
+            self.assertRaises(Exception, self.create_bucket, account)
+            self.assertRaises(Exception, Bucket.migrate_account, self.apiclient, account.id, self.store.id)
+            listed = str(Account.list(self.apiclient, id=account.id, listall=True)[0].__dict__)
+            for key in before["keys"]:
+                self.assertNotIn(key["access_key"], listed)
+                self.assertNotIn(key["secret_key"], listed)
+            self.assertEqual(before, self.rgw_admin("GET", "user", uid=uid))
+        finally:
+            self.rgw_admin("DELETE", "user", uid=uid, **{"purge-data": "true"})
+
     def gateway_users(self):
         return set(self.rgw_admin("GET", "metadata/user"))
 
@@ -915,6 +940,13 @@ class PerBucketCredentialScenarios:
         self.assertEqual("account", self.read_bucket(own_bucket).credentialscope)
         self.assertFullAccess(self.s3(own_bucket), own_bucket)
 
+    @attr(tags=["advanced", "smoke"], required_hardware="false")
+    def test_26_ceph_user_of_someone_else(self):
+        """A Ceph user that CloudStack did not create is refused, whichever way the account is set up"""
+        self.assertForeignUserIsLeftAlone()
+        with self.shared_credentials():
+            self.assertForeignUserIsLeftAlone()
+
 
 class TestBucketCredentialsSquid(PerBucketCredentialScenarios, CephObjectStoreTestCase):
     release = "squid"
@@ -976,3 +1008,8 @@ class TestBucketCredentialsReef(CephObjectStoreTestCase):
             store = ObjectStoragePool.list(caller, id=self.store.id)[0]
             for name in ("perbucketcredentialsready", "perbucketcredentialsissue"):
                 self.assertIsNone(getattr(store, name, None), name)
+
+    @attr(tags=["advanced", "smoke"], required_hardware="false")
+    def test_04_ceph_user_of_someone_else(self):
+        """A Ceph user that CloudStack did not create is refused"""
+        self.assertForeignUserIsLeftAlone()

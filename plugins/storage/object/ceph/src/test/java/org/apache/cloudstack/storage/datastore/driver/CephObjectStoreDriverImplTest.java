@@ -58,6 +58,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.MockitoAnnotations;
@@ -84,8 +85,10 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyLong;
 import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -158,6 +161,18 @@ public class CephObjectStoreDriverImplTest {
         Map<String, String> details = new HashMap<>();
         details.put("ceph-rgw-accesskey", "abc");
         details.put("ceph-rgw-secretkey", "def");
+        return details;
+    }
+
+    private static Map<String, String> userCreated() {
+        Map<String, String> details = new HashMap<>();
+        details.put(key(CephObjectStoreDriverImpl.CEPH_USER_CREATED), "true");
+        return details;
+    }
+
+    private Map<String, String> legacyDetailsOfThisStore() {
+        Map<String, String> details = legacyDetails();
+        details.putAll(userCreated());
         return details;
     }
 
@@ -285,7 +300,7 @@ public class CephObjectStoreDriverImplTest {
     @Test
     public void testCreateUserKeepsAnExistingLegacyUserWhoseDetailsAreGone() {
         // rotating the account key on another Ceph store removed the shared legacy details
-        when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(new HashMap<>());
+        when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(userCreated());
         doReturn(true).when(cephObjectStoreDriverImpl).supportsBucketCredentials(STORE_ID);
         stubRootUserOnGateway(false);
         doReturn(rgwAdmin).when(cephObjectStoreDriverImpl).getRgwAdminClient(anyLong());
@@ -295,7 +310,7 @@ public class CephObjectStoreDriverImplTest {
         assertTrue(cephObjectStoreDriverImpl.createUser(ACCOUNT_ID, STORE_ID));
 
         verify(cephObjectStoreDriverImpl, never()).migrateAccountForBucketCredentials(anyLong(), anyLong());
-        verify(accountDetailsDao).update(ACCOUNT_ID, legacyDetails());
+        verify(accountDetailsDao).update(ACCOUNT_ID, legacyDetailsOfThisStore());
     }
 
     @Test
@@ -304,13 +319,87 @@ public class CephObjectStoreDriverImplTest {
         otherStoresKey.put("ceph-rgw-accesskey", "other-ak");
         otherStoresKey.put("ceph-rgw-secretkey", "other-sk");
         when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(otherStoresKey);
+        BucketVO legacyBucket = new BucketVO("legacy-bucket");
+        legacyBucket.setAccessKey("abc");
+        legacyBucket.setSecretKey("def");
+        when(bucketDao.listByObjectStoreIdAndAccountId(STORE_ID, ACCOUNT_ID)).thenReturn(Collections.singletonList(legacyBucket));
         doReturn(rgwAdmin).when(cephObjectStoreDriverImpl).getRgwAdminClient(anyLong());
         User legacyUser = userWithKey("abc", "def");
         when(rgwAdmin.getUserInfo(ACCOUNT_UUID)).thenReturn(Optional.of(legacyUser));
 
         assertTrue(cephObjectStoreDriverImpl.createUser(ACCOUNT_ID, STORE_ID));
 
-        verify(accountDetailsDao).update(ACCOUNT_ID, legacyDetails());
+        verify(accountDetailsDao).update(ACCOUNT_ID, legacyDetailsOfThisStore());
+    }
+
+    private void assertForeignUserIsRefused(Map<String, String> details, Runnable call) {
+        when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(details);
+        doReturn(true).when(cephObjectStoreDriverImpl).supportsBucketCredentials(STORE_ID);
+        doReturn(rgwAdmin).when(cephObjectStoreDriverImpl).getRgwAdminClient(anyLong());
+        User foreignUser = userWithKey("foreign-ak", "foreign-sk");
+        when(rgwAdmin.getUserInfo(ACCOUNT_UUID)).thenReturn(Optional.of(foreignUser));
+        try {
+            call.run();
+            fail("expected the user of someone else to be refused");
+        } catch (CloudRuntimeException expected) {
+            assertTrue(expected.getMessage().contains("did not create for this account"));
+        }
+        verify(accountDetailsDao, never()).update(anyLong(), any());
+        verify(rgwAdmin, never()).modifyUser(anyString(), any());
+        verify(rgwAdmin, never()).createUser(anyString());
+        verify(rgwAdmin, never()).createUser(anyString(), any());
+        verify(rgwAccountClient, never()).createAccount(anyString(), anyString());
+    }
+
+    @Test
+    public void testCreateUserRefusesAUserOfSomeoneElse() {
+        stubRootUserOnGateway(false);
+        assertForeignUserIsRefused(new HashMap<>(), () -> cephObjectStoreDriverImpl.createUser(ACCOUNT_ID, STORE_ID));
+    }
+
+    @Test
+    public void testCreateUserRefusesAnAccountRootOfSomeoneElse() {
+        stubRootUserOnGateway(true);
+        assertForeignUserIsRefused(new HashMap<>(), () -> cephObjectStoreDriverImpl.createUser(ACCOUNT_ID, STORE_ID));
+    }
+
+    @Test
+    public void testCreateUserNeedsTheSecretToRecogniseItsUser() {
+        // the access key is no secret, and an administrator of the account can write these details
+        Map<String, String> details = new HashMap<>();
+        details.put("ceph-rgw-accesskey", "foreign-ak");
+        details.put("ceph-rgw-secretkey", "guess");
+        assertForeignUserIsRefused(details, () -> cephObjectStoreDriverImpl.createUser(ACCOUNT_ID, STORE_ID));
+    }
+
+    @Test
+    public void testMigrateAccountRefusesAUserOfSomeoneElse() {
+        assertForeignUserIsRefused(new HashMap<>(), () -> cephObjectStoreDriverImpl.migrateAccountForBucketCredentials(ACCOUNT_ID, STORE_ID));
+    }
+
+    @Test
+    public void testMigrateAccountRecognisesItsRootKeyFromAnotherStoreOfTheGateway() {
+        ObjectStoreVO otherStore = mock(ObjectStoreVO.class);
+        when(otherStore.getId()).thenReturn(2L);
+        when(objectStoreDao.findByProvider(any())).thenReturn(Collections.singletonList(otherStore));
+        Map<String, String> details = new HashMap<>();
+        details.put(CephObjectStoreDriverImpl.detailKey(2L, CephObjectStoreDriverImpl.CEPH_ROOT_ACCESS_KEY), "root-ak");
+        details.put(CephObjectStoreDriverImpl.detailKey(2L, CephObjectStoreDriverImpl.CEPH_ROOT_SECRET_KEY), "secret-root-ak");
+        assertEquals("root-ak", adoptedRootKey(details, "operator-ak", "root-ak"));
+    }
+
+    @Test
+    public void testCreateUserStopsWhenTheUserCannotBeRead() {
+        when(accountDetailsDao.findDetails(ACCOUNT_ID)).thenReturn(legacyDetails());
+        doReturn(rgwAdmin).when(cephObjectStoreDriverImpl).getRgwAdminClient(anyLong());
+        when(rgwAdmin.getUserInfo(ACCOUNT_UUID)).thenThrow(new RgwAdminException(503, "ServiceUnavailable"));
+        try {
+            cephObjectStoreDriverImpl.createUser(ACCOUNT_ID, STORE_ID);
+            fail("expected the failed lookup to propagate");
+        } catch (CloudRuntimeException expected) {
+            verify(rgwAdmin, never()).createUser(anyString());
+        }
+        verify(accountDetailsDao, never()).update(anyLong(), any());
     }
 
     @Test
@@ -337,9 +426,13 @@ public class CephObjectStoreDriverImplTest {
         when(rgwAdmin.getUserInfo(ACCOUNT_UUID)).thenReturn(Optional.empty()).thenReturn(Optional.of(createdUser));
         assertTrue(cephObjectStoreDriverImpl.createUser(ACCOUNT_ID, STORE_ID));
         verify(rgwAdmin, times(1)).createUser(ACCOUNT_UUID);
+        // recorded first, so that an interrupted setup recognises the user as its own
+        InOrder order = inOrder(accountDetailsDao, rgwAdmin);
+        order.verify(accountDetailsDao).update(ACCOUNT_ID, userCreated());
+        order.verify(rgwAdmin).createUser(ACCOUNT_UUID);
         ArgumentCaptor<Map<String, String>> captor = ArgumentCaptor.forClass(Map.class);
         // merged, so the root keys of other stores and unrelated details stay in place
-        verify(accountDetailsDao).update(eq(ACCOUNT_ID), captor.capture());
+        verify(accountDetailsDao, times(2)).update(eq(ACCOUNT_ID), captor.capture());
         verify(accountDetailsDao, never()).persist(anyLong(), any());
         assertEquals("abc", captor.getValue().get("ceph-rgw-accesskey"));
         assertFalse(captor.getValue().containsKey(key(CephObjectStoreDriverImpl.CEPH_ACCOUNT_ID)));
@@ -369,12 +462,16 @@ public class CephObjectStoreDriverImplTest {
         ArgumentCaptor<Map<String, String>> userParams = ArgumentCaptor.forClass(Map.class);
         verify(rgwAdmin).createUser(eq(ACCOUNT_UUID), userParams.capture());
         assertEquals(RGW_ACCOUNT_ID, userParams.getValue().get("account-id"));
+        // recorded first, so that an interrupted setup recognises the user as its own
+        InOrder order = inOrder(accountDetailsDao, rgwAdmin);
+        order.verify(accountDetailsDao).update(ACCOUNT_ID, userCreated());
+        order.verify(rgwAdmin).createUser(eq(ACCOUNT_UUID), any());
         assertEquals("true", userParams.getValue().get("account-root"));
         // the gateway refuses the request when the name holds a space
         assertFalse(userParams.getValue().containsValue("tenant"));
         verify(rgwAdmin, never()).modifyUser(anyString(), any());
         ArgumentCaptor<Map<String, String>> details = ArgumentCaptor.forClass(Map.class);
-        verify(accountDetailsDao).update(eq(ACCOUNT_ID), details.capture());
+        verify(accountDetailsDao, times(2)).update(eq(ACCOUNT_ID), details.capture());
         assertEquals(RGW_ACCOUNT_ID, details.getValue().get(key(CephObjectStoreDriverImpl.CEPH_ACCOUNT_ID)));
         assertEquals("root-ak", details.getValue().get(key(CephObjectStoreDriverImpl.CEPH_ROOT_ACCESS_KEY)));
         assertEquals("encrypted:root-sk", details.getValue().get(key(CephObjectStoreDriverImpl.CEPH_ROOT_SECRET_KEY)));
@@ -433,7 +530,9 @@ public class CephObjectStoreDriverImplTest {
 
     @Test
     public void testMigrateAccountRecordsTheKeyCloudStackIssued() {
-        assertEquals("abc", adoptedRootKey(legacyDetails(), "operator-ak", "abc"));
+        Map<String, String> details = legacyDetails();
+        details.put("ceph-rgw-secretkey", "secret-abc");
+        assertEquals("abc", adoptedRootKey(details, "operator-ak", "abc"));
     }
 
     @Test
@@ -441,13 +540,14 @@ public class CephObjectStoreDriverImplTest {
         // the legacy details describe the account's user on another Ceph store
         BucketVO legacyBucket = new BucketVO("legacy-bucket");
         legacyBucket.setAccessKey("bucket-ak");
+        legacyBucket.setSecretKey("secret-bucket-ak");
         when(bucketDao.listByObjectStoreIdAndAccountId(STORE_ID, ACCOUNT_ID)).thenReturn(Collections.singletonList(legacyBucket));
         assertEquals("bucket-ak", adoptedRootKey(legacyDetails(), "operator-ak", "bucket-ak"));
     }
 
     @Test
     public void testMigrateAccountFallsBackToTheFirstKey() {
-        assertEquals("first-ak", adoptedRootKey(legacyDetails(), "first-ak", "second-ak"));
+        assertEquals("first-ak", adoptedRootKey(userCreated(), "first-ak", "second-ak"));
     }
 
     @Test
@@ -476,7 +576,7 @@ public class CephObjectStoreDriverImplTest {
         assertTrue(cephObjectStoreDriverImpl.migrateAccountForBucketCredentials(ACCOUNT_ID, STORE_ID));
 
         ArgumentCaptor<Map<String, String>> written = ArgumentCaptor.forClass(Map.class);
-        verify(accountDetailsDao).update(eq(ACCOUNT_ID), written.capture());
+        verify(accountDetailsDao, atLeastOnce()).update(eq(ACCOUNT_ID), written.capture());
         return written.getValue();
     }
 
@@ -1078,7 +1178,7 @@ public class CephObjectStoreDriverImplTest {
         when(rgwAdmin.createUser(eq(ACCOUNT_UUID), any())).thenReturn(rootUser);
         cephObjectStoreDriverImpl.migrateAccountForBucketCredentials(ACCOUNT_ID, STORE_ID);
         ArgumentCaptor<Map<String, String>> details = ArgumentCaptor.forClass(Map.class);
-        verify(accountDetailsDao).update(eq(ACCOUNT_ID), details.capture());
+        verify(accountDetailsDao, times(2)).update(eq(ACCOUNT_ID), details.capture());
         assertEquals("true", details.getValue().get(key(CephObjectStoreDriverImpl.CEPH_ROOT_KEY_ROTATED)));
     }
 
@@ -1134,7 +1234,7 @@ public class CephObjectStoreDriverImplTest {
         // rows are merged, never replaced: the DAO's update keeps everything not in the map
         verify(accountDetailsDao, never()).persist(anyLong(), any());
         ArgumentCaptor<Map<String, String>> written = ArgumentCaptor.forClass(Map.class);
-        verify(accountDetailsDao).update(eq(ACCOUNT_ID), written.capture());
+        verify(accountDetailsDao, times(2)).update(eq(ACCOUNT_ID), written.capture());
         assertTrue(written.getValue().keySet().stream().allMatch(k -> k.startsWith(ObjectStore.accountDetailPrefix(STORE_ID))));
     }
 

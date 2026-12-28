@@ -86,6 +86,7 @@ import java.util.ArrayList;
 import java.util.Optional;
 import java.util.Map;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -128,6 +129,9 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
     protected static final String CEPH_ROOT_KEY_ROTATED = "root-key-rotated";
     // the root key a rotation has replaced and still has to delete from the gateway
     protected static final String CEPH_ROOT_KEY_PENDING_REMOVAL = "root-key-pending-removal";
+    // recorded before CloudStack creates the account's user on a store, so that a setup that was
+    // interrupted can tell its own user from one that was there before
+    protected static final String CEPH_USER_CREATED = "user-created";
 
     // Bounds on the IAM calls, which run under the per-account-per-store lock. The SDK's own
     // defaults are a 50s socket timeout with three retries and no ceiling on the call as a whole.
@@ -453,19 +457,21 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
         String username = account.getUuid();
 
         logger.debug("Attempting to create Ceph RGW user for account {} with UUID {}", account, username);
+        Optional<User> user;
         try {
-            Optional<User> user = rgwAdmin.getUserInfo(username);
-            if (user.isPresent()) {
-                logger.info("User already exists in Ceph RGW: " + username);
-                recordLegacyKey(accountId, storeId, user.get());
-                return true;
-            } else {
-                logger.debug("User does not exist. Creating user in Ceph RGW: " + username);
-            }
-        } catch (Exception e) {
-            logger.debug("Get user info failed for user {} with exception {}. Proceeding with user creation.",  username, e.getMessage());
+            user = rgwAdmin.getUserInfo(username);
+        } catch (RgwAdminException e) {
+            throw new CloudRuntimeException("Unable to read RGW user " + username + ": " + e.getMessage(), e);
+        }
+        if (user.isPresent()) {
+            logger.info("User already exists in Ceph RGW: " + username);
+            checkUserBelongsToAccount(user.get(), username, accountId, storeId);
+            recordLegacyKey(accountId, storeId, user.get());
+            return true;
         }
 
+        logger.debug("User does not exist. Creating user in Ceph RGW: " + username);
+        persistAccountModeDetails(accountId, storeId, Map.of(CEPH_USER_CREATED, "true"));
         try {
             rgwAdmin.createUser(username);
             User newUser = rgwAdmin.getUserInfo(username).get();
@@ -476,15 +482,34 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
         }
     }
 
-    /** Record the user's key on this store, unless the legacy details already hold it. */
+    /**
+     * Refuse a gateway user that CloudStack did not create for this account. The user has the
+     * account's UUID as its name, and whoever creates an account can choose that UUID, so the name
+     * alone would hand them the keys of any user on the gateway.
+     */
+    private void checkUserBelongsToAccount(User user, String uid, long accountId, long storeId) {
+        Map<String, String> recorded = accountModeDetails(accountId, storeId);
+        if (!recorded.containsKey(CEPH_ACCOUNT_ID) && !recorded.containsKey(CEPH_USER_CREATED)
+                && findRecordedKey(user.getS3Credentials(), accountId, storeId) == null) {
+            throw new CloudRuntimeException("Ceph RGW already has a user " + uid + " that CloudStack did not create for this account. "
+                    + "Remove or rename that user on the gateway first");
+        }
+    }
+
+    /**
+     * Record the user's key on this store, unless the legacy details already hold it. The user is
+     * recorded as CloudStack's own too, because those details can be removed while it remains.
+     */
     private void recordLegacyKey(long accountId, long storeId, User user) {
         S3Credential credentials = findIssuedKey(user.getS3Credentials(), accountId, storeId);
-        if (credentials.getAccessKey().equals(_accountDetailsDao.findDetails(accountId).get(CEPH_ACCESS_KEY))) {
+        Map<String, String> recorded = _accountDetailsDao.findDetails(accountId);
+        if (credentials.getAccessKey().equals(recorded.get(CEPH_ACCESS_KEY)) && recorded.containsKey(detailKey(storeId, CEPH_USER_CREATED))) {
             return;
         }
         Map<String, String> details = new HashMap<>();
         details.put(CEPH_ACCESS_KEY, credentials.getAccessKey());
         details.put(CEPH_SECRET_KEY, credentials.getSecretKey());
+        details.put(detailKey(storeId, CEPH_USER_CREATED), "true");
         _accountDetailsDao.update(accountId, details);
     }
 
@@ -555,6 +580,16 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
         RgwAdmin rgwAdmin = getRgwAdminClient(storeId);
         RgwAccountClient accountClient = getRgwAccountClient(storeId);
 
+        Optional<User> existing;
+        try {
+            existing = rgwAdmin.getUserInfo(uid);
+        } catch (RgwAdminException e) {
+            throw new CloudRuntimeException("Unable to read RGW user " + uid + ": " + e.getMessage(), e);
+        }
+        if (existing.isPresent()) {
+            checkUserBelongsToAccount(existing.get(), uid, accountId, storeId);
+        }
+
         logger.info("Ensuring Ceph RGW account for CloudStack account {}", account);
         RgwAccountClient.RgwAccount rgwAccount = accountClient.createAccount(RgwAccountClient.accountIdFor(uid), uid);
 
@@ -564,13 +599,13 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
         User rootUser;
         boolean adopted = false;
         try {
-            Optional<User> existing = rgwAdmin.getUserInfo(uid);
             if (existing.isPresent()) {
                 logger.info("Adopting Ceph RGW user {} into account {} as its root user", uid, rgwAccount.getId());
                 rootUser = rgwAdmin.modifyUser(uid, userParams);
                 adopted = true;
             } else {
                 logger.info("Creating Ceph RGW root user {} in account {}", uid, rgwAccount.getId());
+                persistAccountModeDetails(accountId, storeId, Map.of(CEPH_USER_CREATED, "true"));
                 rootUser = rgwAdmin.createUser(uid, userParams);
             }
             if (rootUser == null || rootUser.getS3Credentials() == null || rootUser.getS3Credentials().isEmpty()) {
@@ -634,23 +669,39 @@ public class CephObjectStoreDriverImpl extends BaseObjectStoreDriverImpl {
 
     /**
      * The key CloudStack handed out for the account on this store, which is the one a later
-     * rotation has to revoke. The gateway user may hold other keys added by an operator. The
-     * account's legacy details come first, then the keys on its buckets here, because those
-     * details are shared by all Ceph stores and may describe another one.
+     * rotation has to revoke. The gateway user may hold other keys added by an operator.
      */
     private S3Credential findIssuedKey(List<S3Credential> credentials, long accountId, long storeId) {
-        List<String> issuedKeys = new ArrayList<>();
-        issuedKeys.add(_accountDetailsDao.findDetails(accountId).get(CEPH_ACCESS_KEY));
+        S3Credential recorded = findRecordedKey(credentials, accountId, storeId);
+        return recorded != null ? recorded : credentials.get(0);
+    }
+
+    /**
+     * The key CloudStack has on record for the account, or {@code null}. The account's legacy details
+     * come first, then the keys on its buckets here, because those details are shared by all Ceph
+     * stores and may describe another one. The root keys cover one gateway added as several stores.
+     * The secret has to match as well: an administrator of the account can write the legacy details.
+     */
+    private S3Credential findRecordedKey(List<S3Credential> credentials, long accountId, long storeId) {
+        Map<String, String> details = _accountDetailsDao.findDetails(accountId);
+        Map<String, String> recordedKeys = new LinkedHashMap<>();
+        recordedKeys.put(details.get(CEPH_ACCESS_KEY), details.get(CEPH_SECRET_KEY));
         for (BucketVO bucket : _bucketDao.listByObjectStoreIdAndAccountId(storeId, accountId)) {
-            issuedKeys.add(bucket.getAccessKey());
+            recordedKeys.put(bucket.getAccessKey(), bucket.getSecretKey());
         }
-        for (String issuedKey : issuedKeys) {
-            S3Credential credential = findKey(credentials, issuedKey);
-            if (credential != null) {
+        for (ObjectStoreVO store : _storeDao.findByProvider(_storeDao.findById(storeId).getProviderName())) {
+            String rootKey = details.get(detailKey(store.getId(), CEPH_ROOT_ACCESS_KEY));
+            if (rootKey != null) {
+                recordedKeys.put(rootKey, DBEncryptionUtil.decrypt(details.get(detailKey(store.getId(), CEPH_ROOT_SECRET_KEY))));
+            }
+        }
+        for (Map.Entry<String, String> recorded : recordedKeys.entrySet()) {
+            S3Credential credential = findKey(credentials, recorded.getKey());
+            if (credential != null && credential.getSecretKey().equals(recorded.getValue())) {
                 return credential;
             }
         }
-        return credentials.get(0);
+        return null;
     }
 
     @Override
