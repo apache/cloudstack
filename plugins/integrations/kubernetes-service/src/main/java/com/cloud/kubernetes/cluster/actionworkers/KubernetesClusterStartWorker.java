@@ -834,6 +834,10 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         certificateKey = KubernetesClusterUtil.generateCertificateKey();
     }
 
+    /**
+     * Copies the cluster CA to the control node. kubeadm init starts once both files exist, so
+     * each is renamed into place whole.
+     */
     private boolean copyClusterCaToControlNode(final String ipAddress, final int port, final long timeoutTime) {
         final byte[] caCert;
         final byte[] caKey;
@@ -844,7 +848,6 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
             logger.error("Failed to encode the CA for Kubernetes cluster {}", kubernetesCluster, e);
             return false;
         }
-        // kubeadm init starts once both files exist, so each is renamed into place whole
         String command = "sudo mkdir -p /etc/kubernetes/pki && " +
                 "sudo install -m 0644 -o root -g root ca.crt /etc/kubernetes/pki/ca.crt.tmp && " +
                 "sudo install -m 0600 -o root -g root ca.key /etc/kubernetes/pki/ca.key.tmp && " +

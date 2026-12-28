@@ -1039,6 +1039,10 @@ public class KubernetesClusterActionWorker {
         return joinEndpointIp;
     }
 
+    /**
+     * Deletes the join token on the control node. Called when an operation that joins nodes ends,
+     * failed or not, as the token would otherwise stay valid until its TTL runs out.
+     */
     protected void deleteJoinToken() {
         if (joinToken == null) {
             return;
