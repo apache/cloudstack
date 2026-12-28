@@ -109,6 +109,11 @@ public class AgentAttacheSendNextTest {
     }
 
     @Test
+    public void commandsOfTwoServersWithTheSameSequenceBothWait() {
+        Assert.assertEquals(List.of(100L, 100L), queuedSequences(request(OTHER_SERVER, 100L), request(THIS_SERVER, 100L)));
+    }
+
+    @Test
     public void cancelledCommandIsTakenOutOfTheQueue() {
         TestAgentAttache attache = new TestAgentAttache(-1L);
         attache._currentSequence = 1L;

@@ -1178,11 +1178,11 @@ public class ClusteredAgentManagerImpl extends AgentManagerImpl implements Clust
         if (success) {
 
             // Get all transfer requests and route them to peer
-            try {
-                Request requestToTransfer = forwardAttache.getRequestToTransfer();
-                while (requestToTransfer != null) {
-                    logger.debug("Forwarding request {} held in transfer attache [id: {}, uuid: {}, name: {}] from the management server {} to {}",
-                            requestToTransfer.getSequence(), hostId, attache.getUuid(), attache.getName(), _nodeId, futureOwnerId);
+            Request requestToTransfer = forwardAttache.getRequestToTransfer();
+            while (requestToTransfer != null) {
+                logger.debug("Forwarding request {} held in transfer attache [id: {}, uuid: {}, name: {}] from the management server {} to {}",
+                        requestToTransfer.getSequence(), hostId, attache.getUuid(), attache.getName(), _nodeId, futureOwnerId);
+                try {
                     final Listener listener = forwardAttache.getListener(requestToTransfer.getSequence());
                     if (requestToTransfer.executeInSequence() && listener instanceof SynchronousListener) {
                         // a later cancellation must reach the new owner
@@ -1192,12 +1192,12 @@ public class ClusteredAgentManagerImpl extends AgentManagerImpl implements Clust
                     if (!routeResult) {
                         logD(requestToTransfer.getBytes(), "Failed to route request to peer");
                     }
-
-                    requestToTransfer = forwardAttache.getRequestToTransfer();
+                } catch (final RuntimeException e) {
+                    // the other requests must still be forwarded, and the transfer completed
+                    logger.warn("Failed to route request {} to the management server {}", requestToTransfer.getSequence(), futureOwnerId, e);
                 }
-            } finally {
-                // if routing fails, later requests must not be held forever
-                forwardAttache.setTransferMode(false);
+
+                requestToTransfer = forwardAttache.getRequestToTransfer();
             }
 
             logger.debug("Management server {} completed agent [id: {}, uuid: {}, name: {}] rebalance to {}",

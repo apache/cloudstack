@@ -274,15 +274,24 @@ public class ClusteredAgentAttacheTest {
     }
 
     @Test
-    public void transferModeEndsWhenForwardingFails() throws Exception {
+    public void transferFinishesWhenACommandCannotBeForwarded() throws Exception {
         ClusteredAgentAttache attache = attacheWhoseTransferCanFinish();
-        Mockito.doReturn(null).when(manager).findPeer(HOST_ID);
-        Mockito.doThrow(new CloudRuntimeException("Unable to resolve")).when(manager).routeToPeer(Mockito.any(), Mockito.any());
+        List<Long> routed = new ArrayList<>();
+        Mockito.doAnswer(invocation -> {
+            long seq = Request.getSequence(invocation.getArgument(1));
+            if (seq == 100L) {
+                throw new CloudRuntimeException("Unable to resolve");
+            }
+            return routed.add(seq);
+        }).when(manager).routeToPeer(Mockito.eq(Long.toString(NEW_OWNER)), Mockito.any());
         attache.send(request(THIS_SERVER, 100L), null);
+        attache.send(request(THIS_SERVER, 101L), null);
 
-        Assert.assertThrows(CloudRuntimeException.class, () -> manager.finishRebalance(HOST_ID, NEW_OWNER, Event.RebalanceCompleted));
+        manager.finishRebalance(HOST_ID, NEW_OWNER, Event.RebalanceCompleted);
 
-        Assert.assertThrows(AgentUnavailableException.class, () -> attache.send(request(THIS_SERVER, 101L), null));
+        Assert.assertEquals(List.of(101L), routed);
+        Assert.assertFalse(attache.getTransferMode());
+        Mockito.verify(hostTransferDao).completeAgentTransfer(HOST_ID);
     }
 
     @Test

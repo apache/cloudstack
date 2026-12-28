@@ -184,7 +184,6 @@ public abstract class AgentAttache {
     }
 
     protected synchronized void addRequest(final Request req) {
-        assert findRequest(req.getSequence()) < 0 : "How can we get index again? " + req.toString();
         addInOrder(_requests, req);
     }
 
