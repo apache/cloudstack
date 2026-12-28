@@ -2476,6 +2476,31 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
         return filterHostsBasedOnStorageAccessGroups(allHosts, storageAccessGroups);
     }
 
+    @Override
+    public List<Long> getEligibleUpHostIdsInZoneForStorageConnection(DataStore dataStore, long zoneId, HypervisorType hypervisorType) {
+        List<Long> allHostIds = _hostDao.listIdsForUpByZoneAndHypervisor(zoneId, hypervisorType);
+        if (CollectionUtils.isEmpty(allHostIds)) {
+            return new ArrayList<>();
+        }
+
+        List<String> storageAccessGroups = _storagePoolAccessGroupMapDao.getStorageAccessGroups(dataStore.getId());
+        return filterHostIdsBasedOnStorageAccessGroups(allHostIds, storageAccessGroups);
+    }
+
+    protected List<Long> filterHostIdsBasedOnStorageAccessGroups(List<Long> allHostIds, List<String> storageAccessGroups) {
+        if (CollectionUtils.isEmpty(storageAccessGroups)) {
+            return allHostIds;
+        }
+        List<Long> hostIdsToConnect = new ArrayList<>();
+        for (Long hostId : allHostIds) {
+            List<String> storageAccessGroupsOnHost = Arrays.asList(_storageMgr.getStorageAccessGroups(null, null, null, hostId));
+            if (!Collections.disjoint(storageAccessGroupsOnHost, storageAccessGroups)) {
+                hostIdsToConnect.add(hostId);
+            }
+        }
+        return hostIdsToConnect;
+    }
+
     protected void checkIfAllHostsInUse(List<String> sagsToDelete, Long clusterId, Long podId, Long zoneId) {
         if (CollectionUtils.isEmpty(sagsToDelete)) {
             return;
@@ -3943,6 +3968,12 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
         return new Ternary<>(username, password, privateKey);
     }
 
+    /** A host added with a non-root user needs sudo to restart the agent. */
+    protected String getAgentRestartCommand(String username) {
+        final String command = "service cloudstack-agent restart";
+        return "root".equals(username) ? command : "sudo " + command;
+    }
+
     /**
      * True if agent is restarted via SSH. Assumes kvm.ssh.to.agent = true and host status is not Up
      */
@@ -3954,7 +3985,7 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
         }
         try {
             SSHCmdHelper.SSHCmdResult result = SSHCmdHelper.sshExecuteCmdOneShot(
-                    connection, "service cloudstack-agent restart");
+                    connection, getAgentRestartCommand(username));
             if (result.getReturnCode() != 0) {
                 throw new CloudRuntimeException(String.format("Could not restart agent on %s due to: %s", host, result.getStdErr()));
             }

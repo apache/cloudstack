@@ -19,6 +19,8 @@
 
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
+import static com.cloud.utils.StringUtils.maskCephKey;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -384,7 +386,7 @@ public class LibvirtRestoreBackupCommandWrapper extends CommandWrapper<RestoreBa
             logger.debug("Successfully converted backup {} to volume  {}", backupPath, volumePath);
         } catch (QemuImgException | LibvirtException e) {
             String srcFilename = srcBackupFile != null ? srcBackupFile.getFileName() : null;
-            String destFilename = destVolumeFile != null ? destVolumeFile.getFileName() : null;
+            String destFilename = destVolumeFile != null ? maskCephKey(destVolumeFile.getFileName()) : null;
             logger.error("Failed to convert backup {} to volume {}, the error was: {}", srcFilename, destFilename, e.getMessage());
             return false;
         }

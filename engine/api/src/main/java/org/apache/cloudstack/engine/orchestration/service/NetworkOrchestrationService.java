@@ -69,6 +69,7 @@ public interface NetworkOrchestrationService {
     String GuestDomainSuffixCK = "guest.domain.suffix";
     String NetworkThrottlingRateCK = "network.throttling.rate";
     String MinVRVersionCK = "minreq.sysvmtemplate.version";
+    String NIC_DETAIL_RELEASED_BROADCAST_URI = "releasedBroadcastUri";
 
     /**
      * The redundant router handover time which is defined by VRRP2 spec as:
@@ -266,6 +267,12 @@ public interface NetworkOrchestrationService {
         ResourceUnavailableException;
 
     /**
+     * Re-reserves the Allocated nics of a VM that is Running, e.g. after its nics were released on a power report
+     * that was later reverted, and restores the active nics count of their networks.
+     */
+    void reconcileNicsForRunningVm(VirtualMachineProfile vmProfile, DeployDestination dest, ReservationContext context);
+
+    /**
      * Removes the provided nic from the given vm
      * @param vm
      * @param nic
@@ -357,6 +364,23 @@ public interface NetworkOrchestrationService {
      * @throws ResourceUnavailableException
      */
     void destroyExpendableRouters(final List<? extends VirtualRouter> routers, final ReservationContext context) throws ResourceUnavailableException;
+
+    /**
+     * A rolling restart deploys the new router before it stops the old ones, so refuse it up front when an old router
+     * cannot be stopped safely: it is migrating, or its host is neither Up nor gone (Down or Removed) and may still be
+     * running it with the network's addresses.
+     * @param routers the routers the rolling restart would replace
+     * @throws ResourceUnavailableException if one of them cannot be stopped safely
+     */
+    void checkRoutersCanBeReplaced(List<? extends VirtualRouter> routers) throws ResourceUnavailableException;
+
+    /**
+     * Stop and destroy the routers a rolling restart has replaced. The stop is forced, but a router is only released
+     * without its host confirming the stop if the host is gone.
+     * @param routers the replaced routers
+     * @param context reservation context
+     */
+    void destroyReplacedRouters(List<? extends VirtualRouter> routers, ReservationContext context) throws ResourceUnavailableException, ConcurrentOperationException;
 
     /**
      * areRoutersRunning check if the given list of routers are running

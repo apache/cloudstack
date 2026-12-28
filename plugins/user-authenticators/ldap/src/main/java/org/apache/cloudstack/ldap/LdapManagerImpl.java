@@ -403,7 +403,7 @@ public class LdapManagerImpl extends ComponentLifecycleBase implements LdapManag
         final Long domainId = cmd.getDomainId();
         final boolean listAll = cmd.listAll();
         final Long id = cmd.getId();
-        final Pair<List<LdapConfigurationVO>, Integer> result = _ldapConfigurationDao.searchConfigurations(id, hostname, port, domainId, listAll);
+        final Pair<List<LdapConfigurationVO>, Integer> result = _ldapConfigurationDao.searchConfigurations(id, hostname, port, domainId, listAll, cmd.getStartIndex(), cmd.getPageSizeVal());
         return new Pair<List<? extends LdapConfigurationVO>, Integer>(result.first(), result.second());
     }
 
