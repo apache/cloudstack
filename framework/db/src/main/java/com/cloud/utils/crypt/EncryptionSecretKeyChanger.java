@@ -508,6 +508,10 @@ public class EncryptionSecretKeyChanger {
         String updateSql = "UPDATE cloud.account_details SET value = ? WHERE id = ?;";
         migrateValueAndUpdateDatabaseById(conn, tableName, selectSql, updateSql, false);
 
+        // the account keys CloudStack keeps for object stores, one per store
+        selectSql = "SELECT id, value FROM account_details WHERE name LIKE 'objectstore-%-root-secretkey'";
+        migrateValueAndUpdateDatabaseById(conn, tableName, selectSql, updateSql, false);
+
         System.out.println("End migration of account details values");
     }
 
