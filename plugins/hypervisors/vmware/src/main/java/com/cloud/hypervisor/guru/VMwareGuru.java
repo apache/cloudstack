@@ -228,13 +228,21 @@ public class VMwareGuru extends HypervisorGuruBase implements HypervisorGuru, Co
         return vmwareVmImplementer.implement(vm, toVirtualMachineTO(vm), vmManager.findClusterAndHostIdForVm(vm.getId()).first());
     }
 
+    /**
+     * Returns false for an SSVM, because it can also handle VMware data.
+     */
+    private boolean isHostOfOtherHypervisor(long hostId) {
+        HostVO host = hostDao.findById(hostId);
+        return host != null && host.getType() == Host.Type.Routing && host.getHypervisorType() != HypervisorType.VMware;
+    }
+
     @Override @DB public Pair<Boolean, Long> getCommandHostDelegation(long hostId, Command cmd) {
         if (logger.isTraceEnabled()) {
             logger.trace(String.format("Finding delegation for command of type %s to host %d.", cmd.getClass(), hostId));
         }
 
         boolean needDelegation = false;
-        if (cmd instanceof StorageSubSystemCommand) {
+        if (cmd instanceof StorageSubSystemCommand && !isHostOfOtherHypervisor(hostId)) {
             StorageSubSystemCommand c = (StorageSubSystemCommand)cmd;
             c.setExecuteInSequence(StorageManager.shouldExecuteInSequenceOnVmware());
         }
