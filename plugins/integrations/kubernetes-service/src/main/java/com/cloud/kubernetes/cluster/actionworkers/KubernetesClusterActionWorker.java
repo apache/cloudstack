@@ -155,6 +155,10 @@ import static com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClu
 
 public class KubernetesClusterActionWorker {
 
+    // Details of the cluster with the labels and taints which could not be removed from a node, followed by its VM ID
+    protected static final String LEFTOVER_LABELS_DETAIL_PREFIX = "leftoverNodeLabels.";
+    protected static final String LEFTOVER_TAINTS_DETAIL_PREFIX = "leftoverNodeTaints.";
+
     public static final String CLUSTER_NODE_VM_USER = "cloud";
     public static final int CLUSTER_API_PORT = 6443;
     public static final int DEFAULT_SSH_PORT = 22;
@@ -844,6 +848,14 @@ public class KubernetesClusterActionWorker {
      */
     protected void startClusterOperation(final KubernetesCluster.Event event) {
         manager.startClusterOperation(kubernetesCluster, event);
+    }
+
+    /**
+     * Removes the details kept for a node which is removed from the cluster
+     */
+    protected void removeNodeDetails(final long vmId) {
+        kubernetesClusterDetailsDao.removeDetail(kubernetesCluster.getId(), LEFTOVER_LABELS_DETAIL_PREFIX + vmId);
+        kubernetesClusterDetailsDao.removeDetail(kubernetesCluster.getId(), LEFTOVER_TAINTS_DETAIL_PREFIX + vmId);
     }
 
     protected boolean createCloudStackSecret(String[] keys) {

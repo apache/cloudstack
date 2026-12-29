@@ -178,5 +178,6 @@ public class KubernetesClusterRemoveWorker extends KubernetesClusterActionWorker
         kubernetesClusterDao.update(clusterId, kubernetesClusterVO);
 
         nodesRemoved.forEach(id -> kubernetesClusterVmMapDao.removeByClusterIdAndVmIdsIn(clusterId, nodesRemoved));
+        nodesRemoved.forEach(this::removeNodeDetails);
     }
 }

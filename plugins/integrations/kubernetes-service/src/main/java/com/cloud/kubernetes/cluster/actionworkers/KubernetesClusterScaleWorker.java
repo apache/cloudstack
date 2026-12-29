@@ -453,6 +453,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
                 CallContext.unregister();
             }
             kubernetesClusterVmMapDao.expunge(vmMapVO.getId());
+            removeNodeDetails(vmMapVO.getVmId());
             if (System.currentTimeMillis() > scaleTimeoutTime) {
                 logTransitStateAndThrow(Level.WARN, String.format("Scaling Kubernetes cluster %s failed, scaling action timed out",
                         kubernetesCluster), kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);

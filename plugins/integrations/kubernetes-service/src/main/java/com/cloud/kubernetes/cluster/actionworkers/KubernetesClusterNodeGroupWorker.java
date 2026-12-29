@@ -63,9 +63,6 @@ public class KubernetesClusterNodeGroupWorker extends KubernetesClusterScaleWork
 
     private static final int MAX_HOST_NAME_LENGTH = 63;
     private static final int NODE_READY_WAIT_DURATION = 15000;
-    // Details of the cluster with the labels and taints which could not be removed from a node, followed by its VM ID
-    protected static final String LEFTOVER_LABELS_DETAIL_PREFIX = "leftoverNodeLabels.";
-    protected static final String LEFTOVER_TAINTS_DETAIL_PREFIX = "leftoverNodeTaints.";
 
     private KubernetesClusterNodeGroupVO nodeGroup;
 

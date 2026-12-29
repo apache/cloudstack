@@ -189,6 +189,13 @@ public class KubernetesClusterNodeGroupWorkerTest {
     }
 
     @Test
+    public void testLeftoversRemovedWithNode() {
+        worker.removeNodeDetails(101L);
+        Mockito.verify(kubernetesClusterDetailsDao).removeDetail(0L, KubernetesClusterActionWorker.LEFTOVER_LABELS_DETAIL_PREFIX + 101);
+        Mockito.verify(kubernetesClusterDetailsDao).removeDetail(0L, KubernetesClusterActionWorker.LEFTOVER_TAINTS_DETAIL_PREFIX + 101);
+    }
+
+    @Test
     public void testScaleNodeGroupOfferingSyncsEntriesOnFailure() throws Exception {
         KubernetesClusterVmMapVO node1 = new KubernetesClusterVmMapVO(1L, 101L, false);
         KubernetesClusterVmMapVO node2 = new KubernetesClusterVmMapVO(1L, 102L, false);
