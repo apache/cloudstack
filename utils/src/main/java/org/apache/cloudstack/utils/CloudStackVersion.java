@@ -41,6 +41,9 @@ public final class CloudStackVersion implements Comparable<CloudStackVersion> {
 
     private final static Pattern NUMBER_VERSION_FORMAT = Pattern.compile("\\d+\\.\\d+\\.\\d+(?:\\.\\d+)?");
     private final static Pattern FULL_VERSION_FORMAT = Pattern.compile("\\d+\\.\\d+\\.\\d+(?:\\.\\d+)?(?:-[a-zA-Z]+)?(?:-\\d+)?(?:-SNAPSHOT)?");
+    // major.minor formats, only for new versions (>= 24)
+    private final static Pattern NEW_NUMBER_VERSION_FORMAT = Pattern.compile("\\d+\\.\\d+");
+    private final static Pattern NEW_FULL_VERSION_FORMAT = Pattern.compile("\\d+\\.\\d+(?:-[a-zA-Z]+)?(?:-\\d+)?(?:-SNAPSHOT)?");
     // Kept in sync with the same constant in engine/schema/templateConfig.sh and
     // scripts/installer/export-templates.sh, which independently generate/consume
     // system VM template metadata using this same versioning cutover rule.
@@ -84,6 +87,7 @@ public final class CloudStackVersion implements Comparable<CloudStackVersion> {
      *     <li><code>&lt;major&gt;.&lt;minor&gt;.&lt;patch&gt;</code> (legacy, deprecated since 24.0.0, allowed only below major version 24)</li>
      *     <li><code>&lt;major&gt;.&lt;minor&gt;.&lt;patch&gt;.&lt;security&gt;</code> (legacy, deprecated since 24.0.0, allowed only below major version 24)</li>
      *     <li><code>&lt;major&gt;.&lt;minor&gt;.&lt;security release&gt;</code> (for versions &gt;= 24.0.0)</li>
+     *     <li><code>&lt;major&gt;.&lt;minor&gt;</code> (for versions &gt;= 24.0, same as <code>&lt;major&gt;.&lt;minor&gt;.0</code>)</li>
      * </ul>
      *
      * Legacy patch-based formats remain supported for backward compatibility, e.g. <code>4.23.0.1-SNAPSHOT</code>,
@@ -123,7 +127,13 @@ public final class CloudStackVersion implements Comparable<CloudStackVersion> {
     public static CloudStackVersion parse(final String value, final boolean external) {
 
         // Strip out any legacy patch information from the version string ...
-        final String trimmedValue = StringUtils.substringBefore(value, "-");
+        String trimmedValue = StringUtils.substringBefore(value, "-");
+
+        // New versioning (major version 24 and above) allows major.minor, which is the same as major.minor.0
+        if (!external && NEW_NUMBER_VERSION_FORMAT.matcher(trimmedValue).matches()
+                && isNewVersioning(Integer.parseInt(StringUtils.substringBefore(trimmedValue, ".")))) {
+            trimmedValue += ".0";
+        }
 
         checkArgument(StringUtils.isNotBlank(trimmedValue), CloudStackVersion.class.getName() + ".parse(String) requires a non-blank value");
         checkArgument(NUMBER_VERSION_FORMAT.matcher(trimmedValue).matches(), CloudStackVersion.class.getName() + ".parse(String) passed " +
@@ -260,7 +270,9 @@ public final class CloudStackVersion implements Comparable<CloudStackVersion> {
     public static String trimRouterVersion(String version) {
         final String[] tokens = version.split(" ");
 
-        if (tokens.length >= 3 && FULL_VERSION_FORMAT.matcher(tokens[2]).matches() && isParseableVersion(tokens[2])) {
+        // major.minor is only accepted for new versions (>= 24)
+        if (tokens.length >= 3 && (FULL_VERSION_FORMAT.matcher(tokens[2]).matches() || NEW_FULL_VERSION_FORMAT.matcher(tokens[2]).matches())
+                && isParseableVersion(tokens[2])) {
             return tokens[2];
         }
 

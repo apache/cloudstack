@@ -24,6 +24,7 @@ import javax.inject.Inject;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
 
+import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.cloud.entity.api.db.VMNetworkMapVO;
 import org.apache.cloudstack.engine.cloud.entity.api.db.dao.VMNetworkMapDao;
@@ -104,6 +105,8 @@ import com.cloud.vm.dao.DomainRouterDao;
 import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.NicDetailsDao;
 import com.cloud.vm.dao.NicIpAliasDao;
+import com.cloud.vm.dao.NicNetworkMapDao;
+import com.cloud.vm.dao.NicNetworkMapVO;
 import com.cloud.vm.dao.NicSecondaryIpDao;
 import com.cloud.vm.dao.UserVmDao;
 
@@ -132,6 +135,8 @@ public class NetworkMigrationManagerImpl implements NetworkMigrationManager {
     private NicDao _nicDao = null;
     @Inject
     private NicSecondaryIpDao _nicSecondaryIpDao = null;
+    @Inject
+    private NicNetworkMapDao _nicNetworkMapDao = null;
     @Inject
     private NicIpAliasDao _nicIpAliasDao = null;
     @Inject
@@ -246,10 +251,14 @@ public class NetworkMigrationManagerImpl implements NetworkMigrationManager {
     }
 
     @DB
-    private void copyNetworkDetails(long srcNetworkId, long dstNetworkId) {
+    protected void copyNetworkDetails(long srcNetworkId, long dstNetworkId) {
         List<NetworkDetailVO> networkDetails = _networkDetailsDao.listDetails(srcNetworkId);
 
         for (NetworkDetailVO networkDetail : networkDetails) {
+            // the network rate of the copy is already set from its offering, and it is updated when the migrated network moves to the new offering
+            if (ApiConstants.NETWORKRATE.equals(networkDetail.getName())) {
+                continue;
+            }
             _networkDetailsDao.persist(new NetworkDetailVO(dstNetworkId, networkDetail.getName(), networkDetail.getValue(), networkDetail.isDisplay()));
         }
     }
@@ -311,7 +320,6 @@ public class NetworkMigrationManagerImpl implements NetworkMigrationManager {
             swapUuids(vpc, copyVpcVO);
             reassignACLRulesToNewVpc(vpcId, copyOfVpcId);
             reassignPublicIpsToNewVpc(vpcId, copyOfVpc);
-            copyVpcDetails(vpcId, copyOfVpcId);
             reassignGatewayToNewVpc(vpcId, copyOfVpcId);
             copyVpcResourceTagsToNewVpc(vpcId, copyOfVpcId);
             if (logger.isDebugEnabled()) {
@@ -337,11 +345,16 @@ public class NetworkMigrationManagerImpl implements NetworkMigrationManager {
     }
 
 
-    private void copyVpcDetails(long srcVpcId, long dstVpcId) {
+    @Override
+    public void copyVpcDetails(long srcVpcId, long dstVpcId) {
         List<VpcDetailVO> vpcDetails = _vpcDetailsDao.listDetails(srcVpcId);
 
         for (VpcDetailVO vpcDetail : vpcDetails) {
-            _vpcDetailsDao.persist(new VpcDetailVO(dstVpcId, vpcDetail.getName(), vpcDetail.getValue(), vpcDetail.isDisplay()));
+            // The public network rate is derived from the vpc offering, and was already set on the destination vpc from its (new) offering
+            if (ApiConstants.PUBLIC_NETWORK_RATE.equals(vpcDetail.getName())) {
+                continue;
+            }
+            _vpcDetailsDao.addDetail(dstVpcId, vpcDetail.getName(), vpcDetail.getValue(), vpcDetail.isDisplay());
         }
     }
 
@@ -484,6 +497,8 @@ public class NetworkMigrationManagerImpl implements NetworkMigrationManager {
             network.setVpcId(vpcId);
         }
         _networksDao.update(network.getId(), network, _networkMgr.finalizeServicesAndProvidersForNetwork(_entityMgr.findById(NetworkOffering.class, networkOfferingId), newPhysicalNetworkId));
+        Integer networkRate = _networkModel.getNetworkRate(network.getId(), null);
+        _networkDetailsDao.addDetail(network.getId(), ApiConstants.NETWORKRATE, String.valueOf(networkRate), true);
         return network;
     }
 
@@ -552,6 +567,7 @@ public class NetworkMigrationManagerImpl implements NetworkMigrationManager {
         copyNicDetails(originalNic.getId(), newNic.getId());
         //Update nic uuid here
         moveServices(originalNic, newNic);
+        moveTrunkAssociations(originalNic, newNic);
 
         if (originalNic.getState() == Nic.State.Reserved) {
             final VirtualMachine vm = vmProfile.getVirtualMachine();
@@ -593,6 +609,8 @@ public class NetworkMigrationManagerImpl implements NetworkMigrationManager {
                                             (status) -> migrateNicsInDB(originalNic, networkInNewPhysicalNet, dc, context));
         }
 
+        _networkService.refreshTrunkNicsAssociatedToNetwork(networkInNewPhysicalNet);
+
         //Now that nics are migrated we can migrate the static nats on those nics
         reapplyPublicIps(srcNetwork, networkInNewPhysicalNet);
     }
@@ -632,6 +650,21 @@ public class NetworkMigrationManagerImpl implements NetworkMigrationManager {
         _nicIpAliasDao.moveIpAliases(originalNic.getId(), newNic.getId());
         _nicSecondaryIpDao.moveSecondaryIps(originalNic.getId(), newNic.getId());
         swapUuids(originalNic, newNic);
+    }
+
+    // Without this, removeNic() on the old nic would delete the associations along with their IPs and DHCP entries.
+    private void moveTrunkAssociations(NicVO originalNic, NicVO newNic) {
+        if (!originalNic.getMultiNetwork()) {
+            return;
+        }
+        for (NicNetworkMapVO association : _nicNetworkMapDao.listByNicId(originalNic.getId())) {
+            association.setNicId(newNic.getId());
+            _nicNetworkMapDao.update(association.getId(), association);
+        }
+        newNic.setMultiNetwork(true);
+        _nicDao.persist(newNic);
+        originalNic.setMultiNetwork(false);
+        _nicDao.persist(originalNic);
     }
 
     private void markAsNonDefault(NicVO nic) {

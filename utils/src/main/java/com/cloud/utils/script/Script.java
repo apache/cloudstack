@@ -28,7 +28,6 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -168,14 +167,14 @@ public class Script implements Callable<String> {
         boolean obscureParam = false;
         for (int i = 0; i < command.length; i++) {
             String cmd = command[i];
-            if (sanitizeViCmdParameter(cmd, builder) || sanitizeRbdFileFormatCmdParameter(cmd, builder)) {
+            if (sanitizeViCmdParameter(cmd, builder)) {
                 continue;
             }
             if (obscureParam || sensitiveArgIndices.contains(i)) {
                 builder.append("******").append(" ");
                 obscureParam = false;
             } else {
-                builder.append(cmd).append(" ");
+                builder.append(StringUtils.maskCephKey(cmd)).append(" ");
             }
 
             if ("-y".equals(cmd) || "-z".equals(cmd)) {
@@ -195,27 +194,6 @@ public class Script implements Callable<String> {
             builder.append("vi://").append("******@").append(tokens[1]).append(" ");
         } else {
             builder.append("vi://").append("******").append(" ");
-        }
-        return true;
-    }
-
-    private boolean sanitizeRbdFileFormatCmdParameter(String cmd, StringBuilder builder) {
-        if (StringUtils.isEmpty(cmd) || !cmd.startsWith("rbd:") || !cmd.contains("key=")) {
-            return false;
-        }
-
-        String[] tokens = cmd.split("key=");
-        if (tokens.length != 2) {
-            return false;
-        }
-
-        String tokenWithKey = tokens[1];
-        String[] options = tokenWithKey.split(":");
-        if (options.length > 1) {
-            String optionsAfterKey = String.join(":", Arrays.copyOfRange(options, 1, options.length));
-            builder.append(tokens[0]).append("key=").append("******").append(":").append(optionsAfterKey).append(" ");
-        } else {
-            builder.append(tokens[0]).append("key=").append("******").append(" ");
         }
         return true;
     }
@@ -242,6 +220,20 @@ public class Script implements Callable<String> {
         } catch (IOException e) {
             return "";
         }
+    }
+
+    /**
+     * Builds the error result of a failed process whose output was drained by the interpreter task.
+     * Draining interpreters (e.g. {@link OutputInterpreter.AllLinesParser}) return null from interpret(),
+     * and callers treat a null result as success, so a non-null value must always be returned here:
+     * the task result, otherwise the output captured by the parser, otherwise the process exit value.
+     */
+    private String getDrainedErrorResult(Task task, OutputInterpreter interpreter) throws InterruptedException {
+        String result = task.getResult();
+        if (StringUtils.isBlank(result) && interpreter instanceof OutputInterpreter.AllLinesParser) {
+            result = ((OutputInterpreter.AllLinesParser) interpreter).getLines();
+        }
+        return StringUtils.isNotBlank(result) ? result.trim() : String.valueOf(_process.exitValue());
     }
 
     public String execute(OutputInterpreter interpreter) {
@@ -359,7 +351,7 @@ public class Script implements Callable<String> {
                         commandLine));
                 timedoutTask.run();
                 _logger.warn(String.format("Process [%s] for command [%s] timed out. Output is [%s].", processPid,
-                            commandLine, timedoutTask.getResult()));
+                            commandLine, StringUtils.maskCephKey(timedoutTask.getResult())));
 
                 return ERR_TIMEOUT;
             }
@@ -371,10 +363,11 @@ public class Script implements Callable<String> {
 
             String error;
             if (interpreter != null) {
-                error = interpreter.processError(reader);
+                error = interpreter.drain() ? getDrainedErrorResult(task, interpreter) : interpreter.processError(reader);
             } else {
                 error = String.valueOf(_process.exitValue());
             }
+            error = StringUtils.maskCephKey(error);
 
             _logger.warn(String.format("Process [%s] for command [%s] encountered the error: [%s].", processPid,
                     commandLine, error));
@@ -455,7 +448,7 @@ public class Script implements Callable<String> {
                                 method = "return code of execution: ";
                                 result = String.valueOf(_process.exitValue());
                             }
-                            _logger.debug(method + result);
+                            _logger.debug(method + StringUtils.maskCephKey(result));
                             return result;
                         } else { //process failed
                             break;
@@ -483,7 +476,7 @@ public class Script implements Callable<String> {
 
                 timedoutTask.run();
                 _logger.warn(String.format("Timed out: %s.  Output is: %s", commandLine,
-                            timedoutTask.getResult()));
+                            StringUtils.maskCephKey(timedoutTask.getResult())));
 
                 return ERR_TIMEOUT;
             }
@@ -494,10 +487,11 @@ public class Script implements Callable<String> {
 
             String error;
             if (interpreter != null) {
-                error = interpreter.processError(reader);
+                error = interpreter.drain() ? getDrainedErrorResult(task, interpreter) : interpreter.processError(reader);
             } else {
                 error = String.valueOf(_process.exitValue());
             }
+            error = StringUtils.maskCephKey(error);
 
             if (_logger.isDebugEnabled()) {
                 _logger.debug(error);

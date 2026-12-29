@@ -178,6 +178,12 @@
                 <warning-outlined :style="{ color: $config.theme['@warning-color'] }" />
               </a-tooltip>
             </span>
+            <span v-else-if="$route.path.startsWith('/host') && record.vlanfilteringenabled && multiNetworkNicEnabledZones[record.zoneid]">
+              &nbsp;
+              <a-tooltip :title="$t('message.host.vlanfilteringenabled.tooltip')">
+                <a-tag color="blue">{{ $t('label.host.vlanfilteringenabled') }}</a-tag>
+              </a-tooltip>
+            </span>
           </span>
           <span
             v-if="record.leaseduration !== undefined"
@@ -423,6 +429,9 @@
         <span v-if="text">
           {{ isNaN(text) ? text : (parseFloat(text) / 1024.0).toFixed(2) + ' GB' }}
         </span>
+      </template>
+      <template v-if="['networkrate', 'publicnetworkrate'].includes(column.key)">
+        <span>{{ String(text) === '-1' ? $t('label.unlimited') : text }}</span>
       </template>
       <template v-if="column.key === 'physicalnetworkname'">
         <router-link :to="{ path: '/physicalnetwork/' + record.physicalnetworkid }">{{ text }}</router-link>
@@ -711,6 +720,46 @@
           </template>
         </template>
       </template>
+      <template v-if="column.key === 'cmd'">
+        <router-link :to="{ path: '/jobs/' + record.id }">{{ text ? text.split('.').pop() : record.id }}</router-link>
+        <QuickView
+          style="margin-left: 5px"
+          :actions="actions"
+          :resource="record"
+          :enabled="quickViewEnabled(actions, columns, column.key)"
+          @exec-action="$parent.execAction"
+        />
+      </template>
+      <template v-if="column.key === 'jobstatus'">
+        <a-tag :color="jobStatusColor(jobDisplayStatus(record))">{{ $t(jobStatusLabel(jobDisplayStatus(record))) }}</a-tag>
+      </template>
+      <template v-if="column.key === 'jobinstancename'">
+        <resource-label
+          v-if="record.jobinstanceid"
+          :resourceType="record.jobinstancetype"
+          :resourceId="record.jobinstanceid"
+          :resourceName="record.jobinstancename || record.jobinstanceid"
+        />
+        <span v-else>-</span>
+      </template>
+      <template v-if="column.key === 'jobresult'">
+        <a-popover v-if="jobResultText(text) !== '-'" placement="topLeft" overlayClassName="job-result-popover">
+          <template #content>
+            <div class="job-result-full">
+              <a
+                href="javascript:;"
+                class="job-result-copy"
+                v-clipboard:copy="jobResultPretty(text)"
+                @click="$message.success($t('label.copied.clipboard'))">
+                <copy-outlined /> {{ $t('label.copy') }}
+              </a>
+              <pre>{{ jobResultPretty(text) }}</pre>
+            </div>
+          </template>
+          <span class="job-result">{{ jobResultText(text) }}</span>
+        </a-popover>
+        <span v-else>-</span>
+      </template>
       <template v-if="column.key === 'resource'">
         <resource-label
           :resourceType="record.resourcetype"
@@ -818,7 +867,7 @@
       <template v-if="column.key === 'egressdefaultpolicy'">
         <span> {{ record.egressdefaultpolicy ? 'Allow' : 'Deny' }} </span>
       </template>
-      <template v-if="['created', 'sent', 'removed', 'effectiveDate', 'endDate', 'allocated', 'startdate', 'enddate'].includes(column.key) || (['startdate'].includes(column.key) && ['webhook'].includes($route.path.split('/')[1])) || (column.key === 'allocated' && ['asnumbers', 'publicip', 'ipv4subnets'].includes($route.meta.name) && text)">
+      <template v-if="['created', 'completed', 'sent', 'removed', 'effectiveDate', 'endDate', 'allocated', 'startdate', 'enddate'].includes(column.key) || (['startdate'].includes(column.key) && ['webhook'].includes($route.path.split('/')[1])) || (column.key === 'allocated' && ['asnumbers', 'publicip', 'ipv4subnets'].includes($route.meta.name) && text)">
         {{ text && $toLocaleDate(text) }}
       </template>
       <template
@@ -1073,6 +1122,7 @@ import OsLogo from '@/components/widgets/OsLogo'
 import Status from '@/components/widgets/Status'
 import QuickView from '@/components/view/QuickView'
 import CopyLabel from '@/components/widgets/CopyLabel'
+import { jobStatusLabel, jobStatusColor, jobDisplayStatus, jobResultText, jobResultPretty } from '@/utils/asyncjob'
 import TooltipButton from '@/components/widgets/TooltipButton'
 import ResourceIcon from '@/components/view/ResourceIcon'
 import ResourceLabel from '@/components/widgets/ResourceLabel'
@@ -1082,6 +1132,7 @@ import cronstrue from 'cronstrue/i18n'
 import moment from 'moment-timezone'
 import { timeZoneName } from '@/utils/timezone'
 import { FileTextOutlined } from '@ant-design/icons-vue'
+import { multiNetworkNicEnabledZones, fetchMultiNetworkNicEnabledForZone } from '@/utils/multiNetworkNic'
 
 export default {
   name: 'ListView',
@@ -1182,7 +1233,8 @@ export default {
       },
       usageTypeMap: {},
       resourceIdToValidLinksMap: {},
-      listDayOfWeek: ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
+      listDayOfWeek: ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'],
+      multiNetworkNicEnabledZones: multiNetworkNicEnabledZones
     }
   },
   watch: {
@@ -1192,6 +1244,9 @@ export default {
         if (newData === oldData) return
         this.items.forEach(record => {
           this.resourceIdToValidLinksMap[record.id] = validateLinks(this.$router, false, record)
+          if (this.$route.path.startsWith('/host') && record.vlanfilteringenabled && record.zoneid) {
+            fetchMultiNetworkNicEnabledForZone(record.zoneid)
+          }
         })
       }
     }
@@ -1205,6 +1260,11 @@ export default {
     }
   },
   methods: {
+    jobStatusLabel,
+    jobStatusColor,
+    jobDisplayStatus,
+    jobResultText,
+    jobResultPretty,
     isTungstenPath () {
       return ['/tungstennetworkroutertable', '/tungstenpolicy', '/tungsteninterfaceroutertable',
         '/tungstenpolicyset', '/tungstenroutingpolicy', '/firewallrule', '/tungstenfirewallpolicy'].includes(this.$route.path)
@@ -1213,7 +1273,7 @@ export default {
     quickViewEnabled (actions, columns, key) {
       return actions.length > 0 &&
         (columns && key === columns[0].dataIndex) &&
-        new RegExp(['/vm', '/kubernetes', '/ssh', '/userdata', '/vmgroup', '/affinitygroup', '/autoscalevmgroup',
+        new RegExp(['/vm', '/jobs', '/kubernetes', '/ssh', '/userdata', '/vmgroup', '/instancebootgroup', '/affinitygroup', '/autoscalevmgroup',
           '/volume', '/snapshot', '/vmsnapshot', '/backup',
           '/guestnetwork', '/vpc', '/vpncustomergateway', '/vnfapp',
           '/template', '/iso',
@@ -1222,7 +1282,7 @@ export default {
           '/computeoffering', '/systemoffering', '/diskoffering', '/backupoffering', '/networkoffering', '/vpcoffering',
           '/tungstenfabric', '/oauthsetting', '/guestos', '/guestoshypervisormapping', '/webhook', 'webhookdeliveries', 'webhookfilters', '/quotatariff', '/sharedfs',
           '/ipv4subnets', '/managementserver', '/gpucard', '/gpudevices', '/vgpuprofile', '/extension', '/snapshotpolicy', '/backupschedule',
-          '/kmskey', '/hsmprofile', '/dnsserver', '/dnszone'].join('|'))
+          '/kmskey', '/hsmprofile', '/dnsserver', '/dnszone', '/resourcealerts'].join('|'))
           .test(this.$route.path)
     },
     enableGroupAction () {
@@ -1231,7 +1291,8 @@ export default {
         'project', 'account', 'systemvm', 'router', 'computeoffering', 'systemoffering',
         'diskoffering', 'backupoffering', 'networkoffering', 'vpcoffering', 'ilbvm', 'kubernetes', 'comment', 'buckets',
         'webhook', 'webhookdeliveries', 'sharedfs', 'ipv4subnets', 'asnumbers', 'guestos', 'gpucard', 'gpudevices', 'vgpuprofile',
-        'quotatariff'].includes(this.$route.name)
+        'quotatariff', 'resourcealerts'
+      ].includes(this.$route.name)
     },
     getDateAtTimeZone (date, timezone) {
       return date ? moment(date).tz(timezone).format('YYYY-MM-DD HH:mm:ss') : null
@@ -1654,4 +1715,36 @@ export default {
     .icon-monthly:before {
       content: "***";
     }
+</style>
+
+<style lang="less">
+.job-result {
+  display: inline-block;
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  cursor: default;
+}
+.job-result-popover .ant-popover-inner-content {
+  padding: 8px 12px;
+}
+.job-result-full {
+  max-width: 640px;
+  max-height: 420px;
+  overflow: auto;
+
+  .job-result-copy {
+    display: inline-block;
+    margin-bottom: 6px;
+  }
+
+  pre {
+    margin: 0;
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+}
 </style>
