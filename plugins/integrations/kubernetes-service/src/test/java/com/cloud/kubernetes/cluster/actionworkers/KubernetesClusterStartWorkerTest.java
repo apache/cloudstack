@@ -16,6 +16,11 @@
 // under the License.
 package com.cloud.kubernetes.cluster.actionworkers;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+
+import org.apache.commons.lang3.StringUtils;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -26,5 +31,26 @@ public class KubernetesClusterStartWorkerTest {
         Assert.assertEquals("kubeadm.k8s.io/v1beta3", KubernetesClusterStartWorker.getKubeadmApiVersion("1.30.14"));
         Assert.assertEquals("kubeadm.k8s.io/v1beta4", KubernetesClusterStartWorker.getKubeadmApiVersion("1.31.0"));
         Assert.assertEquals("kubeadm.k8s.io/v1beta4", KubernetesClusterStartWorker.getKubeadmApiVersion("1.35.2"));
+    }
+
+    private static String renderControlNodeConfig(String kubernetesVersion) throws IOException {
+        try (InputStream in = KubernetesClusterStartWorkerTest.class.getResourceAsStream("/conf/k8s-control-node.yml")) {
+            return KubernetesClusterStartWorker.fillKubeadmConfig(new String(in.readAllBytes(), StandardCharsets.UTF_8), kubernetesVersion);
+        }
+    }
+
+    private static String clusterConfiguration(String config) {
+        String kubeadmConfig = StringUtils.substringAfter(config, "path: /etc/kubernetes/kubeadm-config.yaml");
+        return StringUtils.substringBetween(kubeadmConfig, "kind: ClusterConfiguration", "---");
+    }
+
+    @Test
+    public void testFillKubeadmConfigPinsClusterVersion() throws IOException {
+        String config = renderControlNodeConfig("1.35.4");
+        Assert.assertTrue(clusterConfiguration(config).contains("\n      kubernetesVersion: v1.35.4\n"));
+        Assert.assertTrue(config.contains("apiVersion: kubeadm.k8s.io/v1beta4\n      kind: ClusterConfiguration"));
+        Assert.assertFalse(config.contains("{{ k8s.kubernetes.version }}"));
+        Assert.assertFalse(config.contains("{{ k8s.kubeadm.api.version }}"));
+        Assert.assertTrue(clusterConfiguration(renderControlNodeConfig("1.30.14")).contains("\n      kubernetesVersion: v1.30.14\n"));
     }
 }

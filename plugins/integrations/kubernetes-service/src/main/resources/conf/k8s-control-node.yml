@@ -248,6 +248,7 @@ write_files:
     content: |
       apiVersion: {{ k8s.kubeadm.api.version }}
       kind: ClusterConfiguration
+      kubernetesVersion: {{ k8s.kubernetes.version }}
       apiServer:
         certSANs:
         {{ k8s_control.server_ips }}
