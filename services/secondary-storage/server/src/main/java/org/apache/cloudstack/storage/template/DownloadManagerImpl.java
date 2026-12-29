@@ -313,22 +313,7 @@ public class DownloadManagerImpl extends ManagerBase implements DownloadManager 
             break;
         case DOWNLOAD_FINISHED:
             if(td instanceof S3TemplateDownloader) {
-                // For S3 and Swift, which are considered "remote",
-                // as in the file cannot be accessed locally,
-                // we run the postRemoteDownload() method.
-                // The status must stay DOWNLOAD_FINISHED until postRemoteDownload() is done,
-                // so the QCOW2 validation runs before the template is reported as downloaded.
-                td.setDownloadError("Download success, starting install ");
-                String result = postRemoteDownload(jobId);
-                if (result != null) {
-                    logger.error("Failed post download install: " + result);
-                    td.setStatus(Status.UNRECOVERABLE_ERROR);
-                    td.setDownloadError("Failed post download install: " + result);
-                    ((S3TemplateDownloader) td).cleanupAfterError();
-                } else {
-                    td.setStatus(Status.POST_DOWNLOAD_FINISHED);
-                    td.setDownloadError("Install completed successfully at " + new SimpleDateFormat().format(new Date()));
-                }
+                finishRemoteDownload(jobId, (S3TemplateDownloader) td);
             } else {
                 // For other TemplateDownloaders where files are locally available,
                 // we run the postLocalDownload() method.
@@ -347,6 +332,26 @@ public class DownloadManagerImpl extends ManagerBase implements DownloadManager 
             break;
         default:
             break;
+        }
+    }
+
+    /**
+     * Finishes a download to a remote store (S3 or Swift), where the file cannot be read locally.
+     * The status stays DOWNLOAD_FINISHED while {@link #postRemoteDownload(String)} runs, so the QCOW2
+     * check is done before the template is reported as downloaded. If the check fails, the download
+     * is marked as failed and the uploaded object is removed.
+     */
+    private void finishRemoteDownload(String jobId, S3TemplateDownloader td) {
+        td.setDownloadError("Download success, starting install ");
+        String result = postRemoteDownload(jobId);
+        if (result != null) {
+            logger.error("Failed post download install: " + result);
+            td.setStatus(Status.UNRECOVERABLE_ERROR);
+            td.setDownloadError("Failed post download install: " + result);
+            td.cleanupAfterError();
+        } else {
+            td.setStatus(Status.POST_DOWNLOAD_FINISHED);
+            td.setDownloadError("Install completed successfully at " + new SimpleDateFormat().format(new Date()));
         }
     }
 
