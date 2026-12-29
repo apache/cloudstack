@@ -20,5 +20,9 @@
 <!DOCTYPE Configure PUBLIC "-//Jetty//Configure//EN" "https://jetty.org/configure_10_0.dtd">
 <!-- Used by "mvn jetty:run" to put the generated config on the classpath of the webapp -->
 <Configure class="org.eclipse.jetty.ee11.maven.plugin.MavenWebAppContext">
-  <Set name="extraClasspath"><SystemProperty name="cs.client.target"/>/conf/;<SystemProperty name="cs.client.target"/>/common;<SystemProperty name="cs.client.target"/>/utilities/scripts/db/</Set>
+  <!-- the classes of the modules are in the client jar, do not add them again from the dependencies -->
+  <Call name="getWebInfLib">
+    <Call name="clear"/>
+  </Call>
+  <Set name="extraClasspath"><SystemProperty name="cs.client.target"/>/conf/;<SystemProperty name="cs.client.target"/>/common;<SystemProperty name="cs.client.target"/>/utilities/scripts/db/;<SystemProperty name="cs.client.jar"/></Set>
 </Configure>

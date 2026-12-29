@@ -752,6 +752,11 @@
                     </dependency>
                     <dependency>
                         <groupId>org.bouncycastle</groupId>
+                        <artifactId>bcutil-jdk18on</artifactId>
+                        <version>${cs.bcprov.version}</version>
+                    </dependency>
+                    <dependency>
+                        <groupId>org.bouncycastle</groupId>
                         <artifactId>bctls-jdk18on</artifactId>
                         <version>${cs.bcprov.version}</version>
                     </dependency>
@@ -778,6 +783,7 @@
                     <systemProperties>
                         <log4j2.configurationFile>log4j-cloud.xml</log4j2.configurationFile>
                         <cs.client.target>${project.build.directory}</cs.client.target>
+                        <cs.client.jar>${project.build.directory}/cloud-client-ui-${project.version}.jar</cs.client.jar>
                     </systemProperties>
                 </configuration>
             </plugin>
