@@ -28,9 +28,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -72,6 +74,7 @@ import org.apache.cloudstack.config.ApiServiceConfiguration;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
+import org.apache.cloudstack.resourcedetail.dao.FirewallRuleDetailsDao;
 import org.apache.cloudstack.userdata.UserDataManager;
 import org.apache.commons.codec.binary.Base64;
 import org.apache.commons.collections.CollectionUtils;
@@ -216,6 +219,8 @@ public class KubernetesClusterActionWorker {
     private NicDao nicDao;
     @Inject
     protected AffinityGroupDao affinityGroupDao;
+    @Inject
+    protected FirewallRuleDetailsDao firewallRuleDetailsDao;
 
     protected KubernetesClusterDao kubernetesClusterDao;
     protected KubernetesClusterVmMapDao kubernetesClusterVmMapDao;
@@ -991,6 +996,38 @@ public class KubernetesClusterActionWorker {
         return false;
     }
 
+    /**
+     * Detail of a port forwarding rule CKS created, with the cluster's id as its value. It tells the rule from a rule
+     * the user created for the same VM and port, which otherwise looks the same.
+     */
+    public static final String KUBERNETES_CLUSTER_RULE_DETAIL = "kubernetesclusterid";
+
+    protected void markAsClusterRule(final long ruleId) {
+        firewallRuleDetailsDao.addDetail(ruleId, KUBERNETES_CLUSTER_RULE_DETAIL, String.valueOf(kubernetesCluster.getId()), false);
+    }
+
+    /** Ids of the port forwarding rules this cluster created. Rules created before CKS marked its rules are not among them. */
+    protected Set<Long> getClusterRuleIds() {
+        return new HashSet<>(firewallRuleDetailsDao.findResourceIdsByNameAndValueIn(KUBERNETES_CLUSTER_RULE_DETAIL,
+                new Object[]{String.valueOf(kubernetesCluster.getId())}));
+    }
+
+    /**
+     * Of the given node SSH rules, the ones the cluster created, for each node that has one. A user's own rule to a
+     * node must not be opened or revoked by CKS. The rules of a node with no marked rule, made before CKS marked its
+     * rules, are all kept: they can't be told from a user's.
+     */
+    protected List<PortForwardingRuleVO> filterClusterSshRules(List<PortForwardingRuleVO> rules) {
+        if (rules.isEmpty()) {
+            return rules;
+        }
+        Set<Long> clusterRuleIds = getClusterRuleIds();
+        Set<Long> markedVmIds = rules.stream().filter(rule -> clusterRuleIds.contains(rule.getId()))
+                .map(PortForwardingRuleVO::getVirtualMachineId).collect(Collectors.toSet());
+        return rules.stream().filter(rule -> clusterRuleIds.contains(rule.getId()) || !markedVmIds.contains(rule.getVirtualMachineId()))
+                .collect(Collectors.toList());
+    }
+
     protected void provisionPublicIpPortForwardingRule(IpAddress publicIp, Network network, Account account,
                                                        final long vmId, final int sourcePort, final int destPort) throws NetworkRuleConflictException, ResourceUnavailableException {
         final long publicIpId = publicIp.getId();
@@ -1009,6 +1046,7 @@ public class KubernetesClusterActionWorker {
             newRule.setDisplay(true);
             newRule.setState(FirewallRule.State.Add);
             newRule = portForwardingRulesDao.persist(newRule);
+            markAsClusterRule(newRule.getId());
             return newRule;
         });
         rulesService.applyPortForwardingRules(publicIp.getId(), account);

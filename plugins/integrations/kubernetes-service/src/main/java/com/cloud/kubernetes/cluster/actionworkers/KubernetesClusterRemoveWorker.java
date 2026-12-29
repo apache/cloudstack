@@ -126,8 +126,8 @@ public class KubernetesClusterRemoveWorker extends KubernetesClusterActionWorker
     }
 
     protected boolean removeNodePortForwardingRules(Long nodeId, Network network, IpAddress publicIp, UserVmVO vm) {
-        List<PortForwardingRuleVO> pfRules = portForwardingRulesDao.listByVm(nodeId).stream()
-                .filter(rule -> isNodeSshPfRule(rule, publicIp)).collect(Collectors.toList());
+        List<PortForwardingRuleVO> pfRules = filterClusterSshRules(portForwardingRulesDao.listByVm(nodeId).stream()
+                .filter(rule -> isNodeSshPfRule(rule, publicIp)).collect(Collectors.toList()));
         boolean result = true;
         for (PortForwardingRuleVO pfRule : pfRules) {
             if (Objects.isNull(network.getVpcId())) {

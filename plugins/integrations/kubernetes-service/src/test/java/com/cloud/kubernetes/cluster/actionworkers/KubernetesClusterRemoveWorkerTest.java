@@ -18,6 +18,7 @@ package com.cloud.kubernetes.cluster.actionworkers;
 
 import java.util.List;
 
+import org.apache.cloudstack.resourcedetail.dao.FirewallRuleDetailsDao;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -67,6 +68,8 @@ public class KubernetesClusterRemoveWorkerTest {
     private IpAddress publicIp;
     @Mock
     private UserVmVO vm;
+    @Mock
+    private FirewallRuleDetailsDao firewallRuleDetailsDao;
 
     private KubernetesClusterRemoveWorker worker;
 
@@ -77,6 +80,8 @@ public class KubernetesClusterRemoveWorkerTest {
         worker.portForwardingRulesDao = portForwardingRulesDao;
         worker.firewallService = firewallService;
         worker.rulesService = rulesService;
+        worker.firewallRuleDetailsDao = firewallRuleDetailsDao;
+        Mockito.lenient().when(kubernetesCluster.getId()).thenReturn(1L);
         Mockito.lenient().when(publicIp.getId()).thenReturn(IP_ID);
         Mockito.lenient().when(network.getVpcId()).thenReturn(null);
         Mockito.lenient().when(vm.getName()).thenReturn("node-1");
@@ -223,5 +228,23 @@ public class KubernetesClusterRemoveWorkerTest {
 
         Mockito.verifyNoInteractions(firewallService, firewallRulesDao);
         Mockito.verify(rulesService).revokePortForwardingRule(1L, true);
+    }
+
+    @Test
+    public void removeNodePortForwardingRulesKeepsUserSshRuleWhenClusterRuleIsKnown() {
+        PortForwardingRuleVO userRule = pfRule(1L, IP_ID, 2230, 22);
+        PortForwardingRuleVO clusterRule = pfRule(3L, IP_ID, SSH_PORT, 22);
+        Mockito.when(portForwardingRulesDao.listByVm(VM_ID)).thenReturn(List.of(userRule, clusterRule));
+        Mockito.when(firewallRuleDetailsDao.findResourceIdsByNameAndValueIn(Mockito.eq(KubernetesClusterActionWorker.KUBERNETES_CLUSTER_RULE_DETAIL),
+                Mockito.argThat(values -> values.length == 1 && "1".equals(values[0])))).thenReturn(List.of(3L));
+        FirewallRuleVO fw = firewallRule(4L);
+        mockFirewallRules(SSH_PORT, fw);
+
+        Assert.assertTrue(worker.removeNodePortForwardingRules(VM_ID, network, publicIp, vm));
+
+        Mockito.verify(rulesService).revokePortForwardingRule(3L, true);
+        Mockito.verify(firewallService).revokeIngressFirewallRule(4L, true);
+        Mockito.verify(rulesService, Mockito.never()).revokePortForwardingRule(1L, true);
+        Mockito.verify(firewallRulesDao, Mockito.never()).listByIpPurposePortsProtocolAndNotRevoked(IP_ID, 2230, 2230, "tcp", FirewallRule.Purpose.Firewall);
     }
 }
