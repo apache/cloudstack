@@ -61,6 +61,8 @@ import com.cloud.vm.snapshot.dao.VMSnapshotDetailsDao;
 import org.apache.cloudstack.acl.ControlledEntity;
 import org.apache.cloudstack.acl.SecurityChecker.AccessType;
 import org.apache.cloudstack.api.ResourceDetail;
+import org.apache.cloudstack.engine.subsystem.api.storage.StorageStrategyFactory;
+import org.apache.cloudstack.engine.subsystem.api.storage.VMSnapshotStrategy;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
@@ -70,6 +72,7 @@ import org.junit.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
+import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.mockito.Spy;
 
@@ -157,6 +160,10 @@ public class VMSnapshotManagerTest {
     private static final String VM_SNAPSHOT_DESCRIPTION = "Vm-Snapshot-Desc";
     private static final String VM_SNAPSHOT_DISPLAY_NAME = "Vm-Snapshot-Display-Name";
     @Mock
+    StorageStrategyFactory storageStrategyFactory;
+    @Mock
+    VMSnapshotStrategy vmSnapshotStrategy;
+    @Mock
     UserVmVO vmMock;
     @Mock
     VolumeVO volumeMock;
@@ -205,6 +212,7 @@ public class VMSnapshotManagerTest {
         _vmSnapshotMgr._vmInstanceDetailsDao = _vmInstanceDetailsDao;
         _vmSnapshotMgr._vmSnapshotDetailsDao = _vmSnapshotDetailsDao;
         _vmSnapshotMgr._userVmManager = _userVmManager;
+        _vmSnapshotMgr.storageStrategyFactory = storageStrategyFactory;
 
         when(_userVMDao.findById(anyLong())).thenReturn(vmMock);
         when(_vmSnapshotDao.findByName(anyLong(), anyString())).thenReturn(null);
@@ -446,6 +454,42 @@ public class VMSnapshotManagerTest {
     }
 
     @Test
+    public void testDeleteVMSnapshotUsingStrategyDelegatesToTheStrategyThatHandlesTheSnapshot() {
+        when(storageStrategyFactory.getVmSnapshotStrategy(vmSnapshotVO)).thenReturn(vmSnapshotStrategy);
+        when(vmSnapshotStrategy.deleteVMSnapshot(vmSnapshotVO)).thenReturn(true);
+
+        assertTrue(_vmSnapshotMgr.deleteVMSnapshotUsingStrategy(vmSnapshotVO));
+
+        verify(vmSnapshotStrategy).deleteVMSnapshot(vmSnapshotVO);
+        verify(_vmSnapshotDao, never()).remove(anyLong());
+    }
+
+    @Test
+    public void testDeleteVMSnapshotUsingStrategyRemovesMetadataOfErrorSnapshotNoStrategyHandles() {
+        when(storageStrategyFactory.getVmSnapshotStrategy(vmSnapshotVO)).thenReturn(null);
+        when(vmSnapshotVO.getState()).thenReturn(VMSnapshot.State.Error);
+        when(_vmSnapshotDao.remove(VM_SNAPSHOT_ID)).thenReturn(true);
+
+        assertTrue(_vmSnapshotMgr.deleteVMSnapshotUsingStrategy(vmSnapshotVO));
+
+        verify(_vmSnapshotDetailsDao).removeDetails(VM_SNAPSHOT_ID);
+        verify(_vmSnapshotDao).remove(VM_SNAPSHOT_ID);
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void testDeleteVMSnapshotUsingStrategyFailsForReadySnapshotNoStrategyHandles() {
+        when(storageStrategyFactory.getVmSnapshotStrategy(vmSnapshotVO)).thenReturn(null);
+        when(vmSnapshotVO.getState()).thenReturn(VMSnapshot.State.Ready);
+
+        try {
+            _vmSnapshotMgr.deleteVMSnapshotUsingStrategy(vmSnapshotVO);
+        } finally {
+            verify(_vmSnapshotDetailsDao, never()).removeDetails(anyLong());
+            verify(_vmSnapshotDao, never()).remove(anyLong());
+        }
+    }
+
+    @Test
     public void testRevertUserVmDetailsFromVmSnapshotNotDynamicServiceOffering() {
         _vmSnapshotMgr.revertCustomServiceOfferingDetailsFromVmSnapshot(vmMock, vmSnapshotVO);
         verify(_vmSnapshotDetailsDao, never()).listDetails(anyLong());
@@ -469,5 +513,22 @@ public class VMSnapshotManagerTest {
         assertTrue(appliedNames.contains(VmDetailConstants.CPU_NUMBER));
         assertTrue(appliedNames.contains(VmDetailConstants.MEMORY));
         assertFalse("UEFI must not be applied from snapshot so that existing UEFI setting is preserved", appliedNames.contains("UEFI"));
+    }
+
+    @Test
+    public void testVMSnapshotCancelledBeforeItsWorkRanIsRemoved() {
+        VMSnapshotVO allocated = Mockito.mock(VMSnapshotVO.class);
+        when(allocated.getState()).thenReturn(VMSnapshot.State.Allocated);
+        when(_vmSnapshotDao.findById(21L)).thenReturn(allocated);
+        doReturn(true).when(_vmSnapshotMgr).isCurrentJobCancelled();
+        doNothing().when(_vmSnapshotMgr).removeCancelledVMSnapshot(allocated);
+
+        _vmSnapshotMgr.removeVMSnapshotIfCancelledBeforeItRan(21L);
+        Mockito.verify(_vmSnapshotMgr).removeCancelledVMSnapshot(allocated);
+
+        // a snapshot whose work started is undone by that work, not here
+        when(allocated.getState()).thenReturn(VMSnapshot.State.Creating);
+        _vmSnapshotMgr.removeVMSnapshotIfCancelledBeforeItRan(21L);
+        Mockito.verify(_vmSnapshotMgr, Mockito.times(1)).removeCancelledVMSnapshot(allocated);
     }
 }

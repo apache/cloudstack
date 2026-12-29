@@ -639,6 +639,28 @@ public class VolumeApiServiceImplTest {
         volumeApiServiceImpl.detachVolumeFromVM(detachCmd);
     }
 
+    private void validateRootVolumeDetachAttachForVmInState(State state) {
+        UserVmVO vm = new UserVmVO(7L, "vm", "vm", 1, HypervisorType.KVM, 1L, false, false, 1L, 1L, 1, 1L, null, null, null, "vm");
+        vm.setState(state);
+        VolumeVO rootVolume = new VolumeVO("root", 1L, 1L, 1L, 1L, 7L, "root", "root", Storage.ProvisioningType.THIN, 1, null, null, "root", Volume.Type.ROOT);
+        ReflectionTestUtils.invokeMethod(volumeApiServiceImpl, "validateRootVolumeDetachAttach", rootVolume, vm);
+    }
+
+    @Test
+    public void validateRootVolumeDetachAttachAllowsStoppedVm() {
+        validateRootVolumeDetachAttachForVmInState(State.Stopped);
+    }
+
+    @Test
+    public void validateRootVolumeDetachAttachAllowsDestroyedVm() {
+        validateRootVolumeDetachAttachForVmInState(State.Destroyed);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validateRootVolumeDetachAttachRejectsRunningVm() {
+        validateRootVolumeDetachAttachForVmInState(State.Running);
+    }
+
     @Test
     public void testDetachVolumeSkippedWhenAttachedToAnotherVm() {
         VolumeVO volume = Mockito.mock(VolumeVO.class);
@@ -1240,6 +1262,96 @@ public class VolumeApiServiceImplTest {
 
         Mockito.verify(volumeInfoMock1).delete();
         Mockito.verify(volumeInfoMock2).delete();
+    }
+
+    @Test
+    public void createVolumeExpungesTheVolumeWhenItsJobWasCancelled() throws Exception {
+        VolumeInfo volumeInfo = Mockito.mock(VolumeInfo.class);
+        Mockito.doReturn(volumeVoMock).when(volumeDaoMock).findById(volumeMockId);
+        Mockito.doReturn(volumeInfo).when(volumeDataFactoryMock).getVolume(volumeMockId);
+        Mockito.doThrow(new CloudRuntimeException("CopyCommand to host 3 not sent: job-7 was cancelled")).when(volumeApiServiceImpl).createVolumeFromSnapshot(volumeVoMock, 9L, null);
+        Mockito.doReturn(true).when(volumeApiServiceImpl).isCurrentJobCancelled();
+        Mockito.doNothing().when(volumeApiServiceImpl).expungeCancelledVolume(volumeMockId, false);
+
+        try {
+            volumeApiServiceImpl.createVolume(volumeMockId, null, 9L, null, true);
+            Assert.fail("The failed creation was not reported");
+        } catch (CloudRuntimeException expected) {
+        }
+
+        Mockito.verify(volumeInfo).stateTransit(Volume.Event.DestroyRequested);
+        Mockito.verify(volumeApiServiceImpl).expungeCancelledVolume(volumeMockId, false);
+    }
+
+    @Test
+    public void testCreateVolumeClosesTheUsageRecordWhenCancelledAfterTheSnapshotCopy() throws Exception {
+        VolumeInfo volumeInfo = Mockito.mock(VolumeInfo.class);
+        VolumeVO createdVolume = Mockito.mock(VolumeVO.class);
+        Mockito.doReturn(volumeMockId).when(createdVolume).getId();
+        Mockito.doReturn(Volume.State.Ready).when(createdVolume).getState();
+        Mockito.doReturn(true).when(createdVolume).isDisplayVolume();
+        Mockito.doReturn(volumeVoMock).when(volumeDaoMock).findById(volumeMockId);
+        Mockito.doReturn(volumeInfo).when(volumeDataFactoryMock).getVolume(volumeMockId);
+        Mockito.doReturn(createdVolume).when(volumeApiServiceImpl).createVolumeFromSnapshot(volumeVoMock, 9L, 5L);
+        Mockito.doThrow(new CloudRuntimeException("job-7 was cancelled")).when(volumeApiServiceImpl).attachVolumeToVM(Mockito.eq(5L), Mockito.eq(volumeMockId), Mockito.any(), Mockito.eq(false), Mockito.eq(false));
+        Mockito.doReturn(true).when(volumeApiServiceImpl).isCurrentJobCancelled();
+        Mockito.doNothing().when(volumeApiServiceImpl).expungeCancelledVolume(volumeMockId, true);
+
+        try {
+            volumeApiServiceImpl.createVolume(volumeMockId, 5L, 9L, null, true);
+            Assert.fail("The failed creation was not reported");
+        } catch (CloudRuntimeException expected) {
+        }
+
+        Mockito.verify(volumeInfo).stateTransit(Volume.Event.DestroyRequested);
+        Mockito.verify(volumeApiServiceImpl).expungeCancelledVolume(volumeMockId, true);
+    }
+
+    @Test
+    public void expungeCancelledVolumeClosesTheUsageRecordBeforeRemovingTheVolume() throws Exception {
+        VolumeInfo volumeInfo = Mockito.mock(VolumeInfo.class);
+        Mockito.doReturn(Volume.State.Destroy).when(volumeInfo).getState();
+        Mockito.doReturn(volumeInfo).when(volumeDataFactoryMock).getVolume(volumeMockId);
+        AsyncCallFuture<VolumeApiResult> future = new AsyncCallFuture<>();
+        future.complete(new VolumeApiResult(volumeInfo));
+        Mockito.doReturn(future).when(volumeServiceMock).expungeVolumeAsync(volumeInfo);
+
+        volumeApiServiceImpl.expungeCancelledVolume(volumeMockId, true);
+
+        Mockito.verify(volumeInfo).stateTransit(Volume.Event.OperationSucceeded);
+        Mockito.verify(volumeServiceMock).expungeVolumeAsync(volumeInfo);
+    }
+
+    @Test
+    public void testExpungeCancelledVolumeWithoutAUsageRecordPublishesNoDelete() throws Exception {
+        VolumeInfo volumeInfo = Mockito.mock(VolumeInfo.class);
+        Mockito.doReturn(volumeInfo).when(volumeDataFactoryMock).getVolume(volumeMockId);
+        AsyncCallFuture<VolumeApiResult> future = new AsyncCallFuture<>();
+        future.complete(new VolumeApiResult(volumeInfo));
+        Mockito.doReturn(future).when(volumeServiceMock).expungeVolumeAsync(volumeInfo);
+
+        volumeApiServiceImpl.expungeCancelledVolume(volumeMockId, false);
+
+        Mockito.verify(volumeInfo, Mockito.never()).stateTransit(Mockito.any());
+        Mockito.verify(volumeServiceMock).expungeVolumeAsync(volumeInfo);
+    }
+
+    @Test
+    public void createVolumeLeavesAFailedVolumeToTheStorageCleanupWhenNotCancelled() throws Exception {
+        VolumeInfo volumeInfo = Mockito.mock(VolumeInfo.class);
+        Mockito.doReturn(volumeVoMock).when(volumeDaoMock).findById(volumeMockId);
+        Mockito.doReturn(volumeInfo).when(volumeDataFactoryMock).getVolume(volumeMockId);
+        Mockito.doThrow(new CloudRuntimeException("no space")).when(volumeApiServiceImpl).createVolumeFromSnapshot(volumeVoMock, 9L, null);
+        Mockito.doReturn(false).when(volumeApiServiceImpl).isCurrentJobCancelled();
+
+        try {
+            volumeApiServiceImpl.createVolume(volumeMockId, null, 9L, null, true);
+            Assert.fail("The failed creation was not reported");
+        } catch (CloudRuntimeException expected) {
+        }
+
+        Mockito.verify(volumeInfo).stateTransit(Volume.Event.DestroyRequested);
+        Mockito.verify(volumeApiServiceImpl, Mockito.never()).expungeCancelledVolume(Mockito.anyLong(), Mockito.anyBoolean());
     }
 
     @Test
@@ -3030,127 +3142,6 @@ public class VolumeApiServiceImplTest {
         }
     }
 
-    /**
-     * Sets up a detach of volume 100 from the stopped VM (id 2) that setUp() returns for any VM lookup. The stubs cover
-     * the whole detach path so that, without the stale-detach guard, the tests fail on their assertions rather than
-     * on a missing mock.
-     */
-    private VolumeVO mockVolumeForDetachFromStoppedVm(Long attachedVmId) {
-        VolumeVO volume = Mockito.mock(VolumeVO.class);
-        lenient().doReturn(100L).when(volume).getId();
-        Mockito.doReturn(attachedVmId).when(volume).getInstanceId();
-        lenient().doReturn(null).when(volume).getPoolId();
-        Mockito.doReturn(volume).when(volumeDaoMock).findById(100L);
-        lenient().when(virtualMachineManager.findClusterAndHostIdForVm(anyLong())).thenReturn(new Pair<>(null, null));
-        return volume;
-    }
-
-    private void verifyDetachUsageEvent(MockedStatic<UsageEventUtils> usageEventUtilsMocked, VerificationMode mode) {
-        usageEventUtilsMocked.verify(() -> UsageEventUtils.publishUsageEvent(eq(EventTypes.EVENT_VOLUME_DETACH), anyLong(), anyLong(), anyLong(),
-                nullable(String.class), nullable(Long.class), nullable(Long.class), nullable(Long.class), nullable(String.class), nullable(String.class),
-                nullable(Long.class), anyBoolean()), mode);
-    }
-
-    private void verifyStaleDetachSkipped(MockedStatic<UsageEventUtils> usageEventUtilsMocked) throws Exception {
-        Mockito.verify(volumeDaoMock, Mockito.never()).detachVolume(anyLong());
-        Mockito.verify(volumeDaoMock, Mockito.never()).detachVolume(anyLong(), anyLong());
-        Mockito.verify(virtualMachineManager, Mockito.never()).findClusterAndHostIdForVm(anyLong());
-        Mockito.verify(userVmManager, Mockito.never()).collectVmDiskStatistics(any());
-        Mockito.verify(agentManagerMock, Mockito.never()).send(nullable(Long.class), any(Command.class));
-        verifyDetachUsageEvent(usageEventUtilsMocked, Mockito.never());
-    }
-
-    @Test
-    public void detachVolumeViaDestroyVMTestSkipsDetachWhenVolumeAttachedToAnotherVm() throws Exception {
-        VolumeVO volume = mockVolumeForDetachFromStoppedVm(3L);
-
-        try (MockedStatic<UsageEventUtils> usageEventUtilsMocked = Mockito.mockStatic(UsageEventUtils.class)) {
-            Volume result = volumeApiServiceImpl.detachVolumeViaDestroyVM(2L, 100L);
-
-            Assert.assertSame(volume, result);
-            verifyStaleDetachSkipped(usageEventUtilsMocked);
-        }
-    }
-
-    @Test
-    public void detachVolumeViaDestroyVMTestSkipsDetachWhenVolumeAlreadyDetached() throws Exception {
-        VolumeVO volume = mockVolumeForDetachFromStoppedVm(null);
-
-        try (MockedStatic<UsageEventUtils> usageEventUtilsMocked = Mockito.mockStatic(UsageEventUtils.class)) {
-            Volume result = volumeApiServiceImpl.detachVolumeViaDestroyVM(2L, 100L);
-
-            Assert.assertSame(volume, result);
-            verifyStaleDetachSkipped(usageEventUtilsMocked);
-        }
-    }
-
-    @Test
-    public void detachVolumeViaDestroyVMTestClearsAttachmentWhenStillAttachedToVm() {
-        mockVolumeForDetachFromStoppedVm(2L);
-        Mockito.doReturn(true).when(volumeDaoMock).detachVolume(100L, 2L);
-
-        try (MockedStatic<UsageEventUtils> usageEventUtilsMocked = Mockito.mockStatic(UsageEventUtils.class)) {
-            volumeApiServiceImpl.detachVolumeViaDestroyVM(2L, 100L);
-
-            Mockito.verify(volumeDaoMock).detachVolume(100L, 2L);
-            Mockito.verify(volumeDaoMock, Mockito.never()).detachVolume(anyLong());
-            verifyDetachUsageEvent(usageEventUtilsMocked, Mockito.times(1));
-        }
-    }
-
-    @Test
-    public void detachVolumeViaDestroyVMTestKeepsAttachmentWhenReattachedDuringDetach() {
-        mockVolumeForDetachFromStoppedVm(2L);
-        Mockito.doReturn(false).when(volumeDaoMock).detachVolume(100L, 2L);
-
-        try (MockedStatic<UsageEventUtils> usageEventUtilsMocked = Mockito.mockStatic(UsageEventUtils.class)) {
-            volumeApiServiceImpl.detachVolumeViaDestroyVM(2L, 100L);
-
-            Mockito.verify(volumeDaoMock).detachVolume(100L, 2L);
-            Mockito.verify(volumeDaoMock, Mockito.never()).detachVolume(anyLong());
-            verifyDetachUsageEvent(usageEventUtilsMocked, Mockito.never());
-        }
-    }
-
-    /**
-     * The race this guard exists for only happens on the path that talks to the host: the attachment row is not
-     * cleared until after the agent round-trip returns, and a newer attach can land inside that window. The other
-     * tests here run against a stopped VM, so they never enter that branch. This one forces it.
-     */
-    @Test
-    public void detachVolumeViaDestroyVMTestKeepsAttachmentWhenReattachedDuringTheAgentRoundTrip() throws Exception {
-        VolumeVO volume = mockVolumeForDetachFromStoppedVm(2L);
-        Mockito.doReturn(1L).when(volume).getPoolId();
-
-        StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
-        Mockito.doReturn(pool).when(primaryDataStoreDaoMock).findByIdIncludingRemoved(1L);
-        Mockito.doReturn(pool).when(primaryDataStoreDaoMock).findById(1L);
-        Mockito.doReturn(true).when(volumeApiServiceImpl).isSendCommandForVmVolumeAttachDetach(nullable(HostVO.class), Mockito.eq(pool));
-
-        VolumeInfo volumeInfo = Mockito.mock(VolumeInfo.class);
-        Mockito.doReturn(Mockito.mock(VolumeObjectTO.class)).when(volumeInfo).getTO();
-        Mockito.doReturn(volumeInfo).when(volumeDataFactoryMock).getVolume(100L);
-        Mockito.doReturn(new Pair<List<String>, Set<String>>(new ArrayList<>(), new HashSet<>()))
-                .when(volumeOrchestrationService).getVolumeCheckpointPathsAndImageStoreUrls(Mockito.eq(100L), nullable(HypervisorType.class));
-
-        Answer answer = Mockito.mock(Answer.class);
-        Mockito.doReturn(true).when(answer).getResult();
-        Mockito.doReturn(answer).when(agentManagerMock).send(nullable(Long.class), any(Command.class));
-
-        // the volume moved to another VM while the host was being asked to unplug it
-        Mockito.doReturn(false).when(volumeDaoMock).detachVolume(100L, 2L);
-
-        try (MockedStatic<UsageEventUtils> usageEventUtilsMocked = Mockito.mockStatic(UsageEventUtils.class)) {
-            volumeApiServiceImpl.detachVolumeViaDestroyVM(2L, 100L);
-
-            // the round-trip really happened - otherwise this test proves nothing the others do not
-            Mockito.verify(agentManagerMock).send(nullable(Long.class), any(Command.class));
-            Mockito.verify(volumeDaoMock).detachVolume(100L, 2L);
-            Mockito.verify(volumeDaoMock, Mockito.never()).detachVolume(anyLong());
-            verifyDetachUsageEvent(usageEventUtilsMocked, Mockito.never());
-        }
-    }
-
     private StoragePoolVO poolOfType(long id, Storage.StoragePoolType type) {
         StoragePoolVO pool = mock(StoragePoolVO.class);
         lenient().when(pool.getId()).thenReturn(id);
@@ -3318,5 +3309,161 @@ public class VolumeApiServiceImplTest {
 
         Assert.assertEquals(new HashSet<>(Arrays.asList(3L, 4L)), volumeApiServiceImpl.getReservedDeviceIds(vm, false));
         Assert.assertEquals(new HashSet<>(Arrays.asList(3L, 4L, 5L)), volumeApiServiceImpl.getReservedDeviceIds(vm, true));
+    }
+
+    @Test
+    public void checkKvmLiveMigrationFromManagedPoolRejectsMovingOffManagedPool() {
+        VolumeVO vol = Mockito.mock(VolumeVO.class);
+        Mockito.when(vol.getName()).thenReturn("DATA-24");
+        StoragePoolVO src = Mockito.mock(StoragePoolVO.class);
+        Mockito.when(src.isManaged()).thenReturn(true);
+        Mockito.when(src.getId()).thenReturn(5L);
+        Mockito.when(src.getName()).thenReturn("pure-fc-neg");
+        try {
+            volumeApiServiceImpl.checkKvmLiveMigrationFromManagedPool(vol, src, 3L);
+            Assert.fail("expected the migration to be rejected");
+        } catch (InvalidParameterValueException e) {
+            Assert.assertTrue(e.getMessage().contains("Detach the volume or stop the VM"));
+            Assert.assertFalse(e.getMessage().contains("migrateVirtualMachineWithVolumes"));
+        }
+    }
+
+    @Test
+    public void checkKvmLiveMigrationFromManagedPoolIgnoresUnmanagedPool() {
+        StoragePoolVO src = Mockito.mock(StoragePoolVO.class);
+        Mockito.when(src.isManaged()).thenReturn(false);
+        volumeApiServiceImpl.checkKvmLiveMigrationFromManagedPool(Mockito.mock(VolumeVO.class), src, 3L);
+    }
+
+    @Test
+    public void testSnapshotCancelledBeforeItsWorkRanIsRemoved() {
+        Mockito.doReturn(true).when(volumeApiServiceImpl).isCurrentJobCancelled();
+        volumeApiServiceImpl.removeSnapshotIfCancelledBeforeItRan(21L);
+        Mockito.verify(snapshotManagerMock).removeAllocatedSnapshot(21L);
+
+        Mockito.doReturn(false).when(volumeApiServiceImpl).isCurrentJobCancelled();
+        volumeApiServiceImpl.removeSnapshotIfCancelledBeforeItRan(22L);
+        Mockito.verify(snapshotManagerMock, Mockito.never()).removeAllocatedSnapshot(22L);
+    }
+
+    /**
+     * Sets up a detach of volume 100 from the stopped VM (id 2) that setUp() returns for any VM lookup. The stubs cover
+     * the whole detach path so that, without the stale-detach guard, the tests fail on their assertions rather than
+     * on a missing mock.
+     */
+    private VolumeVO mockVolumeForDetachFromStoppedVm(Long attachedVmId) {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        lenient().doReturn(100L).when(volume).getId();
+        Mockito.doReturn(attachedVmId).when(volume).getInstanceId();
+        lenient().doReturn(null).when(volume).getPoolId();
+        Mockito.doReturn(volume).when(volumeDaoMock).findById(100L);
+        lenient().when(virtualMachineManager.findClusterAndHostIdForVm(anyLong())).thenReturn(new Pair<>(null, null));
+        return volume;
+    }
+
+    private void verifyDetachUsageEvent(MockedStatic<UsageEventUtils> usageEventUtilsMocked, VerificationMode mode) {
+        usageEventUtilsMocked.verify(() -> UsageEventUtils.publishUsageEvent(eq(EventTypes.EVENT_VOLUME_DETACH), anyLong(), anyLong(), anyLong(),
+                nullable(String.class), nullable(Long.class), nullable(Long.class), nullable(Long.class), nullable(String.class), nullable(String.class),
+                nullable(Long.class), anyBoolean()), mode);
+    }
+
+    private void verifyStaleDetachSkipped(MockedStatic<UsageEventUtils> usageEventUtilsMocked) throws Exception {
+        Mockito.verify(volumeDaoMock, Mockito.never()).detachVolume(anyLong());
+        Mockito.verify(volumeDaoMock, Mockito.never()).detachVolume(anyLong(), anyLong());
+        Mockito.verify(virtualMachineManager, Mockito.never()).findClusterAndHostIdForVm(anyLong());
+        Mockito.verify(userVmManager, Mockito.never()).collectVmDiskStatistics(any());
+        Mockito.verify(agentManagerMock, Mockito.never()).send(nullable(Long.class), any(Command.class));
+        verifyDetachUsageEvent(usageEventUtilsMocked, Mockito.never());
+    }
+
+    @Test
+    public void detachVolumeViaDestroyVMTestSkipsDetachWhenVolumeAttachedToAnotherVm() throws Exception {
+        VolumeVO volume = mockVolumeForDetachFromStoppedVm(3L);
+
+        try (MockedStatic<UsageEventUtils> usageEventUtilsMocked = Mockito.mockStatic(UsageEventUtils.class)) {
+            Volume result = volumeApiServiceImpl.detachVolumeViaDestroyVM(2L, 100L);
+
+            Assert.assertSame(volume, result);
+            verifyStaleDetachSkipped(usageEventUtilsMocked);
+        }
+    }
+
+    @Test
+    public void detachVolumeViaDestroyVMTestSkipsDetachWhenVolumeAlreadyDetached() throws Exception {
+        VolumeVO volume = mockVolumeForDetachFromStoppedVm(null);
+
+        try (MockedStatic<UsageEventUtils> usageEventUtilsMocked = Mockito.mockStatic(UsageEventUtils.class)) {
+            Volume result = volumeApiServiceImpl.detachVolumeViaDestroyVM(2L, 100L);
+
+            Assert.assertSame(volume, result);
+            verifyStaleDetachSkipped(usageEventUtilsMocked);
+        }
+    }
+
+    @Test
+    public void detachVolumeViaDestroyVMTestClearsAttachmentWhenStillAttachedToVm() {
+        mockVolumeForDetachFromStoppedVm(2L);
+        Mockito.doReturn(true).when(volumeDaoMock).detachVolume(100L, 2L);
+
+        try (MockedStatic<UsageEventUtils> usageEventUtilsMocked = Mockito.mockStatic(UsageEventUtils.class)) {
+            volumeApiServiceImpl.detachVolumeViaDestroyVM(2L, 100L);
+
+            Mockito.verify(volumeDaoMock).detachVolume(100L, 2L);
+            Mockito.verify(volumeDaoMock, Mockito.never()).detachVolume(anyLong());
+            verifyDetachUsageEvent(usageEventUtilsMocked, Mockito.times(1));
+        }
+    }
+
+    @Test
+    public void detachVolumeViaDestroyVMTestKeepsAttachmentWhenReattachedDuringDetach() {
+        mockVolumeForDetachFromStoppedVm(2L);
+        Mockito.doReturn(false).when(volumeDaoMock).detachVolume(100L, 2L);
+
+        try (MockedStatic<UsageEventUtils> usageEventUtilsMocked = Mockito.mockStatic(UsageEventUtils.class)) {
+            volumeApiServiceImpl.detachVolumeViaDestroyVM(2L, 100L);
+
+            Mockito.verify(volumeDaoMock).detachVolume(100L, 2L);
+            Mockito.verify(volumeDaoMock, Mockito.never()).detachVolume(anyLong());
+            verifyDetachUsageEvent(usageEventUtilsMocked, Mockito.never());
+        }
+    }
+
+    /**
+     * The race this guard exists for only happens on the path that talks to the host: the attachment row is not
+     * cleared until after the agent round-trip returns, and a newer attach can land inside that window. The other
+     * tests here run against a stopped VM, so they never enter that branch. This one forces it.
+     */
+    @Test
+    public void detachVolumeViaDestroyVMTestKeepsAttachmentWhenReattachedDuringTheAgentRoundTrip() throws Exception {
+        VolumeVO volume = mockVolumeForDetachFromStoppedVm(2L);
+        Mockito.doReturn(1L).when(volume).getPoolId();
+
+        StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
+        Mockito.doReturn(pool).when(primaryDataStoreDaoMock).findByIdIncludingRemoved(1L);
+        Mockito.doReturn(pool).when(primaryDataStoreDaoMock).findById(1L);
+        Mockito.doReturn(true).when(volumeApiServiceImpl).isSendCommandForVmVolumeAttachDetach(nullable(HostVO.class), Mockito.eq(pool));
+
+        VolumeInfo volumeInfo = Mockito.mock(VolumeInfo.class);
+        Mockito.doReturn(Mockito.mock(VolumeObjectTO.class)).when(volumeInfo).getTO();
+        Mockito.doReturn(volumeInfo).when(volumeDataFactoryMock).getVolume(100L);
+        Mockito.doReturn(new Pair<List<String>, Set<String>>(new ArrayList<>(), new HashSet<>()))
+                .when(volumeOrchestrationService).getVolumeCheckpointPathsAndImageStoreUrls(Mockito.eq(100L), nullable(HypervisorType.class));
+
+        Answer answer = Mockito.mock(Answer.class);
+        Mockito.doReturn(true).when(answer).getResult();
+        Mockito.doReturn(answer).when(agentManagerMock).send(nullable(Long.class), any(Command.class));
+
+        // the volume moved to another VM while the host was being asked to unplug it
+        Mockito.doReturn(false).when(volumeDaoMock).detachVolume(100L, 2L);
+
+        try (MockedStatic<UsageEventUtils> usageEventUtilsMocked = Mockito.mockStatic(UsageEventUtils.class)) {
+            volumeApiServiceImpl.detachVolumeViaDestroyVM(2L, 100L);
+
+            // the round-trip really happened - otherwise this test proves nothing the others do not
+            Mockito.verify(agentManagerMock).send(nullable(Long.class), any(Command.class));
+            Mockito.verify(volumeDaoMock).detachVolume(100L, 2L);
+            Mockito.verify(volumeDaoMock, Mockito.never()).detachVolume(anyLong());
+            verifyDetachUsageEvent(usageEventUtilsMocked, Mockito.never());
+        }
     }
 }

@@ -36,11 +36,15 @@ import org.mockito.ArgumentCaptor;
 import org.apache.cloudstack.storage.to.PrimaryDataStoreTO;
 import org.apache.cloudstack.storage.command.CopyCommand;
 import org.apache.cloudstack.storage.command.CopyCmdAnswer;
+import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.to.NfsTO;
+import com.cloud.storage.StorageLayer;
 import com.cloud.storage.template.TemplateConstants;
 import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.script.Script;
 import org.apache.cloudstack.storage.to.SnapshotObjectTO;
+import org.apache.cloudstack.storage.to.TemplateObjectTO;
 import org.apache.cloudstack.storage.to.VolumeObjectTO;
 import org.apache.cloudstack.utils.qemu.QemuImageOptions;
 import org.apache.cloudstack.utils.qemu.QemuImg;
@@ -59,6 +63,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.mockito.Spy;
@@ -67,6 +72,7 @@ import org.mockito.junit.MockitoJUnitRunner;
 import javax.naming.ConfigurationException;
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -604,8 +610,15 @@ public class KVMStorageProcessorTest {
 
             Assert.assertEquals(Long.valueOf(SNAPSHOT_SIZE), result);
             Mockito.verify(rbdImageMock, Mockito.times(1)).snapCreate(SNAPSHOT_NAME);
-            Mockito.verify(rbd.constructed().get(0)).close(rbdImageMock);
-            Mockito.verify(radosMock).ioCtxDestroy(ioCtxMock);
+
+            /*
+             * Order matters: Rados.shutDown() releases the native cluster handle, so destroying the IO
+             * context after it would be a use after free.
+             */
+            InOrder unwind = Mockito.inOrder(rbd.constructed().get(0), radosMock);
+            unwind.verify(rbd.constructed().get(0)).close(rbdImageMock);
+            unwind.verify(radosMock).ioCtxDestroy(ioCtxMock);
+            unwind.verify(radosMock).shutDown();
         }
     }
 
@@ -631,6 +644,74 @@ public class KVMStorageProcessorTest {
             Assert.assertNull(result);
             Mockito.verify(rbd.constructed().get(0)).close(rbdImageMock);
             Mockito.verify(radosMock).ioCtxDestroy(ioCtxMock);
+            Mockito.verify(radosMock).shutDown();
+        }
+    }
+
+    /**
+     * The cluster handle is only released from Rados.finalize() otherwise, so a path that opens one and
+     * fails has to shut it down itself rather than leave it for the garbage collector.
+     */
+    @Test
+    public void takeRbdVolumeSnapshotOfStoppedVmTestReleasesClusterHandleWhenOpenFails() throws Exception {
+        Rados radosMock = Mockito.mock(Rados.class);
+        IoCTX ioCtxMock = Mockito.mock(IoCTX.class);
+        KVMPhysicalDisk diskMock = prepareRbdSnapshotMocks(radosMock, ioCtxMock);
+        Mockito.doReturn(radosMock).when(storageProcessorSpy).radosConnect(kvmStoragePoolMock);
+
+        try (MockedConstruction<Rbd> rbd = Mockito.mockConstruction(Rbd.class, ((mock, context) ->
+                Mockito.doThrow(new RbdException("Failed to open image")).when(mock).open(RBD_IMAGE_NAME)))) {
+
+            Long result = storageProcessorSpy.takeRbdVolumeSnapshotOfStoppedVm(kvmStoragePoolMock, diskMock, SNAPSHOT_NAME);
+
+            Assert.assertNull(result);
+            Mockito.verify(radosMock).ioCtxDestroy(ioCtxMock);
+            Mockito.verify(radosMock).shutDown();
+        }
+    }
+
+    @Test
+    public void createTemplateFromVolumeOnRbdMasksCephKeyInAnswer() throws Exception {
+        String cephKey = "AQBfake+key/ForUnitTests0000000000000000==";
+        CopyCommand cmd = Mockito.mock(CopyCommand.class);
+        VolumeObjectTO volume = Mockito.mock(VolumeObjectTO.class);
+        PrimaryDataStoreTO primaryStore = Mockito.mock(PrimaryDataStoreTO.class);
+        TemplateObjectTO template = Mockito.mock(TemplateObjectTO.class);
+        NfsTO nfsStore = Mockito.mock(NfsTO.class);
+        KVMStoragePool secondaryPool = Mockito.mock(KVMStoragePool.class);
+        KVMStoragePool rbdPool = Mockito.mock(KVMStoragePool.class);
+        KVMPhysicalDisk disk = Mockito.mock(KVMPhysicalDisk.class);
+
+        Mockito.when(cmd.getSrcTO()).thenReturn(volume);
+        Mockito.when(cmd.getDestTO()).thenReturn(template);
+        Mockito.when(template.getDataStore()).thenReturn(nfsStore);
+        Mockito.when(template.getPath()).thenReturn("template/tmpl/2/201");
+        Mockito.when(volume.getDataStore()).thenReturn(primaryStore);
+        Mockito.when(volume.getPath()).thenReturn("vol-1");
+        Mockito.when(primaryStore.getPoolType()).thenReturn(StoragePoolType.RBD);
+        Mockito.when(primaryStore.getUuid()).thenReturn("pool-uuid");
+        Mockito.when(nfsStore.getUrl()).thenReturn("nfs://secondary/export");
+        Mockito.when(storagePoolManager.getStoragePoolByURI("nfs://secondary/export")).thenReturn(secondaryPool);
+        Mockito.when(storagePoolManager.getStoragePool(StoragePoolType.RBD, "pool-uuid")).thenReturn(rbdPool);
+        Mockito.when(storagePoolManager.getPhysicalDisk(StoragePoolType.RBD, "pool-uuid", "vol-1")).thenReturn(disk);
+        Mockito.when(secondaryPool.getLocalPath()).thenReturn("/mnt/secondary");
+        Mockito.when(disk.getPath()).thenReturn("cloudstack/vol-1");
+        Mockito.when(rbdPool.getType()).thenReturn(StoragePoolType.RBD);
+        Mockito.when(rbdPool.getSourceHost()).thenReturn("10.0.0.1");
+        Mockito.when(rbdPool.getAuthUserName()).thenReturn("cloudstack");
+        Mockito.when(rbdPool.getAuthSecret()).thenReturn(cephKey);
+        Field storageLayerField = KVMStorageProcessor.class.getDeclaredField("storageLayer");
+        storageLayerField.setAccessible(true);
+        storageLayerField.set(storageProcessor, Mockito.mock(StorageLayer.class));
+
+        try (MockedConstruction<QemuImg> ignored = Mockito.mockConstruction(QemuImg.class, (mock, context) ->
+                Mockito.doThrow(new QemuImgException("convert failed")).when(mock).convert(Mockito.any(QemuImgFile.class), Mockito.any(QemuImgFile.class)))) {
+            Answer answer = storageProcessor.createTemplateFromVolume(cmd);
+
+            Assert.assertFalse(answer.getResult());
+            Assert.assertTrue(answer.getDetails().contains("rbd:cloudstack/vol-1:"));
+            Assert.assertTrue(answer.getDetails().contains(":key=******:"));
+            Assert.assertFalse(answer.getDetails().contains(cephKey));
         }
     }
 

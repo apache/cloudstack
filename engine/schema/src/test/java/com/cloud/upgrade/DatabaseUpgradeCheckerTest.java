@@ -52,6 +52,7 @@ import com.cloud.upgrade.dao.Upgrade41610to41700;
 import com.cloud.upgrade.dao.Upgrade42020to42030;
 import com.cloud.upgrade.dao.Upgrade42030to42040;
 import com.cloud.upgrade.dao.Upgrade42040to42100;
+import com.cloud.upgrade.dao.Upgrade42210to42300;
 import com.cloud.upgrade.dao.Upgrade42300to2400;
 import com.cloud.upgrade.dao.Upgrade452to453;
 import com.cloud.upgrade.dao.Upgrade453to460;
@@ -449,6 +450,42 @@ public class DatabaseUpgradeCheckerTest {
 
         assertArrayEquals(new String[]{"4.23.0.0", "24.0.0"}, upgrades[0].getUpgradableVersionRange());
         assertEquals(currentVersion.toString(), upgrades[0].getUpgradedVersion());
+    }
+
+    private void assertUpgradePathFrom422xTo2400(final String fromVersion) {
+        final CloudStackVersion dbVersion = CloudStackVersion.parse(fromVersion);
+        assertNotNull(dbVersion);
+
+        final CloudStackVersion currentVersion = CloudStackVersion.parse("24.0.0");
+        assertNotNull(currentVersion);
+
+        final DatabaseUpgradeChecker checker = new DatabaseUpgradeChecker();
+        final DbUpgrade[] upgrades = checker.calculateUpgradePath(dbVersion, currentVersion);
+
+        assertNotNull(upgrades);
+        assertEquals(2, upgrades.length);
+        assertTrue(upgrades[0] instanceof Upgrade42210to42300);
+        assertTrue(upgrades[1] instanceof Upgrade42300to2400);
+
+        assertEquals("4.23.0.0", upgrades[0].getUpgradedVersion());
+        assertEquals(currentVersion.toString(), upgrades[1].getUpgradedVersion());
+    }
+
+    @Test
+    public void testCalculateUpgradePath42210to2400() {
+        // 4.22.1.0 and 4.22.2.0 both register Upgrade42210to42300; it must run only once
+        assertUpgradePathFrom422xTo2400("4.22.1.0");
+    }
+
+    @Test
+    public void testCalculateUpgradePath42220to2400() {
+        assertUpgradePathFrom422xTo2400("4.22.2.0");
+    }
+
+    @Test
+    public void testCalculateUpgradePath42230to2400() {
+        // 4.22.3.0 is not registered, so the path is derived from the nearest earlier version (4.22.2.0)
+        assertUpgradePathFrom422xTo2400("4.22.3.0");
     }
 
     @Test

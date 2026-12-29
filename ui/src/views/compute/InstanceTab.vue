@@ -65,7 +65,7 @@
         <ListResourceTable
           apiName="listVMSnapshot"
           :resource="dataResource"
-          :params="{virtualmachineid: dataResource.id}"
+          :params="{virtualmachineid: dataResource.id, projectid: dataResource.projectid}"
           :columns="['displayname', 'state', 'type', 'created']"
           :routerlinks="(record) => { return { displayname: '/vmsnapshot/' + record.id } }"/>
       </a-tab-pane>
@@ -73,7 +73,7 @@
         <ListResourceTable
           apiName="listBackups"
           :resource="resource"
-          :params="{virtualmachineid: dataResource.id}"
+          :params="{virtualmachineid: dataResource.id, projectid: dataResource.projectid}"
           :columns="dataResource.backupprovider === 'kboss'
             ? ['name', 'status', 'compressionstatus', 'validationstatus', 'size', 'virtualsize', 'type', 'intervaltype', 'created']
             : ['name', 'status', 'size', 'virtualsize', 'type', 'intervaltype', 'created']"
@@ -113,6 +113,9 @@
       <a-tab-pane :tab="$t('label.events')" key="events" v-if="'listEvents' in $store.getters.apis">
         <events-tab :resource="dataResource" resourceType="VirtualMachine" :loading="loading" />
       </a-tab-pane>
+      <a-tab-pane :tab="$t('label.jobs')" key="jobs" v-if="'listAsyncJobs' in $store.getters.apis">
+        <async-jobs-tab :resource="dataResource" resourceType="VirtualMachine" :loading="loading" />
+      </a-tab-pane>
       <a-tab-pane :tab="$t('label.annotations')" key="comments" v-if="'listAnnotations' in $store.getters.apis">
         <AnnotationsTab
           :resource="vm"
@@ -130,6 +133,7 @@
       @cancel="closeModals">
       <security-group-selection
         :zoneId="this.vm.zoneid"
+        :projectId="this.vm.projectid"
         :value="securitygroupids"
         :loading="false"
         :preFillContent="dataPreFill"
@@ -157,6 +161,7 @@ import ResourceLayout from '@/layouts/ResourceLayout'
 import DetailsTab from '@/components/view/DetailsTab'
 import StatsTab from '@/components/view/StatsTab'
 import EventsTab from '@/components/view/EventsTab'
+import AsyncJobsTab from '@/views/infra/AsyncJobsTab'
 import DetailSettings from '@/components/view/DetailSettings'
 import CreateVolume from '@/views/storage/CreateVolume'
 import NicsTab from '@/views/network/NicsTab'
@@ -177,6 +182,7 @@ export default {
     DetailsTab,
     StatsTab,
     EventsTab,
+    AsyncJobsTab,
     DetailSettings,
     CreateVolume,
     NicsTab,

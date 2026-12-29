@@ -524,4 +524,19 @@ public class LibvirtTakeBackupCommandWrapperTest {
         Assert.assertTrue("the guest is not touched: " + calls, calls.isEmpty());
         Assert.assertTrue("the state file of the running backup is kept", stateFile.exists());
     }
+
+    @Test
+    public void executeMasksCephKeyInFailureOutput() {
+        String cephKey = "AQBfake+key/ForUnitTests0000000000000000==";
+        try (MockedStatic<Script> scriptMock = mockStatic(Script.class)) {
+            scriptMock.when(() -> Script.executePipedCommands(anyList(), anyLong())).thenReturn(new Pair<>(1,
+                    "qemu-img convert failed for rbd:cloudstack/vol-1:id=cloudstack:key=" + cephKey + ":rbd_default_format=2 error"));
+
+            BackupAnswer answer = (BackupAnswer) wrapper.execute(command, libvirtComputingResource);
+
+            Assert.assertFalse(answer.getResult());
+            Assert.assertEquals("qemu-img convert failed for rbd:cloudstack/vol-1:id=cloudstack:key=******:rbd_default_format=2 error",
+                    answer.getDetails());
+        }
+    }
 }

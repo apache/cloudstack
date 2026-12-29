@@ -14,15 +14,23 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+package org.apache.cloudstack.storage.datastore.lifecycle;
 
-import resourceAlerts from '@/config/section/infra/resourceAlertRules'
+import java.net.URL;
 
-export default {
-  name: 'monitoring',
-  title: 'label.monitoring',
-  icon: 'BarChartOutlined',
-  permission: ['listResourceAlertRules'],
-  children: [
-    resourceAlerts
-  ]
+import org.junit.Assert;
+import org.junit.Test;
+
+public class AdaptiveDataStoreLifeCycleImplTest {
+
+    @Test
+    public void getPortUsesSchemeDefaultWhenUrlHasNoPort() throws Exception {
+        Assert.assertEquals(443, AdaptiveDataStoreLifeCycleImpl.getPort(new URL("https://array/api?pod=p1")));
+        Assert.assertEquals(80, AdaptiveDataStoreLifeCycleImpl.getPort(new URL("http://array/api?pod=p1")));
+    }
+
+    @Test
+    public void getPortKeepsExplicitPort() throws Exception {
+        Assert.assertEquals(8443, AdaptiveDataStoreLifeCycleImpl.getPort(new URL("https://array:8443/api?pod=p1")));
+    }
 }
