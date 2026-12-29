@@ -1741,7 +1741,8 @@ public class VolumeApiServiceImplTest {
         PrimaryDataStore storagePool = Mockito.mock(PrimaryDataStore.class);
         Mockito.when(storagePool.getClusterId()).thenReturn(null);
         Mockito.when(storagePool.getHypervisor()).thenReturn(HypervisorType.KVM);
-        Mockito.when(volumeOrchestrationService.getSupportedImageFormatForCluster(HypervisorType.KVM)).thenReturn(Storage.ImageFormat.QCOW2);
+        Mockito.when(storagePool.getPoolType()).thenReturn(Storage.StoragePoolType.PowerFlex);
+        Mockito.when(volumeOrchestrationService.getSupportedImageFormatForCluster(HypervisorType.KVM, Storage.StoragePoolType.PowerFlex)).thenReturn(Storage.ImageFormat.QCOW2);
 
         VolumeVO volume = prepareCreateVolumeOnStoragePool(storagePool, null);
 
@@ -1760,13 +1761,28 @@ public class VolumeApiServiceImplTest {
         ClusterVO cluster = Mockito.mock(ClusterVO.class);
         Mockito.when(cluster.getHypervisorType()).thenReturn(HypervisorType.VMware);
         Mockito.when(clusterDao.findById(3L)).thenReturn(cluster);
-        Mockito.when(volumeOrchestrationService.getSupportedImageFormatForCluster(HypervisorType.VMware)).thenReturn(Storage.ImageFormat.OVA);
+        Mockito.when(storagePool.getPoolType()).thenReturn(Storage.StoragePoolType.NetworkFilesystem);
+        Mockito.when(volumeOrchestrationService.getSupportedImageFormatForCluster(HypervisorType.VMware, Storage.StoragePoolType.NetworkFilesystem)).thenReturn(Storage.ImageFormat.OVA);
 
         VolumeVO volume = prepareCreateVolumeOnStoragePool(storagePool, null);
 
         Mockito.verify(volume).setFormat(Storage.ImageFormat.OVA);
         Mockito.verify(volumeDaoMock).update(1L, volume);
-        Mockito.verify(volumeOrchestrationService, Mockito.never()).getSupportedImageFormatForCluster(HypervisorType.KVM);
+        Mockito.verify(volumeOrchestrationService, Mockito.never()).getSupportedImageFormatForCluster(Mockito.eq(HypervisorType.KVM), any());
+    }
+
+    @Test
+    public void testCreateVolumeOnRbdStoragePoolSetsRawFormat() throws Exception {
+        PrimaryDataStore storagePool = Mockito.mock(PrimaryDataStore.class);
+        Mockito.when(storagePool.getClusterId()).thenReturn(null);
+        Mockito.when(storagePool.getHypervisor()).thenReturn(HypervisorType.KVM);
+        Mockito.when(storagePool.getPoolType()).thenReturn(Storage.StoragePoolType.RBD);
+        Mockito.when(volumeOrchestrationService.getSupportedImageFormatForCluster(HypervisorType.KVM, Storage.StoragePoolType.RBD)).thenReturn(Storage.ImageFormat.RAW);
+
+        VolumeVO volume = prepareCreateVolumeOnStoragePool(storagePool, null);
+
+        Mockito.verify(volume).setFormat(Storage.ImageFormat.RAW);
+        Mockito.verify(volumeDaoMock).update(1L, volume);
     }
 
     @Test
@@ -1777,7 +1793,7 @@ public class VolumeApiServiceImplTest {
 
         Mockito.verify(volume, Mockito.never()).setFormat(any());
         Mockito.verify(volumeDaoMock, Mockito.never()).update(Mockito.anyLong(), any());
-        Mockito.verify(volumeOrchestrationService, Mockito.never()).getSupportedImageFormatForCluster(any());
+        Mockito.verify(volumeOrchestrationService, Mockito.never()).getSupportedImageFormatForCluster(any(), any());
         Mockito.verify(volumeServiceMock).createVolumeAsync(any(), any());
     }
 

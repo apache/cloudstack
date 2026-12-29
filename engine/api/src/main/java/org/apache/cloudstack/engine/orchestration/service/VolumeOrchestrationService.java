@@ -131,6 +131,8 @@ public interface VolumeOrchestrationService {
 
     Storage.ImageFormat getSupportedImageFormatForCluster(HypervisorType hypervisorType);
 
+    Storage.ImageFormat getSupportedImageFormatForCluster(HypervisorType hypervisorType, Storage.StoragePoolType poolType);
+
     void release(VirtualMachineProfile profile);
 
     void release(long vmId, long hostId);

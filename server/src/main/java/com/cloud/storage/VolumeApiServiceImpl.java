@@ -1092,7 +1092,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         }
 
         if (volume.getFormat() == null) {
-            ImageFormat format = _volumeMgr.getSupportedImageFormatForCluster(getHypervisorTypeForStoragePool(storagePool));
+            ImageFormat format = _volumeMgr.getSupportedImageFormatForCluster(getHypervisorTypeForStoragePool(storagePool), storagePool.getPoolType());
             if (format != null) {
                 volume.setFormat(format);
                 _volsDao.update(volume.getId(), volume);
