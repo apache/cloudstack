@@ -156,7 +156,9 @@ public class OAuth2AuthManagerImpl extends ManagerBase implements OAuth2AuthMana
         return userOAuth2AuthenticationProvidersMap.get(providerName.toLowerCase());
     }
 
-    // oauth2.plugins is an allow-list: a provider must be named in it to be usable at all.
+    /**
+     * oauth2.plugins is an allow-list: a provider must be named in it to be usable at all.
+     */
     protected boolean isProviderAllowed(String providerName) {
         String allowedPlugins = OAuth2AuthManager.OAuth2Plugins.value();
         warnIfPluginsListHasUnknownNames(allowedPlugins);
