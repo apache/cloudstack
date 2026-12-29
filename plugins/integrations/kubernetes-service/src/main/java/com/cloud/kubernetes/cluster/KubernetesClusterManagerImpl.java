@@ -2484,13 +2484,22 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
 
     /**
      * Moves the cluster to the state of an operation on the cluster itself, which is refused while operations on its
-     * node groups are in progress. The operations on the node groups can not start once the cluster left the Running state
-     * @return whether the state of the cluster was changed
+     * node groups are in progress. The operations on the node groups can not start once the cluster left the Running state.
+     * It is also refused when another operation on the cluster changed its state since this one was validated
      */
-    public boolean startClusterOperation(final KubernetesCluster kubernetesCluster, final KubernetesCluster.Event event) {
-        return executeWithKubernetesClusterLock(kubernetesCluster.getId(), NODE_GROUPS_LOCK, () -> {
+    public void startClusterOperation(final KubernetesCluster kubernetesCluster, final KubernetesCluster.Event event) {
+        executeWithKubernetesClusterLock(kubernetesCluster.getId(), NODE_GROUPS_LOCK, () -> {
             checkNoNodeGroupOperationInProgress(kubernetesCluster);
-            return stateTransitTo(kubernetesCluster.getId(), event);
+            KubernetesCluster.State state = kubernetesClusterDao.findById(kubernetesCluster.getId()).getState();
+            if (KubernetesCluster.Event.DestroyRequested.equals(event) && KubernetesCluster.State.Destroying.equals(state)) {
+                // The deletion of the cluster failed before, it is attempted again
+                return null;
+            }
+            if (!stateTransitTo(kubernetesCluster.getId(), event)) {
+                throw new PermissionDeniedException(String.format("Kubernetes cluster %s is in %s state, wait for the operation in progress to complete",
+                        kubernetesCluster.getName(), state));
+            }
+            return null;
         });
     }
 

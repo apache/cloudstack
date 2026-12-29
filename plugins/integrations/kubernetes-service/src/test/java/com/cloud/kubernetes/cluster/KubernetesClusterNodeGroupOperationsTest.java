@@ -856,6 +856,21 @@ public class KubernetesClusterNodeGroupOperationsTest {
         Assert.assertEquals(KubernetesCluster.State.Scaling, cluster.getState());
     }
 
+    @Test
+    public void testClusterOperationRefusedWhenStateChanged() {
+        Mockito.doReturn(false).when(manager).stateTransitTo(CLUSTER_ID, KubernetesCluster.Event.UpgradeRequested);
+        Mockito.doReturn(false).when(manager).stateTransitTo(CLUSTER_ID, KubernetesCluster.Event.DestroyRequested);
+        cluster.setState(KubernetesCluster.State.Scaling);
+        for (KubernetesCluster.Event event : List.of(KubernetesCluster.Event.UpgradeRequested, KubernetesCluster.Event.DestroyRequested)) {
+            PermissionDeniedException e = Assert.assertThrows(PermissionDeniedException.class, () -> manager.startClusterOperation(cluster, event));
+            Assert.assertTrue(e.getMessage(), e.getMessage().contains("is in Scaling state"));
+        }
+
+        // The deletion can be attempted again after a failure
+        cluster.setState(KubernetesCluster.State.Destroying);
+        manager.startClusterOperation(cluster, KubernetesCluster.Event.DestroyRequested);
+    }
+
     // Responses
 
     @Test
