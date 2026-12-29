@@ -769,14 +769,15 @@
                         <idleTimeout>60000</idleTimeout>
                     </httpConnector>
                     <webXml>${project.build.directory}/classes/META-INF/webapp/WEB-INF/web.xml</webXml>
+                    <contextXml>${basedir}/jetty-context.xml</contextXml>
+                    <webAppSourceDirectory>${project.build.directory}/classes/META-INF/webapp/</webAppSourceDirectory>
                     <webApp>
                         <contextPath>/client</contextPath>
-                        <baseResourceAsString>${project.build.directory}/classes/META-INF/webapp/</baseResourceAsString>
-                        <extraClasspath>${project.build.directory}/conf/;${project.build.directory}/common;${project.build.directory}/utilities/scripts/db/;${project.build.directory}/utilities/scripts/db/db/;${project.build.directory}/cloud-client-ui-${project.version}.jar</extraClasspath>
                         <webInfIncludeJarPattern>.*/cloud.*jar$|.*/classes/.*</webInfIncludeJarPattern>
                     </webApp>
                     <systemProperties>
                         <log4j2.configurationFile>log4j-cloud.xml</log4j2.configurationFile>
+                        <cs.client.target>${project.build.directory}</cs.client.target>
                     </systemProperties>
                 </configuration>
             </plugin>
