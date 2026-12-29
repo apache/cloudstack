@@ -482,25 +482,34 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
      * size also counts the nodes added with addNodesToKubernetesCluster, which scaling never removes.
      */
     public List<KubernetesClusterVmMapVO> getWorkerNodesToRemove() {
+        List<KubernetesClusterVmMapVO> clusterVMs = getKubernetesClusterVMMaps();
         List<KubernetesClusterVmMapVO> workerVMsMap = new ArrayList<>();
         int externalNodes = 0;
-        int controlNodes = 0;
-        for (KubernetesClusterVmMapVO vm : getKubernetesClusterVMMaps()) {
+        for (KubernetesClusterVmMapVO vm : clusterVMs) {
             if (vm.isExternalNode()) {
                 externalNodes++;
-            } else if (vm.isControlNode()) {
-                controlNodes++;
-            } else if (!vm.isEtcdNode()) {
+            } else if (!vm.isControlNode() && !vm.isEtcdNode()) {
                 workerVMsMap.add(vm);
             }
         }
-        // Clusters created before the control node flag existed have it unset; their control VMs are the first ones created
-        int unflaggedControlNodes = (int) Math.max(0, Math.min(workerVMsMap.size(), kubernetesCluster.getControlNodeCount() - controlNodes));
+        int unflaggedControlNodes = getUnflaggedControlNodes(clusterVMs).size();
         List<KubernetesClusterVmMapVO> removableVMsMap = workerVMsMap.subList(unflaggedControlNodes, workerVMsMap.size());
         int desiredWorkerNodes = clusterSize == null ? (int) kubernetesCluster.getNodeCount() : clusterSize.intValue();
         int totalWorkerNodes = removableVMsMap.size();
         int toRemoveCount = Math.min(totalWorkerNodes, Math.max(0, totalWorkerNodes + externalNodes - desiredWorkerNodes));
         return new ArrayList<>(removableVMsMap.subList(totalWorkerNodes - toRemoveCount, totalWorkerNodes));
+    }
+
+    /**
+     * Clusters created before the control node flag existed have it unset. Their control VMs are the first
+     * CKS-created VMs, one for each control node that is not flagged.
+     */
+    private List<KubernetesClusterVmMapVO> getUnflaggedControlNodes(List<KubernetesClusterVmMapVO> clusterVMs) {
+        long flaggedControlNodes = clusterVMs.stream().filter(vm -> !vm.isExternalNode() && vm.isControlNode()).count();
+        List<KubernetesClusterVmMapVO> unflaggedVMs = clusterVMs.stream()
+                .filter(vm -> !vm.isExternalNode() && !vm.isControlNode() && !vm.isEtcdNode()).collect(Collectors.toList());
+        int count = (int) Math.max(0, Math.min(unflaggedVMs.size(), kubernetesCluster.getControlNodeCount() - flaggedControlNodes));
+        return unflaggedVMs.subList(0, count);
     }
 
     /**
@@ -535,7 +544,9 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         }
         if (nodeIds != null) {
             List<KubernetesClusterVmMapVO> nodesToRemove = clusterVMs.stream().filter(vm -> nodeIds.contains(vm.getVmId())).collect(Collectors.toList());
-            if (nodesToRemove.size() != nodeIds.size() || nodesToRemove.stream().anyMatch(vm -> vm.isExternalNode() || vm.isControlNode() || vm.isEtcdNode())) {
+            List<KubernetesClusterVmMapVO> unflaggedControlNodes = getUnflaggedControlNodes(clusterVMs);
+            if (nodesToRemove.size() != nodeIds.size() || nodesToRemove.stream().anyMatch(vm -> vm.isExternalNode() || vm.isControlNode() || vm.isEtcdNode()
+                    || unflaggedControlNodes.contains(vm))) {
                 logAndThrow(Level.WARN, String.format("Scaling failed for Kubernetes cluster : %s, only CKS-created worker nodes of the cluster can be removed by scaling", kubernetesCluster.getName()));
             }
             clusterSize = workerNodes - nodeIds.size();

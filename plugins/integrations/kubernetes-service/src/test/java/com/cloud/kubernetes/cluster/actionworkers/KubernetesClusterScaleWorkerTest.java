@@ -516,6 +516,26 @@ public class KubernetesClusterScaleWorkerTest {
         }
     }
 
+    private KubernetesClusterScaleWorker mockSyncWorkerWithoutControlNodeFlags(List<Long> removeNodeIds) {
+        KubernetesClusterScaleWorker worker = mockSyncWorker(3L, null, removeNodeIds);
+        Mockito.doReturn(Arrays.asList(mockNodeVmMap(1L, false, false, false), mockNodeVmMap(2L, false, true, false),
+                mockNodeVmMap(3L, false, false, false), mockNodeVmMap(4L, false, false, false), mockNodeVmMap(5L, false, false, false),
+                mockNodeVmMap(6L, false, false, true), mockNodeVmMap(7L, false, false, true))).when(worker).getKubernetesClusterVMMaps();
+        return worker;
+    }
+
+    @Test
+    public void testValidateAndSyncWorkerNodeCountWithoutControlNodeFlagsRejectsControlNodeId() {
+        assertValidateAndSyncFails(mockSyncWorkerWithoutControlNodeFlags(List.of(1L)), "only CKS-created worker nodes of the cluster can be removed");
+    }
+
+    @Test
+    public void testValidateAndSyncWorkerNodeCountWithoutControlNodeFlagsAllowsWorkerNodeId() {
+        KubernetesClusterScaleWorker worker = mockSyncWorkerWithoutControlNodeFlags(List.of(3L));
+        worker.validateAndSyncWorkerNodeCount();
+        Assert.assertEquals(2L, ReflectionTestUtils.getField(worker, "clusterSize"));
+    }
+
     @Test
     public void testGetWorkerNodesToRemoveWithoutControlNodeFlags() {
         KubernetesClusterVmMapVO unflaggedControl = mockWorkerVmMap(false);
