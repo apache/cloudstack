@@ -51,6 +51,7 @@ import com.cloud.exception.NetworkRuleConflictException;
 import com.cloud.kubernetes.cluster.utils.KubernetesClusterUtil;
 import com.cloud.network.firewall.FirewallService;
 import com.cloud.network.rules.FirewallRule;
+import com.cloud.network.rules.FirewallRuleVO;
 import com.cloud.network.rules.PortForwardingRuleVO;
 import com.cloud.network.rules.RulesService;
 import com.cloud.network.rules.dao.PortForwardingRulesDao;
@@ -59,6 +60,7 @@ import com.cloud.user.dao.UserDataDao;
 import com.cloud.utils.component.ComponentContext;
 import com.cloud.utils.db.TransactionCallbackWithException;
 import com.cloud.utils.net.Ip;
+import com.cloud.utils.net.NetUtils;
 import com.cloud.vm.Nic;
 import com.cloud.vm.NicVO;
 import com.cloud.vm.VirtualMachine;
@@ -83,6 +85,8 @@ import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
 
 import com.cloud.dc.DataCenterVO;
+import com.cloud.dc.Vlan.VlanType;
+import com.cloud.dc.VlanVO;
 import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.dc.dao.VlanDao;
 import com.cloud.exception.InsufficientAddressCapacityException;
@@ -105,9 +109,12 @@ import com.cloud.network.IpAddressManager;
 import com.cloud.network.Network;
 import com.cloud.network.NetworkModel;
 import com.cloud.network.NetworkService;
+import com.cloud.network.dao.FirewallRulesDao;
 import com.cloud.network.dao.IPAddressDao;
+import com.cloud.network.dao.IPAddressVO;
 import com.cloud.network.dao.NetworkDao;
 import com.cloud.network.vpc.VpcService;
+import com.cloud.network.vpc.dao.VpcServiceMapDao;
 import com.cloud.projects.ProjectService;
 import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.storage.Storage;
@@ -133,9 +140,11 @@ import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.UserVmService;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.VmDetailConstants;
+import com.cloud.vm.VmIsoMapVO;
 import com.cloud.vm.dao.UserVmDao;
 import com.cloud.vm.dao.VMInstanceDao;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
+import com.cloud.vm.dao.VmIsoMapDao;
 
 import static com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClusterNodeType.CONTROL;
 import static com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClusterNodeType.ETCD;
@@ -193,6 +202,8 @@ public class KubernetesClusterActionWorker {
     @Inject
     protected UserVmDao userVmDao;
     @Inject
+    protected VmIsoMapDao vmIsoMapDao;
+    @Inject
     protected VMInstanceDetailsDao vmInstanceDetailsDao;
     @Inject
     protected UserVmService userVmService;
@@ -211,11 +222,15 @@ public class KubernetesClusterActionWorker {
     @Inject
     public VpcService vpcService;
     @Inject
+    protected VpcServiceMapDao vpcServiceMapDao;
+    @Inject
     public PortForwardingRulesDao portForwardingRulesDao;
     @Inject
     protected RulesService rulesService;
     @Inject
     protected FirewallService firewallService;
+    @Inject
+    protected FirewallRulesDao firewallRulesDao;
     @Inject
     private NicDao nicDao;
     @Inject
@@ -239,7 +254,26 @@ public class KubernetesClusterActionWorker {
     protected VirtualMachineTemplate etcdTemplate;
     protected File sshKeyFile;
     protected String publicIpAddress;
+    /** For Netris VPC-tier clusters the Kubernetes API is exposed via the L4 LB rule on the LB IP.
+     *  For all other clusters: same value as {@link #publicIpAddress}. */
+    protected String apiPublicIpAddress;
     protected int sshPort;
+
+    /**
+     * Returns the public IP that Kubernetes nodes should use as the API server cluster endpoint.
+     * For Netris VPC-tier clusters this is the LB IP (stored under {@code PUBLIC_IP_ID}); for all
+     * other clusters it falls back to {@link #publicIpAddress}.
+     * {@link #publicIpAddress} must be set before calling this method.
+     */
+    protected String resolveApiPublicIpAddress(Network network) {
+        if (network != null && network.getVpcId() != null && manager.isNetrisNetwork(network)) {
+            IpAddress lbIp = getVpcTierKubernetesPublicIp(network);
+            if (lbIp != null) {
+                return lbIp.getAddress().addr();
+            }
+        }
+        return publicIpAddress;
+    }
 
 
     protected final String deploySecretsScriptFilename = "deploy-cloudstack-secret";
@@ -452,7 +486,11 @@ public class KubernetesClusterActionWorker {
     }
 
     protected IpAddress getVpcTierKubernetesPublicIp(Network network) {
-        KubernetesClusterDetailsVO detailsVO = kubernetesClusterDetailsDao.findDetail(kubernetesCluster.getId(), ApiConstants.PUBLIC_IP_ID);
+        return getVpcTierKubernetesPublicIp(network, ApiConstants.PUBLIC_IP_ID);
+    }
+
+    protected IpAddress getVpcTierKubernetesPublicIp(Network network, String detailKey) {
+        KubernetesClusterDetailsVO detailsVO = kubernetesClusterDetailsDao.findDetail(kubernetesCluster.getId(), detailKey);
         if (detailsVO == null || StringUtils.isEmpty(detailsVO.getValue())) {
             return null;
         }
@@ -471,7 +509,8 @@ public class KubernetesClusterActionWorker {
 
     protected IpAddress getPublicIp(Network network) throws ManagementServerException {
         if (network.getVpcId() != null) {
-            IpAddress publicIp = getVpcTierKubernetesPublicIp(network);
+            String detailKey = manager.isNetrisNetwork(network) ? ApiConstants.NETRIS_NAT_PUBLIC_IP_ID : ApiConstants.PUBLIC_IP_ID;
+            IpAddress publicIp = getVpcTierKubernetesPublicIp(network, detailKey);
             if (publicIp == null) {
                 throw new ManagementServerException(String.format("No public IP addresses found for VPC tier : %s, Kubernetes cluster : %s", network.getName(), kubernetesCluster.getName()));
             }
@@ -487,14 +526,24 @@ public class KubernetesClusterActionWorker {
 
     protected IpAddress acquireVpcTierKubernetesPublicIp(Network network, boolean forEtcd) throws
             InsufficientAddressCapacityException, ResourceAllocationException, ResourceUnavailableException {
-        IpAddress ip = networkService.allocateIP(owner, kubernetesCluster.getZoneId(), network.getId(), null, null);
+        return acquireVpcTierKubernetesPublicIp(network, forEtcd ? null : ApiConstants.PUBLIC_IP_ID);
+    }
+
+    protected IpAddress acquireVpcTierKubernetesPublicIp(Network network, String detailKey) throws
+            InsufficientAddressCapacityException, ResourceAllocationException, ResourceUnavailableException {
+        IpAddress ip;
+        if (manager.isNetrisNetwork(network)) {
+            ip = allocateIpFromNetrisRange(network);
+        } else {
+            ip = networkService.allocateIP(owner, kubernetesCluster.getZoneId(), network.getId(), null, null);
+        }
         if (ip == null) {
             return null;
         }
         ip = vpcService.associateIPToVpc(ip.getId(), network.getVpcId());
         ip = ipAddressManager.associateIPToGuestNetwork(ip.getId(), network.getId(), false);
-        if (!forEtcd) {
-            kubernetesClusterDetailsDao.addDetail(kubernetesCluster.getId(), ApiConstants.PUBLIC_IP_ID, ip.getUuid(), false);
+        if (detailKey != null) {
+            kubernetesClusterDetailsDao.addDetail(kubernetesCluster.getId(), detailKey, ip.getUuid(), false);
         }
         return ip;
     }
@@ -507,6 +556,39 @@ public class KubernetesClusterActionWorker {
         }
         ip = networkService.associateIPToNetwork(ip.getId(), network.getId());
         return ip;
+    }
+
+    /**
+     * Finds and allocates a free public IP from the Netris-reserved VLAN range in the cluster's
+     * zone. Used for both the LB IP ({@code PUBLIC_IP_ID}) and the NAT IP
+     * ({@code NETRIS_NAT_PUBLIC_IP_ID}): all IPs acquired for a Netris cluster must come from
+     * VLANs tagged {@code forNetris=true} in {@code vlan_details}. The actual allocation is
+     * delegated to {@link NetworkService#allocateIP} with the discovered address so that the
+     * normal account-lock / state-transition path is preserved.
+     *
+     * @return the allocated {@link IpAddress}, or {@code null} if the Netris range is exhausted
+     */
+    private IpAddress allocateIpFromNetrisRange(Network network) throws
+            InsufficientAddressCapacityException, ResourceAllocationException, ResourceUnavailableException {
+        long dcId = kubernetesCluster.getZoneId();
+        List<Long> netrisVlanIds = vlanDao.listVlansForExternalNetworkProvider(dcId, ApiConstants.NETRIS_DETAIL_KEY)
+                .stream().map(VlanVO::getId).collect(Collectors.toList());
+        if (netrisVlanIds.isEmpty()) {
+            throw new CloudRuntimeException(String.format(
+                    "Cannot allocate Netris LB IP for Kubernetes cluster %s: no VLANs tagged " +
+                    "'forNetris=true' found in zone %d", kubernetesCluster.getName(), dcId));
+        }
+        List<IPAddressVO> available = ipAddressManager.listAvailablePublicIps(
+                dcId, null, netrisVlanIds, owner, VlanType.VirtualNetwork,
+                network.getId(), false, false, false, null, null, false,
+                null, null, false, false);
+        if (available.isEmpty()) {
+            logger.warn(String.format("No available IPs in the Netris range for zone %d, " +
+                    "Kubernetes cluster %s", dcId, kubernetesCluster.getName()));
+            return null;
+        }
+        String requestedIp = available.get(0).getAddress().addr();
+        return networkService.allocateIP(owner, dcId, network.getId(), null, requestedIp);
     }
 
     protected Pair<String, Integer> getKubernetesClusterServerIpSshPortForIsolatedNetwork(Network network) {
@@ -532,6 +614,27 @@ public class KubernetesClusterActionWorker {
                                                                                   boolean acquireNewPublicIpForVpcTierIfNeeded) throws
             InsufficientAddressCapacityException, ResourceAllocationException, ResourceUnavailableException {
         int port = CLUSTER_NODES_DEFAULT_START_SSH_PORT;
+        if (manager.isNetrisNetwork(network)) {
+            // For Netris:
+            // NAT IP is the SSH/API/port-forwarding endpoint.
+            // LB IP (PUBLIC_IP_ID) is reserved for Kubernetes LoadBalancer
+            IpAddress natIp = getVpcTierKubernetesPublicIp(network, ApiConstants.NETRIS_NAT_PUBLIC_IP_ID);
+            if (natIp != null) {
+                return new Pair<>(natIp.getAddress().addr(), port);
+            }
+            if (acquireNewPublicIpForVpcTierIfNeeded) {
+                // Acquire LB IP first so it is stored under PUBLIC_IP_ID for Netris
+                if (getVpcTierKubernetesPublicIp(network) == null) {
+                    acquireVpcTierKubernetesPublicIp(network, false);
+                }
+                natIp = acquireVpcTierKubernetesPublicIp(network, ApiConstants.NETRIS_NAT_PUBLIC_IP_ID);
+                if (natIp != null) {
+                    return new Pair<>(natIp.getAddress().addr(), port);
+                }
+            }
+            logger.warn(String.format("No NAT public IP found for Netris VPC tier: %s, Kubernetes cluster: %s", network, kubernetesCluster.getName()));
+            return new Pair<>(null, port);
+        }
         IpAddress address = getVpcTierKubernetesPublicIp(network);
         if (address != null) {
             return new Pair<>(address.getAddress().addr(), port);
@@ -608,6 +711,26 @@ public class KubernetesClusterActionWorker {
             CallContext vmContext  = CallContext.register(CallContext.current(), ApiCommandResourceType.VirtualMachine);
             vmContext.putContextParameter(VirtualMachine.class, vm.getUuid());
             try {
+                // A node can still hold an ISO from an operation that did not finish. An Instance can not have the
+                // same ISO attached twice, nor more ISOs than it has CD-ROMs.
+                Long attachedIsoId = vm.getIsoId();
+                List<VmIsoMapVO> extraIsos = vmIsoMapDao.listByVmId(vm.getId());
+                boolean binariesIsoAttached = Long.valueOf(iso.getId()).equals(attachedIsoId)
+                        || extraIsos.stream().anyMatch(extraIso -> extraIso.getIsoId() == iso.getId());
+                if (attachedIsoId != null && !Long.valueOf(iso.getId()).equals(attachedIsoId)) {
+                    logger.info("Detaching ISO {} from VM: {} in cluster: {} to attach the binaries ISO", attachedIsoId, vm, kubernetesCluster);
+                    templateService.detachIso(vm.getId(), attachedIsoId, true);
+                }
+                for (VmIsoMapVO extraIso : extraIsos) {
+                    if (extraIso.getIsoId() != iso.getId()) {
+                        logger.info("Detaching ISO {} from VM: {} in cluster: {} to attach the binaries ISO", extraIso.getIsoId(), vm, kubernetesCluster);
+                        templateService.detachIso(vm.getId(), extraIso.getIsoId(), true);
+                    }
+                }
+                if (binariesIsoAttached) {
+                    logger.info("Binaries ISO is already attached to VM: {} in cluster: {}", vm, kubernetesCluster);
+                    continue;
+                }
                 templateService.attachIso(iso.getId(), vm.getId(), true);
                 if (logger.isInfoEnabled()) {
                     logger.info("Attached binaries ISO for VM: {} in cluster: {}", vm, kubernetesCluster);
@@ -999,7 +1122,10 @@ public class KubernetesClusterActionWorker {
             }
         }
 
-        if (StringUtils.isNoneEmpty(registryUsername, registryPassword, registryUrl)) {
+        final String registryEnabledKey = "{{ registry.enabled }}";
+        boolean registryEnabled = StringUtils.isNoneEmpty(registryUsername, registryPassword, registryUrl);
+        k8sConfig = k8sConfig.replace(registryEnabledKey, String.valueOf(registryEnabled));
+        if (registryEnabled) {
             // Update runcmd in the cloud-init configuration to run a script that updates the containerd config with provided registry details
             String runCmd = "- bash -x /opt/bin/setup-containerd";
 
@@ -1020,6 +1146,49 @@ public class KubernetesClusterActionWorker {
             k8sConfig = k8sConfig.replace(registryAuthKey, base64Auth);
         }
         return k8sConfig;
+    }
+
+    /**
+     * When the VPC virtual router provides the Firewall service of a VPC, it drops ingress traffic to
+     * public IPs that has no firewall rule (in addition to the network ACL of each tier). The ports
+     * used by CKS must then be opened on the cluster public IP, as for isolated networks. This is the
+     * same check that sets vpc_firewall_enabled for the VPC virtual router.
+     *
+     * @param network the network of the Kubernetes cluster
+     * @return true if the network is a VPC tier and the VPC virtual router provides the Firewall service
+     */
+    protected boolean isVpcFirewallEnabled(Network network) {
+        if (network == null || network.getVpcId() == null) {
+            return false;
+        }
+        return vpcServiceMapDao.canProviderSupportServiceInVpc(network.getVpcId(), Network.Service.Firewall, Network.Provider.VPCVirtualRouter);
+    }
+
+    /**
+     * @param network the network of the Kubernetes cluster
+     * @return true if ingress firewall rules are needed on the cluster public IP: always for isolated
+     * networks, and for VPC tiers when the VPC uses the Firewall service
+     */
+    protected boolean isPublicIpFirewallRequired(Network network) {
+        return network.getVpcId() == null || isVpcFirewallEnabled(network);
+    }
+
+    /**
+     * Finds the ingress firewall rule for the given public port range of the cluster. Firewall rules on a
+     * public IP of a VPC are stored with the VPC and without a network, so they are looked up by the IP.
+     *
+     * @return the rule, or null if none exists
+     */
+    protected FirewallRuleVO findIngressFirewallRuleForPorts(Network network, Long publicIpId, int startPort, int endPort) {
+        if (network.getVpcId() == null) {
+            return firewallRulesDao.findByNetworkIdAndPorts(network.getId(), startPort, endPort);
+        }
+        if (publicIpId == null) {
+            return null;
+        }
+        List<FirewallRuleVO> rules = firewallRulesDao.listByIpPurposePortsProtocolAndNotRevoked(publicIpId, startPort, endPort,
+                NetUtils.TCP_PROTO, FirewallRule.Purpose.Firewall);
+        return CollectionUtils.isEmpty(rules) ? null : rules.get(0);
     }
 
     public Map<Long, Integer> addFirewallRulesForNodes(IpAddress publicIp, int size) throws ManagementServerException {

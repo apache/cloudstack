@@ -160,7 +160,8 @@ public final class UpdateOAuthProviderCmd extends BaseCmd {
                 authenticatorPluginNames.add(name);
             }
             boolean oauthEnabled = OAuth2AuthManager.isPluginEnabledForDomain(result.getDomainId());
-            if (oauthEnabled && authenticatorPluginNames.contains(result.getProvider()) && result.isEnabled()) {
+            boolean excluded = _oauthMgr.isProviderExcluded(result.getProvider(), result.getDomainId());
+            if (oauthEnabled && authenticatorPluginNames.contains(result.getProvider()) && !excluded && result.isEnabled()) {
                 r.setEnabled(true);
             } else {
                 r.setEnabled(false);

@@ -185,7 +185,8 @@ public class ListOAuthProvidersCmd extends BaseListCmd implements APIAuthenticat
                     result.getDescription(), result.getClientId(), secretKeyAllowed ? result.getSecretKey() : null,
                     result.getRedirectUri(), result.getAuthorizeUrl(), result.getTokenUrl(), domain);
             boolean oauthEnabled = OAuth2AuthManager.isPluginEnabledForDomain(result.getDomainId());
-            if (oauthEnabled && authenticatorPluginNames.contains(result.getProvider()) && result.isEnabled()) {
+            boolean excluded = _oauth2mgr.isProviderExcluded(result.getProvider(), result.getDomainId());
+            if (oauthEnabled && authenticatorPluginNames.contains(result.getProvider()) && !excluded && result.isEnabled()) {
                 r.setEnabled(true);
             } else {
                 r.setEnabled(false);
@@ -200,7 +201,8 @@ public class ListOAuthProvidersCmd extends BaseListCmd implements APIAuthenticat
             for (OauthProviderVO domainProvider : allProviders) {
                 if (domainProvider.getDomainId() != null && domainProvider.isEnabled()
                         && OAuth2AuthManager.isPluginEnabledForDomain(domainProvider.getDomainId())
-                        && authenticatorPluginNames.contains(domainProvider.getProvider())) {
+                        && authenticatorPluginNames.contains(domainProvider.getProvider())
+                        && !_oauth2mgr.isProviderExcluded(domainProvider.getProvider(), domainProvider.getDomainId())) {
                     totalEnabledCount++;
                 }
             }

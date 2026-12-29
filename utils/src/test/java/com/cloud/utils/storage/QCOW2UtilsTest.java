@@ -19,17 +19,26 @@
 package com.cloud.utils.storage;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 public class QCOW2UtilsTest {
+
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
 
     InputStream inputStream;
 
@@ -117,5 +126,31 @@ public class QCOW2UtilsTest {
     @Test
     public void getVirtualSizeTest() throws IOException {
         assertEquals(virtualSize.longValue(), QCOW2Utils.getVirtualSize(inputStream, false));
+    }
+
+    @Test
+    public void isQcow2TrueForQcow2Header() throws IOException {
+        File file = folder.newFile("disk.qcow2");
+        Files.write(file.toPath(), new byte[] {'Q', 'F', 'I', (byte) 0xfb, 0, 0, 0, 3});
+        assertTrue(QCOW2Utils.isQcow2(file.getAbsolutePath()));
+    }
+
+    @Test
+    public void isQcow2FalseForRawData() throws IOException {
+        File file = folder.newFile("disk.raw");
+        Files.write(file.toPath(), new byte[] {0, 0, 0, 0, 0, 0, 0, 0});
+        assertFalse(QCOW2Utils.isQcow2(file.getAbsolutePath()));
+    }
+
+    @Test
+    public void isQcow2FalseForShortFile() throws IOException {
+        File file = folder.newFile("short");
+        Files.write(file.toPath(), new byte[] {'Q', 'F'});
+        assertFalse(QCOW2Utils.isQcow2(file.getAbsolutePath()));
+    }
+
+    @Test
+    public void isQcow2FalseForMissingFile() {
+        assertFalse(QCOW2Utils.isQcow2(new File(folder.getRoot(), "missing").getAbsolutePath()));
     }
 }

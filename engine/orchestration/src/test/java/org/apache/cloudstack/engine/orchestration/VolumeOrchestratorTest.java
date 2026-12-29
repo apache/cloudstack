@@ -271,7 +271,7 @@ public class VolumeOrchestratorTest {
 
         volumeOrchestrator.importVolume(volumeType, name, diskOffering, sizeInBytes, null, null,
                 zoneId, hypervisorType, null, null, owner,
-                deviceId, poolId, Storage.StoragePoolType.NetworkFilesystem, path, chainInfo);
+                deviceId, poolId, Storage.StoragePoolType.NetworkFilesystem, path, chainInfo, null);
 
         VolumeVO volume = volumeVOMockedConstructionConstruction.constructed().get(0);
         Mockito.verify(volume, Mockito.never()).setInstanceId(Mockito.anyLong());
@@ -641,7 +641,7 @@ public class VolumeOrchestratorTest {
         snapshotDataStoreVO.setKvmCheckpointPath("Test");
         snapshotDataStoreVO.setRole(DataStoreRole.Primary);
 
-        Mockito.doReturn(List.of(snapshotDataStoreVO)).when(snapshotDataStoreDaoMock).listReadyByVolumeIdAndCheckpointPathNotNull(Mockito.anyLong());
+        Mockito.doReturn(List.of(snapshotDataStoreVO)).when(snapshotDataStoreDaoMock).listReadyOrHiddenByVolumeIdAndCheckpointPathNotNull(Mockito.anyLong());
 
         Pair<List<String>, Set<String>> result = volumeOrchestrator.getVolumeCheckpointPathsAndImageStoreUrls(0, Hypervisor.HypervisorType.KVM);
 
@@ -656,7 +656,7 @@ public class VolumeOrchestratorTest {
         snapshotDataStoreVO.setRole(DataStoreRole.Image);
         snapshotDataStoreVO.setDataStoreId(13);
 
-        Mockito.doReturn(List.of(snapshotDataStoreVO)).when(snapshotDataStoreDaoMock).listReadyByVolumeIdAndCheckpointPathNotNull(Mockito.anyLong());
+        Mockito.doReturn(List.of(snapshotDataStoreVO)).when(snapshotDataStoreDaoMock).listReadyOrHiddenByVolumeIdAndCheckpointPathNotNull(Mockito.anyLong());
 
         ImageStoreVO imageStoreVO = new ImageStoreVO();
         imageStoreVO.setUrl("URL");
