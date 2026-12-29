@@ -16,8 +16,6 @@
 // under the License.
 package com.cloud.upgrade.dao;
 
-import java.sql.Connection;
-
 public class Upgrade42220to42230 extends DbUpgradeAbstractImpl implements DbUpgrade {
     @Override
     public String[] getUpgradableVersionRange() {
@@ -27,9 +25,5 @@ public class Upgrade42220to42230 extends DbUpgradeAbstractImpl implements DbUpgr
     @Override
     public String getUpgradedVersion() {
         return "4.22.3.0";
-    }
-
-    @Override
-    public void performDataMigration(Connection conn) {
     }
 }
