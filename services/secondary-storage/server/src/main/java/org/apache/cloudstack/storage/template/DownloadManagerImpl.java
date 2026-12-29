@@ -316,8 +316,8 @@ public class DownloadManagerImpl extends ManagerBase implements DownloadManager 
                 // For S3 and Swift, which are considered "remote",
                 // as in the file cannot be accessed locally,
                 // we run the postRemoteDownload() method.
-                // Set early so status polls see DOWNLOADED; overridden on error below
-                td.setStatus(Status.POST_DOWNLOAD_FINISHED);
+                // The status must stay DOWNLOAD_FINISHED until postRemoteDownload() is done,
+                // so the QCOW2 validation runs before the template is reported as downloaded.
                 td.setDownloadError("Download success, starting install ");
                 String result = postRemoteDownload(jobId);
                 if (result != null) {
@@ -326,6 +326,7 @@ public class DownloadManagerImpl extends ManagerBase implements DownloadManager 
                     td.setDownloadError("Failed post download install: " + result);
                     ((S3TemplateDownloader) td).cleanupAfterError();
                 } else {
+                    td.setStatus(Status.POST_DOWNLOAD_FINISHED);
                     td.setDownloadError("Install completed successfully at " + new SimpleDateFormat().format(new Date()));
                 }
             } else {
@@ -370,6 +371,9 @@ public class DownloadManagerImpl extends ManagerBase implements DownloadManager 
             // and as such can be easily read.
 
             try (InputStream inputStream = td.getS3ObjectInputStream()) {
+                if (inputStream == null) {
+                    throw new IOException(String.format("Unable to read [%s] from the S3 store.", td.getDownloadUrl()));
+                }
                 Map<String, byte[]> qcow2HeaderFieldsAndValues = Qcow2Inspector.unravelQcow2Header(inputStream, td.getDownloadUrl());
                 Qcow2Inspector.validateQcow2HeaderFields(qcow2HeaderFieldsAndValues, td.getDownloadUrl());
 
