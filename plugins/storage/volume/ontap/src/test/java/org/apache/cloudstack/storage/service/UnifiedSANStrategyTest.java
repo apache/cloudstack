@@ -1,0 +1,2254 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+package org.apache.cloudstack.storage.service;
+
+import com.cloud.host.HostVO;
+import com.cloud.utils.exception.CloudRuntimeException;
+import feign.FeignException;
+import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreInfo;
+import org.apache.cloudstack.engine.subsystem.api.storage.Scope;
+import org.apache.cloudstack.storage.datastore.db.StoragePoolDetailsDao;
+import org.apache.cloudstack.storage.feign.client.SANFeignClient;
+import org.apache.cloudstack.storage.feign.model.Igroup;
+import org.apache.cloudstack.storage.feign.model.Initiator;
+import org.apache.cloudstack.storage.feign.model.Lun;
+import org.apache.cloudstack.storage.feign.model.LunMap;
+import org.apache.cloudstack.storage.feign.model.OntapStorage;
+import org.apache.cloudstack.storage.feign.model.response.OntapResponse;
+import org.apache.cloudstack.storage.service.model.AccessGroup;
+import org.apache.cloudstack.storage.service.model.CloudStackVolume;
+import org.apache.cloudstack.storage.service.model.ProtocolType;
+import org.apache.cloudstack.storage.utils.OntapStorageConstants;
+import org.apache.cloudstack.storage.utils.OntapStorageUtils;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.MockedStatic;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class UnifiedSANStrategyTest {
+
+    @Mock
+    private SANFeignClient sanFeignClient;
+
+    @Mock
+    private org.apache.cloudstack.storage.feign.client.NASFeignClient nasFeignClient;
+
+    @Mock
+    private OntapStorage ontapStorage;
+
+    @Mock
+    private PrimaryDataStoreInfo primaryDataStoreInfo;
+
+    @Mock
+    private Scope scope;
+
+    @Mock
+    private StoragePoolDetailsDao storagePoolDetailsDao;
+
+    private UnifiedSANStrategy unifiedSANStrategy;
+    private String authHeader;
+
+    @BeforeEach
+    void setUp() {
+        lenient().when(ontapStorage.getStorageIP()).thenReturn("192.168.1.100");
+        lenient().when(ontapStorage.getUsername()).thenReturn("admin");
+        lenient().when(ontapStorage.getPassword()).thenReturn("password");
+        lenient().when(ontapStorage.getSvmName()).thenReturn("svm1");
+
+        unifiedSANStrategy = new UnifiedSANStrategy(ontapStorage);
+
+        // Use reflection to inject the mock SANFeignClient (field is in parent StorageStrategy class)
+        try {
+            java.lang.reflect.Field sanFeignClientField = StorageStrategy.class.getDeclaredField("sanFeignClient");
+            sanFeignClientField.setAccessible(true);
+            sanFeignClientField.set(unifiedSANStrategy, sanFeignClient);
+
+            java.lang.reflect.Field nasFeignClientField = StorageStrategy.class.getDeclaredField("nasFeignClient");
+            nasFeignClientField.setAccessible(true);
+            nasFeignClientField.set(unifiedSANStrategy, nasFeignClient);
+
+            // Also inject the storage field from parent class to ensure proper mocking
+            java.lang.reflect.Field storageField = StorageStrategy.class.getDeclaredField("storage");
+            storageField.setAccessible(true);
+            storageField.set(unifiedSANStrategy, ontapStorage);
+
+            // Inject storagePoolDetailsDao
+            java.lang.reflect.Field storagePoolDetailsDaoField = UnifiedSANStrategy.class.getDeclaredField("storagePoolDetailsDao");
+            storagePoolDetailsDaoField.setAccessible(true);
+            storagePoolDetailsDaoField.set(unifiedSANStrategy, storagePoolDetailsDao);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+
+        authHeader = "Basic YWRtaW46cGFzc3dvcmQ="; // Base64 encoded admin:password
+    }
+
+    @Test
+    void testCreateCloudStackVolume_Success() {
+        // Setup
+        Lun lun = new Lun();
+        lun.setName("/vol/vol1/lun1");
+
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(lun);
+
+        Lun createdLun = new Lun();
+        createdLun.setName("/vol/vol1/lun1");
+        createdLun.setUuid("lun-uuid-123");
+
+        OntapResponse<Lun> response = new OntapResponse<>();
+        response.setRecords(List.of(createdLun));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.createLun(eq(authHeader), eq(true), any(Lun.class)))
+                    .thenReturn(response);
+
+            // Execute
+            CloudStackVolume result = unifiedSANStrategy.createCloudStackVolume(request);
+
+            // Verify
+            assertNotNull(result);
+            assertNotNull(result.getLun());
+            assertEquals("lun-uuid-123", result.getLun().getUuid());
+            assertEquals("/vol/vol1/lun1", result.getLun().getName());
+
+            verify(sanFeignClient).createLun(eq(authHeader), eq(true), any(Lun.class));
+        }
+    }
+
+    @Test
+    void testCreateTemplateCache_Success() {
+        org.apache.cloudstack.storage.datastore.db.StoragePoolVO storagePool =
+                mock(org.apache.cloudstack.storage.datastore.db.StoragePoolVO.class);
+        when(storagePool.getId()).thenReturn(1L);
+        when(storagePool.getName()).thenReturn("vol1");
+        when(storagePool.getHypervisor()).thenReturn(com.cloud.hypervisor.Hypervisor.HypervisorType.KVM);
+
+        org.apache.cloudstack.engine.subsystem.api.storage.TemplateInfo templateInfo =
+                mock(org.apache.cloudstack.engine.subsystem.api.storage.TemplateInfo.class);
+        when(templateInfo.getId()).thenReturn(50L);
+
+        Map<String, String> details = new HashMap<>();
+        details.put(OntapStorageConstants.SVM_NAME, "svm1");
+
+        Lun createdLun = new Lun();
+        createdLun.setName("/vol/vol1/cs_tmpl_50");
+        createdLun.setUuid("template-lun-uuid");
+        OntapResponse<Lun> response = new OntapResponse<>();
+        response.setRecords(List.of(createdLun));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            when(sanFeignClient.createLun(eq(authHeader), eq(true), any(Lun.class))).thenReturn(response);
+
+            CloudStackVolume result = unifiedSANStrategy.createTemplateCache(
+                    storagePool, templateInfo, details, 5368709120L);
+
+            assertNotNull(result);
+            assertEquals("template-lun-uuid", result.getLun().getUuid());
+            assertEquals("/vol/vol1/cs_tmpl_50", result.getLun().getName());
+
+            ArgumentCaptor<Lun> lunCaptor = ArgumentCaptor.forClass(Lun.class);
+            verify(sanFeignClient).createLun(eq(authHeader), eq(true), lunCaptor.capture());
+            assertEquals("/vol/vol1/cs_tmpl_50", lunCaptor.getValue().getName());
+            assertEquals(5368709120L, lunCaptor.getValue().getSpace().getSize());
+        }
+    }
+
+    @Test
+    void testCreateTemplateCache_UnknownSize_ThrowsException() {
+        org.apache.cloudstack.storage.datastore.db.StoragePoolVO storagePool =
+                mock(org.apache.cloudstack.storage.datastore.db.StoragePoolVO.class);
+        when(storagePool.getId()).thenReturn(1L);
+        org.apache.cloudstack.engine.subsystem.api.storage.TemplateInfo templateInfo =
+                mock(org.apache.cloudstack.engine.subsystem.api.storage.TemplateInfo.class);
+        when(templateInfo.getId()).thenReturn(50L);
+
+        assertThrows(CloudRuntimeException.class,
+                () -> unifiedSANStrategy.createTemplateCache(storagePool, templateInfo, Map.of(), 0L));
+        verify(sanFeignClient, never()).createLun(any(), anyBoolean(), any());
+    }
+
+    @Test
+    void testCreateTemplateCache_CreateFails_BestEffortDeletesLeftoverLun() {
+        org.apache.cloudstack.storage.datastore.db.StoragePoolVO storagePool =
+                mock(org.apache.cloudstack.storage.datastore.db.StoragePoolVO.class);
+        when(storagePool.getName()).thenReturn("vol1");
+        when(storagePool.getHypervisor()).thenReturn(com.cloud.hypervisor.Hypervisor.HypervisorType.KVM);
+
+        org.apache.cloudstack.engine.subsystem.api.storage.TemplateInfo templateInfo =
+                mock(org.apache.cloudstack.engine.subsystem.api.storage.TemplateInfo.class);
+        when(templateInfo.getId()).thenReturn(50L);
+
+        Map<String, String> details = new HashMap<>();
+        details.put(OntapStorageConstants.SVM_NAME, "svm1");
+
+        FeignException createEx = mock(FeignException.class);
+        when(createEx.status()).thenReturn(500);
+        when(createEx.getMessage()).thenReturn("create failed");
+
+        Lun leftover = new Lun();
+        leftover.setName("/vol/vol1/cs_tmpl_50");
+        leftover.setUuid("leftover-uuid");
+        OntapResponse<Lun> leftoverResponse = new OntapResponse<>();
+        leftoverResponse.setRecords(List.of(leftover));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            when(sanFeignClient.createLun(eq(authHeader), eq(true), any(Lun.class))).thenThrow(createEx);
+            when(sanFeignClient.getLunResponse(eq(authHeader), anyMap())).thenReturn(leftoverResponse);
+
+            assertThrows(CloudRuntimeException.class,
+                    () -> unifiedSANStrategy.createTemplateCache(storagePool, templateInfo, details, 5368709120L));
+
+            verify(sanFeignClient).deleteLun(eq(authHeader), eq("leftover-uuid"), anyMap());
+        }
+    }
+
+    @Test
+    void testCreateTemplateCache_CreateFails_NoLeftoverLun_SkipsDelete() {
+        org.apache.cloudstack.storage.datastore.db.StoragePoolVO storagePool =
+                mock(org.apache.cloudstack.storage.datastore.db.StoragePoolVO.class);
+        when(storagePool.getName()).thenReturn("vol1");
+        when(storagePool.getHypervisor()).thenReturn(com.cloud.hypervisor.Hypervisor.HypervisorType.KVM);
+
+        org.apache.cloudstack.engine.subsystem.api.storage.TemplateInfo templateInfo =
+                mock(org.apache.cloudstack.engine.subsystem.api.storage.TemplateInfo.class);
+        when(templateInfo.getId()).thenReturn(50L);
+
+        Map<String, String> details = new HashMap<>();
+        details.put(OntapStorageConstants.SVM_NAME, "svm1");
+
+        FeignException createEx = mock(FeignException.class);
+        when(createEx.status()).thenReturn(500);
+        when(createEx.getMessage()).thenReturn("create failed");
+
+        OntapResponse<Lun> empty = new OntapResponse<>();
+        empty.setRecords(List.of());
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            when(sanFeignClient.createLun(eq(authHeader), eq(true), any(Lun.class))).thenThrow(createEx);
+            when(sanFeignClient.getLunResponse(eq(authHeader), anyMap())).thenReturn(empty);
+
+            assertThrows(CloudRuntimeException.class,
+                    () -> unifiedSANStrategy.createTemplateCache(storagePool, templateInfo, details, 5368709120L));
+
+            verify(sanFeignClient, never()).deleteLun(any(), any(), anyMap());
+        }
+    }
+
+    @Test
+    void testCreateTemplateCache_CleanupFailureDoesNotMaskCreateError() {
+        org.apache.cloudstack.storage.datastore.db.StoragePoolVO storagePool =
+                mock(org.apache.cloudstack.storage.datastore.db.StoragePoolVO.class);
+        when(storagePool.getName()).thenReturn("vol1");
+        when(storagePool.getHypervisor()).thenReturn(com.cloud.hypervisor.Hypervisor.HypervisorType.KVM);
+
+        org.apache.cloudstack.engine.subsystem.api.storage.TemplateInfo templateInfo =
+                mock(org.apache.cloudstack.engine.subsystem.api.storage.TemplateInfo.class);
+        when(templateInfo.getId()).thenReturn(50L);
+
+        Map<String, String> details = new HashMap<>();
+        details.put(OntapStorageConstants.SVM_NAME, "svm1");
+
+        FeignException createEx = mock(FeignException.class);
+        when(createEx.status()).thenReturn(500);
+        when(createEx.getMessage()).thenReturn("create failed");
+
+        Lun leftover = new Lun();
+        leftover.setName("/vol/vol1/cs_tmpl_50");
+        leftover.setUuid("leftover-uuid");
+        OntapResponse<Lun> leftoverResponse = new OntapResponse<>();
+        leftoverResponse.setRecords(List.of(leftover));
+
+        FeignException deleteEx = mock(FeignException.class);
+        when(deleteEx.status()).thenReturn(500);
+        when(deleteEx.getMessage()).thenReturn("delete failed");
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            when(sanFeignClient.createLun(eq(authHeader), eq(true), any(Lun.class))).thenThrow(createEx);
+            when(sanFeignClient.getLunResponse(eq(authHeader), anyMap())).thenReturn(leftoverResponse);
+            doThrow(deleteEx).when(sanFeignClient).deleteLun(eq(authHeader), eq("leftover-uuid"), anyMap());
+
+            CloudRuntimeException thrown = assertThrows(CloudRuntimeException.class,
+                    () -> unifiedSANStrategy.createTemplateCache(storagePool, templateInfo, details, 5368709120L));
+            assertTrue(thrown.getMessage().contains("create failed") || thrown.getMessage().contains("Failed to create"));
+        }
+    }
+
+    @Test
+    void testCreateTemplateCache_CreateFails_MissingSvmName_SkipsLookup() {
+        org.apache.cloudstack.storage.datastore.db.StoragePoolVO storagePool =
+                mock(org.apache.cloudstack.storage.datastore.db.StoragePoolVO.class);
+        when(storagePool.getName()).thenReturn("vol1");
+        when(storagePool.getHypervisor()).thenReturn(com.cloud.hypervisor.Hypervisor.HypervisorType.KVM);
+
+        org.apache.cloudstack.engine.subsystem.api.storage.TemplateInfo templateInfo =
+                mock(org.apache.cloudstack.engine.subsystem.api.storage.TemplateInfo.class);
+        when(templateInfo.getId()).thenReturn(50L);
+
+        FeignException createEx = mock(FeignException.class);
+        when(createEx.status()).thenReturn(500);
+        when(createEx.getMessage()).thenReturn("create failed");
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            when(sanFeignClient.createLun(eq(authHeader), eq(true), any(Lun.class))).thenThrow(createEx);
+
+            CloudRuntimeException thrown = assertThrows(CloudRuntimeException.class,
+                    () -> unifiedSANStrategy.createTemplateCache(storagePool, templateInfo, new HashMap<>(), 5368709120L));
+            assertTrue(thrown.getMessage().contains("create failed") || thrown.getMessage().contains("Failed to create"));
+            verify(sanFeignClient, never()).getLunResponse(any(), anyMap());
+            verify(sanFeignClient, never()).deleteLun(any(), any(), anyMap());
+        }
+    }
+
+    @Test
+    void testCreateCloudStackVolume_NullRequest_ThrowsException() {
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.createCloudStackVolume(null));
+    }
+
+    @Test
+    void testCreateCloudStackVolume_FeignException_ThrowsCloudRuntimeException() {
+        // Setup
+        Lun lun = new Lun();
+        lun.setName("/vol/vol1/lun1");
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(lun);
+
+        FeignException feignException = mock(FeignException.class);
+        when(feignException.status()).thenReturn(500);
+        when(feignException.getMessage()).thenReturn("Internal server error");
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.createLun(eq(authHeader), eq(true), any(Lun.class)))
+                    .thenThrow(feignException);
+
+            // Execute & Verify
+            assertThrows(CloudRuntimeException.class,
+                () -> unifiedSANStrategy.createCloudStackVolume(request));
+        }
+    }
+
+    @Test
+    void testDeleteCloudStackVolume_Success() {
+        // Setup
+        Lun lun = new Lun();
+        lun.setName("/vol/vol1/lun1");
+        lun.setUuid("lun-uuid-123");
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(lun);
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            doNothing().when(sanFeignClient).deleteLun(eq(authHeader), eq("lun-uuid-123"), anyMap());
+
+            // Execute
+            unifiedSANStrategy.deleteCloudStackVolume(request);
+
+            // Verify
+            verify(sanFeignClient).deleteLun(eq(authHeader), eq("lun-uuid-123"), anyMap());
+        }
+    }
+
+    @Test
+    void testDeleteCloudStackVolume_NotFound_SkipsDeletion() {
+        // Setup
+        Lun lun = new Lun();
+        lun.setName("/vol/vol1/lun1");
+        lun.setUuid("lun-uuid-123");
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(lun);
+
+        FeignException feignException = mock(FeignException.class);
+        when(feignException.status()).thenReturn(404);
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            doThrow(feignException).when(sanFeignClient).deleteLun(eq(authHeader), eq("lun-uuid-123"), anyMap());
+
+            // Execute - should not throw exception
+            assertDoesNotThrow(() -> unifiedSANStrategy.deleteCloudStackVolume(request));
+        }
+    }
+
+    @Test
+    void testGetCloudStackVolume_Success() {
+        // Setup
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.NAME, "/vol/vol1/lun1");
+
+        Lun lun = new Lun();
+        lun.setName("/vol/vol1/lun1");
+        lun.setUuid("lun-uuid-123");
+
+        OntapResponse<Lun> response = new OntapResponse<>();
+        response.setRecords(List.of(lun));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.getLunResponse(eq(authHeader), anyMap())).thenReturn(response);
+
+            // Execute
+            CloudStackVolume result = unifiedSANStrategy.getCloudStackVolume(values);
+
+            // Verify
+            assertNotNull(result);
+            assertNotNull(result.getLun());
+            assertEquals("lun-uuid-123", result.getLun().getUuid());
+            assertEquals("/vol/vol1/lun1", result.getLun().getName());
+        }
+    }
+
+    @Test
+    void testGetCloudStackVolume_NotFound_ReturnsNull() {
+        // Setup
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.NAME, "/vol/vol1/lun1");
+
+        OntapResponse<Lun> response = new OntapResponse<>();
+        response.setRecords(new ArrayList<>());
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.getLunResponse(eq(authHeader), anyMap())).thenReturn(response);
+
+            // Execute
+            CloudStackVolume result = unifiedSANStrategy.getCloudStackVolume(values);
+
+            // Verify
+            assertNull(result);
+        }
+    }
+
+    @Test
+    void testCreateAccessGroup_Success() {
+        // Setup
+        AccessGroup accessGroup = new AccessGroup();
+        accessGroup.setStoragePoolId(1L);
+        accessGroup.setScope(scope);
+
+        Map<String, String> details = new HashMap<>();
+        details.put(OntapStorageConstants.SVM_NAME, "svm1");
+        details.put(OntapStorageConstants.PROTOCOL, ProtocolType.ISCSI.name());
+
+        when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(details);
+
+        List<HostVO> hosts = new ArrayList<>();
+        HostVO host1 = mock(HostVO.class);
+        when(host1.getUuid()).thenReturn("host1");
+        when(host1.getStorageUrl()).thenReturn("iqn.1993-08.org.debian:01:host1");
+        hosts.add(host1);
+        accessGroup.setHostsToConnect(hosts);
+
+        Igroup createdIgroup = new Igroup();
+        createdIgroup.setName("igroup1");
+
+        OntapResponse<Igroup> response = new OntapResponse<>();
+        response.setRecords(List.of(createdIgroup));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            utilityMock.when(() -> OntapStorageUtils.getIgroupName("svm1", "host1"))
+                    .thenReturn("igroup1");
+
+            when(sanFeignClient.createIgroup(eq(authHeader), eq(true), any(Igroup.class)))
+                    .thenReturn(response);
+
+            // Execute
+            AccessGroup result = unifiedSANStrategy.createAccessGroup(accessGroup);
+
+            // Verify
+            assertNotNull(result);
+            assertNotNull(result.getIgroup());
+            assertEquals("igroup1", result.getIgroup().getName());
+
+            ArgumentCaptor<Igroup> igroupCaptor = ArgumentCaptor.forClass(Igroup.class);
+            verify(sanFeignClient).createIgroup(eq(authHeader), eq(true), igroupCaptor.capture());
+
+            Igroup capturedIgroup = igroupCaptor.getValue();
+            assertEquals("igroup1", capturedIgroup.getName());
+            assertNotNull(capturedIgroup.getInitiators());
+            assertEquals(1, capturedIgroup.getInitiators().size());
+        }
+    }
+
+    @Test
+    void testCreateAccessGroup_AlreadyExists_ReturnsSuccessfully() {
+        // Setup
+        AccessGroup accessGroup = new AccessGroup();
+        accessGroup.setStoragePoolId(1L);
+        accessGroup.setScope(scope);
+
+        Map<String, String> details = new HashMap<>();
+        details.put(OntapStorageConstants.SVM_NAME, "svm1");
+        details.put(OntapStorageConstants.PROTOCOL, ProtocolType.ISCSI.name());
+
+        when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(details);
+
+        List<HostVO> hosts = new ArrayList<>();
+        HostVO host1 = mock(HostVO.class);
+        when(host1.getUuid()).thenReturn("host1");
+        when(host1.getStorageUrl()).thenReturn("iqn.1993-08.org.debian:01:host1");
+        hosts.add(host1);
+        accessGroup.setHostsToConnect(hosts);
+
+        FeignException feignException = mock(FeignException.class);
+        when(feignException.status()).thenReturn(409);
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            utilityMock.when(() -> OntapStorageUtils.getIgroupName("svm1", "host1"))
+                    .thenReturn("igroup1");
+
+            when(sanFeignClient.createIgroup(eq(authHeader), eq(true), any(Igroup.class)))
+                    .thenThrow(feignException);
+
+            // Execute
+            AccessGroup result = unifiedSANStrategy.createAccessGroup(accessGroup);
+
+            // Verify - should not throw exception
+            assertNotNull(result);
+        }
+    }
+
+    @Test
+    void testDeleteAccessGroup_Success() {
+        // Setup
+        AccessGroup accessGroup = new AccessGroup();
+        accessGroup.setStoragePoolId(1L);
+
+        Map<String, String> details = new HashMap<>();
+        details.put(OntapStorageConstants.SVM_NAME, "svm1");
+        details.put(OntapStorageConstants.PROTOCOL, ProtocolType.ISCSI.name());
+
+        lenient().when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(details);
+
+        List<HostVO> hosts = new ArrayList<>();
+        HostVO host1 = mock(HostVO.class);
+        lenient().when(host1.getUuid()).thenReturn("host1");
+        hosts.add(host1);
+        accessGroup.setHostsToConnect(hosts);
+
+        Igroup igroup = new Igroup();
+        igroup.setName("igroup1");
+        // Use reflection to set UUID since there's no setter
+        try {
+            java.lang.reflect.Field uuidField = Igroup.class.getDeclaredField("uuid");
+            uuidField.setAccessible(true);
+            uuidField.set(igroup, "igroup-uuid-123");
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+
+        OntapResponse<Igroup> response = new OntapResponse<>();
+        response.setRecords(List.of(igroup));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            utilityMock.when(() -> OntapStorageUtils.getIgroupName("svm1", "host1"))
+                    .thenReturn("igroup1");
+
+            when(sanFeignClient.getIgroupResponse(eq(authHeader), anyMap())).thenReturn(response);
+
+            // Execute
+            unifiedSANStrategy.deleteAccessGroup(accessGroup);
+
+            // Verify
+            verify(sanFeignClient).deleteIgroup(eq(authHeader), eq("igroup-uuid-123"));
+        }
+    }
+
+    @Test
+    void testDeleteAccessGroup_NotFound_SkipsDeletion() {
+        // Setup
+        AccessGroup accessGroup = new AccessGroup();
+        accessGroup.setStoragePoolId(1L);
+
+        Map<String, String> details = new HashMap<>();
+        details.put(OntapStorageConstants.SVM_NAME, "svm1");
+        details.put(OntapStorageConstants.PROTOCOL, ProtocolType.ISCSI.name());
+
+        lenient().when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(details);
+
+        List<HostVO> hosts = new ArrayList<>();
+        HostVO host1 = mock(HostVO.class);
+        lenient().when(host1.getUuid()).thenReturn("host1");
+        hosts.add(host1);
+        accessGroup.setHostsToConnect(hosts);
+
+        FeignException feignException = mock(FeignException.class);
+        when(feignException.status()).thenReturn(404);
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            utilityMock.when(() -> OntapStorageUtils.getIgroupName("svm1", "host1"))
+                    .thenReturn("igroup1");
+
+            when(sanFeignClient.getIgroupResponse(eq(authHeader), anyMap())).thenThrow(feignException);
+
+            // Execute - should not throw exception
+            assertDoesNotThrow(() -> unifiedSANStrategy.deleteAccessGroup(accessGroup));
+        }
+    }
+
+    @Test
+    void testGetAccessGroup_Success() {
+        // Setup
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.NAME, "igroup1");
+
+        Igroup igroup = new Igroup();
+        igroup.setName("igroup1");
+
+        OntapResponse<Igroup> response = new OntapResponse<>();
+        response.setRecords(List.of(igroup));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.getIgroupResponse(eq(authHeader), anyMap())).thenReturn(response);
+
+            // Execute
+            AccessGroup result = unifiedSANStrategy.getAccessGroup(values);
+
+            // Verify
+            assertNotNull(result);
+            assertNotNull(result.getIgroup());
+            assertEquals("igroup1", result.getIgroup().getName());
+        }
+    }
+
+    @Test
+    void testEnableLogicalAccess_Success() {
+        // Setup
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.LUN_DOT_NAME, "/vol/vol1/lun1");
+        values.put(OntapStorageConstants.IGROUP_DOT_NAME, "igroup1");
+
+        LunMap lunMap = new LunMap();
+        lunMap.setLogicalUnitNumber(0);
+
+        OntapResponse<LunMap> response = new OntapResponse<>();
+        response.setRecords(List.of(lunMap));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.createLunMap(eq(authHeader), eq(true), any(LunMap.class)))
+                    .thenReturn(new OntapResponse<>());
+            when(sanFeignClient.getLunMapResponse(eq(authHeader), anyMap())).thenReturn(response);
+
+            // Execute
+            String result = unifiedSANStrategy.enableLogicalAccess(values);
+
+            // Verify
+            assertNotNull(result);
+            assertEquals("0", result);
+            verify(sanFeignClient).createLunMap(eq(authHeader), eq(true), any(LunMap.class));
+        }
+    }
+
+    @Test
+    void testEnableLogicalAccess_AlreadyMapped_ReturnsLunNumber() {
+        // Setup
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.LUN_DOT_NAME, "/vol/vol1/lun1");
+        values.put(OntapStorageConstants.IGROUP_DOT_NAME, "igroup1");
+
+        LunMap lunMap = new LunMap();
+        lunMap.setLogicalUnitNumber(5);
+
+        OntapResponse<LunMap> response = new OntapResponse<>();
+        response.setRecords(List.of(lunMap));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            Exception exception = new RuntimeException("LUN already mapped to this group");
+            doThrow(exception).when(sanFeignClient).createLunMap(eq(authHeader), eq(true), any(LunMap.class));
+            when(sanFeignClient.getLunMapResponse(eq(authHeader), anyMap())).thenReturn(response);
+
+            // Execute
+            String result = unifiedSANStrategy.enableLogicalAccess(values);
+
+            // Verify
+            assertNotNull(result);
+            assertEquals("5", result);
+        }
+    }
+
+    @Test
+    void testDisableLogicalAccess_Success() {
+        // Setup
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.LUN_DOT_UUID, "lun-uuid-123");
+        values.put(OntapStorageConstants.IGROUP_DOT_UUID, "igroup-uuid-123");
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            doNothing().when(sanFeignClient).deleteLunMap(eq(authHeader), eq("lun-uuid-123"), eq("igroup-uuid-123"));
+
+            // Execute
+            unifiedSANStrategy.disableLogicalAccess(values);
+
+            // Verify
+            verify(sanFeignClient).deleteLunMap(eq(authHeader), eq("lun-uuid-123"), eq("igroup-uuid-123"));
+        }
+    }
+
+    @Test
+    void testDisableLogicalAccess_NotFound_SkipsDeletion() {
+        // Setup
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.LUN_DOT_UUID, "lun-uuid-123");
+        values.put(OntapStorageConstants.IGROUP_DOT_UUID, "igroup-uuid-123");
+
+        FeignException feignException = mock(FeignException.class);
+        when(feignException.status()).thenReturn(404);
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            doThrow(feignException).when(sanFeignClient).deleteLunMap(eq(authHeader), eq("lun-uuid-123"), eq("igroup-uuid-123"));
+
+            // Execute - should not throw exception
+            assertDoesNotThrow(() -> unifiedSANStrategy.disableLogicalAccess(values));
+        }
+    }
+
+    @Test
+    void testGetLogicalAccess_Success() {
+        // Setup
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.LUN_DOT_NAME, "/vol/vol1/lun1");
+        values.put(OntapStorageConstants.IGROUP_DOT_NAME, "igroup1");
+
+        LunMap lunMap = new LunMap();
+        lunMap.setLogicalUnitNumber(3);
+
+        OntapResponse<LunMap> response = new OntapResponse<>();
+        response.setRecords(List.of(lunMap));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.getLunMapResponse(eq(authHeader), anyMap())).thenReturn(response);
+
+            // Execute
+            String result = unifiedSANStrategy.getLogicalAccess(values);
+
+            // Verify
+            assertNotNull(result);
+            assertEquals("3", result);
+        }
+    }
+
+    @Test
+    void testGetLogicalAccess_NotFound_ReturnsNull() {
+        // Setup
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.LUN_DOT_NAME, "/vol/vol1/lun1");
+        values.put(OntapStorageConstants.IGROUP_DOT_NAME, "igroup1");
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.getLunMapResponse(eq(authHeader), anyMap()))
+                    .thenThrow(new RuntimeException("Not found"));
+
+            // Execute
+            String result = unifiedSANStrategy.getLogicalAccess(values);
+
+            // Verify
+            assertNull(result);
+        }
+    }
+
+    @Test
+    void testEnsureLunMapped_ExistingMapping_ReturnsLunNumber() {
+        // Setup
+        String svmName = "svm1";
+        String lunName = "/vol/vol1/lun1";
+        String accessGroupName = "igroup1";
+
+        LunMap lunMap = new LunMap();
+        lunMap.setLogicalUnitNumber(2);
+
+        OntapResponse<LunMap> response = new OntapResponse<>();
+        response.setRecords(List.of(lunMap));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.getLunMapResponse(eq(authHeader), anyMap())).thenReturn(response);
+
+            // Execute
+            String result = unifiedSANStrategy.ensureLunMapped(svmName, lunName, accessGroupName);
+
+            // Verify
+            assertEquals("2", result);
+            verify(sanFeignClient, never()).createLunMap(any(), anyBoolean(), any());
+        }
+    }
+
+    @Test
+    void testEnsureLunMapped_CreatesNewMapping_ReturnsLunNumber() {
+        // Setup
+        String svmName = "svm1";
+        String lunName = "/vol/vol1/lun1";
+        String accessGroupName = "igroup1";
+
+        LunMap lunMap = new LunMap();
+        lunMap.setLogicalUnitNumber(4);
+
+        OntapResponse<LunMap> emptyResponse = new OntapResponse<>();
+        emptyResponse.setRecords(new ArrayList<>());
+
+        OntapResponse<LunMap> response = new OntapResponse<>();
+        response.setRecords(List.of(lunMap));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            // First call returns empty (no existing mapping), second call returns the new mapping
+            when(sanFeignClient.getLunMapResponse(eq(authHeader), anyMap()))
+                    .thenReturn(emptyResponse)  // First call - no records
+                    .thenReturn(response);      // Second call after creation
+
+            when(sanFeignClient.createLunMap(eq(authHeader), eq(true), any(LunMap.class)))
+                    .thenReturn(new OntapResponse<>());
+
+            // Execute
+            String result = unifiedSANStrategy.ensureLunMapped(svmName, lunName, accessGroupName);
+
+            // Verify
+            assertEquals("4", result);
+            verify(sanFeignClient).createLunMap(eq(authHeader), eq(true), any(LunMap.class));
+        }
+    }
+
+    @Test
+    void testValidateInitiatorInAccessGroup_InitiatorFound_ReturnsTrue() {
+        // Setup
+        String hostInitiator = "iqn.1993-08.org.debian:01:host1";
+        String svmName = "svm1";
+        String accessGroupName = "igroup1";
+
+        Initiator initiator = new Initiator();
+        initiator.setName(hostInitiator);
+
+        Igroup igroup = new Igroup();
+        igroup.setName(accessGroupName);
+        igroup.setInitiators(List.of(initiator));
+
+        // Execute
+        boolean result = unifiedSANStrategy.validateInitiatorInAccessGroup(hostInitiator, svmName, igroup);
+
+        // Verify
+        assertTrue(result);
+    }
+
+    @Test
+    void testValidateInitiatorInAccessGroup_InitiatorNotFound_ReturnsFalse() {
+        // Setup
+        String hostInitiator = "iqn.1993-08.org.debian:01:host1";
+        String svmName = "svm1";
+        String accessGroupName = "igroup1";
+
+        Initiator differentInitiator = new Initiator();
+        differentInitiator.setName("iqn.1993-08.org.debian:01:host2");
+
+        Igroup igroup = new Igroup();
+        igroup.setName(accessGroupName);
+        igroup.setInitiators(List.of(differentInitiator));
+
+        // Execute
+        boolean result = unifiedSANStrategy.validateInitiatorInAccessGroup(hostInitiator, svmName, igroup);
+
+        // Verify
+        assertFalse(result);
+    }
+
+    @Test
+    void testValidateInitiatorInAccessGroup_EmptyInitiator_ReturnsFalse() {
+        Igroup igroup = new Igroup();
+        String accessGroupName = "igroup1";
+        igroup.setName(accessGroupName);
+        Initiator differentInitiator = new Initiator();
+        differentInitiator.setName("iqn.1993-08.org.debian:01:host2");
+        igroup.setInitiators(List.of(differentInitiator));
+        boolean result = unifiedSANStrategy.validateInitiatorInAccessGroup("", "svm1", igroup);
+        assertFalse(result);
+
+        result = unifiedSANStrategy.validateInitiatorInAccessGroup(null, "svm1", igroup);
+        assertFalse(result);
+    }
+
+    @Test
+    void testValidateInitiatorInAccessGroup_IgroupNotFound_ReturnsFalse() {
+        // Setup
+        String hostInitiator = "iqn.1993-08.org.debian:01:host1";
+
+        Igroup emptyIgroup = new Igroup();
+        emptyIgroup.setName("igroup1");
+        emptyIgroup.setInitiators(null);
+
+        // Execute
+        boolean result = unifiedSANStrategy.validateInitiatorInAccessGroup(hostInitiator, "svm1", emptyIgroup);
+
+        // Verify
+        assertFalse(result);
+    }
+
+    @Test
+    void testCloneCloudStackVolume_Success() {
+        Lun.Source source = new Lun.Source();
+        source.setUuid("source-lun-uuid");
+        Lun.Clone clone = new Lun.Clone();
+        clone.setSource(source);
+        Lun lun = new Lun();
+        lun.setName("/vol/vol1/cloned");
+        lun.setClone(clone);
+
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(lun);
+
+        Lun clonedLun = new Lun();
+        clonedLun.setName("/vol/vol1/cloned");
+        clonedLun.setUuid("cloned-lun-uuid");
+
+        OntapResponse<Lun> response = new OntapResponse<>();
+        response.setRecords(List.of(clonedLun));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.createLun(eq(authHeader), eq(true), any(Lun.class)))
+                    .thenReturn(response);
+
+            CloudStackVolume result = unifiedSANStrategy.cloneCloudStackVolume(request);
+
+            assertNotNull(result);
+            assertEquals("cloned-lun-uuid", result.getLun().getUuid());
+            verify(sanFeignClient).createLun(eq(authHeader), eq(true), any(Lun.class));
+        }
+    }
+
+    @Test
+    void testCloneCloudStackVolume_NullRequest_ThrowsException() {
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.cloneCloudStackVolume(null));
+    }
+
+    @Test
+    void testCloneCloudStackVolume_MissingSource_ThrowsException() {
+        Lun lun = new Lun();
+        lun.setName("/vol/vol1/cloned");
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(lun);
+
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.cloneCloudStackVolume(request));
+    }
+
+    @Test
+    void testCloneCloudStackVolume_SnapshotSource_SendsSnapshotQualifiedName() {
+        Lun.Source source = new Lun.Source();
+        source.setName("/vol/vol1/.snapshot/snap_cs200/source_lun");
+        Lun.Clone clone = new Lun.Clone();
+        clone.setSource(source);
+        Lun lun = new Lun();
+        lun.setName("/vol/vol1/new_lun");
+        lun.setClone(clone);
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(lun);
+
+        Lun createdLun = new Lun();
+        createdLun.setName("/vol/vol1/new_lun");
+        createdLun.setUuid("new-lun-uuid");
+        OntapResponse<Lun> response = new OntapResponse<>();
+        response.setRecords(List.of(createdLun));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            when(sanFeignClient.createLun(eq(authHeader), eq(true), any(Lun.class))).thenReturn(response);
+
+            CloudStackVolume result = unifiedSANStrategy.cloneCloudStackVolume(request);
+
+            assertEquals("new-lun-uuid", result.getLun().getUuid());
+            ArgumentCaptor<Lun> lunCaptor = ArgumentCaptor.forClass(Lun.class);
+            verify(sanFeignClient).createLun(eq(authHeader), eq(true), lunCaptor.capture());
+            assertEquals("/vol/vol1/.snapshot/snap_cs200/source_lun",
+                    lunCaptor.getValue().getClone().getSource().getName());
+            assertNull(lunCaptor.getValue().getClone().getSource().getUuid());
+        }
+    }
+
+    @Test
+    void testResizeCloudStackVolume_ValidRequest_PatchesSize() {
+        Lun lun = new Lun();
+        lun.setUuid("lun-uuid-123");
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(lun);
+
+        unifiedSANStrategy.resizeCloudStackVolume(request, 21474836480L);
+
+        ArgumentCaptor<Lun> lunCaptor = ArgumentCaptor.forClass(Lun.class);
+        verify(sanFeignClient).updateLun(any(), eq("lun-uuid-123"), lunCaptor.capture());
+        assertEquals(21474836480L, lunCaptor.getValue().getSpace().getSize());
+    }
+
+    @Test
+    void testResizeCloudStackVolume_NoUuid_Throws() {
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(new Lun());
+
+        assertThrows(CloudRuntimeException.class, () -> unifiedSANStrategy.resizeCloudStackVolume(request, 100L));
+        verify(sanFeignClient, never()).updateLun(any(), any(), any());
+    }
+
+    @Test
+    void testResizeCloudStackVolume_InvalidSize_Throws() {
+        Lun lun = new Lun();
+        lun.setUuid("lun-uuid-123");
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(lun);
+
+        assertThrows(CloudRuntimeException.class, () -> unifiedSANStrategy.resizeCloudStackVolume(request, 0L));
+        assertThrows(CloudRuntimeException.class, () -> unifiedSANStrategy.resizeCloudStackVolume(null, 100L));
+        verify(sanFeignClient, never()).updateLun(any(), any(), any());
+    }
+
+    @Test
+    void testResizeCloudStackVolume_FeignException_Throws() {
+        Lun lun = new Lun();
+        lun.setUuid("lun-uuid-123");
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(lun);
+
+        FeignException feignException = mock(FeignException.class);
+        when(feignException.status()).thenReturn(500);
+        when(feignException.getMessage()).thenReturn("resize failed");
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            doThrow(feignException).when(sanFeignClient).updateLun(eq(authHeader), eq("lun-uuid-123"), any(Lun.class));
+
+            assertThrows(CloudRuntimeException.class,
+                    () -> unifiedSANStrategy.resizeCloudStackVolume(request, 21474836480L));
+        }
+    }
+
+    @Test
+    void testCloneCloudStackVolume_EmptyRecords_ThrowsException() {
+        Lun.Source source = new Lun.Source();
+        source.setUuid("source-lun-uuid");
+        Lun.Clone clone = new Lun.Clone();
+        clone.setSource(source);
+        Lun lun = new Lun();
+        lun.setName("/vol/vol1/cloned");
+        lun.setClone(clone);
+
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(lun);
+
+        OntapResponse<Lun> response = new OntapResponse<>();
+        response.setRecords(List.of());
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            when(sanFeignClient.createLun(eq(authHeader), eq(true), any(Lun.class))).thenReturn(response);
+
+            assertThrows(CloudRuntimeException.class,
+                    () -> unifiedSANStrategy.cloneCloudStackVolume(request));
+        }
+    }
+
+    @Test
+    void testCloneCloudStackVolume_FeignException_ThrowsException() {
+        Lun.Source source = new Lun.Source();
+        source.setUuid("source-lun-uuid");
+        Lun.Clone clone = new Lun.Clone();
+        clone.setSource(source);
+        Lun lun = new Lun();
+        lun.setName("/vol/vol1/cloned");
+        lun.setClone(clone);
+
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(lun);
+
+        FeignException feignException = mock(FeignException.class);
+        when(feignException.status()).thenReturn(500);
+        when(feignException.getMessage()).thenReturn("clone failed");
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            when(sanFeignClient.createLun(eq(authHeader), eq(true), any(Lun.class))).thenThrow(feignException);
+
+            assertThrows(CloudRuntimeException.class,
+                    () -> unifiedSANStrategy.cloneCloudStackVolume(request));
+        }
+    }
+
+    @Test
+    void testSetOntapStorage() {
+        OntapStorage newStorage = mock(OntapStorage.class);
+        assertDoesNotThrow(() -> unifiedSANStrategy.setOntapStorage(newStorage));
+    }
+
+    @Test
+    void testUpdateCloudStackVolume_ReturnsNull() {
+        CloudStackVolume request = new CloudStackVolume();
+        CloudStackVolume result = unifiedSANStrategy.updateCloudStackVolume(request);
+        assertNull(result);
+    }
+
+    @Test
+    void testUpdateAccessGroup_ReturnsNull() {
+        AccessGroup accessGroup = new AccessGroup();
+        AccessGroup result = unifiedSANStrategy.updateAccessGroup(accessGroup);
+        assertNull(result);
+    }
+
+    @Test
+    void testCreateAccessGroup_NullPrimaryDataStoreInfo_ThrowsException() {
+        AccessGroup accessGroup = new AccessGroup();
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.createAccessGroup(accessGroup));
+    }
+
+    @Test
+    void testCreateAccessGroup_NullDetails_ThrowsException() {
+        AccessGroup accessGroup = new AccessGroup();
+        accessGroup.setStoragePoolId(1L);
+        lenient().when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(null);
+
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.createAccessGroup(accessGroup));
+    }
+
+    @Test
+    void testCreateAccessGroup_EmptyDetails_ThrowsException() {
+        AccessGroup accessGroup = new AccessGroup();
+        accessGroup.setStoragePoolId(1L);
+        lenient().when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(new HashMap<>());
+
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.createAccessGroup(accessGroup));
+    }
+
+    @Test
+    void testCreateAccessGroup_NullHostsToConnect_ThrowsException() {
+        AccessGroup accessGroup = new AccessGroup();
+        accessGroup.setStoragePoolId(1L);
+        accessGroup.setScope(scope);
+
+        Map<String, String> details = new HashMap<>();
+        details.put(OntapStorageConstants.SVM_NAME, "svm1");
+        details.put(OntapStorageConstants.PROTOCOL, ProtocolType.ISCSI.name());
+
+        lenient().when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(details);
+
+        accessGroup.setHostsToConnect(null);
+
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.createAccessGroup(accessGroup));
+    }
+
+    @Test
+    void testCreateAccessGroup_EmptyHostsToConnect_ThrowsException() {
+        AccessGroup accessGroup = new AccessGroup();
+        accessGroup.setStoragePoolId(1L);
+        accessGroup.setScope(scope);
+
+        Map<String, String> details = new HashMap<>();
+        details.put(OntapStorageConstants.SVM_NAME, "svm1");
+        details.put(OntapStorageConstants.PROTOCOL, ProtocolType.ISCSI.name());
+
+        lenient().when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(details);
+
+        accessGroup.setHostsToConnect(new ArrayList<>());
+
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.createAccessGroup(accessGroup));
+    }
+
+    @Test
+    void testCreateAccessGroup_HostWithoutIQN_ThrowsException() {
+        AccessGroup accessGroup = new AccessGroup();
+        accessGroup.setStoragePoolId(1L);
+        accessGroup.setScope(scope);
+
+        lenient().when(scope.getScopeType()).thenReturn(com.cloud.storage.ScopeType.CLUSTER);
+
+        Map<String, String> details = new HashMap<>();
+        details.put(OntapStorageConstants.SVM_NAME, "svm1");
+        details.put(OntapStorageConstants.PROTOCOL, ProtocolType.ISCSI.name());
+
+        lenient().when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(details);
+
+        List<HostVO> hosts = new ArrayList<>();
+        HostVO host1 = mock(HostVO.class);
+        when(host1.getStorageUrl()).thenReturn("invalid-storage-url");
+        hosts.add(host1);
+        accessGroup.setHostsToConnect(hosts);
+
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.createAccessGroup(accessGroup));
+    }
+
+    @Test
+    void testCreateAccessGroup_HostWithNullStorageUrl_ThrowsException() {
+        AccessGroup accessGroup = new AccessGroup();
+        accessGroup.setStoragePoolId(1L);
+        accessGroup.setScope(scope);
+
+        lenient().when(scope.getScopeType()).thenReturn(com.cloud.storage.ScopeType.CLUSTER);
+
+        Map<String, String> details = new HashMap<>();
+        details.put(OntapStorageConstants.SVM_NAME, "svm1");
+        details.put(OntapStorageConstants.PROTOCOL, ProtocolType.ISCSI.name());
+
+        lenient().when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(details);
+
+        List<HostVO> hosts = new ArrayList<>();
+        HostVO host1 = mock(HostVO.class);
+        when(host1.getStorageUrl()).thenReturn(null);
+        hosts.add(host1);
+        accessGroup.setHostsToConnect(hosts);
+
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.createAccessGroup(accessGroup));
+    }
+
+    @Test
+    void testCreateAccessGroup_FeignExceptionNon409_ThrowsException() {
+        AccessGroup accessGroup = new AccessGroup();
+        accessGroup.setStoragePoolId(1L);
+        accessGroup.setScope(scope);
+
+        Map<String, String> details = new HashMap<>();
+        details.put(OntapStorageConstants.SVM_NAME, "svm1");
+        details.put(OntapStorageConstants.PROTOCOL, ProtocolType.ISCSI.name());
+
+        lenient().when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(details);
+
+        List<HostVO> hosts = new ArrayList<>();
+        HostVO host1 = mock(HostVO.class);
+        when(host1.getStorageUrl()).thenReturn("iqn.1993-08.org.debian:01:host1");
+        hosts.add(host1);
+        accessGroup.setHostsToConnect(hosts);
+
+        FeignException feignException = mock(FeignException.class);
+        when(feignException.status()).thenReturn(500);
+        when(feignException.getMessage()).thenReturn("Internal server error");
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            utilityMock.when(() -> OntapStorageUtils.getIgroupName("svm1", "host1"))
+                    .thenReturn("igroup1");
+
+            when(sanFeignClient.createIgroup(eq(authHeader), eq(true), any(Igroup.class)))
+                    .thenThrow(feignException);
+
+            assertThrows(CloudRuntimeException.class,
+                () -> unifiedSANStrategy.createAccessGroup(accessGroup));
+        }
+    }
+
+    @Test
+    void testCreateAccessGroup_EmptyResponseRecords_ThrowsException() {
+        AccessGroup accessGroup = new AccessGroup();
+        accessGroup.setStoragePoolId(1L);
+        accessGroup.setScope(scope);
+
+        Map<String, String> details = new HashMap<>();
+        details.put(OntapStorageConstants.SVM_NAME, "svm1");
+        details.put(OntapStorageConstants.PROTOCOL, ProtocolType.ISCSI.name());
+
+        lenient().when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(details);
+
+        List<HostVO> hosts = new ArrayList<>();
+        HostVO host1 = mock(HostVO.class);
+        when(host1.getStorageUrl()).thenReturn("iqn.1993-08.org.debian:01:host1");
+        hosts.add(host1);
+        accessGroup.setHostsToConnect(hosts);
+
+        OntapResponse<Igroup> response = new OntapResponse<>();
+        response.setRecords(new ArrayList<>());
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            utilityMock.when(() -> OntapStorageUtils.getIgroupName("svm1", "host1"))
+                    .thenReturn("igroup1");
+
+            when(sanFeignClient.createIgroup(eq(authHeader), eq(true), any(Igroup.class)))
+                    .thenReturn(response);
+
+            assertThrows(CloudRuntimeException.class,
+                () -> unifiedSANStrategy.createAccessGroup(accessGroup));
+        }
+    }
+
+    @Test
+    void testDeleteAccessGroup_NullAccessGroup_ThrowsException() {
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.deleteAccessGroup(null));
+    }
+
+    @Test
+    void testDeleteAccessGroup_NullPrimaryDataStoreInfo_ThrowsException() {
+        AccessGroup accessGroup = new AccessGroup();
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.deleteAccessGroup(accessGroup));
+    }
+
+    @Test
+    void testDeleteAccessGroup_EmptyIgroupUuid_ThrowsException() {
+        AccessGroup accessGroup = new AccessGroup();
+        accessGroup.setStoragePoolId(1L);
+
+        Map<String, String> details = new HashMap<>();
+        details.put(OntapStorageConstants.SVM_NAME, "svm1");
+        details.put(OntapStorageConstants.PROTOCOL, ProtocolType.ISCSI.name());
+
+        lenient().when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(details);
+
+        List<HostVO> hosts = new ArrayList<>();
+        HostVO host1 = mock(HostVO.class);
+        when(host1.getUuid()).thenReturn("host1");
+        hosts.add(host1);
+        accessGroup.setHostsToConnect(hosts);
+
+        Igroup igroup = new Igroup();
+        igroup.setName("igroup1");
+        // UUID is null
+
+        OntapResponse<Igroup> response = new OntapResponse<>();
+        response.setRecords(List.of(igroup));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            utilityMock.when(() -> OntapStorageUtils.getIgroupName("svm1", "host1"))
+                    .thenReturn("igroup1");
+
+            when(sanFeignClient.getIgroupResponse(eq(authHeader), anyMap())).thenReturn(response);
+
+            assertThrows(CloudRuntimeException.class,
+                () -> unifiedSANStrategy.deleteAccessGroup(accessGroup));
+        }
+    }
+
+    @Test
+    void testDeleteAccessGroup_FeignExceptionNon404_ThrowsException() {
+        AccessGroup accessGroup = new AccessGroup();
+        accessGroup.setStoragePoolId(1L);
+
+        Map<String, String> details = new HashMap<>();
+        details.put(OntapStorageConstants.SVM_NAME, "svm1");
+        details.put(OntapStorageConstants.PROTOCOL, ProtocolType.ISCSI.name());
+
+        lenient().when(storagePoolDetailsDao.listDetailsKeyPairs(1L)).thenReturn(details);
+
+        List<HostVO> hosts = new ArrayList<>();
+        HostVO host1 = mock(HostVO.class);
+        when(host1.getUuid()).thenReturn("host1");
+        hosts.add(host1);
+        accessGroup.setHostsToConnect(hosts);
+
+        FeignException feignException = mock(FeignException.class);
+        when(feignException.status()).thenReturn(500);
+        when(feignException.getMessage()).thenReturn("Internal server error");
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            utilityMock.when(() -> OntapStorageUtils.getIgroupName("svm1", "host1"))
+                    .thenReturn("igroup1");
+
+            when(sanFeignClient.getIgroupResponse(eq(authHeader), anyMap())).thenThrow(feignException);
+
+            assertThrows(CloudRuntimeException.class,
+                () -> unifiedSANStrategy.deleteAccessGroup(accessGroup));
+        }
+    }
+
+    @Test
+    void testGetAccessGroup_NullValues_ThrowsException() {
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.getAccessGroup(null));
+    }
+
+    @Test
+    void testGetAccessGroup_EmptyValues_ThrowsException() {
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.getAccessGroup(new HashMap<>()));
+    }
+
+    @Test
+    void testGetAccessGroup_NullSvmName_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.NAME, "igroup1");
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.getAccessGroup(values));
+    }
+
+    @Test
+    void testGetAccessGroup_NullIgroupName_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.getAccessGroup(values));
+    }
+
+    @Test
+    void testGetAccessGroup_FeignExceptionNon404_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.NAME, "igroup1");
+
+        FeignException feignException = mock(FeignException.class);
+        when(feignException.status()).thenReturn(500);
+        when(feignException.getMessage()).thenReturn("Internal server error");
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.getIgroupResponse(eq(authHeader), anyMap())).thenThrow(feignException);
+
+            assertThrows(CloudRuntimeException.class,
+                () -> unifiedSANStrategy.getAccessGroup(values));
+        }
+    }
+
+    @Test
+    void testGetCloudStackVolume_NullValues_ThrowsException() {
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.getCloudStackVolume(null));
+    }
+
+    @Test
+    void testGetCloudStackVolume_EmptyValues_ThrowsException() {
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.getCloudStackVolume(new HashMap<>()));
+    }
+
+    @Test
+    void testGetCloudStackVolume_NullSvmName_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.NAME, "/vol/vol1/lun1");
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.getCloudStackVolume(values));
+    }
+
+    @Test
+    void testGetCloudStackVolume_NullLunName_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.getCloudStackVolume(values));
+    }
+
+    @Test
+    void testGetCloudStackVolume_FeignExceptionNon404_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.NAME, "/vol/vol1/lun1");
+
+        FeignException feignException = mock(FeignException.class);
+        when(feignException.status()).thenReturn(500);
+        when(feignException.getMessage()).thenReturn("Internal server error");
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.getLunResponse(eq(authHeader), anyMap())).thenThrow(feignException);
+
+            assertThrows(CloudRuntimeException.class,
+                () -> unifiedSANStrategy.getCloudStackVolume(values));
+        }
+    }
+
+    @Test
+    void testEnableLogicalAccess_NullValues_ThrowsException() {
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.enableLogicalAccess(null));
+    }
+
+    @Test
+    void testEnableLogicalAccess_MissingSvmName_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.LUN_DOT_NAME, "/vol/vol1/lun1");
+        values.put(OntapStorageConstants.IGROUP_DOT_NAME, "igroup1");
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.enableLogicalAccess(values));
+    }
+
+    @Test
+    void testEnableLogicalAccess_MissingLunName_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.IGROUP_DOT_NAME, "igroup1");
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.enableLogicalAccess(values));
+    }
+
+    @Test
+    void testEnableLogicalAccess_MissingIgroupName_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.LUN_DOT_NAME, "/vol/vol1/lun1");
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.enableLogicalAccess(values));
+    }
+
+    @Test
+    void testEnableLogicalAccess_FetchLunMapFails_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.LUN_DOT_NAME, "/vol/vol1/lun1");
+        values.put(OntapStorageConstants.IGROUP_DOT_NAME, "igroup1");
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.createLunMap(eq(authHeader), eq(true), any(LunMap.class)))
+                    .thenReturn(new OntapResponse<>());
+            when(sanFeignClient.getLunMapResponse(eq(authHeader), anyMap()))
+                    .thenThrow(new RuntimeException("Failed to fetch LunMap"));
+
+            assertThrows(CloudRuntimeException.class,
+                () -> unifiedSANStrategy.enableLogicalAccess(values));
+        }
+    }
+
+    @Test
+    void testDisableLogicalAccess_NullValues_ThrowsException() {
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.disableLogicalAccess(null));
+    }
+
+    @Test
+    void testDisableLogicalAccess_MissingLunUuid_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.IGROUP_DOT_UUID, "igroup-uuid-123");
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.disableLogicalAccess(values));
+    }
+
+    @Test
+    void testDisableLogicalAccess_MissingIgroupUuid_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.LUN_DOT_UUID, "lun-uuid-123");
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.disableLogicalAccess(values));
+    }
+
+    @Test
+    void testDisableLogicalAccess_FeignExceptionNon404_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.LUN_DOT_UUID, "lun-uuid-123");
+        values.put(OntapStorageConstants.IGROUP_DOT_UUID, "igroup-uuid-123");
+
+        FeignException feignException = mock(FeignException.class);
+        when(feignException.status()).thenReturn(500);
+        when(feignException.getMessage()).thenReturn("Internal server error");
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            doThrow(feignException).when(sanFeignClient).deleteLunMap(eq(authHeader), eq("lun-uuid-123"), eq("igroup-uuid-123"));
+
+            assertThrows(CloudRuntimeException.class,
+                () -> unifiedSANStrategy.disableLogicalAccess(values));
+        }
+    }
+
+    @Test
+    void testGetLogicalAccess_NullValues_ThrowsException() {
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.getLogicalAccess(null));
+    }
+
+    @Test
+    void testGetLogicalAccess_MissingSvmName_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.LUN_DOT_NAME, "/vol/vol1/lun1");
+        values.put(OntapStorageConstants.IGROUP_DOT_NAME, "igroup1");
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.getLogicalAccess(values));
+    }
+
+    @Test
+    void testEnsureLunMapped_CreateNewMapping_Success() {
+        String svmName = "svm1";
+        String lunName = "/vol/vol1/lun1";
+        String accessGroupName = "igroup1";
+
+        LunMap lunMap = new LunMap();
+        lunMap.setLogicalUnitNumber(4);
+
+        OntapResponse<LunMap> emptyResponse = new OntapResponse<>();
+        emptyResponse.setRecords(new ArrayList<>());
+
+        OntapResponse<LunMap> response = new OntapResponse<>();
+        response.setRecords(List.of(lunMap));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            // First call returns empty (no existing mapping)
+            when(sanFeignClient.getLunMapResponse(eq(authHeader), anyMap()))
+                    .thenReturn(emptyResponse)  // First call - check existing
+                    .thenReturn(response);      // Second call - after creation
+
+            when(sanFeignClient.createLunMap(eq(authHeader), eq(true), any(LunMap.class)))
+                    .thenReturn(new OntapResponse<>());
+
+            String result = unifiedSANStrategy.ensureLunMapped(svmName, lunName, accessGroupName);
+
+            assertEquals("4", result);
+            verify(sanFeignClient).createLunMap(eq(authHeader), eq(true), any(LunMap.class));
+        }
+    }
+
+    @Test
+    void testEnsureLunMapped_FailedToMap_ThrowsException() {
+        String svmName = "svm1";
+        String lunName = "/vol/vol1/lun1";
+        String accessGroupName = "igroup1";
+
+        OntapResponse<LunMap> emptyResponse = new OntapResponse<>();
+        emptyResponse.setRecords(new ArrayList<>());
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.getLunMapResponse(eq(authHeader), anyMap()))
+                    .thenReturn(emptyResponse)  // First call - no existing
+                    .thenReturn(emptyResponse); // Second call - still empty after creation
+
+            when(sanFeignClient.createLunMap(eq(authHeader), eq(true), any(LunMap.class)))
+                    .thenReturn(new OntapResponse<>());
+
+            assertThrows(CloudRuntimeException.class,
+                () -> unifiedSANStrategy.ensureLunMapped(svmName, lunName, accessGroupName));
+        }
+    }
+
+    @Test
+    void testValidateInitiatorInAccessGroup_NullIgroupInitiators_ReturnsFalse() {
+        String hostInitiator = "iqn.1993-08.org.debian:01:host1";
+        String svmName = "svm1";
+        String accessGroupName = "igroup1";
+
+        Igroup igroup = new Igroup();
+        igroup.setName(accessGroupName);
+        igroup.setInitiators(null);
+
+        // Execute
+        boolean result = unifiedSANStrategy.validateInitiatorInAccessGroup(hostInitiator, svmName, igroup);
+
+        // Verify
+        assertFalse(result);
+    }
+
+    // ============= Additional Test Cases for Complete Coverage =============
+
+    @Test
+    void testCreateCloudStackVolume_NullLun_ThrowsException() {
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(null);
+
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.createCloudStackVolume(request));
+    }
+
+    @Test
+    void testCreateCloudStackVolume_EmptyResponse_ThrowsException() {
+        Lun lun = new Lun();
+        lun.setName("/vol/vol1/lun1");
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(lun);
+
+        OntapResponse<Lun> emptyResponse = new OntapResponse<>();
+        emptyResponse.setRecords(new ArrayList<>());
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.createLun(eq(authHeader), eq(true), any(Lun.class)))
+                    .thenReturn(emptyResponse);
+
+            assertThrows(CloudRuntimeException.class,
+                () -> unifiedSANStrategy.createCloudStackVolume(request));
+        }
+    }
+
+
+    @Test
+    void testCreateCloudStackVolume_IncompleteLunMissingName_ThrowsException() {
+        Lun lun = new Lun();
+        lun.setName("/vol/vol1/lun1");
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(lun);
+
+        Lun incomplete = new Lun();
+        incomplete.setUuid("lun-uuid-123");
+        // name intentionally null
+        OntapResponse<Lun> response = new OntapResponse<>();
+        response.setRecords(List.of(incomplete));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            when(sanFeignClient.createLun(eq(authHeader), eq(true), any(Lun.class)))
+                    .thenReturn(response);
+
+            CloudRuntimeException ex = assertThrows(CloudRuntimeException.class,
+                    () -> unifiedSANStrategy.createCloudStackVolume(request));
+            assertTrue(ex.getMessage().contains("incomplete LUN"));
+        }
+    }
+
+    @Test
+    void testCreateCloudStackVolume_IncompleteLunMissingUuid_ThrowsException() {
+        Lun lun = new Lun();
+        lun.setName("/vol/vol1/lun1");
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(lun);
+
+        Lun incomplete = new Lun();
+        incomplete.setName("/vol/vol1/lun1");
+        // uuid intentionally null
+        OntapResponse<Lun> response = new OntapResponse<>();
+        response.setRecords(List.of(incomplete));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            when(sanFeignClient.createLun(eq(authHeader), eq(true), any(Lun.class)))
+                    .thenReturn(response);
+
+            assertThrows(CloudRuntimeException.class,
+                    () -> unifiedSANStrategy.createCloudStackVolume(request));
+        }
+    }
+
+    @Test
+    void testCloneCloudStackVolume_IncompleteLunMissingUuid_ThrowsException() {
+        Lun.Source source = new Lun.Source();
+        source.setUuid("source-lun-uuid");
+        Lun.Clone clone = new Lun.Clone();
+        clone.setSource(source);
+        Lun lun = new Lun();
+        lun.setName("/vol/vol1/cloned");
+        lun.setClone(clone);
+
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(lun);
+
+        Lun incomplete = new Lun();
+        incomplete.setName("/vol/vol1/cloned");
+        OntapResponse<Lun> response = new OntapResponse<>();
+        response.setRecords(List.of(incomplete));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            when(sanFeignClient.createLun(eq(authHeader), eq(true), any(Lun.class)))
+                    .thenReturn(response);
+
+            assertThrows(CloudRuntimeException.class,
+                    () -> unifiedSANStrategy.cloneCloudStackVolume(request));
+        }
+    }
+
+    @Test
+    void testCreateCloudStackVolume_NullResponse_ThrowsException() {
+        Lun lun = new Lun();
+        lun.setName("/vol/vol1/lun1");
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(lun);
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.createLun(eq(authHeader), eq(true), any(Lun.class)))
+                    .thenReturn(null);
+
+            assertThrows(CloudRuntimeException.class,
+                () -> unifiedSANStrategy.createCloudStackVolume(request));
+        }
+    }
+
+    @Test
+    void testDeleteCloudStackVolume_NullRequest_ThrowsException() {
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.deleteCloudStackVolume(null));
+    }
+
+    @Test
+    void testDeleteCloudStackVolume_NullLun_ThrowsException() {
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(null);
+
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.deleteCloudStackVolume(request));
+    }
+
+    @Test
+    void testDeleteCloudStackVolume_FeignException_ThrowsCloudRuntimeException() {
+        Lun lun = new Lun();
+        lun.setName("/vol/vol1/lun1");
+        lun.setUuid("lun-uuid-123");
+        CloudStackVolume request = new CloudStackVolume();
+        request.setLun(lun);
+
+        FeignException feignException = mock(FeignException.class);
+        when(feignException.status()).thenReturn(500);
+        when(feignException.getMessage()).thenReturn("Internal server error");
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            doThrow(feignException).when(sanFeignClient).deleteLun(eq(authHeader), eq("lun-uuid-123"), anyMap());
+
+            assertThrows(CloudRuntimeException.class,
+                () -> unifiedSANStrategy.deleteCloudStackVolume(request));
+        }
+    }
+
+    @Test
+    void testGetCloudStackVolume_FeignException404_ReturnsNull() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.NAME, "/vol/vol1/lun1");
+
+        FeignException feignException = mock(FeignException.class);
+        when(feignException.status()).thenReturn(404);
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.getLunResponse(eq(authHeader), anyMap())).thenThrow(feignException);
+
+            CloudStackVolume result = unifiedSANStrategy.getCloudStackVolume(values);
+
+            assertNull(result);
+        }
+    }
+
+    @Test
+    void testGetCloudStackVolume_EmptyResponse_ReturnsNull() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.NAME, "/vol/vol1/lun1");
+
+        OntapResponse<Lun> emptyResponse = new OntapResponse<>();
+        emptyResponse.setRecords(new ArrayList<>());
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.getLunResponse(eq(authHeader), anyMap())).thenReturn(emptyResponse);
+
+            CloudStackVolume result = unifiedSANStrategy.getCloudStackVolume(values);
+
+            assertNull(result);
+        }
+    }
+
+    @Test
+    void testGetAccessGroup_FeignException404_ReturnsNull() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.NAME, "igroup1");
+
+        FeignException feignException = mock(FeignException.class);
+        when(feignException.status()).thenReturn(404);
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.getIgroupResponse(eq(authHeader), anyMap())).thenThrow(feignException);
+
+            AccessGroup result = unifiedSANStrategy.getAccessGroup(values);
+
+            assertNull(result);
+        }
+    }
+
+    @Test
+    void testGetAccessGroup_EmptyResponse_ReturnsNull() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.NAME, "igroup1");
+
+        OntapResponse<Igroup> emptyResponse = new OntapResponse<>();
+        emptyResponse.setRecords(new ArrayList<>());
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.getIgroupResponse(eq(authHeader), anyMap())).thenReturn(emptyResponse);
+
+            AccessGroup result = unifiedSANStrategy.getAccessGroup(values);
+
+            assertNull(result);
+        }
+    }
+
+    @Test
+    void testEnableLogicalAccess_EmptySvmName_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "");
+        values.put(OntapStorageConstants.LUN_DOT_NAME, "/vol/vol1/lun1");
+        values.put(OntapStorageConstants.IGROUP_DOT_NAME, "igroup1");
+
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.enableLogicalAccess(values));
+    }
+
+    @Test
+    void testEnableLogicalAccess_EmptyLunName_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.LUN_DOT_NAME, "");
+        values.put(OntapStorageConstants.IGROUP_DOT_NAME, "igroup1");
+
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.enableLogicalAccess(values));
+    }
+
+    @Test
+    void testEnableLogicalAccess_EmptyIgroupName_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.LUN_DOT_NAME, "/vol/vol1/lun1");
+        values.put(OntapStorageConstants.IGROUP_DOT_NAME, "");
+
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.enableLogicalAccess(values));
+    }
+
+    @Test
+    void testDisableLogicalAccess_EmptyLunUuid_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.LUN_DOT_UUID, "");
+        values.put(OntapStorageConstants.IGROUP_DOT_UUID, "igroup-uuid-123");
+
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.disableLogicalAccess(values));
+    }
+
+    @Test
+    void testDisableLogicalAccess_EmptyIgroupUuid_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.LUN_DOT_UUID, "lun-uuid-123");
+        values.put(OntapStorageConstants.IGROUP_DOT_UUID, "");
+
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.disableLogicalAccess(values));
+    }
+
+    @Test
+    void testDisableLogicalAccess_FeignException404_SkipsDeletion() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.LUN_DOT_UUID, "lun-uuid-123");
+        values.put(OntapStorageConstants.IGROUP_DOT_UUID, "igroup-uuid-123");
+
+        FeignException feignException = mock(FeignException.class);
+        when(feignException.status()).thenReturn(404);
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            doThrow(feignException).when(sanFeignClient).deleteLunMap(eq(authHeader), eq("lun-uuid-123"), eq("igroup-uuid-123"));
+
+            // Should not throw exception for 404
+            assertDoesNotThrow(() -> unifiedSANStrategy.disableLogicalAccess(values));
+        }
+    }
+
+    @Test
+    void testGetLogicalAccess_MissingLunName_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.IGROUP_DOT_NAME, "igroup1");
+
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.getLogicalAccess(values));
+    }
+
+    @Test
+    void testGetLogicalAccess_MissingIgroupName_ThrowsException() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.LUN_DOT_NAME, "/vol/vol1/lun1");
+
+        assertThrows(CloudRuntimeException.class,
+            () -> unifiedSANStrategy.getLogicalAccess(values));
+    }
+
+    @Test
+    void testGetLogicalAccess_EmptyResponse_ReturnsNull() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.LUN_DOT_NAME, "/vol/vol1/lun1");
+        values.put(OntapStorageConstants.IGROUP_DOT_NAME, "igroup1");
+
+        OntapResponse<LunMap> emptyResponse = new OntapResponse<>();
+        emptyResponse.setRecords(new ArrayList<>());
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.getLunMapResponse(eq(authHeader), anyMap())).thenReturn(emptyResponse);
+
+            String result = unifiedSANStrategy.getLogicalAccess(values);
+
+            assertNull(result);
+        }
+    }
+
+    @Test
+    void testGetLogicalAccess_ExceptionThrown_ReturnsNull() {
+        Map<String, String> values = new HashMap<>();
+        values.put(OntapStorageConstants.SVM_DOT_NAME, "svm1");
+        values.put(OntapStorageConstants.LUN_DOT_NAME, "/vol/vol1/lun1");
+        values.put(OntapStorageConstants.IGROUP_DOT_NAME, "igroup1");
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.getLunMapResponse(eq(authHeader), anyMap()))
+                    .thenThrow(new RuntimeException("Connection failed"));
+
+            String result = unifiedSANStrategy.getLogicalAccess(values);
+
+            assertNull(result);
+        }
+    }
+
+    @Test
+    void testValidateInitiatorInAccessGroup_NullInitiator_ReturnsFalse() {
+        Igroup igroup = new Igroup();
+        igroup.setName("igroup1");
+        boolean result = unifiedSANStrategy.validateInitiatorInAccessGroup(null, "svm1", igroup);
+        assertFalse(result);
+    }
+
+    @Test
+    void testValidateInitiatorInAccessGroup_AccessGroupNotFound_ReturnsFalse() {
+        String hostInitiator = "iqn.1993-08.org.debian:01:host1";
+        String svmName = "svm1";
+
+        Igroup igroup = new Igroup();
+        igroup.setName("igroup1");
+        igroup.setInitiators(null);
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            boolean result = unifiedSANStrategy.validateInitiatorInAccessGroup(hostInitiator, svmName, igroup);
+
+            assertFalse(result);
+        }
+    }
+
+    @Test
+    void testDeleteAccessGroup_FeignException404_SkipsDeletion() {
+        AccessGroup accessGroup = new AccessGroup();
+        accessGroup.setStoragePoolId(1L);
+        List<HostVO> hosts = new ArrayList<>();
+        HostVO host1 = mock(HostVO.class);
+        when(host1.getUuid()).thenReturn("host1");
+        hosts.add(host1);
+        accessGroup.setHostsToConnect(hosts);
+
+        FeignException feignException = mock(FeignException.class);
+        when(feignException.status()).thenReturn(404);
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            utilityMock.when(() -> OntapStorageUtils.getIgroupName("svm1", "host1"))
+                    .thenReturn("igroup1");
+
+            when(sanFeignClient.getIgroupResponse(eq(authHeader), anyMap())).thenThrow(feignException);
+
+            // Should not throw exception for 404
+            assertDoesNotThrow(() -> unifiedSANStrategy.deleteAccessGroup(accessGroup));
+        }
+    }
+
+    @Test
+    void testDeleteAccessGroup_NotFoundInResponse_SkipsDeletion() {
+        AccessGroup accessGroup = new AccessGroup();
+        accessGroup.setStoragePoolId(1L);
+        List<HostVO> hosts = new ArrayList<>();
+        HostVO host1 = mock(HostVO.class);
+        when(host1.getUuid()).thenReturn("host1");
+        hosts.add(host1);
+        accessGroup.setHostsToConnect(hosts);
+
+        OntapResponse<Igroup> emptyResponse = new OntapResponse<>();
+        emptyResponse.setRecords(new ArrayList<>());
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+            utilityMock.when(() -> OntapStorageUtils.getIgroupName("svm1", "host1"))
+                    .thenReturn("igroup1");
+
+            when(sanFeignClient.getIgroupResponse(eq(authHeader), anyMap())).thenReturn(emptyResponse);
+
+            // Should not throw exception when not found
+            assertDoesNotThrow(() -> unifiedSANStrategy.deleteAccessGroup(accessGroup));
+        }
+    }
+
+    @Test
+    void testEnsureLunMapped_ExistingMapping_ReturnsExistingNumber() {
+        // Setup
+        String svmName = "svm1";
+        String lunName = "/vol/vol1/lun1";
+        String accessGroupName = "igroup1";
+
+        LunMap lunMap = new LunMap();
+        lunMap.setLogicalUnitNumber(3);
+
+        OntapResponse<LunMap> response = new OntapResponse<>();
+        response.setRecords(List.of(lunMap));
+
+        try (MockedStatic<OntapStorageUtils> utilityMock = mockStatic(OntapStorageUtils.class)) {
+            utilityMock.when(() -> OntapStorageUtils.generateAuthHeader("admin", "password"))
+                    .thenReturn(authHeader);
+
+            when(sanFeignClient.getLunMapResponse(eq(authHeader), anyMap())).thenReturn(response);
+
+            // Execute
+            String result = unifiedSANStrategy.ensureLunMapped(svmName, lunName, accessGroupName);
+
+            // Verify
+            assertEquals("3", result);
+            // Verify createLunMap was NOT called
+            verify(sanFeignClient, never()).createLunMap(any(), anyBoolean(), any(LunMap.class));
+        }
+    }
+}

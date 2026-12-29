@@ -25,10 +25,40 @@ import org.apache.cloudstack.storage.feign.model.Lun;
 
 public class CloudStackVolume {
 
+    /**
+     * Filed used for request:
+     *   a. snapshot workflows will get source file details from it.
+     */
     private FileInfo file;
+
+    /**
+     * Filed used for request:
+     *   a. snapshot workflows will get source LUN details from it.
+     */
     private Lun lun;
+
     private String datastoreId;
+
+    /**
+     * FlexVolume UUID on which this cloudstack volume is created.
+     *    a. Field is eligible for unified storage only.
+     *    b. It will be null for the disaggregated storage.
+     */
+    private String flexVolumeUuid;
+
+    /**
+     * Field serves for snapshot workflows
+     */
+    private String destinationPath;
+
+    /**
+     * ONTAP FlexVolume snapshot name when cloning a new file/LUN from a snapshot
+     * (create-volume-from-snapshot). Null for live clones (e.g. template cache).
+     */
+    private String snapshotName;
+
     private DataObject volumeInfo; // This is needed as we need DataObject to be passed to agent to create volume
+
     public FileInfo getFile() {
         return file;
     }
@@ -44,16 +74,45 @@ public class CloudStackVolume {
     public void setLun(Lun lun) {
         this.lun = lun;
     }
+
     public String getDatastoreId() {
         return datastoreId;
     }
+
     public void setDatastoreId(String datastoreId) {
         this.datastoreId = datastoreId;
     }
+
     public DataObject getVolumeInfo() {
         return volumeInfo;
     }
+
     public void setVolumeInfo(DataObject volumeInfo) {
         this.volumeInfo = volumeInfo;
     }
+
+    public String getFlexVolumeUuid() {
+        return flexVolumeUuid;
+    }
+
+    public void setFlexVolumeUuid(String flexVolumeUuid) {
+        this.flexVolumeUuid = flexVolumeUuid;
+    }
+
+    public String getDestinationPath() {
+        return this.destinationPath;
+    }
+
+    public void setDestinationPath(String destinationPath) {
+        this.destinationPath = destinationPath;
+    }
+
+    public String getSnapshotName() {
+        return snapshotName;
+    }
+
+    public void setSnapshotName(String snapshotName) {
+        this.snapshotName = snapshotName;
+    }
+
 }

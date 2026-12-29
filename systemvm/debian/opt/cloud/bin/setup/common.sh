@@ -164,7 +164,9 @@ enable_fwding() {
 
 enable_passive_ftp() {
   log_it "cloud: enabling passive FTP for guest VMs"
-  echo "$1" > /proc/sys/net/netfilter/nf_conntrack_helper
+  # Linux 6.0 removed the nf_conntrack_helper sysctl, the ftp helper is
+  # attached by raw table rules for static nat and port forwarding
+  modprobe nf_nat_ftp
 }
 
 disable_rpfilter() {
@@ -338,7 +340,7 @@ setup_common() {
 
   echo $NAME > /etc/hostname
   echo 'AVAHI_DAEMON_DETECT_LOCAL=0' > /etc/default/avahi-daemon
-  hostnamectl set-hostname $NAME
+  hostnamectl set-hostname $NAME || hostname $NAME
 
   #Nameserver
   sed -i -e "/^nameserver.*$/d" /etc/resolv.conf # remove previous entries
@@ -481,7 +483,7 @@ setup_dnsmasq() {
   then
       sed -i -e "/^[#]*dhcp-option.*=119.*$/d" /etc/dnsmasq.conf
       echo "dhcp-option-force=119,$DNS_SEARCH_ORDER" >> /etc/dnsmasq.conf
-      # set the domain search order as a space seprated list for option 15
+      # set the domain search order as a space separated list for option 15
       DNS_SEARCH_ORDER=$(echo $DNS_SEARCH_ORDER | sed 's/,/ /g')
       #send domain name to dhcp clients
       sed -i s/[#]*dhcp-option=15.*$/dhcp-option=15,\""$DNS_SEARCH_ORDER"\"/ /etc/dnsmasq.conf
@@ -542,7 +544,7 @@ setup_dnsmasq() {
   [ $ETH0_IP ] && echo "dhcp-option=6,$NS" >> /etc/dnsmasq.conf
   [ $ETH0_IP6 ] && echo "dhcp-option=option6:dns-server,$NS6" >> /etc/dnsmasq.conf
   #adding the name data-server to the /etc/hosts for allowing the access to user-data service and ssh-key reset in every subnet.
-  #removing the existing entires to avoid duplicates on restarts.
+  #removing the existing entries to avoid duplicates on restarts.
   sed -i  '/data-server/d' /etc/hosts
   if [ -n "$ETH0_IP" ]
           then
@@ -700,6 +702,34 @@ setup_ntp() {
     fi
 }
 
+# cloud-init is disabled in the template with /etc/cloud/cloud-init.disabled, and the units of
+# cloud-init 25.1 and later (Debian 13) are skipped by systemd while that file exists. The generator
+# of cloud-init decides at boot, so it has to run again after the file is removed.
+# cloud-init 25.1 and later also does not have cloud-init.service anymore: cloud-init-main is
+# a single process which runs all the stages, and the units of the stages hand over to it
+start_cloud_init() {
+  rm -f /etc/cloud/cloud-init.disabled /run/cloud-init/disabled
+  systemctl daemon-reload
+  if systemctl cat cloud-init-main.service > /dev/null 2>&1; then
+    systemctl start --no-block cloud-init-main cloud-init-local cloud-init-network cloud-config cloud-final
+  else
+    systemctl start --no-block cloud-init
+    systemctl start --no-block cloud-config
+    systemctl start --no-block cloud-final
+  fi
+}
+
+stop_cloud_init() {
+  local svc
+  for svc in cloud-init cloud-init-main cloud-init-local cloud-init-network cloud-config cloud-final; do
+    if systemctl cat ${svc}.service > /dev/null 2>&1; then
+      systemctl stop ${svc}
+      systemctl disable ${svc}
+    fi
+  done
+  touch /etc/cloud/cloud-init.disabled
+}
+
 routing_svcs() {
    echo "haproxy apache2 frr" > /var/cache/cloud/enabled_svcs
    echo "cloud nfs-common portmap" > /var/cache/cloud/disabled_svcs
@@ -734,7 +764,7 @@ parse_cmd_line() {
       KEY=$(echo $i | cut -d= -f1)
       VALUE=$(echo $i | cut -d= -f2)
       echo -en ${COMMA} >> ${CHEF_TMP_FILE}
-      # Two lines so values do not accidentally interpretted as escapes!!
+      # Two lines so values do not accidentally interpreted as escapes!!
       echo -n \"${KEY}\"': '\"${VALUE}\" >> ${CHEF_TMP_FILE}
       COMMA=",\n\t"
       case $KEY in

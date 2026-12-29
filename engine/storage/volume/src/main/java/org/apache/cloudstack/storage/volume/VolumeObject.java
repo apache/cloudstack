@@ -24,11 +24,13 @@ import com.cloud.configuration.Resource.ResourceType;
 import com.cloud.dc.VsphereStoragePolicyVO;
 import com.cloud.dc.dao.VsphereStoragePolicyDao;
 import com.cloud.storage.StorageManager;
+import com.cloud.storage.clvm.ClvmPoolManager;
 import com.cloud.utils.Pair;
 import com.cloud.utils.db.Transaction;
 import com.cloud.utils.db.TransactionCallbackNoReturn;
 import com.cloud.utils.db.TransactionStatus;
 import org.apache.cloudstack.engine.orchestration.service.VolumeOrchestrationService;
+import org.apache.cloudstack.framework.kms.KMSException;
 import org.apache.cloudstack.secret.dao.PassphraseDao;
 import org.apache.cloudstack.secret.PassphraseVO;
 import com.cloud.service.dao.ServiceOfferingDetailsDao;
@@ -46,6 +48,8 @@ import org.apache.cloudstack.engine.subsystem.api.storage.DataObjectInStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.ObjectInDataStoreStateMachine;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
+import org.apache.cloudstack.kms.KMSManager;
+import org.apache.cloudstack.kms.dao.KMSWrappedKeyDao;
 import org.apache.cloudstack.storage.command.CopyCmdAnswer;
 import org.apache.cloudstack.storage.command.CreateObjectAnswer;
 import org.apache.cloudstack.storage.datastore.ObjectInDataStoreManager;
@@ -63,14 +67,17 @@ import com.cloud.agent.api.to.DataTO;
 import com.cloud.exception.ConcurrentOperationException;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.offering.DiskOffering.DiskCacheMode;
+import com.cloud.offering.DiskOffering.DiskErrorPolicy;
 import com.cloud.storage.DataStoreRole;
 import com.cloud.storage.DiskOfferingVO;
 import com.cloud.storage.Storage;
 import com.cloud.storage.Storage.ImageFormat;
 import com.cloud.storage.Storage.ProvisioningType;
+import com.cloud.storage.Snapshot;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.DiskOfferingDao;
+import com.cloud.storage.dao.SnapshotDao;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.utils.component.ComponentContext;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -81,6 +88,7 @@ import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.dao.VMInstanceDao;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -97,6 +105,10 @@ public class VolumeObject implements VolumeInfo {
     VolumeDao volumeDao;
     @Inject
     VolumeDataStoreDao volumeStoreDao;
+    @Inject
+    KMSManager kmsManager;
+    @Inject
+    KMSWrappedKeyDao kmsWrappedKeyDao;
     @Inject
     ObjectInDataStoreManager objectInStoreMgr;
     @Inject
@@ -118,6 +130,8 @@ public class VolumeObject implements VolumeInfo {
     @Inject
     PassphraseDao passphraseDao;
     @Inject
+    SnapshotDao snapshotDao;
+    @Inject
     VolumeOrchestrationService
     orchestrationService;
 
@@ -126,6 +140,7 @@ public class VolumeObject implements VolumeInfo {
     private boolean directDownload;
     private String vSphereStoragePolicyId;
     private boolean followRedirects;
+    private Long destinationHostId;  // For CLVM: hints where volume should be created
 
     private List<String> checkpointPaths;
     private Set<String> checkpointImageStoreUrls;
@@ -342,6 +357,12 @@ public class VolumeObject implements VolumeInfo {
     }
 
     @Override
+    public DiskErrorPolicy getErrorPolicy() {
+        DiskOfferingVO diskOfferingVO = getDiskOfferingVO();
+        return diskOfferingVO == null ? null : diskOfferingVO.getErrorPolicy();
+    }
+
+    @Override
     public MigrationOptions getMigrationOptions() {
         return migrationOptions;
     }
@@ -359,6 +380,30 @@ public class VolumeObject implements VolumeInfo {
     @Override
     public void setDirectDownload(boolean directDownload) {
         this.directDownload = directDownload;
+    }
+
+    @Override
+    public Long getDestinationHostId() {
+        // If not in memory, try to load from the database (volume_details table)
+        // For CLVM volumes, this uses the CLVM_LOCK_HOST_ID, which serves a dual purpose:
+        // 1. During creation: hints where to create the volume
+        // 2. After creation: tracks which host holds the exclusive lock
+        if (destinationHostId == null && volumeVO != null) {
+            VolumeDetailVO detail = volumeDetailsDao.findDetail(volumeVO.getId(), ClvmPoolManager.CLVM_LOCK_HOST_ID);
+            if (detail != null && detail.getValue() != null && !detail.getValue().isEmpty()) {
+                try {
+                    destinationHostId = Long.parseLong(detail.getValue());
+                } catch (NumberFormatException e) {
+                    logger.warn("Invalid CLVM lock host ID value in volume_details for volume {}: {}", volumeVO.getUuid(), detail.getValue());
+                }
+            }
+        }
+        return destinationHostId;
+    }
+
+    @Override
+    public void setDestinationHostId(Long hostId) {
+        this.destinationHostId = hostId;
     }
 
     public void update() {
@@ -900,8 +945,30 @@ public class VolumeObject implements VolumeInfo {
         volumeVO.setPassphraseId(id);
     }
 
+    @Override
+    public Long getKmsKeyId() {
+        return volumeVO.getKmsKeyId();
+    }
+
+    @Override
+    public void setKmsKeyId(Long id) {
+        volumeVO.setKmsKeyId(id);
+    }
+
+    @Override
+    public Long getKmsWrappedKeyId() {
+        return volumeVO.getKmsWrappedKeyId();
+    }
+
+    @Override
+    public void setKmsWrappedKeyId(Long id) {
+        volumeVO.setKmsWrappedKeyId(id);
+    }
+
     /**
      * Removes passphrase reference from underlying volume. Also removes the associated passphrase entry if it is the last user.
+     * A volume that still has snapshots keeps its reference, as restoring or deleting a snapshot needs the passphrase
+     * of its volume; the storage garbage collector calls this again for such a volume once its snapshots are gone.
      */
     public void deletePassphrase() {
         Transaction.execute(new TransactionCallbackNoReturn() {
@@ -909,13 +976,16 @@ public class VolumeObject implements VolumeInfo {
             public void doInTransactionWithoutResult(TransactionStatus status) {
                 Long passphraseId = volumeVO.getPassphraseId();
                 if (passphraseId != null) {
+                    if (snapshotDao.listByVolumeId(volumeVO.getId()).stream()
+                            .anyMatch(snapshot -> snapshot.getState() != Snapshot.State.Destroyed)) {
+                        logger.debug("Volume {} still has snapshots, keeping its passphrase", volumeVO);
+                        return;
+                    }
                     volumeVO.setPassphraseId(null);
                     volumeDao.persist(volumeVO);
 
                     logger.debug("Checking to see if we can delete passphrase id {} for volume {}", passphraseId, volumeVO);
-                    List<VolumeVO> volumes = volumeDao.listVolumesByPassphraseId(passphraseId);
-
-                    if (volumes != null && !volumes.isEmpty()) {
+                    if (isPassphraseUsedByAnyVolume(passphraseId)) {
                         logger.debug("Other volumes use this passphrase, skipping deletion");
                         return;
                     }
@@ -928,10 +998,62 @@ public class VolumeObject implements VolumeInfo {
     }
 
     /**
+     * Whether any volume refers to the passphrase. Removed volumes count too, as they keep their reference while
+     * they have snapshots.
+     */
+    private boolean isPassphraseUsedByAnyVolume(long passphraseId) {
+        return !volumeDao.listIncludingRemovedByPassphraseId(passphraseId).isEmpty();
+    }
+
+    /**
      * Looks up passphrase from underlying volume.
-     * @return passphrase as bytes
+     * Supports both legacy passphrase-based encryption and KMS-based encryption.
+     * @return passphrase/DEK as base64-encoded bytes (UTF-8 bytes of base64 string)
      */
     public byte[] getPassphrase() {
+        if (volumeVO.getKmsWrappedKeyId() != null) {
+            return getKmsPassphrase();
+        }
+        return getLegacyPassphrase();
+    }
+
+    /**
+     * Unwraps the KMS key of the volume and returns it base64-encoded, like a legacy passphrase and as qemu-img
+     * expects it. Encoding straight to bytes avoids an immutable String copy of the key.
+     *
+     * @return the passphrase, or an empty one if the volume is removed and its key is gone
+     * @throws KMSException if the key can't be unwrapped, unless {@link #isKeyOfRemovedVolumeGone(KMSException)}
+     */
+    private byte[] getKmsPassphrase() {
+        byte[] dekBytes;
+        try {
+            dekBytes = kmsManager.unwrapKey(volumeVO.getKmsWrappedKeyId());
+        } catch (KMSException e) {
+            if (isKeyOfRemovedVolumeGone(e)) {
+                logger.warn("Failed to unwrap KMS key for removed volume {}: {}", volumeVO, e.getMessage());
+                return new byte[0];
+            }
+            logger.error("Failed to unwrap KMS key for volume {}: {}", volumeVO, e.getMessage(), e);
+            throw e;
+        }
+        byte[] passphrase = Base64.getEncoder().encode(dekBytes);
+        Arrays.fill(dekBytes, (byte) 0);
+        return passphrase;
+    }
+
+    /**
+     * Whether the unwrap failed because the volume is removed and its key is gone, e.g. released by an older release
+     * while snapshots of the volume still existed. Deleting such a snapshot doesn't need the key, so it must not fail.
+     * Any other error (e.g. the HSM is unreachable) must not make the volume look unencrypted.
+     */
+    private boolean isKeyOfRemovedVolumeGone(KMSException e) {
+        return volumeVO.getRemoved() != null && e.getErrorType() == KMSException.ErrorType.KEK_NOT_FOUND;
+    }
+
+    /**
+     * @return the legacy passphrase of the volume, or an empty one if the volume has none
+     */
+    private byte[] getLegacyPassphrase() {
         PassphraseVO passphrase = passphraseDao.findById(volumeVO.getPassphraseId());
         if (passphrase != null) {
             return passphrase.getPassphrase();

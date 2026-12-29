@@ -19,7 +19,6 @@ package org.apache.cloudstack.mom.webhook;
 
 import java.io.IOException;
 import java.net.URI;
-import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.KeyManagementException;
@@ -40,22 +39,29 @@ import org.apache.cloudstack.framework.events.Event;
 import org.apache.cloudstack.storage.command.CommandResult;
 import org.apache.commons.codec.DecoderException;
 import org.apache.commons.codec.binary.Base64;
-import org.apache.commons.httpclient.HttpStatus;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.http.Header;
 import org.apache.http.HttpEntity;
 import org.apache.http.HttpHeaders;
+import org.apache.http.HttpStatus;
 import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpPost;
 import javax.net.ssl.SSLContext;
 
+import org.apache.http.config.Registry;
+import org.apache.http.config.RegistryBuilder;
+import org.apache.http.conn.DnsResolver;
+import org.apache.http.conn.socket.ConnectionSocketFactory;
+import org.apache.http.conn.socket.PlainConnectionSocketFactory;
 import org.apache.http.conn.ssl.NoopHostnameVerifier;
+import org.apache.http.conn.ssl.SSLConnectionSocketFactory;
 import org.apache.http.conn.ssl.TrustAllStrategy;
 import org.apache.http.entity.ContentType;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
+import org.apache.http.impl.conn.BasicHttpClientConnectionManager;
 import org.apache.http.message.BasicHeader;
 import org.apache.http.ssl.SSLContextBuilder;
 import org.apache.http.util.EntityUtils;
@@ -65,6 +71,8 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import com.cloud.exception.InvalidParameterValueException;
+
 public class WebhookDeliveryThread implements Runnable {
     protected static Logger LOGGER = LogManager.getLogger(WebhookDeliveryThread.class);
 
@@ -72,6 +80,7 @@ public class WebhookDeliveryThread implements Runnable {
     private static final String HEADER_X_CS_EVENT = "X-CS-Event";
     private static final String HEADER_X_CS_SIGNATURE = "X-CS-Signature";
     private static final String PREFIX_HEADER_USER_AGENT = "CS-Hookshot/";
+    private static final int MAX_REDIRECT_HOPS = 5;
     private final Webhook webhook;
     private final Event event;
     private CloseableHttpClient httpClient;
@@ -81,6 +90,11 @@ public class WebhookDeliveryThread implements Runnable {
     private Date startTime;
     private int deliveryTries = 3;
     private int deliveryTimeout = 10;
+    private String destinationBlocklist;
+    private boolean blockLocalAddresses = true;
+    private boolean allowRedirects;
+    private boolean allowHttp;
+    private URI payloadUri;
 
     AsyncCompletionCallback<WebhookDeliveryResult> callback;
 
@@ -97,23 +111,35 @@ public class WebhookDeliveryThread implements Runnable {
         return true;
     }
 
-    protected void setHttpClient() throws NoSuchAlgorithmException, KeyStoreException, KeyManagementException {
+    protected SSLConnectionSocketFactory getSslConnectionSocketFactory() throws NoSuchAlgorithmException,
+            KeyStoreException, KeyManagementException {
         if (webhook.isSslVerification()) {
-            httpClient = HttpClients.custom()
-                    .setSSLContext(SSLContext.getDefault())
-                    .build();
-            return;
+            // the JVM default context carries the ROOT CAs that CloudStack adds to the trust store
+            return new SSLConnectionSocketFactory(SSLContext.getDefault());
         }
+        return new SSLConnectionSocketFactory(new SSLContextBuilder().loadTrustMaterial(null,
+                TrustAllStrategy.INSTANCE).build(), NoopHostnameVerifier.INSTANCE);
+    }
+
+    protected DnsResolver getDnsResolver() {
+        return new WebhookUrlValidator.DestinationPolicyDnsResolver(destinationBlocklist, blockLocalAddresses);
+    }
+
+    protected void setHttpClient() throws NoSuchAlgorithmException, KeyStoreException, KeyManagementException {
+        Registry<ConnectionSocketFactory> socketFactoryRegistry = RegistryBuilder.<ConnectionSocketFactory>create()
+                .register("http", PlainConnectionSocketFactory.getSocketFactory())
+                .register("https", getSslConnectionSocketFactory())
+                .build();
+        // Destination addresses are validated by the DNS resolver
         httpClient = HttpClients
                 .custom()
-                .setSSLContext(new SSLContextBuilder().loadTrustMaterial(null,
-                        TrustAllStrategy.INSTANCE).build())
-                .setSSLHostnameVerifier(NoopHostnameVerifier.INSTANCE)
+                .disableRedirectHandling()
+                .setConnectionManager(new BasicHttpClientConnectionManager(socketFactoryRegistry, null, null,
+                        getDnsResolver()))
                 .build();
     }
 
-    protected HttpPost getBasicHttpPostRequest() throws URISyntaxException {
-        final URI uri = new URI(webhook.getPayloadUrl());
+    protected HttpPost getBasicHttpPostRequest(final URI uri) {
         HttpPost request = new HttpPost();
         RequestConfig.Builder requestConfig = RequestConfig.custom();
         requestConfig.setConnectTimeout(deliveryTimeout * 1000);
@@ -147,11 +173,17 @@ public class WebhookDeliveryThread implements Runnable {
         this.headers = StringUtils.join(headers, "\n");
     }
 
-    public WebhookDeliveryThread(Webhook webhook, Event event,
+    public WebhookDeliveryThread(Webhook webhook, Event event, URI uri,
                                  AsyncCompletionCallback<WebhookDeliveryResult> callback) {
         this.webhook = webhook;
         this.event = event;
+        this.payloadUri = uri;
         this.callback = callback;
+    }
+
+    public WebhookDeliveryThread(Webhook webhook, Event event,
+                                 AsyncCompletionCallback<WebhookDeliveryResult> callback) {
+        this(webhook, event, null, callback);
     }
 
     public void setDeliveryTries(int deliveryTries) {
@@ -162,13 +194,29 @@ public class WebhookDeliveryThread implements Runnable {
         this.deliveryTimeout = deliveryTimeout;
     }
 
+    public void setDestinationBlocklist(String destinationBlocklist) {
+        this.destinationBlocklist = destinationBlocklist;
+    }
+
+    public void setBlockLocalAddresses(boolean blockLocalAddresses) {
+        this.blockLocalAddresses = blockLocalAddresses;
+    }
+
+    public void setAllowRedirects(boolean allowRedirects) {
+        this.allowRedirects = allowRedirects;
+    }
+
+    public void setAllowHttp(boolean allowHttp) {
+        this.allowHttp = allowHttp;
+    }
+
     @Override
     public void run() {
-        LOGGER.debug("Delivering event: {} for {}", event.getEventType(), webhook);
         if (event == null) {
             LOGGER.warn("Invalid event received for delivering to {}", webhook);
             return;
         }
+        LOGGER.debug("Delivering event: {} for {}", event.getEventType(), webhook);
         payload = event.getDescription();
         LOGGER.trace("Payload: {}", payload);
         int attempt = 0;
@@ -180,19 +228,39 @@ public class WebhookDeliveryThread implements Runnable {
             callback.complete(new WebhookDeliveryResult(headers, payload, success, response, new Date()));
             return;
         }
-        while (attempt < deliveryTries) {
-            attempt++;
-            if (delivery(attempt)) {
-                success = true;
-                break;
+        try {
+            if (payloadUri == null) {
+                payloadUri = URI.create(webhook.getPayloadUrl());
+                WebhookUrlValidator.validateScheme(payloadUri, allowHttp);
             }
+            while (attempt < deliveryTries) {
+                attempt++;
+                if (delivery(attempt)) {
+                    success = true;
+                    break;
+                }
+            }
+        } catch (InvalidParameterValueException | IllegalArgumentException e) {
+            LOGGER.warn("Failed to deliver {} due to invalid payload URL: {}", webhook, e.getMessage());
+            response = String.format("Failed due to : %s", e.getMessage());
+        } finally {
+            closeHttpClient();
         }
-        callback.complete(new WebhookDeliveryResult(headers, payload, success, response, startTime));
+        callback.complete(new WebhookDeliveryResult(headers, payload, success, response,
+                startTime != null ? startTime : new Date()));
+    }
+
+    protected void closeHttpClient() {
+        try {
+            httpClient.close();
+        } catch (IOException e) {
+            LOGGER.debug("Failed to close HTTP client for {}: {}", webhook, e.getMessage());
+        }
     }
 
     protected void updateResponseFromRequest(HttpEntity entity) {
         try {
-            this.response =  EntityUtils.toString(entity, StandardCharsets.UTF_8);
+            this.response = EntityUtils.toString(entity, StandardCharsets.UTF_8);
         } catch (IOException e) {
             LOGGER.error("Failed to parse response for event: {} for {}",
                     event.getEventType(), webhook);
@@ -203,28 +271,67 @@ public class WebhookDeliveryThread implements Runnable {
     protected boolean delivery(int attempt) {
         startTime = new Date();
         try {
-            HttpPost request = getBasicHttpPostRequest();
-            StringEntity input = new StringEntity(payload,
-                    isValidJson(payload) ? ContentType.APPLICATION_JSON : ContentType.TEXT_PLAIN);
-            request.setEntity(input);
-            updateRequestHeaders(request);
-            LOGGER.trace("Delivering event: {} for {} with timeout: {}, " +
-                            "attempt #{}", event.getEventType(), webhook,
-                    deliveryTimeout, attempt);
-            final CloseableHttpResponse response = httpClient.execute(request);
-            updateResponseFromRequest(response.getEntity());
-            if (response.getStatusLine().getStatusCode() == HttpStatus.SC_OK) {
-                LOGGER.trace("Successfully delivered event: {} for {}",
-                        event.getEventType(), webhook);
-                return true;
+            int redirectsFollowed = 0;
+            URI currentUri = payloadUri;
+            while (true) {
+                HttpPost request = getBasicHttpPostRequest(currentUri);
+                StringEntity input = new StringEntity(payload,
+                        isValidJson(payload) ? ContentType.APPLICATION_JSON : ContentType.TEXT_PLAIN);
+                request.setEntity(input);
+                updateRequestHeaders(request);
+                LOGGER.trace("Delivering event: {} for {} with timeout: {}, attempt #{}, uri={}",
+                        event.getEventType(), webhook, deliveryTimeout, attempt, currentUri);
+                try (CloseableHttpResponse response = httpClient.execute(request)) {
+                    updateResponseFromRequest(response.getEntity());
+                    int statusCode = response.getStatusLine().getStatusCode();
+                    if (statusCode == HttpStatus.SC_OK) {
+                        LOGGER.trace("Successfully delivered event: {} for {}",
+                                event.getEventType(), webhook);
+                        return true;
+                    }
+                    if (!isRedirectStatus(statusCode)) {
+                        return false;
+                    }
+                    if (!allowRedirects) {
+                        this.response = String.format(
+                                "Delivery failed due to redirect status code %s while redirects are disabled",
+                                statusCode);
+                        return false;
+                    }
+                    Header locationHeader = response.getFirstHeader(HttpHeaders.LOCATION);
+                    if (locationHeader == null || StringUtils.isBlank(locationHeader.getValue())) {
+                        this.response = "Delivery failed due to redirect response without location header";
+                        return false;
+                    }
+                    redirectsFollowed++;
+                    if (redirectsFollowed > MAX_REDIRECT_HOPS) {
+                        this.response = String.format(
+                                "Delivery failed due to too many redirect hops (>%s)",
+                                MAX_REDIRECT_HOPS);
+                        return false;
+                    }
+                    currentUri = currentUri.resolve(locationHeader.getValue());
+                    WebhookUrlValidator.validateScheme(currentUri, allowHttp);
+                }
             }
-        } catch (URISyntaxException | IOException | DecoderException | NoSuchAlgorithmException |
-                 InvalidKeyException e) {
+        } catch (WebhookUrlValidator.BlockedDestinationException e) {
+            LOGGER.warn("Failed to deliver {}, in attempt #{} due to security policy: {}",
+                    webhook, attempt, e.getMessage());
+            response = String.format("Failed due to : %s", e.getMessage());
+        } catch (IOException | DecoderException | NoSuchAlgorithmException | InvalidKeyException e) {
             LOGGER.warn("Failed to deliver {}, in attempt #{} due to: {}",
+                    webhook, attempt, e.getMessage());
+            response = String.format("Failed due to : %s", e.getMessage());
+        } catch (InvalidParameterValueException | IllegalArgumentException e) {
+            LOGGER.warn("Failed to deliver {}, in attempt #{} due to security policy: {}",
                     webhook, attempt, e.getMessage());
             response = String.format("Failed due to : %s", e.getMessage());
         }
         return false;
+    }
+
+    protected boolean isRedirectStatus(final int statusCode) {
+        return statusCode >= 300 && statusCode < 400;
     }
 
     public static String generateHMACSignature(String data,  String key)
@@ -239,16 +346,22 @@ public class WebhookDeliveryThread implements Runnable {
 
     public static class WebhookDeliveryContext<T> extends AsyncRpcContext<T> {
         private final Long eventId;
+        private final String eventType;
         private final Long ruleId;
 
-        public WebhookDeliveryContext(AsyncCompletionCallback<T> callback, Long eventId, Long ruleId) {
+        public WebhookDeliveryContext(AsyncCompletionCallback<T> callback, Long eventId, String eventType, Long ruleId) {
             super(callback);
             this.eventId = eventId;
+            this.eventType = eventType;
             this.ruleId = ruleId;
         }
 
         public Long getEventId() {
             return eventId;
+        }
+
+        public String getEventType() {
+            return eventType;
         }
 
         public Long getRuleId() {

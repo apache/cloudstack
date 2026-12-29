@@ -39,6 +39,7 @@ import java.util.stream.Collectors;
 
 public class StringUtils extends org.apache.commons.lang3.StringUtils {
     private static final char[] hexChar = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'};
+    private static final Pattern PASSWORD_FIELD_PATTERN = Pattern.compile("\\\"password\\\":\\\"([^\\\"]*)\\\"+");
 
     private static final Charset preferredACSCharset;
     private static final String UTF8 = "UTF-8";
@@ -146,13 +147,16 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
     // removes a password/accesskey/ property from a response json object
     private static final Pattern REGEX_PASSWORD_JSON = Pattern.compile("\"(([pP])assword|privatekey|accesskey|secretkey)\":\\s?\".*?\",?");
 
-    private static final Pattern REGEX_PASSWORD_DETAILS = Pattern.compile("(&|%26)?details(\\[|%5B)\\d*(\\]|%5D)\\.key(=|%3D)(([pP])assword|accesskey|secretkey)(?=(%26|[&'\"]))");
+    private static final Pattern REGEX_PASSWORD_DETAILS = Pattern.compile("(&|%26)?details(\\[|%5B)\\d*(\\]|%5D)\\.key(=|%3D)(([pP])assword|accesskey|secretkey)(?=(%26|[&'\"]|$))");
 
     private static final Pattern REGEX_PASSWORD_DETAILS_INDEX = Pattern.compile("details(\\[|%5B)\\d*(\\]|%5D)");
 
     private static final Pattern REGEX_SESSION_KEY = Pattern.compile("sessionkey=[A-Za-z0-9_-]+");
 
     private static final Pattern REGEX_REDUNDANT_AND = Pattern.compile("(&|%26)(&|%26)+");
+
+    // a Ceph key given as ":key=<key>" in an rbd: image URI, or as "--key <key>" to the rbd CLI
+    private static final Pattern REGEX_CEPH_KEY = Pattern.compile("(rbd:[^'\"\\n]*?:key=|\\brbd [^'\"\\n]{0,512}?--key[ =])[^:;\\s'\",]+");
 
     // Responsible for stripping sensitive content from request and response strings
     public static String cleanString(final String stringToClean) {
@@ -170,6 +174,16 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
             }
         }
         return cleanResult;
+    }
+
+    /**
+     * Masks the Ceph keys in a command line, or in the error output of a command, before it is logged or returned.
+     */
+    public static String maskCephKey(final String text) {
+        if (text == null || !text.contains("rbd")) {
+            return text;
+        }
+        return REGEX_CEPH_KEY.matcher(text).replaceAll("$1******");
     }
 
     public static String cleanDetails(final String stringToClean, final String detailsIndexString) {
@@ -437,5 +451,34 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
         }
 
         return null;
+    }
+
+    public static String obfuscatePasswordInJsonLikeString(String result) {
+        if (isEmpty(result)) {
+            return result;
+        }
+        Matcher matcher = PASSWORD_FIELD_PATTERN.matcher(result);
+        StringBuilder obfuscatedResult = new StringBuilder();
+        while (matcher.find()) {
+            String password = matcher.group(1);
+            String replacement = "\"password\":\"" + obfuscatePasswordValue(password) + "\"";
+            matcher.appendReplacement(obfuscatedResult, Matcher.quoteReplacement(replacement));
+        }
+        matcher.appendTail(obfuscatedResult);
+        return obfuscatedResult.toString();
+    }
+
+    private static String obfuscatePasswordValue(String password) {
+        if (isEmpty(password)) {
+            return password;
+        }
+        return password.charAt(0) + "*****";
+    }
+
+    public static String toNullSafeString(String str) {
+        if (str == null) {
+            return "null";
+        }
+        return str;
     }
 }

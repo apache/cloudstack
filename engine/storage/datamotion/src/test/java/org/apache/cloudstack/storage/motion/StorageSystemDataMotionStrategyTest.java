@@ -25,14 +25,18 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.MockitoAnnotations.initMocks;
 
+import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.apache.cloudstack.engine.subsystem.api.storage.ObjectInDataStoreStateMachine.Event;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataObject;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
+import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreDriver;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.StrategyPriority;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
+import org.apache.cloudstack.engine.subsystem.api.storage.VolumeService;
 import org.apache.cloudstack.storage.datastore.PrimaryDataStoreImpl;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
@@ -43,8 +47,16 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InjectMocks;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.Mockito;
+import com.cloud.storage.Volume;
+import com.cloud.agent.api.to.VirtualMachineTO;
+import com.cloud.storage.VolumeVO;
+import com.cloud.storage.dao.VolumeDao;
+import com.cloud.event.UsageEventUtils;
+import com.cloud.event.EventTypes;
+import org.mockito.MockedStatic;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
@@ -55,9 +67,8 @@ import com.cloud.storage.ImageStore;
 import com.cloud.storage.ScopeType;
 import com.cloud.storage.Storage;
 import com.cloud.storage.Storage.StoragePoolType;
-import com.cloud.storage.Volume;
-import com.cloud.storage.VolumeVO;
 import java.util.AbstractMap;
+import java.util.Collections;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
@@ -80,6 +91,10 @@ public class StorageSystemDataMotionStrategyTest {
     private ImageStore destinationStore;
     @Mock
     private PrimaryDataStoreDao primaryDataStoreDao;
+    @Mock
+    private VolumeDao volumeDao;
+    @Mock
+    private VolumeService volumeService;
 
     @Mock
     StoragePoolVO sourceStoragePoolVoMock, destinationStoragePoolVoMock;
@@ -368,5 +383,486 @@ public class StorageSystemDataMotionStrategyTest {
         listTypes[2] = StoragePoolType.RBD;
 
         assertFalse(strategy.isStoragePoolTypeInList(StoragePoolType.SharedMountPoint, listTypes));
+    }
+
+    /**
+     * Test updateMigrateDiskInfoForBlockDevice with CLVM destination pool
+     * Should set driver type to RAW for CLVM
+     */
+    @Test
+    public void testUpdateMigrateDiskInfoForBlockDevice_ClvmDestination() {
+        MigrateCommand.MigrateDiskInfo originalDiskInfo = new MigrateCommand.MigrateDiskInfo(
+                "serial123",
+                MigrateCommand.MigrateDiskInfo.DiskType.FILE,
+                MigrateCommand.MigrateDiskInfo.DriverType.QCOW2,
+                MigrateCommand.MigrateDiskInfo.Source.FILE,
+                "/source/path",
+                null
+        );
+
+        StoragePoolVO destStoragePool = new StoragePoolVO();
+        destStoragePool.setPoolType(StoragePoolType.CLVM);
+
+        MigrateCommand.MigrateDiskInfo updatedDiskInfo = strategy.updateMigrateDiskInfoForBlockDevice(
+                originalDiskInfo, destStoragePool);
+
+        Assert.assertEquals(MigrateCommand.MigrateDiskInfo.DiskType.BLOCK, updatedDiskInfo.getDiskType());
+        Assert.assertEquals(MigrateCommand.MigrateDiskInfo.DriverType.RAW, updatedDiskInfo.getDriverType());
+        Assert.assertEquals(MigrateCommand.MigrateDiskInfo.Source.DEV, updatedDiskInfo.getSource());
+        Assert.assertEquals("serial123", updatedDiskInfo.getSerialNumber());
+        Assert.assertEquals("/source/path", updatedDiskInfo.getSourceText());
+    }
+
+    /**
+     * Test updateMigrateDiskInfoForBlockDevice with CLVM_NG destination pool
+     * Should set driver type to QCOW2 for CLVM_NG
+     */
+    @Test
+    public void testUpdateMigrateDiskInfoForBlockDevice_ClvmNgDestination() {
+        MigrateCommand.MigrateDiskInfo originalDiskInfo = new MigrateCommand.MigrateDiskInfo(
+                "serial456",
+                MigrateCommand.MigrateDiskInfo.DiskType.FILE,
+                MigrateCommand.MigrateDiskInfo.DriverType.RAW,
+                MigrateCommand.MigrateDiskInfo.Source.FILE,
+                "/source/path",
+                "/backing/path"
+        );
+
+        StoragePoolVO destStoragePool = new StoragePoolVO();
+        destStoragePool.setPoolType(StoragePoolType.CLVM_NG);
+
+        MigrateCommand.MigrateDiskInfo updatedDiskInfo = strategy.updateMigrateDiskInfoForBlockDevice(
+                originalDiskInfo, destStoragePool);
+
+        Assert.assertEquals(MigrateCommand.MigrateDiskInfo.DiskType.BLOCK, updatedDiskInfo.getDiskType());
+        Assert.assertEquals(MigrateCommand.MigrateDiskInfo.DriverType.QCOW2, updatedDiskInfo.getDriverType());
+        Assert.assertEquals(MigrateCommand.MigrateDiskInfo.Source.DEV, updatedDiskInfo.getSource());
+        Assert.assertEquals("serial456", updatedDiskInfo.getSerialNumber());
+        Assert.assertEquals("/source/path", updatedDiskInfo.getSourceText());
+        Assert.assertEquals("/backing/path", updatedDiskInfo.getBackingStoreText());
+    }
+
+    /**
+     * Test updateMigrateDiskInfoForBlockDevice with non-CLVM destination pool
+     * Should return original DiskInfo unchanged
+     */
+    @Test
+    public void testUpdateMigrateDiskInfoForBlockDevice_NonClvmDestination() {
+        MigrateCommand.MigrateDiskInfo originalDiskInfo = new MigrateCommand.MigrateDiskInfo(
+                "serial789",
+                MigrateCommand.MigrateDiskInfo.DiskType.FILE,
+                MigrateCommand.MigrateDiskInfo.DriverType.QCOW2,
+                MigrateCommand.MigrateDiskInfo.Source.FILE,
+                "/source/path",
+                null
+        );
+
+        StoragePoolVO destStoragePool = new StoragePoolVO();
+        destStoragePool.setPoolType(StoragePoolType.NetworkFilesystem);
+
+        MigrateCommand.MigrateDiskInfo updatedDiskInfo = strategy.updateMigrateDiskInfoForBlockDevice(
+                originalDiskInfo, destStoragePool);
+
+        Assert.assertSame(originalDiskInfo, updatedDiskInfo);
+        Assert.assertEquals(MigrateCommand.MigrateDiskInfo.DiskType.FILE, updatedDiskInfo.getDiskType());
+        Assert.assertEquals(MigrateCommand.MigrateDiskInfo.DriverType.QCOW2, updatedDiskInfo.getDriverType());
+        Assert.assertEquals(MigrateCommand.MigrateDiskInfo.Source.FILE, updatedDiskInfo.getSource());
+    }
+
+    /**
+     * Test supportStoragePoolType with CLVM and CLVM_NG types
+     */
+    @Test
+    public void testSupportStoragePoolType_ClvmTypes() {
+        assertTrue(strategy.supportStoragePoolType(StoragePoolType.CLVM, StoragePoolType.CLVM, StoragePoolType.CLVM_NG));
+        assertTrue(strategy.supportStoragePoolType(StoragePoolType.CLVM_NG, StoragePoolType.CLVM, StoragePoolType.CLVM_NG));
+
+        assertFalse(strategy.supportStoragePoolType(StoragePoolType.CLVM));
+        assertFalse(strategy.supportStoragePoolType(StoragePoolType.CLVM_NG));
+    }
+
+    /**
+     * Test configureMigrateDiskInfo with CLVM destination
+     */
+    @Test
+    public void testConfigureMigrateDiskInfo_ForClvm() {
+        VolumeObject srcVolumeInfo = Mockito.spy(new VolumeObject());
+        Mockito.doReturn("/dev/vg/volume-path").when(srcVolumeInfo).getPath();
+
+        MigrateCommand.MigrateDiskInfo migrateDiskInfo = strategy.configureMigrateDiskInfo(
+                srcVolumeInfo, "/dev/vg/dest-path", null);
+
+        Assert.assertEquals(MigrateCommand.MigrateDiskInfo.DiskType.BLOCK, migrateDiskInfo.getDiskType());
+        Assert.assertEquals(MigrateCommand.MigrateDiskInfo.DriverType.RAW, migrateDiskInfo.getDriverType());
+        Assert.assertEquals(MigrateCommand.MigrateDiskInfo.Source.DEV, migrateDiskInfo.getSource());
+        Assert.assertEquals("/dev/vg/dest-path", migrateDiskInfo.getSourceText());
+        Assert.assertEquals("/dev/vg/volume-path", migrateDiskInfo.getSerialNumber());
+    }
+
+    /**
+     * Test configureMigrateDiskInfo with CLVM_NG destination and backing file
+     */
+    @Test
+    public void testConfigureMigrateDiskInfo_ForClvmNgWithBacking() {
+        VolumeObject srcVolumeInfo = Mockito.spy(new VolumeObject());
+        Mockito.doReturn("/dev/vg/volume-path").when(srcVolumeInfo).getPath();
+
+        MigrateCommand.MigrateDiskInfo migrateDiskInfo = strategy.configureMigrateDiskInfo(
+                srcVolumeInfo, "/dev/vg/dest-path", "/dev/vg/backing-template");
+
+        Assert.assertEquals(MigrateCommand.MigrateDiskInfo.DiskType.BLOCK, migrateDiskInfo.getDiskType());
+        Assert.assertEquals(MigrateCommand.MigrateDiskInfo.DriverType.RAW, migrateDiskInfo.getDriverType());
+        Assert.assertEquals(MigrateCommand.MigrateDiskInfo.Source.DEV, migrateDiskInfo.getSource());
+        Assert.assertEquals("/dev/vg/dest-path", migrateDiskInfo.getSourceText());
+        Assert.assertEquals("/dev/vg/backing-template", migrateDiskInfo.getBackingStoreText());
+        Assert.assertEquals("/dev/vg/volume-path", migrateDiskInfo.getSerialNumber());
+    }
+
+    /**
+     * Test isStoragePoolTypeInList with CLVM types
+     */
+    @Test
+    public void testIsStoragePoolTypeInList_WithClvmTypes() {
+        StoragePoolType[] clvmTypes = new StoragePoolType[] {
+            StoragePoolType.CLVM,
+            StoragePoolType.CLVM_NG,
+            StoragePoolType.Filesystem
+        };
+
+        assertTrue(strategy.isStoragePoolTypeInList(StoragePoolType.CLVM, clvmTypes));
+        assertTrue(strategy.isStoragePoolTypeInList(StoragePoolType.CLVM_NG, clvmTypes));
+        assertTrue(strategy.isStoragePoolTypeInList(StoragePoolType.Filesystem, clvmTypes));
+        assertFalse(strategy.isStoragePoolTypeInList(StoragePoolType.NetworkFilesystem, clvmTypes));
+    }
+
+    /**
+     * Test supportStoragePoolType with mixed CLVM and NFS types
+     */
+    @Test
+    public void testSupportStoragePoolType_MixedClvmAndNfs() {
+        assertTrue(strategy.supportStoragePoolType(
+                StoragePoolType.CLVM,
+                StoragePoolType.CLVM,
+                StoragePoolType.CLVM_NG,
+                StoragePoolType.NetworkFilesystem
+        ));
+
+        assertTrue(strategy.supportStoragePoolType(
+                StoragePoolType.CLVM_NG,
+                StoragePoolType.CLVM,
+                StoragePoolType.CLVM_NG,
+                StoragePoolType.NetworkFilesystem
+        ));
+
+        assertTrue(strategy.supportStoragePoolType(
+                StoragePoolType.NetworkFilesystem,
+                StoragePoolType.CLVM,
+                StoragePoolType.CLVM_NG
+        ));
+    }
+
+    /**
+     * Test internalCanHandle with CLVM source and managed destination
+     */
+    @Test
+    public void testInternalCanHandle_ClvmSourceManagedDestination() {
+        VolumeObject volumeInfo = Mockito.spy(new VolumeObject());
+        Mockito.doReturn(0L).when(volumeInfo).getPoolId();
+
+        DataStore ds = Mockito.spy(new PrimaryDataStoreImpl());
+
+        Map<VolumeInfo, DataStore> volumeMap = new HashMap<>();
+        volumeMap.put(volumeInfo, ds);
+
+        StoragePoolVO sourcePool = Mockito.spy(new StoragePoolVO());
+        Mockito.lenient().doReturn(StoragePoolType.CLVM).when(sourcePool).getPoolType();
+        Mockito.doReturn(true).when(sourcePool).isManaged();
+
+        Mockito.doReturn(sourcePool).when(primaryDataStoreDao).findById(0L);
+
+        StrategyPriority result = strategy.internalCanHandle(
+                volumeMap, new HostVO("srcHostUuid"), new HostVO("destHostUuid"));
+
+        Assert.assertEquals(StrategyPriority.HIGHEST, result);
+    }
+
+    /**
+     * Test internalCanHandle with CLVM_NG source and managed destination
+     */
+    @Test
+    public void testInternalCanHandle_ClvmNgSourceManagedDestination() {
+        VolumeObject volumeInfo = Mockito.spy(new VolumeObject());
+        Mockito.doReturn(0L).when(volumeInfo).getPoolId();
+
+        DataStore ds = Mockito.spy(new PrimaryDataStoreImpl());
+
+        Map<VolumeInfo, DataStore> volumeMap = new HashMap<>();
+        volumeMap.put(volumeInfo, ds);
+
+        StoragePoolVO sourcePool = Mockito.spy(new StoragePoolVO());
+        Mockito.lenient().doReturn(StoragePoolType.CLVM_NG).when(sourcePool).getPoolType();
+        Mockito.doReturn(true).when(sourcePool).isManaged();
+
+        Mockito.doReturn(sourcePool).when(primaryDataStoreDao).findById(0L);
+
+        StrategyPriority result = strategy.internalCanHandle(
+                volumeMap, new HostVO("srcHostUuid"), new HostVO("destHostUuid"));
+
+        Assert.assertEquals(StrategyPriority.HIGHEST, result);
+    }
+
+    /**
+     * Test internalCanHandle with both CLVM source and CLVM_NG destination
+     */
+    @Test
+    public void testInternalCanHandle_ClvmToClvmNg() {
+        VolumeObject volumeInfo = Mockito.spy(new VolumeObject());
+        Mockito.doReturn(0L).when(volumeInfo).getPoolId();
+
+        DataStore ds = Mockito.spy(new PrimaryDataStoreImpl());
+
+        Map<VolumeInfo, DataStore> volumeMap = new HashMap<>();
+        volumeMap.put(volumeInfo, ds);
+
+        StoragePoolVO sourcePool = Mockito.spy(new StoragePoolVO());
+        Mockito.lenient().doReturn(StoragePoolType.CLVM).when(sourcePool).getPoolType();
+        Mockito.doReturn(true).when(sourcePool).isManaged();
+
+        StoragePoolVO destPool = Mockito.spy(new StoragePoolVO());
+        Mockito.lenient().doReturn(StoragePoolType.CLVM_NG).when(destPool).getPoolType();
+
+        Mockito.doReturn(sourcePool).when(primaryDataStoreDao).findById(0L);
+
+        StrategyPriority result = strategy.internalCanHandle(
+                volumeMap, new HostVO("srcHostUuid"), new HostVO("destHostUuid"));
+
+        Assert.assertEquals(StrategyPriority.HIGHEST, result);
+    }
+
+    /**
+     * Test internalCanHandle with CLVM_NG to CLVM migration
+     */
+    @Test
+    public void testInternalCanHandle_ClvmNgToClvm() {
+        VolumeObject volumeInfo = Mockito.spy(new VolumeObject());
+        Mockito.doReturn(0L).when(volumeInfo).getPoolId();
+
+        DataStore ds = Mockito.spy(new PrimaryDataStoreImpl());
+
+        Map<VolumeInfo, DataStore> volumeMap = new HashMap<>();
+        volumeMap.put(volumeInfo, ds);
+
+        StoragePoolVO sourcePool = Mockito.spy(new StoragePoolVO());
+        Mockito.lenient().doReturn(StoragePoolType.CLVM_NG).when(sourcePool).getPoolType();
+        Mockito.doReturn(true).when(sourcePool).isManaged();
+
+        StoragePoolVO destPool = Mockito.spy(new StoragePoolVO());
+        Mockito.lenient().doReturn(StoragePoolType.CLVM).when(destPool).getPoolType();
+
+        Mockito.doReturn(sourcePool).when(primaryDataStoreDao).findById(0L);
+
+        StrategyPriority result = strategy.internalCanHandle(
+                volumeMap, new HostVO("srcHostUuid"), new HostVO("destHostUuid"));
+
+        Assert.assertEquals(StrategyPriority.HIGHEST, result);
+    }
+
+    private VolumeVO volumeInState(Volume.State state) {
+        VolumeVO volumeVO = mock(VolumeVO.class);
+        doReturn(state).when(volumeVO).getState();
+        return volumeVO;
+    }
+
+    @Test
+    public void cleanUpDestVolumesOfFailedMigrationExpungesVolumeStillInTheDatabase() {
+        VolumeInfo destVolume = mock(VolumeInfo.class);
+        doReturn(75L).when(destVolume).getId();
+        doReturn(volumeInState(Volume.State.Ready)).when(volumeDao).findById(75L);
+
+        strategy.cleanUpDestVolumesOfFailedMigration(Arrays.asList(destVolume), mock(VirtualMachineTO.class));
+
+        Mockito.verify(destVolume).processEvent(Event.OperationFailed);
+        Mockito.verify(volumeService).expungeVolumeAsync(destVolume);
+    }
+
+    @Test
+    public void cleanUpDestVolumesOfFailedMigrationExpungesVolumeInDestroyStateWithoutProcessingEvents() {
+        // Destroy has no transition for DestroyRequested; sending it throws NoTransitionException and masks the
+        // real migration error, so a Destroy-state volume skips straight to expungeVolumeAsync (which sends
+        // ExpungeRequested instead, and Destroy -> Expunging is a valid transition).
+        VolumeInfo destVolume = mock(VolumeInfo.class);
+        doReturn(78L).when(destVolume).getId();
+        doReturn(volumeInState(Volume.State.Destroy)).when(volumeDao).findById(78L);
+
+        strategy.cleanUpDestVolumesOfFailedMigration(Arrays.asList(destVolume), mock(VirtualMachineTO.class));
+
+        Mockito.verify(destVolume, Mockito.never()).processEvent(Mockito.any(Event.class));
+        Mockito.verify(volumeService).expungeVolumeAsync(destVolume);
+    }
+
+    @Test
+    public void cleanUpDestVolumesOfFailedMigrationSkipsVolumeAlreadyExpunged() {
+        VolumeInfo destVolume = mock(VolumeInfo.class);
+        doReturn(76L).when(destVolume).getId();
+        doReturn(null).when(volumeDao).findById(76L);
+
+        strategy.cleanUpDestVolumesOfFailedMigration(Arrays.asList(destVolume), mock(VirtualMachineTO.class));
+
+        Mockito.verify(destVolume, Mockito.never()).processEvent(Mockito.any(Event.class));
+        Mockito.verify(volumeService, Mockito.never()).expungeVolumeAsync(Mockito.any());
+    }
+
+    @Test
+    public void cleanUpDestVolumesOfFailedMigrationSkipsVolumeBeingRemoved() {
+        for (Volume.State state : new Volume.State[] {Volume.State.Expunging, Volume.State.Expunged}) {
+            VolumeInfo destVolume = mock(VolumeInfo.class);
+            doReturn(77L).when(destVolume).getId();
+            doReturn(volumeInState(state)).when(volumeDao).findById(77L);
+
+            strategy.cleanUpDestVolumesOfFailedMigration(Arrays.asList(destVolume), mock(VirtualMachineTO.class));
+
+            Mockito.verify(destVolume, Mockito.never()).processEvent(Mockito.any(Event.class));
+        }
+        Mockito.verify(volumeService, Mockito.never()).expungeVolumeAsync(Mockito.any());
+    }
+
+    private VolumeVO invokeDuplicateVolumeOnAnotherStorage(VolumeVO sourceVolume, StoragePoolVO destPool) throws Exception {
+        sourceVolume.setSize(1073741824L);
+        Mockito.doAnswer(invocation -> invocation.getArgument(0)).when(volumeDao).persist(Mockito.any(VolumeVO.class));
+        Method method = StorageSystemDataMotionStrategy.class.getDeclaredMethod("duplicateVolumeOnAnotherStorage", Volume.class, StoragePoolVO.class);
+        method.setAccessible(true);
+        return (VolumeVO) method.invoke(strategy, sourceVolume, destPool);
+    }
+
+    @Test
+    public void duplicateVolumeOnAnotherStorageSetsLuks2WhenDestinationIsRbd() throws Exception {
+        VolumeVO sourceVolume = new VolumeVO() {};
+        sourceVolume.setPassphraseId(99L);
+        sourceVolume.setEncryptFormat("luks");
+
+        doReturn(StoragePoolType.RBD).when(destinationStoragePoolVoMock).getPoolType();
+
+        VolumeVO result = invokeDuplicateVolumeOnAnotherStorage(sourceVolume, destinationStoragePoolVoMock);
+
+        Assert.assertEquals("luks2", result.getEncryptFormat());
+    }
+
+    @Test
+    public void duplicateVolumeOnAnotherStorageSetsLuksWhenDestinationIsNotRbd() throws Exception {
+        VolumeVO sourceVolume = new VolumeVO() {};
+        sourceVolume.setPassphraseId(99L);
+        sourceVolume.setEncryptFormat("luks2");
+
+        doReturn(StoragePoolType.NetworkFilesystem).when(destinationStoragePoolVoMock).getPoolType();
+
+        VolumeVO result = invokeDuplicateVolumeOnAnotherStorage(sourceVolume, destinationStoragePoolVoMock);
+
+        Assert.assertEquals("luks", result.getEncryptFormat());
+    }
+
+    @Test
+    public void duplicateVolumeOnAnotherStorageLeavesEncryptFormatNullWhenNotEncrypted() throws Exception {
+        VolumeVO sourceVolume = new VolumeVO() {};
+
+        doReturn(StoragePoolType.RBD).when(destinationStoragePoolVoMock).getPoolType();
+
+        VolumeVO result = invokeDuplicateVolumeOnAnotherStorage(sourceVolume, destinationStoragePoolVoMock);
+
+        Assert.assertNull(result.getEncryptFormat());
+    }
+
+    private VolumeInfo temporaryVolume(PrimaryDataStoreDriver driver) {
+        PrimaryDataStore store = mock(PrimaryDataStore.class);
+        Mockito.when(store.getDriver()).thenReturn(driver);
+        VolumeInfo tempVolume = mock(VolumeInfo.class);
+        Mockito.when(tempVolume.getDataStore()).thenReturn(store);
+        Mockito.when(tempVolume.getId()).thenReturn(45L);
+        return tempVolume;
+    }
+
+    @Test
+    public void deleteTemporaryVolumeCopyOfSnapshotRemovesArrayVolumeAndRecord() {
+        PrimaryDataStoreDriver driver = mock(PrimaryDataStoreDriver.class);
+        VolumeInfo tempVolume = temporaryVolume(driver);
+
+        strategy.deleteTemporaryVolumeCopyOfSnapshot(tempVolume);
+
+        Mockito.verify(driver).deleteAsync(tempVolume.getDataStore(), tempVolume, null);
+        Mockito.verify(volumeDao).remove(45L);
+    }
+
+    @Test
+    public void deleteTemporaryVolumeCopyOfSnapshotRemovesRecordWhenArrayDeleteFails() {
+        PrimaryDataStoreDriver driver = mock(PrimaryDataStoreDriver.class);
+        VolumeInfo tempVolume = temporaryVolume(driver);
+        Mockito.doThrow(new RuntimeException("array unreachable")).when(driver).deleteAsync(Mockito.any(), Mockito.any(), Mockito.any());
+
+        strategy.deleteTemporaryVolumeCopyOfSnapshot(tempVolume);
+
+        Mockito.verify(volumeDao).remove(45L);
+    }
+
+    @Test
+    public void testDestroyingMigrationCopyClosesItsUsageRecord() {
+        VolumeInfo copy = mock(VolumeInfo.class);
+        Mockito.when(copy.getId()).thenReturn(16L);
+        Mockito.when(copy.getVolumeType()).thenReturn(Volume.Type.DATADISK);
+
+        try (MockedStatic<UsageEventUtils> usage = Mockito.mockStatic(UsageEventUtils.class)) {
+            strategy.destroyMigrationCopy(copy);
+            // the Destroy to Destroy transition in destroyVolume publishes VOLUME.DELETE for a data disk
+            Mockito.verify(volumeService).destroyVolume(16L);
+            usage.verifyNoInteractions();
+        }
+    }
+
+    @Test
+    public void testDestroyingRootMigrationCopyPublishesTheDeleteTheListenerSkips() {
+        VolumeInfo copy = mock(VolumeInfo.class);
+        Mockito.when(copy.getId()).thenReturn(15L);
+        Mockito.when(copy.getVolumeType()).thenReturn(Volume.Type.ROOT);
+        Mockito.when(copy.getAccountId()).thenReturn(2L);
+        Mockito.when(copy.getDataCenterId()).thenReturn(1L);
+        Mockito.when(copy.getName()).thenReturn("ROOT-5");
+        Mockito.when(copy.getUuid()).thenReturn("copy-uuid");
+
+        try (MockedStatic<UsageEventUtils> usage = Mockito.mockStatic(UsageEventUtils.class)) {
+            strategy.destroyMigrationCopy(copy);
+            Mockito.verify(volumeService).destroyVolume(15L);
+            usage.verify(() -> UsageEventUtils.publishUsageEvent(EventTypes.EVENT_VOLUME_DELETE, 2L, 1L, 15L, "ROOT-5", Volume.class.getName(), "copy-uuid"));
+        }
+    }
+
+    @Test
+    public void testCleaningUpAFailedMigrationDestroysTheCopiesTheWayPostMigrationDoes() {
+        VolumeInfo copy = mock(VolumeInfo.class);
+        Mockito.when(copy.getId()).thenReturn(17L);
+        VolumeVO copyVO = mock(VolumeVO.class);
+        Mockito.when(copyVO.getState()).thenReturn(Volume.State.Migrating);
+        Mockito.doReturn(copyVO).when(volumeDao).findById(17L);
+        Mockito.doNothing().when(strategy).destroyMigrationCopy(copy);
+        VirtualMachineTO vmTO = mock(VirtualMachineTO.class);
+
+        strategy.cleanUpDestVolumesOfFailedMigration(Collections.singletonList(copy), vmTO);
+
+        InOrder inOrder = Mockito.inOrder(copy, strategy, volumeService);
+        inOrder.verify(copy).processEvent(Event.OperationFailed);
+        inOrder.verify(strategy).destroyMigrationCopy(copy);
+        inOrder.verify(volumeService).expungeVolumeAsync(copy);
+    }
+
+    @Test
+    public void testCleaningUpAFailedMigrationLeavesACopyAlreadyInDestroyToTheExpunge() {
+        VolumeInfo copy = mock(VolumeInfo.class);
+        Mockito.when(copy.getId()).thenReturn(18L);
+        VolumeVO copyVO = mock(VolumeVO.class);
+        Mockito.when(copyVO.getState()).thenReturn(Volume.State.Destroy);
+        Mockito.doReturn(copyVO).when(volumeDao).findById(18L);
+
+        strategy.cleanUpDestVolumesOfFailedMigration(Collections.singletonList(copy), mock(VirtualMachineTO.class));
+
+        Mockito.verify(strategy, Mockito.never()).destroyMigrationCopy(copy);
+        Mockito.verify(copy, Mockito.never()).processEvent(Mockito.any());
+        Mockito.verify(volumeService).expungeVolumeAsync(copy);
     }
 }

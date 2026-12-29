@@ -222,6 +222,9 @@ public class VolumeJoinVO extends BaseViewWithTagInformationVO implements Contro
     @Column(name = "cache_mode")
     String cacheMode;
 
+    @Column(name = "error_policy")
+    String errorPolicy;
+
     @Column(name = "pool_id")
     private long poolId;
 
@@ -284,6 +287,18 @@ public class VolumeJoinVO extends BaseViewWithTagInformationVO implements Contro
 
     @Column(name = "encrypt_format")
     private String encryptionFormat = null;
+
+    @Column(name = "kms_key_id")
+    private Long kmsKeyId;
+
+    @Column(name = "kms_key_uuid")
+    private String kmsKeyUuid;
+
+    @Column(name = "kms_key_name")
+    private String kmsKeyName;
+
+    @Column(name = "kms_wrapped_key_id")
+    private Long kmsWrappedKeyId;
 
     @Column(name = "delete_protection")
     protected Boolean deleteProtection;
@@ -490,6 +505,10 @@ public class VolumeJoinVO extends BaseViewWithTagInformationVO implements Contro
         return cacheMode;
     }
 
+    public String getErrorPolicy() {
+        return errorPolicy;
+    }
+
     public long getPoolId() {
         return poolId;
     }
@@ -625,6 +644,22 @@ public class VolumeJoinVO extends BaseViewWithTagInformationVO implements Contro
 
     public String getEncryptionFormat() {
         return encryptionFormat;
+    }
+
+    public Long getKmsKeyId() {
+        return kmsKeyId;
+    }
+
+    public String getKmsKeyName() {
+        return kmsKeyName;
+    }
+
+    public String getKmsKeyUuid() {
+        return kmsKeyUuid;
+    }
+
+    public Long getKmsWrappedKeyId() {
+        return kmsWrappedKeyId;
     }
 
     public Boolean getDeleteProtection() {

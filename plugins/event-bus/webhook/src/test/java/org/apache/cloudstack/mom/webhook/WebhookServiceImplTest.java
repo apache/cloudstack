@@ -17,6 +17,7 @@
 
 package org.apache.cloudstack.mom.webhook;
 
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
@@ -28,10 +29,12 @@ import org.apache.cloudstack.acl.ControlledEntity;
 import org.apache.cloudstack.framework.async.AsyncCallbackDispatcher;
 import org.apache.cloudstack.framework.events.Event;
 import org.apache.cloudstack.framework.events.EventBusException;
+import org.apache.cloudstack.mom.webhook.WebhookServiceImpl.DeliveryConfig;
 import org.apache.cloudstack.mom.webhook.dao.WebhookDao;
 import org.apache.cloudstack.mom.webhook.dao.WebhookDeliveryDao;
 import org.apache.cloudstack.mom.webhook.dao.WebhookFilterDao;
 import org.apache.cloudstack.mom.webhook.vo.WebhookDeliveryVO;
+import org.apache.cloudstack.mom.webhook.vo.WebhookFilterVO;
 import org.apache.cloudstack.mom.webhook.vo.WebhookVO;
 import org.apache.cloudstack.utils.cache.LazyCache;
 import org.apache.commons.lang3.StringUtils;
@@ -43,6 +46,7 @@ import org.junit.runner.RunWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
@@ -98,7 +102,7 @@ public class WebhookServiceImplTest {
     public void getDeliveryJobReturnsProperlyConfiguredJob() {
         Event event = Mockito.mock(Event.class);
         Webhook webhook = Mockito.mock(Webhook.class);
-        Pair<Integer, Integer> configs = new Pair<>(4, 5000);
+        DeliveryConfig configs = new DeliveryConfig(4, 5000, null, false, true, true);
 
         Mockito.when(event.getEventId()).thenReturn(123L);
         Mockito.when(webhook.getId()).thenReturn(456L);
@@ -114,7 +118,7 @@ public class WebhookServiceImplTest {
     public void getDeliveryJobInjectsDependencies() {
         Event event = Mockito.mock(Event.class);
         Webhook webhook = Mockito.mock(Webhook.class);
-        Pair<Integer, Integer> configs = new Pair<>(1, 1000);
+        DeliveryConfig configs = new DeliveryConfig(1, 1000, null, false, true, true);
 
         WebhookDeliveryThread job = webhookServiceImpl.getDeliveryJob(event, webhook, configs);
 
@@ -413,9 +417,11 @@ public class WebhookServiceImplTest {
         Account account = Mockito.mock(Account.class);
 
         Mockito.when(webhook.getAccountId()).thenReturn(2L);
+        Mockito.when(webhook.getPayloadUrl()).thenReturn("https://example.com");
         Mockito.when(accountManager.getAccount(Mockito.anyLong())).thenReturn(account);
 
-        Runnable job = webhookServiceImpl.getManualDeliveryJob(null, webhook, "   ", future);
+        URI uri = WebhookUrlValidator.validateWebhookDestinationUrl(webhook.getPayloadUrl(), false, null, true);
+        Runnable job = webhookServiceImpl.getManualDeliveryJob(null, webhook, "   ", uri, future);
 
         Assert.assertNotNull(job);
         Event event = (Event) ReflectionTestUtils.getField(job, "event");
@@ -438,7 +444,7 @@ public class WebhookServiceImplTest {
         Mockito.when(existingDelivery.getPayload()).thenReturn("test-payload");
         Mockito.when(eventJoinVO.getAccountUuid()).thenReturn("account-uuid");
 
-        Runnable job = webhookServiceImpl.getManualDeliveryJob(existingDelivery, webhook, null, future);
+        Runnable job = webhookServiceImpl.getManualDeliveryJob(existingDelivery, webhook, null, null, future);
 
         Assert.assertNotNull(job);
         Mockito.verify(eventJoinDao, Mockito.times(1)).findById(123L);
@@ -454,7 +460,7 @@ public class WebhookServiceImplTest {
         Mockito.when(accountManager.getAccount(1L)).thenReturn(account);
         Mockito.when(account.getUuid()).thenReturn("account-uuid");
 
-        Runnable job = webhookServiceImpl.getManualDeliveryJob(null, webhook, "test-payload", future);
+        Runnable job = webhookServiceImpl.getManualDeliveryJob(null, webhook, "test-payload", null, future);
 
         Assert.assertNotNull(job);
         Mockito.verify(accountManager, Mockito.times(1)).getAccount(1L);
@@ -470,7 +476,7 @@ public class WebhookServiceImplTest {
         Mockito.when(webhook.getAccountId()).thenReturn(2L);
         Mockito.when(accountManager.getAccount(Mockito.anyLong())).thenReturn(account);
 
-        WebhookDeliveryThread job = (WebhookDeliveryThread) webhookServiceImpl.getManualDeliveryJob(null, webhook, "test-payload", future);
+        WebhookDeliveryThread job = (WebhookDeliveryThread) webhookServiceImpl.getManualDeliveryJob(null, webhook, "test-payload", null, future);
 
         Assert.assertEquals(3, ReflectionTestUtils.getField(job, "deliveryTries"));
         Assert.assertEquals(10, ReflectionTestUtils.getField(job, "deliveryTimeout"));
@@ -494,6 +500,48 @@ public class WebhookServiceImplTest {
         webhookServiceImpl.deliveryCompleteCallback(callback, context);
 
         Mockito.verify(webhookDeliveryDao, Mockito.times(1)).persist(Mockito.any(WebhookDeliveryVO.class));
+    }
+
+    @Test
+    public void deliveryCompleteCallbackPersistsDeliveryWithoutStoredEvent() {
+        WebhookDeliveryThread.WebhookDeliveryResult result = Mockito.mock(WebhookDeliveryThread.WebhookDeliveryResult.class);
+        WebhookDeliveryThread.WebhookDeliveryContext<Webhook> context =
+                new WebhookDeliveryThread.WebhookDeliveryContext<>(null, null, "RESOURCE.ALERT", 456L);
+        Mockito.when(result.isSuccess()).thenReturn(false);
+        Mockito.when(result.getResult()).thenReturn("connection refused");
+        AsyncCallbackDispatcher<WebhookServiceImpl, WebhookDeliveryThread.WebhookDeliveryResult> callback = Mockito.mock(AsyncCallbackDispatcher.class);
+        Mockito.when(callback.getResult()).thenReturn(result);
+
+        webhookServiceImpl.deliveryCompleteCallback(callback, context);
+
+        ArgumentCaptor<WebhookDeliveryVO> captor = ArgumentCaptor.forClass(WebhookDeliveryVO.class);
+        Mockito.verify(webhookDeliveryDao).persist(captor.capture());
+        Assert.assertNull(captor.getValue().getEventId());
+        Assert.assertEquals("RESOURCE.ALERT", captor.getValue().getEventType());
+        Assert.assertEquals(456L, captor.getValue().getWebhookId());
+        Assert.assertFalse(captor.getValue().isSuccess());
+    }
+
+    @Test
+    public void getManualDeliveryJobRedeliversDeliveryWithoutStoredEvent() {
+        WebhookDelivery existingDelivery = Mockito.mock(WebhookDelivery.class);
+        Webhook webhook = Mockito.mock(Webhook.class);
+        Account account = Mockito.mock(Account.class);
+        CompletableFuture<WebhookDeliveryThread.WebhookDeliveryResult> future = Mockito.mock(CompletableFuture.class);
+        Mockito.when(existingDelivery.getEventId()).thenReturn(null);
+        Mockito.when(existingDelivery.getEventType()).thenReturn("RESOURCE.ALERT");
+        Mockito.when(existingDelivery.getPayload()).thenReturn("{\"event\":\"RESOURCE.ALERT\"}");
+        Mockito.when(webhook.getAccountId()).thenReturn(1L);
+        Mockito.when(accountManager.getAccount(1L)).thenReturn(account);
+        Mockito.when(account.getUuid()).thenReturn("account-uuid");
+
+        Runnable job = webhookServiceImpl.getManualDeliveryJob(existingDelivery, webhook, null, null, future);
+
+        Event event = (Event) ReflectionTestUtils.getField(job, "event");
+        Assert.assertEquals("RESOURCE.ALERT", event.getEventType());
+        Assert.assertEquals("{\"event\":\"RESOURCE.ALERT\"}", event.getDescription());
+        Assert.assertEquals("account-uuid", event.getResourceAccountUuid());
+        Mockito.verify(eventJoinDao, Mockito.never()).findById(Mockito.anyLong());
     }
 
     @Test
@@ -607,7 +655,7 @@ public class WebhookServiceImplTest {
         WebhookDeliveryVO persistedDelivery = Mockito.mock(WebhookDeliveryVO.class);
         Mockito.when(webhookDeliveryDao.persist(Mockito.any(WebhookDeliveryVO.class))).thenReturn(persistedDelivery);
 
-        WebhookDelivery returnedDelivery = webhookServiceImpl.executeWebhookDelivery(delivery, webhook, "payload");
+        WebhookDelivery returnedDelivery = webhookServiceImpl.executeWebhookDelivery(delivery, webhook, "payload", null);
 
         Assert.assertEquals(persistedDelivery, returnedDelivery);
         Mockito.verify(webhookDeliveryDao, Mockito.times(1)).persist(Mockito.any(WebhookDeliveryVO.class));
@@ -638,7 +686,7 @@ public class WebhookServiceImplTest {
         });
         ReflectionTestUtils.setField(webhookServiceImpl, "webhookJobExecutor", executorService);
 
-        WebhookDelivery returnedDelivery = webhookServiceImpl.executeWebhookDelivery(null, webhook, "payload");
+        WebhookDelivery returnedDelivery = webhookServiceImpl.executeWebhookDelivery(null, webhook, "payload", null);
 
         Assert.assertNotNull(returnedDelivery);
         Assert.assertEquals("headers", returnedDelivery.getHeaders());
@@ -665,5 +713,90 @@ public class WebhookServiceImplTest {
         webhookServiceImpl.invalidateWebhookFiltersCache(123L);
 
         Mockito.verify(cache, Mockito.times(1)).invalidate(123L);
+    }
+
+    @Test
+    public void getDirectDeliveryJobsReturnsEmptyForNoWebhooks() {
+        Assert.assertTrue(webhookServiceImpl.getDirectDeliveryJobs(new ArrayList<>(), 1L, "RESOURCE.ALERT", "{}").isEmpty());
+    }
+
+    @Test
+    public void getDirectDeliveryJobsSkipsMissingAndDisabledWebhooks() {
+        WebhookVO disabled = Mockito.mock(WebhookVO.class);
+        Mockito.when(disabled.getState()).thenReturn(Webhook.State.Disabled);
+        Mockito.when(webhookDao.findById(1L)).thenReturn(disabled);
+        Mockito.when(webhookDao.findById(2L)).thenReturn(null);
+
+        List<Runnable> jobs = webhookServiceImpl.getDirectDeliveryJobs(List.of(1L, 2L), 1L, "RESOURCE.ALERT", "{}");
+
+        Assert.assertTrue(jobs.isEmpty());
+    }
+
+    @Test
+    public void getDirectDeliveryJobsBuildsAlertEventForEnabledWebhook() {
+        WebhookVO webhook = Mockito.mock(WebhookVO.class);
+        Mockito.when(webhook.getId()).thenReturn(1L);
+        Mockito.when(webhook.getState()).thenReturn(Webhook.State.Enabled);
+        Mockito.when(webhookDao.findById(1L)).thenReturn(webhook);
+        Account account = Mockito.mock(Account.class);
+        Mockito.when(account.getUuid()).thenReturn("account-uuid");
+        Mockito.when(accountManager.getAccount(5L)).thenReturn(account);
+
+        List<Runnable> jobs = webhookServiceImpl.getDirectDeliveryJobs(List.of(1L), 5L, "RESOURCE.ALERT", "{\"a\":1}");
+
+        Assert.assertEquals(1, jobs.size());
+        Event event = (Event) ReflectionTestUtils.getField(jobs.get(0), "event");
+        Assert.assertEquals(EventCategory.ALERT_EVENT.getName(), event.getEventCategory());
+        Assert.assertEquals("RESOURCE.ALERT", event.getEventType());
+        Assert.assertEquals("{\"a\":1}", event.getDescription());
+        Assert.assertEquals("account-uuid", event.getResourceAccountUuid());
+    }
+
+    @Test
+    public void getDirectDeliveryJobsSkipsWebhookWhenFilterExcludesEvent() {
+        WebhookVO webhook = Mockito.mock(WebhookVO.class);
+        Mockito.when(webhook.getId()).thenReturn(1L);
+        Mockito.when(webhook.getState()).thenReturn(Webhook.State.Enabled);
+        Mockito.when(webhookDao.findById(1L)).thenReturn(webhook);
+        WebhookFilterVO filter = Mockito.mock(WebhookFilterVO.class);
+        Mockito.when(filter.getType()).thenReturn(WebhookFilter.Type.EventType);
+        Mockito.when(filter.getMode()).thenReturn(WebhookFilter.Mode.Exclude);
+        Mockito.when(filter.getMatchType()).thenReturn(WebhookFilter.MatchType.Exact);
+        Mockito.when(filter.getValue()).thenReturn("RESOURCE.ALERT");
+        Mockito.when(webhookFilterDao.listByWebhook(1L)).thenReturn(List.of(filter));
+
+        List<Runnable> jobs = webhookServiceImpl.getDirectDeliveryJobs(List.of(1L), 5L, "RESOURCE.ALERT", "{}");
+
+        Assert.assertTrue(jobs.isEmpty());
+    }
+
+    @Test
+    public void getDirectDeliveryJobsAppliesDeliverySecuritySettings() {
+        WebhookVO webhook = Mockito.mock(WebhookVO.class);
+        Mockito.when(webhook.getId()).thenReturn(1L);
+        Mockito.when(webhook.getDomainId()).thenReturn(3L);
+        Mockito.when(webhook.getState()).thenReturn(Webhook.State.Enabled);
+        Mockito.when(webhookDao.findById(1L)).thenReturn(webhook);
+        WebhookServiceImpl.DeliveryConfig config = new WebhookServiceImpl.DeliveryConfig(2, 7, "10.0.0.0/8", true, false, true);
+        Mockito.doReturn(config).when(webhookServiceImpl).getDeliveryConfig(3L);
+
+        List<Runnable> jobs = webhookServiceImpl.getDirectDeliveryJobs(List.of(1L), 5L, "RESOURCE.ALERT", "{}");
+
+        Assert.assertEquals(1, jobs.size());
+        Object job = jobs.get(0);
+        Assert.assertEquals(2, ReflectionTestUtils.getField(job, "deliveryTries"));
+        Assert.assertEquals(7, ReflectionTestUtils.getField(job, "deliveryTimeout"));
+        Assert.assertEquals("10.0.0.0/8", ReflectionTestUtils.getField(job, "destinationBlocklist"));
+        Assert.assertEquals(true, ReflectionTestUtils.getField(job, "blockLocalAddresses"));
+        Assert.assertEquals(true, ReflectionTestUtils.getField(job, "allowHttp"));
+    }
+
+    @Test
+    public void loggingFailuresSwallowsAndDoesNotRethrow() {
+        Runnable failing = () -> {
+            throw new com.cloud.exception.InvalidParameterValueException("blocked IP address");
+        };
+
+        webhookServiceImpl.loggingFailures(failing, "RESOURCE.ALERT").run();
     }
 }

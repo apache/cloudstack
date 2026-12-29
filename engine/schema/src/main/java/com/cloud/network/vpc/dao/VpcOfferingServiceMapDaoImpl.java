@@ -18,15 +18,19 @@ package com.cloud.network.vpc.dao;
 
 import java.util.List;
 
+import javax.annotation.PostConstruct;
+import javax.inject.Inject;
 
 import com.cloud.network.Network;
 import org.springframework.stereotype.Component;
 
 import com.cloud.network.Network.Service;
 import com.cloud.network.vpc.VpcOfferingServiceMapVO;
+import com.cloud.network.vpc.VpcOfferingVO;
 import com.cloud.utils.db.DB;
 import com.cloud.utils.db.GenericDaoBase;
 import com.cloud.utils.db.GenericSearchBuilder;
+import com.cloud.utils.db.JoinBuilder.JoinType;
 import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
 import com.cloud.utils.db.SearchCriteria.Func;
@@ -37,6 +41,10 @@ public class VpcOfferingServiceMapDaoImpl extends GenericDaoBase<VpcOfferingServ
     final SearchBuilder<VpcOfferingServiceMapVO> AllFieldsSearch;
     final SearchBuilder<VpcOfferingServiceMapVO> MultipleServicesSearch;
     final GenericSearchBuilder<VpcOfferingServiceMapVO, String> ServicesSearch;
+    GenericSearchBuilder<VpcOfferingServiceMapVO, Long> OfferingIdsByServiceAndProviderSearch;
+
+    @Inject
+    VpcOfferingDao vpcOfferingDao;
 
     protected VpcOfferingServiceMapDaoImpl() {
         super();
@@ -56,6 +64,20 @@ public class VpcOfferingServiceMapDaoImpl extends GenericDaoBase<VpcOfferingServ
         ServicesSearch.and("offeringId", ServicesSearch.entity().getVpcOfferingId(), SearchCriteria.Op.EQ);
         ServicesSearch.select(null, Func.DISTINCT, ServicesSearch.entity().getService());
         ServicesSearch.done();
+    }
+
+    @PostConstruct
+    protected void init() {
+        SearchBuilder<VpcOfferingVO> nonRemovedOfferingSearch = vpcOfferingDao.createSearchBuilder();
+        nonRemovedOfferingSearch.and("removed", nonRemovedOfferingSearch.entity().getRemoved(), SearchCriteria.Op.NULL);
+
+        OfferingIdsByServiceAndProviderSearch = createSearchBuilder(Long.class);
+        OfferingIdsByServiceAndProviderSearch.selectFields(OfferingIdsByServiceAndProviderSearch.entity().getVpcOfferingId());
+        OfferingIdsByServiceAndProviderSearch.and("service", OfferingIdsByServiceAndProviderSearch.entity().getService(), SearchCriteria.Op.EQ);
+        OfferingIdsByServiceAndProviderSearch.and("provider", OfferingIdsByServiceAndProviderSearch.entity().getProvider(), SearchCriteria.Op.EQ);
+        OfferingIdsByServiceAndProviderSearch.join("nonRemovedOfferingSearch", nonRemovedOfferingSearch,
+                OfferingIdsByServiceAndProviderSearch.entity().getVpcOfferingId(), nonRemovedOfferingSearch.entity().getId(), JoinType.INNER);
+        OfferingIdsByServiceAndProviderSearch.done();
     }
 
     @Override
@@ -127,6 +149,14 @@ public class VpcOfferingServiceMapDaoImpl extends GenericDaoBase<VpcOfferingServ
         sc.setParameters("vpcOffId", vpcOfferingId);
         sc.setParameters("service", service.getName());
 
+        return customSearch(sc, null);
+    }
+
+    @Override
+    public List<Long> listOfferingIdsByServiceAndProvider(Service service, String provider) {
+        SearchCriteria<Long> sc = OfferingIdsByServiceAndProviderSearch.create();
+        sc.setParameters("service", service.getName());
+        sc.setParameters("provider", provider);
         return customSearch(sc, null);
     }
 }

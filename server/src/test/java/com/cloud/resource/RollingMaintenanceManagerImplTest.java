@@ -17,6 +17,9 @@
 
 package com.cloud.resource;
 
+import com.cloud.dc.ClusterDetailsDao;
+import com.cloud.deploy.DeploymentPlanningManager;
+import com.cloud.event.ActionEventUtils;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
 import com.cloud.host.Status;
@@ -26,18 +29,25 @@ import com.cloud.org.Cluster;
 import com.cloud.service.ServiceOfferingVO;
 import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.utils.Ternary;
+import com.cloud.utils.db.GlobalLock;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.VMInstanceDetailVO;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VmDetailConstants;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 
+import org.apache.cloudstack.api.command.admin.resource.StartRollingMaintenanceCmd;
+import org.apache.cloudstack.context.CallContext;
+import org.apache.cloudstack.framework.jobs.AsyncJob;
+import org.apache.cloudstack.framework.jobs.AsyncJobExecutionContext;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.mockito.Spy;
@@ -68,6 +78,12 @@ public class RollingMaintenanceManagerImplTest {
     ServiceOfferingDao serviceOfferingDao;
     @Mock
     VMInstanceDetailsDao vmInstanceDetailsDao;
+    @Mock
+    ClusterDetailsDao clusterDetailsDao;
+    @Mock
+    DeploymentPlanningManager deploymentPlanningManager;
+    @Mock
+    ResourceManager resourceManager;
 
     @Spy
     @InjectMocks
@@ -83,6 +99,7 @@ public class RollingMaintenanceManagerImplTest {
 
     private static final long clusterId1 = 1L;
     private static final long clusterId2 = 2L;
+    private static final long placementPauseJobId = 32L;
 
     private static final long podId = 1L;
     private static final long zoneId = 1L;
@@ -122,6 +139,63 @@ public class RollingMaintenanceManagerImplTest {
     @After
     public void tearDown() throws Exception {
         closeable.close();
+    }
+
+    @Test
+    public void rollingMaintenanceOwnsThePauseWhileCheckingHosts() {
+        Assert.assertTrue(startRollingMaintenanceForEmptyCluster());
+
+        InOrder order = Mockito.inOrder(clusterDetailsDao, manager);
+        String key = ClusterDetailsDao.VM_PLACEMENT_PAUSE_JOB_ID;
+        String owner = Long.toString(placementPauseJobId);
+        order.verify(clusterDetailsDao).persist(clusterId1, key, owner);
+        order.verify(manager).performStateChecks(Mockito.eq(cluster), Mockito.anyList(), Mockito.eq(false), Mockito.anyList());
+        order.verify(clusterDetailsDao).removeDetail(clusterId1, key, owner);
+        Mockito.verify(resourceManager, Mockito.never()).updateCluster(Mockito.any());
+    }
+
+    @Test
+    public void rollingMaintenanceClearsItsPauseWhenAHostCheckFails() {
+        Mockito.doThrow(new CloudRuntimeException("Host check failed")).when(manager)
+                .performStateChecks(Mockito.eq(cluster), Mockito.anyList(), Mockito.eq(false), Mockito.anyList());
+
+        Assert.assertFalse(startRollingMaintenanceForEmptyCluster());
+
+        Mockito.verify(clusterDetailsDao).removeDetail(clusterId1, ClusterDetailsDao.VM_PLACEMENT_PAUSE_JOB_ID, Long.toString(placementPauseJobId));
+    }
+
+    @Test
+    public void rollingMaintenanceLeavesAnActivePauseOwnedByAnotherJob() {
+        Mockito.when(deploymentPlanningManager.isClusterPausedForNewVmPlacements(clusterId1)).thenReturn(true);
+
+        Assert.assertFalse(startRollingMaintenanceForEmptyCluster());
+
+        Mockito.verifyNoInteractions(clusterDetailsDao);
+    }
+
+    private boolean startRollingMaintenanceForEmptyCluster() {
+        StartRollingMaintenanceCmd cmd = Mockito.mock(StartRollingMaintenanceCmd.class);
+        Mockito.when(cmd.getClusterIds()).thenReturn(List.of(clusterId1));
+        Mockito.when(cmd.getTimeout()).thenReturn(120);
+        Mockito.when(cmd.getForced()).thenReturn(false);
+        Mockito.when(resourceManager.getCluster(clusterId1)).thenReturn(cluster);
+        Mockito.doReturn(Map.of(clusterId1, Collections.emptyList())).when(manager)
+                .getHostsByClusterForRollingMaintenance(RollingMaintenanceManager.ResourceType.Cluster, List.of(clusterId1));
+
+        AsyncJob job = Mockito.mock(AsyncJob.class);
+        Mockito.when(job.getId()).thenReturn(placementPauseJobId);
+        CallContext context = Mockito.mock(CallContext.class);
+        GlobalLock lock = Mockito.mock(GlobalLock.class);
+        Mockito.when(lock.lock(Mockito.anyInt())).thenReturn(true);
+        try (MockedStatic<AsyncJobExecutionContext> asyncContext = Mockito.mockStatic(AsyncJobExecutionContext.class);
+                MockedStatic<CallContext> callContext = Mockito.mockStatic(CallContext.class);
+                MockedStatic<GlobalLock> lockFactory = Mockito.mockStatic(GlobalLock.class);
+                MockedStatic<ActionEventUtils> events = Mockito.mockStatic(ActionEventUtils.class)) {
+            asyncContext.when(AsyncJobExecutionContext::getCurrent).thenReturn(new AsyncJobExecutionContext(job));
+            callContext.when(CallContext::current).thenReturn(context);
+            lockFactory.when(() -> GlobalLock.getInternLock(Mockito.anyString())).thenReturn(lock);
+            return manager.startRollingMaintenance(cmd).first();
+        }
     }
 
     private void checkResults(Map<Long, List<Host>> result) {

@@ -311,6 +311,10 @@ public class NetworkResponse extends BaseResponseWithAssociatedNetwork implement
     @Param(description = "MTU configured on the network VR's private interfaces")
     private Integer privateMtu;
 
+    @SerializedName(ApiConstants.NETWORKRATE)
+    @Param(description = "Network rate (in Mb/s) configured for the Guest interface of this network; -1 if unlimited", since = "24.0.0")
+    private Integer networkRate;
+
     @SerializedName(ApiConstants.IP6_DNS1)
     @Param(description = "The first IPv6 DNS for the network", since = "4.18.0")
     private String ipv6Dns1;
@@ -334,6 +338,14 @@ public class NetworkResponse extends BaseResponseWithAssociatedNetwork implement
     @SerializedName(ApiConstants.KEEP_MAC_ADDRESS_ON_PUBLIC_NIC)
     @Param(description = ApiConstants.PARAMETER_DESCRIPTION_KEEP_MAC_ADDRESS_ON_PUBLIC_NIC, since = "4.23.0")
     private Boolean keepMacAddressOnPublicNic;
+
+    @SerializedName(ApiConstants.DNS_ZONE)
+    @Param(description = "DNS zone associated to the network", since = "4.23.0")
+    private String dnsZone;
+
+    @SerializedName(ApiConstants.DNS_SUB_DOMAIN)
+    @Param(description = "DNS subdomain associated to the network", since = "4.23.0")
+    private String dnsSubdomain;
 
     public NetworkResponse() {}
 
@@ -699,6 +711,14 @@ public class NetworkResponse extends BaseResponseWithAssociatedNetwork implement
         this.privateMtu = privateMtu;
     }
 
+    public Integer getNetworkRate() {
+        return networkRate;
+    }
+
+    public void setNetworkRate(Integer networkRate) {
+        this.networkRate = networkRate;
+    }
+
     public void setIpv6Dns1(String ipv6Dns1) {
         this.ipv6Dns1 = ipv6Dns1;
     }
@@ -709,5 +729,13 @@ public class NetworkResponse extends BaseResponseWithAssociatedNetwork implement
 
     public void setKeepMacAddressOnPublicNic(Boolean keepMacAddressOnPublicNic) {
         this.keepMacAddressOnPublicNic = keepMacAddressOnPublicNic;
+    }
+
+    public void setDnsZone(String dnsZone) {
+        this.dnsZone = dnsZone;
+    }
+
+    public void setDnsSubdomain(String dnsSubdomain) {
+        this.dnsSubdomain = dnsSubdomain;
     }
 }
