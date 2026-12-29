@@ -58,7 +58,7 @@ server from it, deploys simulator zones and serves the PR's UI.
 When it's up:
 
 | What | Where |
-|---|---|
+| --- | --- |
 | UI | `http://localhost:8080/client/` (admin / password) |
 | API | `http://localhost:8080/client/api` |
 | Unauthenticated admin API (Marvin, cmk) | `http://localhost:8096/client/api` |
@@ -73,14 +73,14 @@ prefixed `[ms]`; inside the container it is
 ### Options
 
 | Option | Meaning |
-|---|---|
+| --- | --- |
 | `--zone <cfg>` | Simulator zones to deploy. Default `advdualzone` (two advanced zones, as CI uses). Also `advanced`, `advancedsg`, `basic`, `dualsim` (from `setup/dev/` at the PR commit), a path to your own Marvin `.cfg`, or `none`. |
 | `--no-ui` | API only; skips getting the UI. |
 | `--run <run-id>` | Use a specific Simulator CI run instead of the one for the PR's latest commit. |
 | `--fetch-only` | Download and prepare, but don't start a container. |
 
 | Environment | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `HTTP_PORT`, `API_PORT` | first free from 8080 / 8096 | Host ports |
 | `BIND` | `127.0.0.1` | Host address to bind; `0.0.0.0` exposes it to your network |
 | `CS_PREVIEW_HOME` | `~/.cache/cs-pr-preview` | Cache folder |
@@ -169,7 +169,7 @@ swappable with `UI_FROM`:
 Two artifacts that CI uploads for every run make this tool fast:
 
 | Artifact | Workflow | Contents | Size | Kept |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | `build-runtime` | `ci.yml` | Only what the runner needs: the shaded client jar, `client/target/{lib,conf,utilities}`, `developer/target/db`, `utils/conf`, `tools/marvin/dist`, `engine/schema/dist` | ~150 MB | 30 days |
 | `ui-dist` | `ui.yml` | The contents of `ui/dist` after `npm run build` | ~15 MB | 30 days |
 | `build-artifacts` | `ci.yml` | Unchanged: every `target/` directory and the CloudStack part of `~/.m2`, for the test jobs | ~1 GB | 7 days |
@@ -192,7 +192,7 @@ Effect, measured on PR 15131 (12-core laptop, about 8.5 MB/s total
 download over 8 connections), in minutes to UI login:
 
 | Step | Before: UI built locally, first time | Before: UI built locally, caches warm | `ui-dist` only | `ui-dist` and `build-runtime` |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | Server artifact download | 5 (1 GB) | 5 | 5 | under 1 (~150 MB) |
 | UI download | — | — | about 1, in parallel | about 1, in parallel |
 | Extract | 0.5 | 0.5 | 0.5 | 0.2 |
@@ -214,7 +214,7 @@ PR 15131 on a 12-core laptop, with about 8.5 MB/s total download over 8
 connections:
 
 | Step | Time |
-|---|---|
+| --- | --- |
 | Runner image: pull hosted copy / build locally (once) | about 1 min / about 7 min |
 | Server artifact download, `build-artifacts` (1 GB, 8 connections) | about 4–6 min |
 | UI build: first for a `package-lock.json` / later PRs with the same lock | about 12.5 min / about 4.7 min |
@@ -223,7 +223,7 @@ connections:
 Putting those together, to UI login:
 
 | Scenario | About |
-|---|---|
+| --- | --- |
 | Clean machine, UI built locally | 25 min |
 | Warm machine (runner image and UI caches present) | 15 min |
 | Warm machine, UI from the `ui-dist` artifact | 10 min |
