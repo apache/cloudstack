@@ -19,11 +19,13 @@
 package org.apache.cloudstack.oauth2;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Collectors;
 
 import javax.inject.Inject;
 
@@ -67,6 +69,8 @@ public class OAuth2AuthManagerImpl extends ManagerBase implements OAuth2AuthMana
 
     private List<UserOAuth2Authenticator> userOAuth2AuthenticationProviders;
 
+    private volatile String lastCheckedPluginsValue;
+
     @Override
     public List<Class<?>> getAuthCommands() {
         List<Class<?>> cmdList = new ArrayList<>();
@@ -79,6 +83,7 @@ public class OAuth2AuthManagerImpl extends ManagerBase implements OAuth2AuthMana
     @Override
     public boolean start() {
         initializeUserOAuth2AuthenticationProvidersMap();
+        warnIfPluginsListHasUnknownNames(OAuth2AuthManager.OAuth2Plugins.value());
         addDomainRemovalListener();
         logger.info("OAUTH plugin loaded");
         return true;
@@ -153,7 +158,52 @@ public class OAuth2AuthManagerImpl extends ManagerBase implements OAuth2AuthMana
 
     // oauth2.plugins is an allow-list: a provider must be named in it to be usable at all.
     protected boolean isProviderAllowed(String providerName) {
-        return isProviderInPluginsList(providerName, OAuth2AuthManager.OAuth2Plugins.value());
+        String allowedPlugins = OAuth2AuthManager.OAuth2Plugins.value();
+        warnIfPluginsListHasUnknownNames(allowedPlugins);
+        return isProviderInPluginsList(providerName, allowedPlugins);
+    }
+
+    /**
+     * Logs a warning once per value of oauth2.plugins when it names a provider that is not registered,
+     * since such a value can silently block some or all OAuth2 logins.
+     */
+    protected void warnIfPluginsListHasUnknownNames(String allowedPlugins) {
+        if (Objects.equals(allowedPlugins, lastCheckedPluginsValue)) {
+            return;
+        }
+        lastCheckedPluginsValue = allowedPlugins;
+        String warning = getPluginsListWarning(allowedPlugins, userOAuth2AuthenticationProvidersMap.keySet());
+        if (warning != null) {
+            logger.warn(warning);
+        }
+    }
+
+    protected static String getPluginsListWarning(String allowedPlugins, Collection<String> registeredProviders) {
+        if (StringUtils.isEmpty(allowedPlugins)) {
+            return null;
+        }
+        List<String> unknown = new ArrayList<>();
+        boolean anyKnown = false;
+        for (String name : allowedPlugins.trim().split("\\s*,\\s*")) {
+            if (StringUtils.isEmpty(name)) {
+                continue;
+            }
+            if (registeredProviders.contains(name.toLowerCase())) {
+                anyKnown = true;
+            } else {
+                unknown.add(name);
+            }
+        }
+        String registered = registeredProviders.stream().sorted().collect(Collectors.joining(","));
+        if (!anyKnown) {
+            return String.format("%s is set to \"%s\", which names no registered OAuth2 provider, so every OAuth2 login is refused. Registered providers: %s.",
+                    OAuth2AuthManager.OAuth2Plugins.key(), allowedPlugins, registered);
+        }
+        if (!unknown.isEmpty()) {
+            return String.format("%s names unknown OAuth2 providers %s, they are ignored. Registered providers: %s.",
+                    OAuth2AuthManager.OAuth2Plugins.key(), String.join(",", unknown), registered);
+        }
+        return null;
     }
 
     protected static boolean isProviderInPluginsList(String providerName, String allowedPlugins) {

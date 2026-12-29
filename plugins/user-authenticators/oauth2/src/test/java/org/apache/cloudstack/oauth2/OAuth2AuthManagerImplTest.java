@@ -708,6 +708,35 @@ public class OAuth2AuthManagerImplTest {
         assertTrue(OAuth2AuthManagerImpl.isProviderInPluginsList("keycloak", null));
     }
 
+    @Test
+    public void testGetPluginsListWarningWhenNoNameIsRegistered() {
+        List<String> registered = Arrays.asList("google", "github", "keycloak");
+        assertEquals("oauth2.plugins is set to \"foo\", which names no registered OAuth2 provider, so every OAuth2 login is refused. Registered providers: github,google,keycloak.",
+                OAuth2AuthManagerImpl.getPluginsListWarning("foo", registered));
+        assertEquals("oauth2.plugins is set to \",\", which names no registered OAuth2 provider, so every OAuth2 login is refused. Registered providers: github,google,keycloak.",
+                OAuth2AuthManagerImpl.getPluginsListWarning(",", registered));
+    }
+
+    @Test
+    public void testGetPluginsListWarningWhenSomeNamesAreUnknown() {
+        assertEquals("oauth2.plugins names unknown OAuth2 providers foo, they are ignored. Registered providers: github,google.",
+                OAuth2AuthManagerImpl.getPluginsListWarning("GitHub, foo", Arrays.asList("google", "github")));
+    }
+
+    @Test
+    public void testGetPluginsListWarningIsNullForValidOrEmptyValue() {
+        List<String> registered = Arrays.asList("google", "github", "keycloak");
+        assertNull(OAuth2AuthManagerImpl.getPluginsListWarning(" Google , KEYCLOAK ,", registered));
+        assertNull(OAuth2AuthManagerImpl.getPluginsListWarning("", registered));
+        assertNull(OAuth2AuthManagerImpl.getPluginsListWarning(null, registered));
+    }
+
+    @Test
+    public void testIsProviderAllowedChecksPluginsListForUnknownNames() {
+        assertTrue(_authManager.isProviderAllowed("github"));
+        verify(_authManager).warnIfPluginsListHasUnknownNames("google,github,keycloak");
+    }
+
     //  Multiple-domain OAuth tests
 
     @Test
