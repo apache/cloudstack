@@ -36,7 +36,7 @@ import org.apache.cloudstack.framework.kms.KMSException;
 import org.apache.cloudstack.kms.HSMProfile;
 import org.apache.cloudstack.kms.KMSManager;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 @APICommand(name = "updateHSMProfile", description = "Updates an HSM profile",
             responseObject = HSMProfileResponse.class,

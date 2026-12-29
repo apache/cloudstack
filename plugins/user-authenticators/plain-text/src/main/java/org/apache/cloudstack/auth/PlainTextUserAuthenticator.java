@@ -17,7 +17,7 @@ package org.apache.cloudstack.auth;
 
 import java.util.Map;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 import org.apache.commons.lang3.StringUtils;
 

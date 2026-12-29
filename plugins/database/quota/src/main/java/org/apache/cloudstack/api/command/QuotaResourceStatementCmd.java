@@ -28,7 +28,7 @@ import org.apache.cloudstack.api.response.QuotaResourceStatementResponse;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.ObjectUtils;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 import java.util.Date;
 

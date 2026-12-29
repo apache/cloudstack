@@ -28,7 +28,7 @@ import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.schedule.ResourceScheduleManager;
 import org.apache.commons.lang3.EnumUtils;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 import java.util.Date;
 import java.util.Map;
 

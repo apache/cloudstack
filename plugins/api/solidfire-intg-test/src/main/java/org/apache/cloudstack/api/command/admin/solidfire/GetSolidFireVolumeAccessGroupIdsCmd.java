@@ -18,7 +18,7 @@ package org.apache.cloudstack.api.command.admin.solidfire;
 
 import com.cloud.user.Account;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 
 import org.apache.cloudstack.api.ApiConstants;

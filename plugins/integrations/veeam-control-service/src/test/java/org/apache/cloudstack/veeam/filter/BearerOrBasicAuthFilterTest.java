@@ -27,7 +27,7 @@ import static org.mockito.Mockito.when;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
-import javax.servlet.FilterChain;
+import jakarta.servlet.FilterChain;
 
 import org.apache.cloudstack.veeam.VeeamControlService;
 import org.apache.cloudstack.veeam.utils.JwtUtil;

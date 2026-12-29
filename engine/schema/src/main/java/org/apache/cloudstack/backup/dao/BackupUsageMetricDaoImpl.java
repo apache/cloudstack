@@ -16,7 +16,7 @@
 // under the License.
 package org.apache.cloudstack.backup.dao;
 
-import javax.annotation.PostConstruct;
+import jakarta.annotation.PostConstruct;
 
 import org.apache.cloudstack.backup.BackupUsageMetricVO;
 

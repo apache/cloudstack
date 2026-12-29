@@ -36,7 +36,7 @@ import com.cloud.vm.VirtualMachineProfile;
 import org.apache.cloudstack.network.element.SspElement;
 import org.apache.cloudstack.network.element.SspManager;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 /**
  * Stratosphere SDN Platform NetworkGuru

@@ -23,7 +23,7 @@ import com.cloud.utils.db.SearchCriteria;
 import org.apache.cloudstack.backup.Backup;
 import org.apache.cloudstack.backup.InternalBackupJoinVO;
 
-import javax.annotation.PostConstruct;
+import jakarta.annotation.PostConstruct;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;

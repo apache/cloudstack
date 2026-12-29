@@ -35,7 +35,7 @@ import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import java.util.ArrayList;
 import java.util.List;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 public class SolidFireIntegrationTestUtil {
     @Inject private AccountDao accountDao;

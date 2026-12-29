@@ -33,7 +33,7 @@ import org.apache.cloudstack.framework.kms.KMSException;
 import org.apache.cloudstack.kms.KMSKey;
 import org.apache.cloudstack.kms.KMSManager;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 @APICommand(name = "rotateKMSKey",
             description = "Rotates KMS key (KEK) by creating new version and scheduling gradual re-encryption",

@@ -32,7 +32,7 @@ import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.framework.kms.KMSException;
 import org.apache.cloudstack.kms.KMSManager;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 @APICommand(name = "updateKMSKey",
             description = "Updates KMS key name, description, or enabled status",

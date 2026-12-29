@@ -18,7 +18,7 @@
 package org.apache.cloudstack.veeam.utils;
 
 
-import javax.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletRequest;
 
 public final class Negotiation {
 

@@ -37,8 +37,8 @@ import org.eclipse.jetty.server.SecureRequestCustomizer;
 import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
 import org.eclipse.jetty.server.SslConnectionFactory;
-import org.eclipse.jetty.ee8.nested.ContextHandler;
-import org.eclipse.jetty.ee8.nested.SessionHandler;
+import org.eclipse.jetty.ee11.servlet.ServletContextHandler;
+import org.eclipse.jetty.ee11.servlet.SessionHandler;
 import org.eclipse.jetty.http.HttpHeader;
 import org.eclipse.jetty.http.HttpStatus;
 import org.eclipse.jetty.server.Handler;
@@ -51,7 +51,7 @@ import org.eclipse.jetty.util.ssl.KeyStoreScanner;
 import org.eclipse.jetty.util.ssl.SslContextFactory;
 import org.eclipse.jetty.util.thread.QueuedThreadPool;
 import org.eclipse.jetty.util.thread.ScheduledExecutorScheduler;
-import org.eclipse.jetty.ee8.webapp.WebAppContext;
+import org.eclipse.jetty.ee11.webapp.WebAppContext;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
 
@@ -199,8 +199,8 @@ public class ServerDaemon implements Daemon {
 
         // Extra config options
         server.setStopAtShutdown(true);
-        server.setAttribute(ContextHandler.MAX_FORM_CONTENT_SIZE_KEY, maxFormContentSize);
-        server.setAttribute(ContextHandler.MAX_FORM_KEYS_KEY, maxFormKeys);
+        server.setAttribute(ServletContextHandler.MAX_FORM_CONTENT_SIZE_KEY, maxFormContentSize);
+        server.setAttribute(ServletContextHandler.MAX_FORM_KEYS_KEY, maxFormKeys);
         server.setRequestLog(createRequestLog());
 
         // HTTPS Connector
@@ -281,7 +281,7 @@ public class ServerDaemon implements Daemon {
         gzipHandler.addIncludedMimeTypes("text/html", "text/xml", "text/css", "text/plain", "text/javascript", "application/javascript", "application/json", "application/xml");
         gzipHandler.setIncludedMethods("GET", "POST");
         gzipHandler.setDeflaterPool(new DeflaterPool(-1, 9, true));
-        gzipHandler.setHandler(webApp.getCoreContextHandler());
+        gzipHandler.setHandler(webApp);
 
         if (StringUtils.isEmpty(webAppLocation)) {
             webApp.setWar(getShadedWarUrl());

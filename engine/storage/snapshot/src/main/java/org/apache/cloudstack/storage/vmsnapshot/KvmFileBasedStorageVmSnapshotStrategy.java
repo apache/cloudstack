@@ -28,7 +28,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 import com.cloud.utils.StringUtils;
 import org.apache.cloudstack.api.ApiConstants;

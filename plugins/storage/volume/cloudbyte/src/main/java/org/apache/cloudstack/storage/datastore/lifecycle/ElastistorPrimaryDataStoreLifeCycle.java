@@ -24,7 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.StringTokenizer;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 import com.cloud.host.Host;
 import com.cloud.storage.dao.StoragePoolAndAccessGroupMapDao;
