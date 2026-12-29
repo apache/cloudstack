@@ -72,4 +72,36 @@ public class ExponentialWithJitterBackoffTest {
         backoff.waitBeforeRetry();
         Assert.assertEquals(1, attemptNumber());
     }
+
+    @Test
+    public void testConfigureRejectsInvalidDelays() {
+        String[][] cases = {
+                {"20000", "1000", "max below min"},
+                {"0", "1000", "zero min"},
+                {"-1", "1000", "negative min"},
+                {"abc", "1000", "non-numeric min"},
+                {"1000", "", "blank max"},
+        };
+        for (String[] c : cases) {
+            Map<String, Object> params = new HashMap<>();
+            params.put(ExponentialWithJitterBackoff.MIN_DELAY_MS_CONFIG_KEY, c[0]);
+            params.put(ExponentialWithJitterBackoff.MAX_DELAY_MS_CONFIG_KEY, c[1]);
+            try {
+                new ExponentialWithJitterBackoff().configure("test", params);
+                Assert.fail(c[2] + " should be rejected");
+            } catch (IllegalArgumentException expected) {
+                Assert.assertTrue(c[2] + ": " + expected.getMessage(), expected.getMessage().contains("backoff."));
+            }
+        }
+    }
+
+    @Test
+    public void testConfigureAcceptsEqualDelays() {
+        Map<String, Object> params = new HashMap<>();
+        params.put(ExponentialWithJitterBackoff.MIN_DELAY_MS_CONFIG_KEY, "5");
+        params.put(ExponentialWithJitterBackoff.MAX_DELAY_MS_CONFIG_KEY, "5");
+        ExponentialWithJitterBackoff equal = new ExponentialWithJitterBackoff();
+        equal.configure("test", params);
+        Assert.assertTrue(equal.getTimeToWait() >= 5);
+    }
 }

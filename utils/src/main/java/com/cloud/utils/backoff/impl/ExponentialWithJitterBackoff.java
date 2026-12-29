@@ -17,7 +17,6 @@
 package com.cloud.utils.backoff.impl;
 
 import com.cloud.utils.DateUtil;
-import com.cloud.utils.NumbersUtil;
 import com.cloud.utils.backoff.BackoffAlgorithm;
 import com.cloud.utils.backoff.BackoffFactory;
 import com.cloud.utils.component.AdapterBase;
@@ -122,8 +121,13 @@ public class ExponentialWithJitterBackoff extends AdapterBase implements Backoff
 
     @Override
     public synchronized boolean configure(String name, Map<String, Object> params) {
-        minDelayMs = NumbersUtil.parseInt((String) params.get(MIN_DELAY_MS_CONFIG_KEY), MIN_DELAY_MS_DEFAULT);
-        maxDelayMs = NumbersUtil.parseInt((String) params.get(MAX_DELAY_MS_CONFIG_KEY), MAX_DELAY_MS_DEFAULT);
+        int min = BackoffParams.parsePositiveInt(params, MIN_DELAY_MS_CONFIG_KEY, MIN_DELAY_MS_DEFAULT);
+        int max = BackoffParams.parsePositiveInt(params, MAX_DELAY_MS_CONFIG_KEY, MAX_DELAY_MS_DEFAULT);
+        if (max < min) {
+            throw new IllegalArgumentException(String.format("%s (%d) must not be less than %s (%d)", MAX_DELAY_MS_CONFIG_KEY, max, MIN_DELAY_MS_CONFIG_KEY, min));
+        }
+        minDelayMs = min;
+        maxDelayMs = max;
         maxAttempts = (int) Math.round(Math.log((double) maxDelayMs / minDelayMs) / Math.log(2));
 
         attemptNumber = random.nextInt(maxAttempts + 1);

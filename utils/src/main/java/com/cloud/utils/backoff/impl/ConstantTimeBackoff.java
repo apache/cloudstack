@@ -24,7 +24,6 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-import com.cloud.utils.NumbersUtil;
 import com.cloud.utils.backoff.BackoffAlgorithm;
 import com.cloud.utils.backoff.BackoffFactory;
 import com.cloud.utils.component.AdapterBase;
@@ -82,7 +81,7 @@ public class ConstantTimeBackoff extends AdapterBase implements BackoffAlgorithm
 
     @Override
     public boolean configure(String name, Map<String, Object> params) {
-        _time = NumbersUtil.parseLong((String) params.get(DELAY_SEC_CONFIG_KEY), DELAY_SEC_DEFAULT) * 1000;
+        _time = BackoffParams.parsePositive(params, DELAY_SEC_CONFIG_KEY, DELAY_SEC_DEFAULT) * 1000;
         return true;
     }
 

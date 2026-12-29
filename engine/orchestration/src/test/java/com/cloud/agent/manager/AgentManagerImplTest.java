@@ -17,6 +17,10 @@
 package com.cloud.agent.manager;
 
 import com.cloud.agent.Listener;
+import com.cloud.utils.backoff.impl.ExponentialWithJitterBackoff;
+import com.cloud.utils.backoff.impl.ConstantTimeBackoff;
+import com.cloud.exception.InvalidParameterValueException;
+import org.apache.cloudstack.framework.config.ValidatedConfigKey;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.Command;
 import com.cloud.agent.api.ReadyAnswer;
@@ -709,5 +713,53 @@ public class AgentManagerImplTest {
         Assert.assertFalse("GUID should be removed even when link is terminated", processingGuids.containsKey(guid));
         // notifyMonitorsOfConnection should never be called since we exit early on terminated link
         Mockito.verify(mgr, Mockito.never()).notifyMonitorsOfConnection(Mockito.any(), Mockito.any(), Mockito.anyBoolean());
+    }
+
+    private void assertConfigValueRejected(ConfigKey<?> key, String value) {
+        try {
+            ((ValidatedConfigKey<?>) key).validateValue(value);
+            Assert.fail(key.key() + " should reject '" + value + "'");
+        } catch (InvalidParameterValueException expected) {
+            Assert.assertTrue(key.key() + " rejected '" + value + "' without a reason", expected.getMessage() != null && !expected.getMessage().isEmpty());
+        }
+    }
+
+    @Test
+    public void testAgentHostStatusCheckDelayRejectsNonPositiveValues() {
+        for (String value : new String[] {"0", "-1", "abc", "", null}) {
+            assertConfigValueRejected(mgr.AgentHostStatusCheckDelay, value);
+        }
+        ((ValidatedConfigKey<?>) mgr.AgentHostStatusCheckDelay).validateValue("15");
+    }
+
+    @Test
+    public void testBackoffConfigurationRejectsInvalidValues() {
+        String exponential = ExponentialWithJitterBackoff.class.getName();
+        String[] invalid = {
+                "abc",
+                "",
+                "backoff.implementation=",
+                "backoff.implementation=com.cloud.NoSuchBackoff",
+                "backoff.implementation=java.lang.String",
+                "backoff.implementation=" + exponential + ";backoff.min_delay_ms=20000;backoff.max_delay_ms=1000",
+                "backoff.implementation=" + exponential + ";backoff.min_delay_ms=0",
+                "backoff.seconds=-5",
+                "backoff.seconds=abc",
+                "backoff.secondss=5",
+        };
+        for (String value : invalid) {
+            assertConfigValueRejected(mgr.BackoffConfiguration, value);
+        }
+        ((ValidatedConfigKey<?>) mgr.BackoffConfiguration).validateValue(mgr.BackoffConfiguration.defaultValue());
+        ((ValidatedConfigKey<?>) mgr.BackoffConfiguration).validateValue("backoff.implementation=" + ConstantTimeBackoff.class.getName() + "; backoff.seconds = 20");
+    }
+
+    @Test
+    public void testAliveHostStatusesRejectsInvalidValues() {
+        for (String value : new String[] {"", " ", "Up,Typo", "Up,,Alert", null}) {
+            assertConfigValueRejected(mgr.AliveHostStatuses, value);
+        }
+        ((ValidatedConfigKey<?>) mgr.AliveHostStatuses).validateValue("up, Alert");
+        Assert.assertEquals(Set.of(Status.Up, Status.Alert), AgentManagerImpl.parseAliveHostStatuses("up, Alert"));
     }
 }

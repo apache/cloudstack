@@ -17,6 +17,13 @@
 package com.cloud.agent.manager;
 
 import java.io.IOException;
+import java.util.TreeSet;
+import java.util.EnumSet;
+import java.util.function.Consumer;
+import com.cloud.utils.backoff.BackoffFactory;
+import com.cloud.utils.backoff.BackoffAlgorithm;
+import com.cloud.exception.InvalidParameterValueException;
+import org.apache.cloudstack.framework.config.ValidatedConfigKey;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.net.InetSocketAddress;
@@ -28,7 +35,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -321,15 +327,16 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
     protected final ConfigKey<Boolean> CheckTxnBeforeSending = new ConfigKey<>("Developer", Boolean.class, "check.txn.before.sending.agent.commands", "false",
             "This parameter allows developers to enable a check to see if a transaction wraps commands that are sent to the resource.  This is not to be enabled on production systems.", true);
 
-    protected final ConfigKey<String> BackoffConfiguration = new ConfigKey<>("Advanced", String.class, "backoff.configuration", String.format("%s=%s;%s=%s;%s=%s", BACKOFF_IMPLEMENTATION_KEY,
+    protected final ConfigKey<String> BackoffConfiguration = new ValidatedConfigKey<>("Advanced", String.class, "backoff.configuration", String.format("%s=%s;%s=%s;%s=%s", BACKOFF_IMPLEMENTATION_KEY,
             ExponentialWithJitterBackoff.class.getName(), MIN_DELAY_MS_CONFIG_KEY, MIN_DELAY_MS_DEFAULT,
             MAX_DELAY_MS_CONFIG_KEY, MAX_DELAY_MS_DEFAULT),
-            "Backoff algorithm configuration in format key1=value1;key2=value2;...", true);
-    protected final ConfigKey<Integer> AgentHostStatusCheckDelay = new ConfigKey<Integer>("Advanced", Integer.class, "agent.host.status.check.delay.sec", "15",
-            "Delay in seconds between host status checks on the agent side", true);
-    protected final ConfigKey<String> AliveHostStatuses = new ConfigKey<String>("Advanced", String.class, "alive.host.statuses", "Up,Creating,Connecting,Rebalancing",
+            "Backoff algorithm configuration in format key1=value1;key2=value2;...", true, ConfigKey.Scope.Global, null,
+            AgentManagerImpl::validateBackoffConfiguration);
+    protected final ConfigKey<Integer> AgentHostStatusCheckDelay = new ValidatedConfigKey<>("Advanced", Integer.class, "agent.host.status.check.delay.sec", "15",
+            "Delay in seconds between host status checks on the agent side", true, ConfigKey.Scope.Global, null, agentHostStatusCheckDelayValidator());
+    protected final ConfigKey<String> AliveHostStatuses = new ValidatedConfigKey<>("Advanced", String.class, "alive.host.statuses", "Up,Creating,Connecting,Rebalancing",
             "Comma-separated list of host statuses that are considered alive and do not require agent reconnect. Valid values: Up, Alert, Connecting, Creating, Rebalancing, Down, Disconnected, Removed.",
-            false);
+            false, ConfigKey.Scope.Global, null, AgentManagerImpl::validateAliveHostStatuses);
     protected ConfigKey<Boolean> PerformFullDisconnectOnAgentDisconnectEventBroadcast = new ConfigKey<Boolean>("Advanced", Boolean.class, "agent.disconnect.event.broadcast.perform.full.disconnect", "false",
             "Performs a full host disconnect on AgentDisconnect event broadcast", true);
 
@@ -344,44 +351,78 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
      */
     private void initializeAliveHostStatuses() {
         String statusesConfig = AliveHostStatuses.value();
-        if (StringUtils.isEmpty(statusesConfig)) {
+        try {
+            aliveHostStatuses = parseAliveHostStatuses(statusesConfig);
+            logger.info("Configured alive host statuses: {}", aliveHostStatuses);
+        } catch (InvalidParameterValueException e) {
             aliveHostStatuses = Set.of(Status.Up);
-            logger.debug(String.format("Using default alive host statuses: %s", aliveHostStatuses));
-            return;
+            logger.warn("Invalid {} value '{}', using {}: {}", AliveHostStatuses.key(), statusesConfig, aliveHostStatuses, e.getMessage());
         }
-
-        Set<Status> configuredStatuses = parseConfiguredAliveHostStatuses(statusesConfig);
-
-        aliveHostStatuses = configuredStatuses.isEmpty() ? Set.of(Status.Up) : configuredStatuses;
-        logger.info("Configured alive host statuses: {}", aliveHostStatuses);
     }
 
-    private Set<Status> parseConfiguredAliveHostStatuses(String statusesConfig) {
-        Set<Status> configuredStatuses = new HashSet<>();
-        String[] statusNames = statusesConfig.split("\\s*,\\s*");
-        logger.debug("Processing alive host statuses configuration: '{}'", statusesConfig);
-        for (String statusName : statusNames) {
-            if (StringUtils.isNotEmpty(statusName)) {
-                try {
-                    Status status = null;
-                    for (Status item : Status.values()) {
-                        if (item.name().equalsIgnoreCase(statusName)) {
-                            status = item;
-                            break;
-                        }
-                    }
-                    if (status != null) {
-                        configuredStatuses.add(status);
-                        logger.debug("Added status '{}' to alive host statuses", status);
-                    } else {
-                        logger.warn("Invalid status name '{}' in alive.host.statuses configuration, ignoring", statusName);
-                    }
-                } catch (Exception e) {
-                    logger.warn("Error processing status name '{}' in alive.host.statuses configuration: {}", statusName, e.getMessage());
-                }
-            }
+    protected static Set<Status> parseAliveHostStatuses(String statusesConfig) {
+        if (org.apache.commons.lang3.StringUtils.isBlank(statusesConfig)) {
+            throw new InvalidParameterValueException(String.format("alive.host.statuses must list at least one host status; valid values: %s", Arrays.toString(Status.values())));
         }
-        return configuredStatuses;
+        Set<Status> statuses = EnumSet.noneOf(Status.class);
+        for (String statusName : statusesConfig.trim().split("\\s*,\\s*")) {
+            Status status = Arrays.stream(Status.values())
+                    .filter(item -> item.name().equalsIgnoreCase(statusName))
+                    .findFirst()
+                    .orElseThrow(() -> new InvalidParameterValueException(String.format("Invalid host status '%s' in alive.host.statuses; valid values: %s", statusName, Arrays.toString(Status.values()))));
+            statuses.add(status);
+        }
+        return statuses;
+    }
+
+    protected static void validateAliveHostStatuses(String value) {
+        parseAliveHostStatuses(value);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Consumer<Integer> agentHostStatusCheckDelayValidator() {
+        // ValidatedConfigKey hands the validator the raw string even for an Integer key
+        Consumer<Object> validator = AgentManagerImpl::validateAgentHostStatusCheckDelay;
+        return (Consumer<Integer>) (Consumer<?>) validator;
+    }
+
+    protected static void validateAgentHostStatusCheckDelay(Object raw) {
+        String value = raw == null ? null : String.valueOf(raw).trim();
+        int delay;
+        try {
+            delay = Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            throw new InvalidParameterValueException(String.format("agent.host.status.check.delay.sec must be a positive number of seconds, got '%s'", value));
+        }
+        if (delay <= 0) {
+            throw new InvalidParameterValueException(String.format("agent.host.status.check.delay.sec must be a positive number of seconds, got %d", delay));
+        }
+    }
+
+    protected static void validateBackoffConfiguration(String value) {
+        if (org.apache.commons.lang3.StringUtils.isBlank(value)) {
+            throw new InvalidParameterValueException("backoff.configuration must not be empty; expected format key1=value1;key2=value2");
+        }
+        Map<String, String> params = new HashMap<>();
+        for (String entry : value.trim().split("\\s*;\\s*")) {
+            String[] keyValue = entry.split("\\s*=\\s*", 2);
+            if (keyValue.length != 2 || org.apache.commons.lang3.StringUtils.isAnyBlank(keyValue[0], keyValue[1])) {
+                throw new InvalidParameterValueException(String.format("Invalid backoff.configuration entry '%s'; expected format key1=value1;key2=value2", entry));
+            }
+            params.put(keyValue[0].trim(), keyValue[1].trim());
+        }
+        BackoffAlgorithm backoff;
+        try {
+            backoff = BackoffFactory.create(params);
+        } catch (IllegalArgumentException e) {
+            throw new InvalidParameterValueException("Invalid backoff.configuration: " + e.getMessage());
+        }
+        Set<String> supportedKeys = new TreeSet<>(backoff.getConfiguration().keySet());
+        Set<String> unknownKeys = new TreeSet<>(params.keySet());
+        unknownKeys.removeAll(supportedKeys);
+        if (!unknownKeys.isEmpty()) {
+            throw new InvalidParameterValueException(String.format("Unknown backoff.configuration key(s) %s for %s; supported keys: %s", unknownKeys, backoff.getClass().getName(), supportedKeys));
+        }
     }
 
     /**

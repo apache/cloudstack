@@ -17,8 +17,6 @@
 package com.cloud.utils.backoff;
 
 import com.cloud.utils.backoff.impl.ConstantTimeBackoff;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 
 import javax.naming.ConfigurationException;
 import java.util.HashMap;
@@ -32,7 +30,6 @@ import java.util.stream.Collectors;
  * @author mprokopchuk
  */
 public interface BackoffFactory {
-    Logger logger = LogManager.getLogger(BackoffFactory.class);
     /**
      * Property name for the implementation class (that extends {@link BackoffAlgorithm}) to be used either
      * by {@code agent.properties} file or by configuration key.
@@ -54,7 +51,11 @@ public interface BackoffFactory {
         Properties newProperties = new Properties();
         newProperties.putAll(properties);
         newProperties.put(BACKOFF_IMPLEMENTATION_KEY, DEFAULT_BACKOFF_IMPLEMENTATION);
-        return create(newProperties);
+        try {
+            return create(newProperties);
+        } catch (IllegalArgumentException e) {
+            return create(Map.of(BACKOFF_IMPLEMENTATION_KEY, DEFAULT_BACKOFF_IMPLEMENTATION));
+        }
     }
 
     /**
@@ -77,20 +78,26 @@ public interface BackoffFactory {
      */
     static BackoffAlgorithm create(Map<String, String> params) {
         String className = params.getOrDefault(BACKOFF_IMPLEMENTATION_KEY, DEFAULT_BACKOFF_IMPLEMENTATION);
+        Class<?> clazz;
+        try {
+            clazz = Class.forName(className);
+        } catch (ClassNotFoundException e) {
+            throw new IllegalArgumentException(String.format("Unknown backoff implementation '%s'", className), e);
+        }
+        if (!BackoffAlgorithm.class.isAssignableFrom(clazz)) {
+            throw new IllegalArgumentException(String.format("%s does not implement %s", className, BackoffAlgorithm.class.getName()));
+        }
         BackoffAlgorithm backoff;
         try {
-            backoff = (BackoffAlgorithm) Class.forName(className).getDeclaredConstructor().newInstance();
-            backoff.configure("Configuration", new HashMap<>(params));
+            backoff = (BackoffAlgorithm) clazz.getDeclaredConstructor().newInstance();
         } catch (ReflectiveOperationException e) {
-            String msg = String.format("Failed to create backoff implementation for %s", className);
-            logger.warn(msg, e);
-            throw new RuntimeException(msg, e);
-        } catch (ConfigurationException e) {
-            String msg = String.format("Failed to configure backoff implementation for %s", className);
-            logger.warn(msg, e);
-            throw new RuntimeException(msg, e);
+            throw new IllegalArgumentException(String.format("Failed to instantiate backoff implementation %s", className), e);
         }
-
+        try {
+            backoff.configure("Configuration", new HashMap<>(params));
+        } catch (ConfigurationException e) {
+            throw new IllegalArgumentException(String.format("Failed to configure backoff implementation %s: %s", className, e.getMessage()), e);
+        }
         return backoff;
     }
 }

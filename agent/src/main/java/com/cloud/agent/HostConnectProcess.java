@@ -59,7 +59,7 @@ public class HostConnectProcess {
             AgentPropertiesFileHandler.getPropertyValue(AgentProperties.ASYNC_STARTUP_COMMAND_TIMEOUT_SEC);
 
     static final long HOST_STATUS_CHECK_INITIAL_DELAY_SEC = 10;
-    private long hostStatusCheckDelaySec = AgentPropertiesFileHandler.getPropertyValue(AgentProperties.AGENT_HOST_STATUS_CHECK_DELAY_SEC);
+    private long hostStatusCheckDelaySec = sanitizeHostStatusCheckDelay(AgentPropertiesFileHandler.getPropertyValue(AgentProperties.AGENT_HOST_STATUS_CHECK_DELAY_SEC));
     private final AtomicReference<ScheduledFuture<?>> hostStatusFutureRef = new AtomicReference<>();
     private final Agent agent;
     private ScheduledExecutorService hostStatusExecutor;
@@ -120,9 +120,27 @@ public class HostConnectProcess {
                 .filter(Predicate.not(ScheduledFuture::isCancelled)).isPresent();
     }
 
-    public void updateHostStatusCheckDelay(int newDelaySec) {
+    public boolean updateHostStatusCheckDelay(int newDelaySec) {
+        if (newDelaySec <= 0) {
+            logger.warn("Ignoring host status check delay of {} seconds, it must be positive; keeping {} seconds", newDelaySec, hostStatusCheckDelaySec);
+            return false;
+        }
         logger.info("Updating host status check delay from {} to {} seconds", hostStatusCheckDelaySec, newDelaySec);
         this.hostStatusCheckDelaySec = newDelaySec;
+        return true;
+    }
+
+    long getHostStatusCheckDelaySec() {
+        return hostStatusCheckDelaySec;
+    }
+
+    static long sanitizeHostStatusCheckDelay(long delaySec) {
+        if (delaySec > 0) {
+            return delaySec;
+        }
+        int defaultDelaySec = AgentProperties.AGENT_HOST_STATUS_CHECK_DELAY_SEC.getDefaultValue();
+        logger.warn("Ignoring configured host status check delay of {} seconds, it must be positive; using {} seconds", delaySec, defaultDelaySec);
+        return defaultDelaySec;
     }
 
     /**

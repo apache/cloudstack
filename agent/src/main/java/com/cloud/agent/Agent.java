@@ -912,9 +912,10 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
         if (agentHostStatusCheckDelaySec != null) {
             logger.info("Received agent.host.status.check.delay.sec={} from Management Server", agentHostStatusCheckDelaySec);
             try {
-                shell.setPersistentProperty(null, AgentProperties.AGENT_HOST_STATUS_CHECK_DELAY_SEC.getName(), agentHostStatusCheckDelaySec.toString());
-                hostConnectProcess.updateHostStatusCheckDelay(agentHostStatusCheckDelaySec);
-                logger.info("Updated agent.host.status.check.delay.sec to {} seconds", agentHostStatusCheckDelaySec);
+                if (hostConnectProcess.updateHostStatusCheckDelay(agentHostStatusCheckDelaySec)) {
+                    shell.setPersistentProperty(null, AgentProperties.AGENT_HOST_STATUS_CHECK_DELAY_SEC.getName(), agentHostStatusCheckDelaySec.toString());
+                    logger.info("Updated agent.host.status.check.delay.sec to {} seconds", agentHostStatusCheckDelaySec);
+                }
             } catch (Exception e) {
                 logger.warn("Failed to persist agent.host.status.check.delay.sec parameter from StartupAnswer", e);
             }

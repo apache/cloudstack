@@ -17,6 +17,7 @@
 package com.cloud.agent;
 
 import com.cloud.exception.CloudException;
+import com.cloud.agent.properties.AgentProperties;
 import com.cloud.utils.nio.Link;
 import org.apache.logging.log4j.Logger;
 import org.junit.After;
@@ -60,5 +61,23 @@ public class HostConnectProcessTest {
     public void testScheduleConnectProcess() throws InterruptedException, CloudException {
         hostConnectProcess.scheduleConnectProcess(link, connectionTransfer);
         Assert.assertTrue(hostConnectProcess.isInProgress());
+    }
+
+    @Test
+    public void testUpdateHostStatusCheckDelayRefusesNonPositiveValues() {
+        long before = hostConnectProcess.getHostStatusCheckDelaySec();
+        Assert.assertFalse(hostConnectProcess.updateHostStatusCheckDelay(0));
+        Assert.assertFalse(hostConnectProcess.updateHostStatusCheckDelay(-1));
+        Assert.assertEquals(before, hostConnectProcess.getHostStatusCheckDelaySec());
+        Assert.assertTrue(hostConnectProcess.updateHostStatusCheckDelay(30));
+        Assert.assertEquals(30, hostConnectProcess.getHostStatusCheckDelaySec());
+    }
+
+    @Test
+    public void testSanitizeHostStatusCheckDelayFallsBackToDefault() {
+        int defaultDelay = AgentProperties.AGENT_HOST_STATUS_CHECK_DELAY_SEC.getDefaultValue();
+        Assert.assertEquals(defaultDelay, HostConnectProcess.sanitizeHostStatusCheckDelay(0));
+        Assert.assertEquals(defaultDelay, HostConnectProcess.sanitizeHostStatusCheckDelay(-5));
+        Assert.assertEquals(20, HostConnectProcess.sanitizeHostStatusCheckDelay(20));
     }
 }
