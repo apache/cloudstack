@@ -55,7 +55,8 @@ public final class IpmitoolOutOfBandManagementDriver extends AdapterBase impleme
             "The out of band management IpmiTool driver retries option -R. Default 1.", true, ConfigKey.Scope.Global);
 
     public final ConfigKey<String> IpmiToolPrivilegeLevel = new ConfigKey<>("Advanced", String.class, "outofbandmanagement.ipmitool.privilege.level", "ADMINISTRATOR",
-            "IPMI session privilege level for power operations (-L). Valid values: CALLBACK, USER, OPERATOR, ADMINISTRATOR, OEM. Default: ADMINISTRATOR.", true, ConfigKey.Scope.Global);
+            "IPMI session privilege level for power operations (-L). Valid values: CALLBACK, USER, OPERATOR, ADMINISTRATOR, OEM. Default: ADMINISTRATOR.", true,
+            ConfigKey.Kind.Select, String.join(",", IpmitoolWrapper.PRIVILEGE_LEVELS));
 
     private String getIpmiUserId(ImmutableMap<OutOfBandManagement.Option, String> options, final Duration timeOut) {
         final String username = options.get(OutOfBandManagement.Option.USERNAME);

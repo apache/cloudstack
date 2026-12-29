@@ -35,6 +35,8 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 
 public final class IpmitoolWrapper {
+    static final List<String> PRIVILEGE_LEVELS = ImmutableList.of("CALLBACK", "USER", "OPERATOR", "ADMINISTRATOR", "OEM");
+
     Logger logger = LogManager.getLogger(getClass());
 
     private final ProcessRunner RUNNER;
@@ -91,7 +93,7 @@ public final class IpmitoolWrapper {
 
         if (StringUtils.isNotBlank(privilegeLevel)) {
             String level = privilegeLevel.trim().toUpperCase(java.util.Locale.ROOT);
-            if (!java.util.Arrays.asList("CALLBACK", "USER", "OPERATOR", "ADMINISTRATOR", "OEM").contains(level)) {
+            if (!PRIVILEGE_LEVELS.contains(level)) {
                 throw new CloudRuntimeException("Invalid IPMI session privilege level: " + privilegeLevel);
             }
             ipmiToolCommands.add("-L", level);

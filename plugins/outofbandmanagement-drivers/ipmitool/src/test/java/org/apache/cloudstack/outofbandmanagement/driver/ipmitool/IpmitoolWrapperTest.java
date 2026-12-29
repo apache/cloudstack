@@ -22,6 +22,7 @@ package org.apache.cloudstack.outofbandmanagement.driver.ipmitool;
 import com.cloud.utils.concurrency.NamedThreadFactory;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.google.common.collect.ImmutableMap;
+import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.outofbandmanagement.OutOfBandManagement;
 import org.junit.Assert;
 import org.junit.Test;
@@ -109,6 +110,8 @@ public class IpmitoolWrapperTest {
     public void testPowerPrivilegeDefaultKeepsAdministratorSessions() {
         IpmitoolOutOfBandManagementDriver driver = new IpmitoolOutOfBandManagementDriver();
         Assert.assertEquals("ADMINISTRATOR", driver.IpmiToolPrivilegeLevel.defaultValue());
+        Assert.assertEquals(ConfigKey.Kind.Select, driver.IpmiToolPrivilegeLevel.kind());
+        Assert.assertEquals("CALLBACK,USER,OPERATOR,ADMINISTRATOR,OEM", driver.IpmiToolPrivilegeLevel.options());
         Assert.assertTrue(java.util.Arrays.asList(driver.getConfigKeys()).contains(driver.IpmiToolPrivilegeLevel));
         driver.stop();
     }
