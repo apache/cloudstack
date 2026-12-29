@@ -85,6 +85,8 @@ prefixed `[ms]`; inside the container it is
 | `BIND` | `127.0.0.1` | Host address to bind; `0.0.0.0` exposes it to your network |
 | `CS_PREVIEW_HOME` | `~/.cache/cs-pr-preview` | Cache folder |
 | `DL_JOBS` | `8` | Parallel connections for artifact downloads |
+| `RUNTIME_ARTIFACT` | `build-runtime` | Small server artifact to download, preferred |
+| `ARTIFACT` | `build-artifacts` | Full server artifact, used when a run has no `RUNTIME_ARTIFACT` |
 | `KEEP_ARTIFACT` | `false` | Keep the downloaded zip and tarball after extracting |
 | `UI_FROM` | `auto` | `artifact`, `build`, or `auto` (artifact, else build); see below |
 | `UI_NODE` | `16` | Node version for UI builds (matches `ui.yml`) |
@@ -100,11 +102,12 @@ Several PRs can run at once; each is its own Compose project
 ## How it works
 
 1. `gh` finds the PR's latest commit and the Simulator CI run for it.
-2. The run's `build-artifacts` artifact (about 1 GB) is downloaded in
-   parallel ranged chunks and checked against the SHA-256 GitHub reports.
+2. The run's `build-runtime` artifact (about 150 MB) is downloaded, or for
+   older runs the full `build-artifacts` (about 1 GB), in parallel ranged
+   chunks and checked against the SHA-256 GitHub reports.
    Artifact storage limits each connection (about 200 KB/s has been seen),
    so one connection can take over an hour; eight take a few minutes.
-3. Only what the runner needs is extracted (about 160 MB): the shaded
+3. Only what the runner needs is kept (about 160 MB): the shaded
    management server jar and `client/target/lib`, config, database scripts,
    system VM template metadata and Marvin. A few small source files
    (`developer-prefill.sql`, zone configs) come from
@@ -157,98 +160,53 @@ swappable with `UI_FROM`:
   cache warm.
 - **`artifact`**: download an artifact named `ui-dist` (override with
   `UI_ARTIFACT`) from the `ui.yml` run for the commit, containing the
-  contents of `ui/dist`. CI doesn't upload this today; see the proposal
-  below.
+  contents of `ui/dist`. See [CI artifacts](#ci-artifacts).
 
 - **`auto`** (default): `artifact` if it exists, otherwise `build`.
 
-## Proposal: CI changes
+## CI artifacts
 
-Neither change below is needed for this tool to work. Each removes a
-step's cost: the first, the local UI build; the second, most of the
-server artifact download.
+Two artifacts that CI uploads for every run make this tool fast:
 
-### Publish the UI build from `ui.yml`
+| Artifact | Workflow | Contents | Size | Kept |
+|---|---|---|---|---|
+| `build-runtime` | `ci.yml` | Only what the runner needs: the shaded client jar, `client/target/{lib,conf,utilities}`, `developer/target/db`, `utils/conf`, `tools/marvin/dist`, `engine/schema/dist` | ~150 MB | 30 days |
+| `ui-dist` | `ui.yml` | The contents of `ui/dist` after `npm run build` | ~15 MB | 30 days |
+| `build-artifacts` | `ci.yml` | Unchanged: every `target/` directory and the CloudStack part of `~/.m2`, for the test jobs | ~1 GB | 7 days |
 
-`ui.yml` already runs `npm run build` for every PR and push, then discards
-the result. Uploading it would let this tool download the UI (about 15 MB,
-in parallel with the server build) instead of building it locally. That
-saves 5–12 minutes per PR, removes the need for Node, and gives every
-tester the same bytes CI built.
+- `build-runtime` is a separate, additional upload. `build-artifacts` and
+  the test jobs that use it are unchanged apart from the shorter retention,
+  which only needs to cover re-running failed test jobs. Before this, it had
+  no `retention-days`, so the repository default applied (about 1,650
+  artifacts, roughly 1.7 TB).
+- `ui-dist` is uploaded only if "Build UI" succeeds, which includes lint and
+  unit tests.
+- The script prefers `build-runtime` and falls back to `build-artifacts`
+  for runs made before it existed. With `UI_FROM=auto` (the default) it uses
+  `ui-dist` when the commit has one and builds the UI locally otherwise.
+- For `pull_request` runs, GitHub uses the workflows merged with the base
+  branch, so any PR against `main` gets both artifacts on its next CI run
+  once these changes are in `main`.
 
-Measured on PR 15131 (12-core laptop, about 8.5 MB/s total download over
-8 connections), in minutes:
+Effect, measured on PR 15131 (12-core laptop, about 8.5 MB/s total
+download over 8 connections), in minutes to UI login:
 
-| Step | UI built locally, first time | UI built locally, caches warm | UI from `ui-dist` artifact |
-|---|---|---|---|
-| Server artifact download | 5 | 5 | 5 |
-| UI download | — | — | 0 (about 1, in parallel with the server artifact) |
-| Extract | 0.5 | 0.5 | 0.5 |
-| UI build | 12.5 | 4.7 | — |
-| Schema and management server start | 5 | 5 | 5 |
-| **Time to UI login** | **~23** | **~15** | **~10.5** |
-| Node and npm on the tester's machine | needed | needed | not needed |
-| Disk for UI caches | ~1.4 GB | ~1.4 GB | none |
+| Step | Before: UI built locally, first time | Before: UI built locally, caches warm | `ui-dist` only | `ui-dist` and `build-runtime` |
+|---|---|---|---|---|
+| Server artifact download | 5 (1 GB) | 5 | 5 | under 1 (~150 MB) |
+| UI download | — | — | about 1, in parallel | about 1, in parallel |
+| Extract | 0.5 | 0.5 | 0.5 | 0.2 |
+| UI build | 12.5 | 4.7 | — | — |
+| Schema and management server start | 5 | 5 | 5 | 5 |
+| **Time to UI login** | **~23** | **~15** | **~10.5** | **~6** (estimate) |
+| Node and npm on the tester's machine | needed | needed | not needed | not needed |
+| Disk for UI caches | ~1.4 GB | ~1.4 GB | none | none |
 
-All three assume the runner image is already present (add about 1 minute
+All columns assume the runner image is already present (add about 1 minute
 to pull it, or about 7 to build it, once per machine). "First time" means
 the first build for a given `package-lock.json`; it also pulls `node:16`
 once. Zone deployment (`advdualzone`) adds about 2.5 minutes after login in
-every case.
-
-The change only adds a step after the existing "Build UI" step; nothing
-else in the workflow changes:
-
-```yaml
-      - name: Upload UI build
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: ui-dist
-          path: ui/dist/
-          retention-days: 7
-```
-
-- It runs only if "Build UI" succeeds, which includes lint and unit tests.
-- Storage: one ~15 MB zip per run, kept 7 days.
-- No change is needed here: `UI_FROM=auto` (the default) uses `ui-dist`
-  whenever the commit has one and builds locally otherwise.
-
-### Smaller server artifact from `ci.yml`
-
-`build-artifacts` is about 1 GB: every `target/` directory plus the
-CloudStack part of `~/.m2`, in one zip. GitHub serves an artifact only as a
-single zip, so this tool downloads all of it and then extracts the roughly
-150 MB it needs. With artifact storage limiting each connection, that
-download takes about 5 of the 10 minutes in the best case above.
-
-The fix is to split the same files into two artifacts, without
-duplicating anything:
-
-- a small runtime artifact with only what a running management server
-  needs (the shaded client jar and its libraries, config, database
-  scripts, system VM template metadata and Marvin), about 150 MB
-  compressed, measured on a PR's extracted files;
-- the rest of the build output and `~/.m2` part, as now.
-
-The test jobs would download and extract both, so they get exactly the
-files they get today, and storage per run stays the same. This tool would
-download only the runtime artifact, falling back to `build-artifacts` for
-older runs.
-
-Retention could also differ between the two. `build-artifacts` sets no
-`retention-days` today, so the repository default applies; there are about
-1,650 of them, roughly 1.7 TB. The large artifact only needs to live long
-enough to re-run failed test jobs, while the small runtime one could be
-kept longer so older PRs can still be previewed.
-
-Expected effect, from the measured download speed (about 8.5 MB/s):
-
-| Step | Today | With a runtime artifact |
-|---|---|---|
-| Server artifact download | ~5 min (1 GB) | under 1 min (~150 MB) |
-| Extract | ~0.5 min | ~0.2 min |
-| Time to UI login with `ui-dist` (warm machine) | ~10.5 min | ~6 min |
-| Disk needed during download | ~2 GB | ~0.3 GB |
+every case. The last column is estimated from the download speed.
 
 ## Timings seen
 
@@ -258,7 +216,7 @@ connections:
 | Step | Time |
 |---|---|
 | Runner image: pull hosted copy / build locally (once) | about 1 min / about 7 min |
-| Server artifact download (1 GB, 8 connections) | about 4–6 min |
+| Server artifact download, `build-artifacts` (1 GB, 8 connections) | about 4–6 min |
 | UI build: first for a `package-lock.json` / later PRs with the same lock | about 12.5 min / about 4.7 min |
 | Container start to `==> Ready` (schema, management server, `advdualzone`) | about 7.5 min, UI login usable after about 5 |
 
@@ -268,13 +226,14 @@ Putting those together, to UI login:
 |---|---|
 | Clean machine, UI built locally | 25 min |
 | Warm machine (runner image and UI caches present) | 15 min |
-| Warm machine, UI from the proposed `ui-dist` artifact | 10 min |
+| Warm machine, UI from the `ui-dist` artifact | 10 min |
+| Warm machine, `ui-dist` and `build-runtime` (estimate) | 6 min |
 | Same commit again (everything cached) | 5 min |
 
 ## Troubleshooting
 
-- **`No ci.yml run found` / `no 'build-artifacts' artifact yet`**: CI hasn't
-  built the PR's latest commit yet. Wait for the Simulator CI build job, or
+- **`No ci.yml run found` / `has no 'build-runtime' or 'build-artifacts'
+  artifact`**: CI hasn't built the PR's latest commit yet. Wait for the Simulator CI build job, or
   use `--run` with an earlier run.
 - **Artifact expired**: GitHub deletes artifacts after their retention
   period; push a new commit or re-run CI.

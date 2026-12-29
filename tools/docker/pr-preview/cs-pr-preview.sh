@@ -24,6 +24,7 @@ set -euo pipefail
 REPO=${REPO:-apache/cloudstack}
 WORKFLOW=${WORKFLOW:-ci.yml}
 ARTIFACT=${ARTIFACT:-build-artifacts}
+RUNTIME_ARTIFACT=${RUNTIME_ARTIFACT:-build-runtime}
 CACHE=${CS_PREVIEW_HOME:-$HOME/.cache/cs-pr-preview}
 HERE=$(cd "$(dirname "$0")" && pwd)
 
@@ -43,6 +44,7 @@ Usage: $0 <command> [args]
 --no-ui: skip building the PR's UI (API only)
 Env: HTTP_PORT, API_PORT (default: first free from 8080 / 8096), BIND (127.0.0.1),
      DL_JOBS (8), KEEP_ARTIFACT (false), CS_PREVIEW_HOME ($CACHE)
+     RUNTIME_ARTIFACT (build-runtime, preferred), ARTIFACT (build-artifacts, fallback for older runs)
      UI_FROM (auto|artifact|build), UI_NODE (16), UI_BUILD_MEM_MB (8192), UI_BUILD_CPUS, KEEP_UI_SRC (false)
      RUNNER_IMAGE (unset: build locally; e.g. ghcr.io/<owner>/cloudstack-pr-preview-runner:main)
 EOF
@@ -259,33 +261,42 @@ cmd_up() {
     run_sha=$(gh api "repos/$REPO/actions/runs/$run_id" --jq .head_sha)
     [ "$run_sha" = "$sha" ] || echo "  NOTE: run $run_id built $run_sha, not the current PR head"
 
-    local aid
-    aid=$(gh api "repos/$REPO/actions/runs/$run_id/artifacts" \
-          --jq ".artifacts[] | select(.name==\"$ARTIFACT\" and .expired==false) | .id" | head -1)
+    # The small runtime artifact is preferred; runs from before it existed only have the full one.
+    local arts line aname aid asize tarball
+    arts=$(gh api "repos/$REPO/actions/runs/$run_id/artifacts?per_page=100" \
+           --jq '.artifacts[] | select(.expired==false) | "\(.name) \(.id) \(.size_in_bytes)"')
+    line=$(awk -v a="$RUNTIME_ARTIFACT" '$1==a' <<<"$arts" | head -1)
+    [ -n "$line" ] || line=$(awk -v a="$ARTIFACT" '$1==a' <<<"$arts" | head -1)
+    read -r aname aid asize <<<"$line"
     if [ -z "$aid" ]; then
-        echo "Run $run_id has no '$ARTIFACT' artifact yet (status: $(gh api "repos/$REPO/actions/runs/$run_id" --jq .status))."
-        echo "The build job uploads it after compiling; wait for it to finish and retry."
+        echo "Run $run_id has no '$RUNTIME_ARTIFACT' or '$ARTIFACT' artifact (status: $(gh api "repos/$REPO/actions/runs/$run_id" --jq .status))."
+        echo "The build job uploads it after compiling; wait for it to finish and retry. Artifacts also expire."
         exit 1
     fi
+    if [ "$aname" = "$RUNTIME_ARTIFACT" ]; then tarball=runtime.tar.gz; else tarball=targets.tar.gz; fi
     mark "PR and run lookup"
 
     local dir="$CACHE/pr-$pr/${run_sha:0:10}"
     if [ ! -f "$dir/.ready" ]; then
         mkdir -p "$dir"
         # A verified zip or tarball from an earlier attempt is reused.
-        if [ ! -f "$dir/targets.tar.gz" ] && [ ! -f "$dir/artifact.zip" ]; then
-            echo "==> Downloading artifact $aid from run $run_id (about 1 GB)"
-            download_artifact "$aid" "$dir/artifact.zip" || { echo "Download failed"; exit 1; }
+        if [ ! -f "$dir/$tarball" ] && [ ! -f "$dir/$aname.zip" ]; then
+            echo "==> Downloading $aname ($((asize / 1048576)) MB) from run $run_id"
+            download_artifact "$aid" "$dir/$aname.zip" || { echo "Download failed"; exit 1; }
             mark "artifact download"
         fi
         echo "==> Extracting only what the runner needs"
-        [ -f "$dir/targets.tar.gz" ] || unzip -o -q "$dir/artifact.zip" targets.tar.gz -d "$dir"
-        # target dirs are archived as ./x/target, the explicit paths without ./
-        tar -xzf "$dir/targets.tar.gz" -C "$dir" \
-            './client/target/cloud-client-ui-*.jar' './client/target/lib' './client/target/conf' './client/target/utilities' \
-            './developer/target/db' 'utils/conf' 'tools/marvin/dist' 'engine/schema/dist'
-        # Only the extracted runtime files are kept; KEEP_ARTIFACT=true keeps the 1 GB download too.
-        [ "${KEEP_ARTIFACT:-false}" = "true" ] || rm -f "$dir/artifact.zip" "$dir/targets.tar.gz"
+        [ -f "$dir/$tarball" ] || unzip -o -q "$dir/$aname.zip" "$tarball" -d "$dir"
+        if [ "$tarball" = runtime.tar.gz ]; then
+            tar -xzf "$dir/$tarball" -C "$dir"
+        else
+            # target dirs are archived as ./x/target, the explicit paths without ./
+            tar -xzf "$dir/$tarball" -C "$dir" \
+                './client/target/cloud-client-ui-*.jar' './client/target/lib' './client/target/conf' './client/target/utilities' \
+                './developer/target/db' 'utils/conf' 'tools/marvin/dist' 'engine/schema/dist'
+        fi
+        # Only the extracted runtime files are kept; KEEP_ARTIFACT=true keeps the download too.
+        [ "${KEEP_ARTIFACT:-false}" = "true" ] || rm -f "$dir/$aname.zip" "$dir/$tarball"
         rm -f "$dir"/client/target/original-cloud-client-ui-*.jar
         echo "==> Fetching small source files at $run_sha"
         fetch_source "$run_sha" developer/developer-prefill.sql "$dir"

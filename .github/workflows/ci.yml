@@ -68,6 +68,20 @@ jobs:
         with:
           name: build-artifacts
           path: /tmp/artifacts/
+          retention-days: 7
+      # Only what is needed to run the management server with the simulator (tools/docker/pr-preview)
+      - name: Archive runtime artifacts
+        run: |
+          mkdir -p /tmp/runtime-artifacts
+          tar -czf /tmp/runtime-artifacts/runtime.tar.gz ./client/target/cloud-client-ui-*.jar ./client/target/lib \
+            ./client/target/conf ./client/target/utilities ./developer/target/db utils/conf tools/marvin/dist engine/schema/dist
+      - name: Upload runtime artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: build-runtime
+          path: /tmp/runtime-artifacts/
+          compression-level: 0
+          retention-days: 30
   test:
     needs: build
     if: github.repository == 'apache/cloudstack'
