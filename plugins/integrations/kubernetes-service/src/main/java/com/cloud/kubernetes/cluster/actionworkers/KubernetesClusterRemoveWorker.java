@@ -36,6 +36,7 @@ import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.NetUtils;
 import com.cloud.utils.ssh.SshHelper;
 import com.cloud.vm.UserVmVO;
+import com.cloud.vm.VirtualMachine;
 import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.context.CallContext;
 
@@ -55,7 +56,12 @@ public class KubernetesClusterRemoveWorker extends KubernetesClusterActionWorker
     @Inject
     private FirewallRulesDao firewallRulesDao;
 
+    /** How many times to try draining a node before its removal fails. */
+    private static final int REMOVE_NODE_DRAIN_ATTEMPTS = 3;
+
     private long removeNodeTimeoutTime;
+
+    private final List<String> failures = new ArrayList<>();
 
     public KubernetesClusterRemoveWorker(KubernetesCluster kubernetesCluster, KubernetesClusterManagerImpl clusterManager) {
         super(kubernetesCluster, clusterManager);
@@ -75,10 +81,15 @@ public class KubernetesClusterRemoveWorker extends KubernetesClusterActionWorker
         } catch (ManagementServerException e) {
             throw new CloudRuntimeException(String.format("Failed to retrieve public IP for the network: %s ", network.getName()));
         }
+        publicIpAddress = publicIp.getAddress().addr();
+        sshPort = CLUSTER_NODES_DEFAULT_START_SSH_PORT;
         transitToOperationState(KubernetesCluster.Event.RemoveNodeRequested);
         boolean result = removeNodesFromCluster(nodeIds, network, publicIp);
         if (!result) {
             stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
+            if (!failures.isEmpty()) {
+                throw new CloudRuntimeException(String.join("; ", failures));
+            }
         } else {
             stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationSucceeded);
         }
@@ -101,6 +112,7 @@ public class KubernetesClusterRemoveWorker extends KubernetesClusterActionWorker
                 continue;
             }
             try {
+                drainNodeToRemove(vm);
                 removeNodeVmFromCluster(nodeId, vm.getDisplayName().toLowerCase(Locale.ROOT), publicIp.getAddress().addr());
                 result &= removeNodePortForwardingRules(nodeId, network, publicIp, vm);
                 if (System.currentTimeMillis() > removeNodeTimeoutTime) {
@@ -120,6 +132,7 @@ public class KubernetesClusterRemoveWorker extends KubernetesClusterActionWorker
             } catch (Exception e) {
                 String err = String.format("Error trying to remove node %s from Kubernetes Cluster %s: %s", vm.getUuid(), kubernetesCluster.getUuid(), e.getMessage());
                 logger.error(err, e);
+                failures.add(err);
                 result = false;
             }
         }
@@ -182,16 +195,47 @@ public class KubernetesClusterRemoveWorker extends KubernetesClusterActionWorker
         return firewallRulesDao.listByIpPurposePortsProtocolAndNotRevoked(publicIp.getId(), port, port, NetUtils.TCP_PROTO, FirewallRule.Purpose.Firewall);
     }
 
+    /**
+     * Drains the node through the control node before it is reset, so that its pods move to other nodes within
+     * their PodDisruptionBudgets. A VM that is not running, or a node Kubernetes does not know, has nothing to drain.
+     * If the drain fails, the node is uncordoned unless it was cordoned already, and its removal fails.
+     */
+    protected void drainNodeToRemove(UserVmVO vm) throws CloudRuntimeException {
+        final String nodeName = getKubernetesNodeName(vm);
+        if (!VirtualMachine.State.Running.equals(vm.getState())) {
+            logger.warn("VM: {} of Kubernetes node: {} is {}, removing the node without draining it", vm, nodeName, vm.getState());
+            return;
+        }
+        Pair<Boolean, String> found;
+        try {
+            found = executeSshCommand(publicIpAddress, sshPort,
+                    String.format("sudo /opt/bin/kubectl get node %s --ignore-not-found -o name", nodeName), 10000, 10000, 30000);
+        } catch (Exception e) {
+            found = new Pair<>(false, e.getMessage());
+        }
+        if (!Boolean.TRUE.equals(found.first())) {
+            throw new CloudRuntimeException(String.format("unable to find Kubernetes node %s to drain it: %s", nodeName, found.second()));
+        }
+        if (!outputHasLine(found.second(), "node/" + nodeName)) {
+            logger.info("Kubernetes cluster: {} has no node: {}, nothing to drain", kubernetesCluster, nodeName);
+            return;
+        }
+        final boolean cordonedAlready = isNodeCordoned(vm);
+        Pair<Boolean, String> drained = drainKubernetesClusterNode(publicIpAddress, sshPort, vm, REMOVE_NODE_DRAIN_ATTEMPTS, DRAIN_RETRY_WAIT, removeNodeTimeoutTime);
+        if (!drained.first()) {
+            if (!cordonedAlready) {
+                uncordonNodes(List.of(vm));
+            }
+            throw new CloudRuntimeException(String.format("unable to drain Kubernetes node %s: %s", nodeName, drained.second()));
+        }
+    }
+
     private void removeNodeVmFromCluster(Long nodeId, String nodeName, String publicIp) throws Exception {
         File removeNodeScriptFile = retrieveScriptFile(removeNodeFromClusterScript);
         copyScriptFile(publicIp, CLUSTER_NODES_DEFAULT_START_SSH_PORT, removeNodeScriptFile, removeNodeFromClusterScript);
         File pkFile = getManagementServerSshPublicKeyFile();
-        String command = String.format("%s%s %s %s %s", scriptPath, removeNodeFromClusterScript, nodeName, "control", "remove");
-        Pair<Boolean, String> result = SshHelper.sshExecute(publicIp, CLUSTER_NODES_DEFAULT_START_SSH_PORT, getControlNodeLoginUser(),
-                pkFile, null, command, 10000, 10000, 10 * 60 * 1000);
-        if (Boolean.FALSE.equals(result.first())) {
-            logger.error(String.format("Node: %s failed to be gracefully drained as a worker node from cluster %s ", nodeName, kubernetesCluster.getName()));
-        }
+        String command;
+        Pair<Boolean, String> result;
         Optional<PortForwardingRuleVO> nodeSshPort = getNodeSshRule(nodeId);
         if (nodeSshPort.isPresent()) {
             copyScriptFile(publicIp, nodeSshPort.get().getSourcePortStart(), removeNodeScriptFile, removeNodeFromClusterScript);
