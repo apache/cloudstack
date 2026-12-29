@@ -1414,6 +1414,10 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                     String.format("Maximum cluster size can not exceed %d. Please contact your administrator", maxClusterSize));
         }
         if (clusterSize > kubernetesCluster.getNodeCount()) { // Upscale
+            KubernetesClusterNodeGroupVO defaultNodeGroup = kubernetesClusterNodeGroupDao.findDefaultByClusterId(kubernetesCluster.getId());
+            if (defaultNodeGroup != null) {
+                validateNodeGroupClusterSize(kubernetesCluster, defaultNodeGroup, clusterSize - getExternalNodeCount(kubernetesCluster.getId()));
+            }
             VMTemplateVO template = templateDao.findById(kubernetesCluster.getTemplateId());
             if (template == null) {
                 throw new InvalidParameterValueException(String.format("Invalid Template associated with Kubernetes cluster : %s",  kubernetesCluster.getName()));
@@ -3528,17 +3532,50 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
     }
 
-    protected void validateNodeGroupClusterSize(final KubernetesClusterVO kubernetesCluster, final long additionalNodes) {
-        if (additionalNodes <= 0) {
+    /**
+     * @return the largest number of nodes the node group can have without another operation on it: its maximum size when
+     * it is autoscaled, or the size the operation in progress brings it to
+     */
+    private long getLargestNodeCount(final KubernetesClusterNodeGroupVO nodeGroup) {
+        return nodeGroup.isAutoscalingEnabled() && nodeGroup.getMaxSize() != null ?
+                Math.max(nodeGroup.getMaxSize(), nodeGroup.getReservedNodeCount()) : nodeGroup.getReservedNodeCount();
+    }
+
+    /**
+     * @return the largest number of nodes of the cluster, including the control and external nodes, without the ones of
+     * the given node group
+     * @param nodeGroup the node group to ignore, null for a new node group
+     */
+    private long getLargestNodeCountOfOthers(final KubernetesClusterVO kubernetesCluster, final KubernetesClusterNodeGroupVO nodeGroup) {
+        return kubernetesCluster.getControlNodeCount() + getExternalNodeCount(kubernetesCluster.getId()) +
+                kubernetesClusterNodeGroupDao.listByClusterId(kubernetesCluster.getId()).stream()
+                        .filter(group -> nodeGroup == null || group.getId() != nodeGroup.getId())
+                        .mapToLong(this::getLargestNodeCount).sum();
+    }
+
+    /**
+     * Validates that the cluster stays within the maximum cluster size when the node group is scaled up. The nodes the
+     * cluster autoscaler may add to the other node groups are taken into account, unless the node group is autoscaled
+     * too: its maximum size was validated against theirs when it was set, so only the existing nodes are counted then
+     * @param nodeGroup the node group, null for a new one
+     */
+    protected void validateNodeGroupClusterSize(final KubernetesClusterVO kubernetesCluster, final KubernetesClusterNodeGroupVO nodeGroup, final long newSize) {
+        int maxClusterSize = KubernetesMaxClusterSize.valueIn(kubernetesCluster.getAccountId());
+        if (nodeGroup == null || !nodeGroup.isAutoscalingEnabled()) {
+            long otherNodes = getLargestNodeCountOfOthers(kubernetesCluster, nodeGroup);
+            if (otherNodes + newSize > maxClusterSize) {
+                throw new InvalidParameterValueException(String.format("Maximum cluster size can not exceed %d, the node group can have at most %d nodes, " +
+                        "taking into account the maximum size of the autoscaled node groups. Please contact your administrator",
+                        maxClusterSize, Math.max(0, maxClusterSize - otherNodes)));
+            }
             return;
         }
         // Nodes being added by the operations in progress on the other node groups
         long reservedNodes = kubernetesClusterNodeGroupDao.listByClusterId(kubernetesCluster.getId()).stream()
                 .filter(group -> KubernetesClusterNodeGroup.State.Scaling.equals(group.getState()))
                 .mapToLong(group -> group.getReservedNodeCount() - group.getNodeCount()).sum();
-        int maxClusterSize = KubernetesMaxClusterSize.valueIn(kubernetesCluster.getAccountId());
         if (kubernetesCluster.getControlNodeCount() + kubernetesCluster.getNodeCount() + kubernetesCluster.getNodeGroupNodeCount() +
-                reservedNodes + additionalNodes > maxClusterSize) {
+                reservedNodes + newSize - nodeGroup.getNodeCount() > maxClusterSize) {
             throw new InvalidParameterValueException(
                     String.format("Maximum cluster size can not exceed %d. Please contact your administrator", maxClusterSize));
         }
@@ -3611,13 +3648,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             throw new InvalidParameterValueException(String.format("Autoscaling of node groups other than the default one requires a cluster autoscaler image " +
                     "supporting node groups, set by the global setting %s", KubernetesClusterAutoscalerImage.key()));
         }
-        long otherNodes = kubernetesCluster.getControlNodeCount() + getExternalNodeCount(kubernetesCluster.getId());
-        for (KubernetesClusterNodeGroupVO group : kubernetesClusterNodeGroupDao.listByClusterId(kubernetesCluster.getId())) {
-            if (nodeGroup != null && group.getId() == nodeGroup.getId()) {
-                continue;
-            }
-            otherNodes += group.isAutoscalingEnabled() && group.getMaxSize() != null ? Math.max(group.getMaxSize(), group.getReservedNodeCount()) : group.getReservedNodeCount();
-        }
+        long otherNodes = getLargestNodeCountOfOthers(kubernetesCluster, nodeGroup);
         int maxClusterSize = KubernetesMaxClusterSize.valueIn(kubernetesCluster.getAccountId());
         if (otherNodes + maxSize > maxClusterSize) {
             throw new InvalidParameterValueException(String.format("Maximum cluster size can not exceed %d, the maximum size of the node group can be at most %d. " +
@@ -3736,7 +3767,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                         validateNodeGroupAutoscaling(cluster, null, false, cmd.getMinSize(), cmd.getMaxSize());
                     }
                     validateNodeGroupSize(false, autoscalingEnabled, cmd.getMinSize(), cmd.getMaxSize(), size);
-                    validateNodeGroupClusterSize(cluster, size);
+                    validateNodeGroupClusterSize(cluster, null, size);
                     ensureResourceLimitsForNodeGroup(cluster, size, serviceOffering.getCpu() * size, serviceOffering.getRamSize() * size);
                     return size;
                 });
@@ -3959,7 +3990,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             validateNodeGroupSize(nodeGroup.isDefault(), nodeGroup.isAutoscalingEnabled(), nodeGroup.getMinSize(), nodeGroup.getMaxSize(), newSize);
         }
         if (newSize > currentSize) {
-            validateNodeGroupClusterSize(kubernetesCluster, newSize - currentSize);
+            validateNodeGroupClusterSize(kubernetesCluster, nodeGroup, newSize);
             validateNodeGroupTemplate(nodeGroup.getTemplateId(), kubernetesCluster);
         }
         long additionalCpu = (long) newOffering.getCpu() * newSize - (long) existingOffering.getCpu() * currentSize;

@@ -871,6 +871,36 @@ public class KubernetesClusterNodeGroupOperationsTest {
         manager.startClusterOperation(cluster, KubernetesCluster.Event.DestroyRequested);
     }
 
+    // Maximum cluster size
+
+    @Test
+    public void testClusterSizeReservesMaxSizeOfAutoscaledNodeGroups() {
+        // 1 control node, 2 nodes in the default node group, up to 6 in the autoscaled one: 1 node left out of 10
+        manager.setNodeGroupAutoscaling(group, true, 1L, 6L);
+
+        manager.validateNodeGroupClusterSize(cluster, null, 1);
+        InvalidParameterValueException e = Assert.assertThrows(InvalidParameterValueException.class,
+                () -> manager.validateNodeGroupClusterSize(cluster, null, 2));
+        Assert.assertTrue(e.getMessage(), e.getMessage().contains("at most 1 nodes"));
+        manager.validateNodeGroupClusterSize(cluster, defaultGroup, 3);
+        Assert.assertThrows(InvalidParameterValueException.class, () -> manager.validateNodeGroupClusterSize(cluster, defaultGroup, 4));
+        // The cluster autoscaler can use the size reserved for the node group
+        manager.validateNodeGroupClusterSize(cluster, group, 6);
+    }
+
+    @Test
+    public void testScaleClusterSizeReservesMaxSizeOfAutoscaledNodeGroups() {
+        manager.setNodeGroupAutoscaling(group, true, 1L, 6L);
+        cluster.setTemplateId(TEMPLATE_ID);
+        VMTemplateVO template = Mockito.mock(VMTemplateVO.class);
+        Mockito.when(templateDao.findById(Mockito.anyLong())).thenReturn(template);
+        Mockito.when(templateJoinDao.newTemplateView(Mockito.eq(template), Mockito.anyLong(), Mockito.eq(true))).thenReturn(List.of(Mockito.mock(TemplateJoinVO.class)));
+        DataCenterVO zone = Mockito.mock(DataCenterVO.class);
+
+        manager.validateKubernetesClusterScaleSize(cluster, 3L, 10, zone);
+        Assert.assertThrows(InvalidParameterValueException.class, () -> manager.validateKubernetesClusterScaleSize(cluster, 4L, 10, zone));
+    }
+
     // Responses
 
     @Test
