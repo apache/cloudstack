@@ -2948,14 +2948,7 @@ public class KVMStorageProcessor implements StorageProcessor {
      * the image busy so it cannot be removed.
      */
     protected void closeRbdImage(Rbd rbd, RbdImage image, String imageName) {
-        if (image == null) {
-            return;
-        }
-        try {
-            rbd.close(image);
-        } catch (final Exception e) {
-            logger.warn("Failed to close RBD image [{}]. The error was: {}", imageName, e.getMessage(), e);
-        }
+        CephUtil.closeQuietly(rbd, image, imageName);
     }
 
     /** Destroys a RADOS IO context if it was created; never throws. */
