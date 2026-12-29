@@ -70,9 +70,9 @@ public class NioSocket {
     }
 
     private void connectSocket(String host, int port) throws IOException {
-        try {
+        // The channel's socket is only released once every selector it is registered with is closed
+        try (Selector selector = Selector.open()) {
             socketChannel.connect(new InetSocketAddress(host, port));
-            Selector selector = Selector.open();
             socketChannel.register(selector, SelectionKey.OP_CONNECT);
 
             waitForSocketSelectorConnected(selector);
@@ -83,8 +83,13 @@ public class NioSocket {
     }
 
     public NioSocket(String host, int port) throws IOException {
-        initializeSocket();
-        connectSocket(host, port);
+        try {
+            initializeSocket();
+            connectSocket(host, port);
+        } catch (IOException | RuntimeException e) {
+            close();
+            throw e;
+        }
     }
 
     protected int select(boolean read, Integer timeout) {
