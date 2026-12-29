@@ -2466,4 +2466,18 @@ public class UnmanagedVMsManagerImplTest {
                 Mockito.anyInt(), Mockito.any(), Mockito.anyBoolean(),
                 Mockito.any(), Mockito.isNull(), Mockito.any(), Mockito.anyBoolean());
     }
+
+    @Test
+    public void testAutoFillKeepsCallerMacAndStillPreservesSourceIp() {
+        staticIpTestNetwork(200L, "10.1.1.0/24", "10.1.1.1");
+        Map<String, Network.IpAddresses> caller = unmanagedVMsManager.mergeNicMacAddresses(
+                new HashMap<>(), Map.of("Network adapter 1", "aa:bb:cc:dd:ee:ff"));
+
+        Map<String, Network.IpAddresses> result = unmanagedVMsManager.autoFillStaticNicIpAddresses(
+                Map.of("Network adapter 1", 200L), caller,
+                Map.of("Network adapter 1", java.util.List.of("10.1.1.150/24")));
+
+        Assert.assertEquals("10.1.1.150", result.get("Network adapter 1").getIp4Address());
+        Assert.assertEquals("aa:bb:cc:dd:ee:ff", result.get("Network adapter 1").getMacAddress());
+    }
 }

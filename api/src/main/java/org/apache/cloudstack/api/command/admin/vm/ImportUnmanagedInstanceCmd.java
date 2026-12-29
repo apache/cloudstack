@@ -140,7 +140,7 @@ public class ImportUnmanagedInstanceCmd extends BaseAsyncCmd {
             description = "VM NIC to MAC address mapping using keys nic and macAddress. " +
                     "Example: nicmacaddresslist[0].nic=nic1&nicmacaddresslist[0].macAddress=aa:bb:cc:dd:ee:ff. " +
                     "Overrides the MAC address reported by the hypervisor for the given NIC.",
-            since = "4.21.0")
+            since = "4.24.0")
     private Map nicMacAddressList;
 
     @Parameter(name = ApiConstants.DATADISK_OFFERING_LIST,
