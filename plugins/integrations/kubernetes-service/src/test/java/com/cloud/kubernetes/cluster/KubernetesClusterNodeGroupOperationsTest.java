@@ -46,6 +46,7 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -672,12 +673,43 @@ public class KubernetesClusterNodeGroupOperationsTest {
             Assert.assertEquals(KubernetesClusterNodeGroup.State.Updating, defaultGroup.getState());
             throw new CloudRuntimeException("unreachable");
         }).thenReturn(true);
+        long before = System.currentTimeMillis();
         manager.labelPendingDefaultNodeGroups();
         Mockito.verify(kubernetesClusterDetailsDao, Mockito.never()).removeDetail(Mockito.anyLong(), Mockito.anyString());
         assertOperationFinished(defaultGroup, KubernetesClusterNodeGroup.State.Ready);
+        ArgumentCaptor<String> pending = ArgumentCaptor.forClass(String.class);
+        Mockito.verify(kubernetesClusterDetailsDao).addDetail(Mockito.eq(CLUSTER_ID),
+                Mockito.eq(KubernetesClusterManagerImpl.DEFAULT_NODE_GROUP_LABEL_PENDING_DETAIL), pending.capture(), Mockito.eq(false));
+        Assert.assertTrue(pending.getValue(), pending.getValue().startsWith("1:"));
+        Assert.assertTrue(Long.parseLong(pending.getValue().substring(2)) >= before + 600 * 1000L);
+
+        // Not retried before the time of the next attempt
+        mockLabelPending(pending.getValue());
+        manager.labelPendingDefaultNodeGroups();
+        Mockito.verify(worker, Mockito.times(1)).updateNodeGroupLabelsAndTaints(null, null);
+
+        // An operation in progress is not a failed attempt
+        mockLabelPending("1:" + (before - 1));
+        setBusy(defaultGroup, 1L, new Date());
+        manager.labelPendingDefaultNodeGroups();
+        Mockito.verify(kubernetesClusterDetailsDao, Mockito.times(1)).addDetail(Mockito.anyLong(), Mockito.anyString(), Mockito.anyString(), Mockito.anyBoolean());
+        manager.finishNodeGroupOperation(CLUSTER_ID, DEFAULT_GROUP_ID, true);
 
         manager.labelPendingDefaultNodeGroups();
         Mockito.verify(kubernetesClusterDetailsDao).removeDetail(CLUSTER_ID, KubernetesClusterManagerImpl.DEFAULT_NODE_GROUP_LABEL_PENDING_DETAIL);
+    }
+
+    private void mockLabelPending(String value) {
+        Mockito.when(kubernetesClusterDetailsDao.findDetails(KubernetesClusterManagerImpl.DEFAULT_NODE_GROUP_LABEL_PENDING_DETAIL))
+                .thenReturn(List.of(new KubernetesClusterDetailsVO(CLUSTER_ID, KubernetesClusterManagerImpl.DEFAULT_NODE_GROUP_LABEL_PENDING_DETAIL, value, false)));
+    }
+
+    @Test
+    public void testLabelRetryDelay() {
+        Assert.assertEquals(600, KubernetesClusterManagerImpl.getLabelRetryDelay(1));
+        Assert.assertEquals(1200, KubernetesClusterManagerImpl.getLabelRetryDelay(2));
+        Assert.assertEquals(24 * 3600, KubernetesClusterManagerImpl.getLabelRetryDelay(9));
+        Assert.assertEquals(24 * 3600, KubernetesClusterManagerImpl.getLabelRetryDelay(1000));
     }
 
     // Launch permission of the template

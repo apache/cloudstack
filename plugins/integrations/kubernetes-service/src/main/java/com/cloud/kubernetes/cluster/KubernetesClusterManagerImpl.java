@@ -143,6 +143,7 @@ import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.collections.MapUtils;
 import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.logging.log4j.Level;
 
 import com.cloud.api.ApiDBUtils;
@@ -343,6 +344,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     protected static final int KUBERNETES_CLUSTER_LOCK_TIMEOUT = 600;
     // Set by the database upgrade for the clusters whose existing worker nodes do not have the node group label yet
     protected static final String DEFAULT_NODE_GROUP_LABEL_PENDING_DETAIL = "defaultNodeGroupLabelPending";
+    private static final long DEFAULT_NODE_GROUP_LABEL_INTERVAL = 600;
+    private static final long DEFAULT_NODE_GROUP_LABEL_MAX_INTERVAL = 24 * 3600;
     // ID of the template whose launch permission is relied on by the operation in progress on the cluster itself
     protected static final String TEMPLATE_PERMISSION_HELD_DETAIL = "templateLaunchPermissionHeld";
     private static final List<KubernetesCluster.State> TEMPLATE_PERMISSION_CLUSTER_STATES = List.of(KubernetesCluster.State.Starting,
@@ -3038,7 +3041,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     /**
      * Sets the node group label on the worker nodes of the clusters created before node groups existed, whose default
      * node group is created by the database upgrade. The clusters which can not be labelled yet, e.g. as they are not
-     * running or reachable, are retried on the next run
+     * running, are retried on the next run. The attempts which fail, e.g. as the cluster is not reachable, are retried less
+     * and less often, up to once a day, as the cluster can not be scaled during each of them
      */
     protected void labelPendingDefaultNodeGroups() {
         for (KubernetesClusterDetailsVO detail : kubernetesClusterDetailsDao.findDetails(DEFAULT_NODE_GROUP_LABEL_PENDING_DETAIL)) {
@@ -3046,17 +3050,43 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             if (kubernetesCluster == null || !KubernetesCluster.State.Running.equals(kubernetesCluster.getState())) {
                 continue;
             }
+            final Pair<Integer, Long> failuresAndNextAttempt = parseLabelPendingDetail(detail.getValue());
             KubernetesClusterNodeGroupVO nodeGroup = kubernetesClusterNodeGroupDao.findDefaultByClusterId(kubernetesCluster.getId());
-            if (nodeGroup == null) {
+            if (nodeGroup == null || failuresAndNextAttempt.second() > System.currentTimeMillis()) {
                 continue;
             }
             try {
                 labelDefaultNodeGroup(kubernetesCluster, nodeGroup);
                 kubernetesClusterDetailsDao.removeDetail(kubernetesCluster.getId(), DEFAULT_NODE_GROUP_LABEL_PENDING_DETAIL);
+            } catch (PermissionDeniedException e) {
+                logger.debug("Another operation is in progress on Kubernetes cluster {}, its default node group will be labelled later", kubernetesCluster, e);
             } catch (Exception e) {
-                logger.warn("Failed to label the nodes of the default node group of Kubernetes cluster {}, it will be retried", kubernetesCluster, e);
+                final int failures = failuresAndNextAttempt.first() + 1;
+                final long delay = getLabelRetryDelay(failures);
+                logger.warn("Failed to label the nodes of the default node group of Kubernetes cluster {} ({} failed attempts), it will be retried in {} minutes",
+                        kubernetesCluster, failures, TimeUnit.SECONDS.toMinutes(delay), e);
+                kubernetesClusterDetailsDao.addDetail(kubernetesCluster.getId(), DEFAULT_NODE_GROUP_LABEL_PENDING_DETAIL,
+                        String.format("%d:%d", failures, System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(delay)), false);
             }
         }
+    }
+
+    /**
+     * @return the delay in seconds before the next attempt, doubled by each failure
+     */
+    protected static long getLabelRetryDelay(final int failures) {
+        return Math.min(DEFAULT_NODE_GROUP_LABEL_MAX_INTERVAL, DEFAULT_NODE_GROUP_LABEL_INTERVAL << Math.min(failures - 1, 10));
+    }
+
+    /**
+     * @return the number of failed attempts and the time of the next one, set after the first failure
+     */
+    private static Pair<Integer, Long> parseLabelPendingDetail(final String value) {
+        String[] parts = StringUtils.split(value, ':');
+        if (parts == null || parts.length != 2) {
+            return new Pair<>(0, 0L);
+        }
+        return new Pair<>(NumberUtils.toInt(parts[0]), NumberUtils.toLong(parts[1]));
     }
 
     /**
@@ -3099,7 +3129,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                     lock.releaseRef();
                 }
             }
-        }, 120, 600, TimeUnit.SECONDS);
+        }, 120, DEFAULT_NODE_GROUP_LABEL_INTERVAL, TimeUnit.SECONDS);
     }
 
     /**
