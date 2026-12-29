@@ -730,9 +730,9 @@
                 </configuration>
             </plugin>
             <plugin>
-                <groupId>org.eclipse.jetty</groupId>
-                <artifactId>jetty-maven-plugin</artifactId>
-                <version>${cs.jetty-maven-plugin.version}</version>
+                <groupId>org.eclipse.jetty.ee11</groupId>
+                <artifactId>jetty-ee11-maven-plugin</artifactId>
+                <version>${cs.jetty.version}</version>
                 <dependencies>
                     <!-- specify the dependent jdbc driver here -->
                     <dependency>
@@ -760,28 +760,23 @@
                     <supportedPackagings>
                       <supportedPackaging>jar</supportedPackaging>
                     </supportedPackagings>
-                    <scanIntervalSeconds>0</scanIntervalSeconds>
+                    <scan>0</scan>
                     <stopPort>9966</stopPort>
                     <stopKey>stop-jetty</stopKey>
                     <stopWait>10</stopWait>
-                    <connectors>
-                        <connector implementation="org.mortbay.jetty.nio.SelectChannelConnector">
-                            <port>8080</port>
-                            <maxIdleTime>60000</maxIdleTime>
-                        </connector>
-                    </connectors>
+                    <httpConnector>
+                        <port>8080</port>
+                        <idleTimeout>60000</idleTimeout>
+                    </httpConnector>
                     <webXml>${project.build.directory}/classes/META-INF/webapp/WEB-INF/web.xml</webXml>
-                    <webAppSourceDirectory>${project.build.directory}/classes/META-INF/webapp/</webAppSourceDirectory>
                     <webApp>
                         <contextPath>/client</contextPath>
+                        <baseResourceAsString>${project.build.directory}/classes/META-INF/webapp/</baseResourceAsString>
                         <extraClasspath>${project.build.directory}/conf/;${project.build.directory}/common;${project.build.directory}/utilities/scripts/db/;${project.build.directory}/utilities/scripts/db/db/;${project.build.directory}/cloud-client-ui-${project.version}.jar</extraClasspath>
                         <webInfIncludeJarPattern>.*/cloud.*jar$|.*/classes/.*</webInfIncludeJarPattern>
                     </webApp>
                     <systemProperties>
-                        <systemProperty>
-                            <name>log4j2.configurationFile</name>
-                            <value>log4j-cloud.xml</value>
-                        </systemProperty>
+                        <log4j2.configurationFile>log4j-cloud.xml</log4j2.configurationFile>
                     </systemProperties>
                 </configuration>
             </plugin>
