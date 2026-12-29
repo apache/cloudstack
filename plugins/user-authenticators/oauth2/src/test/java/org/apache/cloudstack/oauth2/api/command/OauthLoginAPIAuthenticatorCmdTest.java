@@ -18,9 +18,14 @@
 package org.apache.cloudstack.oauth2.api.command;
 
 import com.cloud.api.ApiServer;
+import com.cloud.exception.CloudAuthenticationException;
+import com.cloud.utils.exception.CloudRuntimeException;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.ApiErrorCode;
 import org.apache.cloudstack.api.ServerApiException;
+import org.apache.cloudstack.api.auth.PluggableAPIAuthenticator;
+import org.apache.cloudstack.auth.UserOAuth2Authenticator;
+import org.apache.cloudstack.oauth2.OAuth2AuthManager;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -28,6 +33,7 @@ import org.mockito.InjectMocks;
 import org.mockito.MockitoAnnotations;
 
 import java.net.InetAddress;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -139,5 +145,36 @@ public class OauthLoginAPIAuthenticatorCmdTest {
 
         assertEquals(Long.valueOf(1234), domainId);
         assertEquals(" domainid=1234", auditTrailSb.toString());
+    }
+
+    @Test
+    public void testCheckProviderAvailableReturnsReasonWhenProviderIsRefused() {
+        OAuth2AuthManager oauth2mgr = mock(OAuth2AuthManager.class);
+        cmd._oauth2mgr = oauth2mgr;
+        when(oauth2mgr.getUserOAuth2AuthenticationProvider("keycloak", 1L))
+                .thenThrow(new CloudRuntimeException("OAuth2 provider keycloak is not enabled in oauth2.plugins."));
+
+        try {
+            cmd.checkProviderAvailable("keycloak", 1L);
+            fail("Expected CloudAuthenticationException to be thrown");
+        } catch (CloudAuthenticationException ex) {
+            assertEquals("OAuth2 provider keycloak is not enabled in oauth2.plugins.", ex.getMessage());
+        }
+    }
+
+    @Test
+    public void testCheckProviderAvailablePassesForAllowedProvider() {
+        OAuth2AuthManager oauth2mgr = mock(OAuth2AuthManager.class);
+        cmd._oauth2mgr = oauth2mgr;
+        when(oauth2mgr.getUserOAuth2AuthenticationProvider("github", 1L)).thenReturn(mock(UserOAuth2Authenticator.class));
+
+        cmd.checkProviderAvailable("github", 1L);
+    }
+
+    @Test
+    public void testSetAuthenticatorsPicksOAuth2Manager() {
+        OAuth2AuthManager oauth2mgr = mock(OAuth2AuthManager.class);
+        cmd.setAuthenticators(Arrays.asList(mock(PluggableAPIAuthenticator.class), oauth2mgr, null));
+        assertEquals(oauth2mgr, cmd._oauth2mgr);
     }
 }

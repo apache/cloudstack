@@ -22,7 +22,9 @@ import java.util.Map;
 
 import com.cloud.api.response.ApiResponseSerializer;
 import com.cloud.user.Account;
+import com.cloud.utils.exception.CloudRuntimeException;
 
+import javax.inject.Inject;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import javax.servlet.http.HttpSession;
@@ -31,6 +33,7 @@ import org.apache.cloudstack.acl.RoleType;
 import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.ApiErrorCode;
+import org.apache.cloudstack.api.ApiServerService;
 import org.apache.cloudstack.api.BaseListCmd;
 import org.apache.cloudstack.api.Parameter;
 import org.apache.cloudstack.api.ServerApiException;
@@ -89,6 +92,9 @@ public class VerifyOAuthCodeAndGetUserCmd extends BaseListCmd implements APIAuth
 
     protected OAuth2AuthManager _oauth2mgr;
 
+    @Inject
+    ApiServerService _apiServer;
+
     @Override
     public long getEntityOwnerId() {
         return Account.Type.NORMAL.ordinal();
@@ -111,6 +117,15 @@ public class VerifyOAuthCodeAndGetUserCmd extends BaseListCmd implements APIAuth
             provider = providerArray[0];
         }
         domainId = _oauth2mgr.resolveDomainId(params);
+
+        try {
+            _oauth2mgr.getUserOAuth2AuthenticationProvider(provider, domainId);
+        } catch (CloudRuntimeException e) {
+            // tell the user why: the provider is not registered, excluded, or not in oauth2.plugins
+            auditTrailSb.append(" " + ApiErrorCode.ACCOUNT_ERROR + " " + e.getMessage());
+            throw new ServerApiException(ApiErrorCode.ACCOUNT_ERROR,
+                    _apiServer.getSerializedApiError(ApiErrorCode.ACCOUNT_ERROR.getHttpCode(), e.getMessage(), params, responseType));
+        }
 
         String email = _oauth2mgr.verifySecretCodeAndFetchEmail(secretCode, provider, domainId);
         if (email != null) {

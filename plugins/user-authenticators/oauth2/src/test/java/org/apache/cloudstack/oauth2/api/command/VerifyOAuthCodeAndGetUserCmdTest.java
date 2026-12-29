@@ -22,6 +22,8 @@ package org.apache.cloudstack.oauth2.api.command;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.net.InetAddress;
@@ -34,10 +36,14 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import javax.servlet.http.HttpSession;
 
+import org.apache.cloudstack.api.ApiErrorCode;
+import org.apache.cloudstack.api.ApiServerService;
 import org.apache.cloudstack.api.ServerApiException;
 import org.apache.cloudstack.api.auth.PluggableAPIAuthenticator;
 import org.apache.cloudstack.oauth2.OAuth2AuthManager;
 import org.junit.Assert;
+
+import com.cloud.utils.exception.CloudRuntimeException;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -96,6 +102,30 @@ public class VerifyOAuthCodeAndGetUserCmdTest {
         when(oauth2mgr.verifySecretCodeAndFetchEmail(eq("invalidcode"), eq("provider"), any())).thenReturn(null);
 
         cmd.authenticate("command", params, session, remoteAddress, responseType, auditTrailSb, req, resp);
+    }
+
+    @Test
+    public void testAuthenticateReturnsReasonWhenProviderIsRefused() {
+        Map<String, Object[]> params = new HashMap<>();
+        params.put("secretcode", new String[] { "secretcode" });
+        params.put("provider", new String[] { "keycloak" });
+        ApiServerService apiServer = mock(ApiServerService.class);
+        cmd._apiServer = apiServer;
+        String reason = "OAuth2 provider keycloak is not enabled in oauth2.plugins.";
+        String serializedError = "{\"verifyoauthcodeandgetuserresponse\":{\"errorcode\":531,\"errortext\":\"" + reason + "\"}}";
+
+        when(oauth2mgr.resolveDomainId(any())).thenReturn(null);
+        when(oauth2mgr.getUserOAuth2AuthenticationProvider(eq("keycloak"), any())).thenThrow(new CloudRuntimeException(reason));
+        when(apiServer.getSerializedApiError(eq(ApiErrorCode.ACCOUNT_ERROR.getHttpCode()), eq(reason), eq(params), eq("json"))).thenReturn(serializedError);
+
+        try {
+            cmd.authenticate("verifyOAuthCodeAndGetUser", params, session, remoteAddress, "json", auditTrailSb, req, resp);
+            Assert.fail("Expected ServerApiException to be thrown");
+        } catch (ServerApiException e) {
+            Assert.assertEquals(ApiErrorCode.ACCOUNT_ERROR, e.getErrorCode());
+            Assert.assertEquals(serializedError, e.getDescription());
+        }
+        verify(oauth2mgr, never()).verifySecretCodeAndFetchEmail(any(), any(), any());
     }
 
     @Test

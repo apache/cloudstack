@@ -81,8 +81,10 @@ export default {
       this.$store.dispatch('Logout').then(() => {
         this.$router.replace({ path: '/user/login' })
       })
-      if (err && err.response && err.response.data && err.response.data.oauthloginresponse) {
-        const error = err.response.data.oauthloginresponse.errorcode + ': ' + err.response.data.oauthloginresponse.errortext
+      const data = err && err.response && err.response.data
+      const errorResponse = data && (data.oauthloginresponse || data.verifyoauthcodeandgetuserresponse)
+      if (errorResponse && errorResponse.errortext) {
+        const error = errorResponse.errorcode + ': ' + errorResponse.errortext
         this.$message.error(`${this.$t('label.error')} ${error}`)
       } else {
         this.$message.error(this.$t('message.login.failed'))
