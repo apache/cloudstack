@@ -52,7 +52,7 @@
           <div>{{ dataResource[item] }}</div>
 
           <div style="margin-top: 12px;">
-            <strong>Migration Progress</strong>
+            <strong>{{ $t('label.migration.progress') }}</strong>
             <a-progress
               :percent="Math.round(dataResource.migrationprogress.percent || 0)"
               :status="'active'"
@@ -61,23 +61,23 @@
 
             <div>
               {{ $bytesToHumanReadableSize(dataResource.migrationprogress.dataprocessed || 0) }}
-              of
+              {{ $t('label.of') }}
               {{ $bytesToHumanReadableSize(dataResource.migrationprogress.datatotal || 0) }}
-              transferred
+              {{ $t('label.transferred') }}
               </div>
 
-              <div v-if="dataResource.migrationprogress.remainingtime != null">
-                Estimated time remaining:
+              <div v-if="dataResource.migrationprogress.remainingtime > 0">
+                {{ $t('label.estimated.time.remaining') }}
                 {{ formatMigrationDuration(dataResource.migrationprogress.remainingtime) }}
               </div>
 
               <div v-if="dataResource.migrationprogress.elapsedtime > 0">
-                Average transfer speed:
+                {{ $t('label.average.transfer.speed') }}
                 {{ formatMigrationSpeed(dataResource.migrationprogress.dataprocessed, dataResource.migrationprogress.elapsedtime) }}
               </div>
 
               <div v-if="dataResource.migrationprogress.memorytotal > 0" style="margin-top: 10px;">
-                <strong>Memory Transfer</strong>
+                <strong>{{ $t('label.memory.transfer') }}</strong>
                 <a-progress
                   :percent="migrationPercent(dataResource.migrationprogress.memoryprocessed, dataResource.migrationprogress.memorytotal)"
                   size="small"
@@ -85,7 +85,7 @@
               </div>
 
               <div v-if="dataResource.migrationprogress.disktotal > 0" style="margin-top: 10px;">
-                <strong>Disk Transfer</strong>
+                <strong>{{ $t('label.disk.transfer') }}</strong>
                 <a-progress
                   :percent="migrationPercent(dataResource.migrationprogress.diskprocessed, dataResource.migrationprogress.disktotal)"
                   size="small"

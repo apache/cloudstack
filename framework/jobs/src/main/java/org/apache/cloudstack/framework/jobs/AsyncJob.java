@@ -24,7 +24,7 @@ import org.apache.cloudstack.jobs.JobInfo;
 public interface AsyncJob extends JobInfo {
 
     public enum JournalType {
-        SUCCESS, FAILURE
+        SUCCESS, FAILURE, MIGRATION_PROGRESS
     };
 
     public static interface Topics {

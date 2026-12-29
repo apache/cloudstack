@@ -537,6 +537,23 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
 
     @Override
     @DB
+    public String getJobJournalObject(long jobId, AsyncJob.JournalType journalType) {
+        List<AsyncJobJournalVO> journals = _journalDao.getJobJournal(jobId);
+
+        AsyncJobJournalVO latestJournal = null;
+
+        for (AsyncJobJournalVO journal : journals) {
+            if (journal.getJournalType() == journalType
+                    && (latestJournal == null || journal.getId() > latestJournal.getId())) {
+                latestJournal = journal;
+            }
+        }
+
+        return latestJournal != null ? latestJournal.getJournalObjJsonString() : null;
+    }
+
+    @Override
+    @DB
     public void joinJob(long jobId, long joinJobId) {
         _joinMapDao.joinJob(jobId, joinJobId, getMsid(), 0, 0, null, null, null);
     }

@@ -21,6 +21,7 @@ package org.apache.cloudstack.storage.command;
 public class CommandResult {
     private boolean success;
     private String result;
+    private String migrationProgress;
 
     public CommandResult() {
         this.success = true;
@@ -48,5 +49,13 @@ public class CommandResult {
         if (result != null) {
             this.success = false;
         }
+    }
+
+    public String getMigrationProgress() {
+        return migrationProgress;
+    }
+
+    public void setMigrationProgress(String migrationProgress) {
+        this.migrationProgress = migrationProgress;
     }
 }

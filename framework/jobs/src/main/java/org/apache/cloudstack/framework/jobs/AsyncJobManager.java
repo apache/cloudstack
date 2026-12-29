@@ -67,6 +67,7 @@ public interface AsyncJobManager extends Manager {
     void updateAsyncJobAttachment(long jobId, String instanceType, Long instanceId);
     void logJobJournal(long jobId, AsyncJob.JournalType journalType, String
             journalText, String journalObjJson);
+    String getJobJournalObject(long jobId, AsyncJob.JournalType journalType);
 
     /**
      * A running thread inside management server can have a 1:1 linked pseudo job.

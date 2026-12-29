@@ -273,28 +273,32 @@ export default {
   },
   methods: {
     updateMigrationProgressPolling () {
-      if (this.resource && this.resource.state === 'Migrating') {
-      if (this.migrationProgressTimer) {
-        return
-      }
-
-      this.migrationProgressTimer = setInterval(() => {
-        if (this.resource && this.resource.state === 'Migrating') {
-          this.parentFetchData()
-        } else {
-          this.stopMigrationProgressPolling()
+      if (this.resource &&
+          this.resource.state === 'Migrating' &&
+          this.resource.migrationprogress) {
+        if (this.migrationProgressTimer) {
+          return
         }
-      }, 2000)
-    } else {
-      this.stopMigrationProgressPolling()
-    }
-  },
-  stopMigrationProgressPolling () {
-    if (this.migrationProgressTimer) {
-      clearInterval(this.migrationProgressTimer)
-      this.migrationProgressTimer = null
-    }
-  },
+
+        this.migrationProgressTimer = setInterval(() => {
+          if (this.resource &&
+              this.resource.state === 'Migrating' &&
+              this.resource.migrationprogress) {
+            this.parentFetchData()
+          } else {
+            this.stopMigrationProgressPolling()
+          }
+        }, 2000)
+      } else {
+        this.stopMigrationProgressPolling()
+      }
+    },
+    stopMigrationProgressPolling () {
+      if (this.migrationProgressTimer) {
+        clearInterval(this.migrationProgressTimer)
+        this.migrationProgressTimer = null
+      }
+    },
     slotLabel (deviceseq) {
       // 3 -> hdc, 4 -> hdd, ... matches LibvirtVMDef.getDevLabel for the IDE bus on KVM.
       if (typeof deviceseq !== 'number') return ''

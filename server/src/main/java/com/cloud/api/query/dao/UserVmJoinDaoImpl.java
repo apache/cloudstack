@@ -50,6 +50,9 @@ import org.apache.cloudstack.api.response.VnfNicResponse;
 import org.apache.cloudstack.backup.dao.BackupOfferingDao;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.extension.ExtensionHelper;
+import org.apache.cloudstack.framework.jobs.AsyncJob;
+import org.apache.cloudstack.framework.jobs.dao.AsyncJobJournalDao;
+import org.apache.cloudstack.framework.jobs.impl.AsyncJobJournalVO;
 import org.apache.cloudstack.framework.jobs.dao.VmWorkJobDao;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.query.QueryService;
@@ -160,6 +163,8 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
     private BackupOfferingDao backupOfferingDao;
     @Inject
     private VmWorkJobDao vmWorkJobDao;
+    @Inject
+    private AsyncJobJournalDao asyncJobJournalDao;
 
     private final SearchBuilder<UserVmJoinVO> VmDetailSearch;
     private final SearchBuilder<UserVmJoinVO> activeVmByIsoSearch;
@@ -221,11 +226,28 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
         }
 
         VmWorkJobVO job = vmWorkJobDao.findPendingWorkJob(VirtualMachine.Type.User, userVm.getId());
-        if (job == null || job.getResult() == null) {
+        if (job == null) {
             return;
         }
 
-        Object result = JobSerializerHelper.fromSerializedString(job.getResult());
+        List<AsyncJobJournalVO> journals = asyncJobJournalDao.getJobJournal(job.getId());
+        AsyncJobJournalVO latestProgressJournal = null;
+
+        for (AsyncJobJournalVO journal : journals) {
+            if (journal.getJournalType() == AsyncJob.JournalType.MIGRATION_PROGRESS
+                    && (latestProgressJournal == null
+                    || journal.getId() > latestProgressJournal.getId())) {
+                latestProgressJournal = journal;
+            }
+        }
+
+        if (latestProgressJournal == null || latestProgressJournal.getJournalObjJsonString() == null) {
+            return;
+        }
+
+        Object result = JobSerializerHelper.fromSerializedString(
+                latestProgressJournal.getJournalObjJsonString());
+
         if (!(result instanceof VmMigrationProgress)) {
             return;
         }
@@ -249,10 +271,10 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
         migrationResponse.setRemainingTime(progress.getRemainingTime());
 
         long dataTotal = progress.getDataTotal();
-        long dataProcessed = progress.getDataProcessed();
+        long dataRemaining = progress.getDataRemaining();
 
         double percent = dataTotal > 0
-                ? 100.0 * dataProcessed / dataTotal : 0.0;
+                ? 100.0 * (dataTotal - dataRemaining) / dataTotal : 0.0;
 
         migrationResponse.setPercent(Math.min(100.0, Math.max(0.0, percent)));
 

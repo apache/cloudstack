@@ -35,6 +35,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
@@ -54,6 +55,7 @@ import javax.persistence.EntityExistsException;
 import com.cloud.agent.api.GetVmMigrationProgressCommand;
 import com.cloud.agent.api.GetVmMigrationProgressAnswer;
 import com.cloud.agent.api.PostMigrationCommand;
+import com.cloud.agent.api.MigrateAnswer;
 import com.cloud.agent.api.VmMigrationProgress;
 import com.cloud.storage.clvm.ClvmPoolManager;
 import com.cloud.hypervisor.KVMGuru;
@@ -3272,7 +3274,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             final VirtualMachine vm = _vmDao.findByUuid(vmUuid);
             VmWorkJobVO placeHolder = createPlaceHolderWork(vm.getId());
             try {
-                orchestrateMigrate(vmUuid, srcHostId, dest);
+                orchestrateMigrate(vmUuid, srcHostId, dest,
+                        jobContext.getJob() != null ? jobContext.getJob().getId() : null);
             } finally {
                 if (placeHolder != null) {
                     _workJobDao.expunge(placeHolder.getId());
@@ -3294,9 +3297,14 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             }
 
             try {
-                String result = outcome.getJob().getResult();
+                String result = _jobMgr.getJobJournalObject(
+                        outcome.getJob().getId(),
+                        org.apache.cloudstack.framework.jobs.AsyncJob.JournalType.MIGRATION_PROGRESS
+                );
+
                 if (result != null) {
                     Object progressObject = JobSerializerHelper.fromSerializedString(result);
+
                     if (progressObject instanceof VmMigrationProgress) {
                         VmMigrationProgress progress = (VmMigrationProgress) progressObject;
 
@@ -3323,7 +3331,11 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
         try {
             org.apache.cloudstack.framework.jobs.AsyncJob job = outcome.getJob();
-            String result = job != null ? job.getResult() : null;
+            String result = job != null
+                    ? _jobMgr.getJobJournalObject(
+                            job.getId(),
+                            AsyncJob.JournalType.MIGRATION_PROGRESS)
+                    : null;
 
             if (result != null) {
                 Object progressObject = JobSerializerHelper.fromSerializedString(result);
@@ -3365,7 +3377,13 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
             String message = cause.getMessage();
             if (message != null) {
-                String normalizedMessage = message.toLowerCase();
+                String normalizedMessage = message.toLowerCase(Locale.ROOT);
+
+                if (normalizedMessage.contains("time out")
+                        || normalizedMessage.contains("timeout")) {
+                    return "timeout";
+                }
+
                 if (normalizedMessage.contains("not converg")
                         || normalizedMessage.contains("non-converg")
                         || normalizedMessage.contains("convergence")) {
@@ -3526,8 +3544,33 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         try {
             final MigrateCommand mc = buildMigrateCommand(vm, to, dest, pfma, dpdkInterfaceMapping);
 
+            ScheduledFuture<?> migrationProgressTask = null;
+
+            if (HypervisorType.KVM.equals(vm.getHypervisorType()) && progressJobId != null) {
+                migrationProgressTask = _migrationProgressExecutor.scheduleWithFixedDelay(
+                        () -> updateMigrationProgress(progressJobId, srcHostId, vm.getInstanceName()),
+                        0,
+                        2,
+                        TimeUnit.SECONDS
+                );
+            }
+
             try {
                 final Answer ma = _agentMgr.send(vm.getLastHostId(), mc);
+
+                if (ma instanceof MigrateAnswer && progressJobId != null) {
+                    VmMigrationProgress finalProgress = ((MigrateAnswer) ma).getMigrationProgress();
+
+                    if (finalProgress != null) {
+                        _jobMgr.logJobJournal(
+                                progressJobId,
+                                AsyncJob.JournalType.MIGRATION_PROGRESS,
+                                "Final VM migration progress",
+                                JobSerializerHelper.toSerializedString(finalProgress)
+                        );
+                    }
+                }
+
                 if (ma == null || !ma.getResult()) {
                     final String details = ma != null ? ma.getDetails() : "null answer returned";
                     String msg = String.format("Migration command failed for VM %s on source host id=%s to destination host %s: %s",
@@ -3568,6 +3611,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
                         throw new AgentUnavailableException("Operation cancelled on migrating " + vm, dstHostId);
                     }
+                }
+            } finally {
+                if (migrationProgressTask != null) {
+                    migrationProgressTask.cancel(true);
                 }
             }
 
@@ -3648,9 +3695,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                         ((GetVmMigrationProgressAnswer) answer).getProgress();
 
                 if (progress != null) {
-                    _jobMgr.updateAsyncJobStatus(
+                    _jobMgr.logJobJournal(
                             jobId,
-                            JobInfo.Status.IN_PROGRESS.ordinal(),
+                            AsyncJob.JournalType.MIGRATION_PROGRESS,
+                            "VM migration progress update",
                             JobSerializerHelper.toSerializedString(progress)
                     );
                 }
@@ -4013,7 +4061,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             final VirtualMachine vm = _vmDao.findByUuid(vmUuid);
             VmWorkJobVO placeHolder = createPlaceHolderWork(vm.getId());
             try {
-                orchestrateMigrateWithStorage(vmUuid, srcHostId, destHostId, volumeToPool);
+                Long progressJobId = jobContext != null && jobContext.getJob() != null
+                        ? jobContext.getJob().getId() : null;
+                orchestrateMigrateWithStorage(vmUuid, srcHostId, destHostId, volumeToPool, progressJobId);
             } finally {
                 if (placeHolder != null) {
                     _workJobDao.expunge(placeHolder.getId());
@@ -4032,7 +4082,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         }
     }
 
-    private void orchestrateMigrateWithStorage(final String vmUuid, final long srcHostId, final long destHostId, final Map<Long, Long> volumeToPool) throws ResourceUnavailableException, ConcurrentOperationException {
+    private void orchestrateMigrateWithStorage(final String vmUuid, final long srcHostId, final long destHostId, final Map<Long, Long> volumeToPool, final Long progressJobId) throws ResourceUnavailableException, ConcurrentOperationException {
 
         final VMInstanceVO vm = _vmDao.findByUuid(vmUuid);
 
@@ -4117,7 +4167,46 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 }
             }
 
-            volumeMgr.migrateVolumes(vm, to, srcHost, destHost, volumeToPoolMap);
+            ScheduledFuture<?> migrationProgressTask = null;
+
+            if (HypervisorType.KVM.equals(vm.getHypervisorType()) && progressJobId != null) {
+                migrationProgressTask = _migrationProgressExecutor.scheduleWithFixedDelay(
+                        () -> updateMigrationProgress(progressJobId, srcHostId, vm.getInstanceName()),
+                        0,
+                        2,
+                        TimeUnit.SECONDS
+                );
+            }
+
+            try {
+                org.apache.cloudstack.storage.command.CommandResult migrationResult =
+                        volumeMgr.migrateVolumes(vm, to, srcHost, destHost, volumeToPoolMap);
+
+                if (progressJobId != null && migrationResult != null
+                        && migrationResult.getMigrationProgress() != null) {
+                    VmMigrationProgress finalProgress = new Gson().fromJson(
+                            migrationResult.getMigrationProgress(), VmMigrationProgress.class);
+
+                    if (finalProgress != null) {
+                        _jobMgr.logJobJournal(
+                                progressJobId,
+                                AsyncJob.JournalType.MIGRATION_PROGRESS,
+                                "Final VM migration progress",
+                                JobSerializerHelper.toSerializedString(finalProgress)
+                        );
+                    }
+                }
+
+                if (migrationResult == null || migrationResult.isFailed()) {
+                    String reason = migrationResult != null ? migrationResult.getResult() : "no result returned";
+                    throw new CloudRuntimeException(String.format(
+                            "Failed to migrate VM [%s] along with its volumes due to [%s].", vm, reason));
+                }
+            } finally {
+                if (migrationProgressTask != null) {
+                    migrationProgressTask.cancel(true);
+                }
+            }
 
             moveVmOutofMigratingStateOnSuccess(vm, destHost.getId(), work);
 
@@ -5254,7 +5343,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             final VirtualMachine vm = _vmDao.findByUuid(vmUuid);
             VmWorkJobVO placeHolder = createPlaceHolderWork(vm.getId());
             try {
-                orchestrateMigrateForScale(vmUuid, srcHostId, dest, oldSvcOfferingId);
+                orchestrateMigrateForScale(vmUuid, srcHostId, dest, oldSvcOfferingId,
+                        jobContext != null && jobContext.getJob() != null ? jobContext.getJob().getId() : null);
             } finally {
                 if (placeHolder != null) {
                     _workJobDao.expunge(placeHolder.getId());
@@ -5273,7 +5363,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         }
     }
 
-    private void orchestrateMigrateForScale(final String vmUuid, final long srcHostId, final DeployDestination dest, final Long oldSvcOfferingId)
+    private void orchestrateMigrateForScale(final String vmUuid, final long srcHostId, final DeployDestination dest, final Long oldSvcOfferingId, final Long progressJobId)
             throws ResourceUnavailableException, ConcurrentOperationException {
 
         VMInstanceVO vm = _vmDao.findByUuid(vmUuid);
@@ -5376,8 +5466,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             ScheduledFuture<?> migrationProgressTask = null;
 
             if (HypervisorType.KVM.equals(vm.getHypervisorType()) && progressJobId != null) {
+                final String vmInstanceName = vm.getInstanceName();
                 migrationProgressTask = _migrationProgressExecutor.scheduleWithFixedDelay(
-                        () -> updateMigrationProgress(progressJobId, srcHostId, vm.getInstanceName()),
+                        () -> updateMigrationProgress(progressJobId, srcHostId, vmInstanceName),
                         0,
                         2,
                         TimeUnit.SECONDS
@@ -5386,6 +5477,20 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
             try {
                 final Answer ma = _agentMgr.send(vm.getLastHostId(), mc);
+
+                if (ma instanceof MigrateAnswer && progressJobId != null) {
+                    VmMigrationProgress finalProgress = ((MigrateAnswer) ma).getMigrationProgress();
+
+                    if (finalProgress != null) {
+                        _jobMgr.logJobJournal(
+                                progressJobId,
+                                AsyncJob.JournalType.MIGRATION_PROGRESS,
+                                "Final VM migration progress",
+                                JobSerializerHelper.toSerializedString(finalProgress)
+                        );
+                    }
+                }
+
                 if (ma == null || !ma.getResult()) {
                     throw Exceptions.cloudRuntimeException("vm.scale.migrate.failed", Map.of("instance", vm, "error", (ma != null ? ma.getDetails() : "null answer returned")));
                 }
@@ -6551,15 +6656,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
         orchestrateMigrate(vm.getUuid(), work.getSrcHostId(), work.getDeployDestination(), progressJobId);
 
-        String progressResult = null;
-        if (progressJobId != null) {
-            org.apache.cloudstack.framework.jobs.AsyncJob migrationJob = _jobMgr.getAsyncJob(progressJobId);
-            if (migrationJob != null) {
-                progressResult = migrationJob.getResult();
-            }
-        }
-
-        return new Pair<>(JobInfo.Status.SUCCEEDED, progressResult);
+        return new Pair<>(JobInfo.Status.SUCCEEDED, null);
     }
 
     @ReflectionUse
@@ -6579,20 +6676,28 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     @ReflectionUse
     private Pair<JobInfo.Status, String> orchestrateMigrateWithStorage(final VmWorkMigrateWithStorage work) throws Exception {
         VMInstanceVO vm = findVmById(work.getVmId());
+        final AsyncJobExecutionContext jobContext = AsyncJobExecutionContext.getCurrentExecutionContext();
+        final Long progressJobId = jobContext != null && jobContext.getJob() != null
+                ? jobContext.getJob().getId() : null;
         orchestrateMigrateWithStorage(vm.getUuid(),
                 work.getSrcHostId(),
                 work.getDestHostId(),
-                work.getVolumeToPool());
+                work.getVolumeToPool(),
+                progressJobId);
         return new Pair<>(JobInfo.Status.SUCCEEDED, null);
     }
 
     @ReflectionUse
     private Pair<JobInfo.Status, String> orchestrateMigrateForScale(final VmWorkMigrateForScale work) throws Exception {
         VMInstanceVO vm = findVmById(work.getVmId());
+        final AsyncJobExecutionContext jobContext = AsyncJobExecutionContext.getCurrentExecutionContext();
+        final Long progressJobId = jobContext != null && jobContext.getJob() != null
+                ? jobContext.getJob().getId() : null;
         orchestrateMigrateForScale(vm.getUuid(),
                 work.getSrcHostId(),
                 work.getDeployDestination(),
-                work.getNewServiceOfferringId());
+                work.getNewServiceOfferringId(),
+                progressJobId);
         return new Pair<>(JobInfo.Status.SUCCEEDED, null);
     }
 

@@ -21,13 +21,23 @@ package com.cloud.agent.api;
 
 public class MigrateAnswer extends Answer {
     Integer vncPort = null;
-
+    private VmMigrationProgress migrationProgress;
     protected MigrateAnswer() {
     }
 
     public MigrateAnswer(MigrateCommand cmd, boolean result, String detail, Integer vncPort) {
+        this(cmd, result, detail, vncPort, null);
+    }
+
+    public MigrateAnswer(MigrateCommand cmd, boolean result, String detail, Integer vncPort,
+                         VmMigrationProgress migrationProgress) {
         super(cmd, result, detail);
         this.vncPort = vncPort;
+        this.migrationProgress = migrationProgress;
+    }
+
+    public VmMigrationProgress getMigrationProgress() {
+        return migrationProgress;
     }
 
     public Integer getVncPort() {
