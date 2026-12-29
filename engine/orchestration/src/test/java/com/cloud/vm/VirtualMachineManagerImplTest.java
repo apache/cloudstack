@@ -62,9 +62,11 @@ import com.cloud.network.Network;
 import com.cloud.network.NetworkModel;
 import com.cloud.resource.ResourceManager;
 import org.apache.cloudstack.api.ApiConstants;
+import org.apache.cloudstack.ca.CAManager;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.engine.subsystem.api.storage.StoragePoolAllocator;
+import org.apache.cloudstack.framework.ca.Certificate;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
 import org.apache.cloudstack.framework.config.ConfigKey;
@@ -182,8 +184,13 @@ public class VirtualMachineManagerImplTest {
     @Spy
     @InjectMocks
     private VirtualMachineManagerImpl virtualMachineManagerImpl = new VirtualMachineManagerImpl();
+    private static final Map<String, String> SYSTEM_VM_ACCESS_DETAILS = Map.of(NetworkElementCommand.ROUTER_IP, "169.254.3.4");
     @Mock
     private AgentManager agentManagerMock;
+    @Mock
+    private CAManager caManagerMock;
+    @Mock
+    private Certificate certificateMock;
     @Mock
     private VMInstanceDao vmInstanceDaoMock;
     @Mock
@@ -1384,6 +1391,73 @@ public class VirtualMachineManagerImplTest {
         virtualMachineManagerImpl.updateVmMetadataManufacturerAndProduct(to, pair.second());
         Assert.assertEquals(manufacturer, to.getMetadataManufacturer());
         Assert.assertEquals(product, to.getMetadataProductName());
+    }
+
+    private Host stubCertificateIssuing() throws Exception {
+        when(caManagerMock.issueCertificate(any(), any(), any(), any(), any())).thenReturn(certificateMock);
+        return mock(Host.class);
+    }
+
+    @Test
+    public void provisionSystemVmCertificateDeploysOnce() throws Exception {
+        Host vmHost = stubCertificateIssuing();
+        when(caManagerMock.deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS)).thenReturn(true);
+
+        virtualMachineManagerImpl.provisionSystemVmCertificate(vmInstanceMock, vmHost, SYSTEM_VM_ACCESS_DETAILS, SYSTEM_VM_ACCESS_DETAILS);
+
+        Mockito.verify(caManagerMock, times(1)).deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS);
+    }
+
+    @Test
+    public void provisionSystemVmCertificateRetriesFailedDeployment() throws Exception {
+        Host vmHost = stubCertificateIssuing();
+        when(caManagerMock.deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS)).thenReturn(false, true);
+
+        virtualMachineManagerImpl.provisionSystemVmCertificate(vmInstanceMock, vmHost, SYSTEM_VM_ACCESS_DETAILS, SYSTEM_VM_ACCESS_DETAILS);
+
+        Mockito.verify(caManagerMock, times(2)).issueCertificate(any(), any(), any(), any(), any());
+        Mockito.verify(caManagerMock, times(2)).deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS);
+    }
+
+    @Test
+    public void provisionSystemVmCertificateRetriesAfterException() throws Exception {
+        Host vmHost = stubCertificateIssuing();
+        when(caManagerMock.deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS))
+                .thenThrow(new AgentUnavailableException("agent not ready", 1L)).thenReturn(true);
+
+        virtualMachineManagerImpl.provisionSystemVmCertificate(vmInstanceMock, vmHost, SYSTEM_VM_ACCESS_DETAILS, SYSTEM_VM_ACCESS_DETAILS);
+
+        Mockito.verify(caManagerMock, times(2)).deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS);
+    }
+
+    @Test
+    public void provisionSystemVmCertificateRetriesAfterCertificateIssuingException() throws Exception {
+        Host vmHost = mock(Host.class);
+
+        when(caManagerMock.issueCertificate(any(), any(), any(), any(), any()))
+                .thenThrow(new RuntimeException("Certificate issuing failed"))
+                .thenReturn(certificateMock);
+
+        when(caManagerMock.deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS))
+                .thenReturn(true);
+
+        virtualMachineManagerImpl.provisionSystemVmCertificate(
+                vmInstanceMock, vmHost, SYSTEM_VM_ACCESS_DETAILS, SYSTEM_VM_ACCESS_DETAILS);
+
+        Mockito.verify(caManagerMock, times(2)).issueCertificate(any(), any(), any(), any(), any());
+        Mockito.verify(caManagerMock, times(1)).deployCertificate(
+                vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS);
+    }
+
+    @Test
+    public void provisionSystemVmCertificateFailsAfterThreeFailedDeployments() throws Exception {
+        Host vmHost = stubCertificateIssuing();
+        when(caManagerMock.deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS)).thenReturn(false);
+
+        Assert.assertThrows(CloudRuntimeException.class, () ->
+                virtualMachineManagerImpl.provisionSystemVmCertificate(vmInstanceMock, vmHost, SYSTEM_VM_ACCESS_DETAILS, SYSTEM_VM_ACCESS_DETAILS));
+
+        Mockito.verify(caManagerMock, times(3)).deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS);
     }
 
     @Test
