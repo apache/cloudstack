@@ -339,9 +339,9 @@
                   <a-select-option
                     v-for="(opt, optIndex) in currentAction.mapping[field.name].options"
                     :key="optIndex"
-                    :label="opt"
+                    :label="opt.description ? $t(opt.description) : opt"
                   >
-                    {{ opt }}
+                    {{ opt.description ? $t(opt.description) : opt }}
                   </a-select-option>
                 </a-select>
                 <a-select
@@ -899,6 +899,9 @@ export default {
         return this.$route.query.filter
       }
       const routeName = this.$route.name
+      if (routeName === 'jobs') {
+        return 'pending'
+      }
       if ((this.projectView && routeName === 'vm') || (['Admin', 'DomainAdmin'].includes(this.$store.getters.userInfo.roletype) && ['vm', 'iso', 'template', 'pod', 'cluster', 'host', 'systemvm', 'router', 'storagepool'].includes(routeName)) || ['account', 'guestnetwork', 'guestvlans', 'oauthsetting', 'guestos', 'guestoshypervisormapping', 'kubernetes', 'asnumbers', 'networkoffering', 'extension'].includes(routeName)) {
         return 'all'
       }
@@ -997,6 +1000,18 @@ export default {
       delete params.q
       delete params.filter
       delete params.irefresh
+      if (this.$route.name === 'jobs') {
+        const filter = this.$route.query.filter
+        const jobStatus = { succeeded: '1', failed: '2', cancelled: '3', all: '0,1,2,3' }[filter]
+        if (jobStatus) {
+          params.jobstatus = jobStatus
+        } else {
+          delete params.duration
+          if (filter === 'cancelling') {
+            params.cancelrequested = true
+          }
+        }
+      }
 
       this.searchFilters = this.$route && this.$route.meta && this.$route.meta.searchFilters
       this.filters = this.$route && this.$route.meta && this.$route.meta.filters
@@ -1011,7 +1026,7 @@ export default {
       this.projectView = Boolean(store.getters.project && store.getters.project.id)
       this.hasProjectId = ['vm', 'vmgroup', 'ssh', 'affinitygroup', 'userdata', 'volume', 'snapshot', 'buckets', 'vmsnapshot', 'guestnetwork',
         'vpc', 'securitygroups', 'publicip', 'vpncustomergateway', 'template', 'iso', 'event', 'kubernetes', 'sharedfs',
-        'autoscalevmgroup', 'vnfapp', 'webhook', 'kmskey', 'hsmprofile'].includes(this.$route.name)
+        'autoscalevmgroup', 'vnfapp', 'webhook', 'kmskey', 'hsmprofile', 'resourcealerts'].includes(this.$route.name)
 
       if (this.dataView && !refreshed) {
         this.resource = {}
@@ -1298,7 +1313,7 @@ export default {
           this.$emit('change-resource', this.resource)
         }
       }).catch(error => {
-        if (!error || !error.message) {
+        if (!error || !error.message || sourceToken.isCancel(error)) {
           console.log('API request likely got cancelled due to route change:', this.apiName)
           return
         }
@@ -1623,6 +1638,7 @@ export default {
           title: this.$t(action.label),
           description: resourceName,
           name: resourceName,
+          showSuccessMessage: action.showSuccessMessage !== false,
           successMethod: result => {
             if (this.selectedItems.length > 0) {
               eventBus.emit('update-resource-state', { selectedItems: this.selectedItems, resource, state: 'success' })
@@ -1886,7 +1902,8 @@ export default {
               break
             }
             if (action.mapping && key in action.mapping && action.mapping[key].options) {
-              params[key] = action.mapping[key].options[input]
+              const mappedOption = action.mapping[key].options[input]
+              params[key] = (mappedOption && typeof mappedOption === 'object') ? mappedOption.id : mappedOption
               if (['createAffinityGroup'].includes(action.api) && key === 'type') {
                 if (params[key] === 'host anti-affinity (Strict)') {
                   params[key] = 'host anti-affinity'
@@ -2099,6 +2116,10 @@ export default {
           query.isallocated = (filter === 'allocatedonly')
         } else {
           delete query.isallocated
+        }
+      } else if (this.$route.name === 'jobs') {
+        if (filter === 'pending') {
+          delete query.duration
         }
       } else if (this.$route.name === 'event') {
         if (filter === 'archived') {

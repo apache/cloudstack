@@ -30,6 +30,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.SSLContext;
@@ -61,6 +62,7 @@ import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
 import org.apache.http.message.BasicNameValuePair;
 import org.apache.http.ssl.SSLContextBuilder;
+import org.apache.http.util.EntityUtils;
 
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -78,6 +80,9 @@ public class FlashArrayAdapter implements ProviderAdapter {
 
     public static final String HOSTGROUP = "hostgroup";
     public static final String STORAGE_POD = "pod";
+    public static final String TRANSPORT = "transport";
+    public static final String TRANSPORT_FC = "fc";
+    public static final String TRANSPORT_NVME_TCP = "nvme-tcp";
     public static final String KEY_TTL = "keyttl";
     public static final String CONNECT_TIMEOUT_MS = "connectTimeoutMs";
     public static final String POST_COPY_WAIT_MS = "postCopyWaitMs";
@@ -90,6 +95,9 @@ public class FlashArrayAdapter implements ProviderAdapter {
     private static final String API_LOGIN_VERSION_DEFAULT = "1.19";
     private static final String API_VERSION_DEFAULT = "2.23";
 
+    /** A FlashArray NVMe namespace EUI-128 is exactly 32 hexadecimal characters. */
+    private static final Pattern EUI128_PATTERN = Pattern.compile("[0-9a-fA-F]{32}");
+
     // URLs for which the legacy-auth deprecation WARN has already been emitted,
     // so we don't spam the logs once per refresh per pool while it's still configured.
     private static final Set<String> WARNED_LEGACY_URLS = ConcurrentHashMap.newKeySet();
@@ -99,7 +107,7 @@ public class FlashArrayAdapter implements ProviderAdapter {
     public String hostgroup = null;
     private static final DateTimeFormatter DELETION_TIMESTAMP_FORMAT =
             DateTimeFormatter.ofPattern("yyyyMMddHHmmss").withZone(ZoneOffset.UTC);
-
+    private AddressType volumeAddressType = AddressType.FIBERWWN;
     private String username;
     private String password;
     private String accessToken;
@@ -133,13 +141,14 @@ public class FlashArrayAdapter implements ProviderAdapter {
                 request, new TypeReference<FlashArrayList<FlashArrayVolume>>() {
                 });
 
-        return (ProviderVolume) getFlashArrayItem(list);
+        return withAddressType((FlashArrayVolume) getFlashArrayItem(list));
     }
 
     /**
-     * Volumes must be added to a host set to be visable to the hosts.
-     * the Hostset should contain all the hosts that are membrers of the zone or
-     * cluster (depending on Cloudstack Storage Pool configuration)
+     * Connect the volume to the host that was granted access. The storage framework
+     * grants and revokes access one host at a time, so each host is given its own
+     * connection: a host-group scoped connection is shared by every member host and
+     * therefore cannot express the removal of a single host's access.
      */
     @Override
     public String attach(ProviderAdapterContext context, ProviderAdapterDataObject dataObject, String hostname) {
@@ -153,21 +162,30 @@ public class FlashArrayAdapter implements ProviderAdapter {
         try {
             FlashArrayList<FlashArrayConnection> list = null;
             FlashArrayHost host = getHost(hostname);
-            if (host != null) {
-                list = POST("/connections?host_names=" + host.getName() + "&volume_names=" + volumeName, null,
-                    new TypeReference<FlashArrayList<FlashArrayConnection>>() {
-                });
+            if (host == null) {
+                throw new RuntimeException("Host [" + hostname + "] not found in FlashArray at [" + url
+                        + "]. The host object on the array must have the same name as the CloudStack host");
             }
+            list = POST("/connections?host_names=" + host.getName() + "&volume_names=" + volumeName, null,
+                new TypeReference<FlashArrayList<FlashArrayConnection>>() {
+            });
 
             if (list == null || list.getItems() == null || list.getItems().size() == 0) {
-                throw new RuntimeException("Volume attach did not return lun information");
+                throw new RuntimeException("Volume attach did not return connection information "
+                        + "(expected lun for Fibre Channel or nsid for NVMe-TCP)");
             }
 
             FlashArrayConnection connection = (FlashArrayConnection) this.getFlashArrayItem(list);
+            if (AddressType.NVMETCP.equals(volumeAddressType)) {
+                // The FlashArray REST API does not return nsid in the connections
+                // payload for NVMe-TCP. The namespace is identified on the host by
+                // EUI-128 (see FlashArrayVolume.getAddress()); the value returned
+                // here is stored by the driver only for informational purposes.
+                return connection.getNsid() != null ? "" + connection.getNsid() : "1";
+            }
             if (connection.getLun() == null) {
                 throw new RuntimeException("Volume attach missing lun field");
             }
-
             return "" + connection.getLun();
 
         } catch (Throwable e) {
@@ -179,15 +197,31 @@ public class FlashArrayAdapter implements ProviderAdapter {
                         });
                 if (list != null && list.getItems() != null) {
                     for (FlashArrayConnection conn : list.getItems()) {
-                        if (conn.getHost() != null && conn.getHost().getName() != null &&
-                            (conn.getHost().getName().equals(hostname) || conn.getHost().getName().equals(hostname.substring(0, hostname.indexOf('.')))) &&
-                            conn.getLun() != null) {
+                        if (AddressType.NVMETCP.equals(volumeAddressType)) {
+                            // Match the host-scoped connection this adapter creates. A
+                            // host-group scoped match is kept only as a fallback, so that
+                            // volumes still carrying a group connection created by an
+                            // earlier release continue to resolve here.
+                            if (conn.getHost() != null && conn.getHost().getName() != null
+                                    && (conn.getHost().getName().equals(hostname)
+                                        || conn.getHost().getName().equals(shortHostName(hostname)))) {
+                                return conn.getNsid() != null ? "" + conn.getNsid() : "1";
+                            }
+                            if (hostgroup != null && conn.getHostGroup() != null
+                                    && conn.getHostGroup().getName() != null
+                                    && conn.getHostGroup().getName().equals(hostgroup)) {
+                                return conn.getNsid() != null ? "" + conn.getNsid() : "1";
+                            }
+                        } else if (conn.getHost() != null && conn.getHost().getName() != null
+                                && (conn.getHost().getName().equals(hostname)
+                                    || conn.getHost().getName().equals(shortHostName(hostname)))
+                                && conn.getLun() != null) {
                             return "" + conn.getLun();
                         }
                     }
-                    throw new RuntimeException("Volume lun is not found in existing connection");
+                    throw new RuntimeException("Volume connection identifier (lun/nsid) not found in existing connection");
                 } else {
-                    throw new RuntimeException("Volume lun is not found in existing connection");
+                    throw new RuntimeException("Volume connection is not found in existing connection list");
                 }
             } else {
                 throw e;
@@ -198,12 +232,10 @@ public class FlashArrayAdapter implements ProviderAdapter {
     @Override
     public void detach(ProviderAdapterContext context, ProviderAdapterDataObject dataObject, String hostname) {
         String volumeName = normalizeName(pod, dataObject.getExternalName());
-        // hostname is always provided by cloudstack, but we will detach from hostgroup
-        // if this pool is configured to use hostgroup for attachments
-        if (hostgroup != null) {
-            DELETE("/connections?host_group_names=" + hostgroup + "&volume_names=" + volumeName);
-        }
-
+        // Only the connection for this host may be removed. A host-group scoped
+        // connection is shared by every member host, so deleting it here would revoke
+        // the volume from all of them -- including the host a live-migrating VM has
+        // just moved to, which pulls the namespace out from under the running guest.
         FlashArrayHost host = getHost(hostname);
         if (host != null) {
             DELETE("/connections?host_names=" + host.getName() + "&volume_names=" + volumeName);
@@ -295,7 +327,7 @@ public class FlashArrayAdapter implements ProviderAdapter {
 
             return volume;
         } catch (Exception e) {
-            // assume any exception is a not found. Flash returns 400's for most errors
+            // assume any exception is a not found. FlashArray returns 400's for most errors
             return null;
         }
     }
@@ -307,14 +339,37 @@ public class FlashArrayAdapter implements ProviderAdapter {
             throw new RuntimeException("Invalid search criteria provided for getVolumeByAddress");
         }
 
-        // only support WWN type addresses at this time.
-        if (!ProviderVolume.AddressType.FIBERWWN.equals(addressType)) {
+        String serial;
+        if (ProviderVolume.AddressType.FIBERWWN.equals(addressType)) {
+            // Strip the NAA prefix (1 char) + Pure OUI to recover the volume serial.
+            serial = address.substring(FlashArrayVolume.PURE_OUI.length() + 1).toUpperCase();
+        } else if (ProviderVolume.AddressType.NVMETCP.equals(addressType)) {
+            // Reverse the EUI-128 layout: serial = eui[2:16] + eui[22:32], after
+            // stripping the optional "eui." prefix that appears in udev paths.
+            String eui = address.startsWith("eui.") ? address.substring(4) : address;
+            if (eui == null || !EUI128_PATTERN.matcher(eui).matches()) {
+                throw new RuntimeException("Invalid NVMe-TCP EUI-128 address ["
+                        + address + "]: expected 32 hexadecimal characters, got "
+                        + (eui == null ? "null" : String.valueOf(eui.length())));
+            }
+            // Validate the FlashArray EUI-128 layout before deriving a serial from it, so a
+            // malformed or tampered address cannot be mapped onto an unintended volume:
+            //   00 + serial[0:14] + <Pure OUI> + serial[14:24]
+            if (!eui.startsWith("00")) {
+                throw new RuntimeException("Invalid NVMe-TCP EUI-128 address [" + address
+                        + "]: expected a \"00\" prefix for a FlashArray namespace");
+            }
+            if (!eui.regionMatches(true, 16, FlashArrayVolume.PURE_OUI_EUI, 0,
+                    FlashArrayVolume.PURE_OUI_EUI.length())) {
+                throw new RuntimeException("Invalid NVMe-TCP EUI-128 address [" + address
+                        + "]: expected the Pure Storage OUI [" + FlashArrayVolume.PURE_OUI_EUI
+                        + "] at offset 16");
+            }
+            serial = (eui.substring(2, 16) + eui.substring(22)).toUpperCase();
+        } else {
             throw new RuntimeException(
                     "Invalid volume address type [" + addressType + "] requested for volume search");
         }
-
-        // convert WWN to serial to search on. strip out WWN type # + Flash OUI value
-        String serial = address.substring(FlashArrayVolume.PURE_OUI.length() + 1).toUpperCase();
         String query = "serial='" + serial + "'";
 
         FlashArrayVolume volume = null;
@@ -328,14 +383,14 @@ public class FlashArrayAdapter implements ProviderAdapter {
                 return null;
             }
 
-            volume = (FlashArrayVolume) this.getFlashArrayItem(list);
+            volume = withAddressType((FlashArrayVolume) this.getFlashArrayItem(list));
             if (volume != null && volume.getAddress() == null) {
                 return null;
             }
 
             return volume;
         } catch (Exception e) {
-            // assume any exception is a not found. Flash returns 400's for most errors
+            // assume any exception is a not found. FlashArray returns 400's for most errors
             return null;
         }
     }
@@ -365,8 +420,11 @@ public class FlashArrayAdapter implements ProviderAdapter {
                 "/volume-snapshots?source_names=" + sourceDataObject.getExternalName(), null,
                 new TypeReference<FlashArrayList<FlashArrayVolume>>() {
                 });
-
-        return (FlashArrayVolume) getFlashArrayItem(list);
+        // Stamp the pool's volume address type so ProviderSnapshot.getAddress()
+        // emits an NVMe EUI-128 on NVMe-TCP pools. Without this, the adaptive
+        // driver persists the snapshot with an FC-style WWN and subsequent
+        // revert/list operations cannot locate the namespace.
+        return withAddressType((FlashArrayVolume) getFlashArrayItem(list));
     }
 
     /**
@@ -392,7 +450,7 @@ public class FlashArrayAdapter implements ProviderAdapter {
         String origVolumeName = snapshot.getSource().getName();
 
         // now "create" a new volume with the snapshot volume as its source (basically a
-        // Flash array copy)
+        // FlashArray copy)
         // and overwrite to true (volume already exists, we are recreating it)
         FlashArrayVolume input = new FlashArrayVolume();
         input.setExternalName(origVolumeName);
@@ -409,7 +467,12 @@ public class FlashArrayAdapter implements ProviderAdapter {
                 "/volume-snapshots?names=" + dataObject.getExternalName(),
                 new TypeReference<FlashArrayList<FlashArrayVolume>>() {
                 });
-        return (FlashArrayVolume) getFlashArrayItem(list);
+        // Stamp the pool's volume address type so ProviderSnapshot.getAddress()
+        // emits an NVMe EUI-128 on NVMe-TCP pools instead of the FIBERWWN
+        // default. Without this, the adaptive driver persists the snapshot
+        // path with an FC-style WWN and revert/list fails to locate the
+        // namespace on the host.
+        return withAddressType((FlashArrayVolume) getFlashArrayItem(list));
     }
 
     @Override
@@ -437,10 +500,7 @@ public class FlashArrayAdapter implements ProviderAdapter {
         if (sourceDataObject.getType().equals(ProviderAdapterDataObject.Type.SNAPSHOT)) {
             currentVol = getSnapshot(sourceDataObject.getExternalName());
         } else {
-            currentVol = (FlashArrayVolume) this
-                    .getFlashArrayItem(GET("/volumes?names=" + sourceDataObject.getExternalName(),
-                            new TypeReference<FlashArrayList<FlashArrayVolume>>() {
-                            }));
+            currentVol = getVolume(sourceDataObject.getExternalName());
         }
 
         if (currentVol == null) {
@@ -448,7 +508,7 @@ public class FlashArrayAdapter implements ProviderAdapter {
         }
 
         // now "create" a new volume with the snapshot volume as its source (basically a
-        // Flash array copy)
+        // FlashArray copy)
         // and overwrite to true (volume already exists, we are recreating it)
         FlashArrayVolume payload = new FlashArrayVolume();
         payload.setExternalName(normalizeName(pod, destDataObject.getExternalName()));
@@ -459,7 +519,7 @@ public class FlashArrayAdapter implements ProviderAdapter {
                 "/volumes?names=" + payload.getExternalName() + "&overwrite=true", payload,
                 new TypeReference<FlashArrayList<FlashArrayVolume>>() {
                 });
-        FlashArrayVolume outVolume = (FlashArrayVolume) getFlashArrayItem(list);
+        FlashArrayVolume outVolume = withAddressType((FlashArrayVolume) getFlashArrayItem(list));
         pause(postCopyWait);
         return outVolume;
     }
@@ -571,25 +631,40 @@ public class FlashArrayAdapter implements ProviderAdapter {
         return false;
     }
 
-    private FlashArrayHost getHost(String hostname) {
-        FlashArrayList<FlashArrayHost> list = null;
+    FlashArrayHost getHost(String hostname) {
+        FlashArrayHost host = findHost(hostname);
+        String shortName = shortHostName(hostname);
+        if (host == null && !shortName.equals(hostname)) {
+            host = findHost(shortName);
+        }
+        return host;
+    }
 
+    // The array answers 400 for an unknown host name, which is a normal "not found" here.
+    // Any other failure (array unreachable, login failed) is passed on as it is.
+    FlashArrayHost findHost(String name) {
         try {
-            list = GET("/hosts?names=" + hostname,
-                new TypeReference<FlashArrayList<FlashArrayHost>>() {
-                });
-        } catch (Exception e) {
-
+            return (FlashArrayHost) getFlashArrayItem(listHosts(name));
+        } catch (FlashArrayRequestRejectedException e) {
+            logger.debug("Host [" + name + "] not found in FlashArray at [" + url + "]: " + e.getMessage());
+            return null;
         }
+    }
 
-        if (list == null) {
-            if (hostname.indexOf('.') > 0) {
-                list = GET("/hosts?names=" + hostname.substring(0, (hostname.indexOf('.'))),
-                    new TypeReference<FlashArrayList<FlashArrayHost>>() {
-                });
-            }
+    FlashArrayList<FlashArrayHost> listHosts(String name) {
+        return GET("/hosts?names=" + name, new TypeReference<FlashArrayList<FlashArrayHost>>() {
+        });
+    }
+
+    static class FlashArrayRequestRejectedException extends CloudRuntimeException {
+        FlashArrayRequestRejectedException(String message) {
+            super(message);
         }
-        return (FlashArrayHost) getFlashArrayItem(list);
+    }
+
+    static String shortHostName(String hostname) {
+        int dot = hostname.indexOf('.');
+        return dot > 0 ? hostname.substring(0, dot) : hostname;
     }
 
     private String getAccessToken() {
@@ -661,10 +736,9 @@ public class FlashArrayAdapter implements ProviderAdapter {
                             "Authentication responded successfully but no api token was returned");
                 }
                 return legacyToken.getApiToken();
-            } else if (statusCode == 401 || statusCode == 403) {
-                throw new CloudRuntimeException(
-                        "Authentication or Authorization to FlashArray [" + url + "] with user [" + username
-                                + "] failed, unable to retrieve session token");
+            } else if (statusCode == 400 || statusCode == 401 || statusCode == 403) {
+                // the legacy login endpoint answers 400 {"msg": "invalid credentials"} for a wrong username or password
+                throw new CloudRuntimeException(legacyLoginFailureMessage(statusCode, readBody(response)));
             } else {
                 throw new CloudRuntimeException(
                         "Unexpected HTTP response code from FlashArray [" + url + "] - [" + statusCode
@@ -678,6 +752,31 @@ public class FlashArrayAdapter implements ProviderAdapter {
                     logger.debug("Error closing legacy auth/apitoken response from FlashArray [" + url + "]", e);
                 }
             }
+        }
+    }
+
+    String legacyLoginFailureMessage(int statusCode, String arrayMessage) {
+        String msg;
+        if (statusCode == 403) {
+            // the credentials were accepted but the user is not allowed to create an api token
+            msg = "Authorization to FlashArray [" + url + "] with user [" + username
+                    + "] failed, check that this user is allowed to create an api token (HTTP " + statusCode;
+        } else {
+            msg = "Authentication to FlashArray [" + url + "] with user [" + username
+                    + "] failed, check the username and password configured for this storage pool (HTTP " + statusCode;
+        }
+        if (arrayMessage != null && !arrayMessage.isBlank()) {
+            msg += ": " + arrayMessage.trim();
+        }
+        return msg + ")";
+    }
+
+    private String readBody(CloseableHttpResponse response) {
+        try {
+            return response.getEntity() == null ? null
+                    : EntityUtils.toString(response.getEntity(), "UTF-8");
+        } catch (IOException e) {
+            return null;
         }
     }
 
@@ -763,6 +862,13 @@ public class FlashArrayAdapter implements ProviderAdapter {
                 apiVersion = API_VERSION_DEFAULT;
             }
         }
+
+        String transport = connectionDetails.get(FlashArrayAdapter.TRANSPORT);
+        if (transport == null) {
+            transport = queryParms.get(FlashArrayAdapter.TRANSPORT);
+        }
+        volumeAddressType = TRANSPORT_NVME_TCP.equalsIgnoreCase(transport)
+                ? AddressType.NVMETCP : AddressType.FIBERWWN;
 
         // retrieve for legacy purposes.  if set, we'll remove any connections to hostgroup we find and use the host
         hostgroup = connectionDetails.get(FlashArrayAdapter.HOSTGROUP);
@@ -919,11 +1025,17 @@ public class FlashArrayAdapter implements ProviderAdapter {
         }
     }
 
+    /**
+     * Look up a volume by name. The pool's address type is always stamped onto the
+     * result, so no caller can emit an FC-style WWN for a volume that lives on an
+     * NVMe-TCP pool (see {@link FlashArrayVolume#getAddress()}). The snapshot
+     * accessor below holds the same invariant.
+     */
     private FlashArrayVolume getVolume(String volumeName) {
         FlashArrayList<FlashArrayVolume> list = GET("/volumes?names=" + volumeName,
                 new TypeReference<FlashArrayList<FlashArrayVolume>>() {
                 });
-        return (FlashArrayVolume) getFlashArrayItem(list);
+        return withAddressType((FlashArrayVolume) getFlashArrayItem(list));
     }
 
     private FlashArrayPod getVolumeNamespace(String name) {
@@ -937,11 +1049,18 @@ public class FlashArrayAdapter implements ProviderAdapter {
         FlashArrayList<FlashArrayVolume> list = GET("/volume-snapshots?names=" + snapshotName,
                 new TypeReference<FlashArrayList<FlashArrayVolume>>() {
                 });
-        return (FlashArrayVolume) getFlashArrayItem(list);
+        return withAddressType((FlashArrayVolume) getFlashArrayItem(list));
+    }
+
+    private FlashArrayVolume withAddressType(FlashArrayVolume vol) {
+        if (vol != null) {
+            vol.setAddressType(volumeAddressType);
+        }
+        return vol;
     }
 
     private Object getFlashArrayItem(FlashArrayList<?> list) {
-        if (list.getItems() != null && list.getItems().size() > 0) {
+        if (list != null && list.getItems() != null && list.getItems().size() > 0) {
             return list.getItems().get(0);
         } else {
             return null;
@@ -1120,6 +1239,10 @@ public class FlashArrayAdapter implements ProviderAdapter {
                 throw new CloudRuntimeException(
                         "Authentication or Authorization to FlashArray [" + url + "] with user [" + username
                                 + "] failed, unable to retrieve session token");
+            } else if (statusCode == 400) {
+                throw new FlashArrayRequestRejectedException(
+                        "Unexpected HTTP response code from FlashArray on GET [" + request.getURI() + "] - ["
+                                + statusCode + "] - " + response.getStatusLine().getReasonPhrase());
             } else {
                 throw new CloudRuntimeException(
                         "Unexpected HTTP response code from FlashArray on GET [" + request.getURI() + "] - ["
@@ -1246,7 +1369,16 @@ public class FlashArrayAdapter implements ProviderAdapter {
 
             if (list != null && list.getItems() != null) {
                 for (FlashArrayConnection conn : list.getItems()) {
-                    if (conn.getHost() != null) {
+                    if (AddressType.NVMETCP.equals(volumeAddressType)) {
+                        // Key on the host name so connid.<hostname> is matched by
+                        // parseAndValidatePath. NVMe-TCP reports an nsid where Fibre
+                        // Channel reports a lun; the connection itself is host-scoped
+                        // on both transports.
+                        if (conn.getHost() != null && conn.getHost().getName() != null) {
+                            String id = conn.getNsid() != null ? "" + conn.getNsid() : "1";
+                            map.put(conn.getHost().getName(), id);
+                        }
+                    } else if (conn.getHost() != null) {
                         map.put(conn.getHost().getName(), "" + conn.getLun());
                     }
                 }

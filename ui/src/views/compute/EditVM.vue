@@ -80,7 +80,8 @@
         <a-auto-complete
           v-model:value="form.group"
           :filterOption="(input, option) => {
-            return option.value.toLowerCase().indexOf(input.toLowerCase()) >= 0
+            return !option.value || !input || input === resource.group ||
+              option.value.toLowerCase().indexOf(input.toLowerCase()) >= 0
           }"
           :options="groups.opts" />
       </a-form-item>
@@ -271,7 +272,8 @@ export default {
     fetchSecurityGroups () {
       this.securitygroups.loading = true
       getAPI('listSecurityGroups', {
-        zoneid: this.resource.zoneid
+        zoneid: this.resource.zoneid,
+        projectid: this.resource.projectid
       }).then(json => {
         const items = json.listsecuritygroupsresponse.securitygroup || []
         if (items && items.length > 0) {
@@ -338,12 +340,17 @@ export default {
     fetchInstanceGroups () {
       this.groups.loading = true
       this.groups.opts = []
+      this.groups.opts.push({
+        id: '',
+        value: ''
+      })
       const params = {
         domainid: this.$store.getters.userInfo.domainid,
         listall: true
       }
-      if (this.$store.getters.project && this.$store.getters.project.id) {
-        params.projectid = this.$store.getters.project.id
+      const projectId = this.resource.projectid || this.$store.getters.project?.id
+      if (projectId) {
+        params.projectid = projectId
       } else {
         params.account = this.$store.getters.userInfo.account
       }
@@ -411,8 +418,8 @@ export default {
         if (values.haenable !== undefined) {
           params.haenable = values.haenable
         }
-        if (values.group && values.group.length > 0) {
-          params.group = values.group
+        if ((values.group || '') !== (this.resource.group || '')) {
+          params.group = values.group || ''
         }
         if (values.userdata && values.userdata.length > 0) {
           params.userdata = this.$toBase64AndURIEncoded(values.userdata)

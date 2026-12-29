@@ -71,6 +71,9 @@ public class VpcOfferingJoinDaoImpl extends GenericDaoBase<VpcOfferingJoinVO, Lo
         offeringResponse.setSupportsDistributedRouter(offering.isSupportsDistributedRouter());
         offeringResponse.setSupportsRegionLevelVpc(offering.isOffersRegionLevelVPC());
         offeringResponse.setCreated(offering.getCreated());
+        offeringResponse.setRedundantRouter(offering.isRedundantRouter());
+        offeringResponse.setPublicMultiqueueNumber(offering.getPublicMultiqueueNumber());
+        offeringResponse.setPrivateGatewayMultiqueueNumber(offering.getPrivateGatewayMultiqueueNumber());
         if (offering.getRoutingMode() != null) {
             offeringResponse.setRoutingMode(offering.getRoutingMode().toString());
         }
@@ -78,6 +81,8 @@ public class VpcOfferingJoinDaoImpl extends GenericDaoBase<VpcOfferingJoinVO, Lo
             offeringResponse.setSpecifyAsNumber(offering.isSpecifyAsNumber());
         }
         offeringResponse.setConserveMode(offering.isConserveMode());
+        Integer pubNetworkRate = offering.getPublicNetworkRate();
+        offeringResponse.setPublicNetworkRate(pubNetworkRate);
         if (offering instanceof VpcOfferingJoinVO) {
             VpcOfferingJoinVO offeringJoinVO = (VpcOfferingJoinVO) offering;
             offeringResponse.setDomainId(offeringJoinVO.getDomainUuid());

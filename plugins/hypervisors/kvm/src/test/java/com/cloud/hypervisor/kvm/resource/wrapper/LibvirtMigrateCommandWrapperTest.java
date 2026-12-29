@@ -26,6 +26,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -60,13 +61,18 @@ import org.xml.sax.SAXException;
 
 import com.cloud.agent.api.MigrateCommand;
 import com.cloud.agent.api.MigrateCommand.MigrateDiskInfo;
+import com.cloud.storage.StoragePoolInformation;
+import com.cloud.storage.Storage;
 import com.cloud.agent.api.MigrateCommand.MigrateDiskInfo.DiskType;
 import com.cloud.agent.api.MigrateCommand.MigrateDiskInfo.DriverType;
 import com.cloud.agent.api.MigrateCommand.MigrateDiskInfo.Source;
 import com.cloud.agent.api.VgpuTypesInfo;
 import com.cloud.agent.api.to.DpdkTO;
 import com.cloud.agent.api.to.GPUDeviceTO;
+import com.cloud.agent.api.to.NetworkTO;
+import com.cloud.agent.api.to.NicTO;
 import com.cloud.agent.api.to.VirtualMachineTO;
+import com.cloud.network.Networks;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.hypervisor.kvm.resource.LibvirtConnection;
 import com.cloud.hypervisor.kvm.resource.LibvirtVMDef.DiskDef;
@@ -877,6 +883,134 @@ public class LibvirtMigrateCommandWrapperTest {
         assertXpath(doc, "/domain/devices/disk/encryption/secret/@uuid", expectedSecretUuid);
     }
 
+    private static final String ENCRYPTED_FILE_DISK_XML =
+        "<domain type='kvm' id='3'>" +
+        "  <devices>" +
+        "    <disk type='file' device='disk'>\n" +
+        "      <driver name='qemu' type='qcow2' cache='none'/>\n" +
+        "      <source file='/mnt/07eb495b-5590-3877-9fb7-23c6e9a40d40/bf8621b3-027c-497d-963b-06319650f048'/>\n" +
+        "      <target dev='vdb' bus='virtio'/>\n" +
+        "      <serial>bf8621b3027c497d963b</serial>\n" +
+        "      <encryption format='luks'>\n" +
+        "        <secret type='passphrase' uuid='5644d664-a238-3a9b-811c-961f609d29f4'/>\n" +
+        "      </encryption>\n" +
+        "    </disk>\n" +
+        "  </devices>" +
+        "</domain>";
+
+    @Test
+    public void testReplaceStorageSetsTheLibrbdEncryptionEngineWhenMigratingOntoRbd() throws Exception {
+        Map<String, MigrateDiskInfo> mapMigrateStorage = new HashMap<>();
+        mapMigrateStorage.put("bf8621b3-027c-497d-963b-06319650f048", rbdDestination("destpool/destimage", "bf8621b3-027c-497d-963b-06319650f048"));
+
+        Document doc = parseXml(libvirtMigrateCmdWrapper.replaceStorage(ENCRYPTED_FILE_DISK_XML, mapMigrateStorage, false));
+
+        assertXpath(doc, "/domain/devices/disk/encryption/@format", "luks2");
+        assertXpath(doc, "/domain/devices/disk/encryption/@engine", "librbd");
+    }
+
+    @Test
+    public void testReplaceStorageKeepsTheGenericLuksEncryptionWhenNotMigratingOntoRbd() throws Exception {
+        Map<String, MigrateDiskInfo> mapMigrateStorage = createMapMigrateStorage("3530f749-82fd-458e-9485-a357e6e541db",
+                "/mnt/07eb495b-5590-3877-9fb7-23c6e9a40d40/bf8621b3-027c-497d-963b-06319650f048");
+
+        Document doc = parseXml(libvirtMigrateCmdWrapper.replaceStorage(ENCRYPTED_FILE_DISK_XML, mapMigrateStorage, false));
+
+        assertXpath(doc, "/domain/devices/disk/encryption/@format", "luks");
+        assertXpath(doc, "/domain/devices/disk/encryption/@engine", "");
+    }
+
+    private Document parseXml(String xml) throws Exception {
+        return DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(IOUtils.toInputStream(xml, "UTF-8"));
+    }
+
+    private MigrateDiskInfo rbdDestination(String path, String srcPath) {
+        MigrateDiskInfo info = new MigrateDiskInfo("serial", DiskType.NETWORK, DriverType.RAW, Source.NETWORK, path);
+        info.setDestPoolInformation(new StoragePoolInformation("pool-uuid", "10.0.0.1,10.0.0.2", 6789, "destpool", "cephuser", Storage.StoragePoolType.RBD, null, true));
+        info.setSourcePoolType(Storage.StoragePoolType.RBD);
+        info.setDestPoolType(Storage.StoragePoolType.RBD);
+        return info;
+    }
+
+    @Test
+    public void testReplaceStorageRbdToRbd() throws Exception {
+        final String xmlDesc =
+            "<domain type='kvm' id='3'><devices>" +
+            "    <disk type='network' device='disk'>\n" +
+            "      <driver name='qemu' type='raw' cache='none'/>\n" +
+            "      <auth username='olduser'><secret type='ceph' uuid='old-uuid'/></auth>\n" +
+            "      <source protocol='rbd' name='srcpool/srcimage'><host name='192.168.0.1' port='6789'/></source>\n" +
+            "      <target dev='vda' bus='virtio'/>\n" +
+            "    </disk>\n" +
+            "</devices></domain>";
+        Map<String, MigrateDiskInfo> mapMigrateStorage = new HashMap<>();
+        mapMigrateStorage.put("srcimage", rbdDestination("destpool/destimage", "srcimage"));
+
+        Document doc = parseXml(libvirtMigrateCmdWrapper.replaceStorage(xmlDesc, mapMigrateStorage, false));
+
+        assertXpath(doc, "/domain/devices/disk/@type", "network");
+        assertXpath(doc, "/domain/devices/disk/driver/@type", "raw");
+        assertXpath(doc, "/domain/devices/disk/source/@protocol", "rbd");
+        assertXpath(doc, "/domain/devices/disk/source/@name", "destpool/destimage");
+        assertXpath(doc, "count(/domain/devices/disk/source/host)", "2");
+        assertXpath(doc, "/domain/devices/disk/source/host[1]/@name", "10.0.0.1");
+        assertXpath(doc, "/domain/devices/disk/source/host[2]/@port", "6789");
+        assertXpath(doc, "count(/domain/devices/disk/auth)", "1");
+        assertXpath(doc, "/domain/devices/disk/auth/@username", "cephuser");
+        assertXpath(doc, "/domain/devices/disk/auth/secret/@uuid", "pool-uuid");
+    }
+
+    @Test
+    public void testReplaceStorageFileWithBackingStoreToRbd() throws Exception {
+        final String xmlDesc =
+            "<domain type='kvm' id='3'><devices>" +
+            "    <disk type='file' device='disk'>\n" +
+            "      <driver name='qemu' type='qcow2' cache='none'/>\n" +
+            "      <source file='/mnt/pool/srcfile'/>\n" +
+            "      <backingStore type='file' index='1'><format type='raw'/><source file='/mnt/pool/template'/><backingStore/></backingStore>\n" +
+            "      <target dev='vda' bus='virtio'/>\n" +
+            "    </disk>\n" +
+            "</devices></domain>";
+        Map<String, MigrateDiskInfo> mapMigrateStorage = new HashMap<>();
+        MigrateDiskInfo info = rbdDestination("destpool/destimage", "srcfile");
+        info.setSourcePoolType(Storage.StoragePoolType.NetworkFilesystem);
+        mapMigrateStorage.put("srcfile", info);
+
+        Document doc = parseXml(libvirtMigrateCmdWrapper.replaceStorage(xmlDesc, mapMigrateStorage, false));
+
+        assertXpath(doc, "/domain/devices/disk/@type", "network");
+        assertXpath(doc, "/domain/devices/disk/driver/@type", "raw");
+        assertXpath(doc, "/domain/devices/disk/source/@name", "destpool/destimage");
+        assertXpath(doc, "count(/domain/devices/disk/source/@file)", "0");
+        assertXpath(doc, "count(/domain/devices/disk/backingStore)", "0");
+    }
+
+    @Test
+    public void testReplaceStorageRbdToFile() throws Exception {
+        final String xmlDesc =
+            "<domain type='kvm' id='3'><devices>" +
+            "    <disk type='network' device='disk'>\n" +
+            "      <driver name='qemu' type='raw' cache='none'/>\n" +
+            "      <auth username='olduser'><secret type='ceph' uuid='old-uuid'/></auth>\n" +
+            "      <source protocol='rbd' name='srcpool/srcimage'><host name='192.168.0.1' port='6789'/></source>\n" +
+            "      <target dev='vda' bus='virtio'/>\n" +
+            "    </disk>\n" +
+            "</devices></domain>";
+        Map<String, MigrateDiskInfo> mapMigrateStorage = new HashMap<>();
+        MigrateDiskInfo info = new MigrateDiskInfo("srcimage", DiskType.FILE, DriverType.QCOW2, Source.FILE, "/mnt/dest/destfile");
+        info.setSourcePoolType(Storage.StoragePoolType.RBD);
+        info.setDestPoolType(Storage.StoragePoolType.NetworkFilesystem);
+        mapMigrateStorage.put("srcimage", info);
+
+        Document doc = parseXml(libvirtMigrateCmdWrapper.replaceStorage(xmlDesc, mapMigrateStorage, false));
+
+        assertXpath(doc, "/domain/devices/disk/@type", "file");
+        assertXpath(doc, "/domain/devices/disk/driver/@type", "qcow2");
+        assertXpath(doc, "/domain/devices/disk/source/@file", "/mnt/dest/destfile");
+        assertXpath(doc, "count(/domain/devices/disk/source/host)", "0");
+        assertXpath(doc, "count(/domain/devices/disk/auth)", "0");
+    }
+
     @Test
     public void testReplaceBackingStore() throws Exception {
         Map<String, MigrateDiskInfo> mapMigrateStorage = new HashMap<String, MigrateDiskInfo>();
@@ -954,6 +1088,160 @@ public class LibvirtMigrateCommandWrapperTest {
         String replaced = lw.replaceDpdkInterfaces(sourceDPDKVMToMigrate, dpdkPortMapping);
         Assert.assertTrue(replaced.contains("csdpdk-7"));
         Assert.assertFalse(replaced.contains("csdpdk-1"));
+    }
+
+    private static final String vlanNicMac = "02:00:00:00:00:01";
+    private static final String vlanNicDomainXml =
+            "<domain type='kvm' id='7'>\n" +
+            "  <name>i-2-4-VM</name>\n" +
+            "  <devices>\n" +
+            "    <interface type='bridge'>\n" +
+            "      <mac address='" + vlanNicMac + "'/>\n" +
+            "      <source bridge='cloudbr0'/>\n" +
+            "      <target dev='vnet0'/>\n" +
+            "    </interface>\n" +
+            "  </devices>\n" +
+            "</domain>";
+
+    private NicTO buildVlanNicTO(boolean trunk, int primaryVlan, List<Integer> associatedVlans) {
+        NicTO nic = new NicTO();
+        nic.setBroadcastType(Networks.BroadcastDomainType.Vlan);
+        nic.setBroadcastUri(Networks.BroadcastDomainType.Vlan.toUri(primaryVlan));
+        nic.setMac(vlanNicMac);
+        nic.setTrunkVlan(trunk);
+        if (associatedVlans != null) {
+            List<NetworkTO> associated = new ArrayList<>();
+            for (Integer vlan : associatedVlans) {
+                NetworkTO associatedTo = new NetworkTO();
+                associatedTo.setBroadcastType(Networks.BroadcastDomainType.Vlan);
+                associatedTo.setBroadcastUri(Networks.BroadcastDomainType.Vlan.toUri(vlan));
+                associated.add(associatedTo);
+            }
+            nic.setAssociatedNetworks(associated);
+        }
+        return nic;
+    }
+
+    @Test
+    public void replaceVlanTrunkInterfacesLeavesOrdinaryVlanNicUntouchedOnNonFilteringSource()
+            throws ParserConfigurationException, IOException, SAXException, TransformerException {
+        NicTO nic = buildVlanNicTO(false, 100, null);
+        Mockito.doReturn(new NicTO[]{nic}).when(virtualMachineTOMock).getNics();
+        Mockito.doReturn(virtualMachineTOMock).when(migrateCommandMock).getVirtualMachine();
+        Mockito.doReturn(false).when(libvirtComputingResourceMock).hostSupportsVlanFiltering();
+
+        String result = libvirtMigrateCmdWrapper.replaceVlanTrunkInterfaces(vlanNicDomainXml, migrateCommandMock, libvirtComputingResourceMock);
+
+        assertEquals(vlanNicDomainXml, result);
+    }
+
+    @Test
+    public void replaceVlanTrunkInterfacesRewritesOrdinaryNicBridgeWhenOnlyDestIsFilteringEnabled()
+            throws ParserConfigurationException, IOException, SAXException, TransformerException {
+        // legacy (non-filtering) source -> shared-bridge destination: the source's own per-VLAN bridge name
+        // doesn't exist on the destination, so the rewrite must fire even though the source isn't shared-bridge
+        NicTO nic = buildVlanNicTO(false, 100, null);
+        Mockito.doReturn(new NicTO[]{nic}).when(virtualMachineTOMock).getNics();
+        Mockito.doReturn(virtualMachineTOMock).when(migrateCommandMock).getVirtualMachine();
+        Mockito.doReturn(false).when(libvirtComputingResourceMock).hostSupportsVlanFiltering();
+        Mockito.doReturn(true).when(migrateCommandMock).getDestVlanFilteringEnabled();
+        Mockito.doReturn(false).when(migrateCommandMock).getDestVlanTrunkXmlSupported();
+        Mockito.doReturn(Map.of(vlanNicMac, "destcloudbr0")).when(migrateCommandMock).getNicBridgeMapping();
+
+        String result = libvirtMigrateCmdWrapper.replaceVlanTrunkInterfaces(vlanNicDomainXml, migrateCommandMock, libvirtComputingResourceMock);
+
+        assertTrue(result.contains("bridge=\"destcloudbr0\""));
+    }
+
+    @Test
+    public void replaceVlanTrunkInterfacesInsertsTrunkVlanBlockWhenDestSupportsTrunkXml()
+            throws ParserConfigurationException, IOException, SAXException, TransformerException {
+        NicTO nic = buildVlanNicTO(true, 100, Collections.singletonList(200));
+        Mockito.doReturn(new NicTO[]{nic}).when(virtualMachineTOMock).getNics();
+        Mockito.doReturn(virtualMachineTOMock).when(migrateCommandMock).getVirtualMachine();
+        Mockito.doReturn(true).when(libvirtComputingResourceMock).hostSupportsVlanFiltering();
+        Mockito.doReturn(true).when(migrateCommandMock).getDestVlanFilteringEnabled();
+        Mockito.doReturn(true).when(migrateCommandMock).getDestVlanTrunkXmlSupported();
+        Mockito.doReturn(Map.of(vlanNicMac, "destcloudbr0")).when(migrateCommandMock).getNicBridgeMapping();
+
+        String result = libvirtMigrateCmdWrapper.replaceVlanTrunkInterfaces(vlanNicDomainXml, migrateCommandMock, libvirtComputingResourceMock);
+
+        assertTrue(result.contains("bridge=\"destcloudbr0\""));
+        assertTrue(result.contains("trunk=\"yes\""));
+        assertTrue(result.contains("id=\"100\""));
+        assertTrue(result.contains("nativeMode=\"untagged\""));
+        assertTrue(result.contains("id=\"200\""));
+    }
+
+    @Test
+    public void replaceVlanTrunkInterfacesSkipsTrunkVlanBlockForUntaggedOrdinaryNicWhenDestSupportsTrunkXml()
+            throws ParserConfigurationException, IOException, SAXException, TransformerException {
+        NicTO nic = buildVlanNicTO(false, 100, null);
+        nic.setBroadcastUri(java.net.URI.create("vlan://untagged"));
+        Mockito.doReturn(new NicTO[]{nic}).when(virtualMachineTOMock).getNics();
+        Mockito.doReturn(virtualMachineTOMock).when(migrateCommandMock).getVirtualMachine();
+        Mockito.doReturn(true).when(libvirtComputingResourceMock).hostSupportsVlanFiltering();
+        Mockito.doReturn(true).when(migrateCommandMock).getDestVlanFilteringEnabled();
+        Mockito.doReturn(true).when(migrateCommandMock).getDestVlanTrunkXmlSupported();
+        Mockito.doReturn(Map.of(vlanNicMac, "destcloudbr0")).when(migrateCommandMock).getNicBridgeMapping();
+
+        String result = libvirtMigrateCmdWrapper.replaceVlanTrunkInterfaces(vlanNicDomainXml, migrateCommandMock, libvirtComputingResourceMock);
+
+        assertTrue(result.contains("bridge=\"destcloudbr0\""));
+        assertFalse(result.contains("trunk=\"yes\""));
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void replaceVlanTrunkInterfacesRefusesVlanNicWithoutBroadcastUriOnFilteringHost()
+            throws ParserConfigurationException, IOException, SAXException, TransformerException {
+        NicTO nic = buildVlanNicTO(false, 100, null);
+        nic.setBroadcastUri(null);
+        Mockito.doReturn(new NicTO[]{nic}).when(virtualMachineTOMock).getNics();
+        Mockito.doReturn(virtualMachineTOMock).when(migrateCommandMock).getVirtualMachine();
+        Mockito.doReturn(true).when(libvirtComputingResourceMock).hostSupportsVlanFiltering();
+
+        libvirtMigrateCmdWrapper.replaceVlanTrunkInterfaces(vlanNicDomainXml, migrateCommandMock, libvirtComputingResourceMock);
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void replaceVlanTrunkInterfacesRefusesNicWithAssociatedNetworkWithoutBroadcastUri()
+            throws ParserConfigurationException, IOException, SAXException, TransformerException {
+        NicTO nic = buildVlanNicTO(true, 100, Collections.singletonList(200));
+        nic.getAssociatedNetworks().get(0).setBroadcastUri(null);
+        Mockito.doReturn(new NicTO[]{nic}).when(virtualMachineTOMock).getNics();
+        Mockito.doReturn(virtualMachineTOMock).when(migrateCommandMock).getVirtualMachine();
+        Mockito.doReturn(true).when(libvirtComputingResourceMock).hostSupportsVlanFiltering();
+
+        libvirtMigrateCmdWrapper.replaceVlanTrunkInterfaces(vlanNicDomainXml, migrateCommandMock, libvirtComputingResourceMock);
+    }
+
+    @Test
+    public void replaceVlanTrunkInterfacesStripsVlanBlockWhenDestDoesNotSupportTrunkXml()
+            throws ParserConfigurationException, IOException, SAXException, TransformerException {
+        NicTO nic = buildVlanNicTO(true, 100, Collections.singletonList(200));
+        Mockito.doReturn(new NicTO[]{nic}).when(virtualMachineTOMock).getNics();
+        Mockito.doReturn(virtualMachineTOMock).when(migrateCommandMock).getVirtualMachine();
+        Mockito.doReturn(true).when(libvirtComputingResourceMock).hostSupportsVlanFiltering();
+        Mockito.doReturn(true).when(migrateCommandMock).getDestVlanFilteringEnabled();
+        Mockito.doReturn(false).when(migrateCommandMock).getDestVlanTrunkXmlSupported();
+        Mockito.doReturn(Map.of(vlanNicMac, "destcloudbr0")).when(migrateCommandMock).getNicBridgeMapping();
+
+        String result = libvirtMigrateCmdWrapper.replaceVlanTrunkInterfaces(vlanNicDomainXml, migrateCommandMock, libvirtComputingResourceMock);
+
+        assertTrue(result.contains("bridge=\"destcloudbr0\""));
+        assertFalse(result.contains("<vlan"));
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void replaceVlanTrunkInterfacesFailsClosedWhenDestCapabilityUnknown()
+            throws ParserConfigurationException, IOException, SAXException, TransformerException {
+        NicTO nic = buildVlanNicTO(true, 100, null);
+        Mockito.doReturn(new NicTO[]{nic}).when(virtualMachineTOMock).getNics();
+        Mockito.doReturn(virtualMachineTOMock).when(migrateCommandMock).getVirtualMachine();
+        Mockito.doReturn(true).when(libvirtComputingResourceMock).hostSupportsVlanFiltering();
+        Mockito.doReturn(Map.of()).when(migrateCommandMock).getNicBridgeMapping();
+
+        libvirtMigrateCmdWrapper.replaceVlanTrunkInterfaces(vlanNicDomainXml, migrateCommandMock, libvirtComputingResourceMock);
     }
 
     @Test

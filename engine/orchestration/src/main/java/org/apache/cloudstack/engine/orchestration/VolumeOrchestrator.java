@@ -74,6 +74,7 @@ import org.apache.cloudstack.engine.subsystem.api.storage.TemplateDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.TemplateInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.TemplateService;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
+import org.apache.cloudstack.framework.jobs.AsyncJobExecutionContext;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeService;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeService.VolumeApiResult;
@@ -1644,7 +1645,11 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
                 String volToString = getReflectOnlySelectedFields(vol.getVolume());
 
                 String msg = String.format("Volume [%s] migration failed due to [%s].", volToString, result.getResult());
-                logger.error(msg);
+                if (currentJobCancellationReason() != null) {
+                    logger.info("Volume [{}] migration was cancelled: {}", volToString, result.getResult());
+                } else {
+                    logger.error(msg);
+                }
 
                 if (result.getResult() != null && result.getResult().contains("[UNSUPPORTED]")) {
                     throw new CloudRuntimeException(msg);
@@ -1730,7 +1735,12 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
             CommandResult result = future.get();
             if (result.isFailed()) {
                 String msg = String.format("Failed to migrate VM [%s] along with its volumes due to [%s].", vm, result.getResult());
-                logger.error(msg);
+                final String cancelReason = currentJobCancellationReason();
+                if (cancelReason != null) {
+                    logger.info("Migration of VM [{}] along with its volumes was cancelled ({}): [{}].", vm, cancelReason, result.getResult());
+                } else {
+                    logger.error(msg);
+                }
                 throw new CloudRuntimeException(msg);
             }
             for (Map.Entry<Volume, StoragePool> entry : volumeToPool.entrySet()) {
@@ -1753,6 +1763,14 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
             logger.error("Failed to migrate VM [{}] along with its volumes due to [{}].", vm, e.getMessage());
             logger.debug("Exception: ", e);
         }
+    }
+
+    private String currentJobCancellationReason() {
+        final AsyncJobExecutionContext context = AsyncJobExecutionContext.getCurrentExecutionContext();
+        if (context == null || context.getJob() == null) {
+            return null;
+        }
+        return _jobMgr.getCancellationReason(context.getJob().getId());
     }
 
     @Override
@@ -2201,6 +2219,15 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
             throw new CloudRuntimeException("KMS failure while setting up volume encryption: " + e.getMessage(), e);
         }
     }
+    @Override
+    public void setUpVolumeEncryption(long volumeId, DiskOffering diskOffering) {
+        if (diskOffering == null || !diskOffering.getEncrypt()) {
+            return;
+        }
+        VolumeVO volume = _volsDao.findById(volumeId);
+        setPassphraseForVolumeEncryption(volume, getKmsKeyFromVolume(volume), volume.getAccountId());
+    }
+
     private VolumeVO setPassphraseForVolumeEncryption(VolumeVO volume, KMSKeyVO kmsKey, Long callerAccountId) {
         // If volume already has encryption set up, return it
         if (volume.getKmsWrappedKeyId() != null || volume.getPassphraseId() != null) {
@@ -2384,7 +2411,7 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
         Set<Long> imageStoreIds = new HashSet<>();
         Set<String> imageStoreUrls = new HashSet<>();
         if (HypervisorType.KVM.equals(hypervisorType)) {
-            List<SnapshotDataStoreVO> snapshotDataStoreVos = _snapshotDataStoreDao.listReadyByVolumeIdAndCheckpointPathNotNull(volumeId);
+            List<SnapshotDataStoreVO> snapshotDataStoreVos = _snapshotDataStoreDao.listReadyOrHiddenByVolumeIdAndCheckpointPathNotNull(volumeId);
             snapshotDataStoreVos.forEach(snapshotDataStoreVO -> {
                 checkpointPaths.add(snapshotDataStoreVO.getKvmCheckpointPath());
                 if (DataStoreRole.Image.equals(snapshotDataStoreVO.getRole())) {
@@ -2640,7 +2667,8 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
     @Override
     public DiskProfile importVolume(Type type, String name, DiskOffering offering, Long sizeInBytes, Long minIops, Long maxIops,
                                     Long zoneId, HypervisorType hypervisorType, VirtualMachine vm, VirtualMachineTemplate template, Account owner,
-                                    Long deviceId, Long poolId, Storage.StoragePoolType poolType, String path, String chainInfo) {
+                                    Long deviceId, Long poolId, Storage.StoragePoolType poolType, String path, String chainInfo,
+                                    ImageFormat format) {
         if (sizeInBytes == null) {
             sizeInBytes = offering.getDiskSize();
         }
@@ -2679,7 +2707,9 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
             vol.setDisplayVolume(userVm.isDisplayVm());
         }
 
-        vol.setFormat(getSupportedImageFormatForCluster(hypervisorType, poolType));
+        // The format the hypervisor actually reported for the existing image wins; pools such as RBD
+        // hold raw images even though QCOW2 is the cluster default for KVM.
+        vol.setFormat(format != null ? format : getSupportedImageFormatForCluster(hypervisorType, poolType));
         vol.setPoolId(poolId);
         vol.setPoolType(poolType);
         vol.setPath(path);
@@ -2691,7 +2721,8 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
 
     @Override
     public DiskProfile updateImportedVolume(Type type, DiskOffering offering, VirtualMachine vm, VirtualMachineTemplate template,
-                                    Long deviceId, Long poolId, Storage.StoragePoolType poolType, String path, String chainInfo, DiskProfile diskProfile) {
+                                    Long deviceId, Long poolId, Storage.StoragePoolType poolType, String path, String chainInfo, DiskProfile diskProfile,
+                                    ImageFormat format) {
 
         VolumeVO vol = _volsDao.findById(diskProfile.getVolumeId());
         if (vm != null) {
@@ -2723,7 +2754,9 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
             vol.setDisplayVolume(userVm.isDisplayVm());
         }
 
-        vol.setFormat(getSupportedImageFormatForCluster(vm.getHypervisorType(), poolType));
+        // The format the hypervisor actually reported for the existing image wins; pools such as RBD
+        // hold raw images even though QCOW2 is the cluster default for KVM.
+        vol.setFormat(format != null ? format : getSupportedImageFormatForCluster(vm.getHypervisorType(), poolType));
         vol.setPoolId(poolId);
         vol.setPoolType(poolType);
         vol.setPath(path);

@@ -109,10 +109,15 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 
 
 public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements RoutedIpv4Manager {
+
+    private static final long MAX_AS_NUMBER = 4294967295L;
+    // AS_TRANS (RFC 6793) and the last 2-byte and 4-byte AS numbers (RFC 7300)
+    private static final List<Long> RESERVED_AS_NUMBERS = List.of(23456L, 65535L, MAX_AS_NUMBER);
+    // The Linux TCP MD5 key limit (TCP_MD5SIG_MAXKEYLEN)
+    private static final int MAX_BGP_PEER_PASSWORD_LENGTH = 80;
 
     @Inject
     DataCenterIpv4GuestSubnetDao dataCenterIpv4GuestSubnetDao;
@@ -519,12 +524,7 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
             sc.addAnd("id", SearchCriteria.Op.EQ, id);
         }
         if (zoneId != null) {
-            List<DataCenterIpv4GuestSubnetVO> subnets = dataCenterIpv4GuestSubnetDao.listByDataCenterId(zoneId);
-            if (CollectionUtils.isEmpty(subnets)) {
-                return new ArrayList<>();
-            }
-            List<Long> parentIds = subnets.stream().map(DataCenterIpv4GuestSubnetVO::getId).collect(Collectors.toList());
-            sc.addAnd("parentId", SearchCriteria.Op.IN, parentIds.toArray());
+            sc.addAnd("dataCenterId", SearchCriteria.Op.EQ, zoneId);
         }
         if (parentId != null) {
             sc.addAnd("parentId", SearchCriteria.Op.EQ, parentId);
@@ -554,7 +554,7 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
         response.setState(subnet.getState().name());
         response.setId(subnet.getUuid());
         response.setAllocatedTime(subnet.getAllocated());
-        Long zoneId = null;
+        Long zoneId = subnet.getDataCenterId();
         if (subnet.getNetworkId() != null) {
             Network network = ApiDBUtils.findNetworkById(subnet.getNetworkId());
             response.setNetworkId(network.getUuid());
@@ -650,7 +650,7 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
     }
 
     protected void getOrCreateIpv4SubnetForGuestNetworkOrVpcInternal(String networkCidr, Long ownerDomainId, Long ownerAccountId, Long zoneId) {
-        Ipv4GuestSubnetNetworkMapVO subnetMap = ipv4GuestSubnetNetworkMapDao.findBySubnet(networkCidr);
+        Ipv4GuestSubnetNetworkMapVO subnetMap = ipv4GuestSubnetNetworkMapDao.findBySubnetAndDataCenterId(networkCidr, zoneId);
         if (subnetMap != null) {
             // check if the subnet is in use
             if (subnetMap.getNetworkId() != null || subnetMap.getVpcId() != null) {
@@ -672,7 +672,7 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
 
         // Create new record without networkId
         final Long parentId = parent != null ? parent.getId() : null;
-        subnetMap = new Ipv4GuestSubnetNetworkMapVO(parentId, NetUtils.transformCidr(networkCidr), null, State.Free);
+        subnetMap = new Ipv4GuestSubnetNetworkMapVO(parentId, zoneId, NetUtils.transformCidr(networkCidr), null, State.Free);
         ipv4GuestSubnetNetworkMapDao.persist(subnetMap);
     }
 
@@ -698,7 +698,7 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
             }
         }
         // check conflicts
-        List<Ipv4GuestSubnetNetworkMapVO> subnetsForNetworkNoParents = ipv4GuestSubnetNetworkMapDao.listAllNoParent();
+        List<Ipv4GuestSubnetNetworkMapVO> subnetsForNetworkNoParents = ipv4GuestSubnetNetworkMapDao.listAllNoParentByDataCenterId(zoneId);
         checkConflicts(subnetsForNetworkNoParents, networkCidr);
         return null;
     }
@@ -730,7 +730,7 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
     protected Ipv4GuestSubnetNetworkMap createIpv4SubnetFromParentSubnet(DataCenterIpv4GuestSubnet parent, Integer networkCidrSize) {
         String networkCidr = createIpv4SubnetStringFromParentSubnet(parent, networkCidrSize);
         // create DB record
-        Ipv4GuestSubnetNetworkMapVO subnetMap = new Ipv4GuestSubnetNetworkMapVO(parent.getId(), NetUtils.transformCidr(networkCidr), null, State.Free);
+        Ipv4GuestSubnetNetworkMapVO subnetMap = new Ipv4GuestSubnetNetworkMapVO(parent.getId(), parent.getDataCenterId(), NetUtils.transformCidr(networkCidr), null, State.Free);
         return ipv4GuestSubnetNetworkMapDao.persist(subnetMap);
     }
 
@@ -767,19 +767,19 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
         }
 
         // Allocate a subnet automatically
-        String networkCidr = getFreeNetworkCidr(subnetsInFreeIpRanges, networkCidrSize);
+        String networkCidr = getFreeNetworkCidr(subnetsInFreeIpRanges, networkCidrSize, parent.getDataCenterId());
         if (networkCidr == null) {
             throw new InvalidParameterValueException("Failed to automatically allocate a subnet with specified cidrsize");
         }
         return networkCidr;
     }
 
-    private String getFreeNetworkCidr(List<Pair<Long, Integer>> subnetsInFreeIpRanges, int networkCidrSize) {
+    private String getFreeNetworkCidr(List<Pair<Long, Integer>> subnetsInFreeIpRanges, int networkCidrSize, Long dataCenterId) {
         for (int cidrSize = networkCidrSize; cidrSize >= 1; cidrSize--) {
             for (Pair<Long, Integer> freeSubnet : subnetsInFreeIpRanges) {
                 if (freeSubnet.second().equals(cidrSize)) {
                     String networkCidr = String.format("%s/%s", NetUtils.long2Ip(freeSubnet.first()), networkCidrSize);
-                    if (ipv4GuestSubnetNetworkMapDao.findBySubnet(networkCidr) == null) {
+                    if (ipv4GuestSubnetNetworkMapDao.findBySubnetAndDataCenterId(networkCidr, dataCenterId) == null) {
                         return networkCidr;
                     }
                 }
@@ -798,7 +798,7 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
         checkConflicts(existingSubnets, networkCidr);
 
         // create DB record
-        Ipv4GuestSubnetNetworkMapVO subnetMap = new Ipv4GuestSubnetNetworkMapVO(parent.getId(), NetUtils.transformCidr(networkCidr), null, State.Free);
+        Ipv4GuestSubnetNetworkMapVO subnetMap = new Ipv4GuestSubnetNetworkMapVO(parent.getId(), parent.getDataCenterId(), NetUtils.transformCidr(networkCidr), null, State.Free);
         return ipv4GuestSubnetNetworkMapDao.persist(subnetMap);
     }
 
@@ -807,7 +807,7 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
         if (network == null || network.getCidr() == null) {
             return;
         }
-        Ipv4GuestSubnetNetworkMapVO subnetMap = ipv4GuestSubnetNetworkMapDao.findBySubnet(network.getCidr());
+        Ipv4GuestSubnetNetworkMapVO subnetMap = ipv4GuestSubnetNetworkMapDao.findBySubnetAndDataCenterId(network.getCidr(), network.getDataCenterId());
         if (subnetMap != null) {
             if (network.getId() > 0L) {
                 subnetMap.setNetworkId(network.getId());
@@ -823,7 +823,7 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
         if (vpc == null || vpc.getCidr() == null) {
             return;
         }
-        Ipv4GuestSubnetNetworkMapVO subnetMap = ipv4GuestSubnetNetworkMapDao.findBySubnet(vpc.getCidr());
+        Ipv4GuestSubnetNetworkMapVO subnetMap = ipv4GuestSubnetNetworkMapDao.findBySubnetAndDataCenterId(vpc.getCidr(), vpc.getZoneId());
         if (subnetMap != null) {
             if (vpc != null && vpc.getId() > 0L) {
                 subnetMap.setVpcId(vpc.getId());
@@ -893,7 +893,7 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
                 supportedProtocols = caps.get(Network.Capability.SupportedProtocols).toLowerCase();
             }
 
-            if (!supportedProtocols.contains(protocol.toLowerCase())) {
+            if (!NetUtils.isProtocolInList(supportedProtocols, protocol)) {
                 throw new InvalidParameterValueException(String.format("Protocol %s is not supported in zone", protocol));
             } else if (!supportedTrafficTypes.contains(trafficType.toString().toLowerCase())) {
                 throw new InvalidParameterValueException("Traffic Type " + trafficType + " is currently supported by Firewall in network " + networkId);
@@ -1054,6 +1054,12 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
         Map<String, String> detailsStr = createBgpPeerCmd.getDetails();
 
         checkIfRoutedNetworkVpcEnabled(zoneId);
+        validateBgpPeerAsNumber(asNumber);
+        if (StringUtils.isEmpty(password)) {
+            password = null;
+        } else {
+            validateBgpPeerPassword(password);
+        }
 
         if (ObjectUtils.allNull(ip4Address, ip6Address)) {
             throw new InvalidParameterValueException("At least one of IPv4 and IPv6 address must be specified.");
@@ -1197,6 +1203,13 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
         boolean isIp4AddressChanged = StringUtils.isNotBlank(newIp4Address) && !newIp4Address.equals(bgpPeerVO.getIp4Address());
         boolean isIp6AddressChanged = StringUtils.isNotBlank(newIp6Address) && !newIp6Address.equals(bgpPeerVO.getIp6Address());
 
+        if (isAsNumberChanged) {
+            validateBgpPeerAsNumber(newAsNumber);
+        }
+        if (StringUtils.isNotEmpty(password)) {
+            validateBgpPeerPassword(password);
+        }
+
         if (newAsNumber == null) {
             newAsNumber = bgpPeerVO.getAsNumber();
         }
@@ -1247,7 +1260,7 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
         bgpPeerVO.setIp4Address(newIp4Address);
         bgpPeerVO.setIp6Address(newIp6Address);
         if (password != null) {
-            bgpPeerVO.setPassword(password);
+            bgpPeerVO.setPassword(password.isEmpty() ? null : password);
         }
         bgpPeerDao.update(bgpPeerId, bgpPeerVO);
 
@@ -1499,6 +1512,22 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
         }
 
         return networkDao.findById(network.getId());
+    }
+
+    @Override
+    public void validateBgpPeerAsNumber(Long asNumber) {
+        if (asNumber == null || asNumber < 1 || asNumber > MAX_AS_NUMBER || RESERVED_AS_NUMBERS.contains(asNumber)) {
+            throw new InvalidParameterValueException("AS number is not valid.");
+        }
+    }
+
+    @Override
+    public void validateBgpPeerPassword(String password) {
+        if (password.isEmpty() || password.length() > MAX_BGP_PEER_PASSWORD_LENGTH
+                || !StringUtils.isAsciiPrintable(password) || StringUtils.containsWhitespace(password)) {
+            throw new InvalidParameterValueException(String.format(
+                    "The BGP peer password must be 1 to %d printable ASCII characters with no spaces.", MAX_BGP_PEER_PASSWORD_LENGTH));
+        }
     }
 
     @Override
