@@ -24,8 +24,19 @@ import com.cloud.kubernetes.cluster.dao.KubernetesClusterDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDetailsDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterVmMapDao;
 import com.cloud.kubernetes.version.dao.KubernetesSupportedVersionDao;
+import com.cloud.network.IpAddress;
+import com.cloud.network.Network;
+import com.cloud.network.NetworkModel;
+import com.cloud.network.rules.PortForwardingRuleVO;
+import com.cloud.network.rules.RulesService;
+import com.cloud.network.rules.dao.PortForwardingRulesDao;
+import com.cloud.user.Account;
 import com.cloud.utils.db.Transaction;
 import com.cloud.utils.db.TransactionCallback;
+import com.cloud.utils.db.TransactionCallbackWithException;
+import com.cloud.utils.net.Ip;
+import com.cloud.vm.Nic;
+import org.apache.cloudstack.resourcedetail.dao.FirewallRuleDetailsDao;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -198,5 +209,33 @@ public class KubernetesClusterResourceModifierActionWorkerTest {
         Assert.assertEquals(Long.valueOf(2L), stored.getServiceOfferingId());
         Mockito.verify(kubernetesClusterDaoMock).persist(forUpdate);
         Mockito.verify(kubernetesClusterDaoMock).update(stored.getId(), stored);
+    }
+
+    @Test
+    public void provisionPublicIpPortForwardingRuleTestMarksRuleAsClusters() throws Exception {
+        PortForwardingRulesDao portForwardingRulesDao = Mockito.mock(PortForwardingRulesDao.class);
+        FirewallRuleDetailsDao firewallRuleDetailsDao = Mockito.mock(FirewallRuleDetailsDao.class);
+        NetworkModel networkModel = Mockito.mock(NetworkModel.class);
+        kubernetesClusterResourceModifierActionWorker.portForwardingRulesDao = portForwardingRulesDao;
+        kubernetesClusterResourceModifierActionWorker.firewallRuleDetailsDao = firewallRuleDetailsDao;
+        kubernetesClusterResourceModifierActionWorker.networkModel = networkModel;
+        kubernetesClusterResourceModifierActionWorker.rulesService = Mockito.mock(RulesService.class);
+        Mockito.when(kubernetesClusterMock.getId()).thenReturn(4L);
+        Nic nic = Mockito.mock(Nic.class);
+        Mockito.when(nic.getIPv4Address()).thenReturn("10.1.1.10");
+        Mockito.when(networkModel.getNicInNetwork(12L, 3L)).thenReturn(nic);
+        Network network = Mockito.mock(Network.class);
+        Mockito.when(network.getId()).thenReturn(3L);
+        IpAddress publicIp = Mockito.mock(IpAddress.class);
+        Mockito.lenient().when(publicIp.getAddress()).thenReturn(new Ip("203.0.113.10"));
+        PortForwardingRuleVO persisted = Mockito.mock(PortForwardingRuleVO.class);
+        Mockito.when(persisted.getId()).thenReturn(9L);
+        Mockito.when(portForwardingRulesDao.persist(Mockito.any(PortForwardingRuleVO.class))).thenReturn(persisted);
+        try (MockedStatic<Transaction> transaction = Mockito.mockStatic(Transaction.class)) {
+            transaction.when(() -> Transaction.execute(Mockito.any(TransactionCallbackWithException.class)))
+                    .thenAnswer(invocation -> ((TransactionCallbackWithException<?, ?>) invocation.getArgument(0)).doInTransaction(null));
+            kubernetesClusterResourceModifierActionWorker.provisionPublicIpPortForwardingRule(publicIp, network, Mockito.mock(Account.class), 12L, 2222, 22);
+        }
+        Mockito.verify(firewallRuleDetailsDao).addDetail(9L, KubernetesClusterActionWorker.KUBERNETES_CLUSTER_RULE_DETAIL, "4", false);
     }
 }

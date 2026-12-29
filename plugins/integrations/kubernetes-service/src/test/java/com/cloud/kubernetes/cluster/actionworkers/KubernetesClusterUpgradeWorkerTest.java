@@ -34,6 +34,7 @@ import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.Ip;
 import com.cloud.utils.ssh.SshHelper;
+import org.apache.cloudstack.resourcedetail.dao.FirewallRuleDetailsDao;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -122,6 +123,7 @@ public class KubernetesClusterUpgradeWorkerTest {
         worker.kubernetesClusterDetailsDao = kubernetesClusterDetailsDao;
         worker.ipAddressDao = ipAddressDao;
         worker.portForwardingRulesDao = portForwardingRulesDao;
+        worker.firewallRuleDetailsDao = Mockito.mock(FirewallRuleDetailsDao.class);
         worker.publicIpAddress = SSH_IP;
         worker.sshPort = KubernetesClusterActionWorker.CLUSTER_NODES_DEFAULT_START_SSH_PORT;
         worker.clusterVMs = vms;
