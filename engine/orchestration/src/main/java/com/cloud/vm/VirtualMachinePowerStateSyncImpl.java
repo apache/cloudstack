@@ -101,10 +101,23 @@ public class VirtualMachinePowerStateSyncImpl implements VirtualMachinePowerStat
             checkedReport.keySet().removeAll(uncheckedNameIdMap.keySet());
             uncheckedIds.addAll(uncheckedNameIdMap.values());
             logger.debug("Host [id: {}] could not check instances {}; leaving them unchanged", hostId, uncheckedInstanceNames);
+            restartGracefulPeriod(hostId, uncheckedIds);
         }
 
         Map<Long, VirtualMachine.PowerState> translatedInfo = convertVmStateReport(hostId, checkedReport);
         processReport(hostId, translatedInfo, force, uncheckedIds);
+    }
+
+    /**
+     * Only includes instances running on this host. A paused copy of an instance of another host says nothing about it, and
+     * the scan of stalled instances would take the reset for a recent report.
+     */
+    private void restartGracefulPeriod(long hostId, Set<Long> uncheckedIds) {
+        List<Long> runningIds = _instanceDao.findByHostInStates(hostId, VirtualMachine.State.Running).stream()
+                .map(VMInstanceVO::getId)
+                .filter(uncheckedIds::contains)
+                .collect(Collectors.toList());
+        _instanceDao.resetVmPowerStateTracking(runningIds);
     }
 
     protected void updateAndPublishVmPowerStates(long hostId, Map<Long, VirtualMachine.PowerState> instancePowerStates,

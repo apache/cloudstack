@@ -22,8 +22,10 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.cloudstack.framework.messagebus.MessageBus;
 import org.apache.cloudstack.framework.messagebus.PublishScope;
@@ -422,5 +424,52 @@ public class VirtualMachinePowerStateSyncImplTest {
                 Mockito.any(Date.class));
         Mockito.verify(messageBus, Mockito.never()).publish(Mockito.nullable(String.class), Mockito.anyString(),
                 Mockito.any(PublishScope.class), Mockito.any());
+    }
+
+    private void mockInstanceLastReportedLongAgo(long instanceId, long hostId) {
+        VMInstanceVO instance = Mockito.mock(VMInstanceVO.class);
+        Date longAgo = new Date(System.currentTimeMillis() - 600_000L);
+        AtomicReference<Date> powerStateUpdateTime = new AtomicReference<>(longAgo);
+        Mockito.lenient().when(instance.getId()).thenReturn(instanceId);
+        Mockito.lenient().when(instance.getUpdateTime()).thenReturn(longAgo);
+        Mockito.lenient().when(instance.getPowerStateUpdateTime()).thenAnswer(invocation -> powerStateUpdateTime.get());
+        Mockito.lenient().when(instanceDao.isPowerStateUpToDate(instance)).thenReturn(true);
+        Mockito.lenient().when(instanceDao.findByHostInStates(hostId, VirtualMachine.State.Running))
+                .thenReturn(Collections.singletonList(instance));
+        Mockito.lenient().when(instanceDao.findByHostInStatesExcluding(Mockito.eq(hostId), Mockito.anyCollection(),
+                Mockito.any(VirtualMachine.State[].class))).thenAnswer(invocation ->
+                invocation.<Collection<Long>>getArgument(1).contains(instanceId) ? Collections.emptyList() : Collections.singletonList(instance));
+        Mockito.lenient().doAnswer(invocation -> {
+            if (invocation.<List<Long>>getArgument(0).contains(instanceId)) {
+                powerStateUpdateTime.set(new Date());
+            }
+            return null;
+        }).when(instanceDao).resetVmPowerStateTracking(Mockito.<List<Long>>any());
+        Mockito.lenient().when(mgmtServiceConf.getPingInterval()).thenReturn(60);
+    }
+
+    @Test
+    public void uncheckedInstanceGetsANewGracefulPeriod() {
+        mockInstanceIds(Collections.singletonMap("i-2-2-VM", 2L));
+        mockInstanceLastReportedLongAgo(2L, 1L);
+
+        virtualMachinePowerStateSync.processHostVmStatePingReport(1L, new HashMap<>(), false,
+                Collections.singletonList("i-2-2-VM"));
+        virtualMachinePowerStateSync.processHostVmStatePingReport(1L, new HashMap<>(), false, Collections.emptyList());
+
+        Mockito.verify(instanceDao, Mockito.never()).updatePowerState(Mockito.anyMap(), Mockito.anyLong(),
+                Mockito.any(Date.class));
+    }
+
+    @Test
+    public void uncheckedInstanceOfAnotherHostKeepsItsGracefulPeriod() {
+        mockInstanceIds(Collections.singletonMap("i-2-2-VM", 2L));
+        mockInstanceLastReportedLongAgo(2L, 1L);
+
+        virtualMachinePowerStateSync.processHostVmStatePingReport(3L, new HashMap<>(), false,
+                Collections.singletonList("i-2-2-VM"));
+        virtualMachinePowerStateSync.processHostVmStatePingReport(1L, new HashMap<>(), false, Collections.emptyList());
+
+        Assert.assertEquals(Collections.singletonMap(2L, VirtualMachine.PowerState.PowerReportMissing), updatedPowerStates());
     }
 }
