@@ -372,10 +372,14 @@ def refactor_ebtable_rules(vm_name):
     return True
 
 def default_network_rules_systemvm(vm_name, localbrname, only_existing_framework=False):
+    """
+    Program the default rules of a system vm into the bridge firewall framework of its bridges.
+
+    If only_existing_framework is True, the framework is not created: the vm is only programmed
+    into the bridges which already have one.
+    """
     bridges = get_bridges(vm_name)
     if only_existing_framework:
-        # do not create the bridge firewall framework, only program the vm into the bridges
-        # which already have one
         bridges = [bridge for bridge in bridges if bridge != localbrname and has_fw_framework(bridge)]
         if not bridges:
             logging.debug("No bridge firewall framework on the bridges of " + vm_name + ", nothing to program")
@@ -1293,9 +1297,12 @@ def has_fw_framework(brname):
 
 
 def add_systemvm_rules_for_bridge(brname):
-    # The bridge firewall framework has just been created on this bridge. Any system vm
-    # (router, secondary storage vm, console proxy) already attached to it has no rules in
-    # the framework and would be dropped, so program them now.
+    """
+    Program the system vms already attached to a bridge on which the framework was just created.
+
+    Any system vm (router, secondary storage vm, console proxy) already attached to the bridge
+    has no rules in the new framework, so its traffic would be dropped.
+    """
     try:
         for vm_name in virshlist(['running', 'paused']):
             if 1 not in [ vm_name.startswith(c) for c in ['r-', 's-', 'v-'] ]:
@@ -1303,7 +1310,6 @@ def add_systemvm_rules_for_bridge(brname):
             if not get_vifs_for_bridge(vm_name, brname):
                 continue
             logging.debug("Programming default rules on bridge " + brname + " for system vm " + vm_name)
-            # the link local bridge never has a bridge firewall framework, so it is skipped anyway
             default_network_rules_systemvm(vm_name, None, True)
     except:
         logging.debug("Failed to program default rules for the system vms on bridge " + brname)

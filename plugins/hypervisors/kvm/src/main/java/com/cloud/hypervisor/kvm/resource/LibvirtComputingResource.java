@@ -5494,13 +5494,18 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             }
         }
         if (vm.getType() != VirtualMachine.Type.User) {
-            // none of the nics is security group enabled, but the system vm may still share a bridge
-            // with security grouped instances, for instance when the shared network and the public
-            // network use the same vlan. Program it into an existing bridge firewall framework,
-            // without creating one.
-            configureDefaultNetworkRulesForSystemVm(conn, vm.getName(), true);
+            configureDefaultNetworkRulesForSystemVmOnExistingFramework(conn, vm.getName());
         }
         return true;
+    }
+
+    /**
+     * Programs a system VM without security group enabled NICs into the bridge firewall frameworks which
+     * already exist on its bridges, without creating one. Such a VM can still share a bridge with security
+     * grouped instances, e.g. when the shared network and the public network use the same VLAN.
+     */
+    private boolean configureDefaultNetworkRulesForSystemVmOnExistingFramework(final Connect conn, final String vmName) {
+        return configureDefaultNetworkRulesForSystemVm(conn, vmName, true);
     }
 
     /**
