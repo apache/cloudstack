@@ -234,7 +234,7 @@ public class SSHCmdHelper {
             waitForExitStatus(sshSession, result);
             return result;
         } catch (Exception e) {
-            LOGGER.debug("SSH execution of [{}] failed", cmdForLogging, e);
+            LOGGER.debug("SSH execution of [{}] failed: {}", cmdForLogging, maskSensitiveValues(e.toString(), sensitiveValues));
             throw new SshException("SSH execution failed " + maskSensitiveValues(e.getMessage(), sensitiveValues));
         } finally {
             if (sshSession != null)

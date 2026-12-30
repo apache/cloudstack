@@ -307,6 +307,18 @@ public class NfsSecondaryStorageResourceTest {
 
         Assert.assertFalse(e.getMessage().contains(CIFS_PASSWORD));
         Assert.assertTrue(e.getMessage().contains("cifs://10.1.1.1/share"));
+        Assert.assertNull(e.getCause());
+    }
+
+    @Test
+    public void getRootDirDoesNotExposeCifsPasswordOfMalformedUrl() {
+        resource._inSystemVM = true;
+        String malformedUrl = "cifs://10.1.1.1/share?user=admin&password=Cifs S3cr3t";
+
+        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class, () -> resource.getRootDir(malformedUrl, null));
+
+        Assert.assertFalse(e.getMessage().contains("S3cr3t"));
+        Assert.assertNull(e.getCause());
     }
 
     @Test

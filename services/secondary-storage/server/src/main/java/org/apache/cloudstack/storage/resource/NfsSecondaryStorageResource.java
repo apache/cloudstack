@@ -2699,7 +2699,7 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
             return _parent + "/" + dir;
         } catch (Exception e) {
             String msg = getRootDirFailureMessage(secUrl, e);
-            logger.error(msg, e);
+            logger.error(msg);
             throw new CloudRuntimeException(msg);
         }
     }
@@ -2717,7 +2717,7 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
         } catch (Exception e) {
             String msg = String.format("Failed to get root directory from secondary storage URL [%s], using NFS version [%s], due to [%s].", StringUtils.cleanString(secUrl), nfsVersion,
                     StringUtils.cleanString(e.getMessage()));
-            throw new CloudRuntimeException(msg, e);
+            throw new CloudRuntimeException(msg);
         }
     }
 
