@@ -106,8 +106,11 @@ import com.cloud.agent.api.StartCommand;
 import com.cloud.agent.api.StopAnswer;
 import com.cloud.agent.api.StopCommand;
 import com.cloud.agent.api.routing.NetworkElementCommand;
+import com.cloud.agent.api.UpdateVmNicAnswer;
+import com.cloud.agent.api.UpdateVmNicCommand;
 import com.cloud.agent.api.to.NicTO;
 import com.cloud.agent.api.to.VirtualMachineTO;
+import com.cloud.agent.manager.Commands;
 import com.cloud.api.query.dao.UserVmJoinDao;
 import com.cloud.api.query.vo.UserVmJoinVO;
 import com.cloud.dc.ClusterDetailsDao;
@@ -2412,5 +2415,39 @@ public class VirtualMachineManagerImplTest {
 
         verify(volumeOrchestrationServiceMock).cleanupVolumes(1L);
         verify(networkOrchestrationServiceMock).cleanupNics(Mockito.argThat(profile -> profile.getVirtualMachine() == vmInstanceMock));
+    }
+
+    private UpdateVmNicCommand updateVmNicAndCaptureCommand(boolean enabled) throws Exception {
+        NicVO nic = mock(NicVO.class);
+        when(vmInstanceMock.getState()).thenReturn(State.Running);
+        when(vmInstanceMock.getHostId()).thenReturn(hostMockId);
+        when(_nicsDao.findById(Mockito.anyLong())).thenReturn(nic);
+        ArgumentCaptor<Commands> commands = ArgumentCaptor.forClass(Commands.class);
+        when(agentManagerMock.send(Mockito.eq(hostMockId), any(Commands.class))).thenAnswer(invocation -> {
+            Commands sent = invocation.getArgument(1);
+            sent.setAnswers(new com.cloud.agent.api.Answer[] {new UpdateVmNicAnswer((UpdateVmNicCommand) sent.getCommand(UpdateVmNicCommand.class), true, "success")});
+            return null;
+        });
+
+        ReflectionTestUtils.invokeMethod(virtualMachineManagerImpl, "orchestrateUpdateVmNic", vmInstanceMock, nic, enabled);
+
+        verify(agentManagerMock).send(Mockito.eq(hostMockId), commands.capture());
+        return (UpdateVmNicCommand) commands.getValue().getCommand(UpdateVmNicCommand.class);
+    }
+
+    @Test
+    public void orchestrateUpdateVmNicSendsNicDetailsWhenEnabling() throws Exception {
+        com.cloud.hypervisor.HypervisorGuru hvGuru = mock(com.cloud.hypervisor.HypervisorGuru.class);
+        NicTO nicTo = mock(NicTO.class);
+        when(vmInstanceMock.getHypervisorType()).thenReturn(HypervisorType.KVM);
+        when(_hvGuruMgr.getGuru(HypervisorType.KVM)).thenReturn(hvGuru);
+        when(hvGuru.toNicTO(any())).thenReturn(nicTo);
+
+        assertEquals(nicTo, updateVmNicAndCaptureCommand(true).getNic());
+    }
+
+    @Test
+    public void orchestrateUpdateVmNicDoesNotBuildNicDetailsWhenDisabling() throws Exception {
+        assertNull(updateVmNicAndCaptureCommand(false).getNic());
     }
 }

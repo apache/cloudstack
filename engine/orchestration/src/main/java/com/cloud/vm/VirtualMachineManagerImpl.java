@@ -6476,6 +6476,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         if (vm.getState() == State.Running) {
             try {
                 UpdateVmNicCommand updateVmNicCmd = new UpdateVmNicCommand(nic.getMacAddress(), vm.getName(), enabled);
+                if (enabled) {
+                    updateVmNicCmd.setNic(toLiveNicTO(vm, nic));
+                }
                 Commands cmds = new Commands(Command.OnError.Stop);
                 cmds.addCommand("updatevmnic", updateVmNicCmd);
 
@@ -6496,6 +6499,11 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         _nicsDao.persist(nicVo);
 
         return true;
+    }
+
+    private NicTO toLiveNicTO(final VirtualMachine vm, final Nic nic) {
+        final DataCenter dataCenter = _dcDao.findById(vm.getDataCenterId());
+        return toNicTO(_networkModel.getNicProfile(vm, nic, dataCenter), vm.getHypervisorType());
     }
 
     public Outcome<VirtualMachine> updateVmNicThroughJobQueue(final VirtualMachine vm, final Nic nic, final Boolean isNicEnabled) {

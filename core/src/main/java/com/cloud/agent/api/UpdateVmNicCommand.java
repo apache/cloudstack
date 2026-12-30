@@ -17,11 +17,14 @@
 //
 package com.cloud.agent.api;
 
+import com.cloud.agent.api.to.NicTO;
+
 public class UpdateVmNicCommand extends Command {
 
     String nicMacAddress;
     String instanceName;
     Boolean enabled;
+    NicTO nic;
 
     @Override
     public boolean executeInSequence() {
@@ -47,5 +50,13 @@ public class UpdateVmNicCommand extends Command {
 
     public Boolean isEnabled() {
         return enabled;
+    }
+
+    public NicTO getNic() {
+        return nic;
+    }
+
+    public void setNic(NicTO nic) {
+        this.nic = nic;
     }
 }
