@@ -250,7 +250,8 @@ public class ServerDaemon implements Daemon {
 
             // HTTPS config
             final HttpConfiguration httpsConfig = new HttpConfiguration(httpConfig);
-            httpsConfig.addCustomizer(new SecureRequestCustomizer());
+            // do not reject requests whose host name is not in the certificate (Jetty 9 did not check it)
+            httpsConfig.addCustomizer(new SecureRequestCustomizer(false));
 
             // HTTPS Connector
             final ServerConnector sslConnector = new ServerConnector(server,

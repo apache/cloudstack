@@ -85,7 +85,7 @@ public class ConsoleProxyNoVNCServer {
             httpConfig.setSendServerVersion(false);
 
             final HttpConfiguration httpsConfig = new HttpConfiguration(httpConfig);
-            httpsConfig.addCustomizer(new SecureRequestCustomizer());
+            httpsConfig.addCustomizer(new SecureRequestCustomizer(false));
 
             final SslContextFactory.Server sslContextFactory = new SslContextFactory.Server();
             char[] passphrase = ksPassword != null ? ksPassword.toCharArray() : null;

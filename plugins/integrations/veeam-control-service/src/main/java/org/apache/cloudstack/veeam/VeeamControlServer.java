@@ -103,7 +103,7 @@ public class VeeamControlServer {
             final HttpConfiguration https = new HttpConfiguration();
             https.setSecureScheme("https");
             https.setSecurePort(port);
-            https.addCustomizer(new SecureRequestCustomizer());
+            https.addCustomizer(new SecureRequestCustomizer(false));
 
             final ServerConnector httpsConnector = new ServerConnector(
                     server,
