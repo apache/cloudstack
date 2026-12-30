@@ -1703,7 +1703,7 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
     }
 
     @Override
-    public void migrateVolumes(VirtualMachine vm, VirtualMachineTO vmTo, Host srcHost, Host destHost, Map<Volume, StoragePool> volumeToPool) {
+    public CommandResult migrateVolumes(VirtualMachine vm, VirtualMachineTO vmTo, Host srcHost, Host destHost, Map<Volume, StoragePool> volumeToPool) {
         // Check if all the vms being migrated belong to the vm.
         // Check if the storage pool is of the right type.
         // Create a VolumeInfo to DataStore map too.
@@ -1741,7 +1741,7 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
                 } else {
                     logger.error(msg);
                 }
-                throw new CloudRuntimeException(msg);
+                return result;
             }
             for (Map.Entry<Volume, StoragePool> entry : volumeToPool.entrySet()) {
                 Volume volume = entry.getKey();
@@ -1759,9 +1759,16 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
                     updateClvmLockHostAfterMigration(volume, destPool, "vm-migrated");
                 }
             }
-        } catch (InterruptedException |  ExecutionException e) {
+            return result;
+        } catch (InterruptedException | ExecutionException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             logger.error("Failed to migrate VM [{}] along with its volumes due to [{}].", vm, e.getMessage());
             logger.debug("Exception: ", e);
+            CommandResult failedResult = new CommandResult();
+            failedResult.setResult(e.toString());
+            return failedResult;
         }
     }
 

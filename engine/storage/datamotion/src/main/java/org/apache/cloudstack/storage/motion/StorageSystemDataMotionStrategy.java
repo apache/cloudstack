@@ -154,6 +154,7 @@ import com.cloud.vm.VirtualMachineManager;
 import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.VMInstanceDao;
 import com.google.common.base.Preconditions;
+import com.google.gson.Gson;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.stream.Collectors;
@@ -2053,6 +2054,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
     @Override
     public void copyAsync(Map<VolumeInfo, DataStore> volumeDataStoreMap, VirtualMachineTO vmTO, Host srcHost, Host destHost, AsyncCompletionCallback<CopyCommandResult> callback) {
         String errMsg = null;
+        MigrateAnswer migrateAnswer = null;
         boolean success = false;
         boolean destVolumesHandled = false;
         Map<VolumeInfo, VolumeInfo> srcVolumeInfoToDestVolumeInfo = new HashMap<>();
@@ -2232,7 +2234,6 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
             boolean kvmAutoConvergence = StorageManager.KvmAutoConvergence.value();
             migrateCommand.setAutoConvergence(kvmAutoConvergence);
 
-            MigrateAnswer migrateAnswer = null;
             try {
                 migrateAnswer = (MigrateAnswer)agentManager.send(srcHost.getId(), migrateCommand);
                 success = migrateAnswer != null && migrateAnswer.getResult();
@@ -2293,6 +2294,10 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
             CopyCommandResult result = new CopyCommandResult(null, copyCmdAnswer);
 
             result.setResult(errMsg);
+
+            if (migrateAnswer != null && migrateAnswer.getMigrationProgress() != null) {
+                result.setMigrationProgress(new Gson().toJson(migrateAnswer.getMigrationProgress()));
+            }
 
             callback.complete(result);
         }

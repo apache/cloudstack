@@ -98,6 +98,11 @@ public class UserVmResponse extends BaseResponseWithTagInformation implements Co
     @Param(description = "The state of the Instance")
     private String state;
 
+    @SerializedName("migrationprogress")
+    @Param(description = "Migration progress details, available to administrators while the Instance is migrating",
+            responseObject = MigrationProgressResponse.class, authorized = {RoleType.Admin})
+    private MigrationProgressResponse migrationProgress;
+
     @SerializedName(ApiConstants.HA_ENABLE)
     @Param(description = "True if high-availability is enabled, false otherwise")
     private Boolean haEnable;
@@ -541,6 +546,10 @@ public class UserVmResponse extends BaseResponseWithTagInformation implements Co
         return state;
     }
 
+    public MigrationProgressResponse getMigrationProgress() {
+        return migrationProgress;
+    }
+
     public Boolean getHaEnable() {
         return haEnable;
     }
@@ -829,6 +838,10 @@ public class UserVmResponse extends BaseResponseWithTagInformation implements Co
 
     public void setState(String state) {
         this.state = state;
+    }
+
+    public void setMigrationProgress(MigrationProgressResponse migrationProgress) {
+        this.migrationProgress = migrationProgress;
     }
 
     public void setHaEnable(Boolean haEnable) {

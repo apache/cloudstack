@@ -41,6 +41,7 @@ import javax.xml.parsers.ParserConfigurationException;
 import javax.xml.transform.TransformerException;
 
 import com.cloud.agent.api.VgpuTypesInfo;
+import com.cloud.agent.api.VmMigrationProgress;
 import com.cloud.agent.api.to.DataTO;
 import com.cloud.agent.api.to.GPUDeviceTO;
 import com.cloud.hypervisor.kvm.resource.BridgeVifDriver;
@@ -132,6 +133,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
         String xmlDesc = null;
         List<Ternary<String, Boolean, String>> vmsnapshots = null;
         MigrationCancelHook cancelHook = null;
+        VmMigrationProgress migrationProgress = null;
 
         try {
             final LibvirtUtilitiesHelper libvirtUtilitiesHelper = libvirtComputingResource.getLibvirtUtilitiesHelper();
@@ -287,6 +289,30 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                         logger.debug("Failed to set max downtime for migration, perhaps migration completed? Error: " + e.getMessage());
                     }
                 }
+                if (sleeptime % 1000 == 0) {
+                    try {
+                        DomainJobInfo job = dm.getJobInfo();
+
+                        if (job.getType() == 1 || job.getType() == 2) {
+                            migrationProgress = new VmMigrationProgress(
+                                    job.getDataTotal(),
+                                    job.getDataProcessed(),
+                                    job.getDataRemaining(),
+                                    job.getMemTotal(),
+                                    job.getMemProcessed(),
+                                    job.getMemRemaining(),
+                                    job.getFileTotal(),
+                                    job.getFileProcessed(),
+                                    job.getFileRemaining(),
+                                    job.getTimeElapsed(),
+                                    job.getTimeRemaining()
+                            );
+                        }
+                    } catch (final LibvirtException e) {
+                        logger.debug("Unable to capture migration progress for VM {}: {}", vmName, e.getMessage());
+                    }
+                }
+
                 if (sleeptime % 1000 == 0) {
                     logger.info("Waiting for migration of " + vmName + " to complete, waited " + sleeptime + "ms");
                 }
@@ -447,7 +473,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
             libvirtComputingResource.createOrUpdateLogFileForCommand(command, commandState);
         }
 
-        return new MigrateAnswer(command, result == null, result, null);
+        return new MigrateAnswer(command, result == null, result, null, migrationProgress);
     }
 
     private DomainState getDestDomainState(Domain destDomain, String vmName) {

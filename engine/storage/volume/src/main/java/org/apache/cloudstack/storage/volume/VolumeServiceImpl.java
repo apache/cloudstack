@@ -2472,6 +2472,7 @@ public class VolumeServiceImpl implements VolumeService {
         CopyCommandResult result = callback.getResult();
         AsyncCallFuture<CommandResult> future = context.future;
         CommandResult res = new CommandResult();
+        res.setMigrationProgress(result.getMigrationProgress());
         try {
             if (result.isFailed()) {
                 res.setResult(result.getResult());
