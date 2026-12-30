@@ -1,0 +1,95 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+name: systemvm template sboms
+
+# Run once a systemVM template is published on download.cloudstack.org. The SBOMs go to
+# their own ATR project, apart from the source release.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Template version as the published file names carry it, for instance 24.0'
+        required: true
+      upload-to-atr:
+        description: 'Upload the SBOMs to ATR'
+        type: boolean
+        default: false
+      atr-project:
+        description: 'ATR project to upload the SBOMs to'
+        default: 'cloudstack-systemvm-template'
+
+permissions:
+  contents: read
+
+jobs:
+  sbom:
+    name: systemvm template sbom (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        arch: [x86_64, aarch64]
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Install qemu-img
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q qemu-utils
+
+      - name: Download Syft
+        id: syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          syft-version: v1.57.2
+
+      - name: Generate the SBOM
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+          VERSION: ${{ inputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: tools/appliance/systemvm_sbom.sh -v "$VERSION" -a "$ARCH" -o sbom
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sbom-systemvm-${{ matrix.arch }}
+          path: sbom/
+
+  upload-to-atr:
+    name: upload to ATR
+    needs: sbom
+    if: ${{ inputs.upload-to-atr }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sbom-systemvm-*
+          merge-multiple: true
+          path: dist
+
+      - name: Upload to ATR
+        uses: apache/tooling-actions/upload-to-atr@05f25e5f2c58bda6c624323f5c709dc37e545792 # v0.0.1
+        with:
+          project: ${{ inputs.atr-project }}
+          version: ${{ inputs.version }}
+          src: dist
+          source-commit: ${{ github.sha }}
