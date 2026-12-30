@@ -3186,28 +3186,6 @@ public class VirtualMachineManagerImplTest {
     }
 
     /**
-     * With vm.duplicate.instance.stop set to false the copy is left running: the instance stays on its recorded host
-     * and an alert is raised.
-     */
-    @Test
-    public void testHandlePowerOnReport_duplicateIsNotStoppedWhenSettingIsFalse() throws Exception {
-        mockRunningInstanceReportedByAnotherHost(HypervisorType.KVM);
-        doReturn(VirtualMachine.PowerState.PowerOn).when(virtualMachineManagerImpl).getVmPowerStateOn(vmInstanceMock, 2L);
-        doReturn(VirtualMachine.PowerState.PowerOn).when(virtualMachineManagerImpl).getVmPowerStateOn(vmInstanceMock, 1L);
-        final String previous = VirtualMachineManagerImpl.VmDuplicateInstanceStop.defaultValue();
-        try {
-            overrideDefaultConfigValue(VirtualMachineManagerImpl.VmDuplicateInstanceStop, "false");
-            virtualMachineManagerImpl.handlePowerOnReportWithNoPendingJobsOnVM(vmInstanceMock);
-        } finally {
-            overrideDefaultConfigValue(VirtualMachineManagerImpl.VmDuplicateInstanceStop, previous);
-        }
-
-        verify(agentManagerMock, never()).send(anyLong(), any(StopCommand.class));
-        verify(alertManagerMock, times(1)).sendAlert(eq(AlertManager.AlertType.ALERT_TYPE_SYNC), anyLong(), any(), anyString(), anyString());
-        verify(virtualMachineManagerImpl, never()).stateTransitTo(any(), any(VirtualMachine.Event.class), any());
-    }
-
-    /**
      * The recorded host gave no answer and is not down: nothing is known about its copy, so the instance is not
      * moved and nothing is stopped.
      */

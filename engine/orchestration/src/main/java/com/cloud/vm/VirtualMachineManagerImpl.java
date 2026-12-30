@@ -518,10 +518,6 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     static final ConfigKey<Boolean> HaVmRestartHostUp = new ConfigKey<Boolean>("Advanced", Boolean.class, "ha.vm.restart.hostup", "true",
             "If an out-of-band stop of a VM is detected and its host is up, then power on the VM", true);
 
-    static final ConfigKey<Boolean> VmDuplicateInstanceStop = new ConfigKey<Boolean>("Advanced", Boolean.class, "vm.duplicate.instance.stop", "true",
-            "If a running KVM Instance is found running on a second host as well, stop the copy on the host the Instance is not recorded on. "
-                    + "If false, the copy is left running and only an alert is raised.", true);
-
     static final ConfigKey<Long> SystemVmRootDiskSize = new ConfigKey<Long>("Advanced",
             Long.class, "systemvm.root.disk.size", "-1",
             "Size of root volume (in GB) of system VMs and virtual routers", true);
@@ -5599,7 +5595,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         return new ConfigKey<?>[] { ClusterDeltaSyncInterval, StartRetry, VmDestroyForcestop, VmOpCancelInterval, VmOpCleanupInterval, VmOpCleanupWait,
                 VmOpLockStateRetry, VmOpWaitInterval, ExecuteInSequence, VmJobCheckInterval, VmJobTimeout, VmJobStateReportInterval,
                 VmConfigDriveLabel, VmConfigDriveOnPrimaryPool, VmConfigDriveForceHostCacheUse, VmConfigDriveUseHostCacheOnUnsupportedPool,
-                HaVmRestartHostUp, VmDuplicateInstanceStop, ResourceCountRunningVMsonly, AllowExposeHypervisorHostname, AllowExposeHypervisorHostnameAccountLevel, SystemVmRootDiskSize,
+                HaVmRestartHostUp, ResourceCountRunningVMsonly, AllowExposeHypervisorHostname, AllowExposeHypervisorHostnameAccountLevel, SystemVmRootDiskSize,
                 AllowExposeDomainInMetadata, AllowExposeNicVlanMapping, MetadataCustomCloudName, VmMetadataManufacturer, VmMetadataProductName,
                 VmSyncPowerStateTransitioning, SystemVmEnableUserData
         };
@@ -5881,32 +5877,28 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
     /**
      * Stop the second copy of a running instance on the host that reported it. The stop is forced: a guest that is
-     * shutting down keeps writing to the volumes the other copy is using. An alert is raised when the copy is left
-     * running, because the stop failed or vm.duplicate.instance.stop is false, once per instance and host.
+     * shutting down keeps writing to the volumes the other copy is using. An alert is raised when the stop fails and
+     * the copy is left running, once per instance and host.
      */
     protected void handleDuplicateInstanceOnReportingHost(final VMInstanceVO vm) {
         final Long powerHostId = vm.getPowerHostId();
         String reason;
-        if (VmDuplicateInstanceStop.value()) {
-            logger.warn("Instance {} is running on host {} and is also reported running by host {}. Keeping it on host {} and stopping the copy on host {}.",
-                    vm, vm.getHostId(), powerHostId, vm.getHostId(), powerHostId);
-            try {
-                final StopCommand stop = buildUnconditionalStopCommand(vm);
-                stop.setForceStop(true);
-                final Answer answer = _agentMgr.send(powerHostId, stop);
-                if (answer != null && answer.getResult()) {
-                    logger.info("Stopped the copy of instance {} on host {}.", vm, powerHostId);
-                    duplicateInstanceAlerts.remove(vm.getId());
-                    return;
-                }
-                reason = "it could not be stopped: " + (answer == null ? "no answer from host" : answer.getDetails());
-            } catch (final AgentUnavailableException | OperationTimedoutException e) {
-                reason = "it could not be stopped: " + e.getMessage();
+        logger.warn("Instance {} is running on host {} and is also reported running by host {}. Keeping it on host {} and stopping the copy on host {}.",
+                vm, vm.getHostId(), powerHostId, vm.getHostId(), powerHostId);
+        try {
+            final StopCommand stop = buildUnconditionalStopCommand(vm);
+            stop.setForceStop(true);
+            final Answer answer = _agentMgr.send(powerHostId, stop);
+            if (answer != null && answer.getResult()) {
+                logger.info("Stopped the copy of instance {} on host {}.", vm, powerHostId);
+                duplicateInstanceAlerts.remove(vm.getId());
+                return;
             }
-        } else {
-            reason = VmDuplicateInstanceStop.key() + " is false";
+            reason = answer == null ? "no answer from host" : answer.getDetails();
+        } catch (final AgentUnavailableException | OperationTimedoutException e) {
+            reason = e.getMessage();
         }
-        logger.warn("Instance {} is running on host {} and is also running on host {}, where it is left running because {}",
+        logger.warn("Instance {} is running on host {} and is also running on host {}, where it is left running because it could not be stopped: {}",
                 vm, vm.getHostId(), powerHostId, reason);
         if (!powerHostId.equals(duplicateInstanceAlerts.put(vm.getId(), powerHostId))) {
             _alertMgr.sendAlert(AlertManager.AlertType.ALERT_TYPE_SYNC, vm.getDataCenterId(), vm.getPodIdToDeployIn(),
