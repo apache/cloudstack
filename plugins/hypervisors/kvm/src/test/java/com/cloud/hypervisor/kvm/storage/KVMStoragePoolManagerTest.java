@@ -38,6 +38,7 @@ import static org.mockito.Mockito.withSettings;
 import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Field;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -256,9 +257,18 @@ public class KVMStoragePoolManagerTest {
     public void testDeleteVmSnapshotDeltaRemovesLvForBlockPools() throws Exception {
         KVMStoragePool pool = mockPoolOnDirectory(Files.createTempDirectory("pool"), true);
 
+        when(adaptor.deletePhysicalDisk("delta", pool, Storage.ImageFormat.QCOW2)).thenReturn(true);
+
         manager.deleteVmSnapshotDelta(pool, "delta");
 
         verify(adaptor).deletePhysicalDisk("delta", pool, Storage.ImageFormat.QCOW2);
+    }
+
+    @Test(expected = IOException.class)
+    public void testDeleteVmSnapshotDeltaFailsWhenLvIsNotRemoved() throws Exception {
+        KVMStoragePool pool = mockPoolOnDirectory(Files.createTempDirectory("pool"), true);
+
+        manager.deleteVmSnapshotDelta(pool, "delta");
     }
 
     @Test

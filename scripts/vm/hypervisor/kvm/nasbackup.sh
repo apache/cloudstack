@@ -53,6 +53,8 @@ SCRATCH_DEVS=""       # Pull mode: comma-separated list of copy-before-write scr
 PULL_WORK_PARENT="/var/tmp"   # Parent dir for the pull-mode work dir (NBD socket + backup XML)
 logFile="/var/log/cloudstack/agent/agent.log"
 UNMOUNT_TIMEOUT=60
+UNMOUNT_RETRY_DELAY=5
+TIMEOUT=""            # Seconds after which the agent kills this script; empty => no deadline
 EXIT_CLEANUP_FAILED=20
 BACKUP_JOB_ACTIVE=0
 PULL_WORK_DIR=""      # Work dir of a running pull-mode backup, removed by on_pull_backup_exit()
@@ -149,10 +151,33 @@ get_linstor_uuid_from_device() {
   return 1
 }
 
+# Unmounts the share after a completed backup: a bounded umount, tried twice, then a lazy one.
+# Always returns 0, as the backup on the share is complete: a mount that lingers is logged as a
+# warning and does not fail the backup.
+unmount_completed_backup() {
+  local attempt
+  for attempt in 1 2; do
+    if timeout "$UNMOUNT_TIMEOUT" umount "$mount_point" 2>>"$logFile"; then
+      rmdir "$mount_point" 2>>"$logFile" || log "WARNING: rmdir of $mount_point failed"
+      return 0
+    fi
+    log "WARNING: umount attempt $attempt of $mount_point failed or timed out"
+    [[ $attempt -eq 2 ]] || sleep "$UNMOUNT_RETRY_DELAY"
+  done
+  if timeout "$UNMOUNT_TIMEOUT" umount -l "$mount_point" 2>>"$logFile"; then
+    log "WARNING: lazily unmounted $mount_point, the backup is complete"
+    rmdir "$mount_point" 2>>"$logFile" || log "WARNING: rmdir of $mount_point failed"
+  else
+    log "WARNING: $mount_point is still mounted, the backup is complete"
+  fi
+  return 0
+}
+
 # Globals populated by parse_rbd_opts() for the disk it was last called with.
 RBD_IMAGE=""          # "<pool>/<image>"
 RBD_ARGS=()           # connection arguments to pass to every rbd invocation
 RBD_KEYFILE=""        # temporary cephx keyfile, removed by rbd_cleanup_keyfile
+RBD_NEW_ANCHOR_DISKS=()  # the disks this run tried to create the new anchor on, for on_rbd_backup_exit
 # Prefix NASBackupProvider names every chain anchor with. Snapshots carrying it belong to this
 # tool and no other, which is what makes the stale-anchor sweep safe.
 RBD_SNAPSHOT_PREFIX="csbackup-"
@@ -287,6 +312,23 @@ for s in snaps or []:
   rbd_cleanup_keyfile
 }
 
+# EXIT trap of the RBD backup, armed once the NAS is mounted and cleared once the backup is
+# complete. Any exit in between -- an explicit failure, an unexpected error under "set -e", or
+# TERM/HUP/INT, as when the agent restarts or kills the script on a timeout -- has to let go of the
+# guest, drop the anchor this run created and remove the partial backup before unmounting the NAS,
+# or the Instance stays frozen or paused and the NAS stays mounted with half a backup on it.
+# SIGKILL cannot be trapped: the agent then releases the guest from the state file, see
+# RBD_GUEST_STATE_FILE.
+on_rbd_backup_exit() {
+  local rc=$?
+  trap - EXIT INT TERM HUP
+  [[ $rc -ne 0 ]] || rc=1
+  rbd_release_guest
+  rbd_remove_snapshots "$BITMAP_NEW" "${RBD_NEW_ANCHOR_DISKS[@]}"
+  cleanup
+  exit $rc
+}
+
 rbd_snapshot_exists() {
   local snapName="$1"
   rbd "${RBD_ARGS[@]}" snap ls "$RBD_IMAGE" --format json 2>>"$logFile" | python3 -c '
@@ -379,6 +421,10 @@ backup_rbd_vm() {
   fi
 
   mount_operation
+  trap on_rbd_backup_exit EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   mkdir -p "$dest" || { echo "Failed to create backup directory $dest"; exit 1; }
 
   # Freezing the guest filesystems makes the snapshot set filesystem-consistent instead of merely
@@ -391,7 +437,6 @@ backup_rbd_vm() {
   local resume=0
   local vm_state
   vm_state=$(virsh -c qemu:///system domstate "$VM" 2>/dev/null || true)
-  trap 'rbd_release_guest; rbd_cleanup_keyfile; exit 143' TERM HUP INT
   if [[ ${QUIESCE} == "true" && "$vm_state" == "running" ]]; then
     # Always thaw after a freeze attempt: a freeze that times out on the host can still
     # complete inside the guest, and nothing else would unfreeze it.
@@ -410,22 +455,23 @@ backup_rbd_vm() {
   # disk needs no pause: one snapshot is already a single point in time.
   if [[ $freeze_ok -eq 0 && "$vm_state" == "running" && ${#disks[@]} -gt 1 ]]; then
     echo "suspended" >> "$guest_state"
-    if timeout "$RBD_GUEST_TIMEOUT" virsh -c qemu:///system suspend "$VM" > /dev/null 2>&1; then
-      resume=1
-    else
+    # A suspend which timed out can still complete in libvirt after the client was killed, as a
+    # freeze can in the guest, so a resume is attempted whenever a suspend was.
+    resume=1
+    if ! timeout "$RBD_GUEST_TIMEOUT" virsh -c qemu:///system suspend "$VM" > /dev/null 2>&1; then
       log -ne "WARNING: unable to pause VM $VM, the disk snapshots will not be taken at the same instant"
     fi
   fi
 
   # Create this cycle's anchor on every disk back to back, so the set is as close to a single
   # point in time for the VM as a whole as Ceph allows.
-  local -a snapped=()
+  # A disk is listed before its snapshot is attempted: one which timed out can still be created
+  # by Ceph afterwards, and the exit trap removes the anchor from every disk listed.
   local snap_failed=0
   for d in "${disks[@]}"; do
     parse_rbd_opts "$d"
-    if timeout "$RBD_SNAPSHOT_TIMEOUT" rbd "${RBD_ARGS[@]}" snap create "$RBD_IMAGE@$BITMAP_NEW" >> "$logFile" 2>&1; then
-      snapped+=("$d")
-    else
+    RBD_NEW_ANCHOR_DISKS+=("$d")
+    if ! timeout "$RBD_SNAPSHOT_TIMEOUT" rbd "${RBD_ARGS[@]}" snap create "$RBD_IMAGE@$BITMAP_NEW" >> "$logFile" 2>&1; then
       log -e "Failed to create RBD snapshot $RBD_IMAGE@$BITMAP_NEW"
       snap_failed=1
       break
@@ -433,28 +479,24 @@ backup_rbd_vm() {
   done
   rbd_cleanup_keyfile
 
-  # Resume before thawing: the guest agent does not answer while the VM is paused.
+  # Resume before thawing: the guest agent does not answer while the VM is paused. The resume
+  # fails on a VM which is not paused, as when the suspend never took effect: only a VM which is
+  # still paused afterwards is an error.
   if [[ $resume -eq 1 ]]; then
-    if ! timeout "$RBD_GUEST_TIMEOUT" virsh -c qemu:///system resume "$VM" > /dev/null 2>&1; then
+    if ! timeout "$RBD_GUEST_TIMEOUT" virsh -c qemu:///system resume "$VM" > /dev/null 2>&1 \
+        && [[ "$(timeout 20 virsh -c qemu:///system domstate "$VM" 2>/dev/null || true)" == "paused" ]]; then
       echo "Failed to resume vm $VM after taking the disk snapshots"
-      rbd_remove_snapshots "$BITMAP_NEW" "${snapped[@]}"
-      cleanup
       exit 1
     fi
   fi
 
   if [[ $thaw -eq 1 ]] && ! thaw_guest "$freeze_ok"; then
-    rbd_remove_snapshots "$BITMAP_NEW" "${snapped[@]}"
-    cleanup
     exit 1
   fi
   rm -f "$guest_state"
-  trap - TERM HUP INT
 
   if [[ $snap_failed -eq 1 ]]; then
     echo "Failed to create RBD snapshot $BITMAP_NEW for vm $VM"
-    rbd_remove_snapshots "$BITMAP_NEW" "${snapped[@]}"
-    cleanup
     exit 1
   fi
 
@@ -469,15 +511,11 @@ backup_rbd_vm() {
     if [[ "$effective_mode" == "incremental" ]]; then
       if ! rbd "${RBD_ARGS[@]}" export-diff --from-snap "$BITMAP_PARENT" "$RBD_IMAGE@$BITMAP_NEW" "$output" >> "$logFile" 2>&1; then
         echo "rbd export-diff --from-snap $BITMAP_PARENT failed for $RBD_IMAGE"
-        rbd_remove_snapshots "$BITMAP_NEW" "${snapped[@]}"
-        cleanup
         exit 1
       fi
     else
       if ! rbd "${RBD_ARGS[@]}" export-diff "$RBD_IMAGE@$BITMAP_NEW" "$output" >> "$logFile" 2>&1; then
         echo "rbd export-diff failed for $RBD_IMAGE"
-        rbd_remove_snapshots "$BITMAP_NEW" "${snapped[@]}"
-        cleanup
         exit 1
       fi
     fi
@@ -504,6 +542,9 @@ backup_rbd_vm() {
     # including ones whose chain was abandoned without a chance to clean up. Sweep them all.
     rbd_sweep_stale_anchors "$BITMAP_NEW" "${disks[@]}"
   fi
+
+  # The backup is complete: the trap must not undo it, what is left is to unmount.
+  trap - EXIT INT TERM HUP
 
   local backup_size
   backup_size=$(du -sb "$dest" 2>>"$logFile" | cut -f1) || { log -ne "WARNING: du failed for $dest, reporting size as 0"; backup_size=0; }
@@ -612,7 +653,7 @@ backup_running_vm_pull() {
   # to the socket.
   local work_dir
   work_dir=$(mktemp -d "$PULL_WORK_PARENT/csbackup-pull.XXXXXX") || {
-    echo "Failed to create work directory under $PULL_WORK_PARENT"; cleanup; exit 1;
+    echo "Failed to create work directory under $PULL_WORK_PARENT"; exit 1;
   }
   chmod 711 "$work_dir"
   PULL_WORK_DIR="$work_dir"
@@ -791,6 +832,9 @@ backup_running_vm_pull() {
 
 backup_running_vm() {
   mount_operation
+  # Any exit from here until the backup is complete resumes the VM, ends the backup job, removes
+  # the partial backup and unmounts the share.
+  trap cleanup EXIT
   mkdir -p "$dest" || { echo "Failed to create backup directory $dest"; exit 1; }
 
   # Determine effective mode for this run.
@@ -812,14 +856,12 @@ backup_running_vm() {
           ;;
         *)
           echo "Mode $effective_mode is not supported by the content method"
-          cleanup
           exit 1
           ;;
       esac
       ;;
     *)
       echo "Unknown method: $METHOD"
-      cleanup
       exit 1
       ;;
   esac
@@ -832,7 +874,6 @@ backup_running_vm() {
       ;;
     *)
       echo "Unknown mode: $effective_mode"
-      cleanup
       exit 1
       ;;
   esac
@@ -911,7 +952,6 @@ print(len(files))
     elif [[ "$fullpath" == /dev/drbd[0-9]* ]]; then
         if ! volUuid=$(get_linstor_uuid_from_device "$fullpath"); then
             echo "Failed to resolve LINSTOR volume UUID for $fullpath"
-            cleanup
             exit 1
         fi
     else
@@ -966,12 +1006,10 @@ print(len(files))
   fi
 
   if [[ $thaw -eq 1 ]] && ! thaw_guest "$freeze_ok"; then
-    cleanup
     exit 1
   fi
 
   if [[ $backup_begin -ne 1 ]]; then
-    cleanup
     exit 1
   fi
 
@@ -981,14 +1019,26 @@ print(len(files))
   virsh -c qemu:///system domiflist $VM > $dest/domiflist.xml 2>/dev/null
   virsh -c qemu:///system domblklist $VM > $dest/domblklist.xml 2>/dev/null
 
+  # The agent kills this script with SIGKILL when its timeout passes, which no trap can catch, and
+  # the push job would keep running. Give up a little earlier, leaving time to abort the job
+  # (up to a minute, see abort_backup_job) and to clean up. SECONDS counts from the script start.
+  local deadline=0 margin=120
+  if [[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then
+    (( margin <= TIMEOUT / 4 )) || margin=$((TIMEOUT / 4))
+    deadline=$((TIMEOUT - margin))
+  fi
+
   local info query_failures=0
   while true; do
+    if (( deadline > 0 && SECONDS >= deadline )); then
+      echo "Backup of vm $VM did not complete within ${deadline}s (agent timeout ${TIMEOUT}s), aborting it"
+      exit 1
+    fi
     # A failed query says nothing about the job, so retry before giving up on it.
     if ! info=$(virsh -c qemu:///system domjobinfo $VM --completed --keep-completed 2>&1); then
       log -e "Backup job query $((query_failures + 1)) for vm $VM failed: $info"
       if (( ++query_failures >= 12 )); then
         echo "Unable to query the backup job for vm $VM"
-        cleanup
         exit 1
       fi
       sleep 5
@@ -1003,7 +1053,6 @@ print(len(files))
       Failed)
         BACKUP_JOB_ACTIVE=0
         echo "Virsh backup job failed"
-        cleanup
         exit 1 ;;
     esac
     sleep 5
@@ -1029,21 +1078,18 @@ print(len(files))
       # parent.
       if [[ $disk_idx -ge ${#parent_paths_arr[@]} ]]; then
         echo "PARENT_PATHS list shorter than DISK_PATHS — missing parent for disk index $disk_idx"
-        cleanup
         exit 1
       fi
       local this_parent_rel="${parent_paths_arr[$disk_idx]}"
       local parent_abs="$mount_point/$this_parent_rel"
       if [[ ! -f "$parent_abs" ]]; then
         echo "Parent backup file does not exist on NAS: $parent_abs"
-        cleanup
         exit 1
       fi
       local parent_rel
       parent_rel=$(realpath --relative-to="$dest" "$parent_abs")
       if ! qemu-img rebase -u -b "$parent_rel" -F qcow2 "$dest/$name.$volUuid.qcow2" >> "$logFile" 2> >(cat >&2); then
         echo "qemu-img rebase failed for $dest/$name.$volUuid.qcow2 onto $parent_rel"
-        cleanup
         exit 1
       fi
       name="datadisk"
@@ -1055,7 +1101,6 @@ print(len(files))
     elif [[ "$fullpath" == /dev/drbd[0-9]* ]]; then
       if ! volUuid=$(get_linstor_uuid_from_device "$fullpath"); then
         echo "Failed to resolve LINSTOR volume UUID for $fullpath"
-        cleanup
         exit 1
       fi
     else
@@ -1064,7 +1109,6 @@ print(len(files))
     fi
     if ! qemu-img convert -O qcow2 "$dest/$name.$volUuid.qcow2" "$dest/$name.$volUuid.qcow2.tmp" >> "$logFile" 2> >(cat >&2); then
       echo "qemu-img convert failed for $dest/$name.$volUuid.qcow2"
-      cleanup
       exit 1
     fi
 
@@ -1114,8 +1158,9 @@ for dev in data.get("return", []) or []:
   # Print statistics
   virsh -c qemu:///system domjobinfo $VM --completed
   backup_size=$(du -sb "$dest" 2>>"$logFile" | cut -f1) || { log -ne "WARNING: du failed for $dest, reporting size as 0"; backup_size=0; }
-  timeout "$UNMOUNT_TIMEOUT" umount "$mount_point" 2>>"$logFile" || { log "WARNING: umount of $mount_point failed or timed out"; true; }
-  rmdir "$mount_point" 2>>"$logFile" || { log "WARNING: rmdir of $mount_point failed"; true; }
+  # The backup is complete: the trap must not remove it, what is left is to unmount.
+  trap - EXIT
+  unmount_completed_backup
   echo "$backup_size"
 }
 
@@ -1123,6 +1168,9 @@ backup_stopped_vm() {
   # Stopped VMs cannot use libvirt's backup-begin (no QEMU process); take a full backup via
   # qemu-img convert. The orchestrator never sends incremental mode for a stopped VM.
   mount_operation
+  # Any exit from here until the backup is complete resumes the VM, ends the backup job, removes
+  # the partial backup and unmounts the share.
+  trap cleanup EXIT
   mkdir -p "$dest" || { echo "Failed to create backup directory $dest"; exit 1; }
 
   IFS=","
@@ -1136,7 +1184,6 @@ backup_stopped_vm() {
     elif [[ "$disk" == /dev/drbd[0-9]* ]]; then
       if ! volUuid=$(get_linstor_uuid_from_device "$disk"); then
         echo "Failed to resolve LINSTOR volume UUID for $disk"
-        cleanup
         exit 1
       fi
     else
@@ -1145,7 +1192,6 @@ backup_stopped_vm() {
     output="$dest/$name.$volUuid.qcow2"
     if ! qemu-img convert -O qcow2 "$disk" "$output" >> "$logFile" 2> >(cat >&2); then
       echo "qemu-img convert failed for $disk $output"
-      cleanup
       exit 1
     fi
 
@@ -1160,7 +1206,6 @@ backup_stopped_vm() {
     if [[ -n "$BITMAP_NEW" && "$disk" != rbd:* && "$disk" != /dev/drbd/by-res/* ]]; then
       if ! qemu-img bitmap --add "$disk" "$BITMAP_NEW" 2>>"$logFile"; then
         echo "Failed to pre-seed bitmap $BITMAP_NEW on $disk"
-        cleanup
         exit 1
       fi
     fi
@@ -1170,6 +1215,10 @@ backup_stopped_vm() {
   sync
 
   find "$dest" -type f -exec stat -c '%s' {} +
+
+  # The backup is complete: the trap must not remove it, what is left is to unmount.
+  trap - EXIT
+  unmount_completed_backup
 }
 
 # Remove every backup anchor (csbackup-*) from the RBD disks named by -d. The anchor of a chain is
@@ -1215,11 +1264,15 @@ mount_operation() {
   if [ ${NAS_TYPE} == "cifs" ]; then
     MOUNT_OPTS="${MOUNT_OPTS},nobrl"
   fi
-  mount -t ${NAS_TYPE} ${NAS_ADDRESS} ${mount_point} $([[ ! -z "${MOUNT_OPTS}" ]] && echo -o ${MOUNT_OPTS}) 2>&1 | tee -a "$logFile"
-  if [ $? -eq 0 ]; then
+  local mount_args=(-t "${NAS_TYPE}" "${NAS_ADDRESS}" "${mount_point}")
+  [[ -n "${MOUNT_OPTS}" ]] && mount_args+=(-o "${MOUNT_OPTS}")
+  # Test mount directly: in a pipe, pipefail would end the script before the check.
+  local mount_out
+  if mount_out=$(mount "${mount_args[@]}" 2>&1); then
       log -ne "Successfully mounted ${NAS_TYPE} store"
   else
-      echo "Failed to mount ${NAS_TYPE} store"
+      echo "Failed to mount ${NAS_TYPE} store: $mount_out"
+      rmdir "$mount_point" 2>/dev/null || true
       exit 1
   fi
 }
@@ -1280,13 +1333,16 @@ cleanup() {
 function usage {
   echo ""
   echo "Usage: $0 -o <operation> -v|--vm <domain name> -t <storage type> -s <storage address> -m <mount options> -p <backup path> -d <disks path> -q|--quiesce <true|false>"
-  echo "         [--quiesce-timeout <seconds>]"
+  echo "         [--quiesce-timeout <seconds>] [--timeout <seconds>]"
   echo "         [-M|--mode <full|incremental>] [--method <qcow2|content|rbd>] [--bitmap-new <name>] [--bitmap-parent <name>] [--parent-paths <p1,p2,...>]"
   echo ""
   echo "Operations: backup, delete, stats, removeanchors"
   echo "  removeanchors           Remove every backup anchor (csbackup-*) from the RBD volumes given with -d|--disks."
   echo "                          Used once a chain is gone, as the next backup is a full one and the anchor would"
   echo "                          only keep the data it references allocated in the pool."
+  echo ""
+  echo "  --timeout <seconds>     Time after which the caller kills this script. The backup of a running VM is"
+  echo "                          aborted and cleaned up shortly before that."
   echo ""
   echo "Incremental backup options (running VMs only; requires QEMU >= 4.2 and libvirt >= 7.2):"
   echo "  -M|--mode full          Take a full backup AND create a checkpoint (--bitmap-new required) for future incrementals."
@@ -1353,6 +1409,11 @@ while [[ $# -gt 0 ]]; do
       ;;
     --quiesce-timeout)
       QUIESCE_TIMEOUT="$2"
+      shift
+      shift
+      ;;
+    --timeout)
+      TIMEOUT="$2"
       shift
       shift
       ;;

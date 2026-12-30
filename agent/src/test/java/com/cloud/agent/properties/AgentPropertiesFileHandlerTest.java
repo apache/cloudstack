@@ -213,15 +213,13 @@ public class AgentPropertiesFileHandlerTest extends TestCase {
         Assert.assertEquals("First call should return correct value", expectedResult, result1);
         Assert.assertTrue("Cache should be loaded after first call", AgentPropertiesFileHandler.isCacheLoaded());
 
-        Mockito.verify(PropertiesUtil.class, Mockito.times(1));
-        PropertiesUtil.loadFromFile(Mockito.any(File.class));
+        propertiesUtilMocked.verify(() -> PropertiesUtil.loadFromFile(Mockito.any(File.class)), Mockito.times(1));
 
         String result2 = AgentPropertiesFileHandler.getPropertyValue(agentProperty);
         Assert.assertEquals("Second call should return same cached value", expectedResult, result2);
         Assert.assertTrue("Cache should still be loaded", AgentPropertiesFileHandler.isCacheLoaded());
 
-        Mockito.verify(PropertiesUtil.class, Mockito.times(1));
-        PropertiesUtil.loadFromFile(Mockito.any(File.class));
+        propertiesUtilMocked.verify(() -> PropertiesUtil.loadFromFile(Mockito.any(File.class)), Mockito.times(1));
 
         AgentPropertiesFileHandler.clearCache();
         Assert.assertFalse("Cache should be empty after clear", AgentPropertiesFileHandler.isCacheLoaded());
@@ -230,7 +228,6 @@ public class AgentPropertiesFileHandlerTest extends TestCase {
         Assert.assertEquals("Third call should return correct value after cache clear", expectedResult, result3);
         Assert.assertTrue("Cache should be loaded again", AgentPropertiesFileHandler.isCacheLoaded());
 
-        Mockito.verify(PropertiesUtil.class, Mockito.times(2));
-        PropertiesUtil.loadFromFile(Mockito.any(File.class));
+        propertiesUtilMocked.verify(() -> PropertiesUtil.loadFromFile(Mockito.any(File.class)), Mockito.times(2));
     }
 }

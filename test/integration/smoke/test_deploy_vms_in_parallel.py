@@ -32,6 +32,7 @@ from marvin.lib.common import (get_zone,
                                get_domain,
                                get_test_template)
 from marvin.cloudstackAPI import (deployVirtualMachine,
+                                  destroyVirtualMachine,
                                   queryAsyncJobResult)
 
 
@@ -82,6 +83,7 @@ class TestDeployVMsInParallel(cloudstackTestCase):
 
         self.dbclient = self.testClient.getDbConnection()
         self.cleanup = []
+        self.deployed_vm_ids = []
         self.hypervisor = self.testClient.getHypervisorInfo()
         self.testdata["virtual_machine"]["zoneid"] = self.zone.id
         self.testdata["virtual_machine"]["template"] = self.template.id
@@ -114,7 +116,21 @@ class TestDeployVMsInParallel(cloudstackTestCase):
         self.networkids = virtual_machine.nic[0].networkid
         virtual_machine.delete(self.apiclient)
         self.cleanup.remove(virtual_machine)
+        # The setup VM still counts against the domain's user_vm limit until
+        # it is fully removed. Wait for that, so the limit test below starts
+        # with a clean quota.
+        self.wait_for_vm_removed(virtual_machine.id)
         return
+
+    def wait_for_vm_removed(self, vm_id, timeout=900, interval=10):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            vms = VirtualMachine.list(self.apiclient, id=vm_id, listall=True)
+            if not vms or vms[0].state in ("Destroyed", "Expunged"):
+                return
+            time.sleep(interval)
+        self.fail("Setup VM %s was not removed within %s seconds; the domain "
+                  "user_vm limit would be exhausted" % (vm_id, timeout))
 
     def update_resource_limit(self, max=1):
         Resources.updateLimit(
@@ -125,41 +141,21 @@ class TestDeployVMsInParallel(cloudstackTestCase):
         )
 
     def tearDown(self):
-        # Deleting the account only soft-deletes it; the account row (and
-        # its "needs cleanup" state) is purged asynchronously by the
-        # account.cleanup.interval background task. Deleting the domain
-        # right after the account can therefore race with that task and
-        # fail with "Can't delete the domain yet because it has N
-        # accounts to cleanup". Delete the account first, then retry the
-        # domain deletion for a bit to ride out that race.
-        try:
-            self.cleanup_resources(self.apiclient, [self.account])
-        except Exception as e:
-            self.debug("Warning: Exception during account cleanup : %s" % e)
-
-        retries_left = 15
-        while True:
+        # Destroy the VMs this test deployed first, so the account removal
+        # does not have to expunge them and their volumes.
+        for vm_id in self.deployed_vm_ids:
             try:
-                self.domain.delete(self.apiclient)
-                break
+                cmd = destroyVirtualMachine.destroyVirtualMachineCmd()
+                cmd.id = vm_id
+                cmd.expunge = True
+                self.apiclient.destroyVirtualMachine(cmd)
             except Exception as e:
-                retries_left -= 1
-                if "accounts to cleanup" not in str(e):
-                    raise Exception("Warning: Exception during cleanup : %s" % e)
-                if retries_left <= 0:
-                    # The account cleanup task can get permanently stuck detaching
-                    # the account's data volume from an already-expunged VM (a
-                    # known server-side race between VM expunge and account
-                    # cleanup, unrelated to what this test verifies). Don't fail
-                    # the test on that; just leave the domain/account behind for
-                    # cleanup to retry indefinitely, and log it for visibility.
-                    self.debug("Warning: giving up on domain cleanup, leaving it "
-                               "behind for a later cleanup attempt: %s" % e)
-                    break
-                time.sleep(5)
+                self.debug("Warning: Exception during VM cleanup of %s : %s" % (vm_id, e))
+        self.deployed_vm_ids = []
 
+        # Remove the account, then the domain, both registered in setUp.
+        self.cleanup_resources(self.apiclient, reversed(self.cleanup))
         self.cleanup = []
-        super(TestDeployVMsInParallel, self).tearDown()
 
     @attr(
         tags=[
@@ -199,6 +195,9 @@ class TestDeployVMsInParallel(cloudstackTestCase):
                 self.info(f"==== deploying instance #{i}")
                 response = self.userApiClient.deployVirtualMachine(cmd, method="GET")
                 responses.append(response)
+                # Track the VM so tearDown destroys it; otherwise it is left
+                # for the account cleanup, which can get stuck on its volumes.
+                self.deployed_vm_ids.append(response.id)
             except Exception as e:
                 failed += 1
 

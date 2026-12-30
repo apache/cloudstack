@@ -16,6 +16,8 @@
 // under the License.
 package com.cloud.hypervisor.kvm.storage;
 
+import java.util.ArrayList;
+import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import static com.cloud.utils.NumbersUtil.toHumanReadableSize;
 
 import java.io.File;
@@ -907,9 +909,47 @@ public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
 
     @Override
     public KVMPhysicalDisk createVmSnapshotDelta(String deltaName, String backingPath, KVMStoragePool pool) {
-        activateLvIfInactive(backingPath);
+        activateVmSnapshotDelta(pool, backingPath);
         long virtualSize = getQcow2VirtualSize(backingPath);
         return createClvmNgDiskWithBacking(deltaName, 0, virtualSize, backingPath, pool, Storage.ProvisioningType.THIN);
+    }
+
+    /**
+     * Lists the volume group, so that a failing lvs is reported instead of being read as a missing delta.
+     */
+    @Override
+    public boolean vmSnapshotDeltaExists(KVMStoragePool pool, String deltaName) {
+        String vgName = getVgName(pool.getLocalPath());
+        Script lvs = new Script("lvs", Duration.millis(30000), logger);
+        lvs.add("--noheadings");
+        lvs.add("-o", "lv_name");
+        lvs.add(vgName);
+        OutputInterpreter.AllLinesParser parser = new OutputInterpreter.AllLinesParser();
+        String result = lvs.execute(parser);
+        if (result != null) {
+            throw new CloudRuntimeException("Failed to list the LVs of volume group " + vgName + ": " + result);
+        }
+        return parser.getLines() != null && parser.getLines().lines().anyMatch(line -> line.trim().equals(deltaName));
+    }
+
+    /** qemu-img can only open a layer whose whole backing chain is active, which is not the case for a stopped VM. */
+    @Override
+    public void activateVmSnapshotDelta(KVMStoragePool pool, String lvPath) {
+        activateLvIfInactive(lvPath);
+        ClvmBackingChain.walkBackingLvPaths(lvPath, this::activateLvIfInactive);
+    }
+
+    /** Enough to rewrite the image header, and works when the backing LV no longer exists. */
+    @Override
+    public void activateVmSnapshotDeltaImage(KVMStoragePool pool, String lvPath) {
+        activateLvIfInactive(lvPath);
+    }
+
+    @Override
+    public void releaseVmSnapshotDelta(KVMStoragePool pool, String lvPath) {
+        List<String> layerPaths = new ArrayList<>(ClvmBackingChain.getSnapshotLayerLvPaths(lvPath));
+        layerPaths.add(0, lvPath);
+        layerPaths.forEach(LibvirtComputingResource::deactivateClvmVolume);
     }
 
     @Override

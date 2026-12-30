@@ -163,6 +163,22 @@ public interface StorageAdaptor {
         throw new UnsupportedOperationException("VM snapshot block deltas are not supported by " + getClass().getSimpleName());
     }
 
+    default void activateVmSnapshotDelta(KVMStoragePool pool, String deltaPath) {
+        // file based deltas are always accessible
+    }
+
+    default void activateVmSnapshotDeltaImage(KVMStoragePool pool, String deltaPath) {
+        // file based deltas are always accessible
+    }
+
+    default void releaseVmSnapshotDelta(KVMStoragePool pool, String deltaPath) {
+        // file based deltas are always accessible
+    }
+
+    default boolean vmSnapshotDeltaExists(KVMStoragePool pool, String deltaName) {
+        throw new UnsupportedOperationException("VM snapshot block deltas are not supported by " + getClass().getSimpleName());
+    }
+
     default void saveVmSnapshotSidecar(KVMStoragePool pool, String relativePath, Path source) throws IOException {
         throw new UnsupportedOperationException("VM snapshot sidecars are not supported by " + getClass().getSimpleName());
     }

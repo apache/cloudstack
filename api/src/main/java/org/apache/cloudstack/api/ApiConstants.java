@@ -722,6 +722,7 @@ public class ApiConstants {
     public static final String USAGE_ID = "usageid";
     public static final String USAGE_NAME = "usagename";
     public static final String USAGE_TYPE = "usagetype";
+    public static final String USAGE_SERVER = "usageserver";
     public static final String INCLUDE_TAGS = "includetags";
 
     public static final String VLAN = "vlan";
@@ -776,6 +777,7 @@ public class ApiConstants {
     public static final String IS_USER_DEFINED = "isuserdefined";
     public static final String AVAILABILITY = "availability";
     public static final String NETWORKRATE = "networkrate";
+    public static final String PUBLIC_NETWORK_RATE = "publicnetworkrate";
     public static final String HOST_TAGS = "hosttags";
     public static final String SSH_KEYPAIR = "keypair";
     public static final String SSH_KEYPAIRS = "keypairs";
@@ -878,7 +880,7 @@ public class ApiConstants {
     public static final String SERVICE_NAME = "servicename";
     public static final String DHCP_RANGE = "dhcprange";
     public static final String UUID = "uuid";
-    public static final String SECURITY_GROUP_EANBLED = "securitygroupenabled";
+    public static final String SECURITY_GROUP_ENABLED = "securitygroupenabled";
     public static final String LOCAL_STORAGE_ENABLED = "localstorageenabled";
     public static final String GUEST_IP_TYPE = "guestiptype";
     public static final String GUEST_IP6_PREFIX = "guestip6prefix";
@@ -1137,6 +1139,14 @@ public class ApiConstants {
     public static final String AGGR_FUNCTION = "aggrfunction";
     public static final String AGGR_VALUE = "aggrvalue";
     public static final String THRESHOLD = "threshold";
+    public static final String METRIC = "metric";
+    public static final String CONDITION = "condition";
+    public static final String SEVERITY = "severity";
+    public static final String RESET_INTERVAL = "resetinterval";
+    public static final String WEBHOOK_IDS = "webhookids";
+    public static final String WEBHOOK_NAMES = "webhooknames";
+    public static final String CLEANUP_WEBHOOKS = "cleanupwebhooks";
+    public static final String ALERT_RULE_ID = "alertruleid";
     public static final String RELATIONAL_OPERATOR = "relationaloperator";
     public static final String OTHER_DEPLOY_PARAMS = "otherdeployparams";
     public static final String MIN_MEMBERS = "minmembers";
@@ -1542,6 +1552,10 @@ public class ApiConstants {
     public static final String SCHEDULED_DATE = "scheduleddate";
     public static final String BACKUP_PROVIDER = "backupprovider";
     public static final String COMPRESS_ASYNC = "compressasync";
+
+    public static final String PRIVATE_MULTIQUEUE_NUMBER = "privatemultiqueuenumber";
+    public static final String PUBLIC_MULTIQUEUE_NUMBER = "publicmultiqueuenumber";
+    public static final String PRIVATE_GATEWAY_MULTIQUEUE_NUMBER = "privategatewaymultiqueuenumber";
 
     /**
      * This enum specifies IO Drivers, each option controls specific policies on I/O.

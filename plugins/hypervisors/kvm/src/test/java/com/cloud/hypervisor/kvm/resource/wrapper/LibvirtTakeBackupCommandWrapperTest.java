@@ -124,6 +124,23 @@ public class LibvirtTakeBackupCommandWrapperTest {
         Assert.assertFalse(runAndCaptureArgv().contains("--quiesce-timeout"));
     }
 
+    @Test
+    public void executePassesCommandWaitAsScriptTimeout() {
+        List<String> argv = runAndCaptureArgv();
+
+        Assert.assertEquals("60", argv.get(argv.indexOf("--timeout") + 1));
+    }
+
+    @Test
+    public void executePassesAgentTimeoutWhenCommandHasNoWait() {
+        command.setWait(0);
+        when(libvirtComputingResource.getCmdsTimeout()).thenReturn(7200 * 1000);
+
+        List<String> argv = runAndCaptureArgv();
+
+        Assert.assertEquals("7200", argv.get(argv.indexOf("--timeout") + 1));
+    }
+
     private void runFailing(Pair<Integer, String> result, boolean expectJobAbort) {
         try (MockedStatic<Script> scriptMock = mockStatic(Script.class)) {
             scriptMock.when(() -> Script.executePipedCommands(anyList(), anyLong())).thenReturn(result);
@@ -523,5 +540,20 @@ public class LibvirtTakeBackupCommandWrapperTest {
 
         Assert.assertTrue("the guest is not touched: " + calls, calls.isEmpty());
         Assert.assertTrue("the state file of the running backup is kept", stateFile.exists());
+    }
+
+    @Test
+    public void executeMasksCephKeyInFailureOutput() {
+        String cephKey = "AQBfake+key/ForUnitTests0000000000000000==";
+        try (MockedStatic<Script> scriptMock = mockStatic(Script.class)) {
+            scriptMock.when(() -> Script.executePipedCommands(anyList(), anyLong())).thenReturn(new Pair<>(1,
+                    "qemu-img convert failed for rbd:cloudstack/vol-1:id=cloudstack:key=" + cephKey + ":rbd_default_format=2 error"));
+
+            BackupAnswer answer = (BackupAnswer) wrapper.execute(command, libvirtComputingResource);
+
+            Assert.assertFalse(answer.getResult());
+            Assert.assertEquals("qemu-img convert failed for rbd:cloudstack/vol-1:id=cloudstack:key=******:rbd_default_format=2 error",
+                    answer.getDetails());
+        }
     }
 }
