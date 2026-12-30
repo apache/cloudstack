@@ -23,9 +23,12 @@ branch='main' # DH(20140604): maybe change default to `git symbolic-ref --short 
 tag='no'
 certid='X'
 committosvn='X'
+atruser='X'
+atrhost=${ATR_HOST:-releases.apache.org}
+atrproject='cloudstack'
 
 usage(){
-    echo "usage: $0 -v version [-b branch] [-s source dir] [-o output dir] [-t] [-u] [-c] [-h]"
+    echo "usage: $0 -v version [-b branch] [-s source dir] [-o output dir] [-t] [-u] [-c] [-a asf-uid] [-h]"
     echo "  -v sets the version"
     echo "  -b sets the branch (defaults to 'main')"
     echo "  -s sets the source directory (defaults to $sourcedir)"
@@ -33,10 +36,23 @@ usage(){
     echo "  -t tags the git repo with the version"
     echo "  -u sets the certificate ID to sign with (if not provided, the default key is attempted)"
     echo "  -c commits build artifacts to cloudstack dev dist dir in svn"
+    echo "  -a uploads the release set to the '$atrproject' project on ATR ($atrhost) as this ASF user,"
+    echo "     using the SSH key registered with ATR (ATR_HOST overrides the host)"
     echo "  -h"
+    echo "From version 24 on the release set includes a CycloneDX SBOM of the source release,"
+    echo "which needs node 20.18 or later with npm, and python3 with venv, besides mvn."
 }
 
-while getopts v:s:o:b:u:tch opt
+# The SBOM is part of the release set from version 24 on.
+sbom_supported(){
+    major=$(echo "$1" | cut -d. -f1)
+    case "$major" in
+      ''|*[!0-9]*) return 1;;
+    esac
+    [ "$major" -ge 24 ]
+}
+
+while getopts v:s:o:b:u:a:tch opt
 do
     case "$opt" in
       v)  version="$OPTARG";;
@@ -46,6 +62,7 @@ do
       t)  tag="yes";;
       u)  certid="$OPTARG";;
       c)  committosvn="yes";;
+      a)  atruser="$OPTARG";;
       h)  usage
           exit 0;;
       /?)       # unknown flag
@@ -158,6 +175,23 @@ sha512sum apache-cloudstack-$version-src.tar.bz2 > apache-cloudstack-$version-sr
 echo 'verify'
 gpg -v --verify apache-cloudstack-$version-src.tar.bz2.asc apache-cloudstack-$version-src.tar.bz2
 
+releasefiles="apache-cloudstack-$version-src.tar.bz2 apache-cloudstack-$version-src.tar.bz2.asc apache-cloudstack-$version-src.tar.bz2.sha512"
+
+if sbom_supported "$version"; then
+  echo 'sbom'
+  sbomsrc=$(mktemp -d)
+  tar -xjf "apache-cloudstack-$version-src.tar.bz2" -C "$sbomsrc"
+  if ! "$sbomsrc/apache-cloudstack-$version-src/tools/build/sbom/generate_sboms.sh" \
+      -s "$sbomsrc/apache-cloudstack-$version-src" -v "$version" \
+      -o "$outputdir/apache-cloudstack-$version-src.tar.bz2.cdx.json"; then
+    rm -rf "$sbomsrc"
+    echo >&2 "Generating the SBOM of the source release failed"
+    exit 1
+  fi
+  rm -rf "$sbomsrc"
+  releasefiles="$releasefiles apache-cloudstack-$version-src.tar.bz2.cdx.json"
+fi
+
 if [ "$tag" = "yes" ]; then
   echo 'tag'
   cd $sourcedir
@@ -182,13 +216,18 @@ if [ "$committosvn" = "yes" ]; then
     svn add $version
     cd $version
   fi
-  cp $outputdir/apache-cloudstack-$version-src.tar.bz2 .
-  cp $outputdir/apache-cloudstack-$version-src.tar.bz2.asc .
-  cp $outputdir/apache-cloudstack-$version-src.tar.bz2.sha512 .
-  svn add apache-cloudstack-$version-src.tar.bz2
-  svn add apache-cloudstack-$version-src.tar.bz2.asc
-  svn add apache-cloudstack-$version-src.tar.bz2.sha512
+  for releasefile in $releasefiles; do
+    cp "$outputdir/$releasefile" .
+    svn add "$releasefile"
+  done
   svn commit -m "Committing release candidate artifacts for $version to dist/dev/cloudstack in preparation for release vote"
+fi
+
+if [ "$atruser" != "X" ]; then
+  echo "uploading the release set to $atrproject $version on $atrhost"
+  cd "$outputdir" || exit 1
+  # shellcheck disable=SC2086
+  rsync -av -e 'ssh -p 2222' $releasefiles "$atruser@$atrhost:/$atrproject/$version/"
 fi
 
 echo "completed.  use commit-sh of $commitsh when starting the VOTE thread"

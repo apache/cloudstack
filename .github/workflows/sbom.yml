@@ -17,63 +17,21 @@
 
 name: generate sboms
 
+# Release tags from version 24 on; the release set itself gets its SBOM from tools/build/build_asf.sh,
+# which runs the same tools/build/sbom/generate_sboms.sh on the source release.
 on:
   push:
     tags:
-      - '[0-9]+.[0-9]+.[0-9]+*'
+      - '2[4-9].[0-9]+.[0-9]+*'
+      - '[3-9][0-9].[0-9]+.[0-9]+*'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  ui-sbom:
-    name: ui sbom
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version: 24
-
-      - name: Generate UI SBOM
-        # the generator is installed outside the checkout without lifecycle scripts;
-        # dev dependencies are build tooling and are not shipped in the UI bundle
-        run: |
-          npm install --no-save --no-audit --no-fund --ignore-scripts \
-            --prefix "$RUNNER_TEMP/cdx" @cyclonedx/cyclonedx-npm@6.0.1
-          "$RUNNER_TEMP/cdx/node_modules/.bin/cyclonedx-npm" --package-lock-only --omit dev \
-            --spec-version 1.6 --output-format JSON --output-file sbom.ui.cdx.json ui/package.json
-
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: sbom-ui
-          path: sbom.ui.cdx.json
-
-  java-sbom:
-    name: java sbom
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-
-      - name: Setup Environment
-        uses: ./.github/actions/setup-env
-
-      - name: Generate Java SBOM
-        run: mvn -B -ntp -Dnoredist -Psbom org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom
-
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: sbom-java
-          path: target/ACS.sbom.*
-
-  marvin-sbom:
-    name: marvin sbom
+  sbom:
+    name: source release sbom
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -85,34 +43,32 @@ jobs:
         with:
           install-python: 'true'
 
-      - name: Resolve marvin dependencies
-        run: |
-          # marvin's `packages` list includes the generated marvin.cloudstackAPI
-          # module, which is created at build time from the API spec and isn't
-          # checked in, so setup.py can't be built directly. Read the declared
-          # install_requires instead of building the package.
-          python3 -c "
-          import ast
-          tree = ast.parse(open('tools/marvin/setup.py').read())
-          for node in ast.walk(tree):
-              if isinstance(node, ast.Call) and getattr(node.func, 'id', None) == 'setup':
-                  for kw in node.keywords:
-                      if kw.arg == 'install_requires':
-                          for elt in kw.value.elts:
-                              print(elt.value)
-          " > marvin-install-requires.txt
-          python3 -m venv marvin-venv
-          marvin-venv/bin/pip install --quiet -r marvin-install-requires.txt
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 24
 
-      - name: Generate marvin SBOM
-        # the generator gets its own venv so it doesn't end up in marvin's SBOM
+      - name: Determine the version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          python3 -m venv sbom-venv
-          sbom-venv/bin/pip install --quiet cyclonedx-bom==7.5.0
-          sbom-venv/bin/cyclonedx-py environment --spec-version 1.6 --output-format JSON \
-            --output-file sbom.marvin.cdx.json marvin-venv/bin/python
+          if [ "$REF_TYPE" = tag ]; then
+            version="$REF_NAME"
+          else
+            version=$(mvn -B -ntp -q help:evaluate -Dexpression=project.version -DforceStdout)
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Generate the SBOM
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p sbom/parts
+          tools/build/sbom/generate_sboms.sh -s . -v "$VERSION" -p sbom/parts \
+            -o "sbom/apache-cloudstack-$VERSION-src.tar.bz2.cdx.json"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: sbom-marvin
-          path: sbom.marvin.cdx.json
+          name: sbom
+          path: sbom/
