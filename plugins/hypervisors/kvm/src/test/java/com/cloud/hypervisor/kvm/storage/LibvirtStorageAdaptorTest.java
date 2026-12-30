@@ -23,9 +23,12 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import org.apache.cloudstack.utils.qemu.QemuImg;
@@ -488,6 +491,14 @@ public class LibvirtStorageAdaptorTest {
             snaps.add(rbdSnapshot(invocation.getArgument(0), imageSize[0]));
             return null;
         }).when(image).snapCreate(anyString());
+        // the snapshots the image starts with are protected, the ones taken later are once snapProtect is called
+        Set<String> protectedSnaps = new HashSet<>(Arrays.asList(names));
+        Mockito.lenient().doAnswer(invocation -> protectedSnaps.contains(invocation.<String>getArgument(0)))
+                .when(image).snapIsProtected(anyString());
+        Mockito.lenient().doAnswer(invocation -> {
+            protectedSnaps.add(invocation.getArgument(0));
+            return null;
+        }).when(image).snapProtect(anyString());
         return image;
     }
 
@@ -609,6 +620,51 @@ public class LibvirtStorageAdaptorTest {
         long snapshotSize = adaptorWith(rbdEncryption).prepareLuksTemplateSnapshot(image, rbdTemplate(), rbdPool(), LUKS_SNAP, TIMEOUT);
 
         Assert.assertEquals(LUKS_SNAP_SIZE, snapshotSize);
+        Mockito.verify(image).resize(TEMPLATE_SIZE);
+    }
+
+    @Test
+    public void prepareLuksTemplateSnapshotProtectsBaseSnapshotAnotherDeploymentJustCreated() throws Exception {
+        RbdImage image = templateImageWithSnapshots();
+        RbdEncryption rbdEncryption = Mockito.mock(RbdEncryption.class);
+        List<RbdSnapInfo> snaps = image.snapList();
+        // the other deployment has created the base snapshot and not protected it yet
+        Mockito.doAnswer(invocation -> {
+            snaps.add(rbdSnapshot(BASE_SNAP, TEMPLATE_SIZE));
+            throw new RbdException("File exists", -17);
+        }).when(image).snapCreate(BASE_SNAP);
+
+        long snapshotSize = adaptorWith(rbdEncryption).prepareLuksTemplateSnapshot(image, rbdTemplate(), rbdPool(), LUKS_SNAP, TIMEOUT);
+
+        Assert.assertEquals(LUKS_SNAP_SIZE, snapshotSize);
+        Mockito.verify(image).snapProtect(BASE_SNAP);
+        Mockito.verify(image).snapCreate(LUKS_SNAP);
+    }
+
+    @Test
+    public void prepareLuksTemplateSnapshotProtectsSnapshotLeftUnprotected() throws Exception {
+        RbdImage image = templateImageWithSnapshots(BASE_SNAP);
+        // an earlier deployment took the snapshot and did not get to protect it
+        image.snapList().add(rbdSnapshot(LUKS_SNAP, LUKS_SNAP_SIZE));
+        RbdEncryption rbdEncryption = Mockito.mock(RbdEncryption.class);
+
+        long snapshotSize = adaptorWith(rbdEncryption).prepareLuksTemplateSnapshot(image, rbdTemplate(), rbdPool(), LUKS_SNAP, TIMEOUT);
+
+        Assert.assertEquals(LUKS_SNAP_SIZE, snapshotSize);
+        Mockito.verify(image).snapProtect(LUKS_SNAP);
+        Mockito.verify(image, never()).snapCreate(anyString());
+        Mockito.verifyNoInteractions(rbdEncryption);
+    }
+
+    @Test
+    public void prepareLuksTemplateSnapshotFailsWhenSnapshotCannotBeProtected() throws Exception {
+        RbdImage image = templateImageWithSnapshots(BASE_SNAP);
+        RbdEncryption rbdEncryption = Mockito.mock(RbdEncryption.class);
+        Mockito.doThrow(new RbdException("Read-only file system", -30)).when(image).snapProtect(LUKS_SNAP);
+        LibvirtStorageAdaptor adaptor = adaptorWith(rbdEncryption);
+
+        Assert.assertThrows(RbdException.class,
+                () -> adaptor.prepareLuksTemplateSnapshot(image, rbdTemplate(), rbdPool(), LUKS_SNAP, TIMEOUT));
         Mockito.verify(image).resize(TEMPLATE_SIZE);
     }
 

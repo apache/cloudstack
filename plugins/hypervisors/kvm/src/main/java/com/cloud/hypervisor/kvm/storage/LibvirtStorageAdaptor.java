@@ -1754,15 +1754,26 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
     }
 
     /**
-     * Create and protect a snapshot of a template image. Fine if another host created it at the same time.
+     * Make sure a snapshot of a template image exists and is protected. Fine if another host creates or protects
+     * it at the same time, and if an earlier attempt created it but did not get to protect it.
      */
-    private void createProtectedSnapshot(RbdImage templateImage, String snapshotName) throws RbdException {
-        try {
-            templateImage.snapCreate(snapshotName);
-            templateImage.snapProtect(snapshotName);
-        } catch (RbdException e) {
-            if (!templateImage.snapIsProtected(snapshotName)) {
-                throw e;
+    private void ensureProtectedSnapshot(RbdImage templateImage, String snapshotName) throws RbdException {
+        if (findRbdSnapshot(templateImage, snapshotName) == null) {
+            try {
+                templateImage.snapCreate(snapshotName);
+            } catch (RbdException e) {
+                if (findRbdSnapshot(templateImage, snapshotName) == null) {
+                    throw e;
+                }
+            }
+        }
+        if (!templateImage.snapIsProtected(snapshotName)) {
+            try {
+                templateImage.snapProtect(snapshotName);
+            } catch (RbdException e) {
+                if (!templateImage.snapIsProtected(snapshotName)) {
+                    throw e;
+                }
             }
         }
     }
@@ -1780,17 +1791,16 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
             String luksSnapshotName, long timeout) throws RbdException {
         RbdSnapInfo luksSnapshot = findRbdSnapshot(templateImage, luksSnapshotName);
         if (luksSnapshot != null) {
+            // it is only taken of a rewritten template, but may have been left unprotected
+            ensureProtectedSnapshot(templateImage, luksSnapshotName);
             return luksSnapshot.size;
         }
         // the rewrite below reads the template from its base snapshot, which only the plaintext clone path
         // creates: take it here when the first deploy from this template is encrypted
+        ensureProtectedSnapshot(templateImage, rbdTemplateSnapName);
         RbdSnapInfo baseSnapshot = findRbdSnapshot(templateImage, rbdTemplateSnapName);
         if (baseSnapshot == null) {
-            createProtectedSnapshot(templateImage, rbdTemplateSnapName);
-            baseSnapshot = findRbdSnapshot(templateImage, rbdTemplateSnapName);
-            if (baseSnapshot == null) {
-                throw new RbdException(String.format("Snapshot %s@%s is not there after it was created", template.getName(), rbdTemplateSnapName), -2);
-            }
+            throw new RbdException(String.format("Snapshot %s@%s is not there after it was created", template.getName(), rbdTemplateSnapName), -2);
         }
         // The size of the template is the size of its base snapshot: the template itself is grown by the size of the
         // header while a deployment prepares it, which takes as long as the rewrite, and is shrunk back right after,
@@ -1804,19 +1814,15 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
             createRbdEncryption().copyTemplateDense(destPool.getSourceHost(), destPool.getSourcePort(),
                     destPool.getAuthUserName(), destPool.getAuthSecret(), destPool.getSourceDir(),
                     template.getName(), rbdTemplateSnapName, timeout);
-            try {
-                // a deployment that failed during the rewrite has shrunk the template back
-                templateImage.resize(luksSnapshotSize);
-                templateImage.snapCreate(luksSnapshotName);
-                templateImage.snapProtect(luksSnapshotName);
-            } catch (RbdException e) {
-                // fine if another deployment prepared the same template in the meantime: clone from its snapshot
-                RbdSnapInfo preparedSnapshot = findRbdSnapshot(templateImage, luksSnapshotName);
-                if (preparedSnapshot == null) {
-                    throw e;
-                }
-                luksSnapshotSize = preparedSnapshot.size;
+            // a deployment that failed during the rewrite has shrunk the template back
+            templateImage.resize(luksSnapshotSize);
+            // fine if another deployment prepared the same template in the meantime: clone from its snapshot
+            ensureProtectedSnapshot(templateImage, luksSnapshotName);
+            RbdSnapInfo preparedSnapshot = findRbdSnapshot(templateImage, luksSnapshotName);
+            if (preparedSnapshot == null) {
+                throw new RbdException(String.format("Snapshot %s@%s is not there after it was created", template.getName(), luksSnapshotName), -2);
             }
+            luksSnapshotSize = preparedSnapshot.size;
         } finally {
             templateImage.resize(templateSize);
         }
