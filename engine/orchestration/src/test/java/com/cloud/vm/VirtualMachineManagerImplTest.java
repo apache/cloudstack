@@ -3061,8 +3061,8 @@ public class VirtualMachineManagerImplTest {
     @Test
     public void testHandlePowerOnReport_duplicateOnReportingHostIsStoppedAndNotFollowed() throws Exception {
         mockRunningInstanceReportedByAnotherHost(HypervisorType.KVM);
-        doReturn(true).when(virtualMachineManagerImpl).isVmRunningOn(vmInstanceMock, 2L);
-        doReturn(true).when(virtualMachineManagerImpl).isVmRunningOn(vmInstanceMock, 1L);
+        doReturn(VirtualMachine.PowerState.PowerOn).when(virtualMachineManagerImpl).getVmPowerStateOn(vmInstanceMock, 2L);
+        doReturn(VirtualMachine.PowerState.PowerOn).when(virtualMachineManagerImpl).getVmPowerStateOn(vmInstanceMock, 1L);
         doReturn(mock(StopCommand.class)).when(virtualMachineManagerImpl).buildStopCommand(any(), any(), eq(false));
         com.cloud.agent.api.Answer answer = mock(com.cloud.agent.api.Answer.class);
         when(answer.getResult()).thenReturn(true);
@@ -3084,8 +3084,8 @@ public class VirtualMachineManagerImplTest {
     public void testHandlePowerOnReport_duplicateIsStoppedWithForce() throws Exception {
         mockRunningInstanceReportedByAnotherHost(HypervisorType.KVM);
         when(vmInstanceMock.getInstanceName()).thenReturn("i-2-3-VM");
-        doReturn(true).when(virtualMachineManagerImpl).isVmRunningOn(vmInstanceMock, 2L);
-        doReturn(true).when(virtualMachineManagerImpl).isVmRunningOn(vmInstanceMock, 1L);
+        doReturn(VirtualMachine.PowerState.PowerOn).when(virtualMachineManagerImpl).getVmPowerStateOn(vmInstanceMock, 2L);
+        doReturn(VirtualMachine.PowerState.PowerOn).when(virtualMachineManagerImpl).getVmPowerStateOn(vmInstanceMock, 1L);
         doReturn(new StopCommand(vmInstanceMock, false, false)).when(virtualMachineManagerImpl).buildStopCommand(any(), any(), eq(false));
 
         virtualMachineManagerImpl.handlePowerOnReportWithNoPendingJobsOnVM(vmInstanceMock);
@@ -3099,8 +3099,8 @@ public class VirtualMachineManagerImplTest {
     @Test
     public void testHandlePowerOnReport_duplicateThatCannotBeStoppedRaisesAlert() throws Exception {
         mockRunningInstanceReportedByAnotherHost(HypervisorType.KVM);
-        doReturn(true).when(virtualMachineManagerImpl).isVmRunningOn(vmInstanceMock, 2L);
-        doReturn(true).when(virtualMachineManagerImpl).isVmRunningOn(vmInstanceMock, 1L);
+        doReturn(VirtualMachine.PowerState.PowerOn).when(virtualMachineManagerImpl).getVmPowerStateOn(vmInstanceMock, 2L);
+        doReturn(VirtualMachine.PowerState.PowerOn).when(virtualMachineManagerImpl).getVmPowerStateOn(vmInstanceMock, 1L);
         doReturn(mock(StopCommand.class)).when(virtualMachineManagerImpl).buildStopCommand(any(), any(), eq(false));
         when(agentManagerMock.send(eq(2L), any(StopCommand.class))).thenThrow(new AgentUnavailableException("down", 2L));
 
@@ -3116,8 +3116,8 @@ public class VirtualMachineManagerImplTest {
     @Test
     public void testHandlePowerOnReport_outOfBandMigrationIsFollowed() throws Exception {
         mockRunningInstanceReportedByAnotherHost(HypervisorType.KVM);
-        doReturn(true).when(virtualMachineManagerImpl).isVmRunningOn(vmInstanceMock, 2L);
-        doReturn(false).when(virtualMachineManagerImpl).isVmRunningOn(vmInstanceMock, 1L);
+        doReturn(VirtualMachine.PowerState.PowerOn).when(virtualMachineManagerImpl).getVmPowerStateOn(vmInstanceMock, 2L);
+        doReturn(VirtualMachine.PowerState.PowerOff).when(virtualMachineManagerImpl).getVmPowerStateOn(vmInstanceMock, 1L);
         doReturn(true).when(virtualMachineManagerImpl).stateTransitTo(any(), any(VirtualMachine.Event.class), any());
 
         virtualMachineManagerImpl.handlePowerOnReportWithNoPendingJobsOnVM(vmInstanceMock);
@@ -3133,12 +3133,12 @@ public class VirtualMachineManagerImplTest {
     @Test
     public void testHandlePowerOnReport_copyNotConfirmedRunningOnReportingHostIsNotStopped() throws Exception {
         mockRunningInstanceReportedByAnotherHost(HypervisorType.KVM);
-        doReturn(false).when(virtualMachineManagerImpl).isVmRunningOn(vmInstanceMock, 2L);
+        doReturn(VirtualMachine.PowerState.PowerUnknown).when(virtualMachineManagerImpl).getVmPowerStateOn(vmInstanceMock, 2L);
         doReturn(true).when(virtualMachineManagerImpl).stateTransitTo(any(), any(VirtualMachine.Event.class), any());
 
         virtualMachineManagerImpl.handlePowerOnReportWithNoPendingJobsOnVM(vmInstanceMock);
 
-        verify(virtualMachineManagerImpl, never()).isVmRunningOn(vmInstanceMock, 1L);
+        verify(virtualMachineManagerImpl, never()).getVmPowerStateOn(vmInstanceMock, 1L);
         verify(virtualMachineManagerImpl, times(1)).stateTransitTo(vmInstanceMock, VirtualMachine.Event.FollowAgentPowerOnReport, 2L);
         verify(agentManagerMock, never()).send(anyLong(), any(StopCommand.class));
     }
@@ -3150,7 +3150,7 @@ public class VirtualMachineManagerImplTest {
 
         virtualMachineManagerImpl.handlePowerOnReportWithNoPendingJobsOnVM(vmInstanceMock);
 
-        verify(virtualMachineManagerImpl, never()).isVmRunningOn(any(), anyLong());
+        verify(virtualMachineManagerImpl, never()).getVmPowerStateOn(any(), anyLong());
         verify(virtualMachineManagerImpl, times(1)).stateTransitTo(vmInstanceMock, VirtualMachine.Event.FollowAgentPowerOnReport, 2L);
     }
 
@@ -3163,7 +3163,81 @@ public class VirtualMachineManagerImplTest {
 
         virtualMachineManagerImpl.handlePowerOnReportWithNoPendingJobsOnVM(vmInstanceMock);
 
-        verify(virtualMachineManagerImpl, never()).isVmRunningOn(any(), anyLong());
+        verify(virtualMachineManagerImpl, never()).getVmPowerStateOn(any(), anyLong());
         verify(virtualMachineManagerImpl, times(1)).stateTransitTo(vmInstanceMock, VirtualMachine.Event.FollowAgentPowerOnReport, 1L);
+    }
+
+    /**
+     * The alert for a copy that is left running is raised once, not with every report.
+     */
+    @Test
+    public void testHandlePowerOnReport_duplicateThatCannotBeStoppedRaisesAlertOnce() throws Exception {
+        mockRunningInstanceReportedByAnotherHost(HypervisorType.KVM);
+        doReturn(VirtualMachine.PowerState.PowerOn).when(virtualMachineManagerImpl).getVmPowerStateOn(vmInstanceMock, 2L);
+        doReturn(VirtualMachine.PowerState.PowerOn).when(virtualMachineManagerImpl).getVmPowerStateOn(vmInstanceMock, 1L);
+        doReturn(mock(StopCommand.class)).when(virtualMachineManagerImpl).buildStopCommand(any(), any(), eq(false));
+        when(agentManagerMock.send(eq(2L), any(StopCommand.class))).thenThrow(new AgentUnavailableException("down", 2L));
+
+        virtualMachineManagerImpl.handlePowerOnReportWithNoPendingJobsOnVM(vmInstanceMock);
+        virtualMachineManagerImpl.handlePowerOnReportWithNoPendingJobsOnVM(vmInstanceMock);
+
+        verify(agentManagerMock, times(2)).send(eq(2L), any(StopCommand.class));
+        verify(alertManagerMock, times(1)).sendAlert(eq(AlertManager.AlertType.ALERT_TYPE_SYNC), anyLong(), any(), anyString(), anyString());
+    }
+
+    /**
+     * With vm.duplicate.instance.stop set to false the copy is left running: the instance stays on its recorded host
+     * and an alert is raised.
+     */
+    @Test
+    public void testHandlePowerOnReport_duplicateIsNotStoppedWhenSettingIsFalse() throws Exception {
+        mockRunningInstanceReportedByAnotherHost(HypervisorType.KVM);
+        doReturn(VirtualMachine.PowerState.PowerOn).when(virtualMachineManagerImpl).getVmPowerStateOn(vmInstanceMock, 2L);
+        doReturn(VirtualMachine.PowerState.PowerOn).when(virtualMachineManagerImpl).getVmPowerStateOn(vmInstanceMock, 1L);
+        final String previous = VirtualMachineManagerImpl.VmDuplicateInstanceStop.defaultValue();
+        try {
+            overrideDefaultConfigValue(VirtualMachineManagerImpl.VmDuplicateInstanceStop, "false");
+            virtualMachineManagerImpl.handlePowerOnReportWithNoPendingJobsOnVM(vmInstanceMock);
+        } finally {
+            overrideDefaultConfigValue(VirtualMachineManagerImpl.VmDuplicateInstanceStop, previous);
+        }
+
+        verify(agentManagerMock, never()).send(anyLong(), any(StopCommand.class));
+        verify(alertManagerMock, times(1)).sendAlert(eq(AlertManager.AlertType.ALERT_TYPE_SYNC), anyLong(), any(), anyString(), anyString());
+        verify(virtualMachineManagerImpl, never()).stateTransitTo(any(), any(VirtualMachine.Event.class), any());
+    }
+
+    /**
+     * The recorded host gave no answer and is not down: nothing is known about its copy, so the instance is not
+     * moved and nothing is stopped.
+     */
+    @Test
+    public void testHandlePowerOnReport_recordedHostWithoutAnswerIsNotFollowed() throws Exception {
+        mockRunningInstanceReportedByAnotherHost(HypervisorType.KVM);
+        doReturn(VirtualMachine.PowerState.PowerOn).when(virtualMachineManagerImpl).getVmPowerStateOn(vmInstanceMock, 2L);
+        doReturn(null).when(virtualMachineManagerImpl).getVmPowerStateOn(vmInstanceMock, 1L);
+        doReturn(false).when(virtualMachineManagerImpl).isHostGone(1L);
+
+        virtualMachineManagerImpl.handlePowerOnReportWithNoPendingJobsOnVM(vmInstanceMock);
+
+        verify(virtualMachineManagerImpl, never()).stateTransitTo(any(), any(VirtualMachine.Event.class), any());
+        verify(agentManagerMock, never()).send(anyLong(), any(StopCommand.class));
+    }
+
+    /**
+     * The recorded host gave no answer because it is down or removed: the report is followed as before.
+     */
+    @Test
+    public void testHandlePowerOnReport_recordedHostGoneIsFollowed() throws Exception {
+        mockRunningInstanceReportedByAnotherHost(HypervisorType.KVM);
+        doReturn(VirtualMachine.PowerState.PowerOn).when(virtualMachineManagerImpl).getVmPowerStateOn(vmInstanceMock, 2L);
+        doReturn(null).when(virtualMachineManagerImpl).getVmPowerStateOn(vmInstanceMock, 1L);
+        doReturn(true).when(virtualMachineManagerImpl).isHostGone(1L);
+        doReturn(true).when(virtualMachineManagerImpl).stateTransitTo(any(), any(VirtualMachine.Event.class), any());
+
+        virtualMachineManagerImpl.handlePowerOnReportWithNoPendingJobsOnVM(vmInstanceMock);
+
+        verify(virtualMachineManagerImpl, times(1)).stateTransitTo(vmInstanceMock, VirtualMachine.Event.FollowAgentPowerOnReport, 2L);
+        verify(agentManagerMock, never()).send(anyLong(), any(StopCommand.class));
     }
 }

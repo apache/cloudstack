@@ -41,6 +41,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -321,6 +322,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
     private static final String VM_SYNC_ALERT_SUBJECT = "VM state sync alert";
 
+    /** Instances with a second copy left running, by the host of that copy, so the alert is raised once. */
+    private final Map<Long, Long> duplicateInstanceAlerts = new ConcurrentHashMap<>();
+
     @Inject
     private UserVmManager _userVmMgr;
     @Inject
@@ -513,6 +517,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
     static final ConfigKey<Boolean> HaVmRestartHostUp = new ConfigKey<Boolean>("Advanced", Boolean.class, "ha.vm.restart.hostup", "true",
             "If an out-of-band stop of a VM is detected and its host is up, then power on the VM", true);
+
+    static final ConfigKey<Boolean> VmDuplicateInstanceStop = new ConfigKey<Boolean>("Advanced", Boolean.class, "vm.duplicate.instance.stop", "true",
+            "If a running KVM Instance is found running on a second host as well, stop the copy on the host the Instance is not recorded on. "
+                    + "If false, the copy is left running and only an alert is raised.", true);
 
     static final ConfigKey<Long> SystemVmRootDiskSize = new ConfigKey<Long>("Advanced",
             Long.class, "systemvm.root.disk.size", "-1",
@@ -5591,7 +5599,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         return new ConfigKey<?>[] { ClusterDeltaSyncInterval, StartRetry, VmDestroyForcestop, VmOpCancelInterval, VmOpCleanupInterval, VmOpCleanupWait,
                 VmOpLockStateRetry, VmOpWaitInterval, ExecuteInSequence, VmJobCheckInterval, VmJobTimeout, VmJobStateReportInterval,
                 VmConfigDriveLabel, VmConfigDriveOnPrimaryPool, VmConfigDriveForceHostCacheUse, VmConfigDriveUseHostCacheOnUnsupportedPool,
-                HaVmRestartHostUp, ResourceCountRunningVMsonly, AllowExposeHypervisorHostname, AllowExposeHypervisorHostnameAccountLevel, SystemVmRootDiskSize,
+                HaVmRestartHostUp, VmDuplicateInstanceStop, ResourceCountRunningVMsonly, AllowExposeHypervisorHostname, AllowExposeHypervisorHostnameAccountLevel, SystemVmRootDiskSize,
                 AllowExposeDomainInMetadata, AllowExposeNicVlanMapping, MetadataCustomCloudName, VmMetadataManufacturer, VmMetadataProductName,
                 VmSyncPowerStateTransitioning, SystemVmEnableUserData
         };
@@ -5676,8 +5684,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         case Running:
             try {
                 if (vm.getHostId() != null && !vm.getHostId().equals(vm.getPowerHostId())) {
-                    if (isDuplicateOfInstanceRunningOnItsHost(vm)) {
-                        stopDuplicateInstanceOnReportingHost(vm);
+                    if (!followPowerOnReportFromAnotherHost(vm)) {
                         break;
                     }
                     logger.info("Detected out of band VM migration from host {} to host {}", () -> _hostDao.findById(vm.getHostId()), () -> _hostDao.findById(vm.getPowerHostId()));
@@ -5815,50 +5822,98 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
     /**
      * A running instance is reported as powered on by a host other than the one it is recorded on. After an out of
-     * band migration the recorded host no longer runs it. When both hosts run it, the reported one is a second copy
-     * of the same instance, for example the copy a host kept running while it was cut off and the instance was
-     * restarted elsewhere by HA.
+     * band migration the recorded host no longer runs it, and the report is followed. When both hosts run it, the
+     * reported one is a second copy of the same instance, for example the copy a host kept running while it was cut
+     * off and the instance was restarted elsewhere by HA. The instance then stays on the host it is recorded on.
      *
      * The reporting host is asked first and the recorded host second. During a live migration the source is paused
      * before the destination starts running, and a paused instance is not answered as running, so asking in this
      * order can not find both sides of a migration running.
      *
+     * When the recorded host does not answer, nothing is known about its copy. Following the report then could move
+     * the instance to the second copy and have the first one stopped once its host answers again, so the report is
+     * left for a later one, unless the recorded host is down or removed.
+     *
      * Limited to KVM, where every host answers for its own instances.
+     *
+     * @return true when the instance should be moved to the reporting host
      */
-    protected boolean isDuplicateOfInstanceRunningOnItsHost(final VMInstanceVO vm) {
+    protected boolean followPowerOnReportFromAnotherHost(final VMInstanceVO vm) {
         if (!HypervisorType.KVM.equals(vm.getHypervisorType())) {
+            return true;
+        }
+        if (!PowerState.PowerOn.equals(getVmPowerStateOn(vm, vm.getPowerHostId()))) {
+            duplicateInstanceAlerts.remove(vm.getId());
+            return true;
+        }
+        final PowerState stateOnRecordedHost = getVmPowerStateOn(vm, vm.getHostId());
+        if (stateOnRecordedHost == null) {
+            if (isHostGone(vm.getHostId())) {
+                duplicateInstanceAlerts.remove(vm.getId());
+                return true;
+            }
+            logger.info("Instance {} is reported running by host {}, and host {} it is recorded on did not answer. Not moving it until that host answers.",
+                    vm, vm.getPowerHostId(), vm.getHostId());
             return false;
         }
-        return isVmRunningOn(vm, vm.getPowerHostId()) && isVmRunningOn(vm, vm.getHostId());
+        if (!PowerState.PowerOn.equals(stateOnRecordedHost)) {
+            duplicateInstanceAlerts.remove(vm.getId());
+            return true;
+        }
+        handleDuplicateInstanceOnReportingHost(vm);
+        return false;
     }
 
     /**
-     * Stop the second copy of a running instance on the host that reported it, and leave the instance on the host it
-     * is recorded on. The stop is forced: a guest that is shutting down keeps writing to the volumes the other copy
-     * is using.
+     * @return the power state the host answers for the instance, or null when the host gave no answer
      */
-    protected void stopDuplicateInstanceOnReportingHost(final VMInstanceVO vm) {
-        final Long powerHostId = vm.getPowerHostId();
-        logger.warn("Instance {} is running on host {} and is also reported running by host {}. Keeping it on host {} and stopping the copy on host {}.",
-                vm, vm.getHostId(), powerHostId, vm.getHostId(), powerHostId);
-        String failure;
+    protected PowerState getVmPowerStateOn(final VirtualMachine vm, final long hostId) {
         try {
-            final StopCommand stop = buildUnconditionalStopCommand(vm);
-            stop.setForceStop(true);
-            final Answer answer = _agentMgr.send(powerHostId, stop);
-            if (answer != null && answer.getResult()) {
-                logger.info("Stopped the copy of instance {} on host {}.", vm, powerHostId);
-                return;
+            final Answer answer = _agentMgr.send(hostId, new CheckVirtualMachineCommand(vm.getInstanceName()));
+            if (answer instanceof CheckVirtualMachineAnswer && answer.getResult()) {
+                return ((CheckVirtualMachineAnswer)answer).getState();
             }
-            failure = answer == null ? "no answer from host" : answer.getDetails();
-        } catch (final AgentUnavailableException | OperationTimedoutException e) {
-            failure = e.getMessage();
+        } catch (final Exception e) {
+            logger.warn("Unable to check whether {} runs on host {}: {}", vm, hostId, e.getMessage());
         }
-        logger.warn("Unable to stop the copy of instance {} on host {}: {}", vm, powerHostId, failure);
-        _alertMgr.sendAlert(AlertManager.AlertType.ALERT_TYPE_SYNC, vm.getDataCenterId(), vm.getPodIdToDeployIn(),
-                VM_SYNC_ALERT_SUBJECT, String.format("Instance %s is running on host %s and is also reported running by host %s, "
-                        + "where it could not be stopped. It needs to be stopped on host %s.",
-                        vm.getInstanceName(), vm.getHostId(), powerHostId, powerHostId));
+        return null;
+    }
+
+    /**
+     * Stop the second copy of a running instance on the host that reported it. The stop is forced: a guest that is
+     * shutting down keeps writing to the volumes the other copy is using. An alert is raised when the copy is left
+     * running, because the stop failed or vm.duplicate.instance.stop is false, once per instance and host.
+     */
+    protected void handleDuplicateInstanceOnReportingHost(final VMInstanceVO vm) {
+        final Long powerHostId = vm.getPowerHostId();
+        String reason;
+        if (VmDuplicateInstanceStop.value()) {
+            logger.warn("Instance {} is running on host {} and is also reported running by host {}. Keeping it on host {} and stopping the copy on host {}.",
+                    vm, vm.getHostId(), powerHostId, vm.getHostId(), powerHostId);
+            try {
+                final StopCommand stop = buildUnconditionalStopCommand(vm);
+                stop.setForceStop(true);
+                final Answer answer = _agentMgr.send(powerHostId, stop);
+                if (answer != null && answer.getResult()) {
+                    logger.info("Stopped the copy of instance {} on host {}.", vm, powerHostId);
+                    duplicateInstanceAlerts.remove(vm.getId());
+                    return;
+                }
+                reason = "it could not be stopped: " + (answer == null ? "no answer from host" : answer.getDetails());
+            } catch (final AgentUnavailableException | OperationTimedoutException e) {
+                reason = "it could not be stopped: " + e.getMessage();
+            }
+        } else {
+            reason = VmDuplicateInstanceStop.key() + " is false";
+        }
+        logger.warn("Instance {} is running on host {} and is also running on host {}, where it is left running because {}",
+                vm, vm.getHostId(), powerHostId, reason);
+        if (!powerHostId.equals(duplicateInstanceAlerts.put(vm.getId(), powerHostId))) {
+            _alertMgr.sendAlert(AlertManager.AlertType.ALERT_TYPE_SYNC, vm.getDataCenterId(), vm.getPodIdToDeployIn(),
+                    VM_SYNC_ALERT_SUBJECT, String.format("Instance %s is running on host %s and is also reported running by host %s. "
+                            + "The copy on host %s was not stopped and needs to be stopped there.",
+                            vm.getInstanceName(), vm.getHostId(), powerHostId, powerHostId));
+        }
     }
 
     protected void handlePowerOffReportWithNoPendingJobsOnVM(final VMInstanceVO vm) {
