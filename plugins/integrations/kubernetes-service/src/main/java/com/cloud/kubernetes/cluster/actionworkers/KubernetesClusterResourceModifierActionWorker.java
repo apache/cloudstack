@@ -608,8 +608,8 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
     }
 
     protected List<PortForwardingRuleVO> listNodeSshPortForwardingRules(IpAddress sshIp, long vmId) {
-        return portForwardingRulesDao.listByVm(vmId).stream()
-                .filter(rule -> isNodeSshPortForwardingRule(rule, sshIp)).collect(Collectors.toList());
+        return filterClusterSshRules(portForwardingRulesDao.listByVm(vmId).stream()
+                .filter(rule -> isNodeSshPortForwardingRule(rule, sshIp)).collect(Collectors.toList()));
     }
 
     /**

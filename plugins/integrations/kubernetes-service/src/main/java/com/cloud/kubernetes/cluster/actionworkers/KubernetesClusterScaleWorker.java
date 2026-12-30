@@ -143,9 +143,10 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
     }
 
     /**
-     * Gives SSH access to each of the given nodes that has no SSH port forwarding rule yet, such as the nodes just
-     * created by the scale. The rules of the other nodes are left as they are. A node created with the cluster or by a
-     * scale gets the port of its place among those nodes when that port is free, else the lowest free port from
+     * Gives SSH access to each of the given nodes that has no SSH port forwarding rule of the cluster yet, such as the
+     * nodes just created by the scale. The rules of the other nodes are left as they are, and a user's own rule to a
+     * node is ignored (see {@link #filterClusterSshRules}). A node created with the cluster or by a scale gets the port
+     * of its place among those nodes when that port is free, else the lowest free port from
      * {@link #CLUSTER_NODES_DEFAULT_START_SSH_PORT} up. Any other node gets the lowest free port after those places. An
      * existing node whose SSH port no firewall rule covers at all gets a firewall rule for it again.
      */
@@ -156,9 +157,9 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
             return;
         }
         boolean firewall = network.getVpcId() == null;
-        List<PortForwardingRuleVO> sshRules = portForwardingRulesDao.listByIpAndNotRevoked(sshIp.getId()).stream()
+        List<PortForwardingRuleVO> sshRules = filterClusterSshRules(portForwardingRulesDao.listByIpAndNotRevoked(sshIp.getId()).stream()
                 .filter(rule -> isNodeSshPortForwardingRule(rule, sshIp) && nodeVmIds.contains(rule.getVirtualMachineId()))
-                .collect(Collectors.toList());
+                .collect(Collectors.toList()));
         Set<Long> nodesWithSshRule = sshRules.stream().map(PortForwardingRuleVO::getVirtualMachineId).collect(Collectors.toSet());
         List<Long> positionalNodeIds = getKubernetesClusterVMMaps().stream()
                 .filter(map -> !map.isExternalNode() && !map.isEtcdNode())

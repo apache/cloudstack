@@ -17,7 +17,10 @@
 package com.cloud.kubernetes.cluster.actionworkers;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+
+import org.apache.cloudstack.resourcedetail.dao.FirewallRuleDetailsDao;
 
 import org.junit.Assert;
 import org.junit.Before;
@@ -73,6 +76,8 @@ public class KubernetesClusterScaleWorkerSshRulesTest {
     private IpAddress sshIp;
     @Mock
     private Account owner;
+    @Mock
+    private FirewallRuleDetailsDao firewallRuleDetailsDao;
 
     private KubernetesClusterScaleWorker worker;
     private final List<KubernetesClusterVmMapVO> vmMaps = new ArrayList<>();
@@ -88,6 +93,7 @@ public class KubernetesClusterScaleWorkerSshRulesTest {
         worker.firewallService = firewallService;
         worker.rulesService = rulesService;
         worker.owner = owner;
+        worker.firewallRuleDetailsDao = firewallRuleDetailsDao;
         ReflectionTestUtils.setField(worker, "network", network);
         Mockito.lenient().when(network.getVpcId()).thenReturn(null);
         Mockito.lenient().when(kubernetesCluster.getId()).thenReturn(CLUSTER_ID);
@@ -142,6 +148,11 @@ public class KubernetesClusterScaleWorkerSshRulesTest {
         Mockito.lenient().when(rule.getSourceCidrList()).thenReturn(List.of(cidr));
         ipRules.add(rule);
         return rule;
+    }
+
+    private void markClusterRules(Long... ids) {
+        Mockito.when(firewallRuleDetailsDao.findResourceIdsByNameAndValueIn(Mockito.eq(KubernetesClusterActionWorker.KUBERNETES_CLUSTER_RULE_DETAIL),
+                Mockito.argThat(values -> Arrays.equals(values, new Object[]{String.valueOf(CLUSTER_ID)})))).thenReturn(Arrays.asList(ids));
     }
 
     private void verifyNoSshRuleProvisionedFor(long vmId) throws Exception {
@@ -324,6 +335,43 @@ public class KubernetesClusterScaleWorkerSshRulesTest {
             Mockito.verify(firewallService).revokeIngressFirewallRule(202L, true);
             Mockito.verify(portForwardingRulesDao).listByVm(2L);
         }
+    }
+
+    @Test
+    public void provisionMissingNodeSshRulesOpensNoFirewallForUsersOwnRule() throws Exception {
+        vmMap(1L, false);
+        vmMap(2L, false);
+        sshRule(101L, 1L, 2222);
+        sshRule(102L, 2L, 2223);
+        sshRule(150L, 2L, 2230);
+        firewallRule(201L, 2222, 2223, NetUtils.ALL_IP4_CIDRS);
+        markClusterRules(101L, 102L);
+
+        worker.provisionMissingNodeSshRules(List.of(1L, 2L));
+
+        Mockito.verify(worker, Mockito.never()).provisionNodeSshFirewallRule(Mockito.any(), Mockito.anyInt(), Mockito.anyInt());
+        verifyNoSshRuleProvisionedFor(1L);
+        verifyNoSshRuleProvisionedFor(2L);
+    }
+
+    @Test
+    public void listNodeSshPortForwardingRulesLeavesOutUsersOwnRule() {
+        PortForwardingRuleVO clusterRule = sshRule(101L, 4L, 2225);
+        PortForwardingRuleVO userRule = sshRule(150L, 4L, 2230);
+        Mockito.when(portForwardingRulesDao.listByVm(4L)).thenReturn(List.of(clusterRule, userRule));
+        markClusterRules(101L);
+
+        Assert.assertEquals(List.of(clusterRule), worker.listNodeSshPortForwardingRules(sshIp, 4L));
+    }
+
+    @Test
+    public void listNodeSshPortForwardingRulesKeepsAllRulesOfNodeWithoutMarkedRule() {
+        PortForwardingRuleVO oldRule = sshRule(101L, 4L, 2225);
+        PortForwardingRuleVO otherRule = sshRule(150L, 4L, 2230);
+        Mockito.when(portForwardingRulesDao.listByVm(4L)).thenReturn(List.of(oldRule, otherRule));
+        markClusterRules(102L);
+
+        Assert.assertEquals(List.of(oldRule, otherRule), worker.listNodeSshPortForwardingRules(sshIp, 4L));
     }
 
     @Test
