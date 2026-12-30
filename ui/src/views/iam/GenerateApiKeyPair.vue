@@ -96,6 +96,7 @@
         </a-form>
       </a-spin>
     </a-modal>
+    <user-keys-modal :userkeys="userkeys" @close="userkeys = null" />
   </div>
 </template>
 
@@ -104,13 +105,15 @@ import { ref, reactive, toRaw } from 'vue'
 import { postAPI } from '@/api'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
 import ApiKeyPairPermissionTable from '@/views/iam/ApiKeyPairPermissionTable.vue'
+import UserKeysModal from '@/views/iam/UserKeysModal.vue'
 import { dayjs, parseDayJsObject } from '@/utils/date'
 
 export default {
   name: 'GenerateApiKeyPair',
   components: {
     TooltipLabel,
-    ApiKeyPairPermissionTable
+    ApiKeyPairPermissionTable,
+    UserKeysModal
   },
   props: {
     showAddKeyPair: {
@@ -125,6 +128,7 @@ export default {
   data () {
     return {
       rules: [],
+      userkeys: null,
       loading: false
     }
   },
@@ -166,6 +170,7 @@ export default {
         const params = this.buildRequestParams()
         this.loading = true
         postAPI('registerUserKeys', params).then(response => {
+          this.userkeys = response.registeruserkeysresponse.userkeys
           this.$notification.success({
             message: this.$t('label.action.create.api.key'),
             description: this.$t('message.success.register.user.keypair', { user: this.resource.username })

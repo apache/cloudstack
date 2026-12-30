@@ -180,6 +180,11 @@ public interface AccountService {
 
     ApiKeyPair getLatestUserKeyPair(Long userId);
 
+    /**
+     * Returns whether the secret key of an existing API key pair can be returned to the caller.
+     */
+    boolean isSecretKeyViewAllowed(Long ownerDomainId);
+
     ApiKeyPair getKeyPairById(Long id);
 
     ApiKeyPair getKeyPairByApiKey(String apiKey);

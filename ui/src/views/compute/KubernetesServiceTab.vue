@@ -34,7 +34,9 @@
             </div>
           </div>
           <div v-else>
-            <p>{{ $t('message.kubeconfig.cluster.not.available') }}</p>
+            <a-button :loading="clusterConfigLoading" @click="fetchKubernetesClusterConfig" type="primary">
+              {{ $t('label.show.kubernetes.cluster.config') }}
+            </a-button>
           </div>
         </a-card>
         <a-card :title="$t('label.using.cli')" :loading="versionLoading">
@@ -365,7 +367,7 @@ export default {
       return !(obj !== null && obj !== undefined && Object.keys(obj).length > 0 && obj.constructor === Object)
     },
     handleFetchData () {
-      this.fetchKubernetesClusterConfig()
+      this.clusterConfig = ''
       this.fetchKubernetesVersion()
       this.fetchInstances()
       this.fetchPublicIpAddress()
@@ -401,6 +403,8 @@ export default {
               description: this.$t('message.error.retrieve.kubeconfig')
             })
           }
+        }).catch(error => {
+          this.$notifyError(error)
         }).finally(() => {
           this.clusterConfigLoading = false
           if (!this.isObjectEmpty(this.kubernetesVersion) && this.isValidValueForKey(this.kubernetesVersion, 'semanticversion')) {

@@ -19,11 +19,15 @@ import notification from 'ant-design-vue/es/notification'
 import router from '@/router'
 import store from '@/store'
 import { axios } from '@/utils/request'
+import { promptTwoFactorCode } from '@/utils/twoFactorPrompt'
 
 jest.mock('ant-design-vue/es/notification', () => ({
   error: jest.fn(),
   warning: jest.fn(),
   warn: jest.fn()
+}))
+jest.mock('@/utils/twoFactorPrompt', () => ({
+  promptTwoFactorCode: jest.fn()
 }))
 jest.mock('@/router', () => ({
   currentRoute: { value: { path: '/dashboard' } },
@@ -80,5 +84,59 @@ describe('utils > request.js', () => {
 
     expect(notification.error).not.toHaveBeenCalled()
     expect(notification.warning).not.toHaveBeenCalled()
+  })
+})
+
+describe('utils > request.js > two factor code', () => {
+  const defaultAdapter = axios.defaults.adapter
+  let requests
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    requests = []
+    axios.defaults.adapter = (config) => {
+      requests.push(config)
+      const code = new URLSearchParams(config.data || '').get('codefor2fa')
+      if (code === '123456') {
+        return Promise.resolve({ status: 200, data: 'ok', config })
+      }
+      const errortext = code ? 'invalid code' : 'code required'
+      return Promise.reject(Object.assign(new Error('512'), {
+        config,
+        isAxiosError: true,
+        response: { status: 512, config, data: { getuserkeysresponse: { errorcode: 512, errortext } } }
+      }))
+    }
+  })
+
+  afterEach(() => {
+    axios.defaults.adapter = defaultAdapter
+  })
+
+  const getKeys = (config = {}) => axios({ url: '/', method: 'GET', params: { command: 'getUserKeys', id: '1' }, ...config })
+
+  it('asks for the code until it is valid and sends it using POST', async () => {
+    promptTwoFactorCode.mockResolvedValueOnce('000000').mockResolvedValueOnce('123456')
+
+    expect(await getKeys()).toBe('ok')
+    expect(promptTwoFactorCode.mock.calls).toEqual([[null], ['invalid code']])
+    expect(requests).toHaveLength(3)
+    expect(requests[2].method.toLowerCase()).toBe('post')
+    expect(requests[2].params).toBeUndefined()
+    const sent = new URLSearchParams(requests[2].data)
+    expect(sent.get('command')).toBe('getUserKeys')
+    expect(sent.get('id')).toBe('1')
+  })
+
+  it('rejects the request when the user cancels', async () => {
+    promptTwoFactorCode.mockResolvedValueOnce(null)
+
+    await expect(getKeys()).rejects.toThrow('512')
+    expect(requests).toHaveLength(1)
+  })
+
+  it('does not ask for the code when told not to', async () => {
+    await expect(getKeys({ skipTwoFactorPrompt: true })).rejects.toThrow('512')
+    expect(promptTwoFactorCode).not.toHaveBeenCalled()
   })
 })

@@ -67,7 +67,17 @@
         </template>
 
         <template #secretkey="{ record }">
-          <strong>
+          <a-button
+            v-if="!record.secretkey && record.secretkeyviewable"
+            size="small"
+            @click="showSecretKey(record)">
+            <template #icon><eye-outlined /></template>
+            {{ $t('label.show.secretkey') }}
+          </a-button>
+          <a-tooltip v-else-if="!record.secretkey" :title="$t('message.secretkey.shown.once')">
+            <eye-invisible-outlined /> {{ $t('label.hidden') }}
+          </a-tooltip>
+          <strong v-if="record.secretkey">
             <tooltip-button
               tooltipPlacement="right"
               :tooltip="$t('label.copy')"
@@ -77,7 +87,7 @@
               @onClick="$message.success($t('label.copied.clipboard'))"
               :copyResource="record.secretkey" />
           </strong>
-          <div>
+          <div v-if="record.secretkey">
             {{ record.secretkey.substring(0, 20) }}...
           </div>
         </template>
@@ -140,6 +150,7 @@ import { getAPI, postAPI } from '@/api'
 import TooltipButton from '@/components/widgets/TooltipButton'
 import BulkActionView from '@/components/view/BulkActionView.vue'
 import eventBus from '@/config/eventBus'
+import { promptTwoFactorCode } from '@/utils/twoFactorPrompt'
 import GenerateApiKeyPair from '@/views/iam/GenerateApiKeyPair.vue'
 
 export default {
@@ -240,6 +251,23 @@ export default {
         this.keypairs = json.listuserkeysresponse.userapikey || []
       }).finally(() => {
         this.fetchLoading = false
+      })
+    },
+    async showSecretKey (record) {
+      const code = await promptTwoFactorCode()
+      if (!code) {
+        return
+      }
+      postAPI('listUserKeys', { keypairid: record.id, codefor2fa: code }).then(json => {
+        const secretkey = json.listuserkeysresponse.userapikey?.[0]?.secretkey
+        if (secretkey) {
+          record.secretkey = secretkey
+        } else {
+          record.secretkeyviewable = false
+          this.$message.warning(this.$t('message.secretkey.not.available'))
+        }
+      }).catch(error => {
+        this.$notifyError(error)
       })
     },
     setSelection (selection) {

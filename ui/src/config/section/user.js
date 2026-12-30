@@ -125,7 +125,9 @@ export default {
       label: 'label.action.generate.keys',
       hoverLabel: 'label.action.generate.api.secret.keys',
       message: 'message.generate.keys',
-      dataView: true
+      dataView: true,
+      popup: true,
+      component: shallowRef(defineAsyncComponent(() => import('@/views/iam/GenerateUserKeys.vue')))
     },
     {
       api: 'enableUser',

@@ -62,12 +62,12 @@ import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.dao.VMInstanceDao;
 import org.apache.cloudstack.acl.RoleService;
 import org.apache.cloudstack.annotation.dao.AnnotationDao;
-import org.apache.cloudstack.api.command.admin.config.ResetCfgCmd;
 import org.apache.cloudstack.api.command.admin.config.UpdateCfgCmd;
 import org.apache.cloudstack.api.command.admin.network.CreateNetworkOfferingCmd;
 import org.apache.cloudstack.api.command.admin.offering.UpdateDiskOfferingCmd;
 import org.apache.cloudstack.api.command.admin.zone.DeleteZoneCmd;
 import org.apache.cloudstack.config.Configuration;
+import org.apache.cloudstack.api.command.admin.config.ResetCfgCmd;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.engine.subsystem.api.storage.ZoneScope;
@@ -1550,5 +1550,25 @@ public class ConfigurationManagerImplTest {
     @Test(expected = InvalidParameterValueException.class)
     public void validateSpecificConfigurationValuesTestValidatesRouterNicMultiqueueNumber() {
         configurationManagerImplSpy.validateSpecificConfigurationValues(NetworkOrchestrationService.RouterNicMultiqueueNumber.key(), "0", Integer.class);
+    }
+
+    @Test
+    public void onlyDefaultAdminCanChangeOrReset2faRequiredApis() {
+        String key = AccountManagerImpl.user2faRequiredApis.key();
+        configurationManagerImplSpy.populateConfigKeysAllowedOnlyForDefaultAdmin();
+        ConfigurationVO config = Mockito.mock(ConfigurationVO.class);
+        Mockito.when(config.getName()).thenReturn(key);
+        Mockito.when(configDao.findByName(key.toUpperCase())).thenReturn(config);
+        ResetCfgCmd cmd = Mockito.mock(ResetCfgCmd.class);
+        Mockito.when(cmd.getCfgName()).thenReturn(key.toUpperCase());
+
+        CallContext callContext = Mockito.mock(CallContext.class);
+        Mockito.when(callContext.getCallingUserId()).thenReturn(User.UID_ADMIN + 1);
+        try (MockedStatic<CallContext> ignored = Mockito.mockStatic(CallContext.class)) {
+            Mockito.when(CallContext.current()).thenReturn(callContext);
+            Assert.assertThrows(CloudRuntimeException.class, () -> configurationManagerImplSpy.resetConfiguration(cmd));
+            Assert.assertThrows(CloudRuntimeException.class,
+                    () -> configurationManagerImplSpy.validateConfigurationValue(key.toUpperCase(), "", null));
+        }
     }
 }

@@ -30,12 +30,14 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import javax.crypto.KeyGenerator;
@@ -52,6 +54,8 @@ import com.cloud.user.dao.AccountDao;
 import com.cloud.user.dao.SSHKeyPairDao;
 import com.cloud.user.dao.UserAccountDao;
 import com.cloud.user.dao.UserDao;
+import com.google.common.cache.Cache;
+import com.google.common.cache.CacheBuilder;
 import com.google.gson.reflect.TypeToken;
 import com.cloud.utils.db.TransactionCallbackWithException;
 
@@ -106,8 +110,11 @@ import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.dns.DnsServer;
 import org.apache.cloudstack.dns.DnsZone;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
+import org.apache.cloudstack.framework.config.ConfigDepot;
 import org.apache.cloudstack.framework.config.ConfigKey;
+import org.apache.cloudstack.framework.config.ValidatedConfigKey;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
+import org.apache.cloudstack.framework.config.impl.ConfigurationVO;
 import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
 import org.apache.cloudstack.framework.messagebus.MessageBus;
 import org.apache.cloudstack.framework.messagebus.PublishScope;
@@ -129,6 +136,7 @@ import org.jetbrains.annotations.NotNull;
 import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 
 import com.cloud.api.ApiDBUtils;
+import com.cloud.api.ApiServer;
 import com.cloud.api.auth.SetupUserTwoFactorAuthenticationCmd;
 import com.cloud.api.query.vo.ControlledViewEntity;
 import com.cloud.configuration.Config;
@@ -220,6 +228,7 @@ import com.cloud.utils.component.ManagerBase;
 import com.cloud.utils.component.PluggableService;
 import com.cloud.utils.concurrency.NamedThreadFactory;
 import com.cloud.utils.db.DB;
+import com.cloud.utils.db.Filter;
 import com.cloud.utils.db.GlobalLock;
 import com.cloud.utils.db.JoinBuilder;
 import com.cloud.utils.db.SearchBuilder;
@@ -254,6 +263,8 @@ public class AccountManagerImpl extends ManagerBase implements AccountManager, M
     private AccountDao _accountDao;
     @Inject
     private ConfigurationDao _configDao;
+    @Inject
+    private ConfigDepot configDepot;
     @Inject
     private ResourceCountDao _resourceCountDao;
     @Inject
@@ -473,6 +484,36 @@ public class AccountManagerImpl extends ManagerBase implements AccountManager, M
             true,
             ConfigKey.Scope.Domain);
 
+    public static final ConfigKey<Boolean> userSecretKeyShowOnce = new ConfigKey<>("Hidden",
+            Boolean.class,
+            "user.secret.key.show.once",
+            "false",
+            "If true, the secret key of an API key pair is returned only when the pair is generated and cannot be viewed again.",
+            true,
+            ConfigKey.Scope.Domain);
+
+    public static final ConfigKey<String> user2faRequiredApis = new ValidatedConfigKey<>("Hidden",
+            String.class,
+            "user.2fa.required.apis",
+            "registerUserKeys,getUserKeys,getKubernetesClusterConfig,issueCertificate,updateHostPassword",
+            "Comma separated list of APIs for which users with two factor authentication enabled must provide a 2FA code (codefor2fa) on every call. Empty value disables the check.",
+            true,
+            ConfigKey.Scope.Domain,
+            null,
+            AccountManagerImpl::validateUser2faRequiredApis);
+
+    protected static final int MAX_API_2FA_ATTEMPTS = 5;
+    private static final int API_2FA_ATTEMPTS_WINDOW_MINUTES = 5;
+    private static final String SECRET_KEY_VIEW_VERIFIED = "secretKeyViewVerified";
+    private static final String REGISTER_USER_KEYS_API = "registeruserkeys";
+    private static final String GET_USER_KEYS_API = "getuserkeys";
+    // APIs which can return the secret key of existing API key pairs
+    private static final Set<String> SECRET_KEY_VIEW_APIS = Set.of(GET_USER_KEYS_API, "listuserkeys", "listusers", "getuser");
+
+    // Per management server count of the recent 2FA attempts of a user
+    private final Cache<Long, AtomicInteger> api2faAttempts = CacheBuilder.newBuilder()
+            .expireAfterWrite(API_2FA_ATTEMPTS_WINDOW_MINUTES, TimeUnit.MINUTES).build();
+
     protected AccountManagerImpl() {
         super();
         for (RoleType roleType : RoleType.values()) {
@@ -585,6 +626,7 @@ public class AccountManagerImpl extends ManagerBase implements AccountManager, M
     public boolean start() {
 
         initializeUserTwoFactorAuthenticationProvidersMap();
+        disableUser2faRequiredApisForExistingInstallations();
 
         if (apiNameList == null) {
             long startTime = System.nanoTime();
@@ -600,6 +642,21 @@ public class AccountManagerImpl extends ManagerBase implements AccountManager, M
         }
         _executor.scheduleAtFixedRate(new AccountCleanupTask(), _cleanupInterval, _cleanupInterval, TimeUnit.SECONDS);
         return true;
+    }
+
+    /**
+     * Existing environments must not start asking for 2FA codes after an upgrade, so the list is emptied for them.
+     */
+    protected void disableUser2faRequiredApisForExistingInstallations() {
+        if (!configDepot.isNewConfig(user2faRequiredApis)) {
+            return;
+        }
+        if (CollectionUtils.isNotEmpty(_dcDao.listAll(new Filter(1)))) {
+            logger.info("Existing installation found, setting {} to empty. Set it to [{}] to use the recommended value.",
+                    user2faRequiredApis.key(), user2faRequiredApis.defaultValue());
+            _configDao.update(user2faRequiredApis.key(), user2faRequiredApis.category(), "");
+            configDepot.invalidateConfigCache(user2faRequiredApis.key(), ConfigKey.Scope.Global, null);
+        }
     }
 
     protected List<String> createApiNameList(Set<Class<?>> cmdClasses) {
@@ -3362,7 +3419,7 @@ public class AccountManagerImpl extends ManagerBase implements AccountManager, M
         Map<String, String> keys = new HashMap<>();
         boolean isAllowed = keyPair != null && isAccessingKeypairSuperset(keyPair, cmd);
         keys.put("apikey", isAllowed ? keyPair.getApiKey() : null);
-        keys.put("secretkey", isAllowed ? keyPair.getSecretKey() : null);
+        keys.put("secretkey", isAllowed && isSecretKeyViewAllowed(keyPair.getDomainId()) ? keyPair.getSecretKey() : null);
 
         Boolean apiKeyAccess = user.getApiKeyAccess();
         if (apiKeyAccess == null) {
@@ -3565,6 +3622,10 @@ public class AccountManagerImpl extends ManagerBase implements AccountManager, M
             return;
         }
         ApiKeyPairResponse response = cmd._responseGenerator.createKeyPairResponse(keyPair);
+        response.setSecretKeyViewable(!Boolean.TRUE.equals(userSecretKeyShowOnce.valueIn(keyPair.getDomainId())));
+        if (!isSecretKeyViewAllowed(keyPair.getDomainId())) {
+            response.setSecretKey(null);
+        }
         if (Boolean.TRUE.equals(cmd.getShowPermissions())) {
             Account account = _accountDao.findById(keyPair.getAccountId());
             List<ApiKeyPairPermission> apiKeyPairPermissions = apiKeyPairService.findAllPermissionsByKeyPairId(keyPair.getId(), account.getRoleId());
@@ -4237,7 +4298,8 @@ public class AccountManagerImpl extends ManagerBase implements AccountManager, M
     public ConfigKey<?>[] getConfigKeys() {
         return new ConfigKey<?>[] {UseSecretKeyInResponse, enableUserTwoFactorAuthentication,
                 userTwoFactorAuthenticationDefaultProvider, mandateUserTwoFactorAuthentication, userTwoFactorAuthenticationIssuer, apiKeyAccess,
-                userAllowMultipleAccounts, listOfRoleTypesAllowedForOperationsOfSameRoleType, allowOperationsOnUsersInSameAccount};
+                userAllowMultipleAccounts, listOfRoleTypesAllowedForOperationsOfSameRoleType, allowOperationsOnUsersInSameAccount,
+                userSecretKeyShowOnce, user2faRequiredApis};
     }
 
     public List<UserTwoFactorAuthenticator> getUserTwoFactorAuthenticationProviders() {
@@ -4287,6 +4349,144 @@ public class AccountManagerImpl extends ManagerBase implements AccountManager, M
             }
             throw e;
         }
+    }
+
+    protected static Set<String> parseApiNames(String value) {
+        if (StringUtils.isBlank(value)) {
+            return Collections.emptySet();
+        }
+        return Arrays.stream(value.split(",")).map(String::trim).filter(StringUtils::isNotEmpty)
+                .map(name -> name.toLowerCase(Locale.ROOT)).collect(Collectors.toSet());
+    }
+
+    protected static void validateUser2faRequiredApis(String value) {
+        List<String> invalidNames = parseApiNames(value).stream()
+                .filter(name -> !ApiServer.isDispatchableApi(name)).sorted().collect(Collectors.toList());
+        if (!invalidNames.isEmpty()) {
+            throw new InvalidParameterValueException(String.format("Unknown or unsupported APIs for %s: %s",
+                    user2faRequiredApis.key(), String.join(", ", invalidNames)));
+        }
+    }
+
+    protected static List<String> getParamValues(Map<String, String> params, String name) {
+        return params.entrySet().stream().filter(e -> name.equalsIgnoreCase(e.getKey()))
+                .map(e -> StringUtils.defaultString(e.getValue())).collect(Collectors.toList());
+    }
+
+    @Override
+    public void verifyTwoFactorAuthenticationForApi(String command, Map<String, String> params) {
+        // The code must not reach the command, async jobs persist their parameters
+        String code = getParamValues(params, ApiConstants.CODE_FOR_2FA).stream().findFirst().orElse(null);
+        params.keySet().removeIf(ApiConstants.CODE_FOR_2FA::equalsIgnoreCase);
+
+        Account caller = CallContext.current().getCallingAccount();
+        Set<String> protectedApis = parseApiNames(user2faRequiredApis.valueIn(caller.getDomainId()));
+        if (protectedApis.isEmpty()) {
+            return;
+        }
+        UserAccount user = userAccountDao.findById(CallContext.current().getCallingUserId());
+        if (user == null || !user.isUser2faEnabled()) {
+            return;
+        }
+
+        String api = command.toLowerCase(Locale.ROOT);
+        boolean optionalCodeProvided = SECRET_KEY_VIEW_APIS.contains(api) && protectedApis.contains(GET_USER_KEYS_API)
+                && StringUtils.isNotBlank(code);
+        if (!optionalCodeProvided && !isTwoFactorCodeRequired(api, params, protectedApis, user)) {
+            return;
+        }
+        checkTwoFactorCodeForApi(command, code, user);
+        if (SECRET_KEY_VIEW_APIS.contains(api)) {
+            CallContext.current().putContextParameter(SECRET_KEY_VIEW_VERIFIED, Boolean.TRUE);
+        }
+    }
+
+    protected boolean isTwoFactorCodeRequired(String api, Map<String, String> params, Set<String> protectedApis, UserAccount user) {
+        if (GET_USER_KEYS_API.equals(api) && isSecretKeyShownOnceForUser(params)) {
+            // No secret key will be returned
+            return false;
+        }
+        if (protectedApis.contains(api)) {
+            return true;
+        }
+        switch (api) {
+            case "setupusertwofactorauthentication":
+                return isTwoFactorSetupVerified(user) &&
+                        getParamValues(params, ApiConstants.ENABLE).stream().anyMatch(v -> !"true".equalsIgnoreCase(v));
+            case "updateuser":
+                return protectedApis.contains(REGISTER_USER_KEYS_API) &&
+                        (!getParamValues(params, ApiConstants.USER_API_KEY).isEmpty() || !getParamValues(params, ApiConstants.USER_SECRET_KEY).isEmpty());
+            case "updateconfiguration":
+            case "resetconfiguration":
+                return getParamValues(params, ApiConstants.NAME).stream().anyMatch(this::isTwoFactorProtectedConfiguration);
+            default:
+                return false;
+        }
+    }
+
+    private boolean isTwoFactorProtectedConfiguration(String name) {
+        // The DB lookup is not case-sensitive, so compare the stored name
+        ConfigurationVO config = _configDao.findByName(name);
+        String configName = config != null ? config.getName() : name;
+        return user2faRequiredApis.key().equalsIgnoreCase(configName) || userSecretKeyShowOnce.key().equalsIgnoreCase(configName);
+    }
+
+    private boolean isSecretKeyShownOnceForUser(Map<String, String> params) {
+        List<String> userIds = getParamValues(params, ApiConstants.ID);
+        if (userIds.size() != 1) {
+            return false;
+        }
+        User keyOwner = _userDao.findByUuid(userIds.get(0));
+        Account account = keyOwner != null ? _accountDao.findById(keyOwner.getAccountId()) : null;
+        return account != null && Boolean.TRUE.equals(userSecretKeyShowOnce.valueIn(account.getDomainId()));
+    }
+
+    private boolean isTwoFactorSetupVerified(UserAccount user) {
+        if (StringUtils.isBlank(user.getKeyFor2fa())) {
+            return false;
+        }
+        UserDetailVO setupDetail = _userDetailsDao.findDetail(user.getId(), UserDetailVO.Setup2FADetail);
+        return setupDetail == null || !UserAccountVO.Setup2FAstatus.ENABLED.name().equals(setupDetail.getValue());
+    }
+
+    protected void checkTwoFactorCodeForApi(String command, String code, UserAccount user) {
+        if (StringUtils.isBlank(user.getKeyFor2fa()) || StringUtils.isBlank(user.getUser2faProvider())) {
+            throw new ServerApiException(ApiErrorCode.ACCOUNT_ERROR,
+                    String.format("Two factor authentication must be set up before calling %s", command));
+        }
+        if (StringUtils.isBlank(code)) {
+            throw new ServerApiException(ApiErrorCode.TWO_FACTOR_CODE_REQUIRED,
+                    String.format("%s requires a two factor authentication code, please provide it using the %s parameter", command, ApiConstants.CODE_FOR_2FA));
+        }
+        // Count the attempt before checking the code so that parallel requests cannot exceed the limit
+        AtomicInteger attempts = api2faAttempts.asMap().computeIfAbsent(user.getId(), id -> new AtomicInteger());
+        if (attempts.incrementAndGet() > MAX_API_2FA_ATTEMPTS) {
+            logger.warn("Too many failed two factor authentication attempts for user {} while calling {}", user, command);
+            throw new ServerApiException(ApiErrorCode.ACCOUNT_ERROR, "Too many failed two factor authentication attempts, please try again later");
+        }
+        try {
+            getUserTwoFactorAuthenticator(user.getUser2faProvider()).check2FA(code, user);
+        } catch (CloudTwoFactorAuthenticationException e) {
+            logger.info("Two factor authentication failed for user {} while calling {}", user, command);
+            throw new ServerApiException(ApiErrorCode.TWO_FACTOR_CODE_REQUIRED, "The two factor authentication code provided is invalid");
+        }
+        api2faAttempts.invalidate(user.getId());
+    }
+
+    @Override
+    public boolean isSecretKeyViewAllowed(Long ownerDomainId) {
+        if (Boolean.TRUE.equals(userSecretKeyShowOnce.valueIn(ownerDomainId))) {
+            return false;
+        }
+        CallContext context = CallContext.current();
+        if (Boolean.TRUE.equals(context.getContextParameter(SECRET_KEY_VIEW_VERIFIED))) {
+            return true;
+        }
+        if (!parseApiNames(user2faRequiredApis.valueIn(context.getCallingAccount().getDomainId())).contains(GET_USER_KEYS_API)) {
+            return true;
+        }
+        UserAccount user = userAccountDao.findById(context.getCallingUserId());
+        return user == null || !user.isUser2faEnabled();
     }
 
     @Override

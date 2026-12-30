@@ -87,7 +87,7 @@ public class ApiServlet extends HttpServlet {
     private static final String LOGGER_REPLACEMENTS = "[\n\r\t]";
     public static final Pattern GET_REQUEST_COMMANDS = Pattern.compile("^(get|list|query|find)(\\w+)+$");
     private static final Pattern SENSITIVE_QUERY_PARAMETER = Pattern.compile(
-            ".*(?:password|privatekey|accesskey|secretkey)|sessionkey|secretcode|token|userdata", Pattern.DOTALL);
+            ".*(?:password|privatekey|accesskey|secretkey)|sessionkey|secretcode|codefor2fa|token|userdata", Pattern.DOTALL);
     private static final HashSet<String> POST_REQUESTS_TO_DISABLE_LOGGING = new HashSet<>(Set.of(
             "login",
             "oauthlogin",

@@ -64,6 +64,7 @@ import org.apache.cloudstack.auth.UserAuthenticator;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.engine.service.api.OrchestrationService;
+import org.apache.cloudstack.framework.config.ConfigDepot;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.framework.messagebus.MessageBus;
 import org.apache.cloudstack.kms.KMSManager;
@@ -92,6 +93,8 @@ public class AccountManagentImplTestBase {
     AccountDao _accountDao;
     @Mock
     ConfigurationDao _configDao;
+    @Mock
+    ConfigDepot configDepot;
     @Mock
     ResourceCountDao _resourceCountDao;
     @Mock

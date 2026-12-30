@@ -747,7 +747,7 @@ public class ApiServletTest {
     public void redactsCompleteSensitiveTopLevelValuesButKeepsNonSensitiveFlags() {
         String query = "command=listZones&userdataid=id-1&passwordenabled=true&newPassword=PASSWORD_HEAD%26PASSWORD_TAIL"
                 + "&ACCESSKEY=ACCESS_SENTINEL&privatekey=PRIVATE_SENTINEL&SeSsIoNkEy=SESSION_SENTINEL%2B%3D"
-                + "&secretcode=CODE_SENTINEL&token=RESET_TOKEN_SENTINEL&UserData=DATA_SENTINEL&response=json";
+                + "&secretcode=CODE_SENTINEL&codefor2fa=CODE_SENTINEL&token=RESET_TOKEN_SENTINEL&UserData=DATA_SENTINEL&response=json";
         Assert.assertEquals("command=listZones&userdataid=id-1&passwordenabled=true&response=json",
                 servlet.getCleanQueryString("listZones", query, new HashMap<>()));
     }

@@ -672,6 +672,8 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
     protected void populateConfigKeysAllowedOnlyForDefaultAdmin() {
         configKeysAllowedOnlyForDefaultAdmin.add(AccountManagerImpl.listOfRoleTypesAllowedForOperationsOfSameRoleType.key());
         configKeysAllowedOnlyForDefaultAdmin.add(AccountManagerImpl.allowOperationsOnUsersInSameAccount.key());
+        configKeysAllowedOnlyForDefaultAdmin.add(AccountManagerImpl.userSecretKeyShowOnce.key());
+        configKeysAllowedOnlyForDefaultAdmin.add(AccountManagerImpl.user2faRequiredApis.key());
         configKeysAllowedOnlyForDefaultAdmin.add(VirtualMachineManager.SystemVmEnableUserData.key());
         configKeysAllowedOnlyForDefaultAdmin.add(ConsoleProxyManager.ConsoleProxyVmUserData.key());
         configKeysAllowedOnlyForDefaultAdmin.add(SecondaryStorageVmManager.SecondaryStorageVmUserData.key());
@@ -1223,6 +1225,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
             category = config.getCategory();
             configScope = config.getScopes();
         }
+        checkCallerAllowedToChangeConfiguration(config != null ? StringUtils.defaultString(config.getName(), name) : name);
 
         String scopeVal = "";
         Map<String, Long> scopeMap = new LinkedHashMap<>();
@@ -1387,7 +1390,8 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
             logger.error("Missing configuration variable {} in configuration table", name);
             return "Invalid configuration variable.";
         }
-        validateConfigurationAllowedOnlyForDefaultAdmin(name, value);
+        // The DB lookup is not case-sensitive, so check the stored name
+        validateConfigurationAllowedOnlyForDefaultAdmin(StringUtils.defaultString(cfg.getName(), name), value);
 
         List<ConfigKey.Scope> configScope = cfg.getScopes();
         if (scope != null) {
@@ -1434,12 +1438,16 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         return configKey.type();
     }
 
+    protected void checkCallerAllowedToChangeConfiguration(String configName) {
+        if (configKeysAllowedOnlyForDefaultAdmin.contains(configName)
+                && CallContext.current().getCallingUserId() != User.UID_ADMIN) {
+            throw new CloudRuntimeException("Only default admin is allowed to change this setting");
+        }
+    }
+
     protected void validateConfigurationAllowedOnlyForDefaultAdmin(String configName, String value) {
         if (configKeysAllowedOnlyForDefaultAdmin.contains(configName)) {
-            final Long userId = CallContext.current().getCallingUserId();
-            if (userId != User.UID_ADMIN) {
-                throw new CloudRuntimeException("Only default admin is allowed to change this setting");
-            }
+            checkCallerAllowedToChangeConfiguration(configName);
 
             if (AccountManagerImpl.listOfRoleTypesAllowedForOperationsOfSameRoleType.key().equals(configName)) {
                 if (value != null && !value.isBlank()) {

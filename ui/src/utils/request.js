@@ -24,6 +24,9 @@ import notification from 'ant-design-vue/es/notification'
 import { CURRENT_PROJECT } from '@/store/mutation-types'
 import { i18n } from '@/locales'
 import store from '@/store'
+import { promptTwoFactorCode } from './twoFactorPrompt'
+
+const TWO_FACTOR_CODE_REQUIRED = 512
 
 let source
 const service = axios.create({
@@ -37,6 +40,9 @@ const err = (error) => {
   const response = error.response
   let countNotify = store.getters.countNotify
   if (response) {
+    if (response.status === TWO_FACTOR_CODE_REQUIRED && !error.config.skipTwoFactorPrompt) {
+      return retryWithTwoFactorCode(error)
+    }
     if (response.status === 403) {
       const data = response.data
       countNotify++
@@ -150,14 +156,37 @@ const err = (error) => {
   return Promise.reject(error)
 }
 
+function retryWithTwoFactorCode (error) {
+  const { config, response } = error
+  const params = new URLSearchParams(config.data || '')
+  Object.entries(config.params || {}).forEach(([key, value]) => {
+    if (value !== undefined && value !== null) {
+      params.set(key, value)
+    }
+  })
+  const isRetry = params.has('codefor2fa')
+  const errorText = isRetry ? Object.values(response.data || {})[0]?.errortext : null
+  return promptTwoFactorCode(errorText).then(code => {
+    if (!code) {
+      return Promise.reject(error)
+    }
+    params.set('codefor2fa', code)
+    // Always use POST to keep the code out of the URL
+    return service({ url: config.url, baseURL: config.baseURL, method: 'POST', data: params, isTwoFactorRetry: true })
+  })
+}
+
 // request interceptor
 service.interceptors.request.use(config => {
   source = sourceToken.getSource()
   config.cancelToken = source.token
 
-  handleGetRequestParams(config)
+  // Project parameters were already handled in the original request
+  if (!config.isTwoFactorRetry) {
+    handleGetRequestParams(config)
 
-  handlePostRequestParams(config)
+    handlePostRequestParams(config)
+  }
 
   return config
 }, err)

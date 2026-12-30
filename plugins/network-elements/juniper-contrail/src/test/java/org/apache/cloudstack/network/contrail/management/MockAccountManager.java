@@ -355,6 +355,15 @@ public class MockAccountManager extends ManagerBase implements AccountManager {
     }
 
     @Override
+    public void verifyTwoFactorAuthenticationForApi(String command, Map<String, String> params) {
+    }
+
+    @Override
+    public boolean isSecretKeyViewAllowed(Long ownerDomainId) {
+        return true;
+    }
+
+    @Override
     public UserTwoFactorAuthenticator getUserTwoFactorAuthenticator(Long domainId, Long userAccountId) {
         return null;
     }
