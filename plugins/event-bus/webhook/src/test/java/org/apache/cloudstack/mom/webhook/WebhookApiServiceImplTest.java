@@ -1473,6 +1473,7 @@ public class WebhookApiServiceImplTest {
         Assert.assertEquals(0, result);
     }
 
+    @Test
     public void shouldValidateAllParametersSuccessfully() {
         Account caller = Mockito.mock(Account.class);
         Long deliveryId = 1L;

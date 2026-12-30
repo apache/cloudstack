@@ -424,7 +424,7 @@ public class StorPoolSnapshotStrategy implements SnapshotStrategy {
         if (location != null) {
             SpApiResponse resp = exportSnapshot(snapshot, location, snapshotName);
             if (resp.getError() != null) {
-                err = String.format("Failed to export snapshot [{}] from [{}] due to [{}]", snapshotName, location, resp.getError());
+                err = String.format("Failed to export snapshot [%s] from [%s] due to [%s]", snapshotName, location, resp.getError());
                 StorPoolUtil.spLog(err);
                 completeCallback(callback, destSnapshot.getPath(), err);
                 return;
@@ -436,7 +436,7 @@ public class StorPoolSnapshotStrategy implements SnapshotStrategy {
             SpApiResponse respFromRemote = copySnapshotFromRemote(snapshot, storagePoolVO, snapshotName, connectionRemote);
 
             if (respFromRemote.getError() != null) {
-                err = String.format("Failed to copy snapshot [{}] to [{}] due to [{}]", snapshotName, location, respFromRemote.getError());
+                err = String.format("Failed to copy snapshot [%s] to [%s] due to [%s]", snapshotName, location, respFromRemote.getError());
                 StorPoolUtil.spLog(err);
                 completeCallback(callback, destSnapshot.getPath(), err);
                 return;
@@ -445,7 +445,7 @@ public class StorPoolSnapshotStrategy implements SnapshotStrategy {
 
             respFromRemote = StorPoolUtil.snapshotReconcile("~" + snapshotName, connectionRemote);
             if (respFromRemote.getError() != null) {
-                err = String.format("Failed to reconcile snapshot [{}] from [{}] due to [{}]", snapshotName, location, respFromRemote.getError());
+                err = String.format("Failed to reconcile snapshot [%s] from [%s] due to [%s]", snapshotName, location, respFromRemote.getError());
                 StorPoolUtil.spLog(err);
                 completeCallback(callback, destSnapshot.getPath(), err);
                 return;

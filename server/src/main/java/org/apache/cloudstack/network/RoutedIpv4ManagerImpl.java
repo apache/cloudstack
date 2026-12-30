@@ -116,6 +116,8 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
     private static final long MAX_AS_NUMBER = 4294967295L;
     // AS_TRANS (RFC 6793) and the last 2-byte and 4-byte AS numbers (RFC 7300)
     private static final List<Long> RESERVED_AS_NUMBERS = List.of(23456L, 65535L, MAX_AS_NUMBER);
+    // The Linux TCP MD5 key limit (TCP_MD5SIG_MAXKEYLEN)
+    private static final int MAX_BGP_PEER_PASSWORD_LENGTH = 80;
 
     @Inject
     DataCenterIpv4GuestSubnetDao dataCenterIpv4GuestSubnetDao;
@@ -1053,6 +1055,11 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
 
         checkIfRoutedNetworkVpcEnabled(zoneId);
         validateBgpPeerAsNumber(asNumber);
+        if (StringUtils.isEmpty(password)) {
+            password = null;
+        } else {
+            validateBgpPeerPassword(password);
+        }
 
         if (ObjectUtils.allNull(ip4Address, ip6Address)) {
             throw new InvalidParameterValueException("At least one of IPv4 and IPv6 address must be specified.");
@@ -1199,6 +1206,10 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
         if (isAsNumberChanged) {
             validateBgpPeerAsNumber(newAsNumber);
         }
+        if (StringUtils.isNotEmpty(password)) {
+            validateBgpPeerPassword(password);
+        }
+
         if (newAsNumber == null) {
             newAsNumber = bgpPeerVO.getAsNumber();
         }
@@ -1249,7 +1260,7 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
         bgpPeerVO.setIp4Address(newIp4Address);
         bgpPeerVO.setIp6Address(newIp6Address);
         if (password != null) {
-            bgpPeerVO.setPassword(password);
+            bgpPeerVO.setPassword(password.isEmpty() ? null : password);
         }
         bgpPeerDao.update(bgpPeerId, bgpPeerVO);
 
@@ -1507,6 +1518,15 @@ public class RoutedIpv4ManagerImpl extends ComponentLifecycleBase implements Rou
     public void validateBgpPeerAsNumber(Long asNumber) {
         if (asNumber == null || asNumber < 1 || asNumber > MAX_AS_NUMBER || RESERVED_AS_NUMBERS.contains(asNumber)) {
             throw new InvalidParameterValueException("AS number is not valid.");
+        }
+    }
+
+    @Override
+    public void validateBgpPeerPassword(String password) {
+        if (password.isEmpty() || password.length() > MAX_BGP_PEER_PASSWORD_LENGTH
+                || !StringUtils.isAsciiPrintable(password) || StringUtils.containsWhitespace(password)) {
+            throw new InvalidParameterValueException(String.format(
+                    "The BGP peer password must be 1 to %d printable ASCII characters with no spaces.", MAX_BGP_PEER_PASSWORD_LENGTH));
         }
     }
 

@@ -63,7 +63,7 @@ public class WebhookFilterDaoImplTest {
         Pair<List<WebhookFilterVO>, Integer> result = webhookFilterDaoImpl.searchBy(id, webhookId, startIndex, pageSize);
 
         assertNotNull(result);
-        assertTrue(result.first().size() >= 0);
+        assertEquals(1, result.first().size());
     }
 
     @Test
@@ -92,7 +92,7 @@ public class WebhookFilterDaoImplTest {
         List<WebhookFilterVO> result = webhookFilterDaoImpl.listByWebhook(webhookId);
 
         assertNotNull(result);
-        assertTrue(result.size() >= 0);
+        assertEquals(1, result.size());
     }
 
     @Test
