@@ -85,6 +85,8 @@ public final class TraceScope implements AutoCloseable {
         return open(tracer().spanBuilder(name).setParent(parent).setSpanKind(kind).startSpan());
     }
 
+    // The Scope is owned by the returned TraceScope and closed by its close(); callers close the TraceScope.
+    @SuppressWarnings("MustBeClosedChecker")
     private static TraceScope open(Span span) {
         if (!span.isRecording()) {
             span.end();

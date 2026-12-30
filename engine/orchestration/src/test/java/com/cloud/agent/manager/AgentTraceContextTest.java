@@ -53,6 +53,7 @@ public class AgentTraceContextTest {
         Mockito.when(forwardingAttache.getNextSequence()).thenReturn(5L);
     }
 
+    @SuppressWarnings("MustBeClosedChecker") // every caller closes it with try-with-resources
     private static Scope inSampledTrace() {
         return Span.wrap(SpanContext.create(TRACE_ID, SPAN_ID, TraceFlags.getSampled(), TraceState.getDefault())).makeCurrent();
     }

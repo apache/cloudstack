@@ -40,6 +40,7 @@ public class TraceContextCarrierTest {
     private static final String SAMPLED = "00-" + TRACE_ID + "-" + SPAN_ID + "-01";
     private static final String STALE = "00-11111111111111111111111111111111-2222222222222222-01";
 
+    @SuppressWarnings("MustBeClosedChecker") // every caller closes it with try-with-resources
     private static Scope current(boolean sampled) {
         SpanContext sc = SpanContext.create(TRACE_ID, SPAN_ID, sampled ? TraceFlags.getSampled() : TraceFlags.getDefault(),
                 TraceState.getDefault());

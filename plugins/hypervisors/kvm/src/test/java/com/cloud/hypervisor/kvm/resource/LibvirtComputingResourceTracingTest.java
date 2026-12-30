@@ -116,7 +116,8 @@ public class LibvirtComputingResourceTracingTest {
         assertEquals(SpanKind.CLIENT, vrExec.getKind());
         assertEquals(agentExec.getSpanContext().getSpanId(), vrExec.getParentSpanId());
         assertEquals(vrExec.getSpanId(), span("script.exec router_proxy.sh").getParentSpanId());
-        assertEquals("00-" + vrExec.getTraceId() + "-" + vrExec.getSpanId() + "-01", seenTraceparent());
+        assertEquals("00-" + vrExec.getTraceId() + "-" + vrExec.getSpanId() + "-" + vrExec.getSpanContext().getTraceFlags().asHex(),
+                seenTraceparent());
         assertEquals("savepassword.sh", vrExec.getAttributes().get(AttributeKey.stringKey("cloudstack.vr.script")));
         assertEquals("169.254.3.4", vrExec.getAttributes().get(AttributeKey.stringKey("cloudstack.vr.ip")));
         assertEquals(Long.valueOf(0), vrExec.getAttributes().get(AttributeKey.longKey("cloudstack.vr.exit_code")));

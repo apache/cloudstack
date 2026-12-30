@@ -41,6 +41,7 @@ public class ScriptTracingTest {
     private Span parent;
 
     /** A recording parent that is never ended, so the exporter only holds the script's span. */
+    @SuppressWarnings("MustBeClosedChecker") // every caller closes it with try-with-resources
     private Scope inTrace() {
         parent = otel.getOpenTelemetry().getTracer("test").spanBuilder("parent").startSpan();
         return parent.makeCurrent();

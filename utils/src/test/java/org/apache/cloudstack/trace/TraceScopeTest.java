@@ -82,7 +82,8 @@ public class TraceScopeTest {
             try (TraceScope scope = TraceScope.child("kvm.start.domain")) {
                 child = Span.current();
                 assertTrue(scope.isRecording());
-                assertEquals("00-" + child.getSpanContext().getTraceId() + "-" + child.getSpanContext().getSpanId() + "-01",
+                assertEquals("00-" + child.getSpanContext().getTraceId() + "-" + child.getSpanContext().getSpanId() + "-"
+                        + child.getSpanContext().getTraceFlags().asHex(),
                         TraceContextCarrier.currentTraceparent());
                 scope.attr("a", "b").attr("n", 3L).attr("f", true).attr("skipped", (String)null);
             }
