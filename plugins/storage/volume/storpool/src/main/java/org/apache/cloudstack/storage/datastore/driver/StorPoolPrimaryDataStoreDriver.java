@@ -712,7 +712,7 @@ public class StorPoolPrimaryDataStoreDriver implements PrimaryDataStoreDriver {
                         answer = new CopyCmdAnswer(to);
                         StorPoolUtil.spLog("Created volume=%s with uuid=%s from snapshot=%s with uuid=%s", StorPoolUtil.getNameFromResponse(resp, false), to.getUuid(), snapshotName, sinfo.getUuid());
                     } else {
-                        err = String.format("Could not create volume from a snapshot due to {}", resp.getError());
+                        err = String.format("Could not create volume from a snapshot due to %s", resp.getError());
                     }
                 } else if (sinfo.getDataStore().getRole().equals(DataStoreRole.Image)) {
                     //check if snapshot is on secondary storage

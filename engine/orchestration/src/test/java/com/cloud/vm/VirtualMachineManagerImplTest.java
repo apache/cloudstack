@@ -65,10 +65,12 @@ import com.cloud.network.Networks;
 import com.cloud.resource.ResourceManager;
 import com.cloud.storage.clvm.ClvmPoolManager;
 import org.apache.cloudstack.api.ApiConstants;
+import org.apache.cloudstack.ca.CAManager;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.engine.orchestration.service.VolumeOrchestrationService;
 import org.apache.cloudstack.engine.subsystem.api.storage.StoragePoolAllocator;
+import org.apache.cloudstack.framework.ca.Certificate;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
 import org.apache.cloudstack.framework.config.ConfigKey;
@@ -191,8 +193,13 @@ public class VirtualMachineManagerImplTest {
     @Spy
     @InjectMocks
     private VirtualMachineManagerImpl virtualMachineManagerImpl = new VirtualMachineManagerImpl();
+    private static final Map<String, String> SYSTEM_VM_ACCESS_DETAILS = Map.of(NetworkElementCommand.ROUTER_IP, "169.254.3.4");
     @Mock
     private AgentManager agentManagerMock;
+    @Mock
+    private CAManager caManagerMock;
+    @Mock
+    private Certificate certificateMock;
     @Mock
     private VMInstanceDao vmInstanceDaoMock;
     @Mock
@@ -1564,6 +1571,73 @@ public class VirtualMachineManagerImplTest {
         Assert.assertEquals(product, to.getMetadataProductName());
     }
 
+    private Host stubCertificateIssuing() throws Exception {
+        when(caManagerMock.issueCertificate(any(), any(), any(), any(), any())).thenReturn(certificateMock);
+        return mock(Host.class);
+    }
+
+    @Test
+    public void provisionSystemVmCertificateDeploysOnce() throws Exception {
+        Host vmHost = stubCertificateIssuing();
+        when(caManagerMock.deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS)).thenReturn(true);
+
+        virtualMachineManagerImpl.provisionSystemVmCertificate(vmInstanceMock, vmHost, SYSTEM_VM_ACCESS_DETAILS, SYSTEM_VM_ACCESS_DETAILS);
+
+        Mockito.verify(caManagerMock, times(1)).deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS);
+    }
+
+    @Test
+    public void provisionSystemVmCertificateRetriesFailedDeployment() throws Exception {
+        Host vmHost = stubCertificateIssuing();
+        when(caManagerMock.deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS)).thenReturn(false, true);
+
+        virtualMachineManagerImpl.provisionSystemVmCertificate(vmInstanceMock, vmHost, SYSTEM_VM_ACCESS_DETAILS, SYSTEM_VM_ACCESS_DETAILS);
+
+        Mockito.verify(caManagerMock, times(2)).issueCertificate(any(), any(), any(), any(), any());
+        Mockito.verify(caManagerMock, times(2)).deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS);
+    }
+
+    @Test
+    public void provisionSystemVmCertificateRetriesAfterException() throws Exception {
+        Host vmHost = stubCertificateIssuing();
+        when(caManagerMock.deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS))
+                .thenThrow(new AgentUnavailableException("agent not ready", 1L)).thenReturn(true);
+
+        virtualMachineManagerImpl.provisionSystemVmCertificate(vmInstanceMock, vmHost, SYSTEM_VM_ACCESS_DETAILS, SYSTEM_VM_ACCESS_DETAILS);
+
+        Mockito.verify(caManagerMock, times(2)).deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS);
+    }
+
+    @Test
+    public void provisionSystemVmCertificateRetriesAfterCertificateIssuingException() throws Exception {
+        Host vmHost = mock(Host.class);
+
+        when(caManagerMock.issueCertificate(any(), any(), any(), any(), any()))
+                .thenThrow(new RuntimeException("Certificate issuing failed"))
+                .thenReturn(certificateMock);
+
+        when(caManagerMock.deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS))
+                .thenReturn(true);
+
+        virtualMachineManagerImpl.provisionSystemVmCertificate(
+                vmInstanceMock, vmHost, SYSTEM_VM_ACCESS_DETAILS, SYSTEM_VM_ACCESS_DETAILS);
+
+        Mockito.verify(caManagerMock, times(2)).issueCertificate(any(), any(), any(), any(), any());
+        Mockito.verify(caManagerMock, times(1)).deployCertificate(
+                vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS);
+    }
+
+    @Test
+    public void provisionSystemVmCertificateFailsAfterThreeFailedDeployments() throws Exception {
+        Host vmHost = stubCertificateIssuing();
+        when(caManagerMock.deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS)).thenReturn(false);
+
+        Assert.assertThrows(CloudRuntimeException.class, () ->
+                virtualMachineManagerImpl.provisionSystemVmCertificate(vmInstanceMock, vmHost, SYSTEM_VM_ACCESS_DETAILS, SYSTEM_VM_ACCESS_DETAILS));
+
+        Mockito.verify(caManagerMock, times(3)).deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS);
+    }
+
     @Test
     public void recreateCheckpointsKvmOnVmAfterMigrationTestReturnIfNotKvm() {
         Mockito.doReturn(HypervisorType.VMware).when(vmInstanceMock).getHypervisorType();
@@ -2259,6 +2333,66 @@ public class VirtualMachineManagerImplTest {
                 verify(guru, times(1)).finalizeUnmanage(vmInstanceMock);
             }
         }
+    }
+
+
+    private NicVO mockNicInState(Nic.State state) {
+        NicVO nic = mock(NicVO.class);
+        when(nic.getState()).thenReturn(state);
+        return nic;
+    }
+
+    private void mockVmForNicReconciliation(VirtualMachine.Type type, State state, Nic.State... nicStates) {
+        when(vmInstanceDaoMock.findById(vmInstanceVoMockId)).thenReturn(vmInstanceMock);
+        Mockito.lenient().when(vmInstanceMock.getType()).thenReturn(type);
+        Mockito.lenient().when(vmInstanceMock.getState()).thenReturn(state);
+        Mockito.lenient().when(vmInstanceMock.getHostId()).thenReturn(hostMockId);
+        Mockito.lenient().when(vmInstanceMock.getDataCenterId()).thenReturn(zoneMockId);
+        List<NicVO> nics = new ArrayList<>();
+        for (Nic.State nicState : nicStates) {
+            nics.add(mockNicInState(nicState));
+        }
+        Mockito.lenient().when(_nicsDao.listByVmId(vmInstanceVoMockId)).thenReturn(nics);
+    }
+
+    @Test
+    public void reconcileNicsForRunningVmReReservesReleasedNicsOnTheVmHost() {
+        mockVmForNicReconciliation(VirtualMachine.Type.User, State.Running, Nic.State.Reserved, Nic.State.Allocated);
+
+        ReflectionTestUtils.invokeMethod(virtualMachineManagerImpl, "reconcileNicsForRunningVm", vmInstanceMock);
+
+        ArgumentCaptor<VirtualMachineProfile> profileCaptor = ArgumentCaptor.forClass(VirtualMachineProfile.class);
+        ArgumentCaptor<DeployDestination> destCaptor = ArgumentCaptor.forClass(DeployDestination.class);
+        verify(networkOrchestrationServiceMock).reconcileNicsForRunningVm(profileCaptor.capture(), destCaptor.capture(), any());
+        assertEquals(vmInstanceMock, profileCaptor.getValue().getVirtualMachine());
+        assertEquals(hostMock, destCaptor.getValue().getHost());
+    }
+
+    @Test
+    public void reconcileNicsForRunningVmSkipsVmWithoutReleasedNics() {
+        mockVmForNicReconciliation(VirtualMachine.Type.User, State.Running, Nic.State.Reserved);
+
+        ReflectionTestUtils.invokeMethod(virtualMachineManagerImpl, "reconcileNicsForRunningVm", vmInstanceMock);
+
+        verify(networkOrchestrationServiceMock, never()).reconcileNicsForRunningVm(any(), any(), any());
+    }
+
+    @Test
+    public void reconcileNicsForRunningVmSkipsSystemVms() {
+        mockVmForNicReconciliation(VirtualMachine.Type.DomainRouter, State.Running, Nic.State.Allocated);
+
+        ReflectionTestUtils.invokeMethod(virtualMachineManagerImpl, "reconcileNicsForRunningVm", vmInstanceMock);
+
+        verify(networkOrchestrationServiceMock, never()).reconcileNicsForRunningVm(any(), any(), any());
+    }
+
+    @Test
+    public void reconcileNicsForRunningVmSkipsVmThatDidNotReachRunning() {
+        mockVmForNicReconciliation(VirtualMachine.Type.User, State.Stopped, Nic.State.Allocated);
+
+        ReflectionTestUtils.invokeMethod(virtualMachineManagerImpl, "reconcileNicsForRunningVm", vmInstanceMock);
+
+        verify(networkOrchestrationServiceMock, never()).reconcileNicsForRunningVm(any(), any(), any());
     }
 
     @Test
