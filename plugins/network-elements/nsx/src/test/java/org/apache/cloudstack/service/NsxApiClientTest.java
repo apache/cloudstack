@@ -72,7 +72,9 @@ import com.vmware.vapi.bindings.Service;
 import com.vmware.vapi.bindings.Structure;
 import com.vmware.vapi.std.errors.Error;
 import com.vmware.vapi.std.errors.NotFound;
+import org.apache.cloudstack.agent.api.CreateNsxVpnConnectionCommand;
 import org.apache.cloudstack.resource.NsxLoadBalancerMember;
+import org.apache.cloudstack.resource.NsxResource;
 import org.apache.cloudstack.utils.NsxControllerUtils;
 import org.junit.Assert;
 import org.junit.Before;
@@ -83,6 +85,7 @@ import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 import java.util.Set;
@@ -793,6 +796,71 @@ public class NsxApiClientTest {
         inOrder.verify(ikeProfiles).patch(eq("cs-conn-5-ike"), any(IPSecVpnIkeProfile.class));
         RouteBasedIPSecVpnSession update = updateCaptor.getValue()._convertTo(RouteBasedIPSecVpnSession.class);
         assertFalse(update.getEnabled());
+    }
+
+    @Test
+    public void testVpnReconciliationRetryRestoresRoutesAndNatBeforeEnabling() {
+        String tier1 = "D1-A2-Z1-V3";
+        String service = tier1 + "-vpn";
+        NsxResource resource = new NsxResource();
+        ReflectionTestUtils.setField(resource, "nsxApiClient", client);
+        CreateNsxVpnConnectionCommand command = new CreateNsxVpnConnectionCommand(1L, 2L, 1L, 3L,
+                "VPC01", CONNECTION_ID, "203.0.113.10", "psk", "aes256-sha256;modp2048", "aes256-sha256;modp2048",
+                86400L, 3600L, true, "ikev2", false, List.of("192.168.100.0/24"),
+                "169.254.64.21", "169.254.64.22", 30, "10.1.0.0/16", "203.0.113.20");
+        Sessions sessions = Mockito.mock(Sessions.class);
+        IpsecVpnIkeProfiles ikeProfiles = Mockito.mock(IpsecVpnIkeProfiles.class);
+        StaticRoutes routes = Mockito.mock(StaticRoutes.class);
+        NatRules nat = Mockito.mock(NatRules.class);
+        when(nsxService.apply(Sessions.class)).thenReturn(sessions);
+        when(nsxService.apply(IpsecVpnIkeProfiles.class)).thenReturn(ikeProfiles);
+        when(nsxService.apply(IpsecVpnTunnelProfiles.class)).thenReturn(Mockito.mock(IpsecVpnTunnelProfiles.class));
+        when(nsxService.apply(IpsecVpnDpdProfiles.class)).thenReturn(Mockito.mock(IpsecVpnDpdProfiles.class));
+        when(nsxService.apply(StaticRoutes.class)).thenReturn(routes);
+        when(nsxService.apply(NatRules.class)).thenReturn(nat);
+        RouteBasedIPSecVpnSession session = createCompleteVpnSession("old-psk");
+        IPSecVpnSessionListResult sessionList = new IPSecVpnSessionListResult();
+        sessionList.setResults(List.of(session));
+        when(sessions.list(tier1, service, null, false, null, null, false, null)).thenReturn(sessionList);
+        when(sessions.get(tier1, service, "cs-conn-5")).thenReturn(session);
+        when(sessions.showsensitivedata(tier1, service, "cs-conn-5")).thenReturn(session);
+        // A connection with the same leading digit must survive both the failure and the retry.
+        StaticRoutesListResult routeList = new StaticRoutesListResult();
+        PolicyNatRuleListResult ruleList = new PolicyNatRuleListResult();
+        com.vmware.nsx_policy.model.StaticRoutes otherRoute =
+                new com.vmware.nsx_policy.model.StaticRoutes.Builder().setId("cs-conn-50-route0").build();
+        PolicyNatRule otherRule = new PolicyNatRule.Builder().setId("cs-conn-50-nosnat0").build();
+        routeList.setResults(List.of(new com.vmware.nsx_policy.model.StaticRoutes.Builder().setId("cs-conn-5-route0").build(), otherRoute));
+        ruleList.setResults(List.of(new PolicyNatRule.Builder().setId("cs-conn-5-nosnat0").build(), otherRule));
+        when(routes.list(tier1, null, false, null, null, null, null)).thenReturn(routeList);
+        when(nat.list(tier1, "USER", null, false, null, null, null, null)).thenReturn(ruleList);
+        when(nat.get(tier1, "USER", tier1 + "-NAT")).thenThrow(new NotFound(null, null));
+        doThrow(new CloudRuntimeException("profile update failed")).doNothing()
+                .when(ikeProfiles).patch(eq("cs-conn-5-ike"), any(IPSecVpnIkeProfile.class));
+
+        assertFalse(resource.executeRequest(command).getResult());
+        InOrder order = Mockito.inOrder(sessions, routes, nat, ikeProfiles);
+        ArgumentCaptor<Structure> update = ArgumentCaptor.forClass(Structure.class);
+        order.verify(sessions).update(eq(tier1), eq(service), eq("cs-conn-5"), update.capture());
+        assertFalse(update.getValue()._convertTo(RouteBasedIPSecVpnSession.class).getEnabled());
+        order.verify(routes).delete(tier1, "cs-conn-5-route0");
+        order.verify(nat).delete(tier1, "USER", "cs-conn-5-nosnat0");
+        order.verify(ikeProfiles).patch(eq("cs-conn-5-ike"), any(IPSecVpnIkeProfile.class));
+
+        when(sessions.showsensitivedata(tier1, service, "cs-conn-5")).thenReturn(update.getValue());
+        routeList.setResults(List.of(otherRoute));
+        ruleList.setResults(List.of(otherRule));
+        assertTrue(resource.executeRequest(command).getResult());
+        order.verify(sessions).patch(eq(tier1), eq(service), eq("cs-conn-5"), any(RouteBasedIPSecVpnSession.class));
+        order.verify(routes).patch(eq(tier1), eq("cs-conn-5-route0"), any(com.vmware.nsx_policy.model.StaticRoutes.class));
+        order.verify(nat).patch(eq(tier1), eq("USER"), eq("cs-conn-5-nosnat0"), any(PolicyNatRule.class));
+        order.verify(sessions).update(eq(tier1), eq(service), eq("cs-conn-5"), update.capture());
+        assertTrue(update.getValue()._convertTo(RouteBasedIPSecVpnSession.class).getEnabled());
+        verify(sessions).update(eq(tier1), eq(service), eq("cs-conn-5"),
+                Mockito.argThat(value -> value._convertTo(RouteBasedIPSecVpnSession.class).getEnabled()));
+        verify(sessions, never()).delete(anyString(), anyString(), anyString());
+        verify(routes, never()).delete(tier1, "cs-conn-50-route0");
+        verify(nat, never()).delete(tier1, "USER", "cs-conn-50-nosnat0");
     }
 
     @Test

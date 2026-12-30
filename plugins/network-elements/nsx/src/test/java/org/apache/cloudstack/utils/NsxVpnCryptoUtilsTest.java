@@ -24,6 +24,7 @@ import org.junit.Test;
 import com.cloud.exception.InvalidParameterValueException;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class NsxVpnCryptoUtilsTest {
@@ -136,35 +137,25 @@ public class NsxVpnCryptoUtilsTest {
         NsxVpnCryptoUtils.getIkeVersion("ikev3");
     }
 
-    @Test(expected = InvalidParameterValueException.class)
-    public void testRejectsIkeLifetimeBelowNsxMinimum() {
-        NsxVpnCryptoUtils.validateIkeLifetime(3600L);
+    @Test
+    public void testValidateIkeLifetimeMinimum() {
+        validateLifetimes(21600L, 3600L);
+        assertThrows(InvalidParameterValueException.class, () -> validateLifetimes(21599L, 3600L));
     }
 
     @Test
-    public void testAcceptsIkeLifetimeAtNsxMinimum() {
-        NsxVpnCryptoUtils.validateIkeLifetime(21600L);
-        NsxVpnCryptoUtils.validateIkeLifetime(86400L);
+    public void testValidateEspLifetimeMinimum() {
+        validateLifetimes(86400L, 900L);
+        assertThrows(InvalidParameterValueException.class, () -> validateLifetimes(86400L, 899L));
     }
 
-    @Test(expected = InvalidParameterValueException.class)
-    public void testRejectsEspLifetimeBelowNsxMinimum() {
-        NsxVpnCryptoUtils.validateEspLifetime(300L);
-    }
-
-    @Test
-    public void testAcceptsDefaultEspLifetime() {
-        NsxVpnCryptoUtils.validateEspLifetime(3600L);
+    private static void validateLifetimes(long ikeLifetime, long espLifetime) {
+        NsxVpnCryptoUtils.validate("aes256-sha256;modp2048", "aes128-sha1", "ikev2", ikeLifetime, espLifetime, "presharedkey");
     }
 
     @Test(expected = InvalidParameterValueException.class)
     public void testRejectsPresharedKeyOverNsxMaximumLength() {
         NsxVpnCryptoUtils.validatePresharedKey(StringUtils.repeat('k', 129));
-    }
-
-    @Test
-    public void testValidateAcceptsSupportedParameters() {
-        NsxVpnCryptoUtils.validate("aes256-sha256;modp2048", "aes128-sha1", "ikev2", 86400L, 3600L, "presharedkey");
     }
 
     @Test(expected = InvalidParameterValueException.class)
