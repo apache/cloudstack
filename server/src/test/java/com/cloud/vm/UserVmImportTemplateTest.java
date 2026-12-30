@@ -177,7 +177,7 @@ public class UserVmImportTemplateTest {
     public void stillRejectsMissingTemplate() {
         InvalidParameterValueException exception = assertThrows(InvalidParameterValueException.class, () -> importTemplate(null));
 
-        assertEquals("Unable to import virtual machine without a template", exception.getMessage());
+        assertEquals("vm.import.template.not.found", exception.getMessageKey());
         verifyNoInteractions(templateDao, vmDao);
     }
 

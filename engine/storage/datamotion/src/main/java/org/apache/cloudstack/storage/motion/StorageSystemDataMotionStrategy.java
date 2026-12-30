@@ -36,6 +36,7 @@ import com.cloud.agent.api.CheckVirtualMachineAnswer;
 import com.cloud.agent.api.CheckVirtualMachineCommand;
 import com.cloud.agent.api.PrepareForMigrationAnswer;
 import com.cloud.resource.ResourceManager;
+import com.cloud.storage.StoragePoolInformation;
 import com.cloud.storage.clvm.ClvmPoolManager;
 import org.apache.cloudstack.backup.InternalBackupService;
 import org.apache.cloudstack.storage.clvm.command.ClvmLockTransferCommand;
@@ -104,7 +105,10 @@ import com.cloud.agent.api.to.NfsTO;
 import com.cloud.agent.api.to.VirtualMachineTO;
 import com.cloud.configuration.Config;
 import com.cloud.dc.dao.ClusterDao;
+import com.cloud.event.EventTypes;
+import com.cloud.event.UsageEventUtils;
 import com.cloud.exception.AgentUnavailableException;
+import com.cloud.exception.OperationCancelledException;
 import com.cloud.exception.OperationTimedoutException;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
@@ -624,8 +628,9 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
         if (imageFormat != ImageFormat.VHD && imageFormat != ImageFormat.OVA && imageFormat != ImageFormat.QCOW2 &&
                 !(imageFormat == ImageFormat.RAW && (StoragePoolType.PowerFlex == poolType ||
                 StoragePoolType.FiberChannel == poolType ||
-                StoragePoolType.NVMeTCP == poolType))) {
-            throw new CloudRuntimeException(String.format("Only the following image types are currently supported: %s, %s, %s, %s (for PowerFlex, FiberChannel and NVMeTCP)",
+                StoragePoolType.NVMeTCP == poolType ||
+                        StoragePoolType.OntapiSCSI == poolType))) {
+            throw new CloudRuntimeException(String.format("Only the following image types are currently supported: %s, %s, %s, %s (for PowerFlex, FiberChannel, NVMeTCP and OntapiSCSI)",
                 ImageFormat.VHD.toString(), ImageFormat.OVA.toString(), ImageFormat.QCOW2.toString(), ImageFormat.RAW.toString()));
         }
     }
@@ -1003,6 +1008,20 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
         }
     }
 
+    protected void deleteTemporaryVolumeCopyOfSnapshot(DataObject tempVolume) {
+        try {
+            tempVolume.getDataStore().getDriver().deleteAsync(tempVolume.getDataStore(), tempVolume, null);
+        } catch (Throwable e) {
+            logger.warn("Failed to delete temporary volume created for copy", e);
+        }
+        // Without this the temporary volume stays Allocated and keeps counting against the pool
+        try {
+            _volumeDao.remove(tempVolume.getId());
+        } catch (Throwable e) {
+            logger.warn("Failed to remove the record of temporary volume {} created for copy", tempVolume, e);
+        }
+    }
+
     /**
      * Simplier logic for copy from snapshot for adaptive driver only.
      * @param snapshotInfo
@@ -1055,11 +1074,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
 
             // delete the temporary volume if it was needed
             if (srcFinal != null && tempRequired) {
-                try {
-                    srcFinal.getDataStore().getDriver().deleteAsync(srcFinal.getDataStore(), srcFinal, null);
-                } catch (Throwable e) {
-                    logger.warn("Failed to delete temporary volume created for copy", e);
-                }
+                deleteTemporaryVolumeCopyOfSnapshot(srcFinal);
             }
 
             // check we have a reasonable result
@@ -2039,6 +2054,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
     public void copyAsync(Map<VolumeInfo, DataStore> volumeDataStoreMap, VirtualMachineTO vmTO, Host srcHost, Host destHost, AsyncCompletionCallback<CopyCommandResult> callback) {
         String errMsg = null;
         boolean success = false;
+        boolean destVolumesHandled = false;
         Map<VolumeInfo, VolumeInfo> srcVolumeInfoToDestVolumeInfo = new HashMap<>();
         List<VolumeInfo> samePoolClvmVolumes = new ArrayList<>();
 
@@ -2128,13 +2144,17 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
 
                 MigrateCommand.MigrateDiskInfo migrateDiskInfo;
 
-                boolean isNonManagedToNfs = supportStoragePoolType(sourceStoragePool.getPoolType(), StoragePoolType.Filesystem, StoragePoolType.CLVM, StoragePoolType.CLVM_NG) && destStoragePool.getPoolType() == StoragePoolType.NetworkFilesystem && !managedStorageDestination;
+                boolean isNonManagedToNfs = supportStoragePoolType(sourceStoragePool.getPoolType(), StoragePoolType.Filesystem, StoragePoolType.CLVM, StoragePoolType.CLVM_NG, StoragePoolType.RBD) && destStoragePool.getPoolType() == StoragePoolType.NetworkFilesystem && !managedStorageDestination;
                 if (isNonManagedToNfs) {
                     migrateDiskInfo = new MigrateCommand.MigrateDiskInfo(srcVolumeInfo.getPath(),
                             MigrateCommand.MigrateDiskInfo.DiskType.FILE,
                             MigrateCommand.MigrateDiskInfo.DriverType.QCOW2,
                             MigrateCommand.MigrateDiskInfo.Source.FILE,
                             connectHostToVolume(destHost, destVolumeInfo.getPoolId(), volumeIdentifier));
+                } else if (destStoragePool.getPoolType() == StoragePoolType.RBD && !managedStorageDestination) {
+                    migrateDiskInfo = configureMigrateDiskInfoForRbd(srcVolumeInfo, destPath, destStoragePool);
+                    migrateDiskInfo.setSourceDiskOnStorageFileSystem(isStoragePoolTypeOfFile(sourceStoragePool));
+                    migrateDiskInfoList.add(migrateDiskInfo);
                 } else {
                     String backingPath = generateBackingPath(destStoragePool, destVolumeInfo);
                     migrateDiskInfo = configureMigrateDiskInfo(srcVolumeInfo, destPath, backingPath);
@@ -2144,7 +2164,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 }
                 migrateDiskInfo.setSourcePoolType(sourceStoragePool.getPoolType());
                 migrateDiskInfo.setDestPoolType(destVolumeInfo.getStoragePoolType());
-                prepareDiskWithSecretConsumerDetail(vmTO, srcVolumeInfo, destVolumeInfo.getPath());
+                prepareDiskWithSecretConsumerDetail(vmTO, srcVolumeInfo, destVolumeInfo.getPath(), destStoragePool.getPoolType());
 
                 migrateStorage.put(srcVolumeInfo.getPath(), migrateDiskInfo);
 
@@ -2233,6 +2253,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
             }
 
             handlePostMigration(success, srcVolumeInfoToDestVolumeInfo, vmTO, srcHost, destHost);
+            destVolumesHandled = true;
 
             if (success) {
                 VlanTrunkMigrationHelper.sendPostMigrationVlanTrunkMembershipIfNeeded(vmTO, destHost.getId(), nicDao, hostDetailsDao, agentManager::send, logger);
@@ -2252,18 +2273,19 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
         } catch (AgentUnavailableException | OperationTimedoutException | CloudRuntimeException ex) {
             String volumesAndStorages = volumeDataStoreMap.entrySet().stream().map(entry -> formatEntryOfVolumesAndStoragesAsJsonToDisplayOnLog(entry)).collect(Collectors.joining(","));
 
-            errMsg = String.format("Copy volume(s) to storage(s) [%s] and VM to host [%s] failed in StorageSystemDataMotionStrategy.copyAsync. Error message: [%s].", volumesAndStorages, formatMigrationElementsAsJsonToDisplayOnLog("vm", vmTO.getId(), srcHost.getId(), destHost.getId()), ex.getMessage());
-            logger.error(errMsg, ex);
+            if (ex instanceof OperationCancelledException) {
+                errMsg = String.format("Copy volume(s) to storage(s) [%s] and VM to host [%s] was cancelled: [%s].", volumesAndStorages, formatMigrationElementsAsJsonToDisplayOnLog("vm", vmTO.getId(), srcHost.getId(), destHost.getId()), ex.getMessage());
+                logger.info(errMsg);
+            } else {
+                errMsg = String.format("Copy volume(s) to storage(s) [%s] and VM to host [%s] failed in StorageSystemDataMotionStrategy.copyAsync. Error message: [%s].", volumesAndStorages, formatMigrationElementsAsJsonToDisplayOnLog("vm", vmTO.getId(), srcHost.getId(), destHost.getId()), ex.getMessage());
+                logger.error(errMsg, ex);
+            }
 
-            throw new CloudRuntimeException(errMsg);
+            throw new CloudRuntimeException(errMsg, ex);
         } finally {
-            if (!success && !srcVolumeInfoToDestVolumeInfo.isEmpty()) {
-                for (VolumeInfo destVolumeInfo : srcVolumeInfoToDestVolumeInfo.values()) {
-                    logger.info(String.format("Expunging dest volume [id: %s, state: %s] as part of failed VM migration with volumes command for VM [%s].", destVolumeInfo.getId(), destVolumeInfo.getState(), vmTO.getId()));
-                    destVolumeInfo.processEvent(Event.OperationFailed);
-                    destVolumeInfo.processEvent(Event.DestroyRequested);
-                    _volumeService.expungeVolumeAsync(destVolumeInfo);
-                }
+            // handlePostMigration did not run: the migration was cancelled, timed out or failed before it
+            if (!success && !destVolumesHandled && !srcVolumeInfoToDestVolumeInfo.isEmpty()) {
+                cleanUpDestVolumesOfFailedMigration(srcVolumeInfoToDestVolumeInfo.values(), vmTO);
             }
 
             CopyCmdAnswer copyCmdAnswer = new CopyCmdAnswer(errMsg);
@@ -2273,6 +2295,31 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
             result.setResult(errMsg);
 
             callback.complete(result);
+        }
+    }
+
+    /**
+     * Expunges the destination volumes created for a failed VM migration with volumes. When the migrate command itself failed,
+     * {@link #handlePostMigration} has already destroyed and expunged them, so volumes which are gone (or being removed) are skipped:
+     * sending more events to a volume whose row is already removed ends in a NullPointerException in the volume object.
+     */
+    protected void cleanUpDestVolumesOfFailedMigration(Collection<VolumeInfo> destVolumeInfos, VirtualMachineTO vmTO) {
+        for (VolumeInfo destVolumeInfo : destVolumeInfos) {
+            VolumeVO destVolumeVO = _volumeDao.findById(destVolumeInfo.getId());
+            if (destVolumeVO == null || Arrays.asList(Volume.State.Expunging, Volume.State.Expunged).contains(destVolumeVO.getState())) {
+                logger.debug("Dest volume [id: {}] is already cleaned up after the failed VM migration with volumes command for VM [{}].", destVolumeInfo.getId(), vmTO.getId());
+                continue;
+            }
+            logger.info("Expunging dest volume [id: {}, state: {}] as part of failed VM migration with volumes command for VM [{}].", destVolumeInfo.getId(), destVolumeVO.getState(), vmTO.getId());
+            try {
+                if (destVolumeVO.getState() != Volume.State.Destroy) {
+                    destVolumeInfo.processEvent(Event.OperationFailed);
+                    destroyMigrationCopy(destVolumeInfo);
+                }
+                _volumeService.expungeVolumeAsync(destVolumeInfo);
+            } catch (Exception e) {
+                logger.warn("Failed to clean up dest volume [id: {}] of VM [{}]: {}", destVolumeInfo.getId(), vmTO.getId(), e.getMessage());
+            }
         }
     }
 
@@ -2310,9 +2357,11 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
         // For block device sources, use FullClone (VIR_MIGRATE_NON_SHARED_DISK)
         boolean sourceIsBlockDevice = sourceStoragePool.getPoolType() == StoragePoolType.CLVM ||
                                        sourceStoragePool.getPoolType() == StoragePoolType.CLVM_NG;
+        // An RBD image is a raw clone of the template: libvirt sees no backing chain, so the whole image has to be copied
+        boolean sourceIsRbd = sourceStoragePool.getPoolType() == StoragePoolType.RBD;
 
         if (StringUtils.isNotBlank(srcVolumeBackingFile) && supportStoragePoolType(destStoragePool.getPoolType(), StoragePoolType.Filesystem) &&
-                !sourceIsBlockDevice &&
+                !sourceIsBlockDevice && !sourceIsRbd &&
                 srcVolumeInfo.getTemplateId() != null &&
                 Objects.nonNull(vmTemplate) &&
                 !Arrays.asList(KVM_VM_IMPORT_DEFAULT_TEMPLATE_NAME, VM_IMPORT_DEFAULT_TEMPLATE_NAME).contains(vmTemplate.getName())) {
@@ -2389,6 +2438,21 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 MigrateCommand.MigrateDiskInfo.DiskType.BLOCK,
                 MigrateCommand.MigrateDiskInfo.DriverType.RAW,
                 MigrateCommand.MigrateDiskInfo.Source.DEV, destPath, backingPath);
+    }
+
+    /**
+     * Configures a {@link MigrateDiskInfo} for a destination volume on a Ceph RBD pool: a network disk of the raw format
+     * that is addressed as "pool/image". The monitors and the authentication of the destination pool are handed over as
+     * the host the Instance runs on may not know that pool, which can belong to another cluster.
+     */
+    protected MigrateCommand.MigrateDiskInfo configureMigrateDiskInfoForRbd(VolumeInfo srcVolumeInfo, String destPath, StoragePoolVO destStoragePool) {
+        MigrateCommand.MigrateDiskInfo migrateDiskInfo = new MigrateCommand.MigrateDiskInfo(srcVolumeInfo.getPath(),
+                MigrateCommand.MigrateDiskInfo.DiskType.NETWORK,
+                MigrateCommand.MigrateDiskInfo.DriverType.RAW,
+                MigrateCommand.MigrateDiskInfo.Source.NETWORK, destPath);
+        migrateDiskInfo.setDestPoolInformation(new StoragePoolInformation(destStoragePool.getUuid(), destStoragePool.getHostAddress(), destStoragePool.getPort(),
+                destStoragePool.getPath(), StringUtils.substringBefore(destStoragePool.getUserInfo(), ":"), StoragePoolType.RBD, null, true));
+        return migrateDiskInfo;
     }
 
     /**
@@ -2516,7 +2580,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 VolumeVO volumeVO = _volumeDao.findById(destVolumeInfo.getId());
                 StoragePoolVO srcPoolVO = _storagePoolDao.findById(srcVolumeInfo.getPoolId());
                 StoragePoolVO destPoolVO = _storagePoolDao.findById(destVolumeInfo.getPoolId());
-                volumeVO.setFormat(destPoolVO != null && destPoolVO.getPoolType() == StoragePoolType.CLVM
+                volumeVO.setFormat(destPoolVO != null && (destPoolVO.getPoolType() == StoragePoolType.CLVM || destPoolVO.getPoolType() == StoragePoolType.RBD)
                         ? ImageFormat.RAW : ImageFormat.QCOW2);
                 volumeVO.setLastId(srcVolumeInfo.getId());
 
@@ -2566,7 +2630,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 srcVolumeInfo.processEvent(Event.OperationFailed);
 
                 try {
-                    _volumeService.destroyVolume(destVolumeInfo.getId());
+                    destroyMigrationCopy(destVolumeInfo);
 
                     destVolumeInfo = _volumeDataFactory.getVolume(destVolumeInfo.getId());
 
@@ -2579,6 +2643,19 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                     logger.debug("Failed to clean up dest volume on storage", e);
                 }
             }
+        }
+    }
+
+    /**
+     * The copy's VOLUME.CREATE went out when its row reached Ready, before any data moved. Closing that usage record takes the
+     * Destroy to Destroy transition destroyVolume performs, which the listener turns into VOLUME.DELETE for a data disk; a ROOT
+     * copy is published here, since the listener leaves ROOT volumes to the VM's own destroy, which never knows this copy.
+     */
+    protected void destroyMigrationCopy(VolumeInfo destVolumeInfo) {
+        _volumeService.destroyVolume(destVolumeInfo.getId());
+        if (Volume.Type.ROOT.equals(destVolumeInfo.getVolumeType())) {
+            UsageEventUtils.publishUsageEvent(EventTypes.EVENT_VOLUME_DELETE, destVolumeInfo.getAccountId(), destVolumeInfo.getDataCenterId(),
+                    destVolumeInfo.getId(), destVolumeInfo.getName(), Volume.class.getName(), destVolumeInfo.getUuid());
         }
     }
 
@@ -2610,14 +2687,23 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
         newVol.setPoolType(storagePoolVO.getPoolType());
         newVol.setLastPoolId(lastPoolId);
         newVol.setLastId(volume.getId());
+        // the destination volume is created in the format of its pool: raw on RBD, qcow2 on a file based pool
+        if (storagePoolVO.getPoolType() == StoragePoolType.RBD) {
+            newVol.setFormat(ImageFormat.RAW);
+        } else if (volume.getFormat() == ImageFormat.RAW && isStoragePoolTypeInList(storagePoolVO.getPoolType(),
+                StoragePoolType.NetworkFilesystem, StoragePoolType.SharedMountPoint, StoragePoolType.Filesystem)) {
+            newVol.setFormat(ImageFormat.QCOW2);
+        }
 
+        // librbd encrypts an RBD volume natively (LUKS2), a volume on any other pool with qemu (LUKS)
+        String newEncryptFormat = storagePoolVO.getPoolType() == StoragePoolType.RBD ? "luks2" : "luks";
         if (volume.getKmsKeyId() != null) {
             newVol.setKmsKeyId(volume.getKmsKeyId());
             newVol.setKmsWrappedKeyId(volume.getKmsWrappedKeyId());
-            newVol.setEncryptFormat(volume.getEncryptFormat());
+            newVol.setEncryptFormat(newEncryptFormat);
         } else if (volume.getPassphraseId() != null) {
             newVol.setPassphraseId(volume.getPassphraseId());
-            newVol.setEncryptFormat(volume.getEncryptFormat());
+            newVol.setEncryptFormat(newEncryptFormat);
         }
 
         return _volumeDao.persist(newVol);
@@ -2704,10 +2790,12 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
     }
 
     /**
-     * Include some destination volume info in vmTO, required for some PrepareForMigrationCommand processing
+     * Include some destination volume info in vmTO, required for some PrepareForMigrationCommand processing.
      *
+     * @param destPoolType the disk's destination pool, passed through as {@link DiskTO#MIGRATION_DEST_POOL_TYPE} since
+     *                     the disk's own VolumeObjectTO still reports its source pool at this point.
      */
-    protected void prepareDiskWithSecretConsumerDetail(VirtualMachineTO vmTO, VolumeInfo srcVolume, String destPath) {
+    protected void prepareDiskWithSecretConsumerDetail(VirtualMachineTO vmTO, VolumeInfo srcVolume, String destPath, StoragePoolType destPoolType) {
         if (vmTO.getDisks() != null) {
             logger.debug(String.format("Preparing VM TO '%s' disks with migration data", vmTO));
             Arrays.stream(vmTO.getDisks()).filter(diskTO -> diskTO.getData().getId() == srcVolume.getId()).forEach( diskTO -> {
@@ -2715,6 +2803,9 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                     diskTO.setDetails(new HashMap<>());
                 }
                 diskTO.getDetails().put(DiskTO.SECRET_CONSUMER_DETAIL, destPath);
+                if (destPoolType != null) {
+                    diskTO.getDetails().put(DiskTO.MIGRATION_DEST_POOL_TYPE, destPoolType.toString());
+                }
             });
         }
     }

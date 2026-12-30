@@ -19,6 +19,8 @@ set -x
 PATH="/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin"
 CMDLINE=/var/cache/cloud/cmdline
 PROPERTIES=usr/local/cloud/systemvm/conf/agent.properties
+# Polled by the hypervisor resource before it sets up the agent certificate; on tmpfs so it never survives a reboot
+BOOTSTRAP_DONE=/run/cloud-bootstrap-done
 
 rm -f /var/cache/cloud/enabled_svcs
 rm -f /var/cache/cloud/disabled_svcs
@@ -104,12 +106,30 @@ config_sysctl() {
   sysctl -p
 }
 
+# Debian 13 and later does not install /etc/iproute2/rt_tables, which the scripts of all the
+# systemvm types use to add the route tables
+config_rt_tables() {
+  if [ ! -f /etc/iproute2/rt_tables ]; then
+    log_it "Creating /etc/iproute2/rt_tables"
+    mkdir -p /etc/iproute2
+    if [ -f /etc/iptables/rt_tables_init ]; then
+      cp -f /etc/iptables/rt_tables_init /etc/iproute2/rt_tables
+    elif [ -f /usr/share/iproute2/rt_tables ]; then
+      cp -f /usr/share/iproute2/rt_tables /etc/iproute2/rt_tables
+    else
+      touch /etc/iproute2/rt_tables
+    fi
+  fi
+}
+
 bootstrap() {
   log_it "Bootstrapping systemvm appliance"
+  rm -f $BOOTSTRAP_DONE
 
   export TYPE=$(grep -Po 'type=\K[a-zA-Z]*' $CMDLINE)
   patch
   config_sysctl
+  config_rt_tables
 
   log_it "Configuring systemvm type=$TYPE"
   if [ -f "/opt/cloud/bin/setup/$TYPE.sh" ]; then
@@ -122,6 +142,7 @@ bootstrap() {
     sha512sum /var/cache/cloud/cloud-scripts.tgz | awk '{print $1}' > /var/cache/cloud/cloud-scripts-signature
   fi
 
+  touch $BOOTSTRAP_DONE
   log_it "Finished setting up systemvm"
   exit 0
 }

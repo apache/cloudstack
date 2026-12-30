@@ -120,6 +120,9 @@ Requires: cifs-utils
 Requires: (edk2-ovmf or qemu-ovmf-x86_64)
 Requires: swtpm
 Requires: (python3-libvirt or python3-libvirt-python)
+Suggests: ceph-common
+Suggests: (python3-rados or python3-ceph-common)
+Suggests: (python3-rbd or python3-ceph-common)
 Requires: (qemu-img or qemu-tools)
 Requires: qemu-kvm
 Requires: cryptsetup
@@ -127,6 +130,13 @@ Requires: rng-tools
 Requires: (libgcrypt > 1.8.3 or libgcrypt20)
 Requires: (selinux-tools if selinux-tools)
 Requires: sysstat
+Requires: file
+Requires: openssl
+Requires: bzip2
+Requires: gzip
+Requires: unzip
+Requires: xz
+Recommends: lsscsi
 Provides: cloud-agent
 Group: System Environment/Libraries
 %description agent
@@ -255,6 +265,7 @@ mkdir -p ${RPM_BUILD_ROOT}%{_datadir}/%{name}-management/setup
 mkdir -p ${RPM_BUILD_ROOT}%{_datadir}/%{name}-management/cks/conf
 mkdir -p ${RPM_BUILD_ROOT}%{_localstatedir}/log/%{name}/management
 mkdir -p ${RPM_BUILD_ROOT}%{_sysconfdir}/%{name}/management
+mkdir -p ${RPM_BUILD_ROOT}%{_sysconfdir}/%{name}/management/messages
 mkdir -p ${RPM_BUILD_ROOT}%{_sysconfdir}/systemd/system/%{name}-management.service.d
 mkdir -p ${RPM_BUILD_ROOT}%{_localstatedir}/run
 mkdir -p ${RPM_BUILD_ROOT}%{_datadir}/%{name}-management/setup/wheel
@@ -295,6 +306,10 @@ for name in db.properties server.properties log4j-cloud.xml environment.properti
 do
   cp client/target/conf/$name ${RPM_BUILD_ROOT}%{_sysconfdir}/%{name}/management/$name
 done
+
+# Plugin-specific error-messages-*.json files are runtime/environment-specific only and are never
+# bundled here; an operator or plugin drops them alongside error-messages.json after install.
+cp client/target/conf/messages/error-messages.json ${RPM_BUILD_ROOT}%{_sysconfdir}/%{name}/management/messages/error-messages.json
 
 ln -sf log4j-cloud.xml  ${RPM_BUILD_ROOT}%{_sysconfdir}/%{name}/management/log4j2.xml
 
@@ -620,6 +635,8 @@ pip3 install --upgrade /usr/share/cloudstack-marvin/[Mm]arvin-*.tar.gz
 %config(noreplace) %{_sysconfdir}/%{name}/management/log4j2.xml
 %config(noreplace) %{_sysconfdir}/%{name}/management/environment.properties
 %config(noreplace) %{_sysconfdir}/%{name}/management/java.security.ciphers
+%dir %{_sysconfdir}/%{name}/management/messages
+%config(noreplace) %{_sysconfdir}/%{name}/management/messages/error-messages.json
 %config(noreplace) %attr(0644,root,root) %{_sysconfdir}/logrotate.d/%{name}-management
 %attr(0644,root,root) %{_unitdir}/%{name}-management.service
 %attr(0755,cloud,cloud) %{_localstatedir}/run/%{name}-management.pid

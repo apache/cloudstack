@@ -37,6 +37,7 @@ import org.apache.cloudstack.api.response.NetworkResponse;
 import org.apache.cloudstack.api.response.ProjectResponse;
 import org.apache.cloudstack.api.response.SecurityGroupResponse;
 import org.apache.cloudstack.api.response.UserVmResponse;
+import org.apache.cloudstack.error.Exceptions;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.collections.MapUtils;
 
@@ -127,8 +128,9 @@ public class AssignVMCmd extends BaseCmd  {
         BaseDeployVMCmd.rejectNicNetworksListForNonRootAdmin(nicNetworksList, getFullUrlParams());
         if (MapUtils.isNotEmpty(nicNetworksList)) {
             if (CollectionUtils.isNotEmpty(networkIds)) {
-                throw new InvalidParameterValueException(String.format("%s can't be specified along with %s",
-                        ApiConstants.NIC_NETWORKS_LIST, ApiConstants.NETWORK_IDS));
+                throw Exceptions.invalidParameterValueException("vm.assign.nic.networks.list.mutually.exclusive", Map.of(
+                        "nicNetworksListKey", ApiConstants.NIC_NETWORKS_LIST,
+                        "networkIdsKey", ApiConstants.NETWORK_IDS));
             }
             List<Long> primaryNetworkIds = new ArrayList<>();
             for (NicNetworkGrouping grouping : getNicNetworksList()) {

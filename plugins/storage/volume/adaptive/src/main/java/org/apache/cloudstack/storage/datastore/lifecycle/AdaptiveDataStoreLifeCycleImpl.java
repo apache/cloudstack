@@ -177,7 +177,7 @@ public class AdaptiveDataStoreLifeCycleImpl extends BasePrimaryDataStoreLifeCycl
         try {
             PrimaryDataStoreParameters parameters = new PrimaryDataStoreParameters();
             parameters.setHost(uri.getHost());
-            parameters.setPort(uri.getPort());
+            parameters.setPort(getPort(uri));
             parameters.setPath(uri.getPath() + "?" + uri.getQuery());
             parameters.setType(pickPoolType(uri));
             parameters.setZoneId(zoneId);
@@ -423,5 +423,10 @@ public class AdaptiveDataStoreLifeCycleImpl extends BasePrimaryDataStoreLifeCycl
             }
         }
         return StoragePoolType.FiberChannel;
+    }
+
+    // A URL without a port gives -1, which the storage_pool table cannot hold
+    static int getPort(URL uri) {
+        return uri.getPort() > 0 ? uri.getPort() : uri.getDefaultPort();
     }
 }

@@ -56,6 +56,10 @@ public class ConsoleProxy {
 
     public static final int VIEWER_LINGER_SECONDS = 180;
 
+    // New: default and effective session timeout (milliseconds) honoured from consoleproxy.session.timeout
+    public static final long DEFAULT_SESSION_TIMEOUT_MILLIS = 300000;
+    public static volatile long sessionTimeoutMillis = DEFAULT_SESSION_TIMEOUT_MILLIS;
+
     public static Object context;
 
     // this has become more ugly, to store keystore info passed from management server (we now use management server managed keystore to support
@@ -79,13 +83,9 @@ public class ConsoleProxy {
     static String factoryClzName;
     static boolean standaloneStart = false;
 
-    /**
-     * Session timeout in milliseconds, default 300000 (5 minutes).
-     */
-    public static int sessionTimeoutMillis = 300000;
-
     static String encryptorPassword = "Dummy";
-    static final String[] skipProperties = new String[]{"certificate", "cacertificate", "keystore_password", "privatekey"};
+    static final String[] skipProperties = new String[] {"certificate", "cacertificate", "keystore_password", "privatekey"};
+
 
     static Set<String> allowedSessions = ConcurrentHashMap.newKeySet();
     private static final Object allowedSessionsLock = new Object();
@@ -187,19 +187,21 @@ public class ConsoleProxy {
 
     private static void configProxy(Properties conf) {
         LOGGER.info("Configure console proxy...");
-        for (Object key : conf.keySet()) {
-            if (!ArrayUtils.contains(skipProperties, key)) {
-                LOGGER.info("Property " + (String) key + ": " + conf.getProperty((String) key));
+        if (conf != null) {
+            for (Object key : conf.keySet()) {
+                if (!ArrayUtils.contains(skipProperties, key)) {
+                    LOGGER.info("Property " + (String) key + ": " + conf.getProperty((String) key));
+                }
             }
         }
 
-        String s = conf.getProperty("consoleproxy.httpListenPort");
+        String s = conf != null ? conf.getProperty("consoleproxy.httpListenPort") : null;
         if (s != null) {
             httpListenPort = Integer.parseInt(s);
             LOGGER.info("Setting httpListenPort=" + s);
         }
 
-        s = conf.getProperty("premium");
+        s = conf != null ? conf.getProperty("premium") : null;
         if (s != null && s.equalsIgnoreCase("true")) {
             LOGGER.info("Premium setting will override settings from consoleproxy.properties, listen at port 443");
             httpListenPort = 443;
@@ -208,53 +210,54 @@ public class ConsoleProxy {
             factoryClzName = ConsoleProxyBaseServerFactoryImpl.class.getName();
         }
 
-        s = conf.getProperty("consoleproxy.httpCmdListenPort");
+        s = conf != null ? conf.getProperty("consoleproxy.httpCmdListenPort") : null;
         if (s != null) {
             httpCmdListenPort = Integer.parseInt(s);
             LOGGER.info("Setting httpCmdListenPort=" + s);
         }
 
-        s = conf.getProperty("consoleproxy.reconnectMaxRetry");
+        s = conf != null ? conf.getProperty("consoleproxy.reconnectMaxRetry") : null;
         if (s != null) {
             reconnectMaxRetry = Integer.parseInt(s);
             LOGGER.info("Setting reconnectMaxRetry=" + reconnectMaxRetry);
         }
 
-        s = conf.getProperty("consoleproxy.readTimeoutSeconds");
+        s = conf != null ? conf.getProperty("consoleproxy.readTimeoutSeconds") : null;
         if (s != null) {
             readTimeoutSeconds = Integer.parseInt(s);
             LOGGER.info("Setting readTimeoutSeconds=" + readTimeoutSeconds);
         }
 
-        s = conf.getProperty("consoleproxy.defaultBufferSize");
+        s = conf != null ? conf.getProperty("consoleproxy.defaultBufferSize") : null;
         if (s != null) {
             defaultBufferSize = Integer.parseInt(s);
             LOGGER.info("Setting defaultBufferSize=" + defaultBufferSize);
         }
 
-        s = conf.getProperty("session_reconnection_window");
+        s = conf != null ? conf.getProperty("session_reconnection_window") : null;
         if (s != null) {
             sessionReconnectionWindowMs = Long.parseLong(s);
             LOGGER.info("Setting sessionReconnectionWindowMs=" + sessionReconnectionWindowMs);
         }
 
-        // Read consoleproxy.session.timeout in milliseconds.
-        s = conf.getProperty("consoleproxy.session.timeout");
+        s = conf != null ? conf.getProperty("consoleproxy.session.timeout") : null;
         if (s != null) {
             try {
-                int parsedTimeout = Integer.parseInt(s);
-                if (parsedTimeout < 1000) {
-                    LOGGER.warn("Invalid value for consoleproxy.session.timeout: " + s
-                            + " ms, must be >= 1000 ms, keeping default " + sessionTimeoutMillis + " ms");
+                long value = Long.parseLong(s);
+                if (value <= 0) {
+                    LOGGER.warn("consoleproxy.session.timeout={} is <= 0, using default {} ms",
+                            value, DEFAULT_SESSION_TIMEOUT_MILLIS);
+                    sessionTimeoutMillis = DEFAULT_SESSION_TIMEOUT_MILLIS;
                 } else {
-                    sessionTimeoutMillis = parsedTimeout;
-                    LOGGER.info("Setting consoleproxy.session.timeout=" + sessionTimeoutMillis + " ms");
+                    sessionTimeoutMillis = value;
                 }
             } catch (NumberFormatException e) {
-                LOGGER.warn("Invalid value for consoleproxy.session.timeout: " + s
-                        + ", keeping default " + sessionTimeoutMillis + " ms", e);
+                LOGGER.warn("Invalid value for consoleproxy.session.timeout: {}, using default {} ms",
+                        s, DEFAULT_SESSION_TIMEOUT_MILLIS, e);
+                sessionTimeoutMillis = DEFAULT_SESSION_TIMEOUT_MILLIS;
             }
         }
+        LOGGER.info("Effective consoleproxy.session.timeout={} ms", sessionTimeoutMillis);
     }
 
     public static ConsoleProxyServerFactory getHttpServerFactory() {
@@ -284,12 +287,11 @@ public class ConsoleProxy {
         authResult.setHost(param.getClientHostAddress());
         authResult.setPort(param.getClientHostPort());
 
-        if (org.apache.commons.lang3.StringUtils.isNotBlank(param.getExtraSecurityToken())) {
+        if (StringUtils.isNotBlank(param.getExtraSecurityToken())) {
             String extraToken = param.getExtraSecurityToken();
             String clientProvidedToken = param.getClientProvidedExtraSecurityToken();
-            LOGGER.debug(String.format("Extra security validation for the console access, provided %s " +
-                    "to validate against %s", clientProvidedToken, extraToken));
-
+            LOGGER.debug(String.format("Extra security validation for the console access, provided %s to validate against %s",
+                    clientProvidedToken, extraToken));
             if (!extraToken.equals(clientProvidedToken)) {
                 LOGGER.error("The provided extra token does not match the expected value for this console endpoint");
                 authResult.setSuccess(false);
@@ -327,11 +329,11 @@ public class ConsoleProxy {
                         authMethod.invoke(ConsoleProxy.context, param.getClientHostAddress(), String.valueOf(param.getClientHostPort()), param.getClientTag(),
                                 param.getClientHostPassword(), param.getTicket(), reauthentication, param.getSessionUuid(), param.getClientIp());
             } catch (IllegalAccessException e) {
-                LOGGER.error("Unable to invoke authenticateConsoleAccess due to IllegalAccessException" + " for vm: " + param.getClientTag(), e);
+                LOGGER.error("Unable to invoke authenticateConsoleAccess due to IllegalAccessException for vm: " + param.getClientTag(), e);
                 authResult.setSuccess(false);
                 return authResult;
             } catch (InvocationTargetException e) {
-                LOGGER.error("Unable to invoke authenticateConsoleAccess due to InvocationTargetException " + " for vm: " + param.getClientTag(), e);
+                LOGGER.error("Unable to invoke authenticateConsoleAccess due to InvocationTargetException for vm: " + param.getClientTag(), e);
                 authResult.setSuccess(false);
                 return authResult;
             }
@@ -377,7 +379,8 @@ public class ConsoleProxy {
         }
     }
 
-    public static void startWithContext(Properties conf, Object context, byte[] ksBits, String ksPassword, String password, Boolean isSourceIpCheckEnabled) {
+    public static void startWithContext(Properties conf, Object context, byte[] ksBits, String ksPassword,
+                                        String password, Boolean isSourceIpCheckEnabled) {
         setEncryptorPassword(password);
         configLog4j();
         LOGGER.info("Start console proxy with context");
@@ -436,6 +439,9 @@ public class ConsoleProxy {
             try {
                 props.load(confs);
 
+                if (conf == null) {
+                    conf = new Properties();
+                }
                 for (Object key : props.keySet()) {
                     // give properties passed via context high priority, treat properties from consoleproxy.properties
                     // as default values
@@ -445,16 +451,14 @@ public class ConsoleProxy {
                 }
             } catch (Exception e) {
                 LOGGER.error(e.toString(), e);
+            } finally {
+                try {
+                    confs.close();
+                } catch (IOException e) {
+                    LOGGER.error("Failed to close consoleproxy.properties : " + e.toString(), e);
+                }
             }
         }
-        try {
-            if (confs != null) {
-                confs.close();
-            }
-        } catch (IOException e) {
-            LOGGER.error("Failed to close consolepropxy.properties : " + e.toString(), e);
-        }
-
         start(conf);
     }
 
@@ -574,8 +578,8 @@ public class ConsoleProxy {
                 LOGGER.info("The rfb thread died, reinitializing the viewer " + viewer);
                 viewer.initClient(param);
             } else if (!param.getClientHostPassword().equals(viewer.getClientHostPassword())) {
-                LOGGER.warn("Bad sid detected(VNC port may be reused). sid in session: " + viewer.getClientHostPassword() + ", sid in request: " +
-                        param.getClientHostPassword());
+                LOGGER.warn("Bad sid detected(VNC port may be reused). sid in session: " + viewer.getClientHostPassword() +
+                        ", sid in request: " + param.getClientHostPassword());
                 viewer.initClient(param);
             }
         }
@@ -670,9 +674,11 @@ public class ConsoleProxy {
         ConsoleProxyAuthenticationResult authResult = authenticateConsoleAccess(param, false);
 
         if (authResult == null || !authResult.isSuccess()) {
-            LOGGER.warn("External authenticator failed authentication request for vm " + param.getClientTag() + " with sid " + param.getClientHostPassword());
+            LOGGER.warn("External authenticator failed authentication request for vm " + param.getClientTag()
+                    + " with sid " + param.getClientHostPassword());
 
-            throw new AuthenticationException("External authenticator failed request for vm " + param.getClientTag() + " with sid " + param.getClientHostPassword());
+            throw new AuthenticationException("External authenticator failed request for vm " + param.getClientTag()
+                    + " with sid " + param.getClientHostPassword());
         }
     }
 
@@ -723,7 +729,7 @@ public class ConsoleProxy {
                 try {
                     authenticationExternally(param);
                 } catch (Exception e) {
-                    LOGGER.error("Authentication failed for param: " + param);
+                    LOGGER.error("Authentication failed for param: {}", param, e);
                     return null;
                 }
                 LOGGER.info("Initializing new novnc client and disconnecting existing session");
