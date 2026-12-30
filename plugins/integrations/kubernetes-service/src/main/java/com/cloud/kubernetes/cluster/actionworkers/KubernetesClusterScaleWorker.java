@@ -294,6 +294,11 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         return new Pair<>(offering.getCpu() * nodeCount, offering.getRamSize() * nodeCount);
     }
 
+    /**
+     * Drains the node, then deletes the node object. A node whose VM is down is not drained: the VM
+     * runs no pods, and draining its NotReady node would wait for pod deletions that the node can
+     * never confirm. Deleting the node object is enough.
+     */
     private boolean removeKubernetesClusterNode(final String ipAddress, final int port, final UserVm userVm, final int retries, final int waitDuration) {
         File pkFile = getManagementServerSshPublicKeyFile();
         int retryCounter = 0;
@@ -301,8 +306,6 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         if (StringUtils.isNotEmpty(hostName)) {
             hostName = hostName.toLowerCase();
         }
-        // A down VM runs no pods, and draining its NotReady node would wait for pod deletions
-        // that the node can never confirm. Deleting the node object is enough.
         final boolean drain = !isVmDown(userVm.getState());
         while (retryCounter < retries) {
             retryCounter++;
@@ -514,8 +517,19 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
     }
 
     /**
+     * Nodes are removed from the end of the list: this puts workers whose VMs are down last, so a
+     * scale-down removes those first. The sort is stable, so the order is otherwise kept.
+     */
+    private void sortDownWorkersLast(List<KubernetesClusterVmMapVO> workerVMsMap) {
+        Set<Long> downVmIds = workerVMsMap.stream().map(KubernetesClusterVmMapVO::getVmId)
+                .filter(this::isVmDown).collect(Collectors.toSet());
+        workerVMsMap.sort(Comparator.comparing(vm -> downVmIds.contains(vm.getVmId())));
+    }
+
+    /**
      * The CKS-created worker nodes to remove to reach the requested size, the last ones of the cluster. The cluster
-     * size also counts the nodes added with addNodesToKubernetesCluster, which scaling never removes.
+     * size also counts the nodes added with addNodesToKubernetesCluster, which scaling never removes. Workers whose
+     * VMs are down are taken first, see {@link #sortDownWorkersLast}.
      */
     public List<KubernetesClusterVmMapVO> getWorkerNodesToRemove() {
         List<KubernetesClusterVmMapVO> clusterVMs = getKubernetesClusterVMMaps();
@@ -530,11 +544,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         }
         int unflaggedControlNodes = getUnflaggedControlNodes(clusterVMs).size();
         List<KubernetesClusterVmMapVO> removableVMsMap = new ArrayList<>(workerVMsMap.subList(unflaggedControlNodes, workerVMsMap.size()));
-        // Nodes are removed from the end of the list: put workers whose VMs are down last, so a
-        // scale-down removes those first. The sort is stable, so the order is otherwise kept.
-        Set<Long> downVmIds = removableVMsMap.stream().map(KubernetesClusterVmMapVO::getVmId)
-                .filter(this::isVmDown).collect(Collectors.toSet());
-        removableVMsMap.sort(Comparator.comparing(vm -> downVmIds.contains(vm.getVmId())));
+        sortDownWorkersLast(removableVMsMap);
         int desiredWorkerNodes = clusterSize == null ? (int) kubernetesCluster.getNodeCount() : clusterSize.intValue();
         int totalWorkerNodes = removableVMsMap.size();
         int toRemoveCount = Math.min(totalWorkerNodes, Math.max(0, totalWorkerNodes + externalNodes - desiredWorkerNodes));
@@ -796,6 +806,21 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         return maxSize != null && (!maxSize.equals(kubernetesCluster.getMaxSize()));
     }
 
+    /**
+     * The request was validated for the state it was accepted in, for example what Alert allows,
+     * and another operation may have started since. That operation may need the template launch
+     * permission, so this refusal must not revoke it.
+     */
+    private void failIfStateChangedSinceRequest() throws CloudRuntimeException {
+        KubernetesClusterVO currentCluster = kubernetesClusterDao.findById(kubernetesCluster.getId());
+        if (currentCluster != null && !currentCluster.getState().equals(originalState)) {
+            String msg = String.format("Scaling Kubernetes cluster : %s failed, it went from %s to %s state after the request was accepted, please retry",
+                    kubernetesCluster.getName(), originalState, currentCluster.getState());
+            logger.warn(msg);
+            throw new CloudRuntimeException(msg);
+        }
+    }
+
     public boolean scaleCluster() throws CloudRuntimeException {
         init();
         if (logger.isInfoEnabled()) {
@@ -805,16 +830,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         validateAndSyncWorkerNodeCount();
         final long originalClusterSize = kubernetesCluster.getNodeCount();
 
-        // The request was validated for the state it was accepted in, for example what Alert allows,
-        // and another operation may have started since. That operation may need the template launch
-        // permission, so the refusal must not revoke it.
-        KubernetesClusterVO currentCluster = kubernetesClusterDao.findById(kubernetesCluster.getId());
-        if (currentCluster != null && !currentCluster.getState().equals(originalState)) {
-            String msg = String.format("Scaling Kubernetes cluster : %s failed, it went from %s to %s state after the request was accepted, please retry",
-                    kubernetesCluster.getName(), originalState, currentCluster.getState());
-            logger.warn(msg);
-            throw new CloudRuntimeException(msg);
-        }
+        failIfStateChangedSinceRequest();
 
         // DEFAULT node type means only the global service offering has been set for the Kubernetes cluster
         boolean scaleClusterDefaultOffering = serviceOfferingNodeTypeMap.containsKey(DEFAULT.name());

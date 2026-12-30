@@ -179,7 +179,7 @@ export default {
       controlOfferings: [],
       workerOfferings: [],
       etcdOfferings: [],
-      // The state the dialog was opened in, kept if the cluster changes state while it is open
+      /** The state the dialog was opened in, kept if the cluster changes state while it is open */
       isAlert: false
     }
   },
@@ -216,7 +216,6 @@ export default {
     },
     fetchData () {
       if (this.isAlert) {
-        // Only the size can be changed in Alert, so the offerings aren't shown
         return
       }
       if (this.resource.state === 'Running') {
@@ -338,7 +337,6 @@ export default {
           params.size = values.size
         }
         if (this.isAlert) {
-          // Only the size can be changed while the cluster is in Alert
           this.scaleCluster(params)
           return
         }

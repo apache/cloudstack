@@ -609,7 +609,6 @@ public class KubernetesClusterScaleWorkerTest {
 
         List<KubernetesClusterVmMapVO> toRemove = spyWorker.getWorkerNodesToRemove();
 
-        // The stopped node goes first, then the last running node as before
         Assert.assertEquals(2, toRemove.size());
         Assert.assertTrue(toRemove.contains(vm2));
         Assert.assertTrue(toRemove.contains(vm4));
@@ -628,7 +627,6 @@ public class KubernetesClusterScaleWorkerTest {
         Mockito.doReturn(Arrays.asList(running, stopped, etcd)).when(spyWorker).getKubernetesClusterVMMaps();
 
         Assert.assertEquals(1L, spyWorker.getDownNodeCount(Collections.emptySet()));
-        // Newly provisioned VMs aren't left out of the ready nodes
         Assert.assertEquals(0L, spyWorker.getDownNodeCount(Set.of(2L)));
     }
 
@@ -639,7 +637,6 @@ public class KubernetesClusterScaleWorkerTest {
         Assert.assertTrue(KubernetesClusterScaleWorker.isVmDown(VirtualMachine.State.Error));
         Assert.assertTrue(KubernetesClusterScaleWorker.isVmDown(VirtualMachine.State.Destroyed));
         Assert.assertTrue(KubernetesClusterScaleWorker.isVmDown(VirtualMachine.State.Expunging));
-        // The VM may still be running in these
         Assert.assertFalse(KubernetesClusterScaleWorker.isVmDown(VirtualMachine.State.Running));
         Assert.assertFalse(KubernetesClusterScaleWorker.isVmDown(VirtualMachine.State.Migrating));
         Assert.assertFalse(KubernetesClusterScaleWorker.isVmDown(VirtualMachine.State.Unknown));
@@ -684,13 +681,11 @@ public class KubernetesClusterScaleWorkerTest {
 
             Assert.assertTrue(spyWorker.waitForScaledUpNodesReady(cluster, newVms));
 
-            // Nodes whose VMs are down aren't expected to be Ready, the new VMs always are
             ArgumentCaptor<LongSupplier> expected = ArgumentCaptor.forClass(LongSupplier.class);
             util.verify(() -> KubernetesClusterUtil.validateKubernetesClusterReadyNodesCount(Mockito.eq(cluster), Mockito.any(), Mockito.anyInt(),
                     Mockito.eq("cloud"), Mockito.any(), expected.capture(), Mockito.anyLong(), Mockito.anyLong()));
             Assert.assertEquals(5L, expected.getValue().getAsLong());
             Mockito.verify(spyWorker).getDownNodeCount(Set.of(10L, 11L));
-            // Kubernetes node names are lower case
             util.verify(() -> KubernetesClusterUtil.isKubernetesClusterNodeReady(Mockito.eq(cluster), Mockito.any(), Mockito.anyInt(),
                     Mockito.eq("cloud"), Mockito.any(), Mockito.eq("k8s-node-b"), Mockito.anyLong(), Mockito.anyInt()));
         }
@@ -698,8 +693,6 @@ public class KubernetesClusterScaleWorkerTest {
 
     @Test
     public void testWaitForScaledUpNodesReadyCountMetButNewNodeNotReady() {
-        // A node whose VM was just stopped is still reported Ready, and makes up the count before
-        // the new node has joined
         KubernetesClusterScaleWorker spyWorker = spyWorkerForReadyWait(1L);
         KubernetesClusterVO cluster = Mockito.mock(KubernetesClusterVO.class);
         List<UserVm> newVms = Arrays.asList(mockNewVm(10L, "k8s-node-a"), mockNewVm(11L, "k8s-node-b"));
