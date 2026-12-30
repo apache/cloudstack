@@ -82,6 +82,10 @@ while [ -n "$1" ]; do
             ;;
     esac
 done
+if [ -z "$ENABLE" ]; then
+    echo "ERROR: one of -e/--enable or -d/--disable is required. -h or --help for help"
+    exit 1
+fi
 
 AUTOSCALER_TEMPLATE="/opt/autoscaler/autoscaler_tmpl.yaml"
 AUTOSCALER_MANIFEST="/opt/autoscaler/autoscaler_now.yaml"
@@ -117,18 +121,16 @@ if [ "$ENABLE" == "true" ] ; then
     if [ ! -e "${AUTOSCALER_TEMPLATE}" ]; then
         mkdir -p /opt/autoscaler
         AUTOSCALER_URL="https://raw.githubusercontent.com/kubernetes/autoscaler/master/cluster-autoscaler/cloudprovider/cloudstack/examples/cluster-autoscaler-standard.yaml"
-        if ! curl -sSL ${AUTOSCALER_URL} -o "${AUTOSCALER_TEMPLATE}"; then
-            rm -f "${AUTOSCALER_TEMPLATE}"
+        trap 'rm -f "${AUTOSCALER_TEMPLATE}.tmp.$$"' EXIT
+        if ! curl -fsSL "${AUTOSCALER_URL}" -o "${AUTOSCALER_TEMPLATE}.tmp.$$"; then
             echo "Unable to connect to the internet to download the autoscaler deployment and image"
             exit 1
         fi
+        mv -f "${AUTOSCALER_TEMPLATE}.tmp.$$" "${AUTOSCALER_TEMPLATE}"
     fi
     render_manifest
     /opt/bin/kubectl apply -f "${AUTOSCALER_MANIFEST}"
     exit 0
-elif [ "$ENABLE" == "false" ] ; then
-    /opt/bin/kubectl delete deployment -n kube-system cluster-autoscaler --ignore-not-found
 else
-    echo "ERROR: either -e or -d must be passed. -h or --help for help"
-    exit 1
+    /opt/bin/kubectl delete deployment -n kube-system cluster-autoscaler --ignore-not-found
 fi
