@@ -113,7 +113,7 @@ public class KubernetesClusterRemoveWorker extends KubernetesClusterActionWorker
             }
             try {
                 drainNodeToRemove(vm);
-                removeNodeVmFromCluster(nodeId, vm.getDisplayName().toLowerCase(Locale.ROOT), publicIp.getAddress().addr());
+                removeNodeVmFromCluster(vm, vm.getDisplayName().toLowerCase(Locale.ROOT), publicIp.getAddress().addr());
                 result &= removeNodePortForwardingRules(nodeId, network, publicIp, vm);
                 if (System.currentTimeMillis() > removeNodeTimeoutTime) {
                     logger.error(String.format("Removal of node %s from Kubernetes cluster %s timed out", vm.getName(), kubernetesCluster.getName()));
@@ -230,7 +230,12 @@ public class KubernetesClusterRemoveWorker extends KubernetesClusterActionWorker
         }
     }
 
-    private void removeNodeVmFromCluster(Long nodeId, String nodeName, String publicIp) throws Exception {
+    /**
+     * Resets the node and deletes it from Kubernetes through the control node. A VM that is not running can't be
+     * reached to reset it: it is only deleted from Kubernetes.
+     */
+    protected void removeNodeVmFromCluster(UserVmVO vm, String nodeName, String publicIp) throws Exception {
+        final long nodeId = vm.getId();
         File removeNodeScriptFile = retrieveScriptFile(removeNodeFromClusterScript);
         copyScriptFile(publicIp, CLUSTER_NODES_DEFAULT_START_SSH_PORT, removeNodeScriptFile, removeNodeFromClusterScript);
         File pkFile = getManagementServerSshPublicKeyFile();
@@ -238,12 +243,16 @@ public class KubernetesClusterRemoveWorker extends KubernetesClusterActionWorker
         Pair<Boolean, String> result;
         Optional<PortForwardingRuleVO> nodeSshPort = getNodeSshRule(nodeId);
         if (nodeSshPort.isPresent()) {
-            copyScriptFile(publicIp, nodeSshPort.get().getSourcePortStart(), removeNodeScriptFile, removeNodeFromClusterScript);
-            command = String.format("sudo %s%s %s %s %s", scriptPath, removeNodeFromClusterScript, nodeName, "worker", "remove");
-            result = SshHelper.sshExecute(publicIp, nodeSshPort.get().getSourcePortStart(), getControlNodeLoginUser(),
-                    pkFile, null, command, 10000, 10000, 10 * 60 * 1000);
-            if (Boolean.FALSE.equals(result.first())) {
-                logger.error(String.format("Failed to reset node: %s from cluster %s ", nodeName, kubernetesCluster.getName()));
+            if (VirtualMachine.State.Running.equals(vm.getState())) {
+                copyScriptFile(publicIp, nodeSshPort.get().getSourcePortStart(), removeNodeScriptFile, removeNodeFromClusterScript);
+                command = String.format("sudo %s%s %s %s %s", scriptPath, removeNodeFromClusterScript, nodeName, "worker", "remove");
+                result = SshHelper.sshExecute(publicIp, nodeSshPort.get().getSourcePortStart(), getControlNodeLoginUser(),
+                        pkFile, null, command, 10000, 10000, 10 * 60 * 1000);
+                if (Boolean.FALSE.equals(result.first())) {
+                    logger.error(String.format("Failed to reset node: %s from cluster %s ", nodeName, kubernetesCluster.getName()));
+                }
+            } else {
+                logger.warn("VM: {} of Kubernetes node: {} is {}, deleting the node without resetting it", vm, nodeName, vm.getState());
             }
             command = String.format("%s%s %s %s %s", scriptPath, removeNodeFromClusterScript, nodeName, "control", "delete");
             result = SshHelper.sshExecute(publicIp, CLUSTER_NODES_DEFAULT_START_SSH_PORT, getControlNodeLoginUser(),
