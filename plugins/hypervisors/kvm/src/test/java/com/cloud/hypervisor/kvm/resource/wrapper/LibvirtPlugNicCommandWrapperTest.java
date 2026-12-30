@@ -233,4 +233,3 @@ public class LibvirtPlugNicCommandWrapperTest {
         Mockito.verify(domain, Mockito.never()).detachDevice(Mockito.anyString());
     }
 }
-
