@@ -1436,4 +1436,37 @@ public class LibvirtMigrateCommandWrapperTest {
 
         return devices;
     }
+
+    private String restoreCutOffNicLinks(boolean trunk, boolean destTrunkXml) throws Exception {
+        NicTO nic = Mockito.mock(NicTO.class);
+        Mockito.when(nic.getMac()).thenReturn("02:00:00:00:00:01");
+        Mockito.when(nic.getBroadcastType()).thenReturn(Networks.BroadcastDomainType.Vlan);
+        Mockito.when(nic.isEnabled()).thenReturn(true);
+        Mockito.lenient().when(nic.isTrunkVlan()).thenReturn(trunk);
+        VirtualMachineTO vm = Mockito.mock(VirtualMachineTO.class);
+        Mockito.when(vm.getNics()).thenReturn(new NicTO[] {nic});
+        MigrateCommand command = Mockito.mock(MigrateCommand.class);
+        Mockito.when(command.getVirtualMachine()).thenReturn(vm);
+        Mockito.when(command.getDestVlanTrunkXmlSupported()).thenReturn(destTrunkXml);
+        Mockito.lenient().when(command.getDestVlanFilteringEnabled()).thenReturn(false);
+        String xml = "<domain><devices><interface type='bridge'><mac address='02:00:00:00:00:01'/>"
+                + "<link state='down'/></interface></devices></domain>";
+
+        return libvirtMigrateCmdWrapper.restoreCutOffNicLinks(xml, command, "i-2-3-VM");
+    }
+
+    @Test
+    public void restoreCutOffNicLinksRaisesPlainNicWhenDestinationHasNoFiltering() throws Exception {
+        assertFalse(restoreCutOffNicLinks(false, false).contains("down"));
+    }
+
+    @Test
+    public void restoreCutOffNicLinksKeepsTrunkNicDownWithoutTrunkXml() throws Exception {
+        assertTrue(restoreCutOffNicLinks(true, false).contains("down"));
+    }
+
+    @Test
+    public void restoreCutOffNicLinksRaisesTrunkNicWithTrunkXml() throws Exception {
+        assertFalse(restoreCutOffNicLinks(true, true).contains("down"));
+    }
 }

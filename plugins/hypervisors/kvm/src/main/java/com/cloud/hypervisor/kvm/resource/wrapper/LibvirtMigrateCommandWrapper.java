@@ -711,8 +711,8 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
     protected String restoreCutOffNicLinks(String xmlDesc, MigrateCommand command, String vmName)
             throws ParserConfigurationException, IOException, SAXException, TransformerException {
         NicTO[] nics = command.getVirtualMachine().getNics();
-        if (!destinationAppliesNoManualVlanMembership(command) || !LINK_DOWN_ELEMENT.matcher(xmlDesc).find() || nics == null
-                || Arrays.stream(nics).noneMatch(this::isEnabledVlanNic)) {
+        if (!LINK_DOWN_ELEMENT.matcher(xmlDesc).find() || nics == null
+                || Arrays.stream(nics).noneMatch(nic -> canRestoreNicLink(nic, command))) {
             return xmlDesc;
         }
         Document doc = ParserUtils.getSaferDocumentBuilderFactory().newDocumentBuilder().parse(IOUtils.toInputStream(xmlDesc));
@@ -722,7 +722,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
             Element interfaceElement = (Element) interfaces.item(i);
             String mac = findInterfaceMacAddress(interfaceElement);
             NicTO nic = mac == null ? null : findNicByMac(nics, mac);
-            if (nic != null && isEnabledVlanNic(nic) && setLinkUp(interfaceElement)) {
+            if (nic != null && canRestoreNicLink(nic, command) && setLinkUp(interfaceElement)) {
                 logger.info("The link of nic {} of VM {} is down on the source; it is set up in the destination definition because the nic is enabled", mac, vmName);
                 restored = true;
             }
@@ -744,8 +744,14 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
         }
     }
 
-    private boolean destinationAppliesNoManualVlanMembership(MigrateCommand command) {
-        return Boolean.TRUE.equals(command.getDestVlanTrunkXmlSupported()) || Boolean.FALSE.equals(command.getDestVlanFilteringEnabled());
+    // without trunk XML a trunk nic always needs its VLANs applied on the destination, whatever its filtering state
+    private boolean destinationAppliesNoManualVlanMembership(NicTO nic, MigrateCommand command) {
+        return Boolean.TRUE.equals(command.getDestVlanTrunkXmlSupported())
+                || (Boolean.FALSE.equals(command.getDestVlanFilteringEnabled()) && !nic.isTrunkVlan());
+    }
+
+    private boolean canRestoreNicLink(NicTO nic, MigrateCommand command) {
+        return isEnabledVlanNic(nic) && destinationAppliesNoManualVlanMembership(nic, command);
     }
 
     private boolean isEnabledVlanNic(NicTO nic) {

@@ -18,23 +18,32 @@
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.when;
 
+import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.PlugNicCommand;
+import com.cloud.agent.api.to.NicTO;
+import com.cloud.exception.InternalErrorException;
+import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
+import com.cloud.hypervisor.kvm.resource.LibvirtVMDef.InterfaceDef;
+import com.cloud.hypervisor.kvm.resource.VifDriver;
+import com.cloud.network.Networks;
+import com.cloud.vm.VirtualMachine;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
-
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.libvirt.Connect;
 import org.libvirt.Domain;
 import org.libvirt.LibvirtException;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
-
-import com.cloud.hypervisor.kvm.resource.LibvirtVMDef.InterfaceDef;
 
 @RunWith(MockitoJUnitRunner.class)
 public class LibvirtPlugNicCommandWrapperTest {
@@ -144,4 +153,46 @@ public class LibvirtPlugNicCommandWrapperTest {
         when(domain.getXMLDesc(0)).thenReturn(DOMAIN_XML);
         assertNull(wrapper.findNextAvailablePciSlot(domain, Collections.singletonList(nicAtSlot(0x1f))));
     }
+
+    private Answer plugTrunkNic(boolean membershipFails) throws Exception {
+        LibvirtComputingResource resource = Mockito.mock(LibvirtComputingResource.class);
+        LibvirtUtilitiesHelper helper = Mockito.mock(LibvirtUtilitiesHelper.class);
+        Connect conn = Mockito.mock(Connect.class);
+        VifDriver vifDriver = Mockito.mock(VifDriver.class);
+        NicTO nic = Mockito.mock(NicTO.class);
+        InterfaceDef interfaceDef = new InterfaceDef();
+        interfaceDef.defBridgeNet("cloudbr1", "vnet0", "02:00:7c:98:00:03", InterfaceDef.NicModel.VIRTIO);
+
+        when(resource.getLibvirtUtilitiesHelper()).thenReturn(helper);
+        when(helper.getConnectionByVmName("i-2-42-VM")).thenReturn(conn);
+        when(resource.getDomain(conn, "i-2-42-VM")).thenReturn(domain);
+        when(nic.getMac()).thenReturn("02:00:7c:98:00:03");
+        when(nic.getBroadcastType()).thenReturn(Networks.BroadcastDomainType.Vlan);
+        Mockito.lenient().when(nic.isEnabled()).thenReturn(true);
+        when(resource.getVifDriver(nic.getType(), nic.getName())).thenReturn(vifDriver);
+        when(vifDriver.plug(nic, "Other PV", "", null)).thenReturn(interfaceDef);
+        when(vifDriver.needsManualVlanMembership(nic)).thenReturn(true);
+        if (membershipFails) {
+            Mockito.doThrow(new InternalErrorException("bridge vlan add failed")).when(vifDriver).ensureVlanTrunkMembership(Mockito.any(), Mockito.eq(nic));
+        }
+
+        PlugNicCommand command = new PlugNicCommand(nic, "i-2-42-VM", VirtualMachine.Type.DomainRouter);
+        return wrapper.execute(command, resource);
+    }
+
+    @Test
+    public void plugNicDetachesCutOffNicWhenVlanMembershipFails() throws Exception {
+        assertFalse(plugTrunkNic(true).getResult());
+
+        Mockito.verify(domain).detachDevice(Mockito.anyString());
+        Mockito.verify(domain, Mockito.never()).updateDeviceFlags(Mockito.anyString(), Mockito.anyInt());
+    }
+
+    @Test
+    public void plugNicKeepsNicWhenVlanMembershipSucceeds() throws Exception {
+        assertTrue(plugTrunkNic(false).getResult());
+
+        Mockito.verify(domain, Mockito.never()).detachDevice(Mockito.anyString());
+    }
 }
+
