@@ -63,7 +63,12 @@ public class OpenLdapUserManagerImpl implements LdapUserManager {
         final String firstname = LdapUtils.getAttributeValue(attributes, LdapConfiguration.getFirstnameAttribute(domainId));
         final String lastname = LdapUtils.getAttributeValue(attributes, LdapConfiguration.getLastnameAttribute(domainId));
         final String principal = result.getNameInNamespace();
-        final List<String> memberships = LdapUtils.getAttributeValues(attributes, getMemberOfAttribute(domainId));
+        // Read the group memberships under the configured attribute name (ldap.user.memberof.attribute),
+        // which is also what getReturnAttributes() asks the server for. Do not use getMemberOfAttribute()
+        // here: for Microsoft AD with nested groups enabled that returns the matching-rule filter
+        // "memberOf:1.2.840.113556.1.4.1941:", which is only valid inside a search filter and never
+        // matches an attribute in the search result, silently leaving memberships empty.
+        final List<String> memberships = LdapUtils.getAttributeValues(attributes, LdapConfiguration.getUserMemberOfAttribute(domainId));
 
         String domain = principal.replace("cn=" + LdapUtils.getAttributeValue(attributes, LdapConfiguration.getCommonNameAttribute()) + ",", "");
         domain = domain.replace("," + LdapConfiguration.getBaseDn(domainId), "");

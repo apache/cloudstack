@@ -25,8 +25,13 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import javax.naming.directory.BasicAttribute;
+import javax.naming.directory.BasicAttributes;
 import javax.naming.directory.SearchControls;
+import javax.naming.directory.SearchResult;
 import javax.naming.ldap.LdapContext;
+
+import java.util.Collections;
 
 import static org.junit.Assert.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -97,5 +102,44 @@ public class ADLdapUserManagerImplTest {
         for (String group: groups) {
             adLdapUserManager.getUsersInGroup(group, context,null);
         }
+    }
+
+    @Test
+    public void testCreateUserReadsMemberOfAttributeWhenNestedGroupsEnabled() throws Exception {
+        // Regression test: with ldap.nested.groups.enable=true and ldap.provider=microsoftad,
+        // ADLdapUserManagerImpl.getMemberOfAttribute() returns the search-filter matching rule
+        // "memberOf:1.2.840.113556.1.4.1941:", which is only valid inside a search filter and
+        // never matches an attribute in the search result. createUser() must read the group
+        // memberships under the configured attribute name (ldap.user.memberof.attribute),
+        // otherwise LdapAuthenticator sees an empty membership list and disables every LDAP
+        // user with "user '<x>' is not mapped to an account in domain and will be removed",
+        // breaking logins even for users directly mapped to a group.
+        lenient().when(adLdapUserManager._ldapConfiguration.getUserObject(anyLong())).thenReturn("user");
+        lenient().when(adLdapUserManager._ldapConfiguration.getUsernameAttribute(anyLong())).thenReturn("sAMAccountName");
+        lenient().when(adLdapUserManager._ldapConfiguration.getEmailAttribute(anyLong())).thenReturn("mail");
+        lenient().when(adLdapUserManager._ldapConfiguration.getFirstnameAttribute(anyLong())).thenReturn("givenname");
+        lenient().when(adLdapUserManager._ldapConfiguration.getLastnameAttribute(anyLong())).thenReturn("sn");
+        lenient().when(adLdapUserManager._ldapConfiguration.getCommonNameAttribute()).thenReturn("cn");
+        lenient().when(adLdapUserManager._ldapConfiguration.getBaseDn(any())).thenReturn("DC=cloud,DC=citrix,DC=com");
+        lenient().when(adLdapUserManager._ldapConfiguration.getUserMemberOfAttribute(anyLong())).thenReturn("memberOf");
+        lenient().when(adLdapUserManager._ldapConfiguration.isNestedGroupsEnabled(anyLong())).thenReturn(true);
+        lenient().when(adLdapUserManager._ldapConfiguration.getUserAccountControlAttribute()).thenReturn("userAccountControl");
+
+        BasicAttributes attributes = new BasicAttributes(true);
+        BasicAttribute usernameAttribute = new BasicAttribute("sAMAccountName");
+        usernameAttribute.add("testuser");
+        attributes.put(usernameAttribute);
+        BasicAttribute memberOfAttribute = new BasicAttribute("memberOf");
+        memberOfAttribute.add("CN=cloudstack-users,CN=Users,DC=cloud,DC=citrix,DC=com");
+        attributes.put(memberOfAttribute);
+
+        String userDn = "CN=testuser,CN=Users,DC=cloud,DC=citrix,DC=com";
+        SearchResult result = new SearchResult(userDn, null, attributes);
+        result.setNameInNamespace(userDn);
+
+        LdapUser user = adLdapUserManager.createUser(result, 1L);
+
+        assertEquals("testuser", user.getUsername());
+        assertEquals(Collections.singletonList("CN=cloudstack-users,CN=Users,DC=cloud,DC=citrix,DC=com"), user.getMemberships());
     }
 }
