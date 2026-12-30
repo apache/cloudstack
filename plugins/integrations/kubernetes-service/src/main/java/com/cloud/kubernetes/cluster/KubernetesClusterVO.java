@@ -269,8 +269,8 @@ public class KubernetesClusterVO implements KubernetesCluster {
     }
 
     /**
-     * @return total number of worker nodes in all the node groups of the cluster.
-     * These nodes are not included in {@link #getNodeCount()}, which only counts the default worker pool
+     * @return total number of worker nodes in the node groups of the cluster other than the default one. The nodes of
+     * the default node group are counted by {@link #getNodeCount()}, along with the external nodes
      */
     public long getNodeGroupNodeCount() {
         return nodeGroupNodeCount;

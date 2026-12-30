@@ -124,6 +124,12 @@ public class ScaleKubernetesClusterNodeGroupCmd extends BaseAsyncCmd {
         return ApiCommandResourceType.KubernetesCluster;
     }
 
+    @Override
+    public Long getApiResourceId() {
+        KubernetesClusterNodeGroup nodeGroup = _entityMgr.findById(KubernetesClusterNodeGroup.class, getId());
+        return nodeGroup != null ? nodeGroup.getClusterId() : null;
+    }
+
     /////////////////////////////////////////////////////
     /////////////// API Implementation///////////////////
     /////////////////////////////////////////////////////

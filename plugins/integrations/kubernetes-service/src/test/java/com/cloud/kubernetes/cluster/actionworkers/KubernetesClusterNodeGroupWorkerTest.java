@@ -80,6 +80,7 @@ public class KubernetesClusterNodeGroupWorkerTest {
         Assert.assertTrue(hostName.length() <= 63);
         Assert.assertTrue(hostName.endsWith("-gpu-18f2a3b4c5d"));
         Assert.assertFalse(hostName.contains("--"));
+        Assert.assertTrue(hostName, hostName.matches("[a-z0-9-]+"));
     }
 
     @Test
