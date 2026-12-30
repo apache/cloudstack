@@ -357,6 +357,24 @@ public class StringUtilsTest {
     }
 
     @Test
+    public void testCleanStringRemovesTwoFactorCode() {
+        assertEquals("GET /client/api?apiKey=abc&&command=registerUserKeys&id=1 HTTP/1.1",
+                StringUtils.cleanString("GET /client/api?apiKey=abc&codefor2fa=942315&command=registerUserKeys&id=1 HTTP/1.1"));
+        assertEquals("GET /client/api?command=registerUserKeys& HTTP/1.1",
+                StringUtils.cleanString("GET /client/api?command=registerUserKeys&codeFor2FA=942%20315 HTTP/1.1"));
+        assertEquals("command%3DregisterUserKeys%26%26id%3D1",
+                StringUtils.cleanString("command%3DregisterUserKeys%26codefor2fa%3D942315%26id%3D1"));
+        assertEquals("{command=registerUserKeys, , id=1}",
+                StringUtils.cleanString("{command=registerUserKeys, codefor2fa=942315, id=1}"));
+    }
+
+    @Test
+    public void testCleanStringKeepsTwoFactorCodeParameterName() {
+        String message = "registerUserKeys requires a two factor authentication code, please provide it using the codefor2fa parameter";
+        assertEquals(message, StringUtils.cleanString(message));
+    }
+
+    @Test
     public void testToNullSafeString() {
         assertEquals("null", StringUtils.toNullSafeString(null));
         assertEquals("value", StringUtils.toNullSafeString("value"));
