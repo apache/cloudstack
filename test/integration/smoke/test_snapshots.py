@@ -412,13 +412,7 @@ class TestSnapshotRootDisk(cloudstackTestCase):
             type='ROOT',
             listall=True
         )[0]
-        volume_pool = list_storage_pools(
-            self.apiclient,
-            id=volume.storageid
-        )[0]
-        # Only these storage plugins name the file after the snapshot, the others do not use the snapshot name
-        if volume_pool.type.lower() not in ("linstor", "storpool"):
-            self.skipTest("The snapshot name is not part of the file name for storage pool type %s" % volume_pool.type)
+        self._skip_unless_snapshot_file_is_named_after_snapshot(volume)
 
         name = "Backup for VirtualMachine (Ftp01)-17"
         snapshot = Snapshot.create(
@@ -430,7 +424,6 @@ class TestSnapshotRootDisk(cloudstackTestCase):
         )
         self.cleanup.append(snapshot)
 
-        # The location has to be read before the delete, it is not reliable in the database afterwards
         location = get_snapshot_location_on_nfs(
             self.apiclient, self.dbclient, self.zone.id, snapshot.id)
         self.assertIsNotNone(location, "Snapshot was not backed up to secondary storage")
@@ -441,9 +434,31 @@ class TestSnapshotRootDisk(cloudstackTestCase):
         snapshot.delete(self.apiclient)
         self.cleanup.remove(snapshot)
 
-        # Retry, as the NFS client can cache the file attributes for some seconds
-        deleted, _ = wait_until(5, 12, lambda: (not is_file_on_nfs(self.config, nfsurl, path), None))
-        self.assertTrue(deleted, "%s is still on %s after deleting the snapshot" % (path, nfsurl))
+        self.assertTrue(self._wait_until_file_is_gone_from_nfs(nfsurl, path),
+                        "%s is still on %s after deleting the snapshot" % (path, nfsurl))
+
+    def _skip_unless_snapshot_file_is_named_after_snapshot(self, volume):
+        """Skips the test unless the volume is on LINSTOR or StorPool storage
+
+        Only these storage plugins name the file on the secondary storage after the snapshot, the
+        others use a UUID, so the snapshot name cannot affect the delete there.
+        """
+        volume_pool = list_storage_pools(
+            self.apiclient,
+            id=volume.storageid
+        )[0]
+        if volume_pool.type.lower() not in ("linstor", "storpool"):
+            self.skipTest("The snapshot name is not part of the file name for storage pool type %s" % volume_pool.type)
+
+    def _wait_until_file_is_gone_from_nfs(self, nfsurl, path):
+        """Polls for up to a minute, as the NFS client can cache the file attributes for some seconds
+
+        Read the location of the snapshot before deleting it, it is not reliable in the database afterwards.
+
+        @return: True if the file is gone, False if it is still there
+        """
+        gone, _ = wait_until(5, 12, lambda: (not is_file_on_nfs(self.config, nfsurl, path), None))
+        return gone
 
 
 class TestSnapshotStandaloneBackup(cloudstackTestCase):
