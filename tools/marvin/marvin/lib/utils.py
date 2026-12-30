@@ -24,6 +24,7 @@ import time
 import logging
 import string
 import random
+import shlex
 import imaplib
 import email
 import socket
@@ -351,16 +352,15 @@ def is_snapshot_on_powerflex(apiclient, dbconn, config, zoneid, snapshotid):
 
     return True
 
-def is_snapshot_on_nfs(apiclient, dbconn, config, zoneid, snapshotid):
+def get_snapshot_location_on_nfs(apiclient, dbconn, zoneid, snapshotid):
     """
-    Checks whether a snapshot with id (not UUID) `snapshotid` is present on the nfs storage
+    Finds where a snapshot is stored on the nfs secondary storage, according to the cloudstack db
 
     @param apiclient: api client connection
     @param dbconn:  connection to the cloudstack db
-    @param config: marvin configuration file
     @param zoneid: uuid of the zone on which the secondary nfs storage pool is mounted
     @param snapshotid: uuid of the snapshot
-    @return: True if snapshot is found, False otherwise
+    @return: url of the secondary storage and path of the snapshot file on it, None if the snapshot is not there
     """
     # snapshot extension to be appended to the snapshot path obtained from db
     snapshot_extensions = {"vmware": ".ovf",
@@ -386,7 +386,7 @@ def is_snapshot_on_nfs(apiclient, dbconn, config, zoneid, snapshotid):
 
     if len(qresultset) == 0:
         #Snapshot does not exist
-        return False
+        return None
 
     from .base import ImageStore
     #pass store_id to get the exact storage pool where snapshot is stored
@@ -405,7 +405,18 @@ def is_snapshot_on_nfs(apiclient, dbconn, config, zoneid, snapshotid):
     # append snapshot extension based on hypervisor, to the snapshot path
     snapshotPath = str(qresultset[0][0]) + snapshot_extensions[str(hypervisor).lower()]
 
-    nfsurl = secondaryStore.url
+    return secondaryStore.url, snapshotPath
+
+
+def is_file_on_nfs(config, nfsurl, filepath):
+    """
+    Checks on the management server whether a file is present on the nfs storage
+
+    @param config: marvin configuration file
+    @param nfsurl: url of the nfs storage
+    @param filepath: path of the file on the nfs storage
+    @return: True if the file is found, False otherwise
+    """
     parse_url = urllib.parse.urlsplit(nfsurl, scheme='nfs')
     host, path = str(parse_url.netloc), str(parse_url.path)
 
@@ -434,8 +445,8 @@ def is_snapshot_on_nfs(apiclient, dbconn, config, zoneid, snapshotid):
                 pathSeparator,
                 path,
             ),
-            "test -f %s && echo 'snapshot exists'" % (
-                os.path.join("/mnt/tmp", snapshotPath)
+            "mountpoint -q /mnt/tmp && (test -f %s && echo 'file exists' || echo 'file missing')" % (
+                shlex.quote(os.path.join("/mnt/tmp", filepath))
             ),
         ]
 
@@ -452,7 +463,26 @@ def is_snapshot_on_nfs(apiclient, dbconn, config, zoneid, snapshotid):
     except Exception as e:
         raise Exception("SSH failed for management server: %s - %s" %
                       (config.mgtSvr[0].mgtSvrIp, e))
-    return 'snapshot exists' in result
+    if 'file exists' not in result and 'file missing' not in result:
+        raise Exception("Could not check %s on %s: %s" % (filepath, nfsurl, result))
+    return 'file exists' in result
+
+
+def is_snapshot_on_nfs(apiclient, dbconn, config, zoneid, snapshotid):
+    """
+    Checks whether a snapshot with id (not UUID) `snapshotid` is present on the nfs storage
+
+    @param apiclient: api client connection
+    @param dbconn:  connection to the cloudstack db
+    @param config: marvin configuration file
+    @param zoneid: uuid of the zone on which the secondary nfs storage pool is mounted
+    @param snapshotid: uuid of the snapshot
+    @return: True if snapshot is found, False otherwise
+    """
+    location = get_snapshot_location_on_nfs(apiclient, dbconn, zoneid, snapshotid)
+    if location is None:
+        return False
+    return is_file_on_nfs(config, *location)
 
 def validateList(inp):
     """
