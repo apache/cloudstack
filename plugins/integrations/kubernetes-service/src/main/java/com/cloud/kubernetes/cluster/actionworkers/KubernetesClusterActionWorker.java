@@ -813,6 +813,17 @@ public class KubernetesClusterActionWorker {
         }
     }
 
+    protected String getCloudStackSecretCommand(String[] keys) {
+        String command = String.format("sudo %s/%s -u '%s' -k '%s' -s '%s'",
+                scriptPath, deploySecretsScriptFilename, ApiServiceConfiguration.getApiServletPathValue(), keys[0], keys[1]);
+        Account account = accountDao.findById(kubernetesCluster.getAccountId());
+        if (account != null && account.getType() == Account.Type.PROJECT) {
+            String projectId = projectService.findByProjectAccountId(account.getId()).getUuid();
+            command = String.format("%s -p '%s'", command, projectId);
+        }
+        return command;
+    }
+
     protected boolean createCloudStackSecret(String[] keys) {
         File pkFile = getManagementServerSshPublicKeyFile();
         Pair<String, Integer> publicIpSshPort = getKubernetesClusterServerIpSshPort(null);
@@ -820,13 +831,7 @@ public class KubernetesClusterActionWorker {
         sshPort = publicIpSshPort.second();
 
         try {
-            String command = String.format("sudo %s/%s -u '%s' -k '%s' -s '%s'",
-                scriptPath, deploySecretsScriptFilename, ApiServiceConfiguration.getApiServletPathValue(), keys[0], keys[1]);
-            Account account = accountDao.findById(kubernetesCluster.getAccountId());
-            if (account != null && account.getType() == Account.Type.PROJECT) {
-                String projectId = projectService.findByProjectAccountId(account.getId()).getUuid();
-                command = String.format("%s -p '%s'", command, projectId);
-            }
+            String command = getCloudStackSecretCommand(keys);
             Pair<Boolean, String> result = SshHelper.sshExecute(publicIpAddress, sshPort, getControlNodeLoginUser(),
                     pkFile, null, command, 10000, 10000, 60000);
             return result.first();

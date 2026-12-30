@@ -502,3 +502,20 @@ CALL `cloud`.`IDEMPOTENT_ADD_KEY`('i_event__async_job_id', 'cloud.event', '(`asy
 
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_requested', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Cancel requested flag'' ');
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_delivered', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Set once the cancel stopped or refused a command of the job, on any management server'' ');
+
+-- Allow the APIs called by the CloudStack Kubernetes provider and CSI driver in the role of the Kubernetes service accounts
+-- of projects. They are added at the beginning, as the last rule of the role denies everything. Existing rules are not changed.
+INSERT INTO `cloud`.`role_permissions` (`uuid`, `role_id`, `rule`, `permission`, `sort_order`)
+    SELECT UUID(), r.id, apis.rule, 'ALLOW', 0
+    FROM `cloud`.`roles` r
+    JOIN (SELECT 'listCapabilities' AS rule
+          UNION ALL SELECT 'listLBStickinessPolicies'
+          UNION ALL SELECT 'createLBStickinessPolicy'
+          UNION ALL SELECT 'deleteLBStickinessPolicy'
+          UNION ALL SELECT 'listNetworkACLLists'
+          UNION ALL SELECT 'updateNetworkACLItem'
+          UNION ALL SELECT 'listZones'
+          UNION ALL SELECT 'listDiskOfferings') apis
+    WHERE r.name = 'Project Kubernetes Service Role'
+      AND r.removed IS NULL
+      AND NOT EXISTS (SELECT 1 FROM `cloud`.`role_permissions` rp WHERE rp.role_id = r.id AND rp.rule = apis.rule);

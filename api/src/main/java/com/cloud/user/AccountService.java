@@ -118,6 +118,13 @@ public interface AccountService {
 
     public String[] createApiKeyAndSecretKey(final long userId);
 
+    /**
+     * Creates an API key pair which can only call the given APIs. APIs not allowed by the role of the user's account
+     * can be passed, but they stay denied, as the key pair rules are always evaluated along with the role.
+     * @param allowedApis names of the allowed APIs, cannot be empty
+     */
+    ApiKeyPair createApiKeyPairWithAllowedApis(long userId, String name, String description, List<String> allowedApis);
+
     UserAccount getUserByApiKey(String apiKey);
 
     RoleType getRoleType(Account account);

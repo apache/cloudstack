@@ -33,6 +33,9 @@ public interface ApiKeyPairDao extends GenericDao<ApiKeyPairVO, Long> {
 
     ApiKeyPairVO getLastApiKeyCreatedByUser(Long userId);
 
+    /** Lists all the key pairs of the user, newest first. */
+    List<ApiKeyPairVO> listByUserId(long userId);
+
     Pair<List<ApiKeyPairVO>, Integer> listByUserIdsPaginated(List<Long> userIds, ListUserKeysCmd cmd);
 
 }

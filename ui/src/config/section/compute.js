@@ -836,6 +836,15 @@ export default {
           component: shallowRef(defineAsyncComponent(() => import('@/views/compute/ScaleKubernetesCluster.vue')))
         },
         {
+          api: 'updateKubernetesCluster',
+          icon: 'key-outlined',
+          label: 'label.kubernetes.cluster.rotate.api.key',
+          message: 'message.kubernetes.cluster.rotate.api.key',
+          dataView: true,
+          show: (record) => { return ['Running'].includes(record.state) && record.clustertype === 'CloudManaged' },
+          defaultArgs: { rotateapikey: true }
+        },
+        {
           api: 'updateKubernetesClusterAffinityGroups',
           icon: 'swap-outlined',
           label: 'label.change.affinity',

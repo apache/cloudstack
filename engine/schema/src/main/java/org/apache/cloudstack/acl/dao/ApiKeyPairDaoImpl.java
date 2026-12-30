@@ -75,6 +75,13 @@ public class ApiKeyPairDaoImpl extends GenericDaoBase<ApiKeyPairVO, Long> implem
         return findOneBy(sc, searchBySorted);
     }
 
+    @Override
+    public List<ApiKeyPairVO> listByUserId(long userId) {
+        final SearchCriteria<ApiKeyPairVO> sc = keyPairSearch.create();
+        sc.setParameters(USER_ID, userId);
+        return listBy(sc, new Filter(ApiKeyPairVO.class, ID, false, null, null));
+    }
+
     public Pair<List<ApiKeyPairVO>, Integer> listByUserIdsPaginated(List<Long> userIds, ListUserKeysCmd cmd) {
         Long pageSizeVal = cmd.getPageSizeVal();
         Long startIndex = cmd.getStartIndex();
