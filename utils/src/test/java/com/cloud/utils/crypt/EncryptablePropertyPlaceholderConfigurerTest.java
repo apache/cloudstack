@@ -26,11 +26,14 @@ import org.junit.Assert;
 import org.junit.Test;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
+import org.springframework.beans.factory.BeanInitializationException;
 
 import com.cloud.utils.db.DbProperties;
 
 public class EncryptablePropertyPlaceholderConfigurerTest {
 
+    private static final String SECRET_KEY = "managementkey";
+    private static final String PROPERTY_NAME = "password";
     private static final String ENCRYPTED_VALUE = "ENC(iYVsCZXiGiC6SzZLMNBvBL93hoUpntxkuRjyaqC8L+JYKXw=)";
 
     private final EncryptablePropertyPlaceholderConfigurer configurer = new EncryptablePropertyPlaceholderConfigurer();
@@ -40,64 +43,91 @@ public class EncryptablePropertyPlaceholderConfigurerTest {
         EncryptionSecretKeyChecker.resetEncryptor();
     }
 
-    @Test
-    public void convertPropertyValueDecryptsWrappedValueWhenEncryptionEnabled() {
-        EncryptionSecretKeyChecker.initEncryptor("managementkey");
+    private static String encryptWith(String version, String key, String plain) {
+        return "ENC(" + new CloudStackEncryptor(key, version, EncryptablePropertyPlaceholderConfigurerTest.class).encrypt(plain) + ")";
+    }
 
-        String result = configurer.convertPropertyValue(ENCRYPTED_VALUE);
-
-        Assert.assertEquals("encthis", result);
+    private void assertFailsWithoutLeakingValue(String value) {
+        try {
+            configurer.convertProperty(PROPERTY_NAME, value);
+            Assert.fail("expected a BeanInitializationException");
+        } catch (BeanInitializationException e) {
+            Assert.assertTrue(e.getMessage().contains("[" + PROPERTY_NAME + "]"));
+            Assert.assertFalse(e.getMessage().contains(value.trim()));
+            Assert.assertNull(e.getCause());
+        }
     }
 
     @Test
-    public void convertPropertyValueTrimsSurroundingWhitespaceBeforeDecrypting() {
-        EncryptionSecretKeyChecker.initEncryptor("managementkey");
+    public void convertPropertyDecryptsWrappedValueWhenEncryptionEnabled() {
+        EncryptionSecretKeyChecker.initEncryptor(SECRET_KEY);
 
-        String result = configurer.convertPropertyValue("  " + ENCRYPTED_VALUE + "  ");
-
-        Assert.assertEquals("encthis", result);
+        Assert.assertEquals("encthis", configurer.convertProperty(PROPERTY_NAME, ENCRYPTED_VALUE));
     }
 
     @Test
-    public void convertPropertyValuePassesThroughWrappedValueWhenEncryptionNotConfigured() {
+    public void convertPropertyTrimsSurroundingWhitespaceBeforeDecrypting() {
+        EncryptionSecretKeyChecker.initEncryptor(SECRET_KEY);
+
+        Assert.assertEquals("encthis", configurer.convertProperty(PROPERTY_NAME, "  " + ENCRYPTED_VALUE + "  "));
+    }
+
+    @Test
+    public void convertPropertyDecryptsLegacyValueWhenThatIsTheFormatInUse() {
+        EncryptionSecretKeyChecker.initEncryptor(SECRET_KEY);
+
+        Assert.assertEquals("guest", configurer.convertProperty(PROPERTY_NAME, encryptWith("v1", SECRET_KEY, "guest")));
+    }
+
+    @Test
+    public void convertPropertyRejectsLegacyValueWhenNewFormatIsInUse() {
+        EncryptionSecretKeyChecker.initEncryptor(SECRET_KEY);
+        configurer.convertProperty("username", encryptWith("v2", SECRET_KEY, "guest"));
+
+        assertFailsWithoutLeakingValue(encryptWith("v1", SECRET_KEY, "guest"));
+    }
+
+    @Test
+    public void convertPropertyRejectsValueEncryptedWithAnotherKey() {
+        EncryptionSecretKeyChecker.initEncryptor(SECRET_KEY);
+
+        assertFailsWithoutLeakingValue(encryptWith("v2", "anotherkey", "guest"));
+    }
+
+    @Test
+    public void convertPropertyRejectsWrappedValueWhenEncryptionNotConfigured() {
         try (MockedStatic<DbProperties> dbProperties = Mockito.mockStatic(DbProperties.class)) {
             dbProperties.when(DbProperties::getDbProperties).thenReturn(new Properties());
 
-            String result = configurer.convertPropertyValue(ENCRYPTED_VALUE);
-
-            Assert.assertEquals(ENCRYPTED_VALUE, result);
+            assertFailsWithoutLeakingValue(ENCRYPTED_VALUE);
             dbProperties.verify(DbProperties::getDbProperties);
         }
     }
 
     @Test
-    public void convertPropertyValueLoadsSecretKeyWhenNotYetInitialized() {
+    public void convertPropertyLoadsSecretKeyWhenNotYetInitialized() {
         try (MockedStatic<DbProperties> dbProperties = Mockito.mockStatic(DbProperties.class)) {
             dbProperties.when(DbProperties::getDbProperties).then(invocation -> {
-                EncryptionSecretKeyChecker.initEncryptor("managementkey");
+                EncryptionSecretKeyChecker.initEncryptor(SECRET_KEY);
                 return new Properties();
             });
 
-            String result = configurer.convertPropertyValue(ENCRYPTED_VALUE);
-
-            Assert.assertEquals("encthis", result);
+            Assert.assertEquals("encthis", configurer.convertProperty(PROPERTY_NAME, ENCRYPTED_VALUE));
         }
     }
 
     @Test
-    public void convertPropertyValuePassesThroughPlainValues() {
+    public void convertPropertyPassesThroughPlainValues() {
         try (MockedStatic<DbProperties> dbProperties = Mockito.mockStatic(DbProperties.class)) {
-            String result = configurer.convertPropertyValue("guest");
-
-            Assert.assertEquals("guest", result);
+            Assert.assertEquals("guest", configurer.convertProperty(PROPERTY_NAME, "guest"));
             dbProperties.verifyNoInteractions();
         }
     }
 
     @Test
-    public void convertPropertyValueHandlesNull() {
-        EncryptionSecretKeyChecker.initEncryptor("managementkey");
+    public void convertPropertyHandlesNull() {
+        EncryptionSecretKeyChecker.initEncryptor(SECRET_KEY);
 
-        Assert.assertNull(configurer.convertPropertyValue(null));
+        Assert.assertNull(configurer.convertProperty(PROPERTY_NAME, null));
     }
 }
