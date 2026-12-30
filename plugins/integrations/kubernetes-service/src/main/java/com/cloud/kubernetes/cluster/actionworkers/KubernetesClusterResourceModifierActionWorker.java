@@ -80,7 +80,9 @@ import com.cloud.host.dao.HostDao;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.kubernetes.cluster.KubernetesCluster;
 import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
+import com.cloud.kubernetes.cluster.KubernetesClusterService;
 import com.cloud.kubernetes.cluster.KubernetesClusterVO;
+import com.cloud.kubernetes.cluster.utils.KubernetesClusterUtil;
 import com.cloud.network.IpAddress;
 import com.cloud.network.Network;
 import com.cloud.network.dao.FirewallRulesDao;
@@ -543,12 +545,23 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
         return rule;
     }
 
+    private boolean isNodeSshFirewallRule(final FirewallRuleVO firewallRule, final long networkId) {
+        Integer startPort = firewallRule.getSourcePortStart();
+        if (Objects.equals(startPort, CLUSTER_NODES_DEFAULT_START_SSH_PORT)) {
+            return true;
+        }
+        if (startPort != null && startPort >= KubernetesClusterService.KubernetesEtcdNodeStartPort.value()) {
+            return false;
+        }
+        PortForwardingRuleVO pfRule = portForwardingRulesDao.findByNetworkAndPorts(networkId, startPort, firewallRule.getSourcePortEnd());
+        return Objects.nonNull(pfRule) && pfRule.getDestinationPortStart() == DEFAULT_SSH_PORT;
+    }
+
     protected FirewallRule removeSshFirewallRule(final IpAddress publicIp, final long networkId) {
         FirewallRule rule = null;
         List<FirewallRuleVO> firewallRules = firewallRulesDao.listByIpPurposeProtocolAndNotRevoked(publicIp.getId(), FirewallRule.Purpose.Firewall, NetUtils.TCP_PROTO);
         for (FirewallRuleVO firewallRule : firewallRules) {
-            PortForwardingRuleVO pfRule = portForwardingRulesDao.findByNetworkAndPorts(networkId, firewallRule.getSourcePortStart(), firewallRule.getSourcePortEnd());
-            if (Objects.equals(firewallRule.getSourcePortStart(), CLUSTER_NODES_DEFAULT_START_SSH_PORT) || (Objects.nonNull(pfRule) && pfRule.getDestinationPortStart() == DEFAULT_SSH_PORT) ) {
+            if (isNodeSshFirewallRule(firewallRule, networkId)) {
                 rule = firewallRule;
                 firewallService.revokeIngressFwRule(firewallRule.getId(), true);
                 logger.debug("The SSH firewall rule {} with the id {} was revoked", firewallRule.getName(), firewallRule.getId());
@@ -800,6 +813,29 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
         }
     }
 
+
+    /**
+     *
+     * Netris-specific VPC tier rule setup. The two IPs serve distinct roles in Netris:
+     *   lbIp  (PUBLIC_IP_ID)            — Kubernetes API (port 6443) via Netris L4 Load Balancer rule.
+     *   natIp (NETRIS_NAT_PUBLIC_IP_ID) — SSH node access (ports 22001+) via Netris DNAT / port-forwarding.
+     */
+    protected void setupKubernetesClusterVpcTierRulesForNetris(IpAddress lbIp, IpAddress natIp,
+            Network network, List<Long> clusterVMIds) throws ManagementServerException {
+        createVpcTierAclRules(network);
+        try {
+            provisionLoadBalancerRule(lbIp, network, owner, clusterVMIds, CLUSTER_API_PORT);
+        } catch (InsufficientAddressCapacityException | NetworkRuleConflictException e) {
+            throw new ManagementServerException(String.format("Failed to activate API load balancing rules for Netris Kubernetes cluster : %s", kubernetesCluster.getName()), e);
+        }
+        try {
+            Map<Long, Integer> vmIdPortMap = getVmPortMap();
+            provisionSshPortForwardingRules(natIp, network, owner, clusterVMIds, vmIdPortMap);
+        } catch (ResourceUnavailableException | NetworkRuleConflictException e) {
+            throw new ManagementServerException(String.format("Failed to activate SSH port forwarding rules for Netris Kubernetes cluster : %s", kubernetesCluster.getName()), e);
+        }
+    }
+
     /**
      * Generates a valid name prefix for Kubernetes cluster nodes.
      *
@@ -883,8 +919,27 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
             updatedCluster.setMaxSize(maxSize);
             kubernetesClusterDao.persist(updatedCluster);
             // Prevent null attributes set by the createForUpdate method
-            return kubernetesClusterDao.findById(kubernetesCluster.getId());
+            KubernetesClusterVO cluster = kubernetesClusterDao.findById(kubernetesCluster.getId());
+            if (cluster != null) {
+                syncClusterServiceOfferingWithNodeOfferings(cluster);
+            }
+            return cluster;
         });
+    }
+
+    /**
+     * Once every node type that has nodes is on the same offering, it becomes the offering of the cluster. Otherwise the offering of
+     * the cluster stays as it is, as node types without an offering of their own still use it.
+     */
+    protected void syncClusterServiceOfferingWithNodeOfferings(KubernetesClusterVO cluster) {
+        Long commonOfferingId = KubernetesClusterUtil.getCommonNodeServiceOfferingId(cluster);
+        if (commonOfferingId == null || commonOfferingId.equals(cluster.getServiceOfferingId())) {
+            return;
+        }
+        logger.debug("Changing the service offering ID of Kubernetes cluster {} from {} to {}, the offering of all its nodes",
+                cluster, cluster.getServiceOfferingId(), commonOfferingId);
+        cluster.setServiceOfferingId(commonOfferingId);
+        kubernetesClusterDao.update(cluster.getId(), cluster);
     }
 
     private KubernetesClusterVO updateKubernetesClusterEntry(final Boolean autoscaleEnabled, final Long minSize, final Long maxSize) throws CloudRuntimeException {
@@ -931,7 +986,7 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
                         throw new CloudRuntimeException(result.second());
                     }
                 }
-                updateKubernetesClusterEntry(true, minSize, maxSize);
+                kubernetesCluster = updateKubernetesClusterEntry(true, minSize, maxSize);
             } else {
                 Pair<Boolean, String> result = SshHelper.sshExecute(publicIpAddress, sshPort, getControlNodeLoginUser(),
                     pkFile, null, String.format("sudo /opt/bin/autoscale-kube-cluster -d"),
@@ -939,7 +994,7 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
                 if (!result.first()) {
                     throw new CloudRuntimeException(result.second());
                 }
-                updateKubernetesClusterEntry(false, null, null);
+                kubernetesCluster = updateKubernetesClusterEntry(false, null, null);
             }
             return true;
         } catch (Exception e) {

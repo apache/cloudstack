@@ -247,6 +247,7 @@ import com.cloud.utils.net.NetUtils;
 import com.cloud.vm.DomainRouterVO;
 import com.cloud.vm.Nic;
 import com.cloud.vm.Nic.ReservationStrategy;
+import com.cloud.vm.NicDetailVO;
 import com.cloud.vm.NicExtraDhcpOptionVO;
 import com.cloud.vm.NicIpAlias;
 import com.cloud.vm.NicProfile;
@@ -262,6 +263,7 @@ import com.cloud.vm.VirtualMachineManager;
 import com.cloud.vm.VirtualMachineProfile;
 import com.cloud.vm.dao.DomainRouterDao;
 import com.cloud.vm.dao.NicDao;
+import com.cloud.vm.dao.NicDetailsDao;
 import com.cloud.vm.dao.NicExtraDhcpOptionDao;
 import com.cloud.vm.dao.NicIpAliasDao;
 import com.cloud.vm.dao.NicIpAliasVO;
@@ -275,6 +277,12 @@ import com.googlecode.ipv6.IPv6Address;
  * NetworkManagerImpl implements NetworkManager.
  */
 public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestrationService, Listener, Configurable {
+
+    /**
+     * Device id that asks {@link #allocateNic} to put the nic on the first device id the vm has free,
+     * chosen atomically with the write of the nic. See {@link #allocateNicWithFreeDeviceId}.
+     */
+    protected static final int FREE_DEVICE_ID = -1;
 
     @Inject
     EntityManager _entityMgr;
@@ -302,6 +310,8 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
     NetworkDetailsDao networkDetailsDao;
     @Inject
     NicDao _nicDao;
+    @Inject
+    NicDetailsDao nicDetailsDao;
     @Inject
     RulesManager _rulesMgr;
     @Inject
@@ -338,6 +348,8 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
     RemoteAccessVpnDao _remoteAccessVpnDao;
     @Inject
     VpcVirtualNetworkApplianceService _routerService;
+    @Inject
+    VirtualMachineManager _itMgr;
     @Inject
     UserVmManager _userVmMgr;
     @Inject
@@ -1063,18 +1075,36 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         }
     }
 
-    private NicVO persistNicAfterRaceCheck(final NicVO nic, final Long networkId, final NicProfile profile, int deviceId) {
+    /**
+     * Persist {@code nic} in a transaction of its own, so it is committed, and visible to other
+     * allocations, as soon as it is written.
+     *
+     * With {@link NicProfile#getIpv4AllocationRaceCheck()} set, the guru picked the ip from the
+     * committed nics of the network, so the nic is only written if no other nic has taken that ip in
+     * the meantime; null is returned otherwise and the caller allocates again.
+     *
+     * With {@code deviceId} set to {@link #FREE_DEVICE_ID}, the first unused device id of the vm is
+     * chosen here, under the {@code vm_instance} row lock and in the same transaction as the write,
+     * so that two nics added to one vm at the same time cannot both take it (issue #11710). The lock
+     * is held only for the read and the write: holding it across the whole allocation would leave
+     * the nic uncommitted, and its ip invisible to the race check of other vms in the network, for
+     * as long as the rest of the allocation takes.
+     */
+    protected NicVO persistNic(final NicVO nic, final long networkId, final NicProfile profile, final int deviceId, final long vmId) {
         return Transaction.execute(new TransactionCallback<>() {
             @Override
             public NicVO doInTransaction(TransactionStatus status) {
-                NicVO vo = _nicDao.findNonPlaceHolderByIp4AddressAndNetworkId(profile.getIPv4Address(), networkId);
-                if (vo == null) {
-                    applyProfileToNic(nic, profile, deviceId);
-                    vo = _nicDao.persist(nic);
-                    return vo;
-                } else {
+                if (profile.getIpv4AllocationRaceCheck() &&
+                        _nicDao.findNonPlaceHolderByIp4AddressAndNetworkId(profile.getIPv4Address(), networkId) != null) {
                     return null;
                 }
+                int nicDeviceId = deviceId;
+                if (deviceId == FREE_DEVICE_ID) {
+                    _vmDao.lockRow(vmId, true);
+                    nicDeviceId = _nicDao.getFreeDeviceId(vmId);
+                }
+                applyProfileToNic(nic, profile, nicDeviceId);
+                return _nicDao.persist(nic);
             }
         });
     }
@@ -1121,12 +1151,7 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
                 configureNicProfileBasedOnRequestedIp(requested, profile, network);
             }
 
-            if (profile.getIpv4AllocationRaceCheck()) {
-                vo = persistNicAfterRaceCheck(vo, network.getId(), profile, deviceId);
-            } else {
-                applyProfileToNic(vo, profile, deviceId);
-                vo = _nicDao.persist(vo);
-            }
+            vo = persistNic(vo, network.getId(), profile, deviceId, vm.getId());
 
             if (vo == null) {
                 if (requested.getRequestedIPv4() != null) {
@@ -1139,6 +1164,22 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         } while (retryIpAllocation);
 
         return vo;
+    }
+
+    /**
+     * Allocate a nic for {@code vm} on {@code network} on the first device id the vm has free.
+     *
+     * {@link NicDao#getFreeDeviceId(long)} picks the first unused device id by reading the vm's
+     * existing nics. Read before the allocation, as it used to be, two nics being added to the same vm
+     * concurrently (e.g. several tiers of a VPC brought up in parallel, each attaching the shared
+     * redundant VR) would both read the same free id and land on the same {@code ethN}, corrupting
+     * the VR config and, for a redundant VPC, driving both routers PRIMARY (issue #11710). Passing
+     * {@link #FREE_DEVICE_ID} has {@link #persistNic} choose the id under the {@code vm_instance} row
+     * lock, in the transaction that writes the nic.
+     */
+    protected NicProfile allocateNicWithFreeDeviceId(final NicProfile requested, final Network network, final boolean isDefaultNic, final VirtualMachineProfile vm)
+            throws InsufficientCapacityException, ConcurrentOperationException {
+        return allocateNic(requested, network, isDefaultNic, FREE_DEVICE_ID, vm).first();
     }
 
     @DB
@@ -1767,7 +1808,7 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         final List<FirewallRuleVO> firewallEgressRulesToApply = _firewallDao.listByNetworkPurposeTrafficType(networkId, Purpose.Firewall, FirewallRule.TrafficType.Egress);
         final NetworkOfferingVO offering = _networkOfferingDao.findById(network.getNetworkOfferingId());
         final DataCenter zone = _dcDao.findById(network.getDataCenterId());
-        if (_networkModel.areServicesSupportedInNetwork(network.getId(), Service.Firewall) && _networkModel.areServicesSupportedInNetwork(network.getId(), Service.Firewall)
+        if (_networkModel.areServicesSupportedInNetwork(network.getId(), Service.Firewall)
                 && (network.getGuestType() == Network.GuestType.Isolated || network.getGuestType() == Network.GuestType.Shared && zone.getNetworkType() == NetworkType.Advanced)) {
             // add default egress rule to accept the traffic
             _firewallMgr.applyDefaultEgressFirewallRule(network.getId(), offering.isEgressDefaultPolicy(), true);
@@ -2085,13 +2126,26 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         }
     }
 
+    private Map<Long, NetworkVO> batchLoadNetworksForNics(List<NicVO> nics) {
+        List<Long> networkIds = nics.stream().map(NicVO::getNetworkId).distinct().collect(Collectors.toList());
+        Map<Long, NetworkVO> result = new HashMap<>(networkIds.size());
+        for (NetworkVO network : _networksDao.listByIds(networkIds)) {
+            result.put(network.getId(), network);
+        }
+        return result;
+    }
+
     @Override
     public void setHypervisorHostname(VirtualMachineProfile vm, DeployDestination dest, boolean migrationSuccessful) throws ResourceUnavailableException {
         String hypervisorHostName = VirtualMachineManager.getHypervisorHostname(dest.getHost().getName());
         if (StringUtils.isNotEmpty(hypervisorHostName)) {
             final List<NicVO> nics = _nicDao.listByVmId(vm.getId());
+            final Map<Long, NetworkVO> networksById = batchLoadNetworksForNics(nics);
             for (final NicVO nic : nics) {
-                final NetworkVO network = _networksDao.findById(nic.getNetworkId());
+                final NetworkVO network = networksById.get(nic.getNetworkId());
+                if (network == null) {
+                    continue;
+                }
                 final Integer networkRate = _networkModel.getNetworkRate(network.getId(), vm.getId());
                 final NicProfile profile = new NicProfile(nic, network, nic.getBroadcastUri(), nic.getIsolationUri(), networkRate, _networkModel.isSecurityGroupSupportedInNetwork(network),
                         _networkModel.getNetworkTag(vm.getHypervisorType(), network));
@@ -2174,6 +2228,55 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         }
     }
 
+    private boolean isNetworkReadyForNicReconcile(final NetworkVO network) {
+        return network != null && (network.getState() == Network.State.Implemented || network.getState() == Network.State.Setup);
+    }
+
+    protected void saveReleasedBroadcastUri(final NicVO nic) {
+        if (nic.getBroadcastUri() != null) {
+            nicDetailsDao.addDetail(nic.getId(), NIC_DETAIL_RELEASED_BROADCAST_URI, nic.getBroadcastUri().toString(), false);
+        } else {
+            clearReleasedBroadcastUri(nic.getId());
+        }
+    }
+
+    protected void clearReleasedBroadcastUri(final long nicId) {
+        nicDetailsDao.removeDetail(nicId, NIC_DETAIL_RELEASED_BROADCAST_URI);
+    }
+
+    private boolean isNicOnReleasedNetworkVlan(final NicVO nic, final NetworkVO network) {
+        if (nic.getBroadcastUri() != null) {
+            return true;
+        }
+        final NicDetailVO released = nicDetailsDao.findDetail(nic.getId(), NIC_DETAIL_RELEASED_BROADCAST_URI);
+        return released != null && network.getBroadcastUri() != null && released.getValue().equals(network.getBroadcastUri().toString());
+    }
+
+    @Override
+    public void reconcileNicsForRunningVm(final VirtualMachineProfile vmProfile, final DeployDestination dest, final ReservationContext context) {
+        for (final NicVO nic : _nicDao.listByVmId(vmProfile.getId())) {
+            if (nic.getState() != Nic.State.Allocated) {
+                continue;
+            }
+            final NetworkVO network = _networksDao.findById(nic.getNetworkId());
+            if (!isNetworkReadyForNicReconcile(network) || !isNicOnReleasedNetworkVlan(nic, network)) {
+                logger.warn("Network ID={} is not Implemented or Setup, or was re-implemented on a different VLAN than NIC {} of Running Instance {} was released from, leaving the NIC Allocated; the Instance needs a stop/start to be re-plugged", nic.getNetworkId(), nic, vmProfile);
+                continue;
+            }
+            try {
+                final Pair<NetworkGuru, NetworkVO> implemented = implementNetwork(nic.getNetworkId(), dest, context);
+                if (implemented == null || implemented.first() == null) {
+                    logger.warn("Unable to implement Network ID={} to reconcile NIC {} of Running Instance {}", nic.getNetworkId(), nic, vmProfile);
+                    continue;
+                }
+                prepareNic(vmProfile, dest, context, nic.getId(), implemented.second());
+                logger.info("Re-reserved NIC {} of Running Instance {}", nic, vmProfile);
+            } catch (final Exception e) {
+                logger.warn("Failed to reconcile NIC {} of Running Instance {}", nic, vmProfile, e);
+            }
+        }
+    }
+
     @Override
     public NicProfile prepareNic(final VirtualMachineProfile vmProfile, final DeployDestination dest, final ReservationContext context, final long nicId, final Network network)
             throws InsufficientVirtualNetworkCapacityException, InsufficientAddressCapacityException, ConcurrentOperationException, InsufficientCapacityException,
@@ -2227,6 +2330,7 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
             setMtuDetailsInVRNic(networks, network, nic);
         }
         updateNic(nic, network, 1);
+        clearReleasedBroadcastUri(nic.getId());
 
         final List<Provider> providersToImplement = getNetworkProviders(network.getId());
         for (final NetworkElement element : networkElements) {
@@ -2266,8 +2370,13 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         }
         final List<NicVO> nics = _nicDao.listByVmId(vm.getId());
         final ReservationContext context = new ReservationContextImpl(UUID.randomUUID().toString(), null, null);
+        final Map<Long, NetworkVO> networksById = batchLoadNetworksForNics(nics);
         for (final NicVO nic : nics) {
-            final NetworkVO network = _networksDao.findById(nic.getNetworkId());
+            final NetworkVO network = networksById.get(nic.getNetworkId());
+            if (network == null) {
+                logger.warn("Network {} not found for nic {} during migration prep, skipping", nic.getNetworkId(), nic);
+                continue;
+            }
             final Integer networkRate = _networkModel.getNetworkRate(network.getId(), vm.getId());
 
             final NetworkGuru guru = AdapterBase.getAdapterByName(networkGurus, network.getGuruName());
@@ -2302,6 +2411,11 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         }
     }
 
+    private boolean isReservedForExternalProvider(Long vlanId) {
+        VlanDetailsVO vlanDetail = vlanDetailsDao.findDetail(vlanId, ApiConstants.NETRIS_DETAIL_KEY);
+        return vlanDetail != null && BooleanUtils.toBoolean(vlanDetail.getValue());
+    }
+
     /*
     Prepare All Nics for migration including the nics dynamically created and not stored in DB
     This is a temporary workaround work KVM migration
@@ -2311,9 +2425,14 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
     public void prepareAllNicsForMigration(final VirtualMachineProfile vm, final DeployDestination dest) {
         final List<NicVO> nics = _nicDao.listByVmId(vm.getId());
         final ReservationContext context = new ReservationContextImpl(UUID.randomUUID().toString(), null, null);
+        final Map<Long, NetworkVO> networksById = batchLoadNetworksForNics(nics);
         Long guestNetworkId = null;
         for (final NicVO nic : nics) {
-            final NetworkVO network = _networksDao.findById(nic.getNetworkId());
+            final NetworkVO network = networksById.get(nic.getNetworkId());
+            if (network == null) {
+                logger.warn("Network {} not found for nic {} during migration prep, skipping", nic.getNetworkId(), nic);
+                continue;
+            }
             if (network.getTrafficType().equals(TrafficType.Guest) && network.getGuestType().equals(GuestType.Isolated)) {
                 guestNetworkId = network.getId();
             }
@@ -2350,6 +2469,10 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
             final List<IPAddressVO> publicIps = _ipAddressDao.listByAssociatedNetwork(guestNetworkId, null);
             for (final IPAddressVO userIp : publicIps) {
                 final PublicIp publicIp = PublicIp.createFromAddrAndVlan(userIp, _vlanDao.findById(userIp.getVlanId()));
+                if (isReservedForExternalProvider(publicIp.getVlanId())) {
+                    logger.debug("Skipping public IP {} for migration NIC profile: managed by external network provider", publicIp.getAddress());
+                    continue;
+                }
                 final URI broadcastUri = BroadcastDomainType.Vlan.toUri(publicIp.getVlanTag());
                 final long ntwkId = publicIp.getNetworkId();
                 final Nic nic = _nicDao.findByNetworkIdInstanceIdAndBroadcastUri(ntwkId, vm.getId(),
@@ -2497,6 +2620,7 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
                                 .isSecurityGroupSupportedInNetwork(network), _networkModel.getNetworkTag(vmProfile.getHypervisorType(), network));
                         if (guru.release(profile, vmProfile, nic.getReservationId())) {
                             logger.debug("The nic {} on {} was released according to {} by guru {}, now updating record.", nic, profile, vmProfile, guru);
+                            saveReleasedBroadcastUri(nic);
                             applyProfileToNicForRelease(nic, profile);
                             nic.setState(Nic.State.Allocated);
                             if (originalState == Nic.State.Reserved) {
@@ -2644,6 +2768,7 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
             _nicDao.update(nic.getId(), nic);
         }
         if (BooleanUtils.isNotTrue(preserveNics)) {
+            clearReleasedBroadcastUri(nic.getId());
             _nicDao.remove(nic.getId());
         }
 
@@ -2713,6 +2838,7 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
     public void removeNics(final VirtualMachineProfile vm) {
         final List<NicVO> nics = _nicDao.listByVmId(vm.getId());
         for (final NicVO nic : nics) {
+            clearReleasedBroadcastUri(nic.getId());
             _nicDao.remove(nic.getId());
         }
     }
@@ -3175,7 +3301,7 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
     /**
      * Checks for L2 network offering services. Only 2 cases allowed:
      * - No services
-     * - User Data service only, provided by ConfigDrive
+     * - UserData service only, provided by ConfigDrive
      *
      * @param ntwkOff network offering
      */
@@ -3837,6 +3963,7 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
             return false;
         }
         logger.debug("Performing rolling restart of routers of network {}", network);
+        checkRoutersCanBeReplaced(routerDao.findByNetwork(network.getId()));
         destroyExpendableRouters(routerDao.findByNetwork(network.getId()), context);
 
         final List<Provider> providersToImplement = getNetworkProviders(network.getId());
@@ -3859,11 +3986,7 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
             }
         }
 
-        // Destroy old routers
-        for (final DomainRouterVO oldRouter : oldRouters) {
-            _routerService.stopRouter(oldRouter.getId(), true);
-            _routerService.destroyRouter(oldRouter.getId(), context.getAccount(), context.getCaller().getId());
-        }
+        destroyReplacedRouters(oldRouters, context);
 
         if (network.isRedundant()) {
             // Add a new backup router for redundant network
@@ -3874,6 +3997,41 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
         }
 
         return areRoutersRunning(routerDao.findByNetwork(network.getId()));
+    }
+
+    @Override
+    public void checkRoutersCanBeReplaced(final List<? extends VirtualRouter> routers) throws ResourceUnavailableException {
+        for (final VirtualRouter router : routers) {
+            final VirtualMachine.State state = router.getState();
+            if (state == VirtualMachine.State.Stopped || state == VirtualMachine.State.Destroyed || state == VirtualMachine.State.Expunging
+                    || state == VirtualMachine.State.Error || router.getHostId() == null) {
+                continue;
+            }
+            if (state == VirtualMachine.State.Migrating) {
+                throw new ResourceUnavailableException(String.format("Unable to replace router %s: it is migrating. Retry once the migration has completed.",
+                        router.getInstanceName()), Host.class, router.getHostId());
+            }
+            final HostVO host = _hostDao.findById(router.getHostId());
+            if (host != null && host.getStatus() != Status.Up && host.getStatus() != Status.Down && host.getStatus() != Status.Removed) {
+                throw new ResourceUnavailableException(String.format("Unable to replace router %s: its host %s is %s and may still be running it. "
+                        + "Retry once the host is Up, or stop the router with forced=true first.", router.getInstanceName(), host.getName(), host.getStatus()),
+                        Host.class, host.getId());
+            }
+        }
+    }
+
+    @Override
+    public void destroyReplacedRouters(final List<? extends VirtualRouter> routers, final ReservationContext context) throws ResourceUnavailableException,
+            ConcurrentOperationException {
+        for (final VirtualRouter router : routers) {
+            try {
+                // A router on a host that is only briefly unreachable may still be running with the network's addresses
+                _itMgr.advanceStop(router.getUuid(), true, true);
+            } catch (final OperationTimedoutException e) {
+                throw new CloudRuntimeException("Unable to stop " + router, e);
+            }
+            _routerService.destroyRouter(router.getId(), context.getAccount(), context.getCaller().getId());
+        }
     }
 
     private void setRestartRequired(final NetworkVO network, final boolean restartRequired) {
@@ -4510,11 +4668,9 @@ public class NetworkOrchestrator extends ManagerBase implements NetworkOrchestra
 
         //1) allocate nic (if needed) Always allocate if it is a user vm
         if (nic == null || vmProfile.getType() == VirtualMachine.Type.User) {
-            final int deviceId = _nicDao.getFreeDeviceId(vm.getId());
+            final boolean isDefaultNic = getNicProfileDefaultNic(requested);
 
-            boolean isDefaultNic = getNicProfileDefaultNic(requested);
-
-            nic = allocateNic(requested, network, isDefaultNic, deviceId, vmProfile).first();
+            nic = allocateNicWithFreeDeviceId(requested, network, isDefaultNic, vmProfile);
 
             if (nic == null) {
                 throw new CloudRuntimeException("Failed to allocate nic for Instance " + vm + " in network " + network);

@@ -2023,14 +2023,20 @@ export default {
       this.formRef.value.resetFields()
       this.fetchData()
     },
+    updateSelectedTemplateHypervisor () {
+      if (!this.form.templateid) {
+        return
+      }
+      for (const entry of Object.values(this.options.templates)) {
+        const template = entry?.template.find(option => option.id === this.form.templateid)
+        if (template?.hypervisor) {
+          this.form.hypervisor = template.hypervisor
+          return
+        }
+      }
+    },
     updateFieldValue (name, value) {
       if (name === 'templateid') {
-        this.imageType = 'templateid'
-        this.form.templateid = value
-        this.form.isoid = null
-        this.form.volumeid = null
-        this.form.snapshotid = null
-        this.resetFromTemplateConfiguration()
         let template = ''
         for (const entry of Object.values(this.options.templates)) {
           template = entry?.template.find(option => option.id === value) || null
@@ -2039,11 +2045,22 @@ export default {
             break
           }
         }
+        const minRootDiskSize = template ? Math.ceil(template.size / (1024 * 1024 * 1024) || 0) : undefined // bytes to GB
+        // DiskSizeSelection only re-emits the size when minrootdisksize changes, so keep it when the size does not change
+        const rootDiskSize = minRootDiskSize === this.dataPreFill.minrootdisksize ? this.form.rootdisksize : undefined
+        this.imageType = 'templateid'
+        this.form.templateid = value
+        this.form.isoid = null
+        this.form.volumeid = null
+        this.form.snapshotid = null
+        this.resetFromTemplateConfiguration()
+        if (rootDiskSize) {
+          this.form.rootdisksize = rootDiskSize
+        }
         if (template) {
           this.resetTemplateAssociatedResources()
           this.updateTemplateParameters()
-          var size = template.size / (1024 * 1024 * 1024) || 0 // bytes to GB
-          this.dataPreFill.minrootdisksize = Math.ceil(size)
+          this.dataPreFill.minrootdisksize = minRootDiskSize
           this.updateTemplateLinkedUserData(template.userdataid)
           this.userdataDefaultOverridePolicy = template.userdatapolicy
           this.form.dynamicscalingenabled = template.isdynamicallyscalable
@@ -2055,6 +2072,9 @@ export default {
           this.form.iothreadsenabled = template.details && Object.prototype.hasOwnProperty.call(template.details, 'iothreads')
           this.form.iodriverpolicy = template.details?.['io.policy']
           this.form.keyboard = template.details?.keyboard
+          if (template.hypervisor) {
+            this.form.hypervisor = template.hypervisor
+          }
           if (template.details['vmware-to-kvm-mac-addresses']) {
             this.dataPreFill.macAddressArray = JSON.parse(template.details['vmware-to-kvm-mac-addresses'])
           }
@@ -2914,11 +2934,12 @@ export default {
         promises.push(this.fetchTemplates(filter, params))
       })
       this.options.templates = templates
-      Promise.all(promises).then((response) => {
+      return Promise.all(promises).then((response) => {
         response.forEach((resItem, idx) => {
           templates[templateFilters[idx]] = _.isEmpty(resItem.listtemplatesresponse) ? { count: 0, template: [] } : resItem.listtemplatesresponse
           this.options.templates = { ...templates }
         })
+        this.updateSelectedTemplateHypervisor()
       }).catch((reason) => {
         console.log(reason)
       }).finally(() => {

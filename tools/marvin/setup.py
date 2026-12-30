@@ -27,7 +27,7 @@ except ImportError:
         raise RuntimeError("python setuptools is required to build Marvin")
 
 
-VERSION = "4.22.2.0-SNAPSHOT"
+VERSION = "4.22.3.0-SNAPSHOT"
 
 setup(name="Marvin",
       version=VERSION,
@@ -57,7 +57,7 @@ setup(name="Marvin",
           "ipmisim >= 0.7",
           "pytz",
           "retries",
-          "PyCrypt",
+          "pycryptodome",
           "kubernetes",
           "urllib3",
           "setuptools >= 40.3.0"

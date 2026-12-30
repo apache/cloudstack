@@ -24,13 +24,17 @@ import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.cloudstack.acl.APIAclChecker;
+import org.apache.cloudstack.acl.APIChecker;
 import org.apache.cloudstack.acl.ControlledEntity;
 import org.apache.cloudstack.acl.Role;
 import org.apache.cloudstack.acl.RoleService;
 import org.apache.cloudstack.acl.RoleType;
+import org.apache.cloudstack.acl.SecurityChecker;
 import org.apache.cloudstack.acl.SecurityChecker.AccessType;
 import org.apache.cloudstack.api.command.admin.account.UpdateAccountCmd;
 import org.apache.cloudstack.api.command.admin.user.DeleteUserCmd;
@@ -72,6 +76,7 @@ import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.UserVmManagerImpl;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.VMInstanceVO;
+import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.snapshot.VMSnapshotVO;
 
 public class AccountManagerImplTest extends AccountManagentImplTestBase {
@@ -1117,18 +1122,25 @@ public class AccountManagerImplTest extends AccountManagentImplTestBase {
     }
 
     @Test
-    public void testDisableUserTwoFactorAuthentication() {
+    public void testDisableUserTwoFactorAuthenticationByAdmin() {
         Long userId = 1L;
-        Long accountId = 2L;
+        long accountId = 2L;
+        Long callerId = 100L;
 
         UserVO userVO = Mockito.mock(UserVO.class);
         Account caller = Mockito.mock(Account.class);
+        Mockito.when(caller.getType()).thenReturn(Account.Type.ADMIN);
+        Mockito.when(caller.getId()).thenReturn(callerId);
         Account owner = Mockito.mock(Account.class);
+        Mockito.when(owner.getType()).thenReturn(Account.Type.NORMAL);
+        Mockito.doReturn(caller).when(accountManagerImpl).getCurrentCallingAccount();
+        Mockito.doReturn(true).when(accountManagerImpl).isRootAdmin(callerId);
 
         Mockito.doNothing().when(accountManagerImpl).checkAccess(nullable(Account.class), Mockito.isNull(), nullable(Boolean.class), nullable(Account.class));
 
         Mockito.when(userDaoMock.findById(userId)).thenReturn(userVO);
         Mockito.when(userVO.getAccountId()).thenReturn(accountId);
+        Mockito.doReturn(owner).when(accountManagerImpl).getAccount(accountId);
         Mockito.when(_accountService.getActiveAccountById(accountId)).thenReturn(owner);
 
         userVoMock.setKeyFor2fa("EUJEAEDVOURFZTE6OGWVTJZMI54QGMIL");
@@ -1143,6 +1155,27 @@ public class AccountManagerImplTest extends AccountManagentImplTestBase {
         Assert.assertNull(response.getSecretCode());
         Assert.assertNull(userVoMock.getKeyFor2fa());
         Assert.assertNull(userVoMock.getUser2faProvider());
+    }
+
+    @Test(expected = PermissionDeniedException.class)
+    public void testDisableUserTwoFactorAuthenticationForAdminByDomainAdmin() {
+        Long userId = 1L;
+        long accountId = 2L;
+        Long callerId = 100L;
+
+        UserVO userVO = Mockito.mock(UserVO.class);
+        Account caller = Mockito.mock(Account.class);
+        Mockito.when(caller.getType()).thenReturn(Account.Type.DOMAIN_ADMIN);
+        Mockito.when(caller.getId()).thenReturn(callerId);
+        Account owner = Mockito.mock(Account.class);
+        Mockito.when(owner.getType()).thenReturn(Account.Type.ADMIN);
+        Mockito.doReturn(caller).when(accountManagerImpl).getCurrentCallingAccount();
+
+        Mockito.when(userDaoMock.findById(userId)).thenReturn(userVO);
+        Mockito.when(userVO.getAccountId()).thenReturn(accountId);
+        Mockito.doReturn(owner).when(accountManagerImpl).getAccount(accountId);
+
+        accountManagerImpl.disableTwoFactorAuthentication(userId, caller, owner);
     }
 
     @Test(expected = CloudRuntimeException.class)
@@ -1193,6 +1226,7 @@ public class AccountManagerImplTest extends AccountManagentImplTestBase {
     @Test
     public void testEnable2FAcode() {
         SetupUserTwoFactorAuthenticationCmd cmd = Mockito.mock(SetupUserTwoFactorAuthenticationCmd.class);
+        Mockito.when(cmd.getUserId()).thenReturn(null);
         Mockito.when(cmd.getProvider()).thenReturn("staticpin");
 
         AccountVO accountMock = Mockito.mock(AccountVO.class);
@@ -1583,5 +1617,229 @@ public class AccountManagerImplTest extends AccountManagentImplTestBase {
         Mockito.lenient().doThrow(PermissionDeniedException.class).when(accountManagerImpl).checkRoleEscalation(callingAccount, accountMock);
 
         accountManagerImpl.checkCallerApiPermissionsForUserOrAccountOperations(accountMock);
+    }
+
+    // --- Tests for checkRoleEscalation ---
+
+    private void setPrivateField(Object target, String fieldName, Object value) throws Exception {
+        Class<?> clazz = target.getClass();
+        while (clazz != null) {
+            try {
+                java.lang.reflect.Field field = clazz.getDeclaredField(fieldName);
+                field.setAccessible(true);
+                field.set(target, value);
+                return;
+            } catch (NoSuchFieldException e) {
+                clazz = clazz.getSuperclass();
+            }
+        }
+        throw new NoSuchFieldException(fieldName);
+    }
+
+    @Test
+    public void testCheckRoleEscalationSamePermissionsShouldPass() throws Exception {
+        APIChecker checker = Mockito.mock(APIChecker.class);
+        List<String> apis = Arrays.asList("api1", "api2", "api3");
+        Mockito.when(checker.isEnabled()).thenReturn(true);
+
+        Account caller = Mockito.mock(Account.class);
+        Account requested = Mockito.mock(Account.class);
+
+        accountManagerImpl.setApiAccessCheckers(Arrays.asList(checker));
+        setPrivateField(accountManagerImpl, "apiNameList", new ArrayList<>(apis));
+
+        accountManagerImpl.checkRoleEscalation(caller, requested);
+    }
+
+    @Test
+    public void testCheckRoleEscalationCallerHasMorePermissionsShouldPass() throws Exception {
+        List<String> allApis = Arrays.asList("api1", "api2", "api3");
+        List<String> requestedApis = Arrays.asList("api1", "api2");
+
+        APIAclChecker checker = Mockito.mock(APIAclChecker.class);
+        Mockito.when(checker.isEnabled()).thenReturn(true);
+
+        Account caller = Mockito.mock(Account.class);
+        Account requested = Mockito.mock(Account.class);
+
+        Mockito.when(checker.getApisAllowedToAccount(Mockito.eq(requested), Mockito.anyList())).thenReturn(requestedApis);
+        Mockito.when(checker.getApisAllowedToAccount(Mockito.eq(caller), Mockito.anyList())).thenReturn(allApis);
+
+        accountManagerImpl.setApiAccessCheckers(Arrays.asList(checker));
+        setPrivateField(accountManagerImpl, "apiNameList", new ArrayList<>(allApis));
+
+        accountManagerImpl.checkRoleEscalation(caller, requested);
+    }
+
+    @Test(expected = PermissionDeniedException.class)
+    public void testCheckRoleEscalationRequestedHasMorePermissionsShouldThrow() throws Exception {
+        List<String> allApis = Arrays.asList("api1", "api2", "api3");
+        List<String> requestedApis = Arrays.asList("api1", "api2", "api3");
+        List<String> callerApis = Arrays.asList("api1");
+
+        APIAclChecker checker = Mockito.mock(APIAclChecker.class);
+        Mockito.when(checker.isEnabled()).thenReturn(true);
+
+        Account caller = Mockito.mock(Account.class);
+        Account requested = Mockito.mock(Account.class);
+
+        Mockito.when(checker.getApisAllowedToAccount(Mockito.eq(requested), Mockito.anyList())).thenReturn(requestedApis);
+        Mockito.when(checker.getApisAllowedToAccount(Mockito.eq(caller), Mockito.anyList())).thenReturn(callerApis);
+
+        accountManagerImpl.setApiAccessCheckers(Arrays.asList(checker));
+        setPrivateField(accountManagerImpl, "apiNameList", new ArrayList<>(allApis));
+
+        accountManagerImpl.checkRoleEscalation(caller, requested);
+    }
+
+    @Test
+    public void testCheckRoleEscalationEmptyApiListShouldPass() throws Exception {
+        APIAclChecker checker = Mockito.mock(APIAclChecker.class);
+        Mockito.when(checker.isEnabled()).thenReturn(true);
+        Mockito.when(checker.getApisAllowedToAccount(Mockito.any(Account.class), Mockito.anyList())).thenReturn(Collections.emptyList());
+
+        Account caller = Mockito.mock(Account.class);
+        Account requested = Mockito.mock(Account.class);
+
+        accountManagerImpl.setApiAccessCheckers(Arrays.asList(checker));
+        setPrivateField(accountManagerImpl, "apiNameList", new ArrayList<>());
+
+        accountManagerImpl.checkRoleEscalation(caller, requested);
+    }
+
+    @Test
+    public void testCheckRoleEscalationMultipleCheckersAppliedSequentially() throws Exception {
+        List<String> allApis = Arrays.asList("api1", "api2", "api3");
+        List<String> afterChecker1 = Arrays.asList("api1", "api2");
+        List<String> afterChecker2 = Arrays.asList("api1");
+
+        APIAclChecker checker1 = Mockito.mock(APIAclChecker.class);
+        Mockito.when(checker1.isEnabled()).thenReturn(true);
+        APIAclChecker checker2 = Mockito.mock(APIAclChecker.class);
+        Mockito.when(checker2.isEnabled()).thenReturn(true);
+
+        Account caller = Mockito.mock(Account.class);
+        Account requested = Mockito.mock(Account.class);
+
+        // requested: checker1 filters to [api1, api2], checker2 further filters to [api1]
+        Mockito.when(checker1.getApisAllowedToAccount(Mockito.eq(requested), Mockito.eq(allApis))).thenReturn(afterChecker1);
+        Mockito.when(checker2.getApisAllowedToAccount(Mockito.eq(requested), Mockito.eq(afterChecker1))).thenReturn(afterChecker2);
+        // caller: same filtering, so no escalation
+        Mockito.when(checker1.getApisAllowedToAccount(Mockito.eq(caller), Mockito.eq(afterChecker2))).thenReturn(afterChecker2);
+        Mockito.when(checker2.getApisAllowedToAccount(Mockito.eq(caller), Mockito.eq(afterChecker2))).thenReturn(afterChecker2);
+
+        accountManagerImpl.setApiAccessCheckers(Arrays.asList(checker1, checker2));
+        setPrivateField(accountManagerImpl, "apiNameList", new ArrayList<>(allApis));
+
+        accountManagerImpl.checkRoleEscalation(caller, requested);
+    }
+
+    @Test
+    public void deleteUserAccountDoesNotExpungeAnInstanceStillOnItsHost() throws Exception {
+        AccountVO account = new AccountVO();
+        account.setId(42L);
+        DomainVO domain = new DomainVO();
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.when(vm.getId()).thenReturn(7L);
+        Mockito.when(vm.getState()).thenReturn(VirtualMachine.State.Running);
+        Mockito.when(_accountDao.findById(42L)).thenReturn(account);
+        Mockito.doNothing().when(accountManagerImpl).checkAccess(Mockito.any(Account.class), Mockito.isNull(), Mockito.anyBoolean(), Mockito.any(Account.class));
+        Mockito.when(_accountDao.remove(42L)).thenReturn(true);
+        Mockito.when(_userVmDao.listByAccountId(42L)).thenReturn(Arrays.asList(vm));
+        Mockito.when(_vmMgr.destroyVm(7L, false)).thenThrow(new CloudRuntimeException("host is Disconnected"));
+        Mockito.doReturn(true).when(accountManagerImpl).isStillOnItsHost(7L);
+        Mockito.lenient().when(_domainMgr.getDomain(Mockito.anyLong())).thenReturn(domain);
+        Mockito.lenient().when(securityChecker.checkAccess(Mockito.any(Account.class), Mockito.any(Domain.class))).thenReturn(true);
+        Mockito.doNothing().when(accountManagerImpl).verifyCallerPrivilegeForUserOrAccountOperations((Account) any());
+
+        Assert.assertTrue(accountManagerImpl.deleteUserAccount(42L));
+
+        Mockito.verify(_vmMgr, Mockito.never()).expunge(vm);
+        // the rest of the account is left alone while the instance may still be running
+        Mockito.verify(_volumeDao, Mockito.never()).findDetachedByAccount(42L);
+        Mockito.verify(_configMgr, Mockito.never()).releaseAccountSpecificVirtualRanges(account);
+        Mockito.verify(accountManagerImpl, Mockito.never()).deleteWebhooksForAccount(42L);
+        Mockito.verify(_accountDao, Mockito.atLeastOnce()).markForCleanup(Mockito.eq(42L));
+    }
+
+    @Test
+    public void isStillOnItsHostOnlyForAnInstanceWithAHostThatIsNotStopped() {
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.when(_userVmDao.findById(7L)).thenReturn(vm);
+        Mockito.when(vm.getHostId()).thenReturn(3L);
+        for (VirtualMachine.State state : VirtualMachine.State.values()) {
+            Mockito.when(vm.getState()).thenReturn(state);
+            boolean stopped = state == VirtualMachine.State.Stopped || state == VirtualMachine.State.Destroyed
+                    || state == VirtualMachine.State.Expunging || state == VirtualMachine.State.Error;
+            Assert.assertEquals(state.toString(), !stopped, accountManagerImpl.isStillOnItsHost(7L));
+        }
+        Mockito.when(vm.getHostId()).thenReturn(null);
+        Assert.assertFalse(accountManagerImpl.isStillOnItsHost(7L));
+        Mockito.when(_userVmDao.findById(7L)).thenReturn(null);
+        Assert.assertFalse(accountManagerImpl.isStillOnItsHost(7L));
+    }
+
+    @Test
+    public void testIsRootAdminAccountReturnsFalseForNullAccount() {
+        Assert.assertFalse(accountManagerImpl.isRootAdmin((Account) null));
+        Mockito.verifyNoInteractions(securityChecker);
+    }
+
+    @Test
+    public void testIsRootAdminAccountReturnsTrueWhenACheckerGrantsAccess() throws Exception {
+        Account account = Mockito.mock(Account.class);
+        Mockito.when(securityChecker.checkAccess(account, null, null, "SystemCapability")).thenReturn(true);
+
+        Assert.assertTrue(accountManagerImpl.isRootAdmin(account));
+    }
+
+    @Test
+    public void testIsRootAdminAccountReturnsFalseWhenNoCheckerGrantsAccess() throws Exception {
+        Account account = Mockito.mock(Account.class);
+        Mockito.when(securityChecker.checkAccess(account, null, null, "SystemCapability")).thenReturn(false);
+
+        Assert.assertFalse(accountManagerImpl.isRootAdmin(account));
+    }
+
+    @Test
+    public void testIsRootAdminAccountReturnsFalseWhenCheckerThrowsPermissionDenied() throws Exception {
+        Account account = Mockito.mock(Account.class);
+        Mockito.when(securityChecker.checkAccess(account, null, null, "SystemCapability"))
+                .thenThrow(new PermissionDeniedException("denied"));
+
+        Assert.assertFalse(accountManagerImpl.isRootAdmin(account));
+    }
+
+    @Test
+    public void testIsRootAdminAccountStopsAtFirstGrantingChecker() throws Exception {
+        Account account = Mockito.mock(Account.class);
+        SecurityChecker secondChecker = Mockito.mock(SecurityChecker.class);
+        Mockito.when(securityChecker.checkAccess(account, null, null, "SystemCapability")).thenReturn(true);
+        accountManagerImpl.setSecurityCheckers(Arrays.asList(securityChecker, secondChecker));
+
+        Assert.assertTrue(accountManagerImpl.isRootAdmin(account));
+        Mockito.verifyNoInteractions(secondChecker);
+    }
+
+    @Test
+    public void testIsRootAdminLongReturnsFalseForNullAccountId() {
+        Assert.assertFalse(accountManagerImpl.isRootAdmin((Long) null));
+        Mockito.verifyNoInteractions(_accountDao);
+    }
+
+    @Test
+    public void testIsRootAdminLongReturnsFalseWhenAccountNotFound() {
+        Mockito.when(_accountDao.findById(99L)).thenReturn(null);
+
+        Assert.assertFalse(accountManagerImpl.isRootAdmin(99L));
+    }
+
+    @Test
+    public void testIsRootAdminLongDelegatesToAccountOverload() throws Exception {
+        AccountVO account = Mockito.mock(AccountVO.class);
+        Mockito.when(_accountDao.findById(1L)).thenReturn(account);
+        Mockito.when(securityChecker.checkAccess(account, null, null, "SystemCapability")).thenReturn(true);
+
+        Assert.assertTrue(accountManagerImpl.isRootAdmin(1L));
     }
 }

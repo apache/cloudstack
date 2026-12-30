@@ -18,6 +18,7 @@
 package com.cloud.resource;
 
 import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.StartupCommand;
 import com.cloud.agent.api.GetVncPortAnswer;
 import com.cloud.agent.api.GetVncPortCommand;
 import com.cloud.capacity.dao.CapacityDao;
@@ -210,8 +211,10 @@ public class ResourceManagerImplTest {
         actionEventUtilsMocked = Mockito.mockStatic(ActionEventUtils.class);
         BDDMockito.given(ActionEventUtils.onCompletedActionEvent(anyLong(), anyLong(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyLong()))
                 .willReturn(1L);
+        when(getVncPortAnswerVm1.getResult()).thenReturn(true);
         when(getVncPortAnswerVm1.getAddress()).thenReturn(vm1VncAddress);
         when(getVncPortAnswerVm1.getPort()).thenReturn(vm1VncPort);
+        when(getVncPortAnswerVm2.getResult()).thenReturn(true);
         when(getVncPortAnswerVm2.getAddress()).thenReturn(vm2VncAddress);
         when(getVncPortAnswerVm2.getPort()).thenReturn(vm2VncPort);
         getVncPortCommandMockedConstruction = Mockito.mockConstruction(GetVncPortCommand.class, (mock,context) -> {
@@ -226,7 +229,7 @@ public class ResourceManagerImplTest {
         BDDMockito.given(SSHCmdHelper.acquireAuthorizedConnection(eq(hostPrivateIp), eq(22),
                 eq(hostUsername), eq(hostPassword), eq(hostPrivateKey))).willReturn(sshConnection);
         BDDMockito.given(SSHCmdHelper.sshExecuteCmdOneShot(eq(sshConnection),
-                eq("service cloudstack-agent restart"))).
+                eq("sudo service cloudstack-agent restart"))).
                 willReturn(new SSHCmdHelper.SSHCmdResult(0,"",""));
 
         overrideDefaultConfigValue(ResourceManager.KvmSshToAgentEnabled, "_defaultValue", "true");
@@ -243,6 +246,27 @@ public class ResourceManagerImplTest {
         actionEventUtilsMocked.close();
         getVncPortCommandMockedConstruction.close();
         closeable.close();
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testCheckForDuplicateHostThrowsWhenIpAlreadyExists() {
+        when(hostDao.findByIp("10.0.0.10")).thenReturn(host);
+        resourceManager.checkForDuplicateHost("http://10.0.0.10");
+    }
+
+    @Test
+    public void testCheckForDuplicateHostAllowsUniqueHost() {
+        when(hostDao.findByIp("10.0.0.30")).thenReturn(null);
+        resourceManager.checkForDuplicateHost("http://10.0.0.30");
+        verify(hostDao, times(1)).findByIp("10.0.0.30");
+    }
+
+    @Test
+    public void testCheckForDuplicateHostIgnoresNonRoutingHost() {
+        when(host.getType()).thenReturn(Host.Type.SecondaryStorage);
+        when(hostDao.findByIp("10.0.0.20")).thenReturn(host);
+        resourceManager.checkForDuplicateHost("nfs://10.0.0.20/export/secondary");
+        verify(hostDao, times(1)).findByIp("10.0.0.20");
     }
 
     @Test
@@ -362,6 +386,74 @@ public class ResourceManagerImplTest {
         resourceManager.getHostCredentials(host);
     }
 
+    private HostVO mockExistingRoutingHost(long dcId, Long podId, Long clusterId) {
+        HostVO existing = Mockito.mock(HostVO.class);
+        when(existing.getType()).thenReturn(Host.Type.Routing);
+        when(existing.getDataCenterId()).thenReturn(dcId);
+        when(existing.getPodId()).thenReturn(podId);
+        when(existing.getClusterId()).thenReturn(clusterId);
+        when(existing.getUuid()).thenReturn("host-uuid");
+        return existing;
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateExistingHostLocationImmutableRejectsZoneChange() {
+        HostVO existing = mockExistingRoutingHost(1L, 10L, 100L);
+        StartupCommand startup = Mockito.mock(StartupCommand.class);
+        when(startup.getPrivateIpAddress()).thenReturn("10.10.10.10");
+        resourceManager.validateExistingHostLocationImmutable(existing, false, 2L, 10L, 100L, startup);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateExistingHostLocationImmutableRejectsPodChange() {
+        HostVO existing = mockExistingRoutingHost(1L, 10L, 100L);
+        StartupCommand startup = Mockito.mock(StartupCommand.class);
+        when(startup.getPrivateIpAddress()).thenReturn("10.10.10.10");
+        resourceManager.validateExistingHostLocationImmutable(existing, false, 1L, 11L, 100L, startup);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateExistingHostLocationImmutableRejectsClusterChange() {
+        HostVO existing = mockExistingRoutingHost(1L, 10L, 100L);
+        StartupCommand startup = Mockito.mock(StartupCommand.class);
+        when(startup.getPrivateIpAddress()).thenReturn("10.10.10.10");
+        resourceManager.validateExistingHostLocationImmutable(existing, false, 1L, 10L, 101L, startup);
+    }
+
+    @Test
+    public void testValidateExistingHostLocationImmutableAllowsSameTupleReconnect() {
+        HostVO existing = mockExistingRoutingHost(1L, 10L, 100L);
+        resourceManager.validateExistingHostLocationImmutable(existing, false, 1L, 10L, 100L, null);
+    }
+
+    @Test
+    public void testValidateExistingHostLocationImmutableAllowsNewHost() {
+        HostVO existing = mockExistingRoutingHost(2L, 20L, 200L);
+        resourceManager.validateExistingHostLocationImmutable(existing, true, 1L, 10L, 100L, null);
+    }
+
+    @Test
+    public void testValidateExistingHostLocationImmutableSkipsNonRoutingHost() {
+        HostVO existing = Mockito.mock(HostVO.class);
+        when(existing.getType()).thenReturn(Host.Type.SecondaryStorageVM);
+        resourceManager.validateExistingHostLocationImmutable(existing, false, 1L, 10L, 100L, null);
+    }
+
+    @Test
+    public void testValidateExistingHostLocationImmutableSkipsPartialLocationRow() {
+        HostVO existing = Mockito.mock(HostVO.class);
+        when(existing.getType()).thenReturn(Host.Type.Routing);
+        when(existing.getDataCenterId()).thenReturn(1L);
+        when(existing.getPodId()).thenReturn(null);
+        when(existing.getClusterId()).thenReturn(null);
+        resourceManager.validateExistingHostLocationImmutable(existing, false, 2L, 10L, 100L, null);
+    }
+
+    @Test
+    public void testValidateExistingHostLocationImmutableSkipsNullExistingHost() {
+        resourceManager.validateExistingHostLocationImmutable(null, false, 2L, 10L, 100L, null);
+    }
+
     @Test
     public void testGetHostCredentials() {
         Ternary<String, String, String> credentials = resourceManager.getHostCredentials(host);
@@ -381,8 +473,14 @@ public class ResourceManagerImplTest {
     @Test(expected = CloudRuntimeException.class)
     public void testConnectAndRestartAgentOnHostCannotRestart() throws Exception {
         BDDMockito.given(SSHCmdHelper.sshExecuteCmdOneShot(eq(sshConnection),
-                eq("service cloudstack-agent restart"))).willThrow(new SshException("exception"));
+                eq("sudo service cloudstack-agent restart"))).willThrow(new SshException("exception"));
         resourceManager.connectAndRestartAgentOnHost(host, hostUsername, hostPassword, hostPrivateKey);
+    }
+
+    @Test
+    public void testGetAgentRestartCommand() {
+        Assert.assertEquals("service cloudstack-agent restart", resourceManager.getAgentRestartCommand("root"));
+        Assert.assertEquals("sudo service cloudstack-agent restart", resourceManager.getAgentRestartCommand("cloudstack"));
     }
 
     @Test
@@ -1035,11 +1133,30 @@ public class ResourceManagerImplTest {
         Assert.assertTrue("Host1 should be included as it matches the storage access group.", hostsToConnect.contains(host1));
         Assert.assertFalse("Host2 should not be included as it does not match any storage access group.", hostsToConnect.contains(host2));
 
+        Mockito.doReturn(Arrays.asList(1L, 2L)).when(hostDao).listIdsForUpByZoneAndHypervisor(1L, Hypervisor.HypervisorType.KVM);
+        List<Long> hostIdsToConnect = resourceManager.getEligibleUpHostIdsInZoneForStorageConnection(dataStore, 1L, Hypervisor.HypervisorType.KVM);
+
+        Assert.assertEquals("Only one host should match the storage access groups.", Collections.singletonList(1L), hostIdsToConnect);
+
         hostsToConnect = resourceManager.getEligibleUpAndEnabledHostsInZoneForStorageConnection(dataStore, 1L, Hypervisor.HypervisorType.KVM);
 
         Assert.assertEquals("Only one host should match the storage access groups.", 1, hostsToConnect.size());
         Assert.assertTrue("Host1 should be included as it matches the storage access group.", hostsToConnect.contains(host1));
         Assert.assertFalse("Host2 should not be included as it does not match any storage access group.", hostsToConnect.contains(host2));
+    }
+
+    @Test
+    public void testEligibleHostIdsInZoneWithoutStorageAccessGroupsSkipsHostLookups() {
+        DataStore dataStore = Mockito.mock(DataStore.class);
+        Mockito.when(dataStore.getId()).thenReturn(1L);
+        List<Long> allHostIds = Arrays.asList(1L, 2L);
+        Mockito.doReturn(allHostIds).when(hostDao).listIdsForUpByZoneAndHypervisor(1L, Hypervisor.HypervisorType.KVM);
+        Mockito.doReturn(new ArrayList<String>()).when(storagePoolAccessGroupMapDao).getStorageAccessGroups(1L);
+
+        List<Long> hostIds = resourceManager.getEligibleUpHostIdsInZoneForStorageConnection(dataStore, 1L, Hypervisor.HypervisorType.KVM);
+
+        Assert.assertEquals(allHostIds, hostIds);
+        Mockito.verify(storageManager, Mockito.never()).getStorageAccessGroups(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyLong());
     }
 
     @Test

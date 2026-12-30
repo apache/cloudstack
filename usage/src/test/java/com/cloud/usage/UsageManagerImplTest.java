@@ -17,9 +17,11 @@
 package com.cloud.usage;
 
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 
 import com.cloud.event.dao.UsageEventDetailsDao;
+import com.cloud.usage.dao.UsageBackupDao;
 import com.cloud.usage.dao.UsageVMSnapshotDao;
 import org.junit.Before;
 import org.junit.Test;
@@ -30,6 +32,7 @@ import org.mockito.Mockito;
 import org.mockito.Spy;
 
 import com.cloud.event.EventTypes;
+import com.cloud.event.UsageEventDetailsVO;
 import com.cloud.event.UsageEventVO;
 import com.cloud.usage.dao.UsageVPNUserDao;
 import com.cloud.user.AccountVO;
@@ -57,6 +60,9 @@ public class UsageManagerImplTest {
 
     @Mock
     private AccountDao accountDaoMock;
+
+    @Mock
+    private UsageBackupDao usageBackupDaoMock;
 
     @Mock
     private UsageVPNUserVO vpnUserMock;
@@ -213,6 +219,27 @@ public class UsageManagerImplTest {
     }
 
     @Test
+    public void deleteUsageVMSnapshotOnlyClosesTheDeletedSnapshotTest() {
+        long vmSnapshotId = 5L;
+        long volumeId = 7L;
+        UsageEventDetailsVO detail = Mockito.mock(UsageEventDetailsVO.class);
+        Mockito.doReturn(String.valueOf(vmSnapshotId)).when(detail).getValue();
+        Mockito.doReturn(detail).when(usageEventDetailsDao).findDetail(Mockito.anyLong(), Mockito.eq(UsageEventVO.DynamicParameters.vmSnapshotId.name()));
+        Mockito.doReturn(volumeId).when(usageEventVOMock).getTemplateId();
+
+        List<UsageVMSnapshotVO> vmSnapshotsMock = new ArrayList<UsageVMSnapshotVO>();
+        vmSnapshotsMock.add(vmSnapshotMock);
+        Mockito.doReturn(vmSnapshotsMock).when(usageManagerImpl).findUsageVMSnapshots(Mockito.anyLong(), Mockito.anyLong(), Mockito.anyLong(), Mockito.anyLong(),
+                Mockito.eq(volumeId), Mockito.eq(vmSnapshotId));
+        Mockito.doNothing().when(usageVMSnapshotDaoMock).update(Mockito.any(UsageVMSnapshotVO.class));
+
+        usageManagerImpl.deleteUsageVMSnapshot(usageEventVOMock);
+
+        Mockito.verify(usageManagerImpl, Mockito.never()).findUsageVMSnapshots(Mockito.anyLong(), Mockito.anyLong(), Mockito.anyLong(), Mockito.anyLong(), Mockito.any());
+        Mockito.verify(usageVMSnapshotDaoMock, Mockito.times(1)).update(vmSnapshotMock);
+    }
+
+    @Test
     public void handleVMSnapshotEventTestCreateVMSnapshot() {
         Mockito.when(usageEventVOMock.getType()).thenReturn(EventTypes.EVENT_VM_SNAPSHOT_CREATE);
         Mockito.doNothing().when(this.usageManagerImpl).createUsageVMSnapshot(usageEventVOMock);
@@ -242,5 +269,47 @@ public class UsageManagerImplTest {
 
         Mockito.verify(usageManagerImpl, Mockito.never()).createUsageVpnUser(usageEventVOMock,accountMock);
         Mockito.verify(usageManagerImpl, Mockito.never()).deleteUsageVpnUser(usageEventVOMock, accountMock);
+    }
+
+    private void mockBackupEvent(String type) {
+        Mockito.when(usageEventVOMock.getType()).thenReturn(type);
+        Mockito.when(usageEventVOMock.getResourceId()).thenReturn(10L);
+        Mockito.when(usageEventVOMock.getZoneId()).thenReturn(1L);
+        Mockito.when(usageEventVOMock.getAccountId()).thenReturn(accountMockId);
+        Mockito.when(usageEventVOMock.getOfferingId()).thenReturn(20L);
+    }
+
+    @Test
+    public void createBackupEventTestAssignCreatesUsage() {
+        mockBackupEvent(EventTypes.EVENT_VM_BACKUP_OFFERING_ASSIGN);
+        Mockito.when(usageEventVOMock.getCreateDate()).thenReturn(new Date());
+        Mockito.when(usageBackupDaoMock.listActiveUsage(10L, 20L)).thenReturn(new ArrayList<>());
+
+        usageManagerImpl.createBackupEvent(usageEventVOMock);
+
+        Mockito.verify(usageBackupDaoMock).persist(Mockito.any(UsageBackupVO.class));
+    }
+
+    @Test
+    public void createBackupEventTestAssignSkipsWhenUsageIsActive() {
+        mockBackupEvent(EventTypes.EVENT_VM_BACKUP_OFFERING_ASSIGN);
+        Mockito.when(usageBackupDaoMock.listActiveUsage(10L, 20L)).thenReturn(List.of(Mockito.mock(UsageBackupVO.class)));
+
+        usageManagerImpl.createBackupEvent(usageEventVOMock);
+
+        Mockito.verify(usageBackupDaoMock, Mockito.never()).persist(Mockito.any(UsageBackupVO.class));
+    }
+
+    @Test
+    public void createBackupEventTestMetricPassesEventDate() {
+        Date eventDate = new Date();
+        mockBackupEvent(EventTypes.EVENT_VM_BACKUP_USAGE_METRIC);
+        Mockito.when(usageEventVOMock.getCreateDate()).thenReturn(eventDate);
+        Mockito.when(usageEventVOMock.getSize()).thenReturn(100L);
+        Mockito.when(usageEventVOMock.getVirtualSize()).thenReturn(1000L);
+
+        usageManagerImpl.createBackupEvent(usageEventVOMock);
+
+        Mockito.verify(usageBackupDaoMock).updateMetrics(10L, 20L, 100L, 1000L, eventDate);
     }
 }
