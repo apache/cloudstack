@@ -17,31 +17,52 @@
 package com.cloud.network;
 
 import java.lang.reflect.Method;
+import java.sql.Connection;
 import java.util.Collections;
 
+import org.apache.cloudstack.context.CallContext;
+import org.apache.cloudstack.framework.messagebus.MessageBus;
+import org.apache.cloudstack.framework.messagebus.PublishScope;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InjectMocks;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import com.cloud.dc.DataCenter;
 import com.cloud.dc.Vlan.VlanType;
 import com.cloud.exception.InsufficientAddressCapacityException;
 import com.cloud.network.IpAddress.State;
 import com.cloud.network.addr.PublicIp;
 import com.cloud.network.dao.IPAddressDao;
 import com.cloud.network.dao.IPAddressVO;
+import com.cloud.network.dao.NetrisProviderDao;
+import com.cloud.network.dao.NsxProviderDao;
 import com.cloud.user.Account;
+import com.cloud.user.AccountVO;
+import com.cloud.user.User;
+import com.cloud.user.dao.AccountDao;
+import com.cloud.utils.db.TransactionLegacy;
+import com.cloud.utils.exception.CloudRuntimeException;
 
 @RunWith(MockitoJUnitRunner.class)
 public class IpAddressManagerImplTest {
 
     @Mock
     IPAddressDao ipAddressDao;
+    @Mock
+    AccountDao accountDao;
+    @Mock
+    NetrisProviderDao netrisProviderDao;
+    @Mock
+    NsxProviderDao nsxProviderDao;
+    @Mock
+    MessageBus messageBus;
 
     @Spy
     @InjectMocks
@@ -57,6 +78,50 @@ public class IpAddressManagerImplTest {
 
     private IPAddressVO invoke(IPAddressVO candidate) throws Exception {
         return (IPAddressVO) assignIpAddressWithLock.invoke(ipAddressManager, candidate);
+    }
+
+    @Test
+    public void testBusyIpLockRollsBackAndOnlyPublishesOnSuccessfulRetry() throws Exception {
+        AccountVO owner = Mockito.mock(AccountVO.class);
+        User user = Mockito.mock(User.class);
+        DataCenter zone = Mockito.mock(DataCenter.class);
+        Mockito.when(owner.getId()).thenReturn(2L);
+        Mockito.when(zone.getId()).thenReturn(1L);
+        Mockito.when(accountDao.acquireInLockTable(2L)).thenReturn(owner);
+        IPAddressVO candidate = Mockito.mock(IPAddressVO.class);
+        Mockito.when(candidate.getId()).thenReturn(30L);
+        PublicIp ip = new PublicIp(candidate, null, 1L);
+        Mockito.doReturn(ip).when(ipAddressManager).fetchNewPublicIp(1L, null, null, owner, VlanType.VirtualNetwork,
+                null, false, false, null, null, false, null, null, false);
+        Mockito.when(ipAddressDao.acquireInLockTable(30L, 0)).thenReturn(null, candidate);
+
+        // Use the real transaction boundary with a JDBC connection that records commits and rollbacks.
+        Connection connection = Mockito.mock(Connection.class);
+        Mockito.when(connection.isValid(Mockito.anyInt())).thenReturn(true);
+        CallContext.register(user, owner);
+        try (TransactionLegacy txn = TransactionLegacy.open("allocate-ip-and-lock")) {
+            short databaseId = txn.getDatabaseId();
+            txn.transitToUserManagedConnection(connection);
+            try {
+                InOrder order = Mockito.inOrder(ipAddressDao, connection, messageBus);
+                Assert.assertThrows(CloudRuntimeException.class, () -> ipAddressManager.allocateIpAndLock(owner, owner, user, zone));
+                order.verify(ipAddressDao).acquireInLockTable(30L, 0);
+                order.verify(connection).rollback();
+                Mockito.verify(connection, Mockito.never()).commit();
+                Mockito.verifyNoInteractions(messageBus);
+
+                Assert.assertSame(candidate, ipAddressManager.allocateIpAndLock(owner, owner, user, zone));
+                order.verify(ipAddressDao).acquireInLockTable(30L, 0);
+                order.verify(connection).commit();
+                order.verify(messageBus).publish(Mockito.any(), Mockito.eq(IpAddressManager.MESSAGE_ASSIGN_IPADDR_EVENT),
+                        Mockito.eq(PublishScope.LOCAL), Mockito.same(candidate));
+                Mockito.verify(ipAddressDao, Mockito.never()).releaseFromLockTable(30L);
+            } finally {
+                txn.transitToAutoManagedConnection(databaseId);
+            }
+        } finally {
+            CallContext.unregister();
+        }
     }
 
     @Test

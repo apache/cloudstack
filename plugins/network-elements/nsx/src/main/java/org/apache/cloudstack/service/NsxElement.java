@@ -1222,19 +1222,14 @@ public class NsxElement extends AdapterBase implements  DhcpServiceProvider, Dns
     private IPAddressVO allocateVpnGatewayIp(Vpc vpc) {
         Account owner = accountMgr.getAccount(vpc.getAccountId());
         DataCenterVO zone = dataCenterDao.findById(vpc.getZoneId());
-        IpAddress allocatedIp = null;
-        IPAddressVO lockedIp = null;
+        IPAddressVO allocatedIp = null;
         boolean ownsAllocation = false;
         try {
-            allocatedIp = ipAddressManager.allocateIp(owner, false, CallContext.current().getCallingAccount(),
-                    CallContext.current().getCallingUser(), zone, null, null);
-            lockedIp = ipAddressDao.acquireInLockTable(allocatedIp.getId());
-            if (lockedIp == null) {
-                throw new CloudRuntimeException("Unable to lock newly allocated VPN gateway IP " + allocatedIp.getId());
-            }
-            if (!Objects.equals(lockedIp.getAllocatedToAccountId(), vpc.getAccountId())
-                    || lockedIp.getState() != IpAddress.State.Allocating
-                    || lockedIp.getVpcId() != null || lockedIp.getAssociatedWithNetworkId() != null) {
+            allocatedIp = ipAddressManager.allocateIpAndLock(owner, CallContext.current().getCallingAccount(),
+                    CallContext.current().getCallingUser(), zone);
+            if (!Objects.equals(allocatedIp.getAllocatedToAccountId(), vpc.getAccountId())
+                    || allocatedIp.getState() != IpAddress.State.Allocating
+                    || allocatedIp.getVpcId() != null || allocatedIp.getAssociatedWithNetworkId() != null) {
                 throw new CloudRuntimeException("The newly allocated VPN gateway IP changed before it could be reserved");
             }
             ownsAllocation = true;
@@ -1275,7 +1270,7 @@ public class NsxElement extends AdapterBase implements  DhcpServiceProvider, Dns
             throw new CloudRuntimeException(String.format("Failed to acquire an IP for the VPN gateway of VPC %s: %s",
                     vpc.getName(), e.getMessage()), e);
         } finally {
-            if (lockedIp != null) {
+            if (allocatedIp != null) {
                 ipAddressDao.releaseFromLockTable(allocatedIp.getId());
             }
         }

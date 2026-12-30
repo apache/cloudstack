@@ -876,7 +876,7 @@ public class NsxElementTest {
         when(ip.getVpcId()).thenAnswer(invocation -> associated.get() ? vpcVO.getId() : null);
         when(ip.getState()).thenAnswer(invocation -> associated.get() ? IpAddress.State.Allocated : IpAddress.State.Allocating);
         when(ip.readyToUse()).thenAnswer(invocation -> associated.get());
-        when(ipAddressManager.allocateIp(any(), anyBoolean(), any(), any(), any(), any(), any())).thenReturn(ip);
+        when(ipAddressManager.allocateIpAndLock(any(), any(), any(), any())).thenReturn(ip);
         when(vpcService.associateIPToVpc(id, vpcVO.getId())).thenAnswer(invocation -> {
             associated.set(true);
             return ip;
@@ -1088,8 +1088,8 @@ public class NsxElementTest {
 
             IpAddress result = nsxElement.acquireVpnGatewayIp(vpcVO, null);
             assertEquals(ipAddressVO, result);
-            org.mockito.InOrder order = Mockito.inOrder(ipAddressDao, vpcService, userIpAddressDetailsDao, nsxService);
-            order.verify(ipAddressDao).acquireInLockTable(30L);
+            org.mockito.InOrder order = Mockito.inOrder(ipAddressManager, ipAddressDao, vpcService, userIpAddressDetailsDao, nsxService);
+            order.verify(ipAddressManager).allocateIpAndLock(eq(account), any(), any(), eq(dataCenterVO));
             order.verify(vpcService).associateIPToVpc(30L, 9L);
             order.verify(userIpAddressDetailsDao).addDetail(30L, "nsxVpnGatewayIp", "true", false);
             order.verify(ipAddressDao).releaseFromLockTable(30L);
@@ -1142,7 +1142,7 @@ public class NsxElementTest {
 
             assertEquals(retainedIp, result);
             verify(nsxService).createVpnGateway(vpcVO, "10.1.13.32", true);
-            verify(ipAddressManager, never()).allocateIp(any(), anyBoolean(), any(), any(), any(), any(), any());
+            verify(ipAddressManager, never()).allocateIpAndLock(any(), any(), any(), any());
             verify(vpcService, never()).associateIPToVpc(anyLong(), anyLong());
         } finally {
             CallContext.unregister();
@@ -1175,7 +1175,7 @@ public class NsxElementTest {
             Assert.assertThrows(CloudRuntimeException.class, () -> nsxElement.acquireVpnGatewayIp(vpcVO, null));
 
             verify(apiClient).isVpnServicePresent(anyString());
-            verify(ipAddressManager, never()).allocateIp(any(), anyBoolean(), any(), any(), any(), any(), any());
+            verify(ipAddressManager, never()).allocateIpAndLock(any(), any(), any(), any());
             verify(ipAddressManager, never()).disassociatePublicIpAddress(any(), anyLong(), any());
             verify(userIpAddressDetailsDao, never()).removeDetail(anyLong(), anyString());
             verify(userIpAddressDetailsDao, never()).addDetail(anyLong(), anyString(), anyString(), anyBoolean());
