@@ -25,7 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
-import org.eclipse.jetty.websocket.api.RemoteEndpoint;
+import org.eclipse.jetty.websocket.api.Callback;
 import org.eclipse.jetty.websocket.api.Session;
 import org.junit.Assert;
 import org.junit.Test;
@@ -50,8 +50,7 @@ public class ConsoleProxyNoVncClientTest {
     @Test
     public void authenticateVNCServerThroughNioSocketExpectsNoVncReplyBeforeSendingTheMessage() throws Exception {
         Session session = Mockito.mock(Session.class);
-        RemoteEndpoint remote = Mockito.mock(RemoteEndpoint.class);
-        Mockito.when(session.getRemote()).thenReturn(remote);
+        completeSendBinary(session);
         NoVncClient client = Mockito.mock(NoVncClient.class);
         Mockito.when(client.handshakeProtocolVersion()).thenReturn(ByteBuffer.wrap("RFB 003.008\n".getBytes(StandardCharsets.US_ASCII)));
         Mockito.when(client.handshakeSecurityType()).thenReturn(RfbConstants.NO_AUTH);
@@ -65,14 +64,14 @@ public class ConsoleProxyNoVncClientTest {
         viewer.authenticateVNCServerThroughNioSocket();
 
         // A reply flagged after the message is sent can arrive first and be lost
-        InOrder inOrder = Mockito.inOrder(client, remote);
+        InOrder inOrder = Mockito.inOrder(client, session);
         inOrder.verify(client).processSecurityResultMsg();
         inOrder.verify(client).setWaitForNoVnc(true);
-        inOrder.verify(remote).sendBytes(Mockito.argThat(msg -> msg.remaining() == 4));
+        inOrder.verify(session).sendBinary(Mockito.argThat(msg -> msg.remaining() == 4), Mockito.any(Callback.class));
         inOrder.verify(client).waitForNoVNCReply();
         inOrder.verify(client).readServerInit();
         inOrder.verify(client).setWaitForNoVnc(true);
-        inOrder.verify(remote).sendBytes(Mockito.argThat(msg -> msg.remaining() > 24));
+        inOrder.verify(session).sendBinary(Mockito.argThat(msg -> msg.remaining() > 24), Mockito.any(Callback.class));
         inOrder.verify(client).waitForNoVNCReply();
     }
 
@@ -95,13 +94,12 @@ public class ConsoleProxyNoVncClientTest {
     public void closingTheViewerWhileWaitingForNoVncStopsTheWorker() throws Exception {
         try (ServerSocket vncServer = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             Session session = Mockito.mock(Session.class);
-            RemoteEndpoint remote = Mockito.mock(RemoteEndpoint.class);
-            Mockito.when(session.getRemote()).thenReturn(remote);
             CountDownLatch versionSentToNoVnc = new CountDownLatch(1);
             Mockito.doAnswer(invocation -> {
                 versionSentToNoVnc.countDown();
+                invocation.<Callback>getArgument(1).succeed();
                 return null;
-            }).when(remote).sendBytes(Mockito.any(ByteBuffer.class));
+            }).when(session).sendBinary(Mockito.any(ByteBuffer.class), Mockito.any(Callback.class));
 
             ConsoleProxyNoVncClient viewer = new ConsoleProxyNoVncClient(session);
             viewer.initClient(createClientParam(vncServer));
@@ -120,6 +118,14 @@ public class ConsoleProxyNoVncClientTest {
                 Assert.assertEquals(-1, vncConnection.getInputStream().read());
             }
         }
+    }
+
+    // the sends of the viewer wait for the callback of the websocket session
+    private static void completeSendBinary(Session session) {
+        Mockito.doAnswer(invocation -> {
+            invocation.<Callback>getArgument(1).succeed();
+            return null;
+        }).when(session).sendBinary(Mockito.any(ByteBuffer.class), Mockito.any(Callback.class));
     }
 
     private static ConsoleProxyClientParam createClientParam(ServerSocket vncServer) {
