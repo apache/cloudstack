@@ -48,6 +48,7 @@ import com.cloud.utils.exception.CloudRuntimeException;
 
 public interface KubernetesClusterService extends PluggableService, Configurable {
     static final String MIN_KUBERNETES_VERSION_HA_SUPPORT = "1.16.0";
+    static final String MIN_KUBERNETES_VERSION_KUBEADM_CONFIG_V1BETA4 = "1.31.0";
     static final int MIN_KUBERNETES_CLUSTER_NODE_CPU = 2;
     static final int MIN_KUBERNETES_CLUSTER_NODE_RAM_SIZE = 2048;
     static final String KUBEADMIN_ACCOUNT_NAME = "kubeadmin";
