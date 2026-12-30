@@ -26,6 +26,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import com.cloud.cpu.CPU;
 import com.cloud.offering.DiskOffering;
@@ -340,6 +341,10 @@ public class LibvirtVMDef {
 
         public void setMachineType(String machine) {
             _machine = machine;
+        }
+
+        public String getMachineType() {
+            return _machine;
         }
 
         public void setLoader(String loader) {
@@ -725,6 +730,7 @@ public class LibvirtVMDef {
     public static class DevicesDef {
         private String _emulator;
         private GuestDef.GuestType _guestType;
+        private int pcieRootPorts;
         private final Map<String, List<?>> devices = new HashMap<String, List<?>>();
 
         public boolean addDevice(Object device) {
@@ -746,6 +752,18 @@ public class LibvirtVMDef {
 
         public void setGuestType(GuestDef.GuestType guestType) {
             _guestType = guestType;
+        }
+
+        /**
+         * Number of pcie-root-port controllers to declare for an x86 PCI Express (q35) guest; 0 declares none and
+         * leaves the PCIe topology entirely to libvirt. Not used for aarch64 and s390x, which keep their own layout.
+         */
+        public void setPcieRootPorts(int pcieRootPorts) {
+            this.pcieRootPorts = Math.max(pcieRootPorts, 0);
+        }
+
+        public int getPcieRootPorts() {
+            return pcieRootPorts;
         }
 
         @Override
@@ -779,6 +797,13 @@ public class LibvirtVMDef {
                   devicesBuilder.append("<controller type='pci' model='pcie-root-port'/>\n");
                 }
                 devicesBuilder.append("<controller type='pci' model='pcie-to-pci-bridge'/>\n");
+            } else if (pcieRootPorts > 0) {
+                // Append these controllers after the devices and leave index and address unset
+                // so libvirt can preserve existing PCI addresses while adding ports for hot-plug.
+                devicesBuilder.append("<controller type='pci' model='pcie-root'/>\n");
+                for (int i = 0; i < pcieRootPorts; i++) {
+                    devicesBuilder.append("<controller type='pci' model='pcie-root-port'/>\n");
+                }
             }
 
             devicesBuilder.append("</devices>\n");
@@ -850,7 +875,7 @@ public class LibvirtVMDef {
         }
 
         public enum DiskType {
-            FILE("file"), BLOCK("block"), DIRECTROY("dir"), NETWORK("network");
+            FILE("file"), BLOCK("block"), DIRECTORY("dir"), NETWORK("network");
             String _diskType;
 
             DiskType(String type) {
@@ -2061,12 +2086,22 @@ public class LibvirtVMDef {
     }
 
     public static class CpuModeDef {
+        /**
+         * CPU model names as QEMU and libvirt define them, such as Nehalem, EPYC-Rome-v2 or x86-64-v2.
+         * The model reaches the domain XML from a VM detail, so anything else is rejected.
+         */
+        private static final Pattern CPU_MODEL_NAME = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._+-]*$");
+
         private String _mode;
         private String _model;
         private List<String> _features;
         private int _coresPerSocket = -1;
         private int _threadsPerCore = -1;
         private int _sockets = -1;
+
+        public static boolean isValidModelName(String model) {
+            return model != null && CPU_MODEL_NAME.matcher(model).matches();
+        }
 
         public void setMode(String mode) {
             _mode = mode;
@@ -2078,7 +2113,14 @@ public class LibvirtVMDef {
             }
         }
 
+        /**
+         * Sets the CPU model for the custom mode. A name that is not a plain QEMU model name is ignored.
+         */
         public void setModel(String model) {
+            if (model != null && !isValidModelName(model)) {
+                LOGGER.warn("Ignoring CPU model '{}' because it is not a valid model name", model);
+                return;
+            }
             _model = model;
         }
 
@@ -2157,18 +2199,57 @@ public class LibvirtVMDef {
     }
 
     public static class VideoDef {
-        private String _videoModel;
+        /**
+         * Video model types accepted by libvirt. The model name reaches the domain XML
+         * from a VM detail, so only values from this list are ever emitted.
+         */
+        public enum VideoModel {
+            VGA("vga"), CIRRUS("cirrus"), VMVGA("vmvga"), XEN("xen"), VBOX("vbox"), QXL("qxl"), VIRTIO("virtio"), GOP("gop"), BOCHS("bochs"), RAMFB("ramfb"), NONE("none");
+
+            private final String model;
+
+            VideoModel(String model) {
+                this.model = model;
+            }
+
+            @Override
+            public String toString() {
+                return model;
+            }
+
+            /**
+             * Returns the matching model, ignoring case, or null when the value is blank or unknown.
+             */
+            public static VideoModel fromString(String model) {
+                if (StringUtils.isBlank(model)) {
+                    return null;
+                }
+                String trimmed = model.trim();
+                for (VideoModel videoModel : values()) {
+                    if (videoModel.model.equalsIgnoreCase(trimmed)) {
+                        return videoModel;
+                    }
+                }
+                return null;
+            }
+        }
+
+        private VideoModel _videoModel;
         private int _videoRam;
 
-        public VideoDef(String videoModel, int videoRam) {
+        public VideoDef(VideoModel videoModel, int videoRam) {
             _videoModel = videoModel;
             _videoRam = videoRam;
+        }
+
+        public VideoModel getVideoModel() {
+            return _videoModel;
         }
 
         @Override
         public String toString() {
             StringBuilder videoBuilder = new StringBuilder();
-            if (_videoModel != null && !_videoModel.isEmpty()){
+            if (_videoModel != null) {
                 videoBuilder.append("<video>\n");
                 if (_videoRam != 0) {
                     videoBuilder.append("<model type='" + _videoModel + "' vram='" + _videoRam + "'/>\n");

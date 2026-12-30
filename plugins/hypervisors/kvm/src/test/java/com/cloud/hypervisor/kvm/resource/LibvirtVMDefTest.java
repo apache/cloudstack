@@ -277,6 +277,37 @@ public class LibvirtVMDefTest extends TestCase {
     }
 
     @Test
+    public void testCpuModeDefIgnoresInvalidModelName() {
+        LibvirtVMDef.CpuModeDef cpuModeDef = new LibvirtVMDef.CpuModeDef();
+        cpuModeDef.setMode("custom");
+        cpuModeDef.setModel("Nehalem</model></cpu><devices><disk type='file'/></devices><cpu><model>x");
+
+        assertEquals("<cpu></cpu>", cpuModeDef.toString());
+        assertTrue(LibvirtVMDef.CpuModeDef.isValidModelName("EPYC-Rome-v2"));
+        assertTrue(LibvirtVMDef.CpuModeDef.isValidModelName("x86-64-v2"));
+        assertTrue(LibvirtVMDef.CpuModeDef.isValidModelName("Skylake-Client-noTSX-IBRS"));
+        assertFalse(LibvirtVMDef.CpuModeDef.isValidModelName(""));
+        assertFalse(LibvirtVMDef.CpuModeDef.isValidModelName("-Nehalem"));
+        assertFalse(LibvirtVMDef.CpuModeDef.isValidModelName("Nehalem Broadwell"));
+        assertFalse(LibvirtVMDef.CpuModeDef.isValidModelName("Nehalem<"));
+    }
+
+    @Test
+    public void testVideoDefOnlyEmitsKnownModels() {
+        assertEquals(LibvirtVMDef.VideoDef.VideoModel.VIRTIO, LibvirtVMDef.VideoDef.VideoModel.fromString("VirtIO"));
+        assertEquals(LibvirtVMDef.VideoDef.VideoModel.QXL, LibvirtVMDef.VideoDef.VideoModel.fromString(" qxl "));
+        assertNull(LibvirtVMDef.VideoDef.VideoModel.fromString(null));
+        assertNull(LibvirtVMDef.VideoDef.VideoModel.fromString(""));
+        assertNull(LibvirtVMDef.VideoDef.VideoModel.fromString("virtio'/></video><disk type='file'/><video><model type='virtio"));
+
+        assertEquals("", new LibvirtVMDef.VideoDef(null, 65536).toString());
+        assertEquals("<video>\n<model type='virtio' vram='65536'/>\n</video>\n",
+                new LibvirtVMDef.VideoDef(LibvirtVMDef.VideoDef.VideoModel.VIRTIO, 65536).toString());
+        assertEquals("<video>\n<model type='vga'/>\n</video>\n",
+                new LibvirtVMDef.VideoDef(LibvirtVMDef.VideoDef.VideoModel.VGA, 0).toString());
+    }
+
+    @Test
     public void testCpuModeDefCpuFeatures() {
         LibvirtVMDef.CpuModeDef cpuModeDef = new LibvirtVMDef.CpuModeDef();
         cpuModeDef.setMode("custom");
@@ -704,6 +735,73 @@ public class LibvirtVMDefTest extends TestCase {
         assertEquals("<tpm model='tpm-tis'>\n" +
                 "<backend type='emulator' version='2.0'/>\n" +
                 "</tpm>\n", tpmDef.toString());
+    }
+
+    private static int countOccurrences(String text, String token) {
+        return StringUtils.countMatches(text, token);
+    }
+
+    @Test
+    public void testDevicesDefWithoutPcieRootPortsHasNoPciControllers() {
+        LibvirtVMDef.DevicesDef devicesDef = new LibvirtVMDef.DevicesDef();
+        devicesDef.setEmulatorPath("/usr/libexec/qemu-kvm");
+        devicesDef.addDevice(new MemBalloonDef());
+
+        String xml = devicesDef.toString();
+        assertEquals(0, devicesDef.getPcieRootPorts());
+        assertFalse(xml.contains("type='pci'"));
+    }
+
+    @Test
+    public void testDevicesDefPcieRootPortsAreAppendedAfterTheDevices() {
+        LibvirtVMDef.DevicesDef devicesDef = new LibvirtVMDef.DevicesDef();
+        devicesDef.setEmulatorPath("/usr/libexec/qemu-kvm");
+        DiskDef disk = new DiskDef();
+        disk.defFileBasedDisk("/var/lib/libvirt/images/disk.qcow2", 0, DiskDef.DiskBus.VIRTIO, DiskDef.DiskFmtType.QCOW2);
+        devicesDef.addDevice(disk);
+        devicesDef.addDevice(new MemBalloonDef());
+        devicesDef.setPcieRootPorts(4);
+
+        String xml = devicesDef.toString();
+        String expectedTail = "<controller type='pci' model='pcie-root'/>\n"
+                + StringUtils.repeat("<controller type='pci' model='pcie-root-port'/>\n", 4)
+                + "</devices>\n";
+        assertTrue(xml.endsWith(expectedTail));
+        assertEquals(1, countOccurrences(xml, "model='pcie-root'"));
+        assertEquals(4, countOccurrences(xml, "model='pcie-root-port'"));
+        assertFalse(xml.contains("pcie-to-pci-bridge"));
+        assertTrue(xml.indexOf("<disk") < xml.indexOf("model='pcie-root'"));
+        assertTrue(xml.indexOf("<memballoon") < xml.indexOf("model='pcie-root'"));
+    }
+
+    @Test
+    public void testDevicesDefNegativePcieRootPortsMeansNone() {
+        LibvirtVMDef.DevicesDef devicesDef = new LibvirtVMDef.DevicesDef();
+        devicesDef.setEmulatorPath("/usr/libexec/qemu-kvm");
+        devicesDef.setPcieRootPorts(-3);
+
+        assertEquals(0, devicesDef.getPcieRootPorts());
+        assertFalse(devicesDef.toString().contains("type='pci'"));
+    }
+
+    @Test
+    public void testDevicesDefAarch64AndS390xLayoutIsUnchanged() {
+        for (String emulator : new String[] {"/usr/bin/qemu-system-aarch64", "/usr/bin/qemu-system-s390x"}) {
+            for (int requested : new int[] {0, 8, 64}) {
+                LibvirtVMDef.DevicesDef devicesDef = new LibvirtVMDef.DevicesDef();
+                devicesDef.setEmulatorPath(emulator);
+                devicesDef.setPcieRootPorts(requested);
+
+                String xml = devicesDef.toString();
+                String expectedTail = "<controller type='pci' model='pcie-root'/>\n"
+                        + StringUtils.repeat("<controller type='pci' model='pcie-root-port'/>\n", 32)
+                        + "<controller type='pci' model='pcie-to-pci-bridge'/>\n"
+                        + "</devices>\n";
+                assertTrue(xml.endsWith(expectedTail));
+                assertEquals(1, countOccurrences(xml, "model='pcie-root'"));
+                assertEquals(32, countOccurrences(xml, "model='pcie-root-port'"));
+            }
+        }
     }
 
     @Test

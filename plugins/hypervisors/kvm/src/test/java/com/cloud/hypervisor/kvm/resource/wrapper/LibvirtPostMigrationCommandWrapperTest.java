@@ -98,6 +98,7 @@ public class LibvirtPostMigrationCommandWrapperTest {
         when(virtualMachineTO.getNics()).thenReturn(new NicTO[]{vlanNic});
 
         LibvirtVMDef.InterfaceDef liveInterface = Mockito.mock(LibvirtVMDef.InterfaceDef.class);
+        when(liveInterface.isLinkStateUp()).thenReturn(true);
         VifDriver vifDriver = Mockito.mock(VifDriver.class);
         when(libvirtComputingResource.getInterface(connect, VM_NAME, vlanNic.getMac())).thenReturn(liveInterface);
         when(libvirtComputingResource.getVifDriver(vlanNic.getType(), vlanNic.getName())).thenReturn(vifDriver);

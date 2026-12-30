@@ -50,6 +50,7 @@ import com.cloud.hypervisor.kvm.resource.LibvirtGpuDef;
 import com.cloud.hypervisor.kvm.resource.LibvirtXMLParser;
 import com.cloud.resource.CommandWrapper;
 import com.cloud.resource.ResourceWrapper;
+import com.cloud.storage.StoragePoolInformation;
 import com.cloud.storage.Storage;
 import com.cloud.utils.Ternary;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -116,9 +117,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
         final Map<String, Boolean> vlanToPersistenceMap = command.getVlanToPersistenceMap();
         final String destinationUri = createMigrationURI(command.getDestinationIp(), libvirtComputingResource);
         final List<MigrateDiskInfo> migrateDiskInfoList = command.getMigrateDiskInfoList();
-        if (logger.isDebugEnabled()) {
-            logger.debug(String.format("Trying to migrate VM [%s] to destination host: [%s].", vmName, destinationUri));
-        }
+        logger.debug("Trying to migrate VM [{}] to destination host: {}.", vmName, destinationUri);
 
         String result = null;
         Command.State commandState = null;
@@ -141,9 +140,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
             conn = libvirtUtilitiesHelper.getConnectionByVmName(vmName);
             ifaces = libvirtComputingResource.getInterfaces(conn, vmName);
             disks = libvirtComputingResource.getDisks(conn, vmName);
-            if (logger.isDebugEnabled()) {
-                logger.debug(String.format("Found domain with name [%s]. Starting VM migration to host [%s].", vmName, destinationUri));
-            }
+            logger.debug("Found domain with name {}. Starting VM migration to host {}.", vmName, destinationUri);
             to = command.getVirtualMachine();
 
             dm = conn.domainLookupByName(vmName);
@@ -171,7 +168,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
             final String target = command.getDestinationIp();
             xmlDesc = dm.getXMLDesc(xmlFlag);
             if (logger.isDebugEnabled()) {
-                logger.debug("VM {} with XML configuration {} will be migrated to host {}.", vmName, maskSensitiveInfoInXML(xmlDesc), target);
+                logger.debug("VM [{}] will be migrated to host {} with the following XML configuration retrieved with flag [{}]: {}.", vmName, target, xmlFlag, maskSensitiveInfoInXML(xmlDesc));
             }
 
             // Limit the VNC password in case the length is greater than 8 characters
@@ -183,7 +180,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
             String oldIsoVolumePath = getOldVolumePath(disks, vmName);
             String newIsoVolumePath = getNewVolumePathIfDatastoreHasChanged(libvirtComputingResource, conn, to);
             if (newIsoVolumePath != null && !newIsoVolumePath.equals(oldIsoVolumePath)) {
-                logger.debug(String.format("Editing mount path of ISO from %s to %s", oldIsoVolumePath, newIsoVolumePath));
+                logger.debug("Editing mount path of ISO from {} to {}.", oldIsoVolumePath, newIsoVolumePath);
                 xmlDesc = replaceDiskSourceFile(xmlDesc, newIsoVolumePath, vmName);
                 if (logger.isDebugEnabled()) {
                     logger.debug("Replaced disk mount point {} with {} in Instance {} XML configuration. New XML configuration is {}.", oldIsoVolumePath, newIsoVolumePath, vmName, maskSensitiveInfoInXML(xmlDesc));
@@ -216,24 +213,20 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
             Set<String> migrateDiskLabels = null;
 
             if (migrateStorage) {
-                if (logger.isDebugEnabled()) {
-                    logger.debug("Changing VM {} volumes during migration to host: {}.", vmName, target);
-                }
+                logger.debug("Changing VM [{}] volumes during migration to host: {}.", vmName, target);
                 xmlDesc = replaceStorage(xmlDesc, mapMigrateStorage, migrateStorageManaged);
                 if (logger.isDebugEnabled()) {
-                    logger.debug("Changed VM {} XML configuration of used storage. New XML configuration is {}.", vmName, maskSensitiveInfoInXML(xmlDesc));
+                    logger.debug("Changed VM [{}] XML configuration of used storage. New XML configuration is {}.", vmName, maskSensitiveInfoInXML(xmlDesc));
                 }
                 migrateDiskLabels = getMigrateStorageDeviceLabels(disks, mapMigrateStorage);
             }
 
             Map<String, DpdkTO> dpdkPortsMapping = command.getDpdkInterfaceMapping();
             if (MapUtils.isNotEmpty(dpdkPortsMapping)) {
-                if (logger.isTraceEnabled()) {
-                    logger.trace("Changing VM {} DPDK interfaces during migration to host: {}.", vmName, target);
-                }
+                logger.trace("Changing VM [{}] DPDK interfaces during migration to host: {}.", vmName, target);
                 xmlDesc = replaceDpdkInterfaces(xmlDesc, dpdkPortsMapping);
                 if (logger.isDebugEnabled()) {
-                    logger.debug("Changed VM {} XML configuration of DPDK interfaces. New XML configuration is {}.", vmName, maskSensitiveInfoInXML(xmlDesc));
+                    logger.debug("Changed VM [{}] XML configuration of DPDK interfaces. New XML configuration is {}.", vmName, maskSensitiveInfoInXML(xmlDesc));
                 }
             }
 
@@ -287,14 +280,14 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                         final int setDowntime = dm.migrateSetMaxDowntime(migrateDowntime);
                         if (setDowntime == 0 ) {
                             isMigrateDowntimeSet = true;
-                            logger.debug("Set max downtime for migration of " + vmName + " to " + String.valueOf(migrateDowntime) + "ms");
+                            logger.debug("Set max downtime for migration of {} to {}ms.", vmName, migrateDowntime);
                         }
                     } catch (final LibvirtException e) {
-                        logger.debug("Failed to set max downtime for migration, perhaps migration completed? Error: " + e.getMessage());
+                        logger.debug("Failed to set max downtime for migration. It might happen if the migration has already completed.", e);
                     }
                 }
                 if (sleeptime % 1000 == 0) {
-                    logger.info("Waiting for migration of " + vmName + " to complete, waited " + sleeptime + "ms");
+                    logger.info("Waiting for migration of {} to complete, waited {}ms.", vmName, sleeptime);
                 }
 
                 // abort the vm migration if the job is executed more than vm.migrate.wait
@@ -302,15 +295,14 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                     DomainState state = null;
                     try {
                         state = dm.getInfo().state;
-                        logger.info("VM domain state when trying to abort migration : {}", state);
+                        logger.info("VM domain state when trying to abort migration: {}.", state);
                     } catch (final LibvirtException e) {
-                        logger.info("Couldn't get VM domain state after " + sleeptime + "ms: " + e.getMessage());
+                        logger.info("Could not get VM domain state after {}ms: {}", sleeptime, e.getMessage());
                     }
                     if (state != null && (state == DomainState.VIR_DOMAIN_RUNNING || state == DomainState.VIR_DOMAIN_PAUSED)) {
                         try {
                             DomainJobInfo job = dm.getJobInfo();
-                            logger.warn("Aborting migration of VM {} with domain job [{}] due to timeout after {} seconds. " +
-                                    "Job stats: data processed={} bytes, data remaining={} bytes", vmName, job, migrateWait, job.getDataProcessed(), job.getDataRemaining());
+                            logger.warn("Aborting migration of VM [{}] with domain job [{}] due to timeout after {} seconds. Job stats: data processed={} bytes, data remaining={} bytes.", vmName, job, migrateWait, job.getDataProcessed(), job.getDataRemaining());
                             dm.abortJob();
                             result = String.format("Migration of VM [%s] was cancelled by CloudStack due to time out after %d seconds.", vmName, migrateWait);
                             commandState = Command.State.FAILED;
@@ -318,7 +310,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                             logger.debug(result);
                             break;
                         } catch (final LibvirtException e) {
-                            logger.error(String.format("Failed to abort the VM migration job of VM [%s] due to: [%s].", vmName, e.getMessage()), e);
+                            logger.error("Failed to abort the VM migration job of VM [{}].", vmName, e);
                         }
                     }
                 }
@@ -328,29 +320,27 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                     DomainState state = null;
                     try {
                         state = dm.getInfo().state;
-                        logger.info("VM domain state when trying to pause VM for migration: {}", state);
+                        logger.info("VM domain state when trying to pause VM for migration: {}.", state);
                     } catch (final LibvirtException e) {
-                        logger.info("Couldn't get VM domain state after " + sleeptime + "ms: " + e.getMessage());
+                        logger.info("Could not get VM domain state after {}ms: {}", sleeptime, e.getMessage());
                     }
                     if (state != null && state == DomainState.VIR_DOMAIN_RUNNING) {
                         try {
-                            logger.info("Pausing VM " + vmName + " due to property vm.migrate.pauseafter setting to " + migratePauseAfter + "ms to complete migration");
+                            logger.info("Pausing VM [{}] due to property vm.migrate.pauseafter setting to {}ms to complete migration.", vmName, migratePauseAfter);
                             dm.suspend();
                         } catch (final LibvirtException e) {
                             // pause could be racy if it attempts to pause right when vm is finished, simply warn
-                            logger.info("Failed to pause vm " + vmName + " : " + e.getMessage());
+                            logger.warn("Failed to pause VM [{}]", vmName, e);
                         }
                     }
                 }
             }
-            logger.info(String.format("Migration thread of VM [%s] finished.", vmName));
+            logger.info("Migration thread of VM [{}] finished.", vmName);
 
             destDomain = migrateThread.get(AgentPropertiesFileHandler.getPropertyValue(AgentProperties.VM_MIGRATE_DOMAIN_RETRIEVE_TIMEOUT), TimeUnit.SECONDS);
 
             if (destDomain != null) {
-                if (logger.isDebugEnabled()) {
-                    logger.debug(String.format("Cleaning the disks of VM [%s] in the source pool after VM migration finished.", vmName));
-                }
+                logger.debug("Cleaning the disks of VM [{}] in the source pool after VM migration finished.", vmName);
                 resumeDomainIfPaused(destDomain, vmName);
 
                 // For cross-pool CLVM migration, skip deactivation so the source LV stays
@@ -365,21 +355,35 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
             }
 
         } catch (final LibvirtException e) {
-            logger.error(String.format("Can't migrate domain [%s] due to: [%s].", vmName, e.getMessage()), e);
+            if (libvirtComputingResource.wasRequestCancelled(command.getRequestSequence())) {
+                logger.info("Migration of VM {} cancelled on request (seq {}): {}", vmName, command.getRequestSequence(), e.getMessage());
+            } else {
+                logMigrationFailure(vmName, destinationUri, e);
+            }
             result = e.getMessage();
             if (result.startsWith("unable to connect to server") && result.endsWith("refused")) {
                 logger.debug("Migration failed as connection to destination [{}] was refused. Please check libvirt configuration compatibility and firewall rules on the source and destination hosts.", destinationUri);
                 result = String.format("Failed to migrate domain [%s].", vmName);
             }
+        } catch (final ExecutionException e) {
+            // the migration thread's libvirt failure; after an abort that is "operation aborted: migration out job: canceled by client"
+            final Throwable cause = e.getCause() != null ? e.getCause() : e;
+            if (libvirtComputingResource.wasRequestCancelled(command.getRequestSequence())) {
+                logger.info("Migration of VM {} cancelled on request (seq {}): {}", vmName, command.getRequestSequence(), cause.getMessage());
+            } else {
+                logger.error(String.format("Can't migrate domain [%s] due to: [%s].", vmName, cause.getMessage()), e);
+            }
+            if (result == null) {
+                result = "Exception during migrate: " + cause.getMessage();
+            }
         } catch (final InterruptedException
-            | ExecutionException
             | TimeoutException
             | IOException
             | ParserConfigurationException
             | SAXException
             | TransformerException
             | URISyntaxException e) {
-            logger.error(String.format("Can't migrate domain [%s] due to: [%s].", vmName, e.getMessage()), e);
+            logMigrationFailure(vmName, destinationUri, e);
             if (result == null) {
                 result = "Exception during migrate: " + e.getMessage();
             }
@@ -416,7 +420,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
         }
 
         if (result == null) {
-            logger.info("Post-migration cleanup for VM {}: ", vmName);
+            logger.info("Post-migration cleanup for VM [{}].", vmName);
             libvirtComputingResource.destroyNetworkRulesForVM(conn, vmName);
             for (final InterfaceDef iface : ifaces) {
                 String vlanId = libvirtComputingResource.getVlanIdFromBridgeName(iface.getBrName());
@@ -430,12 +434,20 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
             commandState = Command.State.COMPLETED;
             libvirtComputingResource.createOrUpdateLogFileForCommand(command, commandState);
         } else if (commandState == null) {
-            logger.error("Migration of VM {} failed with result: {}", vmName, result);
+            if (libvirtComputingResource.wasRequestCancelled(command.getRequestSequence())) {
+                logger.info("Migration of VM {} was cancelled (seq {}): {}", vmName, command.getRequestSequence(), result);
+            } else {
+                logger.error("Migration of VM [{}] failed with result: {}.", vmName, result);
+            }
             commandState = Command.State.FAILED;
             libvirtComputingResource.createOrUpdateLogFileForCommand(command, commandState);
         }
 
         return new MigrateAnswer(command, result == null, result, null);
+    }
+
+    private void logMigrationFailure(String vmName, String destinationUri, Exception exception) {
+        logger.error("Could not migrate domain [{}] to host [{}].", vmName, destinationUri, exception);
     }
 
     private DomainState getDestDomainState(Domain destDomain, String vmName) {
@@ -999,7 +1011,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                     graphElem = graphElem.replaceAll("passwd='([^\\s]+)'", "passwd='" + vncPassword + "'");
                 }
                 xmlDesc = xmlDesc.replaceAll(GRAPHICS_ELEM_START + CONTENTS_WILDCARD + GRAPHICS_ELEM_END, graphElem);
-                logger.debug("Replaced the VNC IP address {} with {} in VM {}.", maskSensitiveInfoInXML(originalGraphElem), maskSensitiveInfoInXML(graphElem), vmName);
+                logger.debug("Replaced the VNC IP address {} with {} in VM [{}].", maskSensitiveInfoInXML(originalGraphElem), maskSensitiveInfoInXML(graphElem), vmName);
             }
         }
         return xmlDesc;
@@ -1053,6 +1065,11 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
 
                             diskNodeAttribute.setTextContent(migrateDiskInfo.getDiskType().toString());
 
+                            boolean networkDestination = MigrateCommand.MigrateDiskInfo.DiskType.NETWORK.equals(migrateDiskInfo.getDiskType());
+                            if (networkDestination) {
+                                replaceDiskSourceWithRbd(doc, diskNode, migrateDiskInfo);
+                            }
+
                             NodeList diskChildNodes = diskNode.getChildNodes();
 
                             for (int z = 0; z < diskChildNodes.getLength(); z++) {
@@ -1068,7 +1085,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                                     Node driverNodeAttribute = driverNodeAttributes.getNamedItem("type");
 
                                     driverNodeAttribute.setTextContent(migrateDiskInfo.getDriverType().toString());
-                                } else if ("source".equals(diskChildNode.getNodeName())) {
+                                } else if (!networkDestination && "source".equals(diskChildNode.getNodeName())) {
                                     diskNode.removeChild(diskChildNode);
 
                                     Element newChildSourceNode = doc.createElement("source");
@@ -1076,7 +1093,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                                     newChildSourceNode.setAttribute(migrateDiskInfo.getSource().toString(), migrateDiskInfo.getSourceText());
 
                                     diskNode.appendChild(newChildSourceNode);
-                                } else if (migrateStorageManaged && "auth".equals(diskChildNode.getNodeName())) {
+                                } else if ((migrateStorageManaged || !networkDestination) && "auth".equals(diskChildNode.getNodeName())) {
                                     diskNode.removeChild(diskChildNode);
                                 } else if ("backingStore".equals(diskChildNode.getNodeName()) && migrateDiskInfo.getBackingStoreText() != null) {
                                     for (int b = 0; b < diskChildNode.getChildNodes().getLength(); b++) {
@@ -1088,7 +1105,19 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                                             diskChildNode.appendChild(newChildBackingElement);
                                         }
                                     }
-                                } else if ("encryption".equals(diskChildNode.getNodeName())) {
+                                } else if ("encryption".equals(diskChildNode.getNodeName()) && diskChildNode instanceof Element) {
+                                    // librbd encrypts an RBD image natively (LUKS2); a file or block pool is encrypted by
+                                    // qemu's own, generic LUKS (version 1) reader instead. Left at its source value, a
+                                    // volume migrating onto RBD keeps whichever of the two the source pool needed, and
+                                    // qemu's generic reader may not support every KDF a librbd-written LUKS2 header can use.
+                                    Element encryptionElement = (Element) diskChildNode;
+                                    if (Storage.StoragePoolType.RBD.equals(migrateDiskInfo.getDestPoolType())) {
+                                        encryptionElement.setAttribute("format", "luks2");
+                                        encryptionElement.setAttribute("engine", "librbd");
+                                    } else {
+                                        encryptionElement.setAttribute("format", "luks");
+                                        encryptionElement.removeAttribute("engine");
+                                    }
                                     for (int s = 0; s < diskChildNode.getChildNodes().getLength(); s++) {
                                         Node encryptionChild = diskChildNode.getChildNodes().item(s);
                                         if ("secret".equals(encryptionChild.getNodeName())) {
@@ -1108,6 +1137,48 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
         }
 
         return LibvirtXMLParser.getXml(doc);
+    }
+
+    /**
+     * Points the disk at an image on a Ceph RBD pool: the source is "pool/image" with the monitors of the destination pool,
+     * and the Ceph authentication of the source pool is replaced by the one of the destination pool (the secret is
+     * defined on the destination host, which is where the Instance will open the image).
+     */
+    protected void replaceDiskSourceWithRbd(Document doc, Node diskNode, MigrateCommand.MigrateDiskInfo migrateDiskInfo) {
+        List<Node> toRemove = new ArrayList<>();
+        NodeList diskChildNodes = diskNode.getChildNodes();
+        for (int i = 0; i < diskChildNodes.getLength(); i++) {
+            Node child = diskChildNodes.item(i);
+            // a backing chain of the source (a qcow2 volume cloned from a template) is flattened into the raw image
+            if ("source".equals(child.getNodeName()) || "auth".equals(child.getNodeName()) || "backingStore".equals(child.getNodeName())) {
+                toRemove.add(child);
+            }
+        }
+        toRemove.forEach(diskNode::removeChild);
+
+        StoragePoolInformation destPool = migrateDiskInfo.getDestPoolInformation();
+        Element sourceNode = doc.createElement("source");
+        sourceNode.setAttribute("protocol", "rbd");
+        sourceNode.setAttribute("name", migrateDiskInfo.getSourceText());
+        for (String monitorHost : StringUtils.split(destPool.getHost(), ',')) {
+            Element hostNode = doc.createElement("host");
+            hostNode.setAttribute("name", monitorHost.trim());
+            if (destPool.getPort() > 0) {
+                hostNode.setAttribute("port", String.valueOf(destPool.getPort()));
+            }
+            sourceNode.appendChild(hostNode);
+        }
+        diskNode.appendChild(sourceNode);
+
+        if (StringUtils.isNotBlank(destPool.getUserInfo())) {
+            Element authNode = doc.createElement("auth");
+            authNode.setAttribute("username", destPool.getUserInfo());
+            Element secretNode = doc.createElement("secret");
+            secretNode.setAttribute("type", "ceph");
+            secretNode.setAttribute("uuid", destPool.getName());
+            authNode.appendChild(secretNode);
+            diskNode.appendChild(authNode);
+        }
     }
 
     private  String getOldVolumePath(List<DiskDef> disks, String vmName) {
@@ -1384,7 +1455,11 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
         boolean destIsClvm = Storage.StoragePoolType.CLVM == migrateDiskInfo.getDestPoolType() ||
                 Storage.StoragePoolType.CLVM_NG == migrateDiskInfo.getDestPoolType();
 
+        // an RBD image is raw, whereas a volume on a file based pool is qcow2
+        boolean isRbdRelatedMigration = Storage.StoragePoolType.RBD == migrateDiskInfo.getSourcePoolType() ||
+                Storage.StoragePoolType.RBD == migrateDiskInfo.getDestPoolType();
+
         boolean isClvmRelatedMigration = sourceIsClvm || destIsClvm;
-        return migrateStorageManaged || isClvmRelatedMigration;
+        return migrateStorageManaged || isClvmRelatedMigration || isRbdRelatedMigration;
     }
 }

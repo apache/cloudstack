@@ -227,6 +227,27 @@ public class UsageManagerImplTest {
     }
 
     @Test
+    public void deleteUsageVMSnapshotOnlyClosesTheDeletedSnapshotTest() {
+        long vmSnapshotId = 5L;
+        long volumeId = 7L;
+        UsageEventDetailsVO detail = Mockito.mock(UsageEventDetailsVO.class);
+        Mockito.doReturn(String.valueOf(vmSnapshotId)).when(detail).getValue();
+        Mockito.doReturn(detail).when(usageEventDetailsDao).findDetail(Mockito.anyLong(), Mockito.eq(UsageEventVO.DynamicParameters.vmSnapshotId.name()));
+        Mockito.doReturn(volumeId).when(usageEventVOMock).getTemplateId();
+
+        List<UsageVMSnapshotVO> vmSnapshotsMock = new ArrayList<UsageVMSnapshotVO>();
+        vmSnapshotsMock.add(vmSnapshotMock);
+        Mockito.doReturn(vmSnapshotsMock).when(usageManagerImpl).findUsageVMSnapshots(Mockito.anyLong(), Mockito.anyLong(), Mockito.anyLong(), Mockito.anyLong(),
+                Mockito.eq(volumeId), Mockito.eq(vmSnapshotId));
+        Mockito.doNothing().when(usageVMSnapshotDaoMock).update(Mockito.any(UsageVMSnapshotVO.class));
+
+        usageManagerImpl.deleteUsageVMSnapshot(usageEventVOMock);
+
+        Mockito.verify(usageManagerImpl, Mockito.never()).findUsageVMSnapshots(Mockito.anyLong(), Mockito.anyLong(), Mockito.anyLong(), Mockito.anyLong(), Mockito.any());
+        Mockito.verify(usageVMSnapshotDaoMock, Mockito.times(1)).update(vmSnapshotMock);
+    }
+
+    @Test
     public void handleVMSnapshotEventTestCreateVMSnapshot() {
         Mockito.when(usageEventVOMock.getType()).thenReturn(EventTypes.EVENT_VM_SNAPSHOT_CREATE);
         Mockito.doNothing().when(this.usageManagerImpl).createUsageVMSnapshot(usageEventVOMock);

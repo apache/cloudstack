@@ -336,15 +336,6 @@ public class MockConfigurationManagerImpl extends ManagerBase implements Configu
     }
 
     /* (non-Javadoc)
-     * @see com.cloud.configuration.ConfigurationService#markDefaultZone(java.lang.String, long, long)
-     */
-    @Override
-    public Account markDefaultZone(String accountName, long domainId, long defaultZoneId) {
-        // TODO Auto-generated method stub
-        return null;
-    }
-
-    /* (non-Javadoc)
      * @see com.cloud.configuration.ConfigurationService#deleteVlanIpRange(org.apache.cloudstack.api.commands.DeleteVlanIpRangeCmd)
      */
     @Override
@@ -441,6 +432,12 @@ public class MockConfigurationManagerImpl extends ManagerBase implements Configu
      */
     @Override
     public Integer getServiceOfferingNetworkRate(long serviceOfferingId, Long dataCenterId) {
+        // TODO Auto-generated method stub
+        return null;
+    }
+
+    @Override
+    public Integer getVpcOfferingNetworkRate(long vpcOfferingId, Long dataCenterId) {
         // TODO Auto-generated method stub
         return null;
     }
@@ -570,7 +567,7 @@ public class MockConfigurationManagerImpl extends ManagerBase implements Configu
                                                    boolean conserveMode, Map<Service, Map<Capability, String>> serviceCapabilityMap, boolean specifyIpRanges, boolean isPersistent,
                                                    Map<NetworkOffering.Detail, String> details, boolean egressDefaultPolicy, Integer maxconn, boolean enableKeepAlive, Boolean forVpc,
                                                    Boolean forTungsten, boolean forNsx, boolean forNetris, NetworkOffering.NetworkMode networkMode, List<Long> domainIds, List<Long> zoneIds, boolean enableOffering, NetUtils.InternetProtocol internetProtocol,
-                                                   NetworkOffering.RoutingMode routingMode, boolean specifyAsNumber) {
+                                                   NetworkOffering.RoutingMode routingMode, boolean specifyAsNumber, Integer publicMultiqueueNumber, Integer privateMultiqueueNumber) {
         // TODO Auto-generated method stub
         return null;
     }

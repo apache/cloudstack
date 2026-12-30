@@ -24,6 +24,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -64,10 +65,12 @@ import com.cloud.network.Networks;
 import com.cloud.resource.ResourceManager;
 import com.cloud.storage.clvm.ClvmPoolManager;
 import org.apache.cloudstack.api.ApiConstants;
+import org.apache.cloudstack.ca.CAManager;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.engine.orchestration.service.VolumeOrchestrationService;
 import org.apache.cloudstack.engine.subsystem.api.storage.StoragePoolAllocator;
+import org.apache.cloudstack.framework.ca.Certificate;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
 import org.apache.cloudstack.framework.config.ConfigKey;
@@ -86,6 +89,7 @@ import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
+import org.junit.function.ThrowingRunnable;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -100,6 +104,9 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import com.cloud.agent.AgentManager;
 import com.cloud.agent.api.Command;
+import com.cloud.agent.api.CheckVirtualMachineCommand;
+import com.cloud.exception.OperationCancelledException;
+import com.cloud.agent.api.CheckVirtualMachineAnswer;
 import com.cloud.agent.api.PrepareExternalProvisioningAnswer;
 import com.cloud.agent.api.RebootCommand;
 import com.cloud.agent.api.StartCommand;
@@ -135,6 +142,7 @@ import com.cloud.exception.OperationTimedoutException;
 import com.cloud.host.DetailVO;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
+import com.cloud.host.Status;
 import com.cloud.host.dao.HostDao;
 import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
@@ -174,6 +182,7 @@ import com.cloud.utils.Pair;
 import com.cloud.utils.Ternary;
 import com.cloud.utils.db.EntityManager;
 import com.cloud.utils.exception.CloudRuntimeException;
+import com.cloud.utils.fsm.NoTransitionException;
 import com.cloud.utils.fsm.StateMachine2;
 import com.cloud.vm.VirtualMachine.State;
 import com.cloud.vm.dao.NicDao;
@@ -187,8 +196,13 @@ public class VirtualMachineManagerImplTest {
     @Spy
     @InjectMocks
     private VirtualMachineManagerImpl virtualMachineManagerImpl = new VirtualMachineManagerImpl();
+    private static final Map<String, String> SYSTEM_VM_ACCESS_DETAILS = Map.of(NetworkElementCommand.ROUTER_IP, "169.254.3.4");
     @Mock
     private AgentManager agentManagerMock;
+    @Mock
+    private CAManager caManagerMock;
+    @Mock
+    private Certificate certificateMock;
     @Mock
     private VMInstanceDao vmInstanceDaoMock;
     @Mock
@@ -989,7 +1003,6 @@ public class VirtualMachineManagerImplTest {
 
     private void prepareAndRunCheckIfNewOfferingStorageScopeMatchesStoragePool(boolean isRootOnLocal, boolean isOfferingUsingLocal) {
         Mockito.doReturn(isRootOnLocal).when(virtualMachineManagerImpl).isRootVolumeOnLocalStorage(anyLong());
-        Mockito.doReturn("vmInstanceMockedToString").when(vmInstanceMock).toString();
         Mockito.doReturn(isOfferingUsingLocal).when(diskOfferingMock).isUseLocalStorage();
         virtualMachineManagerImpl.checkIfNewOfferingStorageScopeMatchesStoragePool(vmInstanceMock, diskOfferingMock);
     }
@@ -1561,6 +1574,73 @@ public class VirtualMachineManagerImplTest {
         Assert.assertEquals(product, to.getMetadataProductName());
     }
 
+    private Host stubCertificateIssuing() throws Exception {
+        when(caManagerMock.issueCertificate(any(), any(), any(), any(), any())).thenReturn(certificateMock);
+        return mock(Host.class);
+    }
+
+    @Test
+    public void provisionSystemVmCertificateDeploysOnce() throws Exception {
+        Host vmHost = stubCertificateIssuing();
+        when(caManagerMock.deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS)).thenReturn(true);
+
+        virtualMachineManagerImpl.provisionSystemVmCertificate(vmInstanceMock, vmHost, SYSTEM_VM_ACCESS_DETAILS, SYSTEM_VM_ACCESS_DETAILS);
+
+        Mockito.verify(caManagerMock, times(1)).deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS);
+    }
+
+    @Test
+    public void provisionSystemVmCertificateRetriesFailedDeployment() throws Exception {
+        Host vmHost = stubCertificateIssuing();
+        when(caManagerMock.deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS)).thenReturn(false, true);
+
+        virtualMachineManagerImpl.provisionSystemVmCertificate(vmInstanceMock, vmHost, SYSTEM_VM_ACCESS_DETAILS, SYSTEM_VM_ACCESS_DETAILS);
+
+        Mockito.verify(caManagerMock, times(2)).issueCertificate(any(), any(), any(), any(), any());
+        Mockito.verify(caManagerMock, times(2)).deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS);
+    }
+
+    @Test
+    public void provisionSystemVmCertificateRetriesAfterException() throws Exception {
+        Host vmHost = stubCertificateIssuing();
+        when(caManagerMock.deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS))
+                .thenThrow(new AgentUnavailableException("agent not ready", 1L)).thenReturn(true);
+
+        virtualMachineManagerImpl.provisionSystemVmCertificate(vmInstanceMock, vmHost, SYSTEM_VM_ACCESS_DETAILS, SYSTEM_VM_ACCESS_DETAILS);
+
+        Mockito.verify(caManagerMock, times(2)).deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS);
+    }
+
+    @Test
+    public void provisionSystemVmCertificateRetriesAfterCertificateIssuingException() throws Exception {
+        Host vmHost = mock(Host.class);
+
+        when(caManagerMock.issueCertificate(any(), any(), any(), any(), any()))
+                .thenThrow(new RuntimeException("Certificate issuing failed"))
+                .thenReturn(certificateMock);
+
+        when(caManagerMock.deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS))
+                .thenReturn(true);
+
+        virtualMachineManagerImpl.provisionSystemVmCertificate(
+                vmInstanceMock, vmHost, SYSTEM_VM_ACCESS_DETAILS, SYSTEM_VM_ACCESS_DETAILS);
+
+        Mockito.verify(caManagerMock, times(2)).issueCertificate(any(), any(), any(), any(), any());
+        Mockito.verify(caManagerMock, times(1)).deployCertificate(
+                vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS);
+    }
+
+    @Test
+    public void provisionSystemVmCertificateFailsAfterThreeFailedDeployments() throws Exception {
+        Host vmHost = stubCertificateIssuing();
+        when(caManagerMock.deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS)).thenReturn(false);
+
+        Assert.assertThrows(CloudRuntimeException.class, () ->
+                virtualMachineManagerImpl.provisionSystemVmCertificate(vmInstanceMock, vmHost, SYSTEM_VM_ACCESS_DETAILS, SYSTEM_VM_ACCESS_DETAILS));
+
+        Mockito.verify(caManagerMock, times(3)).deployCertificate(vmHost, certificateMock, false, SYSTEM_VM_ACCESS_DETAILS);
+    }
+
     @Test
     public void recreateCheckpointsKvmOnVmAfterMigrationTestReturnIfNotKvm() {
         Mockito.doReturn(HypervisorType.VMware).when(vmInstanceMock).getHypervisorType();
@@ -1988,13 +2068,41 @@ public class VirtualMachineManagerImplTest {
 
 
     @Test
+    public void testMigrateRejectsExplicitDestinationInPausedCluster() {
+        Host destinationHost = mock(Host.class);
+        DeployDestination destination = mock(DeployDestination.class);
+        long destinationClusterId = clusterMockId + 1;
+        when(hostDaoMock.findById(hostMockId)).thenReturn(hostMock);
+        when(hostMock.getClusterId()).thenReturn(clusterMockId);
+        when(destination.getHost()).thenReturn(destinationHost);
+        when(destinationHost.getClusterId()).thenReturn(destinationClusterId);
+        when(_dpMgr.isClusterPausedForNewVmPlacements(destinationClusterId)).thenReturn(true);
+
+        CloudRuntimeException exception = assertThrows(CloudRuntimeException.class,
+                () -> virtualMachineManagerImpl.migrate(vmInstanceMock, hostMockId, destination));
+
+        assertEquals("Cluster " + destinationClusterId + " is temporarily paused for new VM placements.", exception.getMessage());
+    }
+
+    @Test
+    public void testMigrationWithinOneClusterDoesNotCheckPlacementPause() {
+        Host destinationHost = mock(Host.class);
+        when(hostMock.getClusterId()).thenReturn(clusterMockId);
+        when(destinationHost.getClusterId()).thenReturn(clusterMockId);
+
+        virtualMachineManagerImpl.checkIncomingMigrationPlacement(hostMock, destinationHost);
+
+        verify(_dpMgr, never()).isClusterPausedForNewVmPlacements(clusterMockId);
+    }
+
+    @Test
     public void testPersistDomainForKvmForStoppedVmNoHost() {
         when(vmInstanceMock.getState()).thenReturn(VirtualMachine.State.Stopped);
         VirtualMachineTO vmTO = new VirtualMachineTO() {};
         vmTO.setName(vmName);
         when(virtualMachineManagerImpl.findClusterAndHostIdForVm(vmInstanceMock, false)).thenReturn(new Pair<>(clusterMockId, null));
         CloudRuntimeException exception = assertThrows(CloudRuntimeException.class, () -> virtualMachineManagerImpl.persistDomainForKVM(vmInstanceMock, null));
-        assertEquals("No available host to persist domain XML for Instance: " + vmName, exception.getMessage());
+        assertEquals("vm.unmanage.kvm.no.host", exception.getMessageKey());
     }
 
     @Test
@@ -2004,7 +2112,7 @@ public class VirtualMachineManagerImplTest {
         UnmanageInstanceAnswer failureAnswer = new UnmanageInstanceAnswer(null, false, "failure");
         when(agentManagerMock.send(anyLong(), any(UnmanageInstanceCommand.class))).thenReturn(failureAnswer);
         CloudRuntimeException exception = assertThrows(CloudRuntimeException.class, () -> virtualMachineManagerImpl.persistDomainForKVM(vmInstanceMock, null));
-        assertEquals("Failed to persist domain XML for Instance: " + vmName + " on host ID: " + hostMockId, exception.getMessage());
+        assertEquals("vm.unmanage.kvm.persist.failed", exception.getMessageKey());
     }
 
     @Test
@@ -2013,7 +2121,7 @@ public class VirtualMachineManagerImplTest {
         when(vmInstanceMock.getHostId()).thenReturn(hostMockId);
         doThrow(new AgentUnavailableException("Agent down", hostMockId)).when(agentManagerMock).send(anyLong(), any(UnmanageInstanceCommand.class));
         CloudRuntimeException exception = assertThrows(CloudRuntimeException.class, () -> virtualMachineManagerImpl.persistDomainForKVM(vmInstanceMock, null));
-        assertEquals("Failed to send command to persist domain XML for Instance: " + vmName + " on host ID: " + hostMockId, exception.getMessage());
+        assertEquals("vm.unmanage.kvm.command.failed", exception.getMessageKey());
     }
 
     @Test(expected = ConcurrentOperationException.class)
@@ -2030,7 +2138,7 @@ public class VirtualMachineManagerImplTest {
         when(vmInstanceMock.getHostId()).thenReturn(hostMockId);
         doThrow(new OperationTimedoutException(null, hostMockId, 123L, 60, false)).when(agentManagerMock).send(anyLong(), any(UnmanageInstanceCommand.class));
         CloudRuntimeException exception = assertThrows(CloudRuntimeException.class, () -> virtualMachineManagerImpl.persistDomainForKVM(vmInstanceMock, null));
-        assertEquals("Failed to send command to persist domain XML for Instance: " + vmName + " on host ID: " + hostMockId, exception.getMessage());
+        assertEquals("vm.unmanage.kvm.command.failed", exception.getMessageKey());
     }
 
     @Test(expected = CloudRuntimeException.class)
@@ -2228,6 +2336,66 @@ public class VirtualMachineManagerImplTest {
                 verify(guru, times(1)).finalizeUnmanage(vmInstanceMock);
             }
         }
+    }
+
+
+    private NicVO mockNicInState(Nic.State state) {
+        NicVO nic = mock(NicVO.class);
+        when(nic.getState()).thenReturn(state);
+        return nic;
+    }
+
+    private void mockVmForNicReconciliation(VirtualMachine.Type type, State state, Nic.State... nicStates) {
+        when(vmInstanceDaoMock.findById(vmInstanceVoMockId)).thenReturn(vmInstanceMock);
+        Mockito.lenient().when(vmInstanceMock.getType()).thenReturn(type);
+        Mockito.lenient().when(vmInstanceMock.getState()).thenReturn(state);
+        Mockito.lenient().when(vmInstanceMock.getHostId()).thenReturn(hostMockId);
+        Mockito.lenient().when(vmInstanceMock.getDataCenterId()).thenReturn(zoneMockId);
+        List<NicVO> nics = new ArrayList<>();
+        for (Nic.State nicState : nicStates) {
+            nics.add(mockNicInState(nicState));
+        }
+        Mockito.lenient().when(_nicsDao.listByVmId(vmInstanceVoMockId)).thenReturn(nics);
+    }
+
+    @Test
+    public void reconcileNicsForRunningVmReReservesReleasedNicsOnTheVmHost() {
+        mockVmForNicReconciliation(VirtualMachine.Type.User, State.Running, Nic.State.Reserved, Nic.State.Allocated);
+
+        ReflectionTestUtils.invokeMethod(virtualMachineManagerImpl, "reconcileNicsForRunningVm", vmInstanceMock);
+
+        ArgumentCaptor<VirtualMachineProfile> profileCaptor = ArgumentCaptor.forClass(VirtualMachineProfile.class);
+        ArgumentCaptor<DeployDestination> destCaptor = ArgumentCaptor.forClass(DeployDestination.class);
+        verify(networkOrchestrationServiceMock).reconcileNicsForRunningVm(profileCaptor.capture(), destCaptor.capture(), any());
+        assertEquals(vmInstanceMock, profileCaptor.getValue().getVirtualMachine());
+        assertEquals(hostMock, destCaptor.getValue().getHost());
+    }
+
+    @Test
+    public void reconcileNicsForRunningVmSkipsVmWithoutReleasedNics() {
+        mockVmForNicReconciliation(VirtualMachine.Type.User, State.Running, Nic.State.Reserved);
+
+        ReflectionTestUtils.invokeMethod(virtualMachineManagerImpl, "reconcileNicsForRunningVm", vmInstanceMock);
+
+        verify(networkOrchestrationServiceMock, never()).reconcileNicsForRunningVm(any(), any(), any());
+    }
+
+    @Test
+    public void reconcileNicsForRunningVmSkipsSystemVms() {
+        mockVmForNicReconciliation(VirtualMachine.Type.DomainRouter, State.Running, Nic.State.Allocated);
+
+        ReflectionTestUtils.invokeMethod(virtualMachineManagerImpl, "reconcileNicsForRunningVm", vmInstanceMock);
+
+        verify(networkOrchestrationServiceMock, never()).reconcileNicsForRunningVm(any(), any(), any());
+    }
+
+    @Test
+    public void reconcileNicsForRunningVmSkipsVmThatDidNotReachRunning() {
+        mockVmForNicReconciliation(VirtualMachine.Type.User, State.Stopped, Nic.State.Allocated);
+
+        ReflectionTestUtils.invokeMethod(virtualMachineManagerImpl, "reconcileNicsForRunningVm", vmInstanceMock);
+
+        verify(networkOrchestrationServiceMock, never()).reconcileNicsForRunningVm(any(), any(), any());
     }
 
     @Test
@@ -2449,5 +2617,467 @@ public class VirtualMachineManagerImplTest {
     @Test
     public void orchestrateUpdateVmNicDoesNotBuildNicDetailsWhenDisabling() throws Exception {
         assertNull(updateVmNicAndCaptureCommand(false).getNic());
+    }
+
+    @Test
+    public void testEnsureInstanceIsStoppedOnLastKnownHost_skipsExternal() throws Exception {
+        when(vmInstanceMock.getHypervisorType()).thenReturn(HypervisorType.External);
+        virtualMachineManagerImpl.ensureInstanceIsStoppedOnLastKnownHost(vmInstanceMock);
+        verify(agentManagerMock, never()).send(anyLong(), any(StopCommand.class));
+    }
+
+    @Test
+    public void testEnsureInstanceIsStoppedOnLastKnownHost_noHostIdDoesNothing() throws Exception {
+        when(vmInstanceMock.getHypervisorType()).thenReturn(HypervisorType.KVM);
+        when(vmInstanceMock.getHostId()).thenReturn(null);
+        when(vmInstanceMock.getLastHostId()).thenReturn(null);
+        virtualMachineManagerImpl.ensureInstanceIsStoppedOnLastKnownHost(vmInstanceMock);
+        verify(agentManagerMock, never()).send(anyLong(), any(StopCommand.class));
+    }
+
+    @Test
+    public void testEnsureInstanceIsStoppedOnLastKnownHost_fallsBackToLastHostId() throws Exception {
+        StopCommand stopCommand = mock(StopCommand.class);
+        when(vmInstanceMock.getHypervisorType()).thenReturn(HypervisorType.KVM);
+        when(vmInstanceMock.getHostId()).thenReturn(null);
+        when(vmInstanceMock.getLastHostId()).thenReturn(7L);
+        doReturn(stopCommand).when(virtualMachineManagerImpl).buildStopCommand(any(), any(), eq(false));
+        com.cloud.agent.api.Answer answer = mock(com.cloud.agent.api.Answer.class);
+        when(answer.getResult()).thenReturn(true);
+        when(agentManagerMock.send(eq(7L), any(StopCommand.class))).thenReturn(answer);
+
+        virtualMachineManagerImpl.ensureInstanceIsStoppedOnLastKnownHost(vmInstanceMock);
+
+        verify(agentManagerMock, times(1)).send(eq(7L), any(StopCommand.class));
+    }
+
+    @Test
+    public void testEnsureInstanceIsStoppedOnLastKnownHost_agentUnavailableIsSwallowed() throws Exception {
+        StopCommand stopCommand = mock(StopCommand.class);
+        when(vmInstanceMock.getHypervisorType()).thenReturn(HypervisorType.KVM);
+        when(vmInstanceMock.getHostId()).thenReturn(7L);
+        doReturn(stopCommand).when(virtualMachineManagerImpl).buildStopCommand(any(), any(), eq(false));
+        when(agentManagerMock.send(anyLong(), any(StopCommand.class)))
+                .thenThrow(new AgentUnavailableException("down", 7L));
+
+        // must not propagate, expunge continues
+        virtualMachineManagerImpl.ensureInstanceIsStoppedOnLastKnownHost(vmInstanceMock);
+
+        verify(agentManagerMock, times(1)).send(anyLong(), any(StopCommand.class));
+    }
+
+    /**
+     * A missing report is weak evidence, so the stop must not be forced: sendStop() answers success for an
+     * unreachable host when forced, which would free the addresses of an instance that is still running.
+     */
+    @Test
+    public void testHandlePowerOffReport_missingReportUsesUnforcedStopAndKeepsResources() {
+        when(vmInstanceMock.getState()).thenReturn(VirtualMachine.State.Migrating);
+        when(vmInstanceMock.getPowerState()).thenReturn(VirtualMachine.PowerState.PowerReportMissing);
+        doReturn(mock(VirtualMachineGuru.class)).when(virtualMachineManagerImpl).getVmGuru(any());
+        doReturn(new Pair<>(false, "host did not answer")).when(virtualMachineManagerImpl)
+                .sendStop(any(), any(), eq(false), eq(true));
+
+        virtualMachineManagerImpl.handlePowerOffReportWithNoPendingJobsOnVM(vmInstanceMock);
+
+        verify(virtualMachineManagerImpl, times(1)).sendStop(any(), any(), eq(false), eq(true));
+        verify(virtualMachineManagerImpl, never()).releaseVmResources(any(), anyBoolean());
+    }
+
+    /**
+     * A PowerOff report is the host stating the instance is down, so that path keeps its forced stop.
+     */
+    @Test
+    public void testHandlePowerOffReport_powerOffKeepsForcedStop() {
+        when(vmInstanceMock.getState()).thenReturn(VirtualMachine.State.Migrating);
+        when(vmInstanceMock.getPowerState()).thenReturn(VirtualMachine.PowerState.PowerOff);
+        doReturn(mock(VirtualMachineGuru.class)).when(virtualMachineManagerImpl).getVmGuru(any());
+        doReturn(new Pair<>(false, "host did not answer")).when(virtualMachineManagerImpl)
+                .sendStop(any(), any(), eq(true), eq(true));
+
+        virtualMachineManagerImpl.handlePowerOffReportWithNoPendingJobsOnVM(vmInstanceMock);
+
+        verify(virtualMachineManagerImpl, times(1)).sendStop(any(), any(), eq(true), eq(true));
+        verify(virtualMachineManagerImpl, never()).releaseVmResources(any(), anyBoolean());
+    }
+
+    private void withDestroyForcestop(final boolean value, final ThrowingRunnable body) throws Throwable {
+        final String previous = VirtualMachineManagerImpl.VmDestroyForcestop.defaultValue();
+        try {
+            overrideDefaultConfigValue(VirtualMachineManagerImpl.VmDestroyForcestop, String.valueOf(value));
+            body.run();
+        } finally {
+            overrideDefaultConfigValue(VirtualMachineManagerImpl.VmDestroyForcestop, previous);
+        }
+    }
+
+    @Test
+    public void isHostGoneForNoHostOrMissingRecord() {
+        assertTrue(virtualMachineManagerImpl.isHostGone(null));
+        when(hostDaoMock.findById(hostMockId)).thenReturn(null);
+        assertTrue(virtualMachineManagerImpl.isHostGone(hostMockId));
+    }
+
+    @Test
+    public void isHostGoneOnlyForDownOrRemoved() {
+        for (Status status : Status.values()) {
+            when(hostMock.getStatus()).thenReturn(status);
+            assertEquals(status.toString(), status == Status.Down || status == Status.Removed,
+                    virtualMachineManagerImpl.isHostGone(hostMockId));
+        }
+    }
+
+    @Test
+    public void mayReleaseWithoutHostConfirmationNeverForAnUnforcedStop() {
+        assertFalse(virtualMachineManagerImpl.mayReleaseWithoutHostConfirmation(vmInstanceMock, false, false));
+        assertFalse(virtualMachineManagerImpl.mayReleaseWithoutHostConfirmation(vmInstanceMock, false, true));
+        verify(hostDaoMock, never()).findById(anyLong());
+    }
+
+    @Test
+    public void mayReleaseWithoutHostConfirmationForAnExplicitForcedStopWhateverTheHost() {
+        assertTrue(virtualMachineManagerImpl.mayReleaseWithoutHostConfirmation(vmInstanceMock, true, false));
+        verify(hostDaoMock, never()).findById(anyLong());
+    }
+
+    @Test
+    public void mayReleaseWithoutHostConfirmationForADestroyOnlyWhenTheHostIsGone() {
+        when(vmInstanceMock.getHostId()).thenReturn(hostMockId);
+        for (Status status : new Status[] {Status.Up, Status.Connecting, Status.Disconnected, Status.Alert, Status.Rebalancing}) {
+            when(hostMock.getStatus()).thenReturn(status);
+            assertFalse(status.toString(), virtualMachineManagerImpl.mayReleaseWithoutHostConfirmation(vmInstanceMock, true, true));
+        }
+        for (Status status : new Status[] {Status.Down, Status.Removed}) {
+            when(hostMock.getStatus()).thenReturn(status);
+            assertTrue(status.toString(), virtualMachineManagerImpl.mayReleaseWithoutHostConfirmation(vmInstanceMock, true, true));
+        }
+    }
+
+    @Test
+    public void advanceStopForDestroyForcesOnlyWhenConfiguredAndThenOnlyIfTheHostIsGone() throws Throwable {
+        doNothing().when(virtualMachineManagerImpl).advanceStop(anyString(), anyBoolean(), anyBoolean());
+        withDestroyForcestop(true, () -> virtualMachineManagerImpl.advanceStopForDestroy("vm-uuid"));
+        verify(virtualMachineManagerImpl).advanceStop("vm-uuid", true, true);
+        withDestroyForcestop(false, () -> virtualMachineManagerImpl.advanceStopForDestroy("vm-uuid"));
+        verify(virtualMachineManagerImpl).advanceStop("vm-uuid", false, false);
+    }
+
+    @Test
+    public void explicitAdvanceStopDoesNotRequireTheHostToBeGone() throws Exception {
+        doNothing().when(virtualMachineManagerImpl).advanceStop(anyString(), anyBoolean(), anyBoolean());
+        virtualMachineManagerImpl.advanceStop("vm-uuid", true);
+        verify(virtualMachineManagerImpl).advanceStop("vm-uuid", true, false);
+    }
+
+    @Test
+    public void destroyStopsThroughTheDestroyStop() throws Exception {
+        when(vmInstanceDaoMock.findByUuid("vm-uuid")).thenReturn(vmInstanceMock);
+        when(vmInstanceMock.getState()).thenReturn(State.Running);
+        doThrow(new CloudRuntimeException("host may still be running it")).when(virtualMachineManagerImpl).advanceStopForDestroy("vm-uuid");
+
+        assertThrows(CloudRuntimeException.class, () -> virtualMachineManagerImpl.destroy("vm-uuid", true));
+
+        verify(virtualMachineManagerImpl).advanceStopForDestroy("vm-uuid");
+        verify(virtualMachineManagerImpl, never()).advanceStop(anyString(), anyBoolean());
+    }
+
+    @Test
+    public void advanceExpungeStopsThroughTheDestroyStop() throws Exception {
+        when(vmInstanceMock.getUuid()).thenReturn("vm-uuid");
+        when(vmInstanceMock.getRemoved()).thenReturn(null);
+        when(vmInstanceMock.getHypervisorType()).thenReturn(HypervisorType.KVM);
+        doThrow(new CloudRuntimeException("host may still be running it")).when(virtualMachineManagerImpl).advanceStopForDestroy("vm-uuid");
+
+        assertThrows(CloudRuntimeException.class, () -> virtualMachineManagerImpl.advanceExpunge(vmInstanceMock));
+
+        verify(virtualMachineManagerImpl).advanceStopForDestroy("vm-uuid");
+        verify(virtualMachineManagerImpl, never()).advanceStop(anyString(), anyBoolean());
+    }
+
+    /**
+     * A Running instance on a host whose StopCommand cannot be delivered. State changes are applied to the instance
+     * so advanceStop() sees Stopping after StopRequested, as it would with the real state machine.
+     */
+    private VMInstanceVO runningVmWhoseStopCannotBeDelivered(final Status hostStatus) throws Exception {
+        VMInstanceVO vm = new VMInstanceVO();
+        ReflectionTestUtils.setField(vm, "id", 1L);
+        ReflectionTestUtils.setField(vm, "uuid", "vm-uuid");
+        ReflectionTestUtils.setField(vm, "instanceName", "i-2-1-VM");
+        ReflectionTestUtils.setField(vm, "hostId", hostMockId);
+        ReflectionTestUtils.setField(vm, "type", VirtualMachine.Type.User);
+        ReflectionTestUtils.setField(vm, "hypervisorType", HypervisorType.KVM);
+        ReflectionTestUtils.setField(vm, "state", State.Running);
+        when(hostMock.getStatus()).thenReturn(hostStatus);
+        doReturn(guru).when(virtualMachineManagerImpl).getVmGuru(vm);
+        Mockito.doAnswer(invocation -> {
+            VirtualMachine.Event event = invocation.getArgument(1);
+            ReflectionTestUtils.setField(vm, "state", event == VirtualMachine.Event.StopRequested ? State.Stopping : State.Running);
+            return true;
+        }).when(virtualMachineManagerImpl).stateTransitTo(eq(vm), any(VirtualMachine.Event.class), any());
+        when(agentManagerMock.send(anyLong(), any(StopCommand.class))).thenThrow(new AgentUnavailableException("Disconnected", hostMockId));
+        return vm;
+    }
+
+    @Test
+    public void destroyStopDoesNotReleaseWhenTheHostMayStillBeRunningTheInstance() throws Exception {
+        VMInstanceVO vm = runningVmWhoseStopCannotBeDelivered(Status.Disconnected);
+
+        assertThrows(CloudRuntimeException.class, () -> virtualMachineManagerImpl.advanceStop(vm, true, true));
+
+        verify(virtualMachineManagerImpl, never()).releaseVmResources(any(), anyBoolean());
+        verify(virtualMachineManagerImpl).stateTransitTo(vm, VirtualMachine.Event.OperationFailed, hostMockId);
+        assertEquals(State.Running, vm.getState());
+    }
+
+    @Test
+    public void destroyStopReleasesWhenTheHostIsDown() throws Exception {
+        VMInstanceVO vm = runningVmWhoseStopCannotBeDelivered(Status.Down);
+        doThrow(new CloudRuntimeException("released")).when(virtualMachineManagerImpl).releaseVmResources(any(), eq(true));
+
+        CloudRuntimeException e = assertThrows(CloudRuntimeException.class, () -> virtualMachineManagerImpl.advanceStop(vm, true, true));
+
+        assertEquals("released", e.getMessage());
+    }
+
+    @Test
+    public void explicitForcedStopStillReleasesWhenTheHostIsDisconnected() throws Exception {
+        VMInstanceVO vm = runningVmWhoseStopCannotBeDelivered(Status.Disconnected);
+        doThrow(new CloudRuntimeException("released")).when(virtualMachineManagerImpl).releaseVmResources(any(), eq(true));
+
+        CloudRuntimeException e = assertThrows(CloudRuntimeException.class, () -> virtualMachineManagerImpl.advanceStop(vm, true, false));
+
+        assertEquals("released", e.getMessage());
+    }
+
+    /**
+     * An instance in Starting cannot take StopRequested, so advanceStop() goes through the forced cleanup, which
+     * releases the resources whatever the host answers.
+     */
+    private VMInstanceVO startingVmOnHost(final Status hostStatus) throws Exception {
+        VMInstanceVO vm = new VMInstanceVO();
+        ReflectionTestUtils.setField(vm, "id", 1L);
+        ReflectionTestUtils.setField(vm, "uuid", "vm-uuid");
+        ReflectionTestUtils.setField(vm, "instanceName", "i-2-1-VM");
+        ReflectionTestUtils.setField(vm, "hostId", hostMockId);
+        ReflectionTestUtils.setField(vm, "type", VirtualMachine.Type.User);
+        ReflectionTestUtils.setField(vm, "hypervisorType", HypervisorType.KVM);
+        ReflectionTestUtils.setField(vm, "state", State.Starting);
+        when(hostMock.getStatus()).thenReturn(hostStatus);
+        doReturn(guru).when(virtualMachineManagerImpl).getVmGuru(vm);
+        doThrow(new NoTransitionException("no StopRequested from Starting")).when(virtualMachineManagerImpl)
+                .stateTransitTo(vm, VirtualMachine.Event.StopRequested, hostMockId);
+        doThrow(new CloudRuntimeException("cleaned up")).when(virtualMachineManagerImpl)
+                .cleanup(any(), any(), any(), any(), eq(true));
+        return vm;
+    }
+
+    @Test
+    public void destroyStopOfAStalledInstanceFailsWhenTheHostDoesNotConfirm() throws Exception {
+        VMInstanceVO vm = startingVmOnHost(Status.Disconnected);
+        doReturn(new Pair<>(false, "host did not answer")).when(virtualMachineManagerImpl).sendStop(any(), any(), eq(false), eq(false));
+
+        CloudRuntimeException e = assertThrows(CloudRuntimeException.class, () -> virtualMachineManagerImpl.advanceStop(vm, true, true));
+
+        assertTrue(e.getMessage().contains("host did not answer"));
+        verify(virtualMachineManagerImpl, never()).cleanup(any(), any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    public void destroyStopOfAStalledInstanceCleansUpOnceAnUpHostConfirms() throws Exception {
+        VMInstanceVO vm = startingVmOnHost(Status.Up);
+        doReturn(new Pair<>(true, null)).when(virtualMachineManagerImpl).sendStop(any(), any(), eq(false), eq(false));
+
+        CloudRuntimeException e = assertThrows(CloudRuntimeException.class, () -> virtualMachineManagerImpl.advanceStop(vm, true, true));
+
+        assertEquals("cleaned up", e.getMessage());
+    }
+
+    @Test
+    public void destroyStopOfAStalledInstanceCleansUpWithoutAskingAHostThatIsDown() throws Exception {
+        VMInstanceVO vm = startingVmOnHost(Status.Down);
+
+        CloudRuntimeException e = assertThrows(CloudRuntimeException.class, () -> virtualMachineManagerImpl.advanceStop(vm, true, true));
+
+        assertEquals("cleaned up", e.getMessage());
+        verify(virtualMachineManagerImpl, never()).sendStop(any(), any(), anyBoolean(), anyBoolean());
+    }
+
+    /**
+     * An instance stuck in Migrating: hostId is the destination, lastHostId the source. StopRequested is not a
+     * transition from Migrating, so advanceStop() goes through the forced cleanup.
+     */
+    private VMInstanceVO migratingVm(final Status destinationStatus, final Status sourceStatus) throws Exception {
+        final long sourceHostId = hostMockId + 1;
+        final HostVO sourceHost = mock(HostVO.class);
+        when(sourceHost.getStatus()).thenReturn(sourceStatus);
+        when(hostDaoMock.findById(sourceHostId)).thenReturn(sourceHost);
+        VMInstanceVO vm = startingVmOnHost(destinationStatus);
+        ReflectionTestUtils.setField(vm, "state", State.Migrating);
+        ReflectionTestUtils.setField(vm, "lastHostId", sourceHostId);
+        return vm;
+    }
+
+    @Test
+    public void destroyStopOfAMigratingInstanceFailsWhileTheSourceHostMayStillRunIt() throws Exception {
+        for (Status source : new Status[] {Status.Up, Status.Disconnected, Status.Alert}) {
+            VMInstanceVO vm = migratingVm(Status.Down, source);
+
+            CloudRuntimeException e = assertThrows(source.toString(), CloudRuntimeException.class, () -> virtualMachineManagerImpl.advanceStop(vm, true, true));
+
+            assertTrue(e.getMessage().contains("migrating from"));
+        }
+        verify(virtualMachineManagerImpl, never()).sendStop(any(), any(), anyBoolean(), anyBoolean());
+        verify(virtualMachineManagerImpl, never()).cleanup(any(), any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    public void destroyStopOfAMigratingInstanceCleansUpWhenBothHostsAreGone() throws Exception {
+        VMInstanceVO vm = migratingVm(Status.Down, Status.Removed);
+
+        CloudRuntimeException e = assertThrows(CloudRuntimeException.class, () -> virtualMachineManagerImpl.advanceStop(vm, true, true));
+
+        assertEquals("cleaned up", e.getMessage());
+    }
+
+    @Test
+    public void explicitForcedStopOfAMigratingInstanceIgnoresTheSourceHost() throws Exception {
+        VMInstanceVO vm = migratingVm(Status.Down, Status.Up);
+
+        CloudRuntimeException e = assertThrows(CloudRuntimeException.class, () -> virtualMachineManagerImpl.advanceStop(vm, true, false));
+
+        assertEquals("cleaned up", e.getMessage());
+    }
+
+    @Test
+    public void migrationSourceIsOnlyConsideredForAMigratingInstance() throws Exception {
+        VMInstanceVO vm = migratingVm(Status.Up, Status.Up);
+        assertEquals(Long.valueOf(hostMockId + 1), virtualMachineManagerImpl.migrationSourceThatMayBeRunningIt(vm));
+        ReflectionTestUtils.setField(vm, "state", State.Running);
+        assertNull(virtualMachineManagerImpl.migrationSourceThatMayBeRunningIt(vm));
+    }
+
+    /**
+     * A stalled instance whose forced cleanup succeeds is Stopped. advanceStop() must return there rather than go on
+     * to the StopCommand path, which requires Stopping and would fail the stop of an instance it had just stopped.
+     */
+    private VMInstanceVO startingVmWhoseCleanupSucceeds(final Status hostStatus) throws Exception {
+        VMInstanceVO vm = startingVmOnHost(hostStatus);
+        doReturn(new Pair<>(true, null)).when(virtualMachineManagerImpl).cleanup(any(), any(), any(), any(), eq(true));
+        Mockito.doAnswer(invocation -> {
+            ReflectionTestUtils.setField(vm, "state", State.Stopped);
+            return true;
+        }).when(virtualMachineManagerImpl).changeState(vm, VirtualMachine.Event.AgentReportStopped, null, null, ItWorkVO.Step.Done);
+        return vm;
+    }
+
+    @Test
+    public void explicitForcedStopOfAStalledInstanceSucceedsOnceCleanedUp() throws Exception {
+        VMInstanceVO vm = startingVmWhoseCleanupSucceeds(Status.Up);
+
+        virtualMachineManagerImpl.advanceStop(vm, true, false);
+
+        assertEquals(State.Stopped, vm.getState());
+        verify(virtualMachineManagerImpl).changeState(vm, VirtualMachine.Event.AgentReportStopped, null, null, ItWorkVO.Step.Done);
+        verify(agentManagerMock, never()).send(anyLong(), any(StopCommand.class));
+    }
+
+    @Test
+    public void destroyStopOfAStalledInstanceSucceedsOnceCleanedUp() throws Exception {
+        VMInstanceVO vm = startingVmWhoseCleanupSucceeds(Status.Down);
+
+        virtualMachineManagerImpl.advanceStop(vm, true, true);
+
+        assertEquals(State.Stopped, vm.getState());
+        verify(agentManagerMock, never()).send(anyLong(), any(StopCommand.class));
+    }
+
+    @Test
+    public void advanceStopQueuesTheFlagOnTheStopJob() throws Exception {
+        final AsyncJobExecutionContext jobContext = mock(AsyncJobExecutionContext.class);
+        final VmWorkJobVO workJob = mock(VmWorkJobVO.class);
+        final String commandName = VmWorkStop.class.getName();
+        doReturn(new Pair<VmWorkJobVO, Long>(null, 1L)).when(virtualMachineManagerImpl)
+                .retrievePendingWorkJob(Mockito.<Long>isNull(), eq("vm-uuid"), Mockito.<VirtualMachine.Type>isNull(), eq(commandName));
+        doReturn(new Pair<VmWorkJobVO, VmWork>(workJob, new VmWork(1L, 1L, 1L, "VirtualMachineManagerImpl"))).when(virtualMachineManagerImpl)
+                .createWorkJobAndWorkInfo(commandName, VmWorkJobVO.Step.Prepare, 1L);
+        final ArgumentCaptor<VmWork> queued = ArgumentCaptor.forClass(VmWork.class);
+        doThrow(new CloudRuntimeException("queued")).when(virtualMachineManagerImpl).setCmdInfoAndSubmitAsyncJob(eq(workJob), queued.capture(), eq(1L));
+
+        try (MockedStatic<AsyncJobExecutionContext> ignored = Mockito.mockStatic(AsyncJobExecutionContext.class)) {
+            ignored.when(AsyncJobExecutionContext::getCurrentExecutionContext).thenReturn(jobContext);
+            when(jobContext.isJobDispatchedBy(VmWorkConstants.VM_WORK_JOB_DISPATCHER)).thenReturn(false);
+
+            assertThrows(CloudRuntimeException.class, () -> virtualMachineManagerImpl.advanceStop("vm-uuid", true, true));
+        }
+
+        final VmWorkStop work = (VmWorkStop) queued.getValue();
+        assertTrue(work.isCleanup());
+        assertTrue(work.isReleaseOnlyIfHostIsGone());
+    }
+
+    @Test
+    public void advanceStopInsideAVmWorkJobPassesTheFlagOn() throws Exception {
+        final AsyncJobExecutionContext jobContext = mock(AsyncJobExecutionContext.class);
+        when(vmInstanceDaoMock.findByUuid("vm-uuid")).thenReturn(vmInstanceMock);
+        doNothing().when(virtualMachineManagerImpl).advanceStop(any(VMInstanceVO.class), anyBoolean(), anyBoolean());
+
+        try (MockedStatic<AsyncJobExecutionContext> ignored = Mockito.mockStatic(AsyncJobExecutionContext.class)) {
+            ignored.when(AsyncJobExecutionContext::getCurrentExecutionContext).thenReturn(jobContext);
+            when(jobContext.isJobDispatchedBy(VmWorkConstants.VM_WORK_JOB_DISPATCHER)).thenReturn(true);
+
+            virtualMachineManagerImpl.advanceStop("vm-uuid", true, true);
+        }
+
+        verify(virtualMachineManagerImpl).advanceStop(vmInstanceMock, true, true);
+    }
+
+    @Test
+    public void theStopJobHandlerPassesTheFlagOn() throws Exception {
+        when(_entityMgr.findById(VMInstanceVO.class, 1L)).thenReturn(vmInstanceMock);
+        when(vmInstanceMock.getUuid()).thenReturn("vm-uuid");
+        when(vmInstanceDaoMock.findByUuid("vm-uuid")).thenReturn(vmInstanceMock);
+        doNothing().when(virtualMachineManagerImpl).advanceStop(any(VMInstanceVO.class), anyBoolean(), anyBoolean());
+
+        ReflectionTestUtils.invokeMethod(virtualMachineManagerImpl, "orchestrateStop",
+                new VmWorkStop(new VmWork(1L, 1L, 1L, "VirtualMachineManagerImpl"), true, true));
+
+        verify(virtualMachineManagerImpl).advanceStop(vmInstanceMock, true, true);
+    }
+
+    @Test
+    public void theFlagSurvivesJobSerialization() {
+        final VmWork base = new VmWork(1L, 1L, 1L, "VirtualMachineManagerImpl");
+        VmWorkStop work = VmWorkSerializer.deserialize(VmWorkStop.class, VmWorkSerializer.serialize(new VmWorkStop(base, true, true)));
+        assertTrue(work.isCleanup());
+        assertTrue(work.isReleaseOnlyIfHostIsGone());
+
+        work = VmWorkSerializer.deserialize(VmWorkStop.class, VmWorkSerializer.serialize(new VmWorkStop(base, true)));
+        assertTrue(work.isCleanup());
+        assertFalse(work.isReleaseOnlyIfHostIsGone());
+    }
+
+    @Test
+    public void isVmRunningOnReportsAPoweredOnVmOnTheHost() throws Exception {
+        when(vmInstanceMock.getInstanceName()).thenReturn("i-2-3-VM");
+        when(agentManagerMock.send(eq(2L), any(CheckVirtualMachineCommand.class)))
+                .thenReturn(new CheckVirtualMachineAnswer(new CheckVirtualMachineCommand("i-2-3-VM"), VirtualMachine.PowerState.PowerOn, 1));
+        assertTrue(virtualMachineManagerImpl.isVmRunningOn(vmInstanceMock, 2L));
+
+        when(agentManagerMock.send(eq(2L), any(CheckVirtualMachineCommand.class)))
+                .thenReturn(new CheckVirtualMachineAnswer(new CheckVirtualMachineCommand("i-2-3-VM"), VirtualMachine.PowerState.PowerOff, 0));
+        assertFalse(virtualMachineManagerImpl.isVmRunningOn(vmInstanceMock, 2L));
+
+        when(agentManagerMock.send(eq(2L), any(CheckVirtualMachineCommand.class))).thenThrow(new AgentUnavailableException(2L));
+        assertFalse(virtualMachineManagerImpl.isVmRunningOn(vmInstanceMock, 2L));
+    }
+
+    @Test
+    public void checkVmOnHostAfterMigrationRepeatsTheCheckRefusedByALateCancel() throws Exception {
+        // the cancel's one refused command landed on the post-migration check: the VM has moved, the check is asked again
+        doThrow(OperationCancelledException.updateCmdsNotSent(new Command[] {new CheckVirtualMachineCommand("i-2-3-VM")}, 2L, 42L))
+                .doReturn(true).when(virtualMachineManagerImpl).checkVmOnHost(vmInstanceMock, 2L);
+
+        assertTrue(virtualMachineManagerImpl.checkVmOnHostAfterMigration(vmInstanceMock, 2L));
+        verify(virtualMachineManagerImpl, times(2)).checkVmOnHost(vmInstanceMock, 2L);
     }
 }

@@ -33,9 +33,10 @@ public class NicTO extends NetworkTO {
     boolean dpdkEnabled;
     Integer mtu;
     Long networkId;
-    boolean enabled;
+    boolean enabled = true;
 
     String networkSegmentName;
+    private Integer multiqueueNumber;
 
     boolean trunkVlan;
     /**
@@ -194,5 +195,13 @@ public class NicTO extends NetworkTO {
 
     public void setAssociatedNetworks(List<NetworkTO> associatedNetworks) {
         this.associatedNetworks = associatedNetworks;
+    }
+
+    public Integer getMultiqueueNumber() {
+        return multiqueueNumber;
+    }
+
+    public void setMultiqueueNumber(Integer multiqueueNumber) {
+        this.multiqueueNumber = multiqueueNumber;
     }
 }

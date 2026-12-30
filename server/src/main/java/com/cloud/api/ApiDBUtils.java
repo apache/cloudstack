@@ -91,6 +91,7 @@ import org.apache.cloudstack.engine.orchestration.service.VolumeOrchestrationSer
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.framework.jobs.AsyncJob;
 import org.apache.cloudstack.framework.jobs.AsyncJobManager;
+import org.apache.cloudstack.jobs.JobInfo;
 import org.apache.cloudstack.framework.jobs.dao.AsyncJobDao;
 import org.apache.cloudstack.resourcedetail.SnapshotPolicyDetailVO;
 import org.apache.cloudstack.resourcedetail.dao.DiskOfferingDetailsDao;
@@ -1014,8 +1015,7 @@ public class ApiDBUtils {
         if (domainId == Domain.ROOT_DOMAIN) {
             return Resource.RESOURCE_UNLIMITED;
         }
-        //--If limit doesn't have a value then fetch default limit from the configs
-        return (limit == null) ? s_resourceLimitMgr.findDefaultResourceLimitForDomain(resourceType) : limit;
+        return (limit == null) ? findCorrectResourceLimitForDomain(resourceType, domainId) : limit;
     }
 
     public static long getResourceCount(ResourceType type, long accountId) {
@@ -1347,7 +1347,7 @@ public class ApiDBUtils {
                 type = HypervisorType.Hyperv;
             }
         } if (format == ImageFormat.RAW) {
-            // Currently, KVM only supports RBD, PowerFlex, and FiberChannel images of type RAW.
+            // Currently, KVM only supports RBD, PowerFlex, FiberChannel and OntapiSCSI images of type RAW.
             // This results in a weird collision with OVM volumes which
             // can only be raw, thus making KVM RBD volumes show up as OVM
             // rather than RBD. This block of code can (hopefully) by checking to
@@ -1365,7 +1365,8 @@ public class ApiDBUtils {
                            StoragePoolType.CLVM,
                            StoragePoolType.Linstor,
                            StoragePoolType.FiberChannel,
-                           StoragePoolType.NVMeTCP).contains(pool.getPoolType())) {
+                           StoragePoolType.NVMeTCP,
+                        StoragePoolType.OntapiSCSI).contains(pool.getPoolType())) {
                   // This case will note the presence of non-qcow2 primary stores, suggesting KVM without NFS. Otherwse,
                   // If this check is not passed, the hypervisor type will remain OVM.
                   type = HypervisorType.KVM;
@@ -2197,7 +2198,11 @@ public class ApiDBUtils {
     }
 
     public static AsyncJobResponse newAsyncJobResponse(AsyncJobJoinVO ve) {
-        return s_jobJoinDao.newAsyncJobResponse(ve);
+        final AsyncJobResponse response = s_jobJoinDao.newAsyncJobResponse(ve);
+        if (!response.getCancellable() && ve.getStatus() == JobInfo.Status.IN_PROGRESS.value() && s_asyncMgr.hasOnlyQueuedWork(ve.getId())) {
+            response.setCancellable(true);
+        }
+        return response;
     }
 
     public static AsyncJobJoinVO newAsyncJobView(AsyncJob e) {
