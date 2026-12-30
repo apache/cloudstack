@@ -95,6 +95,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
@@ -1210,7 +1211,7 @@ public class NsxApiClientTest {
                 .doNothing()
                 .when(staticRoutes).patch(anyString(), anyString(), any(com.vmware.nsx_policy.model.StaticRoutes.class));
         client = Mockito.spy(client);
-        Mockito.doNothing().when(client).waitBeforeVpnRetry(15000L);
+        Mockito.doNothing().when(client).waitBeforeVpnRetry(anyLong());
 
         client.addVpnConnectionRoutes(TIER_1_GATEWAY_NAME, CONNECTION_ID,
                 List.of("192.168.100.0/24"), "169.254.64.22", "10.1.0.0/16");
@@ -1236,7 +1237,7 @@ public class NsxApiClientTest {
             throw deletionPending;
         }).when(staticRoutes).patch(anyString(), anyString(), any(com.vmware.nsx_policy.model.StaticRoutes.class));
         client = Mockito.spy(client);
-        Mockito.doNothing().when(client).waitBeforeVpnRetry(15000L);
+        Mockito.doNothing().when(client).waitBeforeVpnRetry(anyLong());
 
         CloudRuntimeException exception = assertThrows(CloudRuntimeException.class,
                 () -> client.addVpnConnectionRoutes(TIER_1_GATEWAY_NAME, CONNECTION_ID,
@@ -1259,7 +1260,7 @@ public class NsxApiClientTest {
         doThrow(deletionPending).when(staticRoutes)
                 .patch(anyString(), anyString(), any(com.vmware.nsx_policy.model.StaticRoutes.class));
         client = Mockito.spy(client);
-        doThrow(new InterruptedException("stop retry")).when(client).waitBeforeVpnRetry(15000L);
+        doThrow(new InterruptedException("stop retry")).when(client).waitBeforeVpnRetry(anyLong());
         boolean wasInterrupted = Thread.interrupted();
         try {
             CloudRuntimeException exception = assertThrows(CloudRuntimeException.class,
