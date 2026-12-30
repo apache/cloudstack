@@ -381,6 +381,15 @@ public class SMTPMailSenderTest extends TestCase {
     }
 
     @Test
+    public void validateSMTPMailSenderConstructorDoesNotCheckServerIdentity() {
+        Map<String, String> configs = getConfigsWithHost();
+
+        SMTPMailSender smtpMailSender = new SMTPMailSender(configs, namespace);
+
+        assertEquals("false", smtpMailSender.session.getProperties().get("mail.smtp.ssl.checkserveridentity"));
+    }
+
+    @Test
     public void validateSMTPMailSenderConstructorWithValidProtocol() {
         Map<String, String> configs = getConfigsWithHost();
 
