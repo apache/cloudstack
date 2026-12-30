@@ -1068,6 +1068,30 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         }
     }
 
+    /**
+     * Issues a certificate for a started console proxy or secondary storage VM and deploys it to the VM's agent,
+     * making up to three attempts. A deployment that reports failure is retried just like one that throws, because
+     * the VM may still be finishing its bootstrap when an attempt reaches it.
+     *
+     * @throws CloudRuntimeException when none of the attempts succeeded
+     */
+    protected void provisionSystemVmCertificate(final VirtualMachine vm, final Host vmHost, final Map<String, String> ipAddressDetails,
+            final Map<String, String> sshAccessDetails) {
+        for (int retries = 3; retries > 0; retries--) {
+            try {
+                final Certificate certificate = caManager.issueCertificate(null, Arrays.asList(vm.getHostName(), vm.getInstanceName()),
+                        new ArrayList<>(ipAddressDetails.values()), CAManager.CertValidityPeriod.value(), null);
+                if (caManager.deployCertificate(vmHost, certificate, false, sshAccessDetails)) {
+                    return;
+                }
+                logger.error("Failed to setup certificate for system vm: {}, retrying", vm.getInstanceName());
+            } catch (final Exception e) {
+                logger.error("Retrying after catching exception while trying to secure agent for systemvm {}", vm, e);
+            }
+        }
+        throw new CloudRuntimeException(String.format("Failed to setup and secure agent for systemvm %s", vm));
+    }
+
     protected void addHostIpToCertDetailsIfConfigAllows(Host vmHost, Map<String, String> ipAddressDetails, ConfigKey<Boolean> configKey) {
         if (configKey.valueIn(vmHost.getDataCenterId())) {
             ipAddressDetails.put(NetworkElementCommand.HYPERVISOR_HOST_PRIVATE_IP, vmHost.getPrivateIpAddress());
@@ -1362,20 +1386,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                             final Host vmHost = _hostDao.findById(destHostId);
                             if (vmHost != null && (VirtualMachine.Type.ConsoleProxy.equals(vm.getType()) ||
                                     VirtualMachine.Type.SecondaryStorageVm.equals(vm.getType())) && caManager.canProvisionCertificates()) {
-                                for (int retries = 3; retries > 0; retries--) {
-                                    try {
-                                        final Certificate certificate = caManager.issueCertificate(null, Arrays.asList(vm.getHostName(), vm.getInstanceName()),
-                                                new ArrayList<>(ipAddressDetails.values()), CAManager.CertValidityPeriod.value(), null);
-                                        final boolean result = caManager.deployCertificate(vmHost, certificate, false, sshAccessDetails);
-                                        if (!result) {
-                                            logger.error("Failed to setup certificate for system vm: {}", vm.getInstanceName());
-                                        }
-                                        return;
-                                    } catch (final Exception e) {
-                                        logger.error("Retrying after catching exception while trying to secure agent for systemvm {}", vm, e);
-                                    }
-                                }
-                                throw new CloudRuntimeException(String.format("Failed to setup and secure agent for systemvm %s", vm));
+                                provisionSystemVmCertificate(vm, vmHost, ipAddressDetails, sshAccessDetails);
                             }
                             return;
                         } else {
