@@ -131,6 +131,7 @@ public final class JobTraceContext {
      * Without the Java agent the no-op tracer returns a span carrying the stored parent's ids; made current,
      * it would put them on log lines and work jobs although nothing is traced.
      */
+    @SuppressWarnings("MustBeClosedChecker") // the caller closes the Scope with try-with-resources
     static Scope makeCurrentIfRecording(Span span) {
         return span.isRecording() ? span.makeCurrent() : Scope.noop();
     }
