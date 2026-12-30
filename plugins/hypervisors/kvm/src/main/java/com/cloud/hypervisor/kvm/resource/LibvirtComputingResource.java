@@ -4591,7 +4591,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     /**
      * Reports the instance if it is powered on, and lists it as not checked if its state is unclear. A paused domain may
      * be the destination of an unfinished migration, so both are done for it; a management server that does not read the
-     * list would otherwise take it as missing.
+     * list would otherwise take it as missing. Stopped domains are left out on purpose, as libvirt may keep them defined
+     * on the host.
      */
     private void addInstanceState(final Domain dm, final String vmName, final String hostName,
             final Map<String, HostVmStateReportEntry> vmStates, final List<String> uncheckedInstanceNames) throws LibvirtException {
@@ -4599,10 +4600,6 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         final PowerState state = convertToPowerState(ps);
         LOGGER.trace("VM " + vmName + ": powerstate = " + ps + "; vm state=" + state.toString());
 
-        // TODO : for XS/KVM (host-based resource), we require to remove
-        // VM completely from host, for some reason, KVM seems to still keep
-        // Stopped VM around, to work-around that, reporting only powered-on VM
-        //
         if (state == PowerState.PowerOn) {
             vmStates.put(vmName, new HostVmStateReportEntry(state, hostName));
         }
