@@ -145,10 +145,8 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
     /**
      * Gives SSH access to each of the given nodes that has no SSH port forwarding rule of the cluster yet, such as the
      * nodes just created by the scale. The rules of the other nodes are left as they are, and a user's own rule to a
-     * node is ignored (see {@link #filterClusterSshRules}). A node created with the cluster or by a scale gets the port
-     * of its place among those nodes when that port is free, else the lowest free port from
-     * {@link #CLUSTER_NODES_DEFAULT_START_SSH_PORT} up. Any other node gets the lowest free port after those places. An
-     * existing node whose SSH port no firewall rule covers at all gets a firewall rule for it again.
+     * node is ignored (see {@link #filterClusterSshRules}). On an isolated network, an existing node that can not be
+     * reached gets a firewall rule for its SSH ports again.
      */
     protected void provisionMissingNodeSshRules(final List<Long> nodeVmIds) throws ManagementServerException {
         IpAddress sshIp = getNodeSshIp();
@@ -157,42 +155,79 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
             return;
         }
         boolean firewall = network.getVpcId() == null;
-        List<PortForwardingRuleVO> sshRules = filterClusterSshRules(portForwardingRulesDao.listByIpAndNotRevoked(sshIp.getId()).stream()
+        List<PortForwardingRuleVO> sshRules = listClusterSshRulesOfNodes(sshIp, nodeVmIds);
+        List<FirewallRuleVO> rules = listRulesFromNodeSshPorts(sshIp);
+        if (firewall) {
+            reopenUnreachableNodeSshPorts(sshIp, sshRules, rules);
+        }
+        provisionSshRulesForNodesWithout(sshIp, nodeVmIds, sshRules, rules, firewall);
+    }
+
+    /**
+     * The SSH port forwarding rules of the cluster on the IP to the given nodes (see {@link #filterClusterSshRules}).
+     */
+    private List<PortForwardingRuleVO> listClusterSshRulesOfNodes(IpAddress sshIp, List<Long> nodeVmIds) {
+        return filterClusterSshRules(portForwardingRulesDao.listByIpAndNotRevoked(sshIp.getId()).stream()
                 .filter(rule -> isNodeSshPortForwardingRule(rule, sshIp) && nodeVmIds.contains(rule.getVirtualMachineId()))
                 .collect(Collectors.toList()));
+    }
+
+    /**
+     * The rules of any purpose on the IP whose ports reach {@link #CLUSTER_NODES_DEFAULT_START_SSH_PORT} or above.
+     */
+    private List<FirewallRuleVO> listRulesFromNodeSshPorts(IpAddress sshIp) {
+        return firewallRulesDao.listByIp(sshIp.getId()).stream()
+                .filter(rule -> rule.getSourcePortStart() != null && rule.getSourcePortEnd() != null
+                        && rule.getSourcePortEnd() >= CLUSTER_NODES_DEFAULT_START_SSH_PORT)
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * Adds a firewall rule for the SSH ports of each node none of whose ports a TCP firewall rule in rules covers. A
+     * node with one port open is reachable: its other rules, such as a user's own rule on a node with no marked rule,
+     * are left closed.
+     */
+    private void reopenUnreachableNodeSshPorts(IpAddress sshIp, List<PortForwardingRuleVO> sshRules, List<FirewallRuleVO> rules)
+            throws ManagementServerException {
+        List<FirewallRuleVO> firewallRules = rules.stream()
+                .filter(rule -> rule.getPurpose() == FirewallRule.Purpose.Firewall && rule.getState() != FirewallRule.State.Revoke
+                        && NetUtils.TCP_PROTO.equalsIgnoreCase(rule.getProtocol()))
+                .collect(Collectors.toList());
+        Set<Long> reachableNodes = sshRules.stream().filter(rule -> isPortInRules(firewallRules, rule.getSourcePortStart()))
+                .map(PortForwardingRuleVO::getVirtualMachineId).collect(Collectors.toSet());
+        for (PortForwardingRuleVO sshRule : sshRules) {
+            int port = sshRule.getSourcePortStart();
+            if (!reachableNodes.contains(sshRule.getVirtualMachineId())) {
+                logger.warn("SSH port {} of node VM {} of Kubernetes cluster {} is not open on {}, adding a firewall rule for it",
+                        port, sshRule.getVirtualMachineId(), kubernetesCluster.getName(), sshIp.getAddress().addr());
+                try {
+                    provisionNodeSshFirewallRule(sshIp, port, port);
+                } catch (NoSuchFieldException | IllegalAccessException | ResourceUnavailableException | NetworkRuleConflictException | RuntimeException e) {
+                    throw new ManagementServerException(String.format("Failed to provision SSH firewall rule for port %d of %s of Kubernetes cluster %s",
+                            port, sshIp.getAddress().addr(), kubernetesCluster.getName()), e);
+                }
+            }
+        }
+    }
+
+    /**
+     * Gives an SSH port to each of the given nodes that has none of sshRules. A node created with the cluster or by a
+     * scale gets the port of its place among those nodes when that port is free, else the lowest free port from
+     * {@link #CLUSTER_NODES_DEFAULT_START_SSH_PORT} up. Any other node gets the lowest free port after those places.
+     * A port is free when no non-firewall rule in rules uses it and no earlier node of this call got it.
+     */
+    private void provisionSshRulesForNodesWithout(IpAddress sshIp, List<Long> nodeVmIds, List<PortForwardingRuleVO> sshRules,
+            List<FirewallRuleVO> rules, boolean firewall) throws ManagementServerException {
         Set<Long> nodesWithSshRule = sshRules.stream().map(PortForwardingRuleVO::getVirtualMachineId).collect(Collectors.toSet());
         List<Long> positionalNodeIds = getKubernetesClusterVMMaps().stream()
                 .filter(map -> !map.isExternalNode() && !map.isEtcdNode())
                 .map(KubernetesClusterVmMapVO::getVmId).collect(Collectors.toList());
         int firstNonPositionalPort = CLUSTER_NODES_DEFAULT_START_SSH_PORT + positionalNodeIds.size();
-        List<FirewallRuleVO> rules = firewallRulesDao.listByIp(sshIp.getId()).stream()
-                .filter(rule -> rule.getSourcePortStart() != null && rule.getSourcePortEnd() != null
-                        && rule.getSourcePortEnd() >= CLUSTER_NODES_DEFAULT_START_SSH_PORT)
-                .collect(Collectors.toList());
         List<FirewallRuleVO> usedPortRules = rules.stream()
                 .filter(rule -> rule.getPurpose() != FirewallRule.Purpose.Firewall).collect(Collectors.toList());
         List<FirewallRuleVO> openPortRules = !firewall ? Collections.emptyList() : rules.stream()
                 .filter(rule -> rule.getPurpose() == FirewallRule.Purpose.Firewall && isOpenTcpFirewallRule(rule))
                 .collect(Collectors.toList());
-        if (firewall) {
-            List<FirewallRuleVO> firewallRules = rules.stream()
-                    .filter(rule -> rule.getPurpose() == FirewallRule.Purpose.Firewall && rule.getState() != FirewallRule.State.Revoke
-                            && NetUtils.TCP_PROTO.equalsIgnoreCase(rule.getProtocol()))
-                    .collect(Collectors.toList());
-            for (PortForwardingRuleVO sshRule : sshRules) {
-                int port = sshRule.getSourcePortStart();
-                if (!isPortInRules(firewallRules, port)) {
-                    logger.warn("SSH port {} of node VM {} of Kubernetes cluster {} is not open on {}, adding a firewall rule for it",
-                            port, sshRule.getVirtualMachineId(), kubernetesCluster.getName(), sshIp.getAddress().addr());
-                    try {
-                        provisionNodeSshFirewallRule(sshIp, port, port);
-                    } catch (NoSuchFieldException | IllegalAccessException | ResourceUnavailableException | NetworkRuleConflictException | RuntimeException e) {
-                        throw new ManagementServerException(String.format("Failed to provision SSH firewall rule for port %d of %s of Kubernetes cluster %s",
-                                port, sshIp.getAddress().addr(), kubernetesCluster.getName()), e);
-                    }
-                }
-            }
-        }
         Set<Integer> takenPorts = new HashSet<>();
         for (Long vmId : nodeVmIds) {
             if (nodesWithSshRule.contains(vmId)) {
@@ -207,21 +242,29 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
                         sshIp.getAddress().addr(), vmId, kubernetesCluster.getName()));
             }
             takenPorts.add(port);
-            boolean firewallRuleAdded = false;
-            try {
-                if (firewall && !isPortInRules(openPortRules, port)) {
-                    firewallRuleAdded = true;
-                    provisionNodeSshFirewallRule(sshIp, port, port);
-                }
-                provisionPublicIpPortForwardingRule(sshIp, network, owner, vmId, port, DEFAULT_SSH_PORT);
-            } catch (NoSuchFieldException | IllegalAccessException | ResourceUnavailableException | NetworkRuleConflictException | RuntimeException e) {
-                removeNodeSshRules(sshIp, listNodeSshPortForwardingRules(sshIp, vmId), false);
-                if (firewallRuleAdded) {
-                    removeNodeSshFirewallRules(sshIp, port, port);
-                }
-                throw new ManagementServerException(String.format("Failed to provision SSH access on port %d of %s to node VM %d of Kubernetes cluster %s",
-                        port, sshIp.getAddress().addr(), vmId, kubernetesCluster.getName()), e);
+            provisionNodeSshRules(sshIp, vmId, port, firewall && !isPortInRules(openPortRules, port));
+        }
+    }
+
+    /**
+     * Forwards the port on the IP to SSH on the node, after opening the port with a firewall rule when openFirewall is
+     * true. When that fails, the rules added for the node are revoked again.
+     */
+    private void provisionNodeSshRules(IpAddress sshIp, long vmId, int port, boolean openFirewall) throws ManagementServerException {
+        boolean firewallRuleAdded = false;
+        try {
+            if (openFirewall) {
+                firewallRuleAdded = true;
+                provisionNodeSshFirewallRule(sshIp, port, port);
             }
+            provisionPublicIpPortForwardingRule(sshIp, network, owner, vmId, port, DEFAULT_SSH_PORT);
+        } catch (NoSuchFieldException | IllegalAccessException | ResourceUnavailableException | NetworkRuleConflictException | RuntimeException e) {
+            removeNodeSshRules(sshIp, listNodeSshPortForwardingRules(sshIp, vmId), false);
+            if (firewallRuleAdded) {
+                removeNodeSshFirewallRules(sshIp, port, port);
+            }
+            throw new ManagementServerException(String.format("Failed to provision SSH access on port %d of %s to node VM %d of Kubernetes cluster %s",
+                    port, sshIp.getAddress().addr(), vmId, kubernetesCluster.getName()), e);
         }
     }
 

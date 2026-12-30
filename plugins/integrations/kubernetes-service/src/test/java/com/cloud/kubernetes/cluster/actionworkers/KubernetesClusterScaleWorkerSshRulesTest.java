@@ -354,6 +354,39 @@ public class KubernetesClusterScaleWorkerSshRulesTest {
         verifyNoSshRuleProvisionedFor(2L);
     }
 
+    /** A cluster made before CKS marked its rules: the node's own rule and the user's look the same. */
+    @Test
+    public void provisionMissingNodeSshRulesOpensNoFirewallForUsersOwnRuleOnNodeWithoutMarkedRule() throws Exception {
+        vmMap(1L, false);
+        vmMap(2L, false);
+        sshRule(101L, 1L, 2222);
+        sshRule(102L, 2L, 2223);
+        sshRule(150L, 2L, 2230);
+        firewallRule(201L, 2222, 2223, NetUtils.ALL_IP4_CIDRS);
+
+        worker.provisionMissingNodeSshRules(List.of(1L, 2L));
+
+        Mockito.verify(worker, Mockito.never()).provisionNodeSshFirewallRule(Mockito.any(), Mockito.anyInt(), Mockito.anyInt());
+        verifyNoSshRuleProvisionedFor(1L);
+        verifyNoSshRuleProvisionedFor(2L);
+    }
+
+    @Test
+    public void provisionMissingNodeSshRulesReopensEveryPortOfNodeWithoutMarkedRuleWhenNoneIsOpen() throws Exception {
+        vmMap(1L, false);
+        vmMap(2L, false);
+        sshRule(101L, 1L, 2222);
+        sshRule(102L, 2L, 2223);
+        sshRule(150L, 2L, 2230);
+        firewallRule(201L, 2222, 2222, NetUtils.ALL_IP4_CIDRS);
+
+        worker.provisionMissingNodeSshRules(List.of(1L, 2L));
+
+        Mockito.verify(worker).provisionNodeSshFirewallRule(sshIp, 2223, 2223);
+        Mockito.verify(worker).provisionNodeSshFirewallRule(sshIp, 2230, 2230);
+        Mockito.verify(worker, Mockito.never()).provisionNodeSshFirewallRule(sshIp, 2222, 2222);
+    }
+
     @Test
     public void listNodeSshPortForwardingRulesLeavesOutUsersOwnRule() {
         PortForwardingRuleVO clusterRule = sshRule(101L, 4L, 2225);
