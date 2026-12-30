@@ -31,6 +31,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.Timer;
 import java.util.TreeSet;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import javax.inject.Inject;
@@ -55,8 +57,11 @@ import org.apache.cloudstack.engine.subsystem.api.storage.StoragePoolAllocator;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.Configurable;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
+import org.apache.cloudstack.framework.jobs.AsyncJobManager;
+import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
 import org.apache.cloudstack.framework.messagebus.MessageBus;
 import org.apache.cloudstack.framework.messagebus.MessageSubscriber;
+import org.apache.cloudstack.jobs.JobInfo;
 import org.apache.cloudstack.managed.context.ManagedContextTimerTask;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
@@ -64,6 +69,7 @@ import org.apache.cloudstack.utils.identity.ManagementServerNode;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.collections.MapUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 
 import com.cloud.agent.AgentManager;
 import com.cloud.agent.Listener;
@@ -94,6 +100,7 @@ import com.cloud.dc.dao.HostPodDao;
 import com.cloud.deploy.DeploymentPlanner.ExcludeList;
 import com.cloud.deploy.DeploymentPlanner.PlannerResourceUsage;
 import com.cloud.deploy.dao.PlannerHostReservationDao;
+import com.cloud.domain.dao.DomainDao;
 import com.cloud.exception.AffinityConflictException;
 import com.cloud.exception.ConnectionException;
 import com.cloud.exception.InsufficientServerCapacityException;
@@ -176,6 +183,8 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
     @Inject
     protected AffinityGroupDomainMapDao _affinityGroupDomainMapDao;
     @Inject
+    protected DomainDao _domainDao;
+    @Inject
     AffinityGroupService _affinityGroupService;
     @Inject
     DataCenterDao _dcDao;
@@ -199,6 +208,7 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
 
     private static final long ADMIN_ACCOUNT_ROLE_ID = 1l;
     private static final long INITIAL_RESERVATION_RELEASE_CHECKER_DELAY = 30L * 1000L; // thirty seconds expressed in milliseconds
+    private static final String EXPLICIT_DEDICATION_AFFINITY_GROUP_TYPE = "ExplicitDedication";
     protected long _nodeId = -1;
     protected static final List<HypervisorType> DEPLOYMENT_PLANNING_SKIP_HYPERVISORS = Arrays.asList(
             HypervisorType.BareMetal, HypervisorType.External);
@@ -258,6 +268,8 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
     DataStoreManager dataStoreMgr;
     @Inject
     protected ClusterDetailsDao _clusterDetailsDao;
+    @Inject
+    private AsyncJobManager asyncJobManager;
     @Inject
     protected ResourceManager _resourceMgr;
     @Inject
@@ -343,6 +355,7 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
                 plan.getPoolId() != null ? "is ready" : "is not ready", vm);
 
         avoidDisabledResources(vmProfile, dc, avoids);
+        Set<Long> pausedClusterIds = avoidClustersPausedForVmPlacement(vm, plan, avoids);
         avoidDifferentArchResources(vmProfile, dc, avoids);
         avoidHostsNotReadyForMultiNetworkNics(vmProfile, dc, avoids);
 
@@ -415,6 +428,9 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
                                     avoids.getPoolsToAvoid());
 
                     clusterList = ((DeploymentClusterPlanner)planner).orderClusters(vmProfile, plan, avoids);
+                    if (clusterList != null && !pausedClusterIds.isEmpty()) {
+                        clusterList = clusterList.stream().filter(clusterId -> !pausedClusterIds.contains(clusterId)).collect(Collectors.toList());
+                    }
 
                     if (clusterList != null && !clusterList.isEmpty()) {
                         // planner refactoring. call allocators to list hosts
@@ -439,6 +455,9 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
                         long hostId = dest.getHost().getId();
                         avoids.addHost(dest.getHost().getId());
 
+                        if (!pausedClusterIds.isEmpty() && pausedClusterIds.contains(dest.getHost().getClusterId())) {
+                            continue;
+                        }
                         if (volumesRequireEncryption && !hostMeetsVolumeEncryptionRequirements(hostId, _volsDao.findByInstance(vm.getId()), null)) {
                             logger.warn("VM's volumes require encryption support, and the planner-provided host {} can't handle it", dest.getHost());
                             continue;
@@ -791,6 +810,37 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
         return vmProfile == null || vmProfile.getTemplate() == null || !vmProfile.getTemplate().isDeployAsIs();
     }
 
+    @Override
+    public boolean isClusterPausedForNewVmPlacements(long clusterId) {
+        return isVmPlacementPauseActive(_clusterDetailsDao.findDetail(clusterId, ClusterDetailsDao.VM_PLACEMENT_PAUSE_JOB_ID));
+    }
+
+    /**
+     * Skips paused clusters when a placement would add a VM. A migration may still use its source cluster.
+     */
+    Set<Long> avoidClustersPausedForVmPlacement(VirtualMachine vm, DeploymentPlan plan, ExcludeList avoids) {
+        List<ClusterDetailsVO> pauses = _clusterDetailsDao.findDetails(ClusterDetailsDao.VM_PLACEMENT_PAUSE_JOB_ID);
+        if (pauses.isEmpty()) {
+            return Set.of();
+        }
+
+        Host sourceHost = plan.isMigrationPlan() && vm.getHostId() != null ? _hostDao.findById(vm.getHostId()) : null;
+        Long sourceClusterId = sourceHost == null ? null : sourceHost.getClusterId();
+        Set<Long> pausedClusterIds = pauses.stream()
+                .filter(pause -> !Objects.equals(sourceClusterId, pause.getResourceId()))
+                .filter(this::isVmPlacementPauseActive)
+                .map(ClusterDetailsVO::getResourceId)
+                .collect(Collectors.toSet());
+        avoids.addClusterList(pausedClusterIds);
+        return pausedClusterIds;
+    }
+
+    private boolean isVmPlacementPauseActive(ClusterDetailsVO pause) {
+        long jobId = pause == null ? 0 : NumberUtils.toLong(pause.getValue());
+        AsyncJobVO job = jobId > 0 ? asyncJobManager.getAsyncJob(jobId) : null;
+        return job != null && job.getStatus() == JobInfo.Status.IN_PROGRESS;
+    }
+
     /**
      * Adds disabled resources (Data centers, Pods, Clusters, and hosts) to exclude
      * list (avoid) in case of disabled state.
@@ -977,7 +1027,7 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
 
         // check affinity group of type Explicit dedication exists. If No put
         // dedicated pod/cluster/host in avoid list
-        List<AffinityGroupVMMapVO> vmGroupMappings = _affinityGroupVMMapDao.findByVmIdType(vm.getId(), "ExplicitDedication");
+        List<AffinityGroupVMMapVO> vmGroupMappings = _affinityGroupVMMapDao.findByVmIdType(vm.getId(), EXPLICIT_DEDICATION_AFFINITY_GROUP_TYPE);
 
         if (vmGroupMappings != null && !vmGroupMappings.isEmpty()) {
             isExplicit = true;
@@ -1083,11 +1133,83 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
     }
 
     private void findAvoidSetForNonExplicitUserVM(ExcludeList avoids, VirtualMachine vm, List<Long> allPodsInDc, List<Long> allClustersInDc, List<Long> allHostsInDc) {
+        if (allPodsInDc.isEmpty() && allClustersInDc.isEmpty() && allHostsInDc.isEmpty()) {
+            // Nothing in this DC is dedicated to anyone, so there is nothing to avoid or to check dedication for.
+            return;
+        }
+
+        long vmAccountId = vm.getAccountId();
+        long vmDomainId = vm.getDomainId();
+
+        // Domains whose domain-level dedications the VM owner may use: its own domain and the ancestors
+        // whose ExplicitDedication group grants subdomain access.
+        Set<Long> accessibleDedicationDomainIds = findDomainsWithAccessibleExplicitDedication(vmDomainId);
+
+        // Sort by id ascending, no pagination — retrieve all dedicated resources for this domain/account
+        Filter filter = new Filter(DedicatedResourceVO.class, "id", true);
+
+        // Only query the resource types that have dedicated entries in this DC.
+        removeDedicatedIdsAccessibleToVm(allPodsInDc, vmDomainId, vmAccountId, accessibleDedicationDomainIds,
+                (domainId, accountId) -> _dedicatedDao.searchDedicatedPods(null, domainId, accountId, null, filter),
+                DedicatedResourceVO::getPodId);
+        removeDedicatedIdsAccessibleToVm(allClustersInDc, vmDomainId, vmAccountId, accessibleDedicationDomainIds,
+                (domainId, accountId) -> _dedicatedDao.searchDedicatedClusters(null, domainId, accountId, null, filter),
+                DedicatedResourceVO::getClusterId);
+        removeDedicatedIdsAccessibleToVm(allHostsInDc, vmDomainId, vmAccountId, accessibleDedicationDomainIds,
+                (domainId, accountId) -> _dedicatedDao.searchDedicatedHosts(null, domainId, accountId, null, filter),
+                DedicatedResourceVO::getHostId);
+
         logger.debug(() -> LogUtils.logGsonWithoutException("Adding pods [%s], clusters [%s] and hosts [%s] to the avoid list in the deploy process of user VM [%s], "
-                        + "because this VM is not explicitly dedicated to these components.", allPodsInDc, allClustersInDc, allHostsInDc, vm));
+                        + "because this VM is not dedicated to these components.", allPodsInDc, allClustersInDc, allHostsInDc, vm));
         avoids.addPodList(allPodsInDc);
         avoids.addClusterList(allClustersInDc);
         avoids.addHostList(allHostsInDc);
+    }
+
+    /**
+     * Returns the domains whose domain-level dedications are available to a VM owned in {@code vmDomainId}: the
+     * VM's own domain if it has an ExplicitDedication domain-level affinity group, and each ancestor domain whose
+     * ExplicitDedication group grants subdomain access (as in {@code AffinityGroupService.isAffinityGroupAvailableInDomain}).
+     */
+    protected Set<Long> findDomainsWithAccessibleExplicitDedication(long vmDomainId) {
+        Set<Long> accessibleDomainIds = new HashSet<>();
+        for (Long domainId : _domainDao.getDomainParentIds(vmDomainId)) {
+            AffinityGroupVO group = _affinityGroupDao.findDomainLevelGroupByType(domainId, EXPLICIT_DEDICATION_AFFINITY_GROUP_TYPE);
+            if (group == null) {
+                continue;
+            }
+            if (domainId == vmDomainId) {
+                accessibleDomainIds.add(domainId);
+                continue;
+            }
+            AffinityGroupDomainMapVO domainMap = _affinityGroupDomainMapDao.findByAffinityGroup(group.getId());
+            if (domainMap != null && Boolean.TRUE.equals(domainMap.isSubdomainAccess())) {
+                accessibleDomainIds.add(domainId);
+            }
+        }
+        return accessibleDomainIds;
+    }
+
+    /**
+     * Removes from {@code dedicatedIdsInDc} the ids of the resources the VM owner may use: those dedicated to the
+     * owner's account and those dedicated (without an account) to any of {@code accessibleDedicationDomainIds}.
+     * Resources dedicated to other accounts, in the VM's domain or an ancestor, stay in the list.
+     */
+    private void removeDedicatedIdsAccessibleToVm(List<Long> dedicatedIdsInDc, long vmDomainId, long vmAccountId, Set<Long> accessibleDedicationDomainIds,
+            BiFunction<Long, Long, Pair<List<DedicatedResourceVO>, Integer>> searchDedicated, Function<DedicatedResourceVO, Long> idGetter) {
+        if (dedicatedIdsInDc.isEmpty()) {
+            return;
+        }
+        Set<Long> allowedIds = new HashSet<>();
+        for (DedicatedResourceVO vo : searchDedicated.apply(vmDomainId, vmAccountId).first()) {
+            allowedIds.add(idGetter.apply(vo));
+        }
+        for (Long domainId : accessibleDedicationDomainIds) {
+            for (DedicatedResourceVO vo : searchDedicated.apply(domainId, null).first()) {
+                allowedIds.add(idGetter.apply(vo));
+            }
+        }
+        dedicatedIdsInDc.removeAll(allowedIds);
     }
 
     private void resetAvoidSet(ExcludeList avoidSet, ExcludeList removeSet) {

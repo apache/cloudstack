@@ -18,15 +18,19 @@ package com.cloud.offerings.dao;
 
 import java.util.List;
 
+import javax.annotation.PostConstruct;
+import javax.inject.Inject;
 
 import org.springframework.stereotype.Component;
 
 import com.cloud.network.Network.Provider;
 import com.cloud.network.Network.Service;
 import com.cloud.offerings.NetworkOfferingServiceMapVO;
+import com.cloud.offerings.NetworkOfferingVO;
 import com.cloud.utils.db.DB;
 import com.cloud.utils.db.GenericDaoBase;
 import com.cloud.utils.db.GenericSearchBuilder;
+import com.cloud.utils.db.JoinBuilder.JoinType;
 import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
 import com.cloud.utils.db.SearchCriteria.Func;
@@ -40,7 +44,10 @@ public class NetworkOfferingServiceMapDaoImpl extends GenericDaoBase<NetworkOffe
     final GenericSearchBuilder<NetworkOfferingServiceMapVO, String> ProvidersSearch;
     final GenericSearchBuilder<NetworkOfferingServiceMapVO, String> ServicesSearch;
     final GenericSearchBuilder<NetworkOfferingServiceMapVO, String> DistinctProvidersSearch;
-    final GenericSearchBuilder<NetworkOfferingServiceMapVO, Long> OfferingIdsByServiceAndProviderSearch;
+    GenericSearchBuilder<NetworkOfferingServiceMapVO, Long> OfferingIdsByServiceAndProviderSearch;
+
+    @Inject
+    NetworkOfferingDao networkOfferingDao;
 
     protected NetworkOfferingServiceMapDaoImpl() {
         super();
@@ -72,11 +79,19 @@ public class NetworkOfferingServiceMapDaoImpl extends GenericDaoBase<NetworkOffe
         DistinctProvidersSearch.and("provider", DistinctProvidersSearch.entity().getProvider(), SearchCriteria.Op.EQ);
         DistinctProvidersSearch.selectFields(DistinctProvidersSearch.entity().getProvider());
         DistinctProvidersSearch.done();
+    }
+
+    @PostConstruct
+    protected void init() {
+        SearchBuilder<NetworkOfferingVO> nonRemovedOfferingSearch = networkOfferingDao.createSearchBuilder();
+        nonRemovedOfferingSearch.and("removed", nonRemovedOfferingSearch.entity().getRemoved(), SearchCriteria.Op.NULL);
 
         OfferingIdsByServiceAndProviderSearch = createSearchBuilder(Long.class);
         OfferingIdsByServiceAndProviderSearch.selectFields(OfferingIdsByServiceAndProviderSearch.entity().getNetworkOfferingId());
         OfferingIdsByServiceAndProviderSearch.and("service", OfferingIdsByServiceAndProviderSearch.entity().getService(), SearchCriteria.Op.EQ);
         OfferingIdsByServiceAndProviderSearch.and("provider", OfferingIdsByServiceAndProviderSearch.entity().getProvider(), SearchCriteria.Op.EQ);
+        OfferingIdsByServiceAndProviderSearch.join("nonRemovedOfferingSearch", nonRemovedOfferingSearch,
+                OfferingIdsByServiceAndProviderSearch.entity().getNetworkOfferingId(), nonRemovedOfferingSearch.entity().getId(), JoinType.INNER);
         OfferingIdsByServiceAndProviderSearch.done();
     }
 
