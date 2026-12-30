@@ -17,6 +17,7 @@
 package com.cloud.hypervisor;
 
 import java.io.UnsupportedEncodingException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.HashMap;
@@ -601,6 +602,66 @@ public class KVMGuruTest {
         Mockito.verify(_volumeDao).attachVolume(10L, 42L, 0L);
         Mockito.verify(_volumeDao).attachVolume(11L, 42L, 5L);
         Mockito.verify(guru, Mockito.never()).getNextAvailableDeviceId(Mockito.anySet(), Mockito.anyList());
+    }
+
+    private void importVmWithBackedUpRootAndDataVolumes(boolean restoresIntoCurrentVolumes, String... currentVolumeUuids) {
+        String vmInternalName = "i-2-42-VM";
+        VMInstanceVO vmInstance = Mockito.mock(VMInstanceVO.class);
+        Mockito.when(vmInstance.getId()).thenReturn(42L);
+        Mockito.when(_instanceDao.findVMByInstanceNameIncludingRemoved(vmInternalName)).thenReturn(vmInstance);
+        Mockito.when(vmInstance.getBackupVolumeList()).thenReturn(List.of(
+                new Backup.VolumeInfo("root-uuid", "root-uuid", Volume.Type.ROOT, 1L, 0L, null, null, null),
+                new Backup.VolumeInfo("data-uuid", "data-uuid", Volume.Type.DATADISK, 1L, 1L, null, null, null)));
+
+        VolumeVO rootVolumeVO = Mockito.mock(VolumeVO.class);
+        Mockito.lenient().when(rootVolumeVO.getId()).thenReturn(10L);
+        VolumeVO dataVolumeVO = Mockito.mock(VolumeVO.class);
+        Mockito.lenient().when(dataVolumeVO.getId()).thenReturn(11L);
+        Mockito.lenient().when(_volumeDao.findByUuidIncludingRemoved("root-uuid")).thenReturn(rootVolumeVO);
+        Mockito.lenient().when(_volumeDao.findByUuidIncludingRemoved("data-uuid")).thenReturn(dataVolumeVO);
+
+        List<VolumeVO> currentVolumes = new ArrayList<>();
+        for (String uuid : currentVolumeUuids) {
+            VolumeVO volume = Mockito.mock(VolumeVO.class);
+            Mockito.lenient().when(volume.getUuid()).thenReturn(uuid);
+            currentVolumes.add(volume);
+        }
+        Mockito.lenient().when(_volumeDao.findByInstance(42L)).thenReturn(currentVolumes);
+        Mockito.when(backupProviderMock.getName()).thenReturn("backupProviderMock");
+        Mockito.lenient().when(backupProviderMock.restoresIntoCurrentVolumes()).thenReturn(restoresIntoCurrentVolumes);
+
+        try (MockedStatic<UsageEventUtils> ignored = Mockito.mockStatic(UsageEventUtils.class)) {
+            guru.importVirtualMachineFromBackup(1L, 1L, 1L, 1L, vmInternalName, Mockito.mock(Backup.class), backupProviderMock);
+        }
+    }
+
+    /**
+     * After a reinstall the backed up root volume is no longer attached. Attaching it again next to the new
+     * root volume, which holds the restored data, leaves the instance with two root volumes on device id 0.
+     */
+    @Test
+    public void testImportVirtualMachineFromBackupDoesNotAttachReplacedRootVolume() {
+        importVmWithBackedUpRootAndDataVolumes(true, "new-root-uuid", "data-uuid");
+
+        Mockito.verify(_volumeDao, Mockito.never()).attachVolume(Mockito.eq(10L), Mockito.anyLong(), Mockito.anyLong());
+        Mockito.verify(_volumeDao, Mockito.never()).update(Mockito.eq(10L), Mockito.any());
+        Mockito.verify(_volumeDao).attachVolume(11L, 42L, 1L);
+    }
+
+    @Test
+    public void testImportVirtualMachineFromBackupAttachesBackedUpVolumesWhenInstanceHasNone() {
+        importVmWithBackedUpRootAndDataVolumes(true);
+
+        Mockito.verify(_volumeDao).attachVolume(10L, 42L, 0L);
+        Mockito.verify(_volumeDao).attachVolume(11L, 42L, 1L);
+    }
+
+    @Test
+    public void testImportVirtualMachineFromBackupAttachesBackedUpVolumesForOtherProviders() {
+        importVmWithBackedUpRootAndDataVolumes(false, "new-root-uuid", "data-uuid");
+
+        Mockito.verify(_volumeDao).attachVolume(10L, 42L, 0L);
+        Mockito.verify(_volumeDao).attachVolume(11L, 42L, 1L);
     }
 
     @Test
