@@ -12,4 +12,4 @@ WantedBy=multi-user.target
 Type=oneshot
 ExecStart=/opt/cloud/bin/setup/cloud-early-config
 RemainAfterExit=true
-TimeoutStartSec=5min
+TimeoutStartSec=10min
