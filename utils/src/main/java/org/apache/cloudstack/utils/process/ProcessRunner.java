@@ -36,10 +36,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-
-import com.cloud.utils.Ternary;
 
 public final class ProcessRunner {
     protected Logger logger = LogManager.getLogger(getClass());
@@ -47,27 +43,41 @@ public final class ProcessRunner {
     // Default maximum timeout of 5 minutes for any command
     public static final Duration DEFAULT_MAX_TIMEOUT = new Duration(5 * 60 * 1000);
     private final ExecutorService executor;
-    private final List<Ternary<String, String, String>> commandLogReplacements = new ArrayList<>();
+    static final String SENSITIVE_ARGUMENT_MASK = "*****";
 
-    String removeCommandSensitiveInfoForLogging(String command) {
-        String commandLog = command.trim();
-
-        for (Ternary<String, String, String> replacement : commandLogReplacements) {
-            if (commandLog.contains(replacement.first())) {
-                Pattern pattern = Pattern.compile(replacement.second());
-                Matcher matcher = pattern.matcher(commandLog);
-                if (matcher.find()) {
-                    commandLog = matcher.replaceAll(replacement.third());
-                }
+    /**
+     * Joins the command for logging, with the argument after {@code -P} and the two arguments after
+     * {@code password} (as in {@code ipmitool user set password <id> <password>}) masked.
+     * The arguments are masked as a whole, so a password containing spaces is masked completely,
+     * and masking does not depend on the name of the executable.
+     */
+    String removeCommandSensitiveInfoForLogging(List<String> commands) {
+        List<String> commandLog = new ArrayList<>(commands.size());
+        int argumentsToMask = 0;
+        for (String argument : commands) {
+            if (argumentsToMask > 0) {
+                commandLog.add(SENSITIVE_ARGUMENT_MASK);
+                argumentsToMask--;
+            } else {
+                commandLog.add(argument);
+                argumentsToMask = countSensitiveArgumentsAfter(argument);
             }
         }
-        return commandLog;
+        return StringUtils.join(commandLog, " ").trim();
+    }
+
+    private static int countSensitiveArgumentsAfter(String argument) {
+        if ("-P".equals(argument)) {
+            return 1;
+        }
+        if ("password".equalsIgnoreCase(argument)) {
+            return 2;
+        }
+        return 0;
     }
 
     public ProcessRunner(ExecutorService executor) {
         this.executor = executor;
-        commandLogReplacements.add(new Ternary<>("ipmitool", "-P\\s+\\S+", "-P *****"));
-        commandLogReplacements.add(new Ternary<>("ipmitool", "(?i)password\\s+\\S+\\s+\\S+", "password **** ****"));
     }
 
     /**
@@ -98,7 +108,7 @@ public final class ProcessRunner {
         int retVal = -2;
         String stdOutput = null;
         String stdError = null;
-        String commandLog = removeCommandSensitiveInfoForLogging(StringUtils.join(commands, " "));
+        String commandLog = removeCommandSensitiveInfoForLogging(commands);
 
         try {
             logger.debug("Preparing command [{}] to execute.", commandLog);
