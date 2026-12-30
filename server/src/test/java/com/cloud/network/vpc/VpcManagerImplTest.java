@@ -845,6 +845,7 @@ public class VpcManagerImplTest {
         Assert.assertNull(applyResolvedValuesWithSourceRate(new CloneVPCOfferingCmd(), null).getPublicNetworkRate());
     }
 
+    @Test
     public void rollingRestartIsRefusedBeforeTheNewRouterIsDeployed() throws Exception {
         final VpcVO vpc = Mockito.mock(VpcVO.class);
         Mockito.when(vpc.getId()).thenReturn(vpcId);
