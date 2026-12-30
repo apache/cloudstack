@@ -348,6 +348,11 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     private static final long DEFAULT_NODE_GROUP_LABEL_MAX_INTERVAL = 24 * 3600;
     // ID of the template whose launch permission is relied on by the operation in progress on the cluster itself
     protected static final String TEMPLATE_PERMISSION_HELD_DETAIL = "templateLaunchPermissionHeld";
+    // States of a cluster while an operation is in progress on it
+    private static final List<KubernetesCluster.State> CLUSTER_OPERATION_STATES = List.of(KubernetesCluster.State.Starting,
+            KubernetesCluster.State.Stopping, KubernetesCluster.State.Scaling, KubernetesCluster.State.ScalingStoppedCluster,
+            KubernetesCluster.State.Upgrading, KubernetesCluster.State.Importing, KubernetesCluster.State.RemovingNodes,
+            KubernetesCluster.State.Recovering, KubernetesCluster.State.Destroying);
     private static final List<KubernetesCluster.State> TEMPLATE_PERMISSION_CLUSTER_STATES = List.of(KubernetesCluster.State.Starting,
             KubernetesCluster.State.Scaling, KubernetesCluster.State.ScalingStoppedCluster);
 
@@ -2498,13 +2503,16 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         executeWithKubernetesClusterLock(kubernetesCluster.getId(), NODE_GROUPS_LOCK, () -> {
             checkNoNodeGroupOperationInProgress(kubernetesCluster);
             KubernetesCluster.State state = kubernetesClusterDao.findById(kubernetesCluster.getId()).getState();
-            if (KubernetesCluster.Event.DestroyRequested.equals(event) && KubernetesCluster.State.Destroying.equals(state)) {
-                // The deletion of the cluster failed before, it is attempted again
+            if (KubernetesCluster.Event.DestroyRequested.equals(event) && KubernetesCluster.State.Destroying.equals(state) &&
+                    KubernetesCluster.State.Destroying.equals(kubernetesCluster.getState())) {
+                // The deletion of the cluster failed before, it is attempted again. When the cluster was not in this state
+                // yet when the deletion was requested, another deletion started in between and this one is refused
                 return null;
             }
             if (!stateTransitTo(kubernetesCluster.getId(), event)) {
-                throw new PermissionDeniedException(String.format("Kubernetes cluster %s is in %s state, wait for the operation in progress to complete",
-                        kubernetesCluster.getName(), state));
+                throw new PermissionDeniedException(String.format(CLUSTER_OPERATION_STATES.contains(state) ?
+                        "Kubernetes cluster %s is in %s state, wait for the operation in progress to complete" :
+                        "The operation can not be performed on Kubernetes cluster %s in %s state", kubernetesCluster.getName(), state));
             }
             return null;
         });

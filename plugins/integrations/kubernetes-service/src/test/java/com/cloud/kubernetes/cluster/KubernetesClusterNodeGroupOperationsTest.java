@@ -901,6 +901,21 @@ public class KubernetesClusterNodeGroupOperationsTest {
         // The deletion can be attempted again after a failure
         cluster.setState(KubernetesCluster.State.Destroying);
         manager.startClusterOperation(cluster, KubernetesCluster.Event.DestroyRequested);
+
+        // Another deletion started since this one was requested
+        KubernetesClusterVO requested = Mockito.mock(KubernetesClusterVO.class);
+        Mockito.when(requested.getId()).thenReturn(CLUSTER_ID);
+        Mockito.when(requested.getState()).thenReturn(KubernetesCluster.State.Running);
+        Assert.assertThrows(PermissionDeniedException.class, () -> manager.startClusterOperation(requested, KubernetesCluster.Event.DestroyRequested));
+    }
+
+    @Test
+    public void testClusterOperationRefusedInStateWithoutOperation() {
+        Mockito.doReturn(false).when(manager).stateTransitTo(CLUSTER_ID, KubernetesCluster.Event.StopRequested);
+        cluster.setState(KubernetesCluster.State.Error);
+        PermissionDeniedException e = Assert.assertThrows(PermissionDeniedException.class,
+                () -> manager.startClusterOperation(cluster, KubernetesCluster.Event.StopRequested));
+        Assert.assertTrue(e.getMessage(), e.getMessage().contains("can not be performed on Kubernetes cluster cluster in Error state"));
     }
 
     // Maximum cluster size
