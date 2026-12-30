@@ -124,6 +124,10 @@ public class StopCommand extends RebootCommand {
         return forceStop;
     }
 
+    public void setForceStop(boolean forceStop) {
+        this.forceStop = forceStop;
+    }
+
     public void setVolumesToDisconnect(List<Map<String, String>> volumesToDisconnect) {
         this.volumesToDisconnect = volumesToDisconnect;
     }

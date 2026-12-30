@@ -115,6 +115,7 @@ import com.cloud.agent.api.StopCommand;
 import com.cloud.agent.api.routing.NetworkElementCommand;
 import com.cloud.agent.api.to.NicTO;
 import com.cloud.agent.api.to.VirtualMachineTO;
+import com.cloud.alert.AlertManager;
 import com.cloud.api.query.dao.UserVmJoinDao;
 import com.cloud.api.query.vo.UserVmJoinVO;
 import com.cloud.dc.ClusterDetailsDao;
@@ -196,6 +197,8 @@ public class VirtualMachineManagerImplTest {
     private static final Map<String, String> SYSTEM_VM_ACCESS_DETAILS = Map.of(NetworkElementCommand.ROUTER_IP, "169.254.3.4");
     @Mock
     private AgentManager agentManagerMock;
+    @Mock
+    private AlertManager alertManagerMock;
     @Mock
     private CAManager caManagerMock;
     @Mock
@@ -3042,5 +3045,125 @@ public class VirtualMachineManagerImplTest {
 
         assertTrue(virtualMachineManagerImpl.checkVmOnHostAfterMigration(vmInstanceMock, 2L));
         verify(virtualMachineManagerImpl, times(2)).checkVmOnHost(vmInstanceMock, 2L);
+    }
+
+    private void mockRunningInstanceReportedByAnotherHost(final HypervisorType hypervisorType) {
+        when(vmInstanceMock.getState()).thenReturn(VirtualMachine.State.Running);
+        when(vmInstanceMock.getHypervisorType()).thenReturn(hypervisorType);
+        when(vmInstanceMock.getHostId()).thenReturn(1L);
+        when(vmInstanceMock.getPowerHostId()).thenReturn(2L);
+    }
+
+    /**
+     * Both the host the instance is recorded on and the host that reported it say it is running: the reported copy is
+     * a duplicate. It is stopped there and the instance stays on its recorded host.
+     */
+    @Test
+    public void testHandlePowerOnReport_duplicateOnReportingHostIsStoppedAndNotFollowed() throws Exception {
+        mockRunningInstanceReportedByAnotherHost(HypervisorType.KVM);
+        doReturn(true).when(virtualMachineManagerImpl).isVmRunningOn(vmInstanceMock, 2L);
+        doReturn(true).when(virtualMachineManagerImpl).isVmRunningOn(vmInstanceMock, 1L);
+        doReturn(mock(StopCommand.class)).when(virtualMachineManagerImpl).buildStopCommand(any(), any(), eq(false));
+        com.cloud.agent.api.Answer answer = mock(com.cloud.agent.api.Answer.class);
+        when(answer.getResult()).thenReturn(true);
+        when(agentManagerMock.send(eq(2L), any(StopCommand.class))).thenReturn(answer);
+
+        virtualMachineManagerImpl.handlePowerOnReportWithNoPendingJobsOnVM(vmInstanceMock);
+
+        verify(agentManagerMock, times(1)).send(eq(2L), any(StopCommand.class));
+        verify(agentManagerMock, never()).send(eq(1L), any(StopCommand.class));
+        verify(virtualMachineManagerImpl, never()).stateTransitTo(any(), any(VirtualMachine.Event.class), any());
+        verify(alertManagerMock, never()).sendAlert(any(), anyLong(), any(), anyString(), anyString());
+    }
+
+    /**
+     * The duplicate is destroyed, not shut down: a guest that is shutting down keeps writing to the volumes the
+     * other copy is using.
+     */
+    @Test
+    public void testHandlePowerOnReport_duplicateIsStoppedWithForce() throws Exception {
+        mockRunningInstanceReportedByAnotherHost(HypervisorType.KVM);
+        when(vmInstanceMock.getInstanceName()).thenReturn("i-2-3-VM");
+        doReturn(true).when(virtualMachineManagerImpl).isVmRunningOn(vmInstanceMock, 2L);
+        doReturn(true).when(virtualMachineManagerImpl).isVmRunningOn(vmInstanceMock, 1L);
+        doReturn(new StopCommand(vmInstanceMock, false, false)).when(virtualMachineManagerImpl).buildStopCommand(any(), any(), eq(false));
+
+        virtualMachineManagerImpl.handlePowerOnReportWithNoPendingJobsOnVM(vmInstanceMock);
+
+        verify(agentManagerMock).send(eq(2L), Mockito.<StopCommand>argThat(cmd -> cmd.isForceStop() && !cmd.checkBeforeCleanup()));
+    }
+
+    /**
+     * The duplicate could not be stopped: an alert is raised and the instance still stays on its recorded host.
+     */
+    @Test
+    public void testHandlePowerOnReport_duplicateThatCannotBeStoppedRaisesAlert() throws Exception {
+        mockRunningInstanceReportedByAnotherHost(HypervisorType.KVM);
+        doReturn(true).when(virtualMachineManagerImpl).isVmRunningOn(vmInstanceMock, 2L);
+        doReturn(true).when(virtualMachineManagerImpl).isVmRunningOn(vmInstanceMock, 1L);
+        doReturn(mock(StopCommand.class)).when(virtualMachineManagerImpl).buildStopCommand(any(), any(), eq(false));
+        when(agentManagerMock.send(eq(2L), any(StopCommand.class))).thenThrow(new AgentUnavailableException("down", 2L));
+
+        virtualMachineManagerImpl.handlePowerOnReportWithNoPendingJobsOnVM(vmInstanceMock);
+
+        verify(alertManagerMock, times(1)).sendAlert(eq(AlertManager.AlertType.ALERT_TYPE_SYNC), anyLong(), any(), anyString(), anyString());
+        verify(virtualMachineManagerImpl, never()).stateTransitTo(any(), any(VirtualMachine.Event.class), any());
+    }
+
+    /**
+     * The recorded host no longer runs the instance: this is an out of band migration and is followed as before.
+     */
+    @Test
+    public void testHandlePowerOnReport_outOfBandMigrationIsFollowed() throws Exception {
+        mockRunningInstanceReportedByAnotherHost(HypervisorType.KVM);
+        doReturn(true).when(virtualMachineManagerImpl).isVmRunningOn(vmInstanceMock, 2L);
+        doReturn(false).when(virtualMachineManagerImpl).isVmRunningOn(vmInstanceMock, 1L);
+        doReturn(true).when(virtualMachineManagerImpl).stateTransitTo(any(), any(VirtualMachine.Event.class), any());
+
+        virtualMachineManagerImpl.handlePowerOnReportWithNoPendingJobsOnVM(vmInstanceMock);
+
+        verify(virtualMachineManagerImpl, times(1)).stateTransitTo(vmInstanceMock, VirtualMachine.Event.FollowAgentPowerOnReport, 2L);
+        verify(agentManagerMock, never()).send(anyLong(), any(StopCommand.class));
+    }
+
+    /**
+     * The reporting host does not confirm the instance as running, as for the paused destination of a live migration
+     * still in progress: nothing is stopped, and the recorded host is not even asked.
+     */
+    @Test
+    public void testHandlePowerOnReport_copyNotConfirmedRunningOnReportingHostIsNotStopped() throws Exception {
+        mockRunningInstanceReportedByAnotherHost(HypervisorType.KVM);
+        doReturn(false).when(virtualMachineManagerImpl).isVmRunningOn(vmInstanceMock, 2L);
+        doReturn(true).when(virtualMachineManagerImpl).stateTransitTo(any(), any(VirtualMachine.Event.class), any());
+
+        virtualMachineManagerImpl.handlePowerOnReportWithNoPendingJobsOnVM(vmInstanceMock);
+
+        verify(virtualMachineManagerImpl, never()).isVmRunningOn(vmInstanceMock, 1L);
+        verify(virtualMachineManagerImpl, times(1)).stateTransitTo(vmInstanceMock, VirtualMachine.Event.FollowAgentPowerOnReport, 2L);
+        verify(agentManagerMock, never()).send(anyLong(), any(StopCommand.class));
+    }
+
+    @Test
+    public void testHandlePowerOnReport_otherHypervisorsFollowTheReportWithoutChecking() throws Exception {
+        mockRunningInstanceReportedByAnotherHost(HypervisorType.VMware);
+        doReturn(true).when(virtualMachineManagerImpl).stateTransitTo(any(), any(VirtualMachine.Event.class), any());
+
+        virtualMachineManagerImpl.handlePowerOnReportWithNoPendingJobsOnVM(vmInstanceMock);
+
+        verify(virtualMachineManagerImpl, never()).isVmRunningOn(any(), anyLong());
+        verify(virtualMachineManagerImpl, times(1)).stateTransitTo(vmInstanceMock, VirtualMachine.Event.FollowAgentPowerOnReport, 2L);
+    }
+
+    @Test
+    public void testHandlePowerOnReport_reportFromRecordedHostIsNotChecked() throws Exception {
+        when(vmInstanceMock.getState()).thenReturn(VirtualMachine.State.Running);
+        when(vmInstanceMock.getHostId()).thenReturn(1L);
+        when(vmInstanceMock.getPowerHostId()).thenReturn(1L);
+        doReturn(true).when(virtualMachineManagerImpl).stateTransitTo(any(), any(VirtualMachine.Event.class), any());
+
+        virtualMachineManagerImpl.handlePowerOnReportWithNoPendingJobsOnVM(vmInstanceMock);
+
+        verify(virtualMachineManagerImpl, never()).isVmRunningOn(any(), anyLong());
+        verify(virtualMachineManagerImpl, times(1)).stateTransitTo(vmInstanceMock, VirtualMachine.Event.FollowAgentPowerOnReport, 1L);
     }
 }

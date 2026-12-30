@@ -5655,7 +5655,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         return ApiCommandResourceType.VirtualMachine;
     }
 
-    private void handlePowerOnReportWithNoPendingJobsOnVM(final VMInstanceVO vm) {
+    protected void handlePowerOnReportWithNoPendingJobsOnVM(final VMInstanceVO vm) {
         switch (vm.getState()) {
         case Starting:
             logger.info("VM {} is at {} and we received a power-on report while there is no pending jobs on it.", vm.getInstanceName(), vm.getState());
@@ -5676,6 +5676,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         case Running:
             try {
                 if (vm.getHostId() != null && !vm.getHostId().equals(vm.getPowerHostId())) {
+                    if (isDuplicateOfInstanceRunningOnItsHost(vm)) {
+                        stopDuplicateInstanceOnReportingHost(vm);
+                        break;
+                    }
                     logger.info("Detected out of band VM migration from host {} to host {}", () -> _hostDao.findById(vm.getHostId()), () -> _hostDao.findById(vm.getPowerHostId()));
                 }
 
@@ -5807,6 +5811,54 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 VM_SYNC_ALERT_SUBJECT, String.format("Instance %s is reported running by host %s but is in %s state, "
                         + "and could not be stopped. It may need to be stopped on the host.",
                         vm.getInstanceName(), powerHostId, vm.getState()));
+    }
+
+    /**
+     * A running instance is reported as powered on by a host other than the one it is recorded on. After an out of
+     * band migration the recorded host no longer runs it. When both hosts run it, the reported one is a second copy
+     * of the same instance, for example the copy a host kept running while it was cut off and the instance was
+     * restarted elsewhere by HA.
+     *
+     * The reporting host is asked first and the recorded host second. During a live migration the source is paused
+     * before the destination starts running, and a paused instance is not answered as running, so asking in this
+     * order can not find both sides of a migration running.
+     *
+     * Limited to KVM, where every host answers for its own instances.
+     */
+    protected boolean isDuplicateOfInstanceRunningOnItsHost(final VMInstanceVO vm) {
+        if (!HypervisorType.KVM.equals(vm.getHypervisorType())) {
+            return false;
+        }
+        return isVmRunningOn(vm, vm.getPowerHostId()) && isVmRunningOn(vm, vm.getHostId());
+    }
+
+    /**
+     * Stop the second copy of a running instance on the host that reported it, and leave the instance on the host it
+     * is recorded on. The stop is forced: a guest that is shutting down keeps writing to the volumes the other copy
+     * is using.
+     */
+    protected void stopDuplicateInstanceOnReportingHost(final VMInstanceVO vm) {
+        final Long powerHostId = vm.getPowerHostId();
+        logger.warn("Instance {} is running on host {} and is also reported running by host {}. Keeping it on host {} and stopping the copy on host {}.",
+                vm, vm.getHostId(), powerHostId, vm.getHostId(), powerHostId);
+        String failure;
+        try {
+            final StopCommand stop = buildUnconditionalStopCommand(vm);
+            stop.setForceStop(true);
+            final Answer answer = _agentMgr.send(powerHostId, stop);
+            if (answer != null && answer.getResult()) {
+                logger.info("Stopped the copy of instance {} on host {}.", vm, powerHostId);
+                return;
+            }
+            failure = answer == null ? "no answer from host" : answer.getDetails();
+        } catch (final AgentUnavailableException | OperationTimedoutException e) {
+            failure = e.getMessage();
+        }
+        logger.warn("Unable to stop the copy of instance {} on host {}: {}", vm, powerHostId, failure);
+        _alertMgr.sendAlert(AlertManager.AlertType.ALERT_TYPE_SYNC, vm.getDataCenterId(), vm.getPodIdToDeployIn(),
+                VM_SYNC_ALERT_SUBJECT, String.format("Instance %s is running on host %s and is also reported running by host %s, "
+                        + "where it could not be stopped. It needs to be stopped on host %s.",
+                        vm.getInstanceName(), vm.getHostId(), powerHostId, powerHostId));
     }
 
     protected void handlePowerOffReportWithNoPendingJobsOnVM(final VMInstanceVO vm) {
