@@ -32,7 +32,8 @@ public class MigrationCancelHookTest {
         Mockito.when(domain.abortJob()).thenReturn(0);
 
         final MigrationCancelHook hook = new MigrationCancelHook(domain);
-        hook.run();
+        hook.start();
+        hook.join();
 
         Assert.assertTrue(hook.stoppedTheWork());
     }
@@ -47,7 +48,8 @@ public class MigrationCancelHookTest {
         Mockito.when(domain.abortJob()).thenThrow(domainGone);
 
         final MigrationCancelHook hook = new MigrationCancelHook(domain);
-        hook.run();
+        hook.start();
+        hook.join();
 
         Assert.assertFalse(hook.stoppedTheWork());
 
@@ -55,7 +57,8 @@ public class MigrationCancelHookTest {
         Mockito.when(stillThere.getName()).thenReturn("i-2-3-VM");
         Mockito.when(stillThere.abortJob()).thenReturn(-1);
         final MigrationCancelHook refused = new MigrationCancelHook(stillThere);
-        refused.run();
+        refused.start();
+        refused.join();
         Assert.assertFalse(refused.stoppedTheWork());
     }
 }
