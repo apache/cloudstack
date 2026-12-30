@@ -63,6 +63,7 @@ public class JobTraceContextTest {
         LogContext.unregister();
     }
 
+    @SuppressWarnings("MustBeClosedChecker") // the caller closes the Scope
     private static Scope activate(String traceId, String spanId, TraceFlags flags) {
         return Context.root()
                 .with(Span.wrap(SpanContext.create(traceId, spanId, flags, TraceState.getDefault())))

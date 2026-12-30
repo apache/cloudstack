@@ -142,6 +142,7 @@ public class ApiTraceFilterTest {
     private static final String OTEL_SPAN_ID = "00f067aa0ba902b7";
 
     /** The request span the OpenTelemetry Java agent's servlet instrumentation makes current. */
+    @SuppressWarnings("MustBeClosedChecker") // the caller closes the Scope
     private static Scope requestSpan(TraceFlags flags) {
         return Context.root()
                 .with(Span.wrap(SpanContext.create(OTEL_TRACE_ID, OTEL_SPAN_ID, flags, TraceState.getDefault())))

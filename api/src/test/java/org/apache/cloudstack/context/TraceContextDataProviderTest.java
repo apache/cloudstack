@@ -37,6 +37,7 @@ public class TraceContextDataProviderTest {
 
     private final TraceContextDataProvider provider = new TraceContextDataProvider();
 
+    @SuppressWarnings("MustBeClosedChecker") // the caller closes the Scope
     private static Scope activate(String traceId, String spanId) {
         return Context.root()
                 .with(Span.wrap(SpanContext.create(traceId, spanId, TraceFlags.getSampled(), TraceState.getDefault())))
