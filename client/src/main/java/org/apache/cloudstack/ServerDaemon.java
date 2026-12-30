@@ -40,6 +40,7 @@ import org.eclipse.jetty.server.SslConnectionFactory;
 import org.eclipse.jetty.ee11.servlet.ServletContextHandler;
 import org.eclipse.jetty.ee11.servlet.SessionHandler;
 import org.eclipse.jetty.http.HttpHeader;
+import org.eclipse.jetty.http.HttpURI;
 import org.eclipse.jetty.http.HttpStatus;
 import org.eclipse.jetty.server.Handler;
 import org.eclipse.jetty.server.Request;
@@ -289,13 +290,21 @@ public class ServerDaemon implements Daemon {
             webApp.setWar(webAppLocation);
         }
 
-        // Redirect root context to the webapp context path
+        // Redirect root context to the webapp context path, keeping the path and the query of the request
         final String newContextUrl = contextPath;
         final Handler rootRedirect = new Handler.Abstract() {
             @Override
             public boolean handle(Request request, Response response, Callback callback) {
+                final HttpURI uri = request.getHttpURI();
+                final StringBuilder location = new StringBuilder(newContextUrl);
+                if (uri.getPath() != null) {
+                    location.append(uri.getPath());
+                }
+                if (uri.getQuery() != null) {
+                    location.append('?').append(uri.getQuery());
+                }
                 response.setStatus(HttpStatus.MOVED_PERMANENTLY_301);
-                response.getHeaders().put(HttpHeader.LOCATION, newContextUrl);
+                response.getHeaders().put(HttpHeader.LOCATION, location.toString());
                 callback.succeeded();
                 return true;
             }
