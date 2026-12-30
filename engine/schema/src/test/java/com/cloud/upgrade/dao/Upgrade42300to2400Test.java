@@ -27,16 +27,21 @@ import java.util.List;
 
 import org.junit.Assert;
 import org.junit.Test;
+import org.junit.runner.RunWith;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import com.cloud.upgrade.NetworkRateBackfill;
 import com.cloud.utils.exception.CloudRuntimeException;
+import org.mockito.Spy;
+import org.mockito.junit.MockitoJUnitRunner;
 
+@RunWith(MockitoJUnitRunner.class)
 public class Upgrade42300to2400Test {
 
-    private final Upgrade42300to2400 upgrade = new Upgrade42300to2400();
+    @Spy
+    private Upgrade42300to2400 upgrade;
 
     @Test
     public void upgradesFrom4230To2400() {
@@ -73,6 +78,7 @@ public class Upgrade42300to2400Test {
         try (MockedStatic<DbUpgradeUtils> ignored = Mockito.mockStatic(DbUpgradeUtils.class);
              MockedConstruction<NetworkRateBackfill> backfills = Mockito.mockConstruction(NetworkRateBackfill.class,
                 (mock, context) -> constructorArgs.addAll(context.arguments()))) {
+            Mockito.doNothing().when(upgrade).insertBackupReportEmailTemplate(Mockito.any(Connection.class));
             upgrade.performDataMigration(conn);
 
             Assert.assertEquals(1, backfills.constructed().size());
@@ -91,7 +97,7 @@ public class Upgrade42300to2400Test {
 
         try (MockedStatic<DbUpgradeUtils> ignored = Mockito.mockStatic(DbUpgradeUtils.class);
              MockedConstruction<NetworkRateBackfill> ignoredBackfills = Mockito.mockConstruction(NetworkRateBackfill.class)) {
-            upgrade.performDataMigration(conn);
+            upgrade.restoreKmsWrappedKeysStillInUse(conn);
         }
 
         Mockito.verify(conn).prepareStatement(Mockito.startsWith("UPDATE `cloud`.`kms_wrapped_key` w SET w.removed = NULL"));
