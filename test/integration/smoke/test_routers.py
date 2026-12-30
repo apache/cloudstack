@@ -962,7 +962,7 @@ class TestRouterServices(cloudstackTestCase):
     def rebootRouterIfControlIpMissing(self, routerId):
         """Leaves the router usable for the other tests when the control IP was not restored."""
         routers = list_routers(self.apiclient, id=routerId)
-        if isinstance(routers, list) and routers[0].state == "Running" and not routers[0].linklocalip:
+        if isinstance(routers, list) and len(routers) > 0 and routers[0].state == "Running" and not routers[0].linklocalip:
             cmd = rebootRouter.rebootRouterCmd()
             cmd.id = routerId
             self.apiclient.rebootRouter(cmd)
