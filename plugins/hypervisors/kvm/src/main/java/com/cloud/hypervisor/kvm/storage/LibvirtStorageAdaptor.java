@@ -1561,7 +1561,7 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
                     && srcPool.getSourceHost().equals(destPool.getSourceHost())
                     && srcPool.getSourceDir().equals(destPool.getSourceDir());
             if (sameClusterRbd) {
-                return createEncryptedRootCoWClone(template, destPool, newUuid, disk, passphrase);
+                return createEncryptedRootCoWClone(template, destPool, newUuid, disk, passphrase, timeout);
             }
             return createEncryptedRootFullCopy(srcPool, template, destPool, newUuid, disk, passphrase);
         }
@@ -1754,6 +1754,84 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
     }
 
     /**
+     * Create and protect a snapshot of a template image. Fine if another host created it at the same time.
+     */
+    private void createProtectedSnapshot(RbdImage templateImage, String snapshotName) throws RbdException {
+        try {
+            templateImage.snapCreate(snapshotName);
+            templateImage.snapProtect(snapshotName);
+        } catch (RbdException e) {
+            if (!templateImage.snapIsProtected(snapshotName)) {
+                throw e;
+            }
+        }
+    }
+
+    /**
+     * Prepare the template snapshot encrypted roots are cloned from, once per template per pool: grow the
+     * template by the size of the LUKS2 header, rewrite it without holes, take the snapshot and shrink the
+     * template back. Nothing to do if the snapshot exists. If this fails before the snapshot is taken, the
+     * next deploy from the template starts over.
+     *
+     * @param timeout limit for the rewrite of the template, which writes its whole virtual size
+     * @return the size of the snapshot
+     */
+    long prepareLuksTemplateSnapshot(RbdImage templateImage, KVMPhysicalDisk template, KVMStoragePool destPool,
+            String luksSnapshotName, long timeout) throws RbdException {
+        RbdSnapInfo luksSnapshot = findRbdSnapshot(templateImage, luksSnapshotName);
+        if (luksSnapshot != null) {
+            return luksSnapshot.size;
+        }
+        // the rewrite below reads the template from its base snapshot, which only the plaintext clone path
+        // creates: take it here when the first deploy from this template is encrypted
+        RbdSnapInfo baseSnapshot = findRbdSnapshot(templateImage, rbdTemplateSnapName);
+        if (baseSnapshot == null) {
+            createProtectedSnapshot(templateImage, rbdTemplateSnapName);
+            baseSnapshot = findRbdSnapshot(templateImage, rbdTemplateSnapName);
+            if (baseSnapshot == null) {
+                throw new RbdException(String.format("Snapshot %s@%s is not there after it was created", template.getName(), rbdTemplateSnapName), -2);
+            }
+        }
+        // The size of the template is the size of its base snapshot: the template itself is grown by the size of the
+        // header while a deployment prepares it, which takes as long as the rewrite, and is shrunk back right after,
+        // as its unencrypted clones must keep the size of the template.
+        long templateSize = baseSnapshot.size;
+        long luksSnapshotSize = templateSize + getRbdLuks2HeaderSize(templateImage.stat().obj_size);
+        templateImage.resize(luksSnapshotSize);
+        try {
+            // fill the template's holes first: an encrypted clone reads a hole in its parent as
+            // garbage once a guest write copies up the object around it
+            createRbdEncryption().copyTemplateDense(destPool.getSourceHost(), destPool.getSourcePort(),
+                    destPool.getAuthUserName(), destPool.getAuthSecret(), destPool.getSourceDir(),
+                    template.getName(), rbdTemplateSnapName, timeout);
+            try {
+                // a deployment that failed during the rewrite has shrunk the template back
+                templateImage.resize(luksSnapshotSize);
+                templateImage.snapCreate(luksSnapshotName);
+                templateImage.snapProtect(luksSnapshotName);
+            } catch (RbdException e) {
+                // fine if another deployment prepared the same template in the meantime: clone from its snapshot
+                RbdSnapInfo preparedSnapshot = findRbdSnapshot(templateImage, luksSnapshotName);
+                if (preparedSnapshot == null) {
+                    throw e;
+                }
+                luksSnapshotSize = preparedSnapshot.size;
+            }
+        } finally {
+            templateImage.resize(templateSize);
+        }
+        logger.debug("Prepared LUKS-reserved template snapshot {}@{}", template.getName(), luksSnapshotName);
+        return luksSnapshotSize;
+    }
+
+    /**
+     * Seam for unit tests.
+     */
+    protected RbdEncryption createRbdEncryption() {
+        return new RbdEncryption();
+    }
+
+    /**
      * Option A (thin CoW encrypted root), used when the template already lives on the same RBD cluster
      * as the destination pool. Per the Ceph "Image Encryption" clone recipe: grow the template base to
      * reserve LUKS2-header space, snapshot+protect that grown state (the template itself is shrunk back),
@@ -1764,8 +1842,9 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
      * @return the encrypted CoW clone, or {@code null} if the Ceph operations failed
      */
     private KVMPhysicalDisk createEncryptedRootCoWClone(KVMPhysicalDisk template, KVMStoragePool destPool,
-            String newUuid, KVMPhysicalDisk disk, byte[] passphrase) {
-        String luksReservedSnapshotName = rbdTemplateSnapName + "-luks";
+            String newUuid, KVMPhysicalDisk disk, byte[] passphrase, long timeout) {
+        // not "-luks": templates prepared before carry a snapshot of that name that still has holes
+        String luksReservedSnapshotName = rbdTemplateSnapName + "-luks2";
         Rados radosConnection = null;
         IoCTX ioContext = null;
         Rbd rbdClient = null;
@@ -1776,33 +1855,7 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
             ioContext = radosConnection.ioCtxCreate(destPool.getSourceDir());
             rbdClient = new Rbd(ioContext);
             templateImage = rbdClient.open(template.getName());
-            RbdSnapInfo existingSnapshot = findRbdSnapshot(templateImage, luksReservedSnapshotName);
-            Long luksSnapshotSize = existingSnapshot != null ? existingSnapshot.size : null;
-            if (luksSnapshotSize == null) {
-                // The template is grown by the size of the header only for the snapshot the encrypted clones are made of,
-                // and shrunk back right after: its unencrypted clones are made of its base snapshot, which may not exist
-                // yet, and must keep the size of the template.
-                RbdImageInfo templateInfo = templateImage.stat();
-                long templateSize = templateInfo.size;
-                luksSnapshotSize = templateSize + getRbdLuks2HeaderSize(templateInfo.obj_size);
-                templateImage.resize(luksSnapshotSize);
-                try {
-                    templateImage.snapCreate(luksReservedSnapshotName);
-                    templateImage.snapProtect(luksReservedSnapshotName);
-                } catch (RbdException e) {
-                    // Another deployment may have prepared the template in the meantime, possibly from the size this one
-                    // saw while that one had the template grown: the size of its snapshot tells the size of the template
-                    RbdSnapInfo preparedSnapshot = findRbdSnapshot(templateImage, luksReservedSnapshotName);
-                    if (preparedSnapshot == null) {
-                        throw e;
-                    }
-                    luksSnapshotSize = preparedSnapshot.size;
-                    templateSize = luksSnapshotSize - getRbdLuks2HeaderSize(templateInfo.obj_size);
-                } finally {
-                    templateImage.resize(templateSize);
-                }
-                logger.debug("Prepared LUKS-reserved template snapshot {}@{}", template.getName(), luksReservedSnapshotName);
-            }
+            long luksSnapshotSize = prepareLuksTemplateSnapshot(templateImage, template, destPool, luksReservedSnapshotName, timeout);
             rbdClient.clone(template.getName(), luksReservedSnapshotName, ioContext, newUuid, RBD_FEATURES, rbdOrder);
             RbdImage cloneImage = rbdClient.open(newUuid);
             try {
