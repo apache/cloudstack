@@ -20,12 +20,14 @@
 # CloudStack PR preview
 
 Run any open pull request's build locally, with the simulator, in one
-container, without building CloudStack yourself:
+container, without building CloudStack or even cloning it:
 
 ```bash
-export RUNNER_IMAGE=ghcr.io/shwstppr/cloudstack-pr-preview-runner:main   # optional, see below
-./cs-pr-preview.sh up 15131
+curl -fsSL https://raw.githubusercontent.com/apache/cloudstack/main/tools/docker/pr-preview/cs-pr-preview.sh | bash -s -- up 15131
 ```
+
+From a checkout, `./cs-pr-preview.sh up 15131` does the same. See
+[Run without cloning](#run-without-cloning).
 
 This downloads the build that **Simulator CI** (`.github/workflows/ci.yml`)
 already made for the PR's latest commit, starts MySQL and the management
@@ -42,7 +44,7 @@ server from it, deploys simulator zones and serves the PR's UI.
 - [GitHub CLI](https://cli.github.com/) **logged in** (`gh auth login`).
   GitHub requires a token to download Actions artifacts, even for public
   repositories. Any account works; no special permissions are needed.
-- `jq`, `curl`, `unzip`, `tar`
+- `curl`, `unzip`, `tar`
 - About 2 GB free memory for the container; about 4 GB more while the UI
   builds
 
@@ -53,6 +55,7 @@ server from it, deploys simulator zones and serves the PR's UI.
 ./cs-pr-preview.sh logs <pr>               # follow startup and the management server log
 ./cs-pr-preview.sh down <pr>               # stop and remove the container
 ./cs-pr-preview.sh clean [<pr>|--all]      # delete cached builds (--all: also shared caches)
+./cs-pr-preview.sh install                 # copy the script to ~/.local/bin/cs-pr-preview
 ```
 
 When it's up:
@@ -94,10 +97,36 @@ prefixed `[ms]`; inside the container it is
 | `UI_BUILD_CPUS` | unlimited | CPU limit for the UI build container |
 | `KEEP_UI_SRC` | `false` | Keep the fetched `ui/` source after building |
 | `JAVA_OPTS` | `-Xmx2G` | Management server JVM options |
-| `RUNNER_IMAGE` | unset | Hosted runner image to pull, e.g. `ghcr.io/<owner>/cloudstack-pr-preview-runner:main`; unset builds it locally |
+| `RUNNER_IMAGE` | from a checkout: unset; otherwise the hosted image | Runner image to pull, e.g. `ghcr.io/<owner>/cloudstack-pr-preview-runner:main`; unset or empty builds it locally |
+| `RUNNER_REF` | the PR's base branch | Without a checkout: branch or commit to fetch the runner files from |
+| `TOOL_REPO` | `apache/cloudstack` | Without a checkout: repository to fetch the runner files (and `install`) from |
+| `INSTALL_DIR` | `~/.local/bin` | Where `install` puts `cs-pr-preview` |
 
 Several PRs can run at once; each is its own Compose project
 (`cs-pr-<pr>`) on its own ports.
+
+## Run without cloning
+
+The script runs on its own, piped from curl or installed:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/apache/cloudstack/main/tools/docker/pr-preview/cs-pr-preview.sh | bash -s -- up <pr>
+curl -fsSL …/cs-pr-preview.sh | bash -s -- install    # then: cs-pr-preview up|logs|down|clean <pr>
+curl -fsSL …/cs-pr-preview.sh | bash -x -s -- up <pr> # traced
+```
+
+- Replace `main` in the URL with a commit SHA to know exactly which version
+  of the script you run.
+- Without a checkout, the runner files (`docker-compose.yml`, `Dockerfile`,
+  `entrypoint.sh`) are fetched from the tip of the **PR's base branch**,
+  never from the PR, so a PR can't change how its container is set up. The
+  hosted runner image is used by default; if it can't be pulled, the image
+  is built from those files.
+- To test a PR that changes these runner files, run the script from a
+  checkout of that PR, which uses the files next to it.
+- Environment variables go to `bash`, not `curl`, e.g.
+  `curl -fsSL … | TOOL_REPO=<owner>/cloudstack RUNNER_REF=<branch> bash -s -- up <pr>`
+  to take the runner files from a fork's branch.
 
 ## How it works
 
@@ -111,7 +140,8 @@ Several PRs can run at once; each is its own Compose project
    management server jar and `client/target/lib`, config, database scripts,
    system VM template metadata and Marvin. A few small source files
    (`developer-prefill.sql`, zone configs) come from
-   `raw.githubusercontent.com` at the same commit.
+   `raw.githubusercontent.com` at the PR merged into its base branch,
+   the commit CI builds (the PR head if it can't be merged).
 4. The UI for that commit is put in `ui/dist` (see below).
 5. The runner container mounts it all read-only, deploys the schema with
    `DatabaseCreator` (what `mvn -Pdeveloper -Ddeploydb` runs), starts
@@ -122,6 +152,7 @@ Several PRs can run at once; each is its own Compose project
 The runner image (`Dockerfile`) holds no CloudStack code: one image serves
 every PR. Set `RUNNER_IMAGE` to pull a hosted copy (about 1 minute, 282 MB
 compressed); otherwise it is built locally on first use (about 7 minutes).
+Without a checkout the hosted copy below is the default.
 
 A public copy is currently hosted, temporarily, on a personal account:
 
@@ -142,6 +173,7 @@ $CS_PREVIEW_HOME/
   pr-<pr>/<commit>/   extracted build + ui/dist for one commit; reused by later `up`s
   ui-cache/           node_modules per package-lock.json hash (shared between PRs)
   npm-cache/          npm download cache (shared)
+  runner/             runner files fetched when running without a checkout
 ```
 
 A new commit on the PR gets its own folder. `clean <pr>` removes one PR,

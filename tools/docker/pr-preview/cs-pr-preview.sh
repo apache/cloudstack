@@ -18,6 +18,8 @@
 #
 # Fetch a PR's Simulator CI build and run it in the pr-preview runner container.
 # Requires: gh (logged in), docker with compose, curl, unzip, tar.
+# Runs from a checkout, or without one:
+#   curl -fsSL https://raw.githubusercontent.com/apache/cloudstack/main/tools/docker/pr-preview/cs-pr-preview.sh | bash -s -- up <pr>
 
 set -euo pipefail
 
@@ -26,17 +28,35 @@ WORKFLOW=${WORKFLOW:-ci.yml}
 ARTIFACT=${ARTIFACT:-build-artifacts}
 RUNTIME_ARTIFACT=${RUNTIME_ARTIFACT:-build-runtime}
 CACHE=${CS_PREVIEW_HOME:-$HOME/.cache/cs-pr-preview}
-HERE=$(cd "$(dirname "$0")" && pwd)
+TOOL_REPO=${TOOL_REPO:-$REPO}
+TOOL_PATH=tools/docker/pr-preview
+DEFAULT_RUNNER_IMAGE=ghcr.io/shwstppr/cloudstack-pr-preview-runner:main
+
+# From a checkout the runner files sit next to the script. Piped from curl, or installed on its
+# own, they are fetched from the PR's base branch (reviewed code), never from the PR itself.
+SELF=${BASH_SOURCE[0]:-}
+if [ -n "$SELF" ] && [ -f "$SELF" ] && [ -f "$(dirname "$SELF")/docker-compose.yml" ]; then
+    HERE=$(cd "$(dirname "$SELF")" && pwd); STANDALONE=false
+else
+    HERE=""; STANDALONE=true
+    RUNNER_IMAGE=${RUNNER_IMAGE-$DEFAULT_RUNNER_IMAGE}
+fi
+if [ -n "$SELF" ] && [ -f "$SELF" ]; then
+    if [ "$(command -v "$(basename "$SELF")" 2>/dev/null)" = "$SELF" ]; then CMD=$(basename "$SELF"); else CMD=$SELF; fi
+else
+    CMD="curl -fsSL https://raw.githubusercontent.com/$TOOL_REPO/${RUNNER_REF:-main}/$TOOL_PATH/cs-pr-preview.sh | bash -s --"
+fi
 
 usage() {
     cat <<EOF
-Usage: $0 <command> [args]
+Usage: $CMD <command> [args]
   up <pr-number> [--run <run-id>] [--zone <cfg>] [--no-ui] [--fetch-only]
                                                    fetch the PR build and start it
   down <pr-number>                                 stop and remove the PR container
   logs <pr-number>                                 follow the container log
   clean [<pr-number>|--all]                        delete cached PR builds (one PR, all PRs, or
                                                    --all: also the shared npm/node_modules caches)
+  install                                          install as ~/.local/bin/cs-pr-preview (INSTALL_DIR)
 --zone: simulator config deployed after start (default: advdualzone, two advanced zones)
   advanced | advancedsg | basic | advdualzone | dualsim  (setup/dev/<name>.cfg at the PR commit)
   <path-to-file.cfg>                                     your own Marvin zone config
@@ -46,7 +66,9 @@ Env: HTTP_PORT, API_PORT (default: first free from 8080 / 8096), BIND (127.0.0.1
      DL_JOBS (8), KEEP_ARTIFACT (false), CS_PREVIEW_HOME ($CACHE)
      RUNTIME_ARTIFACT (build-runtime, preferred), ARTIFACT (build-artifacts, fallback for older runs)
      UI_FROM (auto|artifact|build), UI_NODE (16), UI_BUILD_MEM_MB (8192), UI_BUILD_CPUS, KEEP_UI_SRC (false)
-     RUNNER_IMAGE (unset: build locally; e.g. ghcr.io/<owner>/cloudstack-pr-preview-runner:main)
+     RUNNER_IMAGE (from a checkout unset: build locally; otherwise $DEFAULT_RUNNER_IMAGE)
+     RUNNER_REF (without a checkout: branch/sha for the runner files, default the PR's base branch),
+     TOOL_REPO ($TOOL_REPO)
 EOF
     exit 1
 }
@@ -108,8 +130,8 @@ fetch_chunk() {
 
 download_artifact() {
     local aid=$1 out=$2 meta total digest csize=$((32 * 1024 * 1024)) jobs=${DL_JOBS:-8}
-    meta=$(gh api "repos/$REPO/actions/artifacts/$aid")
-    total=$(jq -r .size_in_bytes <<<"$meta"); digest=$(jq -r '.digest // empty' <<<"$meta")
+    meta=$(gh api "repos/$REPO/actions/artifacts/$aid" --jq '"\(.size_in_bytes) \(.digest // "")"')
+    read -r total digest <<<"$meta"
     local n=$(( (total + csize - 1) / csize )) parts="$out.parts" lock="$out.lock"
     mkdir -p "$parts"
 
@@ -178,12 +200,13 @@ fetch_source() {
 # UI for the PR, always delivered as <dir>/ui/dist. Two interchangeable sources:
 #   artifact: a "ui-dist" artifact uploaded by ui.yml (drop-in once CI publishes it)
 #   build:    build ui/ at the commit in a throwaway node container
+# The ui.yml run is looked up by the PR head; a local build uses the source commit.
 get_ui() {
-    local sha=$1 dir=$2
+    local sha=$1 src_sha=$2 dir=$3
     case ${UI_FROM:-auto} in
-        auto)     fetch_ui_artifact "$sha" "$dir" || build_ui "$sha" "$dir" ;;
+        auto)     fetch_ui_artifact "$sha" "$dir" || build_ui "$src_sha" "$dir" ;;
         artifact) fetch_ui_artifact "$sha" "$dir" ;;
-        build)    build_ui "$sha" "$dir" ;;
+        build)    build_ui "$src_sha" "$dir" ;;
         *) echo "Unknown UI_FROM '$UI_FROM' (auto|artifact|build)"; return 1 ;;
     esac
 }
@@ -231,6 +254,36 @@ build_ui() {
     echo "  UI built in $((SECONDS - t0))s: $(du -sh "$dir/ui/dist" | cut -f1)"
 }
 
+# Runner files (compose file, Dockerfile, entrypoint) for a standalone script, at a branch or sha.
+fetch_runner() {
+    local ref=$1 dir f
+    dir="$CACHE/runner/$(tr '/' '_' <<<"$TOOL_REPO@$ref")"
+    mkdir -p "$dir"
+    for f in docker-compose.yml Dockerfile entrypoint.sh; do
+        curl -fsSL "https://raw.githubusercontent.com/$TOOL_REPO/$ref/$TOOL_PATH/$f" -o "$dir/$f.tmp" || {
+            echo "Could not fetch $TOOL_PATH/$f from $TOOL_REPO at '$ref'." >&2
+            echo "Set RUNNER_REF (and TOOL_REPO) to a branch that has it, e.g. TOOL_REPO=<owner>/cloudstack RUNNER_REF=<branch>." >&2
+            rm -f "$dir/$f.tmp"; return 1; }
+        mv "$dir/$f.tmp" "$dir/$f"
+    done
+    chmod +x "$dir/entrypoint.sh"
+    echo "$dir"
+}
+
+cmd_install() {
+    local dest=${INSTALL_DIR:-$HOME/.local/bin}
+    mkdir -p "$dest"
+    if [ -n "$SELF" ] && [ -f "$SELF" ]; then
+        cp "$SELF" "$dest/cs-pr-preview"
+    else
+        curl -fsSL "https://raw.githubusercontent.com/$TOOL_REPO/${RUNNER_REF:-main}/$TOOL_PATH/cs-pr-preview.sh" \
+            -o "$dest/cs-pr-preview"
+    fi
+    chmod +x "$dest/cs-pr-preview"
+    echo "Installed $dest/cs-pr-preview"
+    case ":$PATH:" in *":$dest:"*) ;; *) echo "  $dest is not in PATH; add it to run 'cs-pr-preview'" ;; esac
+}
+
 cmd_up() {
     local pr=$1; shift
     local run_id="" fetch_only=false zone=advdualzone ui=true
@@ -243,14 +296,19 @@ cmd_up() {
             *) usage ;;
         esac
     done
-    need gh; need jq; need curl; need unzip; need tar
+    need gh; need curl; need unzip; need tar
     $fetch_only || need docker
 
-    local info sha title branch
-    info=$(gh pr view "$pr" -R "$REPO" --json headRefOid,title,headRefName,state)
-    sha=$(jq -r .headRefOid <<<"$info"); title=$(jq -r .title <<<"$info"); branch=$(jq -r .headRefName <<<"$info")
+    local info sha branch base state mergeable merge_sha title err
+    # gh prints usage hints on stderr for PR lookups; show stderr only on failure.
+    err=$(mktemp)
+    info=$(gh api "repos/$REPO/pulls/$pr" \
+           --jq '.head.sha, .head.ref, .base.ref, .state, (.mergeable|tostring), (.merge_commit_sha // ""), .title' 2>"$err") \
+        || { cat "$err" >&2; rm -f "$err"; exit 1; }
+    rm -f "$err"
+    { read -r sha; read -r branch; read -r base; read -r state; read -r mergeable; read -r merge_sha; IFS= read -r title; } <<<"$info"
     echo "PR #$pr: $title"
-    echo "  head $sha ($branch), state $(jq -r .state <<<"$info")"
+    echo "  head $sha ($branch -> $base), state $state"
 
     if [ -z "$run_id" ]; then
         run_id=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?head_sha=$sha&per_page=20" \
@@ -260,6 +318,9 @@ cmd_up() {
     local run_sha
     run_sha=$(gh api "repos/$REPO/actions/runs/$run_id" --jq .head_sha)
     [ "$run_sha" = "$sha" ] || echo "  NOTE: run $run_id built $run_sha, not the current PR head"
+    # CI builds the PR merged into its base; source files come from that merge when it matches the run.
+    local src_sha=$run_sha
+    if [ "$run_sha" = "$sha" ] && [ "$mergeable" = true ] && [ -n "$merge_sha" ]; then src_sha=$merge_sha; fi
 
     # The small runtime artifact is preferred; runs from before it existed only have the full one.
     local arts line aname aid asize tarball
@@ -298,8 +359,8 @@ cmd_up() {
         # Only the extracted runtime files are kept; KEEP_ARTIFACT=true keeps the download too.
         [ "${KEEP_ARTIFACT:-false}" = "true" ] || rm -f "$dir/$aname.zip" "$dir/$tarball"
         rm -f "$dir"/client/target/original-cloud-client-ui-*.jar
-        echo "==> Fetching small source files at $run_sha"
-        fetch_source "$run_sha" developer/developer-prefill.sql "$dir"
+        echo "==> Fetching small source files at $src_sha"
+        fetch_source "$src_sha" developer/developer-prefill.sql "$dir"
         printf 'PR #%s: %s\ncommit %s, CI run %s\n' "$pr" "$title" "$run_sha" "$run_id" > "$dir/PR_INFO"
         touch "$dir/.ready"
         echo "  cached in $dir ($(du -sh "$dir" | cut -f1))"
@@ -312,7 +373,7 @@ cmd_up() {
     case $zone in
         none) deploy_zone=false ;;
         advanced|advancedsg|basic|advdualzone|dualsim)
-            [ -f "$dir/setup/dev/$zone.cfg" ] || fetch_source "$run_sha" "setup/dev/$zone.cfg" "$dir"
+            [ -f "$dir/setup/dev/$zone.cfg" ] || fetch_source "$src_sha" "setup/dev/$zone.cfg" "$dir"
             zone_cfg=/artifacts/setup/dev/$zone.cfg ;;
         *.cfg)
             [ -f "$zone" ] || { echo "Zone config not found: $zone"; exit 1; }
@@ -323,11 +384,16 @@ cmd_up() {
     echo "  zone: $zone"
     if $ui && [ ! -f "$dir/ui/dist/index.html" ]; then
         need docker
-        get_ui "$run_sha" "$dir" || { echo "No UI; rerun with --no-ui for API only"; exit 1; }
+        get_ui "$run_sha" "$src_sha" "$dir" || { echo "No UI; rerun with --no-ui for API only"; exit 1; }
         mark "UI (${UI_FROM:-auto})"
     fi
     $fetch_only && { print_timings; return 0; }
 
+    if $STANDALONE; then
+        echo "==> Fetching runner files from $TOOL_REPO@${RUNNER_REF:-$base}"
+        HERE=$(fetch_runner "${RUNNER_REF:-$base}") || exit 1
+        echo "$HERE" > "$CACHE/pr-$pr/.runner"
+    fi
     echo "==> Starting container (project cs-pr-$pr)"
     # Free this PR's own ports first so a restart keeps the same numbers.
     compose_for "$pr" down >/dev/null 2>&1 || true
@@ -346,23 +412,38 @@ cmd_up() {
     mark "runner image and start"
     print_timings
     echo "  The container then needs about 5 min until the UI works; it prints its own times."
-    echo "Follow startup with: $0 logs $pr"
+    echo "Follow startup with: $CMD logs $pr"
     $ui && echo "UI:  http://localhost:$http_port/client/ (admin/password)"
     echo "API: http://localhost:$http_port/client/api (admin/password)"
     echo "     http://localhost:$api_port/client/api (unauthenticated admin API, bound to ${BIND:-127.0.0.1})"
 }
 
-compose_for() { ARTIFACTS_DIR=/nonexistent docker compose -f "$HERE/docker-compose.yml" -p "cs-pr-$1" "${@:2}"; }
+compose_for() {
+    local f="$HERE/docker-compose.yml"
+    # Standalone: the compose file `up` used for this PR (any fetched copy will do for down/logs).
+    if [ -z "$HERE" ]; then
+        f="$(cat "$CACHE/pr-$1/.runner" 2>/dev/null || true)/docker-compose.yml"
+        [ -f "$f" ] || f=$(ls -t "$CACHE"/runner/*/docker-compose.yml 2>/dev/null | head -1 || true)
+        [ -f "$f" ] || { echo "No runner files cached; run 'up' first" >&2; return 1; }
+    fi
+    ARTIFACTS_DIR=/nonexistent docker compose -f "$f" -p "cs-pr-$1" "${@:2}"
+}
 
-case ${1:-} in
-    up)   [ $# -ge 2 ] || usage; shift; cmd_up "$@" ;;
-    down) [ $# -eq 2 ] || usage; compose_for "$2" down -v ;;
-    logs) [ $# -eq 2 ] || usage; compose_for "$2" logs -f ;;
-    clean)
-        case ${2:-} in
-            "") rm -rf "${CACHE:?}"/pr-* ;;
-            --all) rm -rf "${CACHE:?}"/pr-* "${CACHE:?}/ui-cache" "${CACHE:?}/npm-cache" ;;
-            *) rm -rf "${CACHE:?}/pr-$2" ;;
-        esac ;;
-    *) usage ;;
-esac
+# Everything runs from here, so a script piped into bash is read in full before anything starts.
+main() {
+    case ${1:-} in
+        up)   [ $# -ge 2 ] || usage; shift; cmd_up "$@" ;;
+        down) [ $# -eq 2 ] || usage; compose_for "$2" down -v ;;
+        logs) [ $# -eq 2 ] || usage; compose_for "$2" logs -f ;;
+        install) cmd_install ;;
+        clean)
+            case ${2:-} in
+                "") rm -rf "${CACHE:?}"/pr-* ;;
+                --all) rm -rf "${CACHE:?}"/pr-* "${CACHE:?}/ui-cache" "${CACHE:?}/npm-cache" "${CACHE:?}/runner" ;;
+                *) rm -rf "${CACHE:?}/pr-$2" ;;
+            esac ;;
+        *) usage ;;
+    esac
+}
+
+main "$@"
