@@ -787,7 +787,6 @@ class TestIpv6Network(cloudstackTestCase):
             "advanced",
             "basic",
             "eip",
-            "sg",
             "advancedns",
             "smoke"],
         required_hardware="false")

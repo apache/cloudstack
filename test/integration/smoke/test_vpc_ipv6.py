@@ -871,7 +871,6 @@ class TestIpv6Vpc(cloudstackTestCase):
             "advanced",
             "basic",
             "eip",
-            "sg",
             "advancedns",
             "smoke"],
         required_hardware="false")

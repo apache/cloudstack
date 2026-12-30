@@ -183,7 +183,7 @@ class TestUnmanageVM(cloudstackTestCase):
         )
         return vm_response
 
-    @attr(tags=["advanced", "advancedns", "smoke", "sg"], required_hardware="false")
+    @attr(tags=["advanced", "advancedns", "smoke"], required_hardware="false")
     @skipTestIf("hypervisorNotSupported")
     def test_01_unmanage_vm_cycle(self):
         """

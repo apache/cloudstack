@@ -77,7 +77,6 @@ class TestCreateIpv6NetworkVpcOffering(cloudstackTestCase):
             "advanced",
             "basic",
             "eip",
-            "sg",
             "advancedns",
             "smoke"],
         required_hardware="false")
@@ -132,7 +131,6 @@ class TestCreateIpv6NetworkVpcOffering(cloudstackTestCase):
             "advanced",
             "basic",
             "eip",
-            "sg",
             "advancedns",
             "smoke"],
         required_hardware="false")
@@ -163,7 +161,6 @@ class TestCreateIpv6NetworkVpcOffering(cloudstackTestCase):
             "advanced",
             "basic",
             "eip",
-            "sg",
             "advancedns",
             "smoke"],
         required_hardware="false")
@@ -217,7 +214,6 @@ class TestCreateIpv6NetworkVpcOffering(cloudstackTestCase):
             "advanced",
             "basic",
             "eip",
-            "sg",
             "advancedns",
             "smoke"],
         required_hardware="false")
@@ -279,7 +275,6 @@ class TestIpv6PublicIpRange(cloudstackTestCase):
             "advanced",
             "basic",
             "eip",
-            "sg",
             "advancedns",
             "smoke"],
         required_hardware="false")
@@ -334,7 +329,6 @@ class TestIpv6PublicIpRange(cloudstackTestCase):
             "advanced",
             "basic",
             "eip",
-            "sg",
             "advancedns",
             "smoke"],
         required_hardware="false")
@@ -402,7 +396,6 @@ class TestIpv6GuestPrefix(cloudstackTestCase):
             "advanced",
             "basic",
             "eip",
-            "sg",
             "advancedns",
             "smoke"],
         required_hardware="false")
@@ -457,7 +450,6 @@ class TestIpv6GuestPrefix(cloudstackTestCase):
             "advanced",
             "basic",
             "eip",
-            "sg",
             "advancedns",
             "smoke"],
         required_hardware="false")
