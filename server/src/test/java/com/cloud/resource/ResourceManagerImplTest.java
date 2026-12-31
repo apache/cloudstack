@@ -597,7 +597,6 @@ public class ResourceManagerImplTest {
 
     @Test
     public void testCheckAndMaintainQueuedMigrationsAreNotFailedMigrations() throws NoTransitionException {
-        // VMs whose migration is only queued must not put the host into ErrorInPrepareForMaintenance
         setupFailedMigrations();
         setupPendingMigrationRetries();
         when(haManager.hasUnattemptedMigrationWork(vm1Id)).thenReturn(true);

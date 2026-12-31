@@ -1718,12 +1718,13 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
      * Set host into ErrorInMaintenance state, as errors occurred during VM migrations. Do the following:
      * - Cancel scheduled migrations for those which have already failed
      * - Configure VNC access for VMs (KVM hosts only)
+     * - Emit the maintenance error event, only from the management server whose state update succeeded, so that
+     *   with multiple management servers the event is recorded once
      */
     protected boolean setHostIntoErrorInMaintenance(HostVO host, List<VMInstanceVO> errorVms) throws NoTransitionException {
         logger.debug("Unable to migrate / fix errors for {} VM(s) from host {}", errorVms.size(), host);
         _haMgr.cancelScheduledMigrations(host);
         configureVncAccessForKVMHostFailedMigrations(host, errorVms);
-        // with multiple management servers only the one whose state update succeeds records the event
         if (resourceStateTransitTo(host, ResourceState.Event.UnableToMaintain, _nodeId)) {
             emitMaintenanceErrorEvent(host, String.format("failed to put host %s into maintenance due to running VMs that could not be migrated or VMs in error state", host));
         }
@@ -1750,6 +1751,16 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
         ActionEventUtils.onCompletedActionEvent(context.getCallingUserId(), context.getCallingAccountId(),
                 EventVO.LEVEL_ERROR, EventTypes.EVENT_MAINTENANCE_PREPARE_ERROR, description, host.getId(),
                 ApiCommandResourceType.Host.toString(), 0);
+    }
+
+    /**
+     * @return the VMs that are still on the host they were to be migrated away from, leaving out VMs whose migration
+     * is queued but not attempted yet, as those have not failed to migrate
+     */
+    private List<VMInstanceVO> listFailedMigrations(long hostId) {
+        final List<VMInstanceVO> failedMigrations = new ArrayList<>(_vmDao.listNonMigratingVmsByHostEqualsLastHost(hostId));
+        failedMigrations.removeIf(vm -> _haMgr.hasUnattemptedMigrationWork(vm.getId()));
+        return failedMigrations;
     }
 
     protected boolean setHostIntoPrepareForMaintenanceAfterErrorsFixed(HostVO host) throws NoTransitionException {
@@ -1803,9 +1814,7 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
         }
 
         // Step 2: Gather relevant VMs' states on the host and then based on them we can determine if
-        final List<VMInstanceVO> failedMigrations = new ArrayList<>(_vmDao.listNonMigratingVmsByHostEqualsLastHost(hostId));
-        // VMs whose migration is queued but not attempted yet have not failed to migrate
-        failedMigrations.removeIf(vm -> _haMgr.hasUnattemptedMigrationWork(vm.getId()));
+        final List<VMInstanceVO> failedMigrations = listFailedMigrations(hostId);
         final List<VMInstanceVO> errorVms = new ArrayList<>(_vmDao.findByHostInStates(hostId, State.Unknown, State.Error));
         final boolean hasRunningVms = CollectionUtils.isNotEmpty(_vmDao.findByHostInStates(hostId, State.Running));
         final boolean hasFailedMigrations = CollectionUtils.isNotEmpty(failedMigrations);
