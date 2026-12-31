@@ -402,6 +402,11 @@ public class KubernetesClusterActionWorker {
         logTransitStateAndThrow(logLevel, message, null, null, ex);
     }
 
+    protected String getAutoscalerEnableCommand(Long minSize, Long maxSize) {
+        return String.format("sudo /opt/bin/autoscale-kube-cluster -i %s -e -M %d -m %d",
+                kubernetesCluster.getUuid(), maxSize, minSize);
+    }
+
     protected File getManagementServerSshPublicKeyFile() {
         boolean devel = Boolean.parseBoolean(configurationDao.getValue("developer"));
         String keyFile = String.format("%s/.ssh/id_rsa", System.getProperty("user.home"));
@@ -1090,6 +1095,22 @@ public class KubernetesClusterActionWorker {
     protected Set<Long> getClusterRuleIds() {
         return new HashSet<>(firewallRuleDetailsDao.findResourceIdsByNameAndValueIn(KUBERNETES_CLUSTER_RULE_DETAIL,
                 new Object[]{String.valueOf(kubernetesCluster.getId())}));
+    }
+
+    /**
+     * Of the given node SSH rules, the ones the cluster created, for each node that has one. A user's own rule to a
+     * node must not be opened or revoked by CKS. The rules of a node with no marked rule, made before CKS marked its
+     * rules, are all kept: they can't be told from a user's.
+     */
+    protected List<PortForwardingRuleVO> filterClusterSshRules(List<PortForwardingRuleVO> rules) {
+        if (rules.isEmpty()) {
+            return rules;
+        }
+        Set<Long> clusterRuleIds = getClusterRuleIds();
+        Set<Long> markedVmIds = rules.stream().filter(rule -> clusterRuleIds.contains(rule.getId()))
+                .map(PortForwardingRuleVO::getVirtualMachineId).collect(Collectors.toSet());
+        return rules.stream().filter(rule -> clusterRuleIds.contains(rule.getId()) || !markedVmIds.contains(rule.getVirtualMachineId()))
+                .collect(Collectors.toList());
     }
 
     protected void provisionPublicIpPortForwardingRule(IpAddress publicIp, Network network, Account account,

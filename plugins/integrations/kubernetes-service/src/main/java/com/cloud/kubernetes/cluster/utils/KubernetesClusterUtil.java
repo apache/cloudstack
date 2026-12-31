@@ -354,6 +354,10 @@ public class KubernetesClusterUtil {
         return commonOfferingId;
     }
 
+    /**
+     * Waits for the node to report {@code version}, then records {@code version} as the node's version, in the form a
+     * new node gets. The command output ends with a newline and may hold more than the version.
+     */
     public static boolean clusterNodeVersionMatches(final String version,
                                                     final String ipAddress, final int port,
                                                     final String user, final File sshKeyFile,
@@ -373,9 +377,8 @@ public class KubernetesClusterUtil {
                 Pair<Boolean, String> clusterVersionMatchesAndValue = clusterNodeVersionMatches(result, version);
                 if (Boolean.TRUE.equals(clusterVersionMatchesAndValue.first())) {
                     KubernetesClusterVmMapVO vmMapVO = vmMapDao.getClusterMapFromVmId(vmId);
-                    String newNodeVersion = clusterVersionMatchesAndValue.second();
-                    LOGGER.debug(String.format("Updating node %s Kubernetes version to %s", hostName, newNodeVersion));
-                    vmMapVO.setNodeVersion(newNodeVersion);
+                    LOGGER.debug(String.format("Updating node %s Kubernetes version to %s", hostName, version));
+                    vmMapVO.setNodeVersion(version);
                     vmMapDao.update(vmMapVO.getId(), vmMapVO);
                     return true;
                 }
