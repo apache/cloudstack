@@ -490,6 +490,7 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
             newRule.setDisplay(true);
             newRule.setState(FirewallRule.State.Add);
             newRule = portForwardingRulesDao.persist(newRule);
+            markAsClusterRule(newRule.getId());
             return newRule;
         });
         rulesService.applyPortForwardingRules(publicIp.getId(), account);
