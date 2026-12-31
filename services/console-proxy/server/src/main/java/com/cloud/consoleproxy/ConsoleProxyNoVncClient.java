@@ -123,9 +123,6 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
                     while (connectionAlive) {
                         logger.trace("Connection with client [{}] [IP: {}] is alive.", clientId, clientSourceIp);
                         if (client.isVncOverWebSocketConnection()) {
-                            if (client.isVncOverWebSocketConnectionOpen()) {
-                                updateFrontEndActivityTime();
-                            }
                             connectionAlive = session.isOpen();
                             sleepTime = 1;
                         } else if (client.isVncOverNioSocket()) {
@@ -133,7 +130,6 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
                             int bytesRead = client.readAvailableDataIntoBuffer(buffer, buffer.remaining());
 
                             if (bytesRead > 0) {
-                                updateFrontEndActivityTime();
                                 consecutiveZeroReads = 0; // Reset counter on successful read
 
                                 sleepTime = 0; // Still no sleep to catch any remaining data quickly
@@ -178,8 +174,14 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
                     }
                     logger.info("Connection with client [{}] [IP: {}] is dead.", clientId, clientSourceIp);
                     ConsoleProxy.grantReconnectWindowForSessionAndClientIp(sessionUuid, clientSourceIp);
-                } catch (IOException e) {
-                    logger.error("Error on VNC client", e);
+                } catch (IOException | RuntimeException e) {
+                    if (connectionAlive) {
+                        logger.error("Error on VNC client [{}] [IP: {}], closing the connection.", clientId, clientSourceIp, e);
+                    } else {
+                        logger.debug("VNC client [{}] [IP: {}] stopped after its connection was closed: {}", clientId, clientSourceIp, e.getMessage());
+                    }
+                    closeClient();
+                    session.close();
                 }
             }
 
@@ -191,7 +193,6 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
         try {
             // Buffer is already prepared for reading by flip()
             session.getRemote().sendBytes(buffer);
-            updateFrontEndActivityTime();
         } catch (WebSocketException | IOException e) {
             logger.error("VNC server connection exception.", e);
             return false;
@@ -253,8 +254,9 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
 
         client.processSecurityResultMsg();
         byte[] securityResultToClient = new byte[] { 0, 0, 0, 0 };
-        sendMessageToVNCClient(securityResultToClient, 4);
+        // Set the flag before sending, as noVNC may reply before sendMessageToVNCClient() returns
         client.setWaitForNoVnc(true);
+        sendMessageToVNCClient(securityResultToClient, 4);
     }
 
     protected int handshakeSecurity() {
@@ -288,8 +290,8 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
                 client.isTLSConnectionEstablished() ? "(TLS backend)" : "");
         byte[] bytesServerInit = rewriteServerNameInServerInit(serverInitByteArray, displayNameForVM);
 
-        sendMessageToVNCClient(bytesServerInit, bytesServerInit.length);
         client.setWaitForNoVnc(true);
+        sendMessageToVNCClient(bytesServerInit, bytesServerInit.length);
         client.waitForNoVNCReply();
     }
 
@@ -378,7 +380,16 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
         if (client != null) {
             client.close();
         }
-        ConsoleProxy.removeViewer(this);
+
+        try {
+            if (session != null && session.isOpen()) {
+                session.disconnect();
+            }
+        } catch (IOException e) {
+            logger.warn("Failed to disconnect WebSocket session for client [{}].", clientId, e);
+        } finally {
+            ConsoleProxy.removeViewer(this);
+        }
     }
 
     @Override
