@@ -110,15 +110,20 @@ public abstract class Command {
     }
 
     public void setTraceContextParam(String name, String value) {
+        if (traceContextMap == null) {
+            traceContextMap = new HashMap<>();
+        }
         traceContextMap.put(name, value);
     }
 
     public String getTraceContextParam(String name) {
-        return traceContextMap.get(name);
+        return traceContextMap == null ? null : traceContextMap.get(name);
     }
 
     public void removeTraceContextParam(String name) {
-        traceContextMap.remove(name);
+        if (traceContextMap != null) {
+            traceContextMap.remove(name);
+        }
     }
 
     public boolean allowCaching() {

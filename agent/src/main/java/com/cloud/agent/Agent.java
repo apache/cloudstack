@@ -661,6 +661,11 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
             AtomicReference<String> firstRefuseLoopHostRef = new AtomicReference<>(null);
             // to break deadlock where "non-avoid" MS Hosts are down and only "avoid" are up
             AtomicBoolean ignoreAvoidMsHostListRef = new AtomicBoolean(false);
+            String[] configuredHosts = shell.getHosts();
+            if (configuredHosts != null && configuredHosts.length > 0 && avoidMsHostList.containsAll(Arrays.asList(configuredHosts))) {
+                logger.warn("All management server hosts {} are in the avoid list, ignoring it", Arrays.toString(configuredHosts));
+                ignoreAvoidMsHostListRef.set(true);
+            }
             do {
                 AtomicBoolean skipTimeoutRef = new AtomicBoolean(false);
                 String parentLogContextId = (String) ThreadContext.get("logcontextid");
@@ -1694,6 +1699,7 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
                                 answer.getHostStatus()));
                     }
                 } catch (IOException | RuntimeException e) {
+                    lockAvailable = false;
                     String commandName = commands[0].getClass().getSimpleName();
                     logger.error(String.format("Failed to retrieve %s, will retry later", commandName), e);
                 }

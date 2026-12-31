@@ -45,11 +45,11 @@ public class ManagementServerAddressUtil {
     private static final Map<String, ResolvedAddress> resolutionCache = new ConcurrentHashMap<>();
 
     private static final class ResolvedAddress {
-        private final String ip;
+        private final Set<String> ips;
         private final long resolvedAt;
 
-        private ResolvedAddress(String ip, long resolvedAt) {
-            this.ip = ip;
+        private ResolvedAddress(Set<String> ips, long resolvedAt) {
+            this.ips = ips;
             this.resolvedAt = resolvedAt;
         }
     }
@@ -206,28 +206,29 @@ public class ManagementServerAddressUtil {
             if (ips.isEmpty() || NetUtils.isValidIp4(address) || NetUtils.isValidIp6(address)) {
                 continue;
             }
-            final String resolvedIp = resolve(address);
-            if (resolvedIp != null && ips.contains(resolvedIp)) {
+            if (!Collections.disjoint(resolve(address), ips)) {
                 matches.add(address);
             }
         }
         return matches;
     }
 
-    private static String resolve(String hostname) {
+    private static Set<String> resolve(String hostname) {
         final long now = System.currentTimeMillis();
         final ResolvedAddress cached = resolutionCache.get(hostname);
         if (cached != null && now - cached.resolvedAt < RESOLUTION_CACHE_TTL_MS) {
-            return cached.ip;
+            return cached.ips;
         }
-        String ip = null;
+        final Set<String> resolved = new HashSet<>();
         try {
-            ip = InetAddress.getByName(hostname).getHostAddress();
+            for (InetAddress inetAddress : InetAddress.getAllByName(hostname)) {
+                resolved.add(inetAddress.getHostAddress());
+            }
         } catch (UnknownHostException e) {
             logger.debug("Unable to resolve configured management server address {}", hostname);
         }
-        resolutionCache.put(hostname, new ResolvedAddress(ip, now));
-        return ip;
+        resolutionCache.put(hostname, new ResolvedAddress(Collections.unmodifiableSet(resolved), now));
+        return resolved;
     }
 
     private ManagementServerAddressUtil() {

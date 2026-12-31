@@ -295,7 +295,7 @@ public class ClusteredAgentManagerImpl extends AgentManagerImpl implements Clust
         if (old != null) {
             logger.debug("Remove stale agent attache from current management server {}", _nodeId);
             // just remove agent but do not deinitialize
-            removeAgent(old.getId(), attache);
+            removeAgent(old.getId(), old);
         }
         return attache;
     }

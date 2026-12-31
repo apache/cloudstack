@@ -194,13 +194,6 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
     private static final int JITTER_TIMEOUT_SEC = 15;
 
     /**
-     * Those statuses used in
-     * {@link AgentManagerImpl#handleDisconnectWithoutInvestigation(AgentAttache, Event, boolean, boolean)}
-     * to identify Host status as connected
-     */
-    private static final Set<Status> HOST_STATUSES_CONNECTED = Set.of(Status.Up, Status.Alert, Status.Connecting, Status.Creating, Status.Rebalancing);
-
-    /**
      * _agents is a ConcurrentHashMap, but it is used from within a synchronized block. This will be reported by findbugs as JLM_JSR166_UTILCONCURRENT_MONITORENTER. Maybe a
      * ConcurrentHashMap is not the right thing to use here, but i'm not sure so i leave it alone.
      */
@@ -1628,25 +1621,13 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
         try {
             logger.info("Host {} is disconnecting with event {}", attache, event);
             Status nextStatus;
-            Status currentStatus;
             final HostVO host = _hostDao.findById(hostId);
             if (host == null) {
                 logger.warn("Can't find host with id: {} ({})", hostId, attache);
-                currentStatus = null;
                 nextStatus = Status.Removed;
             } else {
-                currentStatus = host.getStatus();
                 nextStatus = getNextStatusOnDisconnection(host, event);
                 caService.purgeHostCertificate(host);
-            }
-
-            // If Host has "alive" status, let's change it to Alert to let user know host is not Up
-            // but there is a change in the state, because in case of slow disconnect processing it may take
-            // a time to reflect the status.
-            // Ideally would like to see "Disconnecting" state of the Host for such case.
-            if (host != null && transitState && currentStatus != null && HOST_STATUSES_CONNECTED.contains(currentStatus)) {
-                logger.debug("Changing status of the host {} from {} to {} on event {}", host, currentStatus, nextStatus, event);
-                _hostDao.updateState(host.getState(), event, Status.Alert, host, host.getId());
             }
             if (logger.isDebugEnabled()) {
                 logger.debug("Deregistering link for {} with state {}", attache, nextStatus);
@@ -1661,31 +1642,6 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
             joinLock.unlock();
         }
         return true;
-    }
-
-    private void disconnectHostAgent(final AgentAttache attache, final Status.Event event, final HostVO host, final boolean transitState, final GlobalLock joinLock) {
-        try {
-            logger.info("Host {} is disconnecting with event {}", attache, event);
-            final long hostId = attache.getId();
-            Status nextStatus;
-            if (host == null) {
-                logger.warn("Can't find host with {} ({})", hostId, attache);
-                nextStatus = Status.Removed;
-            } else {
-                nextStatus = getNextStatusOnDisconnection(host, event);
-                caService.purgeHostCertificate(host);
-            }
-            logger.debug("Deregistering link for {} with state {}", attache, nextStatus);
-
-            removeAgent(attache, nextStatus);
-
-            if (host != null && transitState) {
-                // update the state for host in DB as per the event
-                disconnectAgent(host, event, _nodeId);
-            }
-        } finally {
-            joinLock.unlock();
-        }
     }
 
     protected boolean handleDisconnectWithInvestigation(final AgentAttache attache, Status.Event event) {

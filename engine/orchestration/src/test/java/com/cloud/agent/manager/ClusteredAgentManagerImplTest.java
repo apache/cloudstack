@@ -301,4 +301,15 @@ public class ClusteredAgentManagerImplTest {
         verify(clusteredAgentManagerImpl).investigate(agentAttache);
         verify(clusteredAgentManagerImpl).loadDirectlyConnectedHost(hostVO, false);
     }
+
+    @Test
+    public void testCreateAttacheReplacesStaleForwardingAttache() {
+        AgentAttache first = mgr.findAttache(HOST_ID);
+        Assert.assertNotNull(first);
+
+        AgentAttache second = mgr.createAttache(host);
+
+        Assert.assertNotSame(first, second);
+        Assert.assertSame("the new forwarding attache must stay registered for the host", second, mgr.findAttache(HOST_ID));
+    }
 }
