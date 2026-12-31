@@ -17,6 +17,7 @@
 
 package com.cloud.cluster;
 
+import java.net.InetAddress;
 import java.util.List;
 import java.util.Optional;
 
@@ -26,8 +27,11 @@ import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InjectMocks;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
+
+import com.cloud.utils.server.ServerProperties;
 
 @RunWith(MockitoJUnitRunner.class)
 public class ClusterServiceServletImplTest {
@@ -60,5 +64,40 @@ public class ClusterServiceServletImplTest {
         Assert.assertTrue(opt.isPresent());
         val = opt.get();
         Assert.assertEquals(peer, val.getValue());
+    }
+
+    private InetAddress getBindAddress(String bindInterface) {
+        try (MockedStatic<ServerProperties> mocked = Mockito.mockStatic(ServerProperties.class)) {
+            mocked.when(ServerProperties::getBindInterface).thenReturn(bindInterface);
+            return clusterServiceServlet.getBindAddressIfAvailable();
+        }
+    }
+
+    @Test
+    public void getBindAddressIfAvailableReturnsSpecificAddress() {
+        Assert.assertEquals("192.0.2.10", getBindAddress("192.0.2.10").getHostAddress());
+    }
+
+    @Test
+    public void getBindAddressIfAvailableReturnsNullWhenNotSet() {
+        Assert.assertNull(getBindAddress(null));
+        Assert.assertNull(getBindAddress(""));
+    }
+
+    @Test
+    public void getBindAddressIfAvailableReturnsNullForWildcard() {
+        Assert.assertNull(getBindAddress("0.0.0.0"));
+        Assert.assertNull(getBindAddress("::"));
+    }
+
+    @Test
+    public void getBindAddressIfAvailableReturnsNullForLoopback() {
+        Assert.assertNull(getBindAddress("127.0.0.1"));
+        Assert.assertNull(getBindAddress("::1"));
+    }
+
+    @Test(expected = RuntimeException.class)
+    public void getBindAddressIfAvailableFailsForUnresolvableAddress() {
+        getBindAddress("not a host");
     }
 }

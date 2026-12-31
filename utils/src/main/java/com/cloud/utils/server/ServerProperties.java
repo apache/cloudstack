@@ -30,6 +30,7 @@ import java.util.Properties;
 public class ServerProperties {
     protected Logger logger = LogManager.getLogger(getClass());
 
+    public static final String BIND_INTERFACE = "bind.interface";
     public static final String HTTP_ENABLE = "http.enable";
     public static final String HTTP_PORT = "http.port";
     public static final String HTTPS_ENABLE = "https.enable";
@@ -39,6 +40,8 @@ public class ServerProperties {
 
     private static Properties properties = new Properties();
     private static boolean loaded = false;
+
+    private static String bindInterface;
 
     private static int httpPort = 8080;
 
@@ -63,6 +66,8 @@ public class ServerProperties {
                 IOUtils.closeQuietly(inputStream);
             }
 
+            bindInterface = serverProps.getProperty(ServerProperties.BIND_INTERFACE);
+
             httpPort = Integer.parseInt(serverProps.getProperty(ServerProperties.HTTP_PORT, "8080"));
 
             boolean httpsEnabled = Boolean.parseBoolean(serverProps.getProperty(ServerProperties.HTTPS_ENABLE, "false"));
@@ -75,6 +80,10 @@ public class ServerProperties {
         }
 
         return properties;
+    }
+
+    public static String getBindInterface() {
+        return bindInterface;
     }
 
     public static int getHttpPort() {

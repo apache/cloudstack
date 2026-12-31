@@ -18,6 +18,8 @@ package com.cloud.cluster;
 
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.rmi.RemoteException;
 import java.security.GeneralSecurityException;
 import java.util.ArrayList;
@@ -41,7 +43,9 @@ import org.apache.logging.log4j.Logger;
 
 import com.cloud.utils.HttpUtils;
 import com.cloud.utils.Profiler;
+import com.cloud.utils.StringUtils;
 import com.cloud.utils.nio.Link;
+import com.cloud.utils.server.ServerProperties;
 import com.google.gson.Gson;
 
 public class ClusterServiceServletImpl implements ClusterService {
@@ -162,6 +166,23 @@ public class ClusterServiceServletImpl implements ClusterService {
         return result;
     }
 
+    /**
+     * Returns the source address for cluster requests, or null to let the OS choose it.
+     */
+    protected InetAddress getBindAddressIfAvailable() {
+        String bindInterface = ServerProperties.getBindInterface();
+        if (StringUtils.isBlank(bindInterface)) {
+            return null;
+        }
+        try {
+            InetAddress address = InetAddress.getByName(bindInterface.trim());
+            // Peers cannot be reached from a wildcard or loopback address
+            return address.isAnyLocalAddress() || address.isLoopbackAddress() ? null : address;
+        } catch (UnknownHostException e) {
+            throw new RuntimeException(String.format("Unable to resolve %s: %s", ServerProperties.BIND_INTERFACE, bindInterface), e);
+        }
+    }
+
     private CloseableHttpClient getHttpClient() {
         if (s_client == null) {
             SSLContext sslContext = null;
@@ -173,6 +194,7 @@ public class ClusterServiceServletImpl implements ClusterService {
 
             int timeout = ClusterServiceAdapter.ClusterMessageTimeOut.value() * 1000;
             RequestConfig config = RequestConfig.custom()
+                    .setLocalAddress(getBindAddressIfAvailable())
                     .setConnectTimeout(timeout)
                     .setConnectionRequestTimeout(timeout)
                     .setSocketTimeout(timeout).build();
