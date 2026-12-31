@@ -20,7 +20,9 @@
 package org.apache.cloudstack.kvm.ha;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -211,5 +213,35 @@ public class KVMHostActivityCheckerTest {
         ArgumentCaptor<CheckOnHostCommand> captor = ArgumentCaptor.forClass(CheckOnHostCommand.class);
         verify(agentMgr).easySend(anyLong(), captor.capture());
         verify(clvmPoolManager).addClvmVolumes(eq(captor.getValue().getHost()), eq(host));
+    }
+
+    @Test
+    public void testHealthCheckAsksOnlyTheHostAndNeverWaits() {
+        KVMHostActivityChecker spied = prepareUnreachableHostWithUpNeighbour(true, true);
+        assertFalse(spied.isHealthy(host));
+        verify(agentMgr, never()).easySend(eq(9L), any(CheckOnHostCommand.class));
+        verify(spied, never()).sleep(anyLong());
+    }
+
+    @Test
+    public void testHealthCheckPassesWhenTheHostSaysItIsAlive() {
+        when(host.getId()).thenReturn(8L);
+        when(host.getHypervisorType()).thenReturn(HypervisorType.KVM);
+        when(agentMgr.easySend(eq(8L), any(CheckOnHostCommand.class))).thenReturn(new CheckOnHostAnswer(null, true, ""));
+        assertTrue(checker.isHealthy(host));
+    }
+
+    @Test
+    public void testLockRecoveryTimeoutCannotShortenTheClvmLeaseWait() {
+        assertEquals(180, KVMHostActivityChecker.getClvmLeaseWaitSeconds(0));
+        assertEquals(180, KVMHostActivityChecker.getClvmLeaseWaitSeconds(30));
+        assertEquals(300, KVMHostActivityChecker.getClvmLeaseWaitSeconds(300));
+    }
+
+    @Test
+    public void testClvmLeaseWaitLastsPastLeaseExpiry() {
+        KVMHostActivityChecker spied = prepareUnreachableHostWithUpNeighbour(true, true);
+        assertEquals(Status.Disconnected, spied.getHostAgentStatus(host));
+        verify(spied, times(18)).sleep(10000L);
     }
 }

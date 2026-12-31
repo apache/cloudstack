@@ -24,10 +24,13 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import org.apache.cloudstack.storage.clvm.command.ClvmLockTransferAnswer.LeaseMode;
 import org.junit.Test;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 
 public class ClvmSanlockHaCheckerTest {
 
@@ -138,5 +141,40 @@ public class ClvmSanlockHaCheckerTest {
     public void testHostWithoutVolumesFallsBackToTheHostLease() {
         assertTrue(ClvmSanlockHaChecker.areHostVolumeLeasesAlive("vg", null, List.of("lv")));
         assertTrue(ClvmSanlockHaChecker.areHostVolumeLeasesAlive(null, 3L, List.of("lv")));
+    }
+
+    private static boolean volumeLeasesAlive(boolean hostLeaseAlive, ClvmSanlockHaChecker.VolumeLeaseState... states) {
+        List<String> paths = new ArrayList<>();
+        try (MockedStatic<ClvmSanlockHaChecker> checker = Mockito.mockStatic(ClvmSanlockHaChecker.class, Mockito.CALLS_REAL_METHODS)) {
+            for (int i = 0; i < states.length; i++) {
+                String lv = "lv" + i;
+                ClvmSanlockHaChecker.VolumeLeaseState state = states[i];
+                checker.when(() -> ClvmSanlockHaChecker.readVolumeLeaseState("vg", 3L, lv)).thenReturn(state);
+                paths.add("/dev/vg/" + lv);
+            }
+            checker.when(() -> ClvmSanlockHaChecker.isHostLeaseAlive("vg", 3L)).thenReturn(hostLeaseAlive);
+            return ClvmSanlockHaChecker.areHostVolumeLeasesAlive("vg", 3L, paths);
+        }
+    }
+
+    @Test
+    public void testDeadVolumeLeaseWinsOverALiveHostLease() {
+        ClvmSanlockHaChecker.VolumeLeaseState dead = ClvmSanlockHaChecker.VolumeLeaseState.DEAD;
+        ClvmSanlockHaChecker.VolumeLeaseState unknown = ClvmSanlockHaChecker.VolumeLeaseState.UNKNOWN;
+        assertFalse(volumeLeasesAlive(true, dead, unknown));
+        assertFalse(volumeLeasesAlive(true, unknown, dead));
+        assertFalse(volumeLeasesAlive(true, dead, dead));
+    }
+
+    @Test
+    public void testAnAliveVolumeLeaseWinsOverADeadOne() {
+        assertTrue(volumeLeasesAlive(false, ClvmSanlockHaChecker.VolumeLeaseState.DEAD, ClvmSanlockHaChecker.VolumeLeaseState.ALIVE));
+    }
+
+    @Test
+    public void testOnlyUnknownVolumeLeasesFallBackToTheHostLease() {
+        ClvmSanlockHaChecker.VolumeLeaseState unknown = ClvmSanlockHaChecker.VolumeLeaseState.UNKNOWN;
+        assertTrue(volumeLeasesAlive(true, unknown, unknown));
+        assertFalse(volumeLeasesAlive(false, unknown));
     }
 }

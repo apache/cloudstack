@@ -1570,6 +1570,20 @@ public class TemplateManagerImplTest extends TestCase {
     }
 
     @Test
+    public void evictClvmTemplateKeepsLvThatGotAVolumeSinceFoundUnused() throws Exception {
+        VMTemplateStoragePoolVO ref = mockClvmTemplateRef(5L, 2L, "template-abc");
+        mockClvmEviction(ref);
+        when(vmTemplatePoolDao.listByTemplateId(202L, List.of(3L))).thenReturn(Collections.emptyList());
+        when(volumeDao.isAnyVolumeActivelyUsingTemplateOnPool(202L, 3L)).thenReturn(true);
+
+        templateManager.evictTemplateFromStoragePool(ref);
+
+        Mockito.verify(storageManagerMock, Mockito.never()).sendToPool(any(StoragePool.class), any(DestroyCommand.class));
+        Mockito.verify(clvmPoolManager, Mockito.never()).deactivateOnAllHosts(any(), any());
+        Mockito.verify(vmTemplatePoolDao, Mockito.never()).remove(5L);
+    }
+
+    @Test
     public void clvmTemplateUsedAsBackingOnPoolWithSameVgIsNotUnused() {
         VMTemplateStoragePoolVO ref = mockClvmTemplateRef(5L, 2L, "template-abc");
         StoragePoolVO pool = mock(StoragePoolVO.class);

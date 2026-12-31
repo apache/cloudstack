@@ -89,24 +89,24 @@ public class ClvmSanlockHaChecker {
 
     /**
      * Returns false only when the exclusive leases of all the host's volumes are held by a lockspace lease that is gone: expired,
-     * or taken over by a newer incarnation of the host (it rebooted). A volume whose lease cannot be read falls back to the host lease.
+     * or taken over by a newer incarnation of the host (it rebooted). Only when no volume lease tells either way does the host lease decide.
      */
     public static boolean areHostVolumeLeasesAlive(String vgName, Long hostId, List<String> volumePaths) {
         if (vgName == null || hostId == null || volumePaths == null || volumePaths.isEmpty()) {
             return isHostLeaseAlive(vgName, hostId);
         }
-        boolean unknown = false;
+        boolean dead = false;
         for (String volumePath : volumePaths) {
             VolumeLeaseState state = readVolumeLeaseState(vgName, hostId, new File(volumePath).getName());
             if (state == VolumeLeaseState.ALIVE) {
                 return true;
             }
-            unknown = unknown || state == VolumeLeaseState.UNKNOWN;
+            dead = dead || state == VolumeLeaseState.DEAD;
         }
-        return unknown && isHostLeaseAlive(vgName, hostId);
+        return !dead && isHostLeaseAlive(vgName, hostId);
     }
 
-    private static VolumeLeaseState readVolumeLeaseState(String vgName, long hostId, String lvName) {
+    static VolumeLeaseState readVolumeLeaseState(String vgName, long hostId, String lvName) {
         try {
             ClvmSanlockLeaseReader.Lease lease = ClvmSanlockLeaseReader.readLease(vgName, lvName);
             ClvmSanlockLeaseReader.OwnerLiveness liveness = lease.isHeldExclusivelyBy(hostId)

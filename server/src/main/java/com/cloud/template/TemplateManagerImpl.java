@@ -1338,6 +1338,9 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
                 if (_tmpltPoolDao.remove(templatePoolVO.getId())) {
                     logger.debug("Evicted Template {} from storage pool {}, keeping its LV for the other pools on the same VG", template, pool);
                 }
+            } else if (ClvmPoolManager.isClvmPoolType(pool.getPoolType()) && isTemplateUsedByVolumes(templatePoolRef.getTemplateId(), templatePoolVO.getPoolId())) {
+                // a volume may have been created from it since the caller found it unused
+                logger.info("Not evicting Template {} from storage pool {}, volumes on its VG are using it", template, pool);
             } else {
                 if (ClvmPoolManager.isClvmPoolType(pool.getPoolType())) {
                     clvmPoolManager.deactivateOnAllHosts(pool, templatePoolVO.getInstallPath());

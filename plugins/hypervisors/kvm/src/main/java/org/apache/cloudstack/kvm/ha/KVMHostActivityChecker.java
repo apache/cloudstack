@@ -56,6 +56,9 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public class KVMHostActivityChecker extends AdapterBase implements ActivityCheckerInterface<Host>, HealthCheckerInterface<Host> {
 
+    private static final long CLVM_LEASE_CHECK_INTERVAL_SECONDS = 10;
+    private static final long CLVM_LEASE_MIN_WAIT_SECONDS = 180;
+
     private final Set<Long> hostsWaitingForClvmLease = ConcurrentHashMap.newKeySet();
 
     @Inject
@@ -99,7 +102,8 @@ public class KVMHostActivityChecker extends AdapterBase implements ActivityCheck
             throw new IllegalStateException(String.format("Calling KVM investigator for non KVM Host of type [%s].", host.getHypervisorType()));
         }
 
-        Status hostStatus = getHostAgentStatus(host);
+        // only the host's own answer can make it Up; neighbours and the CLVM lease wait would outlast the health check timeout
+        Status hostStatus = checkHostStatusWithSameHost(host);
 
         logger.debug("{} has the status [{}].", host.toString(), hostStatus);
         return hostStatus == Status.Up;
@@ -155,10 +159,9 @@ public class KVMHostActivityChecker extends AdapterBase implements ActivityCheck
 
     /** A host that is not Up is not investigated again once Alert, so wait here for its sanlock lease to expire. */
     private Status waitForClvmLeaseExpiry(Host host, Status hostStatusFromItself) {
-        long intervalSeconds = ClvmPoolManager.ClvmLockRecoveryRetryInterval.value();
-        long checks = intervalSeconds > 0 ? ClvmPoolManager.ClvmLockRecoveryRetryTimeout.value() / intervalSeconds : 0;
-        for (long i = 0; i < checks; i++) {
-            if (!sleep(intervalSeconds * 1000)) {
+        long waitSeconds = getClvmLeaseWaitSeconds(ClvmPoolManager.ClvmLockRecoveryRetryTimeout.value());
+        for (long i = 0; i < waitSeconds / CLVM_LEASE_CHECK_INTERVAL_SECONDS; i++) {
+            if (!sleep(CLVM_LEASE_CHECK_INTERVAL_SECONDS * 1000)) {
                 break;
             }
             Status hostStatusFromNeighbour = checkHostStatusWithNeighbourHosts(host);
@@ -168,6 +171,11 @@ public class KVMHostActivityChecker extends AdapterBase implements ActivityCheck
             }
         }
         return Status.Disconnected;
+    }
+
+    /** The lock recovery timeout can only extend the wait (for a longer sanlock io_timeout), never cut it below the lease expiry. */
+    static long getClvmLeaseWaitSeconds(long lockRecoveryTimeoutSeconds) {
+        return Math.max(CLVM_LEASE_MIN_WAIT_SECONDS, lockRecoveryTimeoutSeconds);
     }
 
     protected boolean sleep(long millis) {
