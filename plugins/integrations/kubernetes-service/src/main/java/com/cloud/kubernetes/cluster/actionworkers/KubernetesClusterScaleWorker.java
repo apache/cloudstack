@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -33,7 +34,6 @@ import com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClusterNod
 import com.cloud.service.ServiceOfferingVO;
 import com.cloud.storage.VMTemplateVO;
 import org.apache.cloudstack.api.ApiCommandResourceType;
-import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.InternalIdentity;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.commons.collections.CollectionUtils;
@@ -56,6 +56,8 @@ import com.cloud.kubernetes.cluster.utils.KubernetesClusterUtil;
 import com.cloud.network.IpAddress;
 import com.cloud.network.Network;
 import com.cloud.network.rules.FirewallRule;
+import com.cloud.network.rules.FirewallRuleVO;
+import com.cloud.network.rules.PortForwardingRuleVO;
 import com.cloud.offering.ServiceOffering;
 import com.cloud.storage.LaunchPermissionVO;
 import com.cloud.uservm.UserVm;
@@ -63,6 +65,7 @@ import com.cloud.utils.Pair;
 import com.cloud.utils.db.Transaction;
 import com.cloud.utils.db.TransactionCallback;
 import com.cloud.utils.exception.CloudRuntimeException;
+import com.cloud.utils.net.NetUtils;
 import com.cloud.utils.ssh.SshHelper;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.VMInstanceVO;
@@ -135,87 +138,154 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         logTransitStateToFailedIfNeededAndThrow(logLevel, message, null);
     }
 
-    private void scaleKubernetesClusterIsolatedNetworkRules(final List<Long> clusterVMIds) throws ManagementServerException {
-        IpAddress publicIp = getNetworkSourceNatIp(network);
-        if (publicIp == null) {
-            throw new ManagementServerException(String.format("No source NAT IP addresses found for network : %s, Kubernetes cluster : %s", network.getName(), kubernetesCluster.getName()));
-        }
-
-        // Remove existing SSH firewall rules
-        FirewallRule firewallRule = removeSshFirewallRule(publicIp, network.getId());
-        int existingFirewallRuleSourcePortEnd;
-        if (firewallRule == null) {
-            logger.warn("SSH firewall rule not found for Kubernetes cluster: {}. It may have been manually deleted or modified.", kubernetesCluster.getName());
-            existingFirewallRuleSourcePortEnd = CLUSTER_NODES_DEFAULT_START_SSH_PORT + clusterVMIds.size() - 1;
-        } else {
-            existingFirewallRuleSourcePortEnd = firewallRule.getSourcePortEnd();
-        }
-
-        try {
-            removePortForwardingRules(publicIp, network, owner, CLUSTER_NODES_DEFAULT_START_SSH_PORT, existingFirewallRuleSourcePortEnd);
-        } catch (ResourceUnavailableException e) {
-            throw new ManagementServerException(String.format("Failed to remove SSH port forwarding rules for removed VMs for the Kubernetes cluster : %s", kubernetesCluster.getName()), e);
-        }
-        setupKubernetesClusterIsolatedNetworkRules(publicIp, network, clusterVMIds, false);
+    protected IpAddress getNodeSshIp() throws ManagementServerException {
+        return getNodeSshIp(network);
     }
 
-    private void scaleKubernetesClusterVpcTierRules(final List<Long> clusterVMIds) throws ManagementServerException {
-        if (manager.isNetrisNetwork(network)) {
-            // For Netris: SSH port-forwarding is on NAT IP; the LB rule on LB IP for 6443 is fixed and never re-provisioned during scale
-            IpAddress natIp = getVpcTierKubernetesPublicIp(network, ApiConstants.NETRIS_NAT_PUBLIC_IP_ID);
-            if (natIp == null) {
-                throw new ManagementServerException(String.format("No NAT IP found for Netris VPC tier : %s, Kubernetes cluster : %s", network.getName(), kubernetesCluster.getName()));
-            }
-            try {
-                removePortForwardingRules(natIp, network, owner, CLUSTER_NODES_DEFAULT_START_SSH_PORT, CLUSTER_NODES_DEFAULT_START_SSH_PORT + clusterVMIds.size() - 1);
-            } catch (ResourceUnavailableException e) {
-                throw new ManagementServerException(String.format("Failed to remove SSH port forwarding rules for the Kubernetes cluster : %s", kubernetesCluster.getName()), e);
-            }
-            try {
-                Map<Long, Integer> vmIdPortMap = getVmPortMap();
-                provisionSshPortForwardingRules(natIp, network, owner, clusterVMIds, vmIdPortMap);
-            } catch (ResourceUnavailableException | NetworkRuleConflictException e) {
-                throw new ManagementServerException(String.format("Failed to activate SSH port forwarding rules for the Kubernetes cluster : %s", kubernetesCluster.getName()), e);
-            }
+    /**
+     * Gives SSH access to each of the given nodes that has no SSH port forwarding rule of the cluster yet, such as the
+     * nodes just created by the scale. The rules of the other nodes are left as they are, and a user's own rule to a
+     * node is ignored (see {@link #filterClusterSshRules}). On an isolated network, an existing node that can not be
+     * reached gets a firewall rule for its SSH ports again.
+     */
+    protected void provisionMissingNodeSshRules(final List<Long> nodeVmIds) throws ManagementServerException {
+        IpAddress sshIp = getNodeSshIp();
+        if (sshIp == null) {
+            logger.debug("Network: {} for Kubernetes cluster: {} is not an isolated network or ROUTED network, therefore, no need for network rules", network, kubernetesCluster);
             return;
         }
-        IpAddress publicIp = getVpcTierKubernetesPublicIp(network);
-        if (publicIp == null) {
-            throw new ManagementServerException(String.format("No public IP addresses found for VPC tier : %s, Kubernetes cluster : %s", network.getName(), kubernetesCluster.getName()));
+        boolean firewall = network.getVpcId() == null;
+        List<PortForwardingRuleVO> sshRules = listClusterSshRulesOfNodes(sshIp, nodeVmIds);
+        List<FirewallRuleVO> rules = listRulesFromNodeSshPorts(sshIp);
+        if (firewall) {
+            reopenUnreachableNodeSshPorts(sshIp, sshRules, rules);
         }
-        try {
-            removePortForwardingRules(publicIp, network, owner, CLUSTER_NODES_DEFAULT_START_SSH_PORT, CLUSTER_NODES_DEFAULT_START_SSH_PORT + clusterVMIds.size() - 1);
-        } catch (ResourceUnavailableException e) {
-            throw new ManagementServerException(String.format("Failed to remove SSH port forwarding rules for removed VMs for the Kubernetes cluster : %s", kubernetesCluster.getName()), e);
-        }
-        try {
-           Map<Long, Integer> vmIdPortMap = getVmPortMap();
-            provisionSshPortForwardingRules(publicIp, network, owner, clusterVMIds, vmIdPortMap);
-        } catch (ResourceUnavailableException | NetworkRuleConflictException e) {
-            throw new ManagementServerException(String.format("Failed to activate SSH port forwarding rules for the Kubernetes cluster : %s", kubernetesCluster.getName()), e);
+        provisionSshRulesForNodesWithout(sshIp, nodeVmIds, sshRules, rules, firewall);
+    }
+
+    /**
+     * The SSH port forwarding rules of the cluster on the IP to the given nodes (see {@link #filterClusterSshRules}).
+     */
+    private List<PortForwardingRuleVO> listClusterSshRulesOfNodes(IpAddress sshIp, List<Long> nodeVmIds) {
+        return filterClusterSshRules(portForwardingRulesDao.listByIpAndNotRevoked(sshIp.getId()).stream()
+                .filter(rule -> isNodeSshPortForwardingRule(rule, sshIp) && nodeVmIds.contains(rule.getVirtualMachineId()))
+                .collect(Collectors.toList()));
+    }
+
+    /**
+     * The rules of any purpose on the IP whose ports reach {@link #CLUSTER_NODES_DEFAULT_START_SSH_PORT} or above.
+     */
+    private List<FirewallRuleVO> listRulesFromNodeSshPorts(IpAddress sshIp) {
+        return firewallRulesDao.listByIp(sshIp.getId()).stream()
+                .filter(rule -> rule.getSourcePortStart() != null && rule.getSourcePortEnd() != null
+                        && rule.getSourcePortEnd() >= CLUSTER_NODES_DEFAULT_START_SSH_PORT)
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * Adds a firewall rule for the SSH ports of each node none of whose ports a TCP firewall rule in rules covers. A
+     * node with one port open is reachable: its other rules, such as a user's own rule on a node with no marked rule,
+     * are left closed.
+     */
+    private void reopenUnreachableNodeSshPorts(IpAddress sshIp, List<PortForwardingRuleVO> sshRules, List<FirewallRuleVO> rules)
+            throws ManagementServerException {
+        List<FirewallRuleVO> firewallRules = rules.stream()
+                .filter(rule -> rule.getPurpose() == FirewallRule.Purpose.Firewall && rule.getState() != FirewallRule.State.Revoke
+                        && NetUtils.TCP_PROTO.equalsIgnoreCase(rule.getProtocol()))
+                .collect(Collectors.toList());
+        Set<Long> reachableNodes = sshRules.stream().filter(rule -> isPortInRules(firewallRules, rule.getSourcePortStart()))
+                .map(PortForwardingRuleVO::getVirtualMachineId).collect(Collectors.toSet());
+        for (PortForwardingRuleVO sshRule : sshRules) {
+            int port = sshRule.getSourcePortStart();
+            if (!reachableNodes.contains(sshRule.getVirtualMachineId())) {
+                logger.warn("SSH port {} of node VM {} of Kubernetes cluster {} is not open on {}, adding a firewall rule for it",
+                        port, sshRule.getVirtualMachineId(), kubernetesCluster.getName(), sshIp.getAddress().addr());
+                try {
+                    provisionNodeSshFirewallRule(sshIp, port, port);
+                } catch (NoSuchFieldException | IllegalAccessException | ResourceUnavailableException | NetworkRuleConflictException | RuntimeException e) {
+                    throw new ManagementServerException(String.format("Failed to provision SSH firewall rule for port %d of %s of Kubernetes cluster %s",
+                            port, sshIp.getAddress().addr(), kubernetesCluster.getName()), e);
+                }
+            }
         }
     }
 
     /**
-     * Scale network rules for an existing Kubernetes cluster while scaling it
-     * Open up firewall for SSH access from port NODES_DEFAULT_START_SSH_PORT to NODES_DEFAULT_START_SSH_PORT+n.
-     * Also remove port forwarding rules for all virtual machines and re-create port-forwarding rule
-     * to forward public IP traffic to all node VMs' private IP.
-     * @param clusterVMIds
-     * @throws ManagementServerException
+     * Gives an SSH port to each of the given nodes that has none of sshRules. A node created with the cluster or by a
+     * scale gets the port of its place among those nodes when that port is free, else the lowest free port from
+     * {@link #CLUSTER_NODES_DEFAULT_START_SSH_PORT} up. Any other node gets the lowest free port after those places.
+     * A port is free when no non-firewall rule in rules uses it and no earlier node of this call got it.
      */
-    private void scaleKubernetesClusterNetworkRules(final List<Long> clusterVMIds) throws ManagementServerException {
-        if (manager.isDirectAccess(network)) {
-            if (logger.isDebugEnabled())
-                logger.debug("Network: {} for Kubernetes cluster: {} is not an isolated network " +
-                        "or ROUTED network, therefore, no need for network rules", network, kubernetesCluster);
-            return;
+    private void provisionSshRulesForNodesWithout(IpAddress sshIp, List<Long> nodeVmIds, List<PortForwardingRuleVO> sshRules,
+            List<FirewallRuleVO> rules, boolean firewall) throws ManagementServerException {
+        Set<Long> nodesWithSshRule = sshRules.stream().map(PortForwardingRuleVO::getVirtualMachineId).collect(Collectors.toSet());
+        List<Long> positionalNodeIds = getKubernetesClusterVMMaps().stream()
+                .filter(map -> !map.isExternalNode() && !map.isEtcdNode())
+                .map(KubernetesClusterVmMapVO::getVmId).collect(Collectors.toList());
+        int firstNonPositionalPort = CLUSTER_NODES_DEFAULT_START_SSH_PORT + positionalNodeIds.size();
+        List<FirewallRuleVO> usedPortRules = rules.stream()
+                .filter(rule -> rule.getPurpose() != FirewallRule.Purpose.Firewall).collect(Collectors.toList());
+        List<FirewallRuleVO> openPortRules = !firewall ? Collections.emptyList() : rules.stream()
+                .filter(rule -> rule.getPurpose() == FirewallRule.Purpose.Firewall && isOpenTcpFirewallRule(rule))
+                .collect(Collectors.toList());
+        Set<Integer> takenPorts = new HashSet<>();
+        for (Long vmId : nodeVmIds) {
+            if (nodesWithSshRule.contains(vmId)) {
+                continue;
+            }
+            int position = positionalNodeIds.indexOf(vmId);
+            int preferredPort = position < 0 ? firstNonPositionalPort : CLUSTER_NODES_DEFAULT_START_SSH_PORT + position;
+            int searchFrom = position < 0 ? firstNonPositionalPort : CLUSTER_NODES_DEFAULT_START_SSH_PORT;
+            Integer port = getFreeNodeSshPort(usedPortRules, takenPorts, preferredPort, searchFrom);
+            if (port == null) {
+                throw new ManagementServerException(String.format("No free port left on %s for SSH to node VM %d of Kubernetes cluster %s",
+                        sshIp.getAddress().addr(), vmId, kubernetesCluster.getName()));
+            }
+            takenPorts.add(port);
+            provisionNodeSshRules(sshIp, vmId, port, firewall && !isPortInRules(openPortRules, port));
         }
-        if (network.getVpcId() != null) {
-            scaleKubernetesClusterVpcTierRules(clusterVMIds);
-            return;
+    }
+
+    /**
+     * Forwards the port on the IP to SSH on the node, after opening the port with a firewall rule when openFirewall is
+     * true. When that fails, the rules added for the node are revoked again.
+     */
+    private void provisionNodeSshRules(IpAddress sshIp, long vmId, int port, boolean openFirewall) throws ManagementServerException {
+        boolean firewallRuleAdded = false;
+        try {
+            if (openFirewall) {
+                firewallRuleAdded = true;
+                provisionNodeSshFirewallRule(sshIp, port, port);
+            }
+            provisionPublicIpPortForwardingRule(sshIp, network, owner, vmId, port, DEFAULT_SSH_PORT);
+        } catch (NoSuchFieldException | IllegalAccessException | ResourceUnavailableException | NetworkRuleConflictException | RuntimeException e) {
+            removeNodeSshRules(sshIp, listNodeSshPortForwardingRules(sshIp, vmId), false);
+            if (firewallRuleAdded) {
+                removeNodeSshFirewallRules(sshIp, port, port);
+            }
+            throw new ManagementServerException(String.format("Failed to provision SSH access on port %d of %s to node VM %d of Kubernetes cluster %s",
+                    port, sshIp.getAddress().addr(), vmId, kubernetesCluster.getName()), e);
         }
-        scaleKubernetesClusterIsolatedNetworkRules(clusterVMIds);
+    }
+
+    /**
+     * Returns preferredPort, or else the lowest port from searchFrom up, that is not in takenPorts and that no port
+     * forwarding, load balancing or other non-firewall rule in usedPortRules covers, or null if there is none.
+     */
+    protected Integer getFreeNodeSshPort(List<FirewallRuleVO> usedPortRules, Set<Integer> takenPorts, int preferredPort, int searchFrom) {
+        if (!takenPorts.contains(preferredPort) && !isPortInRules(usedPortRules, preferredPort)) {
+            return preferredPort;
+        }
+        for (int port = searchFrom; port <= NetUtils.PORT_RANGE_MAX; port++) {
+            if (!takenPorts.contains(port) && !isPortInRules(usedPortRules, port)) {
+                return port;
+            }
+        }
+        return null;
+    }
+
+    private boolean isPortInRules(List<FirewallRuleVO> rules, int port) {
+        return rules.stream().anyMatch(rule -> rule.getSourcePortStart() <= port && port <= rule.getSourcePortEnd());
     }
 
     private KubernetesClusterVO updateKubernetesClusterEntryForNodeType(final Long newWorkerSize, final KubernetesClusterNodeType nodeType,
@@ -420,8 +490,18 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
     }
 
     private void removeNodesFromCluster(List<KubernetesClusterVmMapVO> vmMaps) throws CloudRuntimeException {
+        IpAddress sshIp = null;
+        try {
+            sshIp = getNodeSshIp();
+        } catch (ManagementServerException e) {
+            logTransitStateAndThrow(Level.ERROR, String.format("Scaling failed for Kubernetes " +
+                    "cluster %s, unable to update network rules", kubernetesCluster),
+                    kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed, e);
+        }
         for (KubernetesClusterVmMapVO vmMapVO : vmMaps) {
             UserVmVO userVM = userVmDao.findById(vmMapVO.getVmId());
+            List<PortForwardingRuleVO> nodeSshRules = sshIp == null ? Collections.emptyList()
+                    : listNodeSshPortForwardingRules(sshIp, vmMapVO.getVmId());
             logger.info("Removing vm {} from cluster {}", userVM, kubernetesCluster);
             if (!removeKubernetesClusterNode(publicIpAddress, sshPort, userVM, 3, 30000)) {
                 logTransitStateAndThrow(Level.ERROR, String.format("Scaling failed for Kubernetes" +
@@ -443,24 +523,34 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
             } finally {
                 CallContext.unregister();
             }
+            boolean sshRulesRemoved = true;
+            if (sshIp != null) {
+                try {
+                    sshRulesRemoved = removeNodeSshRules(sshIp, nodeSshRules, network.getVpcId() == null);
+                } catch (RuntimeException e) {
+                    logger.error("Failed to remove the SSH network rules of VM {} of Kubernetes cluster {}", userVM, kubernetesCluster, e);
+                    sshRulesRemoved = false;
+                }
+            }
             kubernetesClusterVmMapDao.expunge(vmMapVO.getId());
+            if (!sshRulesRemoved) {
+                logTransitStateAndThrow(Level.ERROR, String.format("Scaling Kubernetes cluster %s failed, unable to remove the SSH network rules of VM %s",
+                        kubernetesCluster, userVM), kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
+            }
             if (System.currentTimeMillis() > scaleTimeoutTime) {
                 logTransitStateAndThrow(Level.WARN, String.format("Scaling Kubernetes cluster %s failed, scaling action timed out",
                         kubernetesCluster), kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
             }
         }
 
-        // Scale network rules to update firewall rule
-        try {
-            List<Long> clusterVMIds = getKubernetesClusterVMMaps()
-                    .stream()
-                    .filter(x -> !x.isEtcdNode())
-                    .map(KubernetesClusterVmMapVO::getVmId).collect(Collectors.toList());
-            scaleKubernetesClusterNetworkRules(clusterVMIds);
-        } catch (ManagementServerException e) {
-            logTransitStateAndThrow(Level.ERROR, String.format("Scaling failed for Kubernetes " +
-                    "cluster %s, unable to update network rules", kubernetesCluster),
-                    kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed, e);
+        if (sshIp != null && network.getVpcId() == null) {
+            try {
+                shrinkNodeSshFirewallRule(sshIp);
+            } catch (ManagementServerException e) {
+                logTransitStateAndThrow(Level.ERROR, String.format("Scaling failed for Kubernetes " +
+                        "cluster %s, unable to update the SSH firewall rule", kubernetesCluster),
+                        kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed, e);
+            }
         }
     }
 
@@ -668,10 +758,8 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
             logTransitStateToFailedIfNeededAndThrow(Level.ERROR, String.format("Scaling failed for Kubernetes cluster : %s, unable to provision node VM in the cluster", kubernetesCluster.getName()), e);
         }
         try {
-            List<Long> externalNodeIds = getKubernetesClusterVMMaps().stream().filter(KubernetesClusterVmMapVO::isExternalNode).map(KubernetesClusterVmMapVO::getVmId).collect(Collectors.toList());
-            List<Long> clusterVMIds = getKubernetesClusterVMMaps().stream().filter(vm -> !vm.isExternalNode() && !vm.isEtcdNode()).map(KubernetesClusterVmMapVO::getVmId).collect(Collectors.toList());
-            clusterVMIds.addAll(externalNodeIds);
-            scaleKubernetesClusterNetworkRules(clusterVMIds);
+            List<Long> clusterVMIds = getKubernetesClusterVMMaps().stream().filter(vm -> !vm.isEtcdNode()).map(KubernetesClusterVmMapVO::getVmId).collect(Collectors.toList());
+            provisionMissingNodeSshRules(clusterVMIds);
         } catch (ManagementServerException e) {
             logTransitStateToFailedIfNeededAndThrow(Level.ERROR, String.format("Scaling failed for Kubernetes cluster : %s, unable to update network rules", kubernetesCluster.getName()), e);
         }
