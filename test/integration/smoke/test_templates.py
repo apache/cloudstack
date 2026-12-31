@@ -288,8 +288,7 @@ class TestCreateTemplate(cloudstackTestCase):
             cls._cleanup.append(cls.disk_offering)
             template = get_template(
                             cls.apiclient,
-                            cls.zone.id,
-                            cls.services["ostype"]
+                            cls.zone.id
                             )
             if template == FAILED:
                 assert False, "get_template() failed to return template with description %s" % cls.services["ostype"]
@@ -487,8 +486,7 @@ class TestTemplates(cloudstackTestCase):
                                     )
         template = get_template(
                             cls.apiclient,
-                            cls.zone.id,
-                            cls.services["ostype"]
+                            cls.zone.id
                             )
         if template == FAILED:
             assert False, "get_template() failed to return template with description %s" % cls.services["ostype"]
@@ -1026,8 +1024,7 @@ class TestCopyAndDeleteTemplatesAcrossZones(cloudstackTestCase):
             cls._cleanup.append(cls.disk_offering)
             cls.template = get_template(
                 cls.apiclient,
-                cls.zone.id,
-                cls.services["ostype"]
+                cls.zone.id
             )
             if cls.template == FAILED:
                 assert False, "get_template() failed to return template with description %s" % cls.services["ostype"]
@@ -1269,7 +1266,7 @@ class TestCreateTemplateWithDirectDownload(cloudstackTestCase):
         """
         Register a template using Direct Download flag
         """
-        self.bypassed_template = Template.register(self.apiclient, self.template, zoneid=self.zone.id, hypervisor=self.hypervisor, randomize_name=False)
+        self.bypassed_template = Template.register(self.apiclient, self.template, zoneid=self.zone.id, hypervisor=self.hypervisor, randomize_name=True)
         self._cleanup.append(self.bypassed_template)
         self.templates.append(self.bypassed_template)
 
@@ -1316,7 +1313,7 @@ class TestCreateTemplateWithDirectDownload(cloudstackTestCase):
         Deploy a VM from a Direct Download registered template with wrong checksum
         """
         self.template["checksum"]="{MD5}" + ("X" * 32)
-        tmpl = Template.register(self.apiclient, self.template, zoneid=self.zone.id, hypervisor=self.hypervisor, randomize_name=False)
+        tmpl = Template.register(self.apiclient, self.template, zoneid=self.zone.id, hypervisor=self.hypervisor, randomize_name=True)
         self.cleanup.append(tmpl)
 
         failed = False

@@ -38,6 +38,7 @@ import com.cloud.vm.dao.VMInstanceDao;
 import org.apache.cloudstack.annotation.AnnotationService;
 import org.apache.cloudstack.annotation.dao.AnnotationDao;
 import org.apache.cloudstack.api.command.user.volume.CheckAndRepairVolumeCmd;
+import org.apache.cloudstack.backup.InternalBackupService;
 import org.apache.cloudstack.engine.cloud.entity.api.VolumeEntity;
 import org.apache.cloudstack.engine.orchestration.service.VolumeOrchestrationService;
 import org.apache.cloudstack.engine.subsystem.api.storage.ChapInfo;
@@ -48,6 +49,7 @@ import org.apache.cloudstack.engine.subsystem.api.storage.DataObject;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreCapabilities;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreDriver;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreProvider;
 import org.apache.cloudstack.engine.subsystem.api.storage.EndPoint;
 import org.apache.cloudstack.engine.subsystem.api.storage.EndPointSelector;
 import org.apache.cloudstack.engine.subsystem.api.storage.ObjectInDataStoreStateMachine;
@@ -66,6 +68,7 @@ import org.apache.cloudstack.framework.async.AsyncCallbackDispatcher;
 import org.apache.cloudstack.framework.async.AsyncCompletionCallback;
 import org.apache.cloudstack.framework.async.AsyncRpcContext;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
+import org.apache.cloudstack.kms.KMSManager;
 import org.apache.cloudstack.secret.dao.PassphraseDao;
 import org.apache.cloudstack.storage.RemoteHostEndPoint;
 import org.apache.cloudstack.storage.command.CommandResult;
@@ -85,6 +88,7 @@ import org.apache.cloudstack.storage.image.store.TemplateObject;
 import org.apache.cloudstack.storage.to.TemplateObjectTO;
 import org.apache.cloudstack.storage.to.VolumeObjectTO;
 import org.apache.commons.collections.CollectionUtils;
+import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
@@ -208,7 +212,7 @@ public class VolumeServiceImpl implements VolumeService {
     @Inject
     private VolumeDetailsDao _volumeDetailsDao;
     @Inject
-    private VMTemplateDao templateDao;
+    VMTemplateDao templateDao;
     @Inject
     private TemplateDataFactory tmplFactory;
     @Inject
@@ -225,6 +229,11 @@ public class VolumeServiceImpl implements VolumeService {
     protected DiskOfferingDao diskOfferingDao;
     @Inject
     ClvmPoolManager clvmPoolManager;
+    @Inject
+    private InternalBackupService internalBackupService;
+
+    @Inject
+    private KMSManager kmsManager;
 
     public VolumeServiceImpl() {
     }
@@ -333,7 +342,7 @@ public class VolumeServiceImpl implements VolumeService {
             vo.processEvent(Event.OperationFailed);
             errMsg = result.getResult();
             VolumeVO volume = volDao.findById(vo.getId());
-            if (volume != null && volume.getState() == State.Allocated && volume.getPodId() != null) {
+            if (volume != null && volume.getState() == State.Allocated && volume.getPoolId() != null) {
                 volume.setPoolId(null);
                 volDao.update(volume.getId(), volume);
             }
@@ -382,6 +391,30 @@ public class VolumeServiceImpl implements VolumeService {
 
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * Tries every removed volume that still has a key: releasing a key keeps it while another volume or a snapshot
+     * still needs it.
+     */
+    @Override
+    public void releaseKeysOfRemovedVolumes() {
+        for (VolumeVO volume : volDao.listRemovedOrExpungedWithKmsWrappedKey()) {
+            try {
+                kmsManager.deleteKMSWrappedKey(volume);
+            } catch (Exception e) {
+                logger.warn("Failed to release the KMS wrapped key of volume {}: {}", volume, e.getMessage(), e);
+            }
+        }
+        for (VolumeVO volume : volDao.listRemovedOrExpungedWithPassphrase()) {
+            try {
+                ((VolumeObject) volFactory.getVolume(volume.getId())).deletePassphrase();
+            } catch (Exception e) {
+                logger.warn("Failed to release the passphrase of volume {}: {}", volume, e.getMessage(), e);
+            }
+        }
+    }
+
     @DB
     @Override
     public AsyncCallFuture<VolumeApiResult> expungeVolumeAsync(VolumeInfo volume) {
@@ -425,8 +458,8 @@ public class VolumeServiceImpl implements VolumeService {
                 if (logger.isDebugEnabled()) {
                     logger.debug("Marking volume that was never created as destroyed: {}", vol);
                 }
-                VMTemplateVO template = templateDao.findById(vol.getTemplateId());
-                if (template != null && !template.isDeployAsIs()) {
+                VMTemplateVO template = vol.getTemplateId() != null ? templateDao.findById(vol.getTemplateId()) : null;
+                if (template == null || !template.isDeployAsIs()) {
                     snapshotMgr.deletePoliciesForVolume(vol.getId());
                     volDao.remove(vol.getId());
                     future.complete(result);
@@ -454,6 +487,7 @@ public class VolumeServiceImpl implements VolumeService {
                 future.complete(result);
                 return future;
             }
+            deletePrimaryOnlySnapshotsBeforeRbdVolumeDelete(vol);
         }
 
         DeleteVolumeContext<VolumeApiResult> context = new DeleteVolumeContext<>(null, vo, future);
@@ -506,12 +540,21 @@ public class VolumeServiceImpl implements VolumeService {
                 if (vo.getPassphraseId() != null) {
                     vo.deletePassphrase();
                 }
+                if (vo.getKmsWrappedKeyId() != null) {
+                    try {
+                        kmsManager.deleteKMSWrappedKey(vo);
+                    } catch (Exception e) {
+                        logger.warn("Failed to delete KMS wrapped key for volume {}", vo, e);
+                    }
+                }
 
                 if (canVolumeBeRemoved(vo.getId())) {
                     logger.info("Volume {} is not referred anywhere, remove it from volumes table", vo);
                     snapshotMgr.deletePoliciesForVolume(vo.getId());
                     volDao.remove(vo.getId());
                 }
+
+                internalBackupService.cleanupBackupMetadata(vo.getVolumeId());
 
                 List<SnapshotDataStoreVO> snapStoreVOs = _snapshotStoreDao.listAllByVolumeAndDataStore(vo.getId(), DataStoreRole.Primary);
 
@@ -563,6 +606,32 @@ public class VolumeServiceImpl implements VolumeService {
         }
 
         snapshotApiService.deleteSnapshot(snapshotDataStoreVO.getSnapshotId(), null);
+    }
+
+    private void deletePrimaryOnlySnapshotsBeforeRbdVolumeDelete(VolumeVO vol) {
+        if (!HypervisorType.KVM.equals(volDao.getHypervisorType(vol.getId()))) {
+            return;
+        }
+        Long poolId = vol.getPoolId();
+        if (poolId == null) {
+            return;
+        }
+        StoragePoolVO pool = storagePoolDao.findById(poolId);
+        if (pool == null || !StoragePoolType.RBD.equals(pool.getPoolType())) {
+            return;
+        }
+
+        List<SnapshotDataStoreVO> snapStoreVOs = _snapshotStoreDao.listAllByVolumeAndDataStore(vol.getId(), DataStoreRole.Primary);
+        for (SnapshotDataStoreVO snapStoreVo : snapStoreVOs) {
+            try {
+                logger.debug("Deleting snapshot [{}] before deleting volume {} from RBD storage pool [{}], as it only exists on primary storage and " +
+                        "will otherwise be destroyed along with the volume.", snapStoreVo, vol, pool);
+                deleteKvmSnapshotOnPrimary(snapStoreVo);
+            } catch (Exception e) {
+                logger.warn("Failed to delete snapshot [{}] before deleting volume {} from RBD storage pool [{}]. Its database record may remain " +
+                        "after the volume is deleted.", snapStoreVo, vol, pool, e);
+            }
+        }
     }
 
     @Override
@@ -747,7 +816,11 @@ public class VolumeServiceImpl implements VolumeService {
             volume.setPath(templateObjectTo.getPath());
 
             if (templateObjectTo.getFormat() != null) {
-                volume.setFormat(templateObjectTo.getFormat());
+                PrimaryDataStore primaryDataStore = context.getPrimaryDataStore();
+                boolean isOntapDataStore = primaryDataStore != null && DataStoreProvider.ONTAP_PLUGIN_NAME.equals(primaryDataStore.getStorageProviderName());
+                if (!isOntapDataStore || volume.getFormat() == null) {
+                    volume.setFormat(templateObjectTo.getFormat());
+                }
             }
 
             volDao.update(volume.getId(), volume);
@@ -985,7 +1058,6 @@ public class VolumeServiceImpl implements VolumeService {
                 } else {
                     errMesg = callback.result.getResult();
                 }
-                templateOnPrimary.processEvent(Event.OperationFailed);
                 throw new CloudRuntimeException(String.format("Unable to create template %s on primary storage %s: %s", templateOnPrimary.getImage(), destPrimaryDataStore, errMesg));
             }
 
@@ -993,8 +1065,12 @@ public class VolumeServiceImpl implements VolumeService {
 
         } catch (Throwable e) {
             logger.debug("Failed to create template volume on storage", e);
-            templateOnPrimary.processEvent(Event.OperationFailed);
-            throw new CloudRuntimeException(e.getMessage());
+            try {
+                templateOnPrimary.processEvent(Event.OperationFailed);
+            } catch (Exception stateEx) {
+                logger.warn("Unable to mark template {} as failed on primary storage {}: {}", templateOnPrimary.getImage(), destPrimaryDataStore, stateEx.getMessage());
+            }
+            throw new CloudRuntimeException(e.getMessage(), e);
         } finally {
             _tmpltPoolDao.releaseFromLockTable(templatePoolRefId);
         }
@@ -1276,7 +1352,7 @@ public class VolumeServiceImpl implements VolumeService {
         }
 
         if (volume.getState() == State.Allocated) { // Possible states here: Allocated, Ready & Creating
-            if (volume.getPodId() != null) {
+            if (volume.getPoolId() != null) {
                 volume.setPoolId(null);
                 volDao.update(volume.getId(), volume);
             }
@@ -1351,6 +1427,13 @@ public class VolumeServiceImpl implements VolumeService {
             primaryDataStore.setDetails(details);
 
             grantAccess(volumeInfo, destHost, primaryDataStore);
+            if (DataStoreProvider.ONTAP_PLUGIN_NAME.equals(primaryDataStore.getStorageProviderName())) {
+                // For Netapp ONTAP iscsiName or Lun path  is available only after grantAccess
+                volumeInfo = volFactory.getVolume(volumeInfo.getId(), primaryDataStore);
+                String managedStoreTarget = ObjectUtils.defaultIfNull(volumeInfo.get_iScsiName(), volumeInfo.getUuid());
+                details.put(PrimaryDataStore.MANAGED_STORE_TARGET, managedStoreTarget);
+                primaryDataStore.setDetails(details);
+            }
 
             try {
                 motionSrv.copyAsync(srcTemplateInfo, destTemplateInfo, destHost, caller);
@@ -1679,7 +1762,7 @@ public class VolumeServiceImpl implements VolumeService {
 
         if (vol.getAttachedVM() == null || vol.getAttachedVM().getType() == VirtualMachine.Type.User) {
             // Decrement the resource count for volumes and primary storage belonging user VM's only
-            _resourceLimitMgr.decrementVolumeResourceCount(vol.getAccountId(), vol.isDisplay(), vol.getSize(), diskOfferingDao.findById(vol.getDiskOfferingId()));
+            _resourceLimitMgr.decrementVolumeResourceCount(vol.getAccountId(), vol.isDisplay(), vol.getSize(), diskOfferingDao.findById(vol.getDiskOfferingId()), null);
         }
     }
 
@@ -1758,6 +1841,11 @@ public class VolumeServiceImpl implements VolumeService {
         newVol.setPoolType(pool.getPoolType());
         newVol.setLastPoolId(lastPoolId);
         newVol.setPodId(pool.getPodId());
+        if (volume.getKmsKeyId() != null) {
+            newVol.setKmsKeyId(volume.getKmsKeyId());
+            newVol.setKmsWrappedKeyId(volume.getKmsWrappedKeyId());
+            newVol.setEncryptFormat(volume.getEncryptFormat());
+        }
         if (volume.getPassphraseId() != null) {
             newVol.setPassphraseId(volume.getPassphraseId());
             newVol.setEncryptFormat(volume.getEncryptFormat());
@@ -3096,6 +3184,12 @@ public class VolumeServiceImpl implements VolumeService {
         }
 
         if (volumePoolId == null || !volumePoolId.equals(vmPoolId)) {
+            Long volumeLockHostId = findVolumeLockHost(volumeToAttach);
+            if (volumeLockHostId != null && vmHostId != null && !volumeLockHostId.equals(vmHostId)) {
+                logger.info("CLVM cross-pool lock transfer required: Volume {} on pool {} lock is on host {} but VM is on host {}",
+                        volumeToAttach.getUuid(), volumePoolId, volumeLockHostId, vmHostId);
+                return true;
+            }
             return false;
         }
 

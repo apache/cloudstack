@@ -33,6 +33,8 @@ public interface NetworkDao extends GenericDao<NetworkVO, Long>, StateDao<State,
 
     List<NetworkVO> listByOwner(long ownerId);
 
+    List<NetworkVO> listByIds(List<Long> ids);
+
     List<NetworkVO> listByGuestType(GuestType type);
 
     List<NetworkVO> listBy(long accountId, long offeringId, long dataCenterId);
@@ -141,4 +143,6 @@ public interface NetworkDao extends GenericDao<NetworkVO, Long>, StateDao<State,
     List<NetworkVO> listByPhysicalNetworkPvlan(long physicalNetworkId, String broadcastUri);
 
     List<NetworkVO> getAllPersistentNetworksFromZone(long dataCenterId);
+
+    NetworkVO findByZoneIdAndAccountIdAndGuestTypeAndName(long zoneId, long accountId, GuestType guestType, String name);
 }

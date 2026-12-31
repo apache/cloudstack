@@ -242,7 +242,7 @@
             </a-select>
           </a-form-item>
         </div>
-        <div v-if="form.provider !== 'DefaultPrimary' && form.provider !== 'PowerFlex' && form.provider !== 'Linstor' && form.protocol !== 'FiberChannel'">
+        <div v-if="form.provider !== 'DefaultPrimary' && form.provider !== 'PowerFlex' && form.provider !== 'Linstor' && form.provider !== 'NetApp ONTAP' && form.protocol !== 'FiberChannel' && form.protocol !== 'NVMeTCP'">
           <a-form-item name="managed" ref="managed">
             <template #label>
               <tooltip-label :title="$t('label.ismanaged')" :tooltip="apiParams.managed.description"/>
@@ -268,6 +268,38 @@
               <tooltip-label :title="$t('label.url')" :tooltip="apiParams.url.description"/>
             </template>
             <a-input v-model:value="form.url" :placeholder="apiParams.url.description" />
+          </a-form-item>
+        </div>
+        <div v-if="form.provider === 'NetApp ONTAP'">
+          <a-form-item name="ontapIP" ref="ontapIP">
+            <template #label>
+              <tooltip-label :title="$t('label.ontap.ip')" :tooltip="$t('label.ontap.ip.tooltip')"/>
+            </template>
+            <a-input v-model:value="form.ontapIP" :placeholder="$t('label.ontap.ip.tooltip')"/>
+          </a-form-item>
+          <a-form-item name="ontapUsername" ref="ontapUsername">
+            <template #label>
+              <tooltip-label :title="$t('label.username')" :tooltip="$t('label.ontap.username.tooltip')"/>
+            </template>
+            <a-input v-model:value="form.ontapUsername" :placeholder="$t('label.ontap.username.tooltip')"/>
+          </a-form-item>
+          <a-form-item name="ontapPassword" ref="ontapPassword">
+            <template #label>
+              <tooltip-label :title="$t('label.password')" :tooltip="$t('label.ontap.password.tooltip')"/>
+            </template>
+            <a-input-password v-model:value="form.ontapPassword" :placeholder="$t('label.ontap.password.tooltip')"/>
+          </a-form-item>
+          <a-form-item name="ontapSvmName" ref="ontapSvmName">
+            <template #label>
+              <tooltip-label :title="$t('label.ontap.svm.name')" :tooltip="$t('label.ontap.svm.name.tooltip')"/>
+            </template>
+            <a-input v-model:value="form.ontapSvmName" :placeholder="$t('label.ontap.svm.name.tooltip')"/>
+          </a-form-item>
+          <a-form-item name="capacityBytes" ref="capacityBytes">
+            <template #label>
+              <tooltip-label :title="$t('label.capacitybytes')" :tooltip="apiParams.capacitybytes.description"/>
+            </template>
+            <a-input v-model:value="form.capacityBytes" :placeholder="apiParams.capacitybytes.description" />
           </a-form-item>
         </div>
         <div v-if="form.provider === 'PowerFlex'">
@@ -328,7 +360,7 @@
             <a-input v-model:value="form.capacityIops" :placeholder="apiParams.capacityiops.description" />
           </a-form-item>
         </div>
-        <div v-if="form.provider === 'Flash Array'">
+        <div v-if="form.provider === 'FlashArray'">
           <a-form-item name="flashArrayURL" ref="flashArrayURL">
             <template #label>
               <tooltip-label :title="$t('label.url')" :tooltip="$t('label.flashArray.url.tooltip')"/>
@@ -406,6 +438,18 @@
             </template>
             <a-input v-model:value="form.resourcegroup" :placeholder="$t('message.linstor.resourcegroup.description')" />
           </a-form-item>
+          <a-form-item name="linstorApiToken" ref="linstorApiToken">
+            <template #label>
+              <tooltip-label :title="$t('label.linstor.apitoken')" :tooltip="$t('message.linstor.apitoken.description')"/>
+            </template>
+            <a-input v-model:value="form.linstorApiToken" :placeholder="$t('message.linstor.apitoken.description')" />
+          </a-form-item>
+          <a-form-item name="linstorInsecureSsl" ref="linstorInsecureSsl">
+            <template #label>
+              <tooltip-label :title="$t('label.linstor.ssl.insecure')" :tooltip="$t('message.linstor.ssl.insecure.description')"/>
+            </template>
+            <a-switch v-model:checked="form.linstorInsecureSsl" />
+          </a-form-item>
         </div>
         <a-form-item name="selectedTags" ref="selectedTags">
           <template #label>
@@ -480,7 +524,8 @@ export default {
       this.form = reactive({
         scope: 'cluster',
         hypervisor: this.hypervisors[0],
-        provider: 'DefaultPrimary'
+        provider: 'DefaultPrimary',
+        linstorInsecureSsl: true
       })
       this.rules = reactive({
         zone: [{ required: true, message: this.$t('label.required') }],
@@ -516,7 +561,11 @@ export default {
         primeraPassword: [{ required: true, message: this.$t('label.password') }],
         flashArrayURL: [{ required: true, message: this.$t('label.url') }],
         flashArrayUsername: [{ required: true, message: this.$t('label.username') }],
-        flashArrayPassword: [{ required: true, message: this.$t('label.password') }]
+        flashArrayPassword: [{ required: true, message: this.$t('label.password') }],
+        ontapIP: [{ required: true, message: this.$t('label.required') }],
+        ontapUsername: [{ required: true, message: this.$t('label.required') }],
+        ontapPassword: [{ required: true, message: this.$t('label.required') }],
+        ontapSvmName: [{ required: true, message: this.$t('label.required') }]
       })
     },
     fetchData () {
@@ -770,13 +819,25 @@ export default {
        gateway + '/' + encodeURIComponent(pool)
       return url
     },
+
+    ontapURL (ontapIp) {
+      var url = 'https://' + ontapIp
+      return url
+    },
+
     updateProviderAndProtocol (value) {
       if (value === 'PowerFlex') {
         this.protocols = ['custom']
         this.form.protocol = 'custom'
-      } else if (value === 'Flash Array' || value === 'Primera') {
+      } else if (value === 'FlashArray') {
+        this.protocols = ['FiberChannel', 'NVMeTCP']
+        this.form.protocol = 'FiberChannel'
+      } else if (value === 'Primera') {
         this.protocols = ['FiberChannel']
         this.form.protocol = 'FiberChannel'
+      } else if (value === 'NetApp ONTAP') {
+        this.protocols = ['NFS3', 'ISCSI']
+        this.form.protocol = 'NFS3'
       } else {
         this.fetchHypervisor(value)
       }
@@ -898,16 +959,38 @@ export default {
           params['details[0].api_username'] = values.primeraUsername
           params['details[0].api_password'] = values.primeraPassword
           url = values.primeraURL
-        } else if (values.provider === 'Flash Array') {
+        } else if (values.provider === 'FlashArray') {
           params['details[0].api_username'] = values.flashArrayUsername
           params['details[0].api_password'] = values.flashArrayPassword
           url = values.flashArrayURL
+          if (values.protocol === 'NVMeTCP') {
+            // Set (or replace) the transport= query parameter rather than blindly appending,
+            // so a URL already carrying transport= from a hand-crafted operator entry is not
+            // left with two conflicting values.
+            if (/[?&]transport=/.test(url)) {
+              url = url.replace(/([?&])transport=[^&]*/, '$1transport=nvme-tcp')
+            } else {
+              url = url + (url.indexOf('?') === -1 ? '?' : '&') + 'transport=nvme-tcp'
+            }
+          }
+        } else if (values.provider === 'NetApp ONTAP') {
+          params['details[0].storageIP'] = values.ontapIP
+          params['details[0].username'] = values.ontapUsername
+          params['details[0].password'] = btoa(values.ontapPassword)
+          params['details[0].svmName'] = values.ontapSvmName
+          params['details[0].protocol'] = values.protocol
+          values.managed = true
+          url = this.ontapURL(values.ontapIP)
         }
 
         if (values.provider === 'Linstor' || values.protocol === 'Linstor') {
           url = this.linstorURL(server)
           values.managed = false
           params['details[0].resourceGroup'] = values.resourcegroup
+          if (values.linstorApiToken && values.linstorApiToken.length > 0) {
+            params['details[0].lin.auth.apitoken'] = values.linstorApiToken
+          }
+          params['details[0].lin.ssl.insecure'] = values.linstorInsecureSsl ? 'true' : 'false'
           if (values.capacityIops && values.capacityIops.length > 0) {
             params.capacityIops = values.capacityIops.split(',').join('')
           }

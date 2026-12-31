@@ -16,6 +16,7 @@
 // under the License.
 package com.cloud.ha;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -75,9 +76,11 @@ import com.cloud.storage.secondary.SecondaryStorageVmManager;
 import com.cloud.user.AccountManager;
 import com.cloud.vm.UserVmManager;
 import com.cloud.vm.VMInstanceVO;
+import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachineManager;
 import com.cloud.vm.dao.VMInstanceDao;
+import org.springframework.test.util.ReflectionTestUtils;
 
 @RunWith(MockitoJUnitRunner.class)
 public class HighAvailabilityManagerImplTest {
@@ -309,7 +312,12 @@ public class HighAvailabilityManagerImplTest {
         Mockito.when(vm.getType()).thenReturn(VirtualMachine.Type.User);
         Mockito.when(vm.getState()).thenReturn(VirtualMachine.State.Running);
         Mockito.when(vm.getHostId()).thenReturn(1L);
-        Mockito.when(_haDao.persist((HaWorkVO)Mockito.any())).thenReturn(Mockito.mock(HaWorkVO.class));
+
+        Mockito.when(_haDao.persist((HaWorkVO) Mockito.any())).thenAnswer(invocation -> {
+            HaWorkVO haWork = invocation.getArgument(0);
+            ReflectionTestUtils.setField(haWork, "id", 1L);
+            return haWork;
+        });
 
         ConfigKey<Boolean> haEnabled = Mockito.mock(ConfigKey.class);
         highAvailabilityManager.VmHaEnabled = haEnabled;
@@ -418,6 +426,32 @@ public class HighAvailabilityManagerImplTest {
             logger.info("[ignored] expected InvocationTargetException caught: " + e.getLocalizedMessage());
         }
         assertTrue(work.getStep() == expectedStep);
+    }
+
+    @Test
+    public void processWorkRecordsCurrentVmStateWhenRestartThrows() throws Exception {
+        assertNotNull(processWorkMethod);
+        HaWorkVO work = new HaWorkVO(1L, VirtualMachine.Type.User, WorkType.HA, Step.Scheduled, 1L, VirtualMachine.State.Running, 0, 17L, null);
+        Field workIdField = HaWorkVO.class.getDeclaredField("id");
+        workIdField.setAccessible(true);
+        workIdField.set(work, 1L);
+        ConfigKey<Boolean> haEnabled = Mockito.mock(ConfigKey.class);
+        highAvailabilityManager.VmHaEnabled = haEnabled;
+        Mockito.when(highAvailabilityManager.VmHaEnabled.valueIn(1L)).thenReturn(true);
+        VMInstanceVO vmBeforeAttempt = Mockito.mock(VMInstanceVO.class);
+        Mockito.when(vmBeforeAttempt.getId()).thenReturn(1L);
+        Mockito.when(vmBeforeAttempt.getDataCenterId()).thenReturn(1L);
+        VMInstanceVO vmAfterAttempt = Mockito.mock(VMInstanceVO.class);
+        Mockito.when(vmAfterAttempt.getUpdated()).thenReturn(20L);
+        Mockito.when(vmAfterAttempt.getState()).thenReturn(VirtualMachine.State.Stopped);
+        Mockito.when(_instanceDao.findById(1L)).thenReturn(vmBeforeAttempt, vmAfterAttempt);
+        Mockito.doThrow(new CloudRuntimeException("failed to start")).when(highAvailabilityManagerSpy).restart(work);
+
+        processWorkMethod.invoke(highAvailabilityManagerSpy, work);
+
+        assertEquals(Step.Scheduled, work.getStep());
+        assertEquals(20L, work.getUpdateTime());
+        assertEquals(VirtualMachine.State.Stopped, work.getPreviousState());
     }
 
     @Test

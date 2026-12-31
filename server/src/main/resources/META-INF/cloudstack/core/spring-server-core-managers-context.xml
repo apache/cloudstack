@@ -133,6 +133,10 @@
 
     <bean id="alertManagerImpl" class="com.cloud.alert.AlertManagerImpl" />
 
+    <bean id="resourceAlertServiceImpl" class="com.cloud.alert.ResourceAlertServiceImpl" />
+
+    <bean id="resourceAlertManagerImpl" class="com.cloud.alert.ResourceAlertManagerImpl" />
+
     <bean id="autoScaleManagerImpl" class="com.cloud.network.as.AutoScaleManagerImpl" />
 
     <bean id="capacityManagerImpl" class="com.cloud.capacity.CapacityManagerImpl" />
@@ -332,6 +336,11 @@
         <property name="caProviders" value="#{caProvidersRegistry.registered}" />
     </bean>
 
+    <!-- KMS manager -->
+    <bean id="kmsManager" class="org.apache.cloudstack.kms.KMSManagerImpl">
+        <property name="kmsProviders" value="#{kmsProvidersRegistry.registered}" />
+    </bean>
+
     <bean id="annotationService" class="org.apache.cloudstack.annotation.AnnotationManagerImpl">
         <property name="kubernetesServiceHelpers" value="#{kubernetesServiceHelperRegistry.registered}" />
     </bean>
@@ -409,4 +418,25 @@
     <bean id="ExternalOrchestratorDetailDaoImpl" class="org.apache.cloudstack.hypervisor.external.provisioner.dao.ExternalOrchestratorDetailDaoImpl" />
     <bean id="ExtensionResourceMapDaoImpl" class="org.apache.cloudstack.hypervisor.external.provisioner.dao.ExtensionResourceMapDaoImpl" />
     <bean id="ExtensionResourceMapDetailsDaoImpl" class="org.apache.cloudstack.hypervisor.external.provisioner.dao.ExtensionResourceMapDetailsDaoImpl" />
+    <bean id="internalBackupServiceImpl" class="org.apache.cloudstack.backup.InternalBackupServiceImpl" >
+        <property name="internalBackupProviders" value="#{internalBackupProvidersRegistry.registered}" />
+    </bean>
+    <bean id="backupCompressionService" class="org.apache.cloudstack.backup.BackupCompressionServiceJobController" />
+    <bean id="backupValidationService" class="org.apache.cloudstack.backup.BackupValidationServiceJobController" />
+
+    <bean id="dnsProviderManager" class="org.apache.cloudstack.dns.DnsProviderManagerImpl" >
+        <property name="dnsProviders" value="#{dnsProvidersRegistry.registered}" />
+    </bean>
+
+    <bean id="instanceBootGroupManagerImpl" class="org.apache.cloudstack.vm.bootgroup.InstanceBootGroupManagerImpl" />
+    <bean id="instanceBootGroupApiServiceImpl" class="org.apache.cloudstack.vm.bootgroup.InstanceBootGroupApiServiceImpl" />
+    <bean id="instanceBootGroupMembershipGuard" class="org.apache.cloudstack.vm.bootgroup.InstanceBootGroupMembershipGuard" />
+
+    <bean id="vrPingChecker" class="org.apache.cloudstack.vm.bootgroup.readiness.VrPingChecker" />
+    <bean id="portCheckChecker" class="org.apache.cloudstack.vm.bootgroup.readiness.PortCheckChecker" />
+    <bean id="guestAgentLivenessChecker" class="org.apache.cloudstack.vm.bootgroup.readiness.GuestAgentLivenessChecker" />
+
+    <bean id="instanceBootGroupReadinessRuleManagerImpl" class="org.apache.cloudstack.vm.bootgroup.readiness.InstanceBootGroupReadinessRuleManagerImpl">
+        <property name="readinessCheckers" value="#{bootGroupReadinessCheckersRegistry.registered}" />
+    </bean>
 </beans>

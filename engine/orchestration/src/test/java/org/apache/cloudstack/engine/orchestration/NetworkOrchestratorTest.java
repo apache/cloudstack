@@ -18,34 +18,58 @@ package org.apache.cloudstack.engine.orchestration;
 
 import static org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService.NetworkLockTimeout;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.lang.reflect.Field;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.cloud.configuration.ConfigurationManager;
 import com.cloud.dc.DataCenter;
+import com.cloud.dc.DataCenterVO;
+import com.cloud.dc.dao.DataCenterDao;
+import com.cloud.host.HostVO;
+import com.cloud.host.Status;
+import com.cloud.host.dao.HostDao;
+import com.cloud.network.VpcVirtualNetworkApplianceService;
+import com.cloud.offerings.dao.NetworkOfferingDao;
+import com.cloud.user.Account;
+import com.cloud.user.User;
+import com.cloud.vm.VirtualMachineManager;
 import com.cloud.exception.InsufficientVirtualNetworkCapacityException;
 import com.cloud.network.IpAddressManager;
 import com.cloud.utils.Pair;
+import org.apache.cloudstack.api.ApiConstants;
+import org.apache.cloudstack.extension.Extension;
+import org.apache.cloudstack.extension.ExtensionHelper;
+import org.apache.cloudstack.framework.extensions.network.NetworkExtensionElement;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.mockito.ArgumentMatchers;
+import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import com.cloud.api.query.dao.DomainRouterJoinDao;
 import com.cloud.dc.Vlan;
+import com.cloud.event.EventTypes;
+import com.cloud.event.UsageEventUtils;
 import com.cloud.dc.VlanVO;
 import com.cloud.dc.dao.VlanDao;
 import com.cloud.deploy.DeployDestination;
@@ -63,11 +87,15 @@ import com.cloud.network.Networks.TrafficType;
 import com.cloud.network.dao.IPAddressDao;
 import com.cloud.network.dao.IPAddressVO;
 import com.cloud.network.dao.NetworkDao;
+import com.cloud.network.dao.NetworkDetailsDao;
 import com.cloud.network.dao.NetworkServiceMapDao;
 import com.cloud.network.dao.NetworkVO;
 import com.cloud.network.dao.PhysicalNetworkVO;
 import com.cloud.network.dao.RouterNetworkDao;
 import com.cloud.network.element.DhcpServiceProvider;
+import com.cloud.network.router.CommandSetupHelper;
+import com.cloud.network.router.NetworkHelper;
+import com.cloud.network.element.NetworkElement;
 import com.cloud.network.guru.GuestNetworkGuru;
 import com.cloud.network.guru.NetworkGuru;
 import com.cloud.network.vpc.VpcManager;
@@ -76,21 +104,31 @@ import com.cloud.offerings.NetworkOfferingVO;
 import com.cloud.utils.db.EntityManager;
 import com.cloud.utils.db.Transaction;
 import com.cloud.utils.db.TransactionCallback;
+import com.cloud.utils.db.TransactionStatus;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.Ip;
 import com.cloud.vm.DomainRouterVO;
 import com.cloud.vm.Nic;
 import com.cloud.vm.NicProfile;
+import com.cloud.vm.NicDetailVO;
 import com.cloud.vm.NicVO;
 import com.cloud.vm.ReservationContext;
+import com.cloud.vm.UserVmVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachine.Type;
 import com.cloud.vm.VirtualMachineProfile;
 import com.cloud.vm.dao.DomainRouterDao;
 import com.cloud.vm.dao.NicDao;
+import com.cloud.vm.dao.NicDetailsDao;
+import com.cloud.vm.dao.VMInstanceDao;
 import com.cloud.vm.dao.NicExtraDhcpOptionDao;
 import com.cloud.vm.dao.NicIpAliasDao;
+import com.cloud.vm.dao.NicNetworkMapDao;
+import com.cloud.vm.dao.NicNetworkMapVO;
 import com.cloud.vm.dao.NicSecondaryIpDao;
+import com.cloud.vm.dao.UserVmDao;
+import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
+import org.apache.cloudstack.framework.config.ConfigKey;
 
 import junit.framework.TestCase;
 
@@ -105,6 +143,7 @@ public class NetworkOrchestratorTest extends TestCase {
     private String guruName = "GuestNetworkGuru";
     private String dhcpProvider = "VirtualRouter";
     private NetworkGuru guru = mock(NetworkGuru.class);
+    private NetworkExtensionElement networkExtensionElement;
 
     NetworkOfferingVO networkOffering = mock(NetworkOfferingVO.class);
 
@@ -120,6 +159,7 @@ public class NetworkOrchestratorTest extends TestCase {
     public void setUp() {
         // make class-scope mocks
         testOrchestrator._nicDao = mock(NicDao.class);
+        testOrchestrator.nicDetailsDao = mock(NicDetailsDao.class);
         testOrchestrator._networksDao = mock(NetworkDao.class);
         testOrchestrator._networkModel = mock(NetworkModel.class);
         testOrchestrator._nicSecondaryIpDao = mock(NicSecondaryIpDao.class);
@@ -135,6 +175,12 @@ public class NetworkOrchestratorTest extends TestCase {
         testOrchestrator.routerJoinDao = mock(DomainRouterJoinDao.class);
         testOrchestrator._ipAddrMgr = mock(IpAddressManager.class);
         testOrchestrator._entityMgr = mock(EntityManager.class);
+        testOrchestrator.extensionHelper = mock(ExtensionHelper.class);
+        testOrchestrator._userVmDao = mock(UserVmDao.class);
+        testOrchestrator._nicNetworkMapDao = mock(NicNetworkMapDao.class);
+        networkExtensionElement = mock(NetworkExtensionElement.class);
+        ReflectionTestUtils.setField(testOrchestrator, "networkExtensionElement", networkExtensionElement);
+        testOrchestrator._vmDao = mock(VMInstanceDao.class);
         DhcpServiceProvider provider = mock(DhcpServiceProvider.class);
 
         Map<Network.Capability, String> capabilities = new HashMap<Network.Capability, String>();
@@ -200,6 +246,96 @@ public class NetworkOrchestratorTest extends TestCase {
         verify(testOrchestrator._ntwkSrvcDao, never()).getProviderForServiceInNetwork(network.getId(), Service.Dhcp);
         verify(testOrchestrator._networksDao, times(1)).findById(nic.getNetworkId());
     }
+
+    @Test
+    public void removeNicCleansUpOrphanedNicNetworkMapAssociations() {
+        VirtualMachineProfile vm = mock(VirtualMachineProfile.class);
+        NicVO nic = mock(NicVO.class);
+        NetworkVO network = mock(NetworkVO.class);
+
+        when(vm.getType()).thenReturn(Type.DomainRouter);
+        when(nic.getId()).thenReturn(25L);
+        when(network.getGuruName()).thenReturn(guruName);
+        when(testOrchestrator._networksDao.findById(nic.getNetworkId())).thenReturn(network);
+        NicNetworkMapVO association = new NicNetworkMapVO(25L, 210L, "10.1.1.50", null);
+        when(testOrchestrator._nicNetworkMapDao.listByNicId(25L)).thenReturn(Collections.singletonList(association));
+
+        testOrchestrator.removeNic(vm, nic);
+
+        verify(testOrchestrator._nicNetworkMapDao).remove(association.getId());
+    }
+
+    @Test
+    public void removeNicsCleansUpOrphanedNicNetworkMapAssociations() {
+        VirtualMachineProfile vm = mock(VirtualMachineProfile.class);
+        NicVO nic = mock(NicVO.class);
+
+        when(vm.getId()).thenReturn(13L);
+        when(nic.getId()).thenReturn(25L);
+        when(testOrchestrator._nicDao.listByVmId(13L)).thenReturn(Collections.singletonList(nic));
+        NicNetworkMapVO association = new NicNetworkMapVO(25L, 210L, "10.1.1.50", null);
+        when(testOrchestrator._nicNetworkMapDao.listByNicId(25L)).thenReturn(Collections.singletonList(association));
+
+        testOrchestrator.removeNics(vm);
+
+        verify(testOrchestrator._nicNetworkMapDao).remove(association.getId());
+        verify(testOrchestrator._nicDao).remove(25L);
+    }
+
+    @Test
+    public void removeNicsReleasesSharedIpAndRemovesDhcpEntryForAssociation() throws Exception {
+        testOrchestrator.commandSetupHelper = mock(CommandSetupHelper.class);
+        testOrchestrator.networkHelper = mock(NetworkHelper.class);
+
+        VirtualMachineProfile vm = mock(VirtualMachineProfile.class);
+        when(vm.getId()).thenReturn(13L);
+        when(vm.getType()).thenReturn(Type.User);
+
+        NicVO nic = mock(NicVO.class);
+        when(nic.getId()).thenReturn(25L);
+        when(nic.getMacAddress()).thenReturn("02:01:01:82:00:01");
+        when(testOrchestrator._nicDao.listByVmId(13L)).thenReturn(Collections.singletonList(nic));
+
+        NicNetworkMapVO association = new NicNetworkMapVO(25L, 210L, "10.1.1.50", null);
+        when(testOrchestrator._nicNetworkMapDao.listByNicId(25L)).thenReturn(Collections.singletonList(association));
+
+        NetworkVO associatedNetwork = mock(NetworkVO.class);
+        when(associatedNetwork.getId()).thenReturn(210L);
+        when(associatedNetwork.getGuestType()).thenReturn(GuestType.Shared);
+        when(testOrchestrator._networksDao.findById(210L)).thenReturn(associatedNetwork);
+
+        IPAddressVO sharedIp = mock(IPAddressVO.class);
+        when(sharedIp.getId()).thenReturn(99L);
+        when(testOrchestrator._ipAddressDao.findByIpAndSourceNetworkId(210L, "10.1.1.50")).thenReturn(sharedIp);
+
+        UserVmVO userVm = mock(UserVmVO.class);
+        when(testOrchestrator._userVmDao.findById(13L)).thenReturn(userVm);
+
+        DomainRouterVO router = mock(DomainRouterVO.class);
+        when(router.getState()).thenReturn(VirtualMachine.State.Running);
+        when(testOrchestrator.routerDao.findByNetwork(210L)).thenReturn(Collections.singletonList(router));
+
+        try (MockedStatic<Transaction> transactionMocked = Mockito.mockStatic(Transaction.class);
+                MockedStatic<UsageEventUtils> usageEventMocked = Mockito.mockStatic(UsageEventUtils.class)) {
+            transactionMocked.when(() -> Transaction.execute(any(TransactionCallback.class))).thenAnswer(invocation -> {
+                TransactionCallback<?> callback = invocation.getArgument(0);
+                return callback.doInTransaction(null);
+            });
+
+            testOrchestrator.removeNics(vm);
+
+            usageEventMocked.verify(() -> UsageEventUtils.publishNicNetworkOfferingUsageEvent(eq(EventTypes.EVENT_NETWORK_OFFERING_REMOVE),
+                    anyLong(), anyLong(), anyLong(), any(), any(), eq(25L), eq(associatedNetwork), anyLong(), anyBoolean()));
+        }
+
+        verify(testOrchestrator._ipAddrMgr).markIpAsUnavailable(99L);
+        verify(testOrchestrator._ipAddressDao).unassignIpAddress(99L);
+        verify(testOrchestrator.commandSetupHelper).createDhcpEntryCommand(eq(router), eq(userVm), eq("02:01:01:82:00:01"),
+                eq("10.1.1.50"), any(), any(), any(), eq(210L), eq(false), eq(true), any());
+        verify(testOrchestrator.networkHelper).sendCommandsToRouter(eq(router), any());
+        verify(testOrchestrator._nicNetworkMapDao).remove(association.getId());
+    }
+
     @Test
     public void testDontRemoveDhcpServiceWhenNotProvided() {
         // make local mocks
@@ -388,7 +524,7 @@ public class NetworkOrchestratorTest extends TestCase {
             when(testOrchestrator._ipAddressDao.findByIpAndSourceNetworkId(Mockito.anyLong(), Mockito.anyString())).thenReturn(ipVoSpy);
         }
 
-        VlanVO vlanSpy = Mockito.spy(new VlanVO(Vlan.VlanType.DirectAttached, "vlanTag", vlanGateway, vlanNetmask, 0l, "192.168.100.100 - 192.168.100.200", 0l, new Long(0l),
+        VlanVO vlanSpy = Mockito.spy(new VlanVO(Vlan.VlanType.DirectAttached, "vlanTag", vlanGateway, vlanNetmask, 0l, "192.168.100.100 - 192.168.100.200", 0l, 0l,
                 "ip6Gateway", "ip6Cidr", "ip6Range"));
 
         Mockito.doReturn(0l).when(vlanSpy).getId();
@@ -592,6 +728,8 @@ public class NetworkOrchestratorTest extends TestCase {
         Assert.assertEquals(expectedUri, resultUri.toString());
     }
 
+    private NicVO preparedNicVO;
+
     private NicProfile prepareMocksAndRunPrepareNic(VirtualMachine.Type vmType, boolean isDefaultNic, boolean isVpcRouter, boolean routerResourceHasCustomDns) {
         Hypervisor.HypervisorType hypervisorType = Hypervisor.HypervisorType.KVM;
         Long nicId = 1L;
@@ -599,6 +737,7 @@ public class NetworkOrchestratorTest extends TestCase {
         Long networkId = 1L;
         Integer networkRate = 200;
         Network network = Mockito.mock(Network.class);
+        Mockito.when(network.getId()).thenReturn(networkId);
         Mockito.when(network.getGuruName()).thenReturn(GuestNetworkGuru.class.getSimpleName());
         Mockito.when(network.getDns1()).thenReturn(ip4Dns[0]);
         Mockito.when(network.getDns2()).thenReturn(ip4Dns[1]);
@@ -606,6 +745,7 @@ public class NetworkOrchestratorTest extends TestCase {
         Mockito.when(network.getIp6Dns2()).thenReturn(ip6Dns[1]);
         Mockito.when(testOrchestrator._networkModel.getNetworkRate(networkId, vmId)).thenReturn(networkRate);
         NicVO nicVO = Mockito.mock(NicVO.class);
+        preparedNicVO = nicVO;
         Mockito.when(nicVO.isDefaultNic()).thenReturn(isDefaultNic);
         Mockito.when(testOrchestrator._nicDao.findById(nicId)).thenReturn(nicVO);
         Mockito.when(testOrchestrator._nicDao.update(nicId, nicVO)).thenReturn(true);
@@ -671,6 +811,46 @@ public class NetworkOrchestratorTest extends TestCase {
     }
 
     @Test
+    public void testPrepareNicStoresNetworkRateOnUserVmNic() {
+        prepareMocksAndRunPrepareNic(Type.User, true, false, false);
+
+        Mockito.verify(preparedNicVO).setNetworkRate(200);
+    }
+
+    @Test
+    public void testPrepareNicStoresNetworkRateOnVpcRouterNic() {
+        prepareMocksAndRunPrepareNic(Type.DomainRouter, true, true, true);
+
+        Mockito.verify(preparedNicVO).setNetworkRate(200);
+    }
+
+    @Test
+    public void testSaveNetworkRateInDetailsStoresOfferingRate() {
+        final NetworkDetailsDao networkDetailsDao = mock(NetworkDetailsDao.class);
+        final ConfigurationManager configMgr = mock(ConfigurationManager.class);
+        testOrchestrator.networkDetailsDao = networkDetailsDao;
+        testOrchestrator._configMgr = configMgr;
+        Mockito.when(configMgr.getNetworkOfferingNetworkRate(networkOfferingId, 7L)).thenReturn(300);
+
+        ReflectionTestUtils.invokeMethod(testOrchestrator, "saveNetworkRateInDetails", 11L, networkOffering, 7L);
+
+        Mockito.verify(networkDetailsDao).addDetail(11L, ApiConstants.NETWORKRATE, "300", true);
+    }
+
+    @Test
+    public void testSaveNetworkRateInDetailsStoresUnlimitedRate() {
+        final NetworkDetailsDao networkDetailsDao = mock(NetworkDetailsDao.class);
+        final ConfigurationManager configMgr = mock(ConfigurationManager.class);
+        testOrchestrator.networkDetailsDao = networkDetailsDao;
+        testOrchestrator._configMgr = configMgr;
+        Mockito.when(configMgr.getNetworkOfferingNetworkRate(networkOfferingId, 7L)).thenReturn(-1);
+
+        ReflectionTestUtils.invokeMethod(testOrchestrator, "saveNetworkRateInDetails", 11L, networkOffering, 7L);
+
+        Mockito.verify(networkDetailsDao).addDetail(11L, ApiConstants.NETWORKRATE, "-1", true);
+    }
+
+    @Test
     public void testPrepareNicUserVm() {
         NicProfile profile = prepareMocksAndRunPrepareNic(Type.User, false, false, false);
         Assert.assertNotNull(profile);
@@ -678,6 +858,47 @@ public class NetworkOrchestratorTest extends TestCase {
         Assert.assertEquals(ip4Dns[1], profile.getIPv4Dns2());
         Assert.assertEquals(ip6Dns[0], profile.getIPv6Dns1());
         Assert.assertEquals(ip6Dns[1], profile.getIPv6Dns2());
+        verify(testOrchestrator.nicDetailsDao).removeDetail(ArgumentMatchers.anyLong(), ArgumentMatchers.eq(NetworkOrchestrator.NIC_DETAIL_RELEASED_BROADCAST_URI));
+    }
+
+    @Test
+    public void removeNicsClearsTheSavedBroadcastUriOfEveryRemovedNic() {
+        VirtualMachineProfile vmProfile = mock(VirtualMachineProfile.class);
+        when(vmProfile.getId()).thenReturn(1L);
+        NicVO first = mockNic(61L, 601L, Nic.State.Allocated);
+        NicVO second = mockNic(62L, 602L, Nic.State.Allocated);
+        when(testOrchestrator._nicDao.listByVmId(1L)).thenReturn(List.of(first, second));
+
+        testOrchestrator.removeNics(vmProfile);
+
+        verify(testOrchestrator.nicDetailsDao).removeDetail(61L, NetworkOrchestrator.NIC_DETAIL_RELEASED_BROADCAST_URI);
+        verify(testOrchestrator.nicDetailsDao).removeDetail(62L, NetworkOrchestrator.NIC_DETAIL_RELEASED_BROADCAST_URI);
+        verify(testOrchestrator._nicDao).remove(61L);
+        verify(testOrchestrator._nicDao).remove(62L);
+    }
+
+    @Test
+    public void saveReleasedBroadcastUriStoresTheUriOfTheReleasedNic() {
+        NicVO nic = mock(NicVO.class);
+        when(nic.getId()).thenReturn(51L);
+        when(nic.getBroadcastUri()).thenReturn(URI.create("vlan://100"));
+
+        testOrchestrator.saveReleasedBroadcastUri(nic);
+
+        verify(testOrchestrator.nicDetailsDao).addDetail(51L, NetworkOrchestrator.NIC_DETAIL_RELEASED_BROADCAST_URI, "vlan://100", false);
+        verify(testOrchestrator.nicDetailsDao, never()).removeDetail(ArgumentMatchers.anyLong(), ArgumentMatchers.anyString());
+    }
+
+    @Test
+    public void saveReleasedBroadcastUriClearsAStaleUriWhenTheReleasedNicHasNone() {
+        NicVO nic = mock(NicVO.class);
+        when(nic.getId()).thenReturn(52L);
+        when(nic.getBroadcastUri()).thenReturn(null);
+
+        testOrchestrator.saveReleasedBroadcastUri(nic);
+
+        verify(testOrchestrator.nicDetailsDao).removeDetail(52L, NetworkOrchestrator.NIC_DETAIL_RELEASED_BROADCAST_URI);
+        verify(testOrchestrator.nicDetailsDao, never()).addDetail(ArgumentMatchers.anyLong(), ArgumentMatchers.anyString(), ArgumentMatchers.anyString(), ArgumentMatchers.anyBoolean());
     }
 
     @Test
@@ -1009,5 +1230,469 @@ public class NetworkOrchestratorTest extends TestCase {
             assertFalse(nicProfile.isSecurityGroupEnabled());
             assertEquals("testtag", nicProfile.getName());
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Tests for getNetworkElementsIncludingExtensions
+    // -----------------------------------------------------------------------
+
+    @Test
+    public void getNetworkElementsIncludingExtensionsReturnsBaseListWhenNoExtensions() {
+        when(testOrchestrator.extensionHelper.listExtensionsByType(Extension.Type.NetworkOrchestrator))
+                .thenReturn(Collections.emptyList());
+
+        DhcpServiceProvider dhcpProvider = mock(DhcpServiceProvider.class);
+        List<NetworkElement> elements = new ArrayList<>(List.of(dhcpProvider));
+        testOrchestrator.networkElements = elements;
+
+        List<NetworkElement> result = testOrchestrator.getNetworkElementsIncludingExtensions();
+
+        assertNotNull(result);
+        assertEquals(elements.size(), result.size());
+    }
+
+    @Test
+    public void getNetworkElementsIncludingExtensionsAddsExtensionElements() {
+        Extension ext = mock(Extension.class);
+        when(ext.getName()).thenReturn("my-net-ext");
+        when(testOrchestrator.extensionHelper.listExtensionsByType(Extension.Type.NetworkOrchestrator))
+                .thenReturn(List.of(ext));
+
+        NetworkExtensionElement extElement = mock(NetworkExtensionElement.class);
+        when(networkExtensionElement.withProviderName("my-net-ext")).thenReturn(extElement);
+
+        DhcpServiceProvider dhcpProvider = mock(DhcpServiceProvider.class);
+        testOrchestrator.networkElements = new ArrayList<>(List.of(dhcpProvider));
+
+        List<NetworkElement> result = testOrchestrator.getNetworkElementsIncludingExtensions();
+
+        assertNotNull(result);
+        assertEquals(2, result.size());
+        assertTrue(result.contains(extElement));
+    }
+
+    @Test
+    public void getNetworkElementsIncludingExtensionsReturnsBaseListWhenExtensionHelperReturnsNull() {
+        when(testOrchestrator.extensionHelper.listExtensionsByType(Extension.Type.NetworkOrchestrator))
+                .thenReturn(null);
+
+        DhcpServiceProvider dhcpProvider = mock(DhcpServiceProvider.class);
+        testOrchestrator.networkElements = new ArrayList<>(List.of(dhcpProvider));
+
+        List<NetworkElement> result = testOrchestrator.getNetworkElementsIncludingExtensions();
+
+        assertNotNull(result);
+        assertEquals(1, result.size());
+    }
+
+    private void overrideDefaultConfigValue(final ConfigKey configKey, final String name, final Object o) throws IllegalAccessException, NoSuchFieldException {
+        Field f = ConfigKey.class.getDeclaredField(name);
+        f.setAccessible(true);
+        f.set(configKey, o);
+    }
+
+    @Test
+    public void destroyNetworkFailsWhenActivelyAssociatedAsSecondaryNetwork() throws Exception {
+        NetworkVO network = mock(NetworkVO.class);
+        when(network.getId()).thenReturn(1L);
+        when(network.getDataCenterId()).thenReturn(1L);
+        when(testOrchestrator._networksDao.findById(1L)).thenReturn(network);
+        when(testOrchestrator._networksDao.acquireInLockTable(Mockito.eq(1L), Mockito.anyInt())).thenReturn(network);
+        when(testOrchestrator._userVmDao.listByNetworkIdAndStates(1L)).thenReturn(new ArrayList<UserVmVO>());
+        when(testOrchestrator._nicNetworkMapDao.listByNetworkId(1L)).thenReturn(Collections.singletonList(mock(NicNetworkMapVO.class)));
+
+        boolean result = testOrchestrator.destroyNetwork(1L, mock(ReservationContext.class), false);
+
+        assertFalse(result);
+        verify(testOrchestrator._networksDao, never()).getActiveNicsIn(ArgumentMatchers.anyLong());
+    }
+
+    @Test
+    public void destroyNetworkChecksAssociationRegardlessOfFeatureFlag() throws Exception {
+        overrideDefaultConfigValue(NetworkOrchestrationService.MultiNetworkNicEnabled, "_defaultValue", "false");
+        try {
+            NetworkVO network = mock(NetworkVO.class);
+            when(network.getId()).thenReturn(1L);
+            when(network.getDataCenterId()).thenReturn(1L);
+            when(testOrchestrator._networksDao.findById(1L)).thenReturn(network);
+            when(testOrchestrator._networksDao.acquireInLockTable(Mockito.eq(1L), Mockito.anyInt())).thenReturn(network);
+            when(testOrchestrator._userVmDao.listByNetworkIdAndStates(1L)).thenReturn(new ArrayList<UserVmVO>());
+            when(testOrchestrator._nicNetworkMapDao.listByNetworkId(1L)).thenReturn(Collections.singletonList(mock(NicNetworkMapVO.class)));
+
+            boolean result = testOrchestrator.destroyNetwork(1L, mock(ReservationContext.class), false);
+
+            assertFalse(result);
+            verify(testOrchestrator._nicNetworkMapDao).listByNetworkId(1L);
+            verify(testOrchestrator._networksDao, never()).getActiveNicsIn(ArgumentMatchers.anyLong());
+        } finally {
+            overrideDefaultConfigValue(NetworkOrchestrationService.MultiNetworkNicEnabled, "_defaultValue", "false");
+        }
+    }
+
+    private NetworkElement setUpRouterElementForAssociation(Network network, NetworkOfferingVO offering) throws Exception {
+        NetworkElement element = mock(NetworkElement.class);
+        when(element.getProvider()).thenReturn(Network.Provider.VirtualRouter);
+        when(element.implement(any(), any(), any(), any())).thenReturn(true);
+        testOrchestrator.setNetworkElements(Collections.singletonList(element));
+        testOrchestrator._networkOfferingDao = mock(NetworkOfferingDao.class);
+        testOrchestrator._dcDao = mock(DataCenterDao.class);
+        DataCenterVO zone = mock(DataCenterVO.class);
+        when(zone.getNetworkType()).thenReturn(DataCenter.NetworkType.Advanced);
+        when(testOrchestrator._dcDao.findById(anyLong())).thenReturn(zone);
+        when(testOrchestrator._networkOfferingDao.findById(anyLong())).thenReturn(offering);
+        when(offering.isPersistent()).thenReturn(false);
+        Mockito.doReturn(false).when(testOrchestrator).isSharedNetworkOfferingWithServices(anyLong());
+        when(testOrchestrator._ntwkSrvcDao.getDistinctProviders(anyLong())).thenReturn(Collections.singletonList("VirtualRouter"));
+        when(testOrchestrator._networkModel.resolveProvider("VirtualRouter")).thenReturn(Network.Provider.VirtualRouter);
+        when(testOrchestrator._networkModel.isProviderEnabledInPhysicalNetwork(anyLong(), ArgumentMatchers.anyString())).thenReturn(true);
+        when(testOrchestrator._networkModel.getPhysicalNetworkId(any())).thenReturn(1L);
+        return element;
+    }
+
+    @Test
+    public void ensureRouterForAssociationOnlyImplementsElementsForImplementedNetwork() throws Exception {
+        Network network = mock(Network.class);
+        when(network.getState()).thenReturn(Network.State.Implemented);
+        NetworkElement element = setUpRouterElementForAssociation(network, mock(NetworkOfferingVO.class));
+
+        testOrchestrator.ensureRouterForLazilyImplementedAssociation(network, mock(DeployDestination.class), mock(ReservationContext.class));
+
+        verify(element).implement(eq(network), any(), any(), any());
+        verify(testOrchestrator, never()).implementNetworkElementsAndResources(any(), any(), any(), any());
+    }
+
+    @Test
+    public void ensureRouterForAssociationImplementsElementsAndResourcesForSetupNetwork() throws Exception {
+        Network network = mock(Network.class);
+        when(network.getState()).thenReturn(Network.State.Setup);
+        setUpRouterElementForAssociation(network, mock(NetworkOfferingVO.class));
+        Mockito.doNothing().when(testOrchestrator).implementNetworkElementsAndResources(any(), any(), any(), any());
+
+        testOrchestrator.ensureRouterForLazilyImplementedAssociation(network, mock(DeployDestination.class), mock(ReservationContext.class));
+
+        verify(testOrchestrator).implementNetworkElementsAndResources(any(), any(), any(), any());
+    }
+
+    @Test
+    public void ensureRouterForAssociationDoesNothingForNetworkNotSetupOrImplemented() throws Exception {
+        Network network = mock(Network.class);
+        when(network.getState()).thenReturn(Network.State.Allocated);
+
+        testOrchestrator.ensureRouterForLazilyImplementedAssociation(network, mock(DeployDestination.class), mock(ReservationContext.class));
+
+        verify(testOrchestrator, never()).implementNetworkElementsAndResources(any(), any(), any(), any());
+    }
+
+    private NicVO mockNic(long id, long networkId, Nic.State state) {
+        NicVO nic = mock(NicVO.class);
+        Mockito.lenient().when(nic.getId()).thenReturn(id);
+        Mockito.lenient().when(nic.getNetworkId()).thenReturn(networkId);
+        when(nic.getState()).thenReturn(state);
+        mockReleasedBroadcastUri(id, "vlan://100");
+        return nic;
+    }
+
+    private void mockReleasedBroadcastUri(long nicId, String uri) {
+        NicDetailVO detail = uri == null ? null : new NicDetailVO(nicId, NetworkOrchestrator.NIC_DETAIL_RELEASED_BROADCAST_URI, uri, false);
+        when(testOrchestrator.nicDetailsDao.findDetail(nicId, NetworkOrchestrator.NIC_DETAIL_RELEASED_BROADCAST_URI)).thenReturn(detail);
+    }
+
+    private void mockNetworkState(long networkId, Network.State state) {
+        NetworkVO network = mock(NetworkVO.class);
+        when(network.getState()).thenReturn(state);
+        Mockito.lenient().when(network.getBroadcastUri()).thenReturn(URI.create("vlan://100"));
+        when(testOrchestrator._networksDao.findById(networkId)).thenReturn(network);
+    }
+
+    @Test
+    public void reconcileNicsForRunningVmSkipsNicsOfNetworksThatAreNotImplemented() throws Exception {
+        VirtualMachineProfile vmProfile = mock(VirtualMachineProfile.class);
+        when(vmProfile.getId()).thenReturn(1L);
+        DeployDestination dest = mock(DeployDestination.class);
+        ReservationContext context = mock(ReservationContext.class);
+        NicVO garbageCollectedNic = mockNic(21L, 201L, Nic.State.Allocated);
+        NicVO missingNetworkNic = mockNic(22L, 202L, Nic.State.Allocated);
+        when(testOrchestrator._nicDao.listByVmId(1L)).thenReturn(List.of(garbageCollectedNic, missingNetworkNic));
+        mockNetworkState(201L, Network.State.Allocated);
+        when(testOrchestrator._networksDao.findById(202L)).thenReturn(null);
+
+        testOrchestrator.reconcileNicsForRunningVm(vmProfile, dest, context);
+
+        verify(testOrchestrator, never()).implementNetwork(ArgumentMatchers.anyLong(), any(), any());
+        verify(testOrchestrator, never()).prepareNic(any(), any(), any(), ArgumentMatchers.anyLong(), any());
+    }
+
+    @Test
+    public void reconcileNicsForRunningVmSkipsNicsReleasedFromAnotherVlanOrWithoutSavedUri() throws Exception {
+        VirtualMachineProfile vmProfile = mock(VirtualMachineProfile.class);
+        when(vmProfile.getId()).thenReturn(1L);
+        DeployDestination dest = mock(DeployDestination.class);
+        ReservationContext context = mock(ReservationContext.class);
+        NicVO reImplementedNic = mockNic(41L, 401L, Nic.State.Allocated);
+        NicVO noSavedUriNic = mockNic(42L, 402L, Nic.State.Allocated);
+        when(testOrchestrator._nicDao.listByVmId(1L)).thenReturn(List.of(reImplementedNic, noSavedUriNic));
+        mockNetworkState(401L, Network.State.Implemented);
+        mockNetworkState(402L, Network.State.Implemented);
+        mockReleasedBroadcastUri(41L, "vlan://99");
+        mockReleasedBroadcastUri(42L, null);
+
+        testOrchestrator.reconcileNicsForRunningVm(vmProfile, dest, context);
+
+        verify(testOrchestrator, never()).implementNetwork(ArgumentMatchers.anyLong(), any(), any());
+        verify(testOrchestrator, never()).prepareNic(any(), any(), any(), ArgumentMatchers.anyLong(), any());
+    }
+
+    @Test
+    public void reconcileNicsForRunningVmReconcilesNicsThatKeptTheirBroadcastUriOnRelease() throws Exception {
+        VirtualMachineProfile vmProfile = mock(VirtualMachineProfile.class);
+        when(vmProfile.getId()).thenReturn(1L);
+        DeployDestination dest = mock(DeployDestination.class);
+        ReservationContext context = mock(ReservationContext.class);
+        NetworkVO network = mock(NetworkVO.class);
+        NicVO keptUriNic = mockNic(71L, 701L, Nic.State.Allocated);
+        when(keptUriNic.getBroadcastUri()).thenReturn(URI.create("vlan://2500"));
+        mockReleasedBroadcastUri(71L, null);
+        when(testOrchestrator._nicDao.listByVmId(1L)).thenReturn(List.of(keptUriNic));
+        mockNetworkState(701L, Network.State.Setup);
+        Mockito.doReturn(new Pair<>(guru, network)).when(testOrchestrator).implementNetwork(701L, dest, context);
+        Mockito.doReturn(null).when(testOrchestrator).prepareNic(vmProfile, dest, context, 71L, network);
+
+        testOrchestrator.reconcileNicsForRunningVm(vmProfile, dest, context);
+
+        verify(testOrchestrator).prepareNic(vmProfile, dest, context, 71L, network);
+    }
+
+    @Test
+    public void reconcileNicsForRunningVmReconcilesNicsOfSetupNetworks() throws Exception {
+        VirtualMachineProfile vmProfile = mock(VirtualMachineProfile.class);
+        when(vmProfile.getId()).thenReturn(1L);
+        DeployDestination dest = mock(DeployDestination.class);
+        ReservationContext context = mock(ReservationContext.class);
+        NetworkVO network = mock(NetworkVO.class);
+        NicVO setupNetworkNic = mockNic(31L, 301L, Nic.State.Allocated);
+        when(testOrchestrator._nicDao.listByVmId(1L)).thenReturn(List.of(setupNetworkNic));
+        mockNetworkState(301L, Network.State.Setup);
+        Mockito.doReturn(new Pair<>(guru, network)).when(testOrchestrator).implementNetwork(301L, dest, context);
+        Mockito.doReturn(null).when(testOrchestrator).prepareNic(vmProfile, dest, context, 31L, network);
+
+        testOrchestrator.reconcileNicsForRunningVm(vmProfile, dest, context);
+
+        verify(testOrchestrator).prepareNic(vmProfile, dest, context, 31L, network);
+    }
+
+    @Test
+    public void reconcileNicsForRunningVmPreparesOnlyAllocatedNicsAndContinuesOnFailure() throws Exception {
+        VirtualMachineProfile vmProfile = mock(VirtualMachineProfile.class);
+        when(vmProfile.getId()).thenReturn(1L);
+        DeployDestination dest = mock(DeployDestination.class);
+        ReservationContext context = mock(ReservationContext.class);
+        NetworkVO network = mock(NetworkVO.class);
+        NicVO failingNic = mockNic(11L, 101L, Nic.State.Allocated);
+        NicVO unimplementedNic = mockNic(12L, 102L, Nic.State.Allocated);
+        NicVO releasedNic = mockNic(13L, 103L, Nic.State.Allocated);
+        NicVO reservedNic = mockNic(14L, 104L, Nic.State.Reserved);
+        when(testOrchestrator._nicDao.listByVmId(1L)).thenReturn(List.of(failingNic, unimplementedNic, releasedNic, reservedNic));
+        mockNetworkState(101L, Network.State.Implemented);
+        mockNetworkState(102L, Network.State.Implemented);
+        mockNetworkState(103L, Network.State.Implemented);
+        Mockito.doThrow(new CloudRuntimeException("implement failed")).when(testOrchestrator).implementNetwork(101L, dest, context);
+        Mockito.doReturn(new Pair<>(null, null)).when(testOrchestrator).implementNetwork(102L, dest, context);
+        Mockito.doReturn(new Pair<>(guru, network)).when(testOrchestrator).implementNetwork(103L, dest, context);
+        Mockito.doReturn(null).when(testOrchestrator).prepareNic(vmProfile, dest, context, 13L, network);
+
+        testOrchestrator.reconcileNicsForRunningVm(vmProfile, dest, context);
+
+        verify(testOrchestrator).prepareNic(vmProfile, dest, context, 13L, network);
+        verify(testOrchestrator, times(1)).prepareNic(any(), any(), any(), ArgumentMatchers.anyLong(), any());
+        verify(testOrchestrator, never()).implementNetwork(104L, dest, context);
+    }
+
+    @Test
+    public void testAllocateNicWithFreeDeviceIdLeavesDeviceIdToThePersist() throws Exception {
+        VirtualMachineProfile vmProfile = mock(VirtualMachineProfile.class);
+        Network network = mock(Network.class);
+        NicProfile requested = mock(NicProfile.class);
+        NicProfile allocated = mock(NicProfile.class);
+        Mockito.doReturn(new Pair<>(allocated, NetworkOrchestrator.FREE_DEVICE_ID)).when(testOrchestrator)
+                .allocateNic(requested, network, false, NetworkOrchestrator.FREE_DEVICE_ID, vmProfile);
+
+        try (MockedStatic<Transaction> transactionMocked = Mockito.mockStatic(Transaction.class)) {
+            assertEquals(allocated, testOrchestrator.allocateNicWithFreeDeviceId(requested, network, false, vmProfile));
+
+            // No transaction may be held across the allocation: the nic has to be committed as soon as
+            // it is written, or its ip stays invisible to the race check of other vms in the network.
+            transactionMocked.verifyNoInteractions();
+            verify(testOrchestrator._nicDao, never()).getFreeDeviceId(anyLong());
+        }
+    }
+
+    private NicVO persistNicInTransaction(NicVO nic, NicProfile profile, int deviceId, long vmId) {
+        // a mocked Integer getter returns 0, which would read as a device id the profile asks for
+        when(profile.getDeviceId()).thenReturn(null);
+        try (MockedStatic<Transaction> transactionMocked = Mockito.mockStatic(Transaction.class)) {
+            transactionMocked.when(() -> Transaction.execute(any(TransactionCallback.class)))
+                    .thenAnswer(invocation -> {
+                        TransactionCallback<NicVO> callback = invocation.getArgument(0);
+                        return callback.doInTransaction(mock(TransactionStatus.class));
+                    });
+            NicVO persisted = testOrchestrator.persistNic(nic, 10L, profile, deviceId, vmId);
+            transactionMocked.verify(() -> Transaction.execute(any(TransactionCallback.class)), times(1));
+            return persisted;
+        }
+    }
+
+    @Test
+    public void testPersistNicChoosesFreeDeviceIdUnderVmRowLock() {
+        final long vmId = 100L;
+        final int freeDeviceId = 5;
+        NicVO nic = mock(NicVO.class);
+        NicProfile profile = mock(NicProfile.class);
+        when(testOrchestrator._nicDao.getFreeDeviceId(vmId)).thenReturn(freeDeviceId);
+        when(testOrchestrator._nicDao.persist(nic)).thenReturn(nic);
+
+        assertEquals(nic, persistNicInTransaction(nic, profile, NetworkOrchestrator.FREE_DEVICE_ID, vmId));
+
+        // the vm_instance row must be locked before the free device id is read, and the nic written in
+        // the same transaction, otherwise two concurrent adds pick the same id (issue #11710)
+        InOrder inOrder = Mockito.inOrder(testOrchestrator._vmDao, testOrchestrator._nicDao, nic);
+        inOrder.verify(testOrchestrator._vmDao).lockRow(vmId, true);
+        inOrder.verify(testOrchestrator._nicDao).getFreeDeviceId(vmId);
+        inOrder.verify(nic).setDeviceId(freeDeviceId);
+        inOrder.verify(testOrchestrator._nicDao).persist(nic);
+    }
+
+    @Test
+    public void testPersistNicKeepsGivenDeviceIdWithoutLocking() {
+        NicVO nic = mock(NicVO.class);
+        NicProfile profile = mock(NicProfile.class);
+        when(testOrchestrator._nicDao.persist(nic)).thenReturn(nic);
+
+        assertEquals(nic, persistNicInTransaction(nic, profile, 2, 100L));
+
+        verify(nic).setDeviceId(2);
+        verify(testOrchestrator._vmDao, never()).lockRow(anyLong(), anyBoolean());
+        verify(testOrchestrator._nicDao, never()).getFreeDeviceId(anyLong());
+    }
+
+    @Test
+    public void testPersistNicReturnsNullWhenRaceCheckFindsIpTaken() {
+        NicVO nic = mock(NicVO.class);
+        NicProfile profile = mock(NicProfile.class);
+        when(profile.getIpv4AllocationRaceCheck()).thenReturn(true);
+        when(profile.getIPv4Address()).thenReturn("10.1.1.5");
+        when(testOrchestrator._nicDao.findNonPlaceHolderByIp4AddressAndNetworkId("10.1.1.5", 10L)).thenReturn(mock(NicVO.class));
+
+        assertNull(persistNicInTransaction(nic, profile, NetworkOrchestrator.FREE_DEVICE_ID, 100L));
+
+        verify(testOrchestrator._nicDao, never()).persist(any(NicVO.class));
+        verify(testOrchestrator._vmDao, never()).lockRow(anyLong(), anyBoolean());
+    }
+
+    private DomainRouterVO routerOnHost(final VirtualMachine.State state, final Status hostStatus) {
+        final long hostId = 7L;
+        final DomainRouterVO router = mock(DomainRouterVO.class);
+        when(router.getId()).thenReturn(5L);
+        when(router.getUuid()).thenReturn("router-uuid");
+        when(router.getInstanceName()).thenReturn("r-5-VM");
+        when(router.getState()).thenReturn(state);
+        when(router.getHostId()).thenReturn(hostId);
+        final HostVO host = mock(HostVO.class);
+        when(host.getId()).thenReturn(hostId);
+        when(host.getStatus()).thenReturn(hostStatus);
+        when(testOrchestrator._hostDao.findById(hostId)).thenReturn(host);
+        return router;
+    }
+
+    @Test
+    public void checkRoutersCanBeReplacedRefusesARouterOnAHostThatMayStillRunIt() throws Exception {
+        testOrchestrator._hostDao = mock(HostDao.class);
+        for (final Status status : Status.values()) {
+            final DomainRouterVO router = routerOnHost(VirtualMachine.State.Running, status);
+            final boolean safe = status == Status.Up || status == Status.Down || status == Status.Removed;
+            try {
+                testOrchestrator.checkRoutersCanBeReplaced(List.of(router));
+                assertTrue("refused on a " + status + " host", safe);
+            } catch (final ResourceUnavailableException e) {
+                assertFalse("accepted on a " + status + " host", safe);
+                assertTrue(e.getMessage().contains("r-5-VM"));
+            }
+        }
+    }
+
+    @Test
+    public void checkRoutersCanBeReplacedIgnoresRoutersThatAreNotOnAHost() throws Exception {
+        testOrchestrator._hostDao = mock(HostDao.class);
+        final DomainRouterVO stopped = routerOnHost(VirtualMachine.State.Stopped, Status.Disconnected);
+        final DomainRouterVO noHost = routerOnHost(VirtualMachine.State.Starting, Status.Disconnected);
+        when(noHost.getHostId()).thenReturn(null);
+        final DomainRouterVO hostRecordGone = routerOnHost(VirtualMachine.State.Running, Status.Disconnected);
+        when(testOrchestrator._hostDao.findById(7L)).thenReturn(null);
+
+        testOrchestrator.checkRoutersCanBeReplaced(List.of(stopped, noHost, hostRecordGone));
+    }
+
+    @Test
+    public void checkRoutersCanBeReplacedRefusesAMigratingRouter() {
+        testOrchestrator._hostDao = mock(HostDao.class);
+        final DomainRouterVO router = routerOnHost(VirtualMachine.State.Migrating, Status.Up);
+
+        Assert.assertThrows(ResourceUnavailableException.class, () -> testOrchestrator.checkRoutersCanBeReplaced(List.of(router)));
+    }
+
+    @Test
+    public void destroyReplacedRoutersStopsWithoutReleasingWhileTheHostMayRunTheRouter() throws Exception {
+        testOrchestrator._itMgr = mock(VirtualMachineManager.class);
+        testOrchestrator._routerService = mock(VpcVirtualNetworkApplianceService.class);
+        final DomainRouterVO router = mock(DomainRouterVO.class);
+        when(router.getId()).thenReturn(5L);
+        when(router.getUuid()).thenReturn("router-uuid");
+        final ReservationContext context = mock(ReservationContext.class);
+        final Account account = mock(Account.class);
+        final User caller = mock(User.class);
+        when(caller.getId()).thenReturn(2L);
+        when(context.getAccount()).thenReturn(account);
+        when(context.getCaller()).thenReturn(caller);
+
+        testOrchestrator.destroyReplacedRouters(List.of(router), context);
+
+        final InOrder inOrder = Mockito.inOrder(testOrchestrator._itMgr, testOrchestrator._routerService);
+        inOrder.verify(testOrchestrator._itMgr).advanceStop("router-uuid", true, true);
+        inOrder.verify(testOrchestrator._routerService).destroyRouter(5L, account, 2L);
+        verify(testOrchestrator._routerService, never()).stopRouter(ArgumentMatchers.anyLong(), ArgumentMatchers.anyBoolean());
+    }
+
+    @Test
+    public void destroyReplacedRoutersDoesNotDestroyARouterThatDidNotStop() throws Exception {
+        testOrchestrator._itMgr = mock(VirtualMachineManager.class);
+        testOrchestrator._routerService = mock(VpcVirtualNetworkApplianceService.class);
+        final DomainRouterVO router = mock(DomainRouterVO.class);
+        when(router.getUuid()).thenReturn("router-uuid");
+        Mockito.doThrow(new CloudRuntimeException("host did not confirm")).when(testOrchestrator._itMgr).advanceStop("router-uuid", true, true);
+
+        Assert.assertThrows(CloudRuntimeException.class, () -> testOrchestrator.destroyReplacedRouters(List.of(router), mock(ReservationContext.class)));
+
+        Mockito.verifyNoInteractions(testOrchestrator._routerService);
+    }
+
+    @Test
+    public void rollingRestartIsRefusedBeforeTheNewRouterIsDeployed() throws Exception {
+        testOrchestrator._hostDao = mock(HostDao.class);
+        testOrchestrator._itMgr = mock(VirtualMachineManager.class);
+        testOrchestrator._routerService = mock(VpcVirtualNetworkApplianceService.class);
+        testOrchestrator._networkOfferingDao = mock(NetworkOfferingDao.class);
+        testOrchestrator._dcDao = mock(DataCenterDao.class);
+        final NetworkVO network = mock(NetworkVO.class);
+        when(network.getId()).thenReturn(3L);
+        when(testOrchestrator._networksDao.findById(3L)).thenReturn(network);
+        final DomainRouterVO router = routerOnHost(VirtualMachine.State.Running, Status.Disconnected);
+        when(testOrchestrator.routerDao.findByNetwork(3L)).thenReturn(List.of(router));
+
+        Assert.assertThrows(ResourceUnavailableException.class,
+                () -> testOrchestrator.restartNetwork(3L, mock(Account.class), mock(User.class), true, false));
+
+        verify(testOrchestrator, never()).destroyExpendableRouters(ArgumentMatchers.anyList(), any());
+        verify(testOrchestrator, never()).destroyReplacedRouters(ArgumentMatchers.anyList(), any());
+        verify(testOrchestrator._ntwkSrvcDao, never()).getDistinctProviders(3L);
+        Mockito.verifyNoInteractions(testOrchestrator._itMgr, testOrchestrator._routerService);
     }
 }

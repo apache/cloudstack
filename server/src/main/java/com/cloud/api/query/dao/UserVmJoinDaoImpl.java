@@ -46,6 +46,7 @@ import org.apache.cloudstack.api.response.NicSecondaryIpResponse;
 import org.apache.cloudstack.api.response.SecurityGroupResponse;
 import org.apache.cloudstack.api.response.UserVmResponse;
 import org.apache.cloudstack.api.response.VnfNicResponse;
+import org.apache.cloudstack.backup.dao.BackupOfferingDao;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.extension.ExtensionHelper;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
@@ -103,6 +104,8 @@ import com.cloud.vm.VirtualMachine.State;
 import com.cloud.vm.VmIsoMapVO;
 import com.cloud.vm.VmStats;
 import com.cloud.vm.dao.NicExtraDhcpOptionDao;
+import com.cloud.vm.dao.NicNetworkMapDao;
+import com.cloud.vm.dao.NicNetworkMapVO;
 import com.cloud.vm.dao.NicSecondaryIpVO;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.cloud.vm.dao.VmIsoMapDao;
@@ -120,6 +123,8 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
     private UserDao _userDao;
     @Inject
     private NicExtraDhcpOptionDao _nicExtraDhcpOptionDao;
+    @Inject
+    private NicNetworkMapDao _nicNetworkMapDao;
     @Inject
     private AnnotationDao annotationDao;
     @Inject
@@ -146,11 +151,14 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
     HostDao hostDao;
     @Inject
     ExtensionHelper extensionHelper;
+    @Inject
+    private BackupOfferingDao backupOfferingDao;
 
     private final SearchBuilder<UserVmJoinVO> VmDetailSearch;
     private final SearchBuilder<UserVmJoinVO> activeVmByIsoSearch;
     private final SearchBuilder<UserVmJoinVO> leaseExpiredInstanceSearch;
     private final SearchBuilder<UserVmJoinVO> remainingLeaseInDaysSearch;
+
 
     protected UserVmJoinDaoImpl() {
 
@@ -294,6 +302,9 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
         if (details.contains(VMDetails.all) || details.contains(VMDetails.backoff)) {
             userVmResponse.setBackupOfferingId(userVm.getBackupOfferingUuid());
             userVmResponse.setBackupOfferingName(userVm.getBackupOfferingName());
+            if (userVm.getBackupOfferingUuid() != null) {
+                userVmResponse.setBackupProvider(backupOfferingDao.findByUuidIncludingRemoved(userVm.getBackupOfferingUuid()).getProvider());
+            }
         }
         if (details.contains(VMDetails.all) || details.contains(VMDetails.servoff) || details.contains(VMDetails.stats)) {
             userVmResponse.setCpuNumber(userVm.getCpu());
@@ -394,6 +405,7 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
                 nicResponse.setIp6Gateway(userVm.getIp6Gateway());
                 nicResponse.setIp6Cidr(userVm.getIp6Cidr());
                 nicResponse.setEnabled(userVm.isNicEnabled());
+                nicResponse.setNicDnsName(userVm.getNicDnsName());
                 if (userVm.getBroadcastUri() != null) {
                     nicResponse.setBroadcastUri(userVm.getBroadcastUri().toString());
                 }
@@ -432,6 +444,8 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
                     nicResponse.setPublicIp(publicIp.getAddress().toString());
                 }
 
+                populateTrunkNicResponse(nicResponse, nic_id);
+
                 nicResponse.setObjectName("nic");
 
                 List<NicExtraDhcpOptionResponse> nicExtraDhcpOptionResponses = _nicExtraDhcpOptionDao.listByNicId(nic_id).stream()
@@ -439,6 +453,8 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
                         .collect(Collectors.toList());
                 nicResponse.setExtraDhcpOptions(nicExtraDhcpOptionResponses);
 
+                Integer nicNetworkRate = userVm.getNicNetworkRate();
+                nicResponse.setNetworkRate(nicNetworkRate != null && nicNetworkRate > 0 ? nicNetworkRate : -1);
                 userVmResponse.addNic(nicResponse);
             }
         }
@@ -622,6 +638,20 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
         }
     }
 
+    /**
+     * The join view backing UserVmJoinVO doesn't select nics.multi_network, so trunk status is derived directly
+     * from whether nic_network_map has any rows for this nic, rather than adding a column to that wide,
+     * heavily-used view.
+     */
+    private void populateTrunkNicResponse(NicResponse nicResponse, long nicId) {
+        List<NicNetworkMapVO> associations = _nicNetworkMapDao.listByNicId(nicId);
+        nicResponse.setTrunked(!associations.isEmpty());
+        if (associations.isEmpty()) {
+            return;
+        }
+        nicResponse.setAssociatedNetworks(ApiDBUtils.findAssociatedNetworkResponses(nicId));
+    }
+
     private void addVmRxTxDataToResponse(UserVmJoinVO userVm, UserVmResponse userVmResponse) {
         Long bytesReceived = 0L;
         Long bytesSent = 0L;
@@ -694,6 +724,9 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
             nicResponse.setIp6Gateway(uvo.getIp6Gateway());
             /*13: IPv6Cidr*/
             nicResponse.setIp6Cidr(uvo.getIp6Cidr());
+            /* dnsRecordUrl */
+            nicResponse.setNicDnsName(uvo.getNicDnsName());
+
             /*14: deviceId*/
 // where do we find           nicResponse.setDeviceId(
 // this is probably not String.valueOf(uvo.getNicId())); as this is a db-id
@@ -726,6 +759,8 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
                 nicResponse.setPublicIp(publicIp.getAddress().toString());
             }
 
+            populateTrunkNicResponse(nicResponse, nic_id);
+
             /* 18: extra dhcp options */
             nicResponse.setObjectName("nic");
             List<NicExtraDhcpOptionResponse> nicExtraDhcpOptionResponses = _nicExtraDhcpOptionDao.listByNicId(nic_id)
@@ -733,6 +768,9 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
                     .map(vo -> new NicExtraDhcpOptionResponse(Dhcp.DhcpOptionCode.valueOfInt(vo.getCode()).getName(), vo.getCode(), vo.getValue()))
                     .collect(Collectors.toList());
             nicResponse.setExtraDhcpOptions(nicExtraDhcpOptionResponses);
+
+            Integer nicNetworkRate = uvo.getNicNetworkRate();
+            nicResponse.setNetworkRate(nicNetworkRate != null && nicNetworkRate > 0 ? nicNetworkRate : -1);
             userVmData.addNic(nicResponse);
         }
 

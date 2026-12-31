@@ -19,6 +19,7 @@ package com.cloud.projects;
 import java.util.List;
 
 import com.cloud.user.Account;
+import com.cloud.user.User;
 import org.apache.cloudstack.framework.config.ConfigKey;
 
 public interface ProjectManager extends ProjectService {
@@ -35,6 +36,15 @@ public interface ProjectManager extends ProjectService {
 
     boolean canModifyProjectAccount(Account caller, long accountId);
 
+    /**
+     * Same checks as {@link #canModifyProjectAccount(Account, long)}, but the project is looked up from the given project
+     * account itself instead of taken from the API call context, so the role is checked in the project that owns it.
+     *
+     * @return false for a non-admin caller if the account does not belong to a project, or the caller is not an Admin
+     * of that project
+     */
+    boolean canModifyProjectAccount(Account caller, User user, long projectAccountId);
+
     boolean deleteAccountFromProject(long projectId, Account account);
 
     List<Long> listPermittedProjectAccounts(long accountId);
@@ -46,6 +56,8 @@ public interface ProjectManager extends ProjectService {
     boolean deleteProject(Account caller, long callerUserId, ProjectVO project);
 
     long getInvitationTimeout();
+
+    boolean cleanupProjectsForUser(Project project, User user);
 
     public static final String MESSAGE_CREATE_TUNGSTEN_PROJECT_EVENT = "Message.CreateTungstenProject.Event";
     public static final String MESSAGE_DELETE_TUNGSTEN_PROJECT_EVENT = "Message.DeleteTungstenProject.Event";

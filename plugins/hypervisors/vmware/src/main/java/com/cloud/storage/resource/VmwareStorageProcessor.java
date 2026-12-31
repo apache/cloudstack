@@ -35,6 +35,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.cloudstack.agent.directdownload.DirectDownloadCommand;
+import com.cloud.hypervisor.vmware.mo.DiskControllerType;
 import org.apache.cloudstack.storage.command.AttachAnswer;
 import org.apache.cloudstack.storage.command.AttachCommand;
 import org.apache.cloudstack.storage.command.CheckDataStoreStoragePolicyComplianceCommand;
@@ -43,7 +44,7 @@ import org.apache.cloudstack.storage.command.CopyCommand;
 import org.apache.cloudstack.storage.command.CreateObjectAnswer;
 import org.apache.cloudstack.storage.command.CreateObjectCommand;
 import org.apache.cloudstack.storage.command.DeleteCommand;
-import org.apache.cloudstack.storage.command.DettachCommand;
+import org.apache.cloudstack.storage.command.DetachCommand;
 import org.apache.cloudstack.storage.command.ForgetObjectCmd;
 import org.apache.cloudstack.storage.command.IntroduceObjectCmd;
 import org.apache.cloudstack.storage.command.ResignatureAnswer;
@@ -76,7 +77,6 @@ import com.cloud.hypervisor.vmware.mo.CustomFieldConstants;
 import com.cloud.hypervisor.vmware.mo.DatacenterMO;
 import com.cloud.hypervisor.vmware.mo.DatastoreFile;
 import com.cloud.hypervisor.vmware.mo.DatastoreMO;
-import com.cloud.hypervisor.vmware.mo.DiskControllerType;
 import com.cloud.hypervisor.vmware.mo.HostDatastoreSystemMO;
 import com.cloud.hypervisor.vmware.mo.HostMO;
 import com.cloud.hypervisor.vmware.mo.HostStorageSystemMO;
@@ -1750,7 +1750,7 @@ public class VmwareStorageProcessor implements StorageProcessor {
         }
     }
 
-    // return Pair<String(divice bus name), String[](disk chain)>
+    // return Pair<String(device bus name), String[](disk chain)>
     private Pair<String, String[]> exportVolumeToSecondaryStorage(VmwareContext context, VirtualMachineMO vmMo, VmwareHypervisorHost hyperHost, String volumePath, String secStorageUrl, String secStorageDir,
                                                                   String exportName, String workerVmName, String nfsVersion, boolean clonedWorkerVMNeeded) throws Exception {
 
@@ -1918,6 +1918,16 @@ public class VmwareStorageProcessor implements StorageProcessor {
             } finally {
                 if (vmMo != null) {
                     ManagedObjectReference snapshotMor = vmMo.getSnapshotMor(snapshotUuid);
+                    if (snapshotMor == null && backupResult == null) {
+                        try {
+                            if (vmMo.isConsolidationNeeded()) {
+                                logger.info("Consolidating the disks of VM {} after its snapshot was not created", vmMo.getName());
+                                vmMo.consolidateVmDisks();
+                            }
+                        } catch (Exception e) {
+                            logger.warn("Unable to consolidate the disks of VM {} after its snapshot was not created", vmMo.getName(), e);
+                        }
+                    }
                     if (snapshotMor != null) {
                         vmMo.removeSnapshot(snapshotUuid, false);
 
@@ -2102,18 +2112,19 @@ public class VmwareStorageProcessor implements StorageProcessor {
             AttachAnswer answer = new AttachAnswer(disk);
 
             if (isAttach) {
+                // Let's first find which disk controller should be used for the volume being attached.
+                //
+                // If `VmDetailConstants.ROOT_DISK_CONTROLLER` or `VmDetailConstants.DATA_DISK_CONTROLLER` are not present
+                // in `controllerInfo`, use the legacy defaults to preserve compatibility with older instances.
                 String rootDiskControllerDetail = DiskControllerType.ide.toString();
-                if (controllerInfo != null && StringUtils.isNotEmpty(controllerInfo.get(VmDetailConstants.ROOT_DISK_CONTROLLER))) {
-                    rootDiskControllerDetail = controllerInfo.get(VmDetailConstants.ROOT_DISK_CONTROLLER);
+                String dataDiskControllerDetail = DiskControllerType.lsilogic.toString();
+                if (controllerInfo != null) {
+                    rootDiskControllerDetail = StringUtils.defaultIfEmpty(controllerInfo.get(VmDetailConstants.ROOT_DISK_CONTROLLER), rootDiskControllerDetail);
+                    dataDiskControllerDetail = StringUtils.defaultIfEmpty(controllerInfo.get(VmDetailConstants.DATA_DISK_CONTROLLER), dataDiskControllerDetail);
                 }
-                String dataDiskControllerDetail = getLegacyVmDataDiskController();
-                if (controllerInfo != null && StringUtils.isNotEmpty(controllerInfo.get(VmDetailConstants.DATA_DISK_CONTROLLER))) {
-                    dataDiskControllerDetail = controllerInfo.get(VmDetailConstants.DATA_DISK_CONTROLLER);
-                }
-
-                VmwareHelper.validateDiskControllerDetails(rootDiskControllerDetail, dataDiskControllerDetail);
-                Pair<String, String> chosenDiskControllers = VmwareHelper.chooseRequiredDiskControllers(new Pair<>(rootDiskControllerDetail, dataDiskControllerDetail), vmMo, null, null);
-                String diskController = VmwareHelper.getControllerBasedOnDiskType(chosenDiskControllers, disk);
+                Pair<DiskControllerType, DiskControllerType> specifiedDiskControllers = VmwareHelper.getDiskControllersFromVmSettings(rootDiskControllerDetail, dataDiskControllerDetail, false);
+                Pair<DiskControllerType, DiskControllerType> chosenDiskControllers = VmwareHelper.chooseDiskControllers(specifiedDiskControllers, vmMo, null, null);
+                DiskControllerType diskController = VmwareHelper.getControllerBasedOnDiskType(chosenDiskControllers, disk);
 
                 vmMo.attachDisk(new String[] { datastoreVolumePath }, morDs, diskController, storagePolicyId, volumeTO.getIopsReadRate() + volumeTO.getIopsWriteRate());
                 VirtualMachineDiskInfoBuilder diskInfoBuilder = vmMo.getDiskInfoBuilder();
@@ -2385,12 +2396,12 @@ public class VmwareStorageProcessor implements StorageProcessor {
     }
 
     @Override
-    public Answer dettachIso(DettachCommand cmd) {
+    public Answer detachIso(DetachCommand cmd) {
         return this.attachIso(cmd.getDisk(), false, cmd.getVmName(), cmd.isForced());
     }
 
     @Override
-    public Answer dettachVolume(DettachCommand cmd) {
+    public Answer detachVolume(DetachCommand cmd) {
         return this.attachVolume(cmd, cmd.getDisk(), false, cmd.isManaged(), cmd.getVmName(), cmd.get_iScsiName(), cmd.getStorageHost(), cmd.getStoragePort(), null);
     }
 
@@ -3645,7 +3656,12 @@ public class VmwareStorageProcessor implements StorageProcessor {
 
         VirtualMachineMO workerVm = null;
         try {
-            hyperHost.importVmFromOVF(srcOVFFileName, newVolumeName, primaryDsMo, "thin", null);
+            try {
+                hyperHost.importVmFromOVF(srcOVFFileName, newVolumeName, primaryDsMo, "thin", null);
+            } catch (Exception e) {
+                removeLeftoversOfFailedImport(hyperHost, primaryDsMo, newVolumeName);
+                throw e;
+            }
             workerVm = hyperHost.findVmOnHyperHost(newVolumeName);
             if (workerVm == null) {
                 throw new Exception("Unable to create container VM for volume creation");
@@ -3662,6 +3678,26 @@ public class VmwareStorageProcessor implements StorageProcessor {
             if (workerVm != null) {
                 workerVm.detachAllDisksAndDestroy();
             }
+        }
+    }
+
+    protected void removeLeftoversOfFailedImport(VmwareHypervisorHost hyperHost, DatastoreMO dsMo, String vmName) {
+        try {
+            VirtualMachineMO leftover = hyperHost.findVmOnHyperHost(vmName);
+            if (leftover == null) {
+                leftover = hyperHost.findVmOnPeerHyperHost(vmName);
+            }
+            if (leftover != null) {
+                logger.info("Destroying VM {} left behind by the failed import", vmName);
+                leftover.destroy();
+            }
+            String dsName = dsMo.getName();
+            if (dsMo.folderExists(String.format("[%s]", dsName), vmName)) {
+                logger.info("Deleting folder {} left on datastore {} by the failed import", vmName, dsName);
+                dsMo.deleteFolder(String.format("[%s] %s", dsName, vmName), dsMo.getOwnerDatacenter().first().getMor());
+            }
+        } catch (Exception e) {
+            logger.warn("Unable to clean up after the failed import of {}: {}", vmName, e.getMessage());
         }
     }
 
@@ -3749,10 +3785,6 @@ public class VmwareStorageProcessor implements StorageProcessor {
         }
         templateUuid = templateUuid.replaceAll("-", "");
         return templateUuid;
-    }
-
-    private String getLegacyVmDataDiskController() throws Exception {
-        return DiskControllerType.lsilogic.toString();
     }
 
     void setNfsVersion(String nfsVersion){

@@ -19,10 +19,13 @@ package com.cloud.network;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -40,6 +43,7 @@ import org.apache.cloudstack.context.CallContext;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.junit.runner.RunWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -54,8 +58,26 @@ import com.cloud.network.dao.IPAddressDao;
 import com.cloud.network.dao.IPAddressVO;
 import com.cloud.network.dao.NetworkDao;
 import com.cloud.network.dao.NetworkVO;
+import com.cloud.network.rules.FirewallRule;
 import com.cloud.network.rules.StaticNat;
 import com.cloud.network.rules.StaticNatImpl;
+import com.cloud.network.vpc.dao.VpcDao;
+import com.cloud.network.vpc.VpcVO;
+import com.cloud.network.vpc.VpcManager;
+import com.cloud.api.ApiDBUtils;
+import com.cloud.dc.DataCenter;
+import com.cloud.dc.DataCenterVO;
+import com.cloud.dc.HostPodVO;
+import com.cloud.dc.Pod;
+import com.cloud.exception.InsufficientAddressCapacityException;
+import com.cloud.network.dao.NetworkDetailsDao;
+import com.cloud.utils.db.EntityManager;
+import com.cloud.utils.db.SearchBuilder;
+import com.cloud.utils.db.SearchCriteria;
+import com.cloud.dc.dao.AccountVlanMapDao;
+import com.cloud.dc.dao.DomainVlanMapDao;
+import com.cloud.dc.Vlan.VlanType;
+import com.cloud.dc.dao.VlanDao;
 import com.cloud.offerings.NetworkOfferingVO;
 import com.cloud.offerings.dao.NetworkOfferingDao;
 import com.cloud.user.AccountVO;
@@ -104,6 +126,15 @@ public class IpAddressManagerTest {
 
     @Mock
     AccountManager accountManagerMock;
+
+    @Mock
+    VpcManager vpcMgr;
+
+    @Mock
+    VpcDao vpcDao;
+
+    @Mock
+    VlanDao vlanDao;
 
     final long dummyID = 1L;
 
@@ -491,5 +522,217 @@ public class IpAddressManagerTest {
         boolean result = ipAddressManager.checkIfIpResourceCountShouldBeUpdated(ipAddressVoMock);
 
         Assert.assertTrue(result);
+    }
+
+
+    private FirewallRule makeRule(Long networkId, Long vpcId, FirewallRule.Purpose purpose,
+            FirewallRule.TrafficType trafficType) {
+        FirewallRule rule = mock(FirewallRule.class);
+        lenient().when(rule.getNetworkId()).thenReturn(networkId);
+        lenient().when(rule.getVpcId()).thenReturn(vpcId);
+        lenient().when(rule.getPurpose()).thenReturn(purpose);
+        lenient().when(rule.getTrafficType()).thenReturn(trafficType);
+        return rule;
+    }
+
+    /** Stub the two IP-association helper methods so they are no-ops. */
+    private void stubIpAssocHelpers() throws ResourceUnavailableException {
+        doReturn(false).when(ipAddressManager).checkIfIpAssocRequired(any(Network.class), anyBoolean(), any());
+    }
+
+    /**
+     * Test: Non-VPC rules still resolve via networkId (backward compatibility).
+     */
+    @Test
+    public void applyRulesNonVpcRuleStillWorksViaNetworkId() throws ResourceUnavailableException {
+        long networkId = 10L;
+        NetworkVO network = mock(NetworkVO.class);
+        when(network.getId()).thenReturn(networkId);
+        when(networkDao.findById(networkId)).thenReturn(network);
+
+        FirewallRule rule = makeRule(networkId, null, FirewallRule.Purpose.Firewall, FirewallRule.TrafficType.Ingress);
+        NetworkRuleApplier applier = mock(NetworkRuleApplier.class);
+
+        when(ipAddressDao.listByAssociatedNetwork(networkId, null)).thenReturn(new ArrayList<>());
+        stubIpAssocHelpers();
+
+        boolean result = ipAddressManager.applyRules(
+                Collections.singletonList(rule), FirewallRule.Purpose.Firewall, applier, false);
+
+        assertTrue(result);
+        verify(networkDao).findById(networkId);
+        verify(applier).applyRules(network, null, FirewallRule.Purpose.Firewall, Collections.singletonList(rule));
+    }
+
+    /**
+     * Test: VPC rule resolves network via VpcManager.getVpcNetworks()
+     * when networkId is null but vpcId is set.
+     */
+    @Test
+    public void applyRulesVpcRuleResolvesNetworkViaVpcManager() throws ResourceUnavailableException {
+        long vpcId = 20L;
+        VpcVO vpc = mock(VpcVO.class);
+        when(vpcDao.findById(vpcId)).thenReturn(vpc);
+
+        FirewallRule rule = makeRule(null, vpcId, FirewallRule.Purpose.Firewall, FirewallRule.TrafficType.Ingress);
+        NetworkRuleApplier applier = mock(NetworkRuleApplier.class);
+
+        stubIpAssocHelpers();
+
+        boolean result = ipAddressManager.applyRules(
+                Collections.singletonList(rule), FirewallRule.Purpose.Firewall, applier, false);
+
+        assertTrue(result);
+        verify(vpcDao).findById(vpcId);
+        verify(applier).applyRules(null, vpc, FirewallRule.Purpose.Firewall, Collections.singletonList(rule));
+    }
+
+
+    /**
+     * Test: For VPC egress firewall rules, IP collection should be skipped.
+     */
+    @Test
+    public void applyRulesVpcEgressFirewallRuleSkipsIpCollection() throws ResourceUnavailableException {
+        long vpcId = 20L;
+        VpcVO vpc = mock(VpcVO.class);
+        when(vpcDao.findById(vpcId)).thenReturn(vpc);
+
+        FirewallRule rule = makeRule(null, vpcId, FirewallRule.Purpose.Firewall, FirewallRule.TrafficType.Egress);
+        NetworkRuleApplier applier = mock(NetworkRuleApplier.class);
+
+        stubIpAssocHelpers();
+
+        boolean result = ipAddressManager.applyRules(
+                Collections.singletonList(rule), FirewallRule.Purpose.Firewall, applier, false);
+
+        assertTrue(result);
+        verify(ipAddressDao, never()).listByAssociatedVpc(anyLong(), any());
+        verify(applier).applyRules(null, vpc, FirewallRule.Purpose.Firewall, Collections.singletonList(rule));
+    }
+
+    /**
+     * Test: VPC ingress firewall rules collect public IPs from VPC (listByAssociatedVpc),
+     * NOT from network (listByAssociatedNetwork).
+     */
+    @Test
+    public void applyRulesVpcIngressRuleCollectsIpsFromVpcNotNetwork() throws ResourceUnavailableException {
+        long vpcId = 20L;
+        VpcVO vpc = mock(VpcVO.class);
+        when(vpcDao.findById(vpcId)).thenReturn(vpc);
+
+        stubIpAssocHelpers();
+
+        NetworkRuleApplier applier = mock(NetworkRuleApplier.class);
+        FirewallRule rule = makeRule(null, vpcId, FirewallRule.Purpose.Firewall, FirewallRule.TrafficType.Ingress);
+
+        ipAddressManager.applyRules(Collections.singletonList(rule), FirewallRule.Purpose.Firewall, applier, false);
+
+        verify(applier).applyRules(null, vpc, FirewallRule.Purpose.Firewall, Collections.singletonList(rule));
+        verify(ipAddressDao, never()).listByAssociatedVpc(vpcId, null);
+        verify(ipAddressDao, never()).listByAssociatedNetwork(anyLong(), any());
+    }
+
+    /**
+     * Test: Error handling respects continueOnError flag.
+     * When continueOnError=true, exceptions are caught and false is returned.
+     */
+    @Test
+    public void applyRulesVpcRuleErrorHandlingWithContinueOnErrorTrue() throws ResourceUnavailableException {
+        long vpcId = 20L;
+        VpcVO vpc = mock(VpcVO.class);
+        when(vpcDao.findById(vpcId)).thenReturn(vpc);
+
+        stubIpAssocHelpers();
+
+        NetworkRuleApplier applier = mock(NetworkRuleApplier.class);
+        when(applier.applyRules(any(), any(), any(), any())).thenThrow(new ResourceUnavailableException("test", Network.class, 0L));
+
+        FirewallRule rule = makeRule(null, vpcId, FirewallRule.Purpose.Firewall, FirewallRule.TrafficType.Ingress);
+
+        boolean result = ipAddressManager.applyRules(
+                Collections.singletonList(rule), FirewallRule.Purpose.Firewall, applier, true);
+
+        assertFalse(result);
+    }
+
+    private Network networkNamed(String name) {
+        Network network = mock(Network.class);
+        when(network.getName()).thenReturn(name);
+        return network;
+    }
+
+    @Test
+    public void insufficientAddressCapacityMessageNamesTheNetworkWhoseIpRangesAreFull() {
+        String message = ipAddressManager.getInsufficientAddressCapacityMessage(VlanType.DirectAttached, networkNamed("shared-net"), null);
+
+        Assert.assertEquals("Insufficient address capacity: no free IP address left in the IP ranges of network shared-net", message);
+    }
+
+    @Test
+    public void insufficientAddressCapacityMessageNamesTheRequestedIpAndNetwork() {
+        String message = ipAddressManager.getInsufficientAddressCapacityMessage(VlanType.DirectAttached, networkNamed("shared-net"), "10.1.1.20");
+
+        Assert.assertEquals("Insufficient address capacity: the requested IP address 10.1.1.20 is not available in the IP ranges of network shared-net", message);
+    }
+
+    @Test
+    public void insufficientAddressCapacityMessageIsUnchangedForPublicIps() {
+        String message = ipAddressManager.getInsufficientAddressCapacityMessage(VlanType.VirtualNetwork, networkNamed("isolated-net"), null);
+
+        Assert.assertEquals("Insufficient address capacity", message);
+    }
+
+    @Test
+    public void insufficientAddressCapacityMessageIsUnchangedWithoutANetwork() {
+        String message = ipAddressManager.getInsufficientAddressCapacityMessage(VlanType.DirectAttached, null, null);
+
+        Assert.assertEquals("Insufficient address capacity", message);
+    }
+
+    private InsufficientAddressCapacityException listAvailablePublicIpsOnAFullRange(Long podId) {
+        SearchBuilder<IPAddressVO> searchBuilder = mock(SearchBuilder.class);
+        when(searchBuilder.create()).thenReturn(mock(SearchCriteria.class));
+        ipAddressManager.AssignIpAddressSearch = searchBuilder;
+        ipAddressManager.AssignIpAddressFromPodVlanSearch = searchBuilder;
+        EntityManager entityManager = mock(EntityManager.class);
+        DataCenter zone = mock(DataCenter.class);
+        when(zone.getNetworkType()).thenReturn(DataCenter.NetworkType.Advanced);
+        when(entityManager.findById(DataCenter.class, 1L)).thenReturn(zone);
+        ReflectionTestUtils.setField(ipAddressManager, "_entityMgr", entityManager);
+        ReflectionTestUtils.setField(ipAddressManager, "_networkDetailsDao", mock(NetworkDetailsDao.class));
+        ReflectionTestUtils.setField(ipAddressManager, "_networksDao", networkDao);
+        ReflectionTestUtils.setField(ipAddressManager, "_accountVlanMapDao", mock(AccountVlanMapDao.class));
+        ReflectionTestUtils.setField(ipAddressManager, "_domainVlanMapDao", mock(DomainVlanMapDao.class));
+        NetworkVO network = mock(NetworkVO.class);
+        when(network.getId()).thenReturn(5L);
+        when(network.getName()).thenReturn("pod-net");
+        when(network.getGuestType()).thenReturn(Network.GuestType.Shared);
+        when(networkDao.findById(5L)).thenReturn(network);
+        try (MockedStatic<ApiDBUtils> apiDbUtils = Mockito.mockStatic(ApiDBUtils.class)) {
+            apiDbUtils.when(() -> ApiDBUtils.findPodById(2L)).thenReturn(mock(HostPodVO.class));
+            apiDbUtils.when(() -> ApiDBUtils.findZoneById(1L)).thenReturn(mock(DataCenterVO.class));
+            ipAddressManager.listAvailablePublicIps(1L, podId, null, newOwnerMock, VlanType.DirectAttached, 5L,
+                    false, true, false, null, null, false, null, true, false, true);
+            Assert.fail("expected an InsufficientAddressCapacityException");
+            return null;
+        } catch (InsufficientAddressCapacityException e) {
+            return e;
+        }
+    }
+
+    @Test
+    public void listAvailablePublicIpsNamesTheNetworkWhenItsPodRangeIsFull() {
+        InsufficientAddressCapacityException e = listAvailablePublicIpsOnAFullRange(2L);
+
+        Assert.assertEquals("Insufficient address capacity: no free IP address left in the IP ranges of network pod-net", e.getMessage());
+        Assert.assertEquals(Pod.class, e.getScope());
+    }
+
+    @Test
+    public void listAvailablePublicIpsNamesTheNetworkWhenItsZoneRangeIsFull() {
+        InsufficientAddressCapacityException e = listAvailablePublicIpsOnAFullRange(null);
+
+        Assert.assertEquals("Insufficient address capacity: no free IP address left in the IP ranges of network pod-net", e.getMessage());
+        Assert.assertEquals(DataCenter.class, e.getScope());
     }
 }

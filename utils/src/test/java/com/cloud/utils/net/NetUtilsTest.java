@@ -43,12 +43,15 @@ import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
 
+import org.apache.commons.lang3.SystemUtils;
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.Test;
 
 import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.NetUtils.SupersetOrSubset;
+import com.cloud.utils.script.Script;
 import com.googlecode.ipv6.IPv6Address;
 import com.googlecode.ipv6.IPv6Network;
 
@@ -345,6 +348,12 @@ public class NetUtilsTest {
         assertFalse(NetUtils.isSameIpRange(cidrFirst, cidrThird));
         //Check for Incorrect format of CIDR
         assertFalse(NetUtils.isSameIpRange(cidrFirst, "10.3.6.5/50"));
+    }
+
+    @Test
+    public void testIsSameIpRangeWithDifferentNetworkAddresses() {
+        assertFalse(NetUtils.isSameIpRange("10.0.0.0/24", "192.168.0.0/24"));
+        assertFalse(NetUtils.isSameIpRange("10.0.144.0/20", "10.0.160.0/20"));
     }
 
     @Test
@@ -749,6 +758,41 @@ public class NetUtilsTest {
     }
 
     @Test
+    public void testAllIpsOfDefaultNicWhenDeviceDoesNotExist() {
+        try (MockedStatic<Script> scriptMocked = Mockito.mockStatic(Script.class)) {
+            scriptMocked.when(() -> Script.runSimpleBashScript(Mockito.anyString())).thenReturn("nonexistent0");
+            Assert.assertTrue(NetUtils.getAllDefaultNicIps().isEmpty());
+        }
+    }
+
+    @Test
+    public void testAllIpsOfDefaultNicWithoutDefaultRoute() {
+        try (MockedStatic<Script> scriptMocked = Mockito.mockStatic(Script.class)) {
+            scriptMocked.when(() -> Script.runSimpleBashScript(Mockito.anyString())).thenReturn(null);
+            Assert.assertTrue(NetUtils.getAllDefaultNicIps().isEmpty());
+        }
+    }
+
+    @Test
+    public void testGetDefaultEthDeviceFallsBackToIpv6() {
+        Assume.assumeFalse(SystemUtils.IS_OS_MAC);
+        try (MockedStatic<Script> scriptMocked = Mockito.mockStatic(Script.class)) {
+            scriptMocked.when(() -> Script.runSimpleBashScript(Mockito.contains("ip -4"))).thenReturn(null);
+            scriptMocked.when(() -> Script.runSimpleBashScript(Mockito.contains("ip -6"))).thenReturn("eth0");
+            Assert.assertEquals("eth0", NetUtils.getDefaultEthDevice());
+        }
+    }
+
+    @Test
+    public void testGetDefaultEthDevicePrefersIpv4() {
+        Assume.assumeFalse(SystemUtils.IS_OS_MAC);
+        try (MockedStatic<Script> scriptMocked = Mockito.mockStatic(Script.class)) {
+            scriptMocked.when(() -> Script.runSimpleBashScript(Mockito.contains("ip -4"))).thenReturn("eth0");
+            Assert.assertEquals("eth0", NetUtils.getDefaultEthDevice());
+        }
+    }
+
+    @Test
     public void testIsIPv6EUI64() {
         assertTrue(NetUtils.isIPv6EUI64("fe80::5054:8fff:fe9f:af61"));
         assertTrue(NetUtils.isIPv6EUI64("2a00:f10:305:0:464:64ff:fe00:4e0"));
@@ -954,5 +998,35 @@ public class NetUtilsTest {
         Assert.assertEquals(28, cidrSize);
         String cidr = NetUtils.transformCidr(startIp + "/" + cidrSize);
         Assert.assertEquals("10.1.2.0/28", cidr);
+    }
+
+    @Test
+    public void testIsProtocolInList() {
+        assertTrue(NetUtils.isProtocolInList("tcp,udp,icmp,all", "tcp"));
+        assertTrue(NetUtils.isProtocolInList("tcp,udp,icmp,all", "ICMP"));
+        // provider capabilities with a space after the comma
+        assertTrue(NetUtils.isProtocolInList("tcp,udp,icmp, all", "all"));
+        assertTrue(NetUtils.isProtocolInList("tcp, udp", "udp"));
+        // part of an entry, or of the list, is not an entry
+        for (String protocol : new String[] {"cp", "t", "dp,ic", ",", "tcp,udp", "", "proxy", " all"}) {
+            assertFalse(protocol, NetUtils.isProtocolInList("tcp,udp,icmp,all,tcp-proxy", protocol));
+        }
+        assertFalse(NetUtils.isProtocolInList(null, "tcp"));
+        assertFalse(NetUtils.isProtocolInList("tcp", null));
+    }
+
+    @Test
+    public void icmpProtocolNumberAsNameTurnsProtocolNumberOneIntoIcmp() {
+        assertEquals(NetUtils.ICMP_PROTO, NetUtils.icmpProtocolNumberAsName("1"));
+        assertEquals(NetUtils.ICMP_PROTO, NetUtils.icmpProtocolNumberAsName(" 1 "));
+        assertEquals(NetUtils.ICMP_PROTO, NetUtils.icmpProtocolNumberAsName("01"));
+    }
+
+    @Test
+    public void icmpProtocolNumberAsNameLeavesOtherProtocolsTrimmed() {
+        assertEquals("tcp", NetUtils.icmpProtocolNumberAsName(" tcp "));
+        assertEquals("47", NetUtils.icmpProtocolNumberAsName("47"));
+        assertEquals("99999999999", NetUtils.icmpProtocolNumberAsName("99999999999"));
+        Assert.assertNull(NetUtils.icmpProtocolNumberAsName(null));
     }
 }

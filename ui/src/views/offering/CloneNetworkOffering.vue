@@ -356,6 +356,32 @@
             </a-select-option>
           </a-select>
         </a-form-item>
+        <a-row :guttter="12" v-if="guestType !== 'l2'">
+          <a-col :md="12" :lg="12">
+            <a-form-item name="privatemultiqueuenumber" ref="privatemultiqueuenumber">
+              <template #label>
+                <tooltip-label :title="$t('label.private.multiqueue.number')" :tooltip="apiParams.privatemultiqueuenumber.description"/>
+              </template>
+              <a-input
+                v-model:value="form.privatemultiqueuenumber"
+                :placeholder="apiParams.privatemultiqueuenumber.description"
+                style="width: 75%;"
+              />
+            </a-form-item>
+          </a-col>
+          <a-col :md="12" :lg="12">
+            <a-form-item name="publicmultiqueuenumber" ref="publicmultiqueuenumber" v-if="!forVpc">
+              <template #label>
+                <tooltip-label :title="$t('label.public.multiqueue.number')" :tooltip="apiParams.publicmultiqueuenumber.description"/>
+              </template>
+              <a-input
+                v-model:value="form.publicmultiqueuenumber"
+                :placeholder="apiParams.publicmultiqueuenumber.description"
+                style="width: 75%;"
+              />
+            </a-form-item>
+          </a-col>
+        </a-row>
         <a-form-item
           name="redundantroutercapability"
           ref="redundantroutercapability"
@@ -576,6 +602,7 @@ import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
 import { isAdmin } from '@/role'
 import { mixinForm } from '@/utils/mixin'
+import { validateMultiqueueValue } from '@/utils/network'
 import ResourceIcon from '@/components/view/ResourceIcon'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
 import CheckBoxSelectPair from '@/components/CheckBoxSelectPair'
@@ -753,7 +780,9 @@ export default {
             }
             return Promise.resolve()
           }
-        }]
+        }],
+        privatemultiqueuenumber: [{ type: 'number', validator: validateMultiqueueValue }],
+        publicmultiqueuenumber: [{ type: 'number', validator: validateMultiqueueValue }]
       })
     },
     fetchServiceOfferingData () {
@@ -1006,6 +1035,13 @@ export default {
         this.form.nsxsupportsinternallb = Boolean(r.nsxsupportsinternallb)
         this.handleNsxLbService(this.form.nsxsupportlb)
       }
+      if (r.privatemultiqueuenumber) {
+        this.form.privatemultiqueuenumber = r.privatemultiqueuenumber
+      }
+
+      if (r.publicmultiqueuenumber) {
+        this.form.publicmultiqueuenumber = r.publicmultiqueuenumber
+      }
     },
     updateSupportedServices () {
       const supportedServices = this.supportedServices || []
@@ -1228,12 +1264,7 @@ export default {
     },
     handleSupportedServiceChange (service, checked, provider) {
       if (checked) {
-        const correctProvider = this.serviceProviderMap[service]
-        if (correctProvider && provider !== correctProvider) {
-          this.selectedServiceProviderMap[service] = correctProvider
-        } else {
-          this.selectedServiceProviderMap[service] = provider
-        }
+        this.selectedServiceProviderMap[service] = provider
       } else {
         delete this.selectedServiceProviderMap[service]
       }
@@ -1292,6 +1323,10 @@ export default {
 
         if (values.guestiptype) {
           params.guestiptype = values.guestiptype
+        }
+
+        if (values.forvpc === true) {
+          params.forvpc = true
         }
 
         // Use composable for service capability params
@@ -1391,6 +1426,12 @@ export default {
           params['details[' + detailsIndex + '].key'] = 'maclearning'
           params['details[' + detailsIndex + '].value'] = values.maclearning
           detailsIndex++
+        }
+        if (values.guestiptype !== 'l2') {
+          params.privatemultiqueuenumber = values.privatemultiqueuenumber
+          if (!values.forvpc) {
+            params.publicmultiqueuenumber = values.publicmultiqueuenumber
+          }
         }
 
         this.loading = true

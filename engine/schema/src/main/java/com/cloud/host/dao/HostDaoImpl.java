@@ -24,6 +24,7 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -935,7 +936,14 @@ public class HostDaoImpl extends GenericDaoBase<HostVO, Long> implements HostDao
         sc.setParameters("status", Status.Up);
         sc.setParameters("resourceState", ResourceState.Enabled);
 
-        return listBy(sc);
+        // The tag join carries no DISTINCT, so a host comes back once per non-rule tag it holds.
+        // Callers read this as a set of candidate hosts, so collapse the repeats here rather than
+        // leave each of them to cope with the same host arriving more than once.
+        Map<Long, HostVO> distinctHosts = new LinkedHashMap<>();
+        for (HostVO host : listBy(sc)) {
+            distinctHosts.putIfAbsent(host.getId(), host);
+        }
+        return new ArrayList<>(distinctHosts.values());
     }
 
     @Override
@@ -1342,6 +1350,19 @@ public class HostDaoImpl extends GenericDaoBase<HostVO, Long> implements HostDao
     }
 
     @Override
+    public List<HostVO> findRoutingByClusterId(Long clusterId) {
+        SearchCriteria<HostVO> sc = ClusterSearch.create();
+        sc.setParameters("clusterId", clusterId);
+        sc.setParameters("type", Type.Routing);
+        return listBy(sc);
+    }
+
+    @Override
+    public List<Long> listIdsForUpByZoneAndHypervisor(Long zoneId, HypervisorType hypervisorType) {
+        return listIdsBy(Type.Routing, Status.Up, null, hypervisorType, zoneId, null, null);
+    }
+
+    @Override
     public List<HostVO> findByClusterIdAndEncryptionSupport(Long clusterId) {
         SearchBuilder<DetailVO> hostCapabilitySearch = _detailsDao.createSearchBuilder();
         DetailVO tagEntity = hostCapabilitySearch.entity();
@@ -1453,6 +1474,16 @@ public class HostDaoImpl extends GenericDaoBase<HostVO, Long> implements HostDao
         if (hypervisorType != null) {
             sc.setParameters("hypervisorType", hypervisorType.toString());
         }
+        return listBy(sc);
+    }
+
+    @Override
+    public List<HostVO> listAllRoutingHostsByZoneAndHypervisorType(long zoneId, HypervisorType hypervisorType) {
+        SearchCriteria<HostVO> sc = DcSearch.create();
+        sc.setParameters("dc", zoneId);
+        sc.setParameters("hypervisorType", hypervisorType.toString());
+        sc.setParameters("type", Type.Routing);
+
         return listBy(sc);
     }
 

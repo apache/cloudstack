@@ -172,6 +172,7 @@ import TooltipButton from '@/components/widgets/TooltipButton'
 import ResourceIcon from '@/components/view/ResourceIcon'
 import Status from '@/components/widgets/Status'
 import { i18n } from '@/locales'
+import { RESOURCE_TYPE_LABELS, METRIC_LABELS, SEVERITY_LABELS } from '@/views/resourcealert/resourceAlertOptions'
 
 export default {
   name: 'SearchView',
@@ -224,6 +225,12 @@ export default {
         this.searchQuery = to.query.q
       }
       this.updateIsFiltered()
+    },
+    searchParams: {
+      deep: true,
+      handler () {
+        this.updateIsFiltered()
+      }
     }
   },
   mounted () {
@@ -272,8 +279,20 @@ export default {
       this.initFormFieldData()
     },
     retrieveFieldLabel (fieldName) {
+      if (fieldName === 'duration' && this.apiName.includes('listAsyncJobs')) {
+        fieldName = 'period'
+      }
+      if (fieldName === 'resourceid' && this.isResourceAlertsView()) {
+        fieldName = 'resource'
+      }
       if (fieldName === 'groupid') {
         fieldName = 'group'
+      }
+      if (fieldName === 'hsmprofileid') {
+        fieldName = 'hsm.profile'
+      }
+      if (fieldName === 'kmskeyid') {
+        fieldName = 'kms.key'
       }
       if (fieldName === 'keyword') {
         if ('listAnnotations' in this.$store.getters.apis) {
@@ -320,16 +339,24 @@ export default {
         if (item === 'backupofferingid' && !('listBackupOfferings' in this.$store.getters.apis)) {
           return true
         }
+        if (item === 'hsmprofileid' && !('listHSMProfiles' in this.$store.getters.apis)) {
+          return true
+        }
+        if (item === 'kmskeyid' && !('listKMSKeys' in this.$store.getters.apis)) {
+          return true
+        }
         if (['zoneid', 'domainid', 'imagestoreid', 'storageid', 'state', 'account', 'hypervisor', 'level',
           'clusterid', 'podid', 'groupid', 'entitytype', 'accounttype', 'systemvmtype', 'scope', 'provider',
-          'type', 'scope', 'managementserverid', 'serviceofferingid',
+          'scope', 'managementserverid', 'serviceofferingid',
           'diskofferingid', 'networkid', 'usagetype', 'restartrequired', 'gpuenabled',
           'displaynetwork', 'guestiptype', 'usersource', 'arch', 'oscategoryid', 'templatetype', 'gpucardid', 'vgpuprofileid',
-          'extensionid', 'backupoffering', 'volumeid', 'virtualmachineid'].includes(item)
+          'extensionid', 'backupoffering', 'volumeid', 'virtualmachineid', 'hsmprofileid', 'kmskeyid', 'status', 'duration'].includes(item)
         ) {
           type = 'list'
         } else if (item === 'tags') {
           type = 'tag'
+        } else if (['resourcetype', 'resourceid', 'metric', 'severity'].includes(item) && this.isResourceAlertsView()) {
+          type = 'list'
         } else if (['resourcetype', 'apikeyaccess'].includes(item)) {
           type = 'autocomplete'
         } else if (item === 'isencrypted') {
@@ -379,6 +406,15 @@ export default {
         this.fields[stateIndex].loading = true
         this.fields[stateIndex].opts = this.fetchState()
         this.fields[stateIndex].loading = false
+      }
+
+      if (arrayField.includes('duration')) {
+        const durationIndex = this.fields.findIndex(item => item.name === 'duration')
+        this.fields[durationIndex].opts = [
+          { id: 1, name: 'label.last.hour' },
+          { id: 24, name: 'label.last.24.hours' },
+          { id: 168, name: 'label.last.7.days' }
+        ]
       }
 
       if (arrayField.includes('level')) {
@@ -446,7 +482,25 @@ export default {
       if (arrayField.includes('resourcetype')) {
         const resourceTypeIndex = this.fields.findIndex(item => item.name === 'resourcetype')
         this.fields[resourceTypeIndex].loading = true
-        this.fields[resourceTypeIndex].opts = [
+        this.fields[resourceTypeIndex].opts = this.apiName.includes('listAsyncJobs') ? [
+          { value: 'VirtualMachine' },
+          { value: 'Volume' },
+          { value: 'Snapshot' },
+          { value: 'VmSnapshot' },
+          { value: 'Template' },
+          { value: 'Iso' },
+          { value: 'Network' },
+          { value: 'Vpc' },
+          { value: 'Host' },
+          { value: 'StoragePool' },
+          { value: 'SystemVm' },
+          { value: 'DomainRouter' },
+          { value: 'KubernetesCluster' },
+          { value: 'Backup' },
+          { value: 'Account' },
+          { value: 'Domain' },
+          { value: 'User' }
+        ] : [
           { value: 'Account' },
           { value: 'Domain' },
           { value: 'Iso' },
@@ -457,7 +511,14 @@ export default {
           { value: 'Volume' },
           { value: 'QuotaTariff' }
         ]
+        if (this.isResourceAlertsView()) {
+          this.fields[resourceTypeIndex].opts = Object.entries(RESOURCE_TYPE_LABELS).map(([id, name]) => ({ id, name }))
+        }
         this.fields[resourceTypeIndex].loading = false
+      }
+
+      if (this.isResourceAlertsView()) {
+        this.fetchResourceAlertFieldData(arrayField)
       }
 
       if (arrayField.includes('apikeyaccess')) {
@@ -516,6 +577,9 @@ export default {
       let gpuCardIndex = -1
       let vgpuProfileIndex = -1
       let extensionIndex = -1
+      let hsmProfileIndex = -1
+      let kmsKeyIndex = -1
+      let backupStatusIndex = -1
 
       if (arrayField.includes('type')) {
         if (this.$route.path === '/alert') {
@@ -659,6 +723,23 @@ export default {
         volumeIndex = this.fields.findIndex(item => item.name === 'volumeid')
         this.fields[volumeIndex].loading = true
         promises.push(await this.fetchVolumes(searchKeyword))
+      }
+
+      if (arrayField.includes('hsmprofileid')) {
+        hsmProfileIndex = this.fields.findIndex(item => item.name === 'hsmprofileid')
+        this.fields[hsmProfileIndex].loading = true
+        promises.push(await this.fetchHSMProfiles(searchKeyword))
+      }
+
+      if (arrayField.includes('kmskeyid')) {
+        kmsKeyIndex = this.fields.findIndex(item => item.name === 'kmskeyid')
+        this.fields[kmsKeyIndex].loading = true
+        promises.push(await this.fetchKMSKeys(searchKeyword))
+      }
+
+      if (arrayField.includes('status')) {
+        backupStatusIndex = this.fields.findIndex(item => item.name === 'status')
+        this.fields[backupStatusIndex].opts = this.fetchAvailableBackupStatus()
       }
 
       Promise.all(promises).then(response => {
@@ -805,6 +886,20 @@ export default {
             this.fields[virtualmachineIndex].opts = this.sortArray(virtualMachines[0].data)
           }
         }
+
+        if (hsmProfileIndex > -1) {
+          const hsmProfiles = response.filter(item => item.type === 'hsmprofileid')
+          if (hsmProfiles && hsmProfiles.length > 0) {
+            this.fields[hsmProfileIndex].opts = this.sortArray(hsmProfiles[0].data)
+          }
+        }
+
+        if (kmsKeyIndex > -1) {
+          const kmsKeys = response.filter(item => item.type === 'kmskeyid')
+          if (kmsKeys && kmsKeys.length > 0) {
+            this.fields[kmsKeyIndex].opts = this.sortArray(kmsKeys[0].data)
+          }
+        }
       }).finally(() => {
         if (typeIndex > -1) {
           this.fields[typeIndex].loading = false
@@ -872,10 +967,50 @@ export default {
         if (virtualmachineIndex > -1) {
           this.fields[virtualmachineIndex].loading = false
         }
+        if (hsmProfileIndex > -1) {
+          this.fields[hsmProfileIndex].loading = false
+        }
+        if (kmsKeyIndex > -1) {
+          this.fields[kmsKeyIndex].loading = false
+        }
         if (Array.isArray(arrayField)) {
           this.fillFormFieldValues()
         }
       })
+    },
+    fetchResourceAlertFieldData (arrayField) {
+      const setOpts = (name, opts) => {
+        const index = this.fields.findIndex(item => item.name === name)
+        if (index > -1) {
+          this.fields[index].opts = opts
+          this.fields[index].loading = false
+        }
+      }
+      const toOpts = (labels) => Object.entries(labels).map(([id, name]) => ({ id, name }))
+      if (arrayField.includes('metric')) setOpts('metric', toOpts(METRIC_LABELS))
+      if (arrayField.includes('severity')) setOpts('severity', toOpts(SEVERITY_LABELS))
+      if (!arrayField.includes('resourceid')) return
+      const resourceIndex = this.fields.findIndex(item => item.name === 'resourceid')
+      this.fields[resourceIndex].loading = true
+      const sources = [
+        ['VirtualMachine', 'listVirtualMachines', 'listvirtualmachinesresponse', 'virtualmachine', { listall: true, details: 'min' }],
+        ['Volume', 'listVolumes', 'listvolumesresponse', 'volume', { listall: true }]
+      ]
+      if (this.$store.getters.userInfo.roletype === 'Admin') {
+        sources.push(['Host', 'listHosts', 'listhostsresponse', 'host', { type: 'Routing' }])
+        sources.push(['StoragePool', 'listStoragePools', 'liststoragepoolsresponse', 'storagepool', {}])
+      }
+      Promise.all(sources.filter(([, api]) => api in this.$store.getters.apis).map(([type, api, responseKey, itemKey, params]) =>
+        getAPI(api, { ...params, pagesize: -1 }).then(json => (json?.[responseKey]?.[itemKey] || []).map(r => ({
+          id: r.id,
+          name: `${r.displayname || r.name} (${RESOURCE_TYPE_LABELS[type]})`
+        }))).catch(() => [])
+      )).then(lists => {
+        setOpts('resourceid', this.sortArray(lists.flat()))
+      })
+    },
+    isResourceAlertsView () {
+      return this.$route.path.startsWith('/resourcealerts')
     },
     initFormFieldData () {
       const arrayField = this.initFields()
@@ -1589,6 +1724,64 @@ export default {
           reject(error.response.headers['x-description'])
         })
       })
+    },
+    fetchHSMProfiles (searchKeyword) {
+      return new Promise((resolve, reject) => {
+        getAPI('listHSMProfiles', { listAll: true, keyword: searchKeyword }).then(json => {
+          const hsmProfiles = json.listhsmprofilesresponse.hsmprofile
+          resolve({
+            type: 'hsmprofileid',
+            data: hsmProfiles || []
+          })
+        }).catch(error => {
+          reject(error.response.headers['x-description'])
+        })
+      })
+    },
+    fetchKMSKeys (searchKeyword) {
+      return new Promise((resolve, reject) => {
+        getAPI('listKMSKeys', { listAll: true, keyword: searchKeyword }).then(json => {
+          const kmsKeys = json.listkmskeysresponse.kmskey
+          resolve({
+            type: 'kmskeyid',
+            data: kmsKeys || []
+          })
+        }).catch(error => {
+          reject(error.response.headers['x-description'])
+        })
+      })
+    },
+    fetchAvailableBackupStatus () {
+      return [
+        {
+          id: 'Allocated',
+          name: 'label.allocated'
+        },
+        {
+          id: 'Queued',
+          name: 'label.queued'
+        },
+        {
+          id: 'BackingUp',
+          name: 'label.backingup'
+        },
+        {
+          id: 'BackedUp',
+          name: 'label.backedup'
+        },
+        {
+          id: 'Error',
+          name: 'label.error'
+        },
+        {
+          id: 'Failed',
+          name: 'label.failed'
+        },
+        {
+          id: 'Restoring',
+          name: 'label.restoring'
+        }
+      ]
     },
     onSearch (value) {
       this.paramsFilter = {}

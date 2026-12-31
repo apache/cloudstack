@@ -528,6 +528,8 @@ export default class RFB extends EventTargetMixin {
             return;
         }
 
+        this._sock.sendActivity();
+
         const scancode = XtScancode[code];
 
         if (keysym === KeyTable.XK_Shift_L || keysym === KeyTable.XK_Shift_R) {
@@ -1364,6 +1366,8 @@ export default class RFB extends EventTargetMixin {
         if (this._rfbConnectionState !== 'connected') { return; }
         if (this._viewOnly) { return; } // View only, skip mouse events
 
+        this._sock.sendActivity();
+
         // Highest bit in mask is never sent to the server
         if (mask & 0x8000) {
             throw new Error("Illegal mouse button mask (mask: " + mask + ")");
@@ -1856,7 +1860,7 @@ export default class RFB extends EventTargetMixin {
 
             this._rfbVeNCryptState = 2;
         }
-        // must fall through here (i.e. no "else if"), beacause we may have already received
+        // must fall through here (i.e. no "else if"), because we may have already received
         // the subtypes length and won't be called again
 
         if (this._rfbVeNCryptState == 2) { // waiting for subtypes length

@@ -255,7 +255,12 @@
                   </a-tooltip>
                 </span>
                 <span v-else>{{ resource.cputotal }}</span>
-                <a-tag v-if="resource.arch" style="margin-left: 10px">
+                <a-tooltip v-if="resource.details && resource.details['host.cpu.max.speed.mhz']" :title="$t('label.host.cpu.max.speed')">
+                  <a-tag>
+                    <RocketOutlined /> {{ (resource.details['host.cpu.max.speed.mhz'] / 1000.0).toFixed(2) }} GHz
+                  </a-tag>
+                </a-tooltip>
+                <a-tag v-if="resource.arch">
                   {{ resource.arch }}
                 </a-tag>
               </div>
@@ -412,7 +417,7 @@
               <div class="resource-detail-item__label" v-else>{{ $t('label.disksize') }}</div>
               <div class="resource-detail-item__details">
                 <hdd-outlined />
-                <span style="width: 100%;" v-if="$route.meta.name === 'vm' && resource.volumes">{{ (resource.volumes.reduce((total, item) => total += item.size, 0) / (1024 * 1024 * 1024.0)).toFixed(2) }} GB Storage</span>
+                <span style="width: 100%;" v-if="$route.meta.name === 'vm' && resource.volumes">{{ (resource.volumes.reduce((total, item) => total += item.size, 0) / (1024 * 1024 * 1024.0)).toFixed(2) }} GiB Storage</span>
                 <span style="width: 100%;" v-else-if="$route.meta.name === 'backup'">
                   {{ $bytesToHumanReadableSize(resource.size) }}
                   <a-tooltip placement="right">
@@ -453,6 +458,30 @@
                       (parseFloat(resource.overprovisionfactor) || 1.0))).toFixed(2))"
                     :format="(percent, successPercent) => parseFloat(percent).toFixed(2) + '% ' + $t('label.disksizeallocatedgb')" />
                 </span>
+              </div>
+            </div>
+            <div class="resource-detail-item" v-if="$route.meta.name === 'volume' && resource.kmskey">
+              <div class="resource-detail-item__label">{{ $t('label.kms.key') }}</div>
+              <div class="resource-detail-item__details">
+                <safety-outlined />
+                <router-link
+                  v-if="resource.kmskeyid && $router.resolve('/kmskey/' + resource.kmskeyid).matched[0].redirect !== '/exception/404'"
+                  :to="{ path: '/kmskey/' + resource.kmskeyid }">
+                  {{ resource.kmskey }}
+                </router-link>
+                <span v-else>{{ resource.kmskey }}</span>
+              </div>
+            </div>
+            <div class="resource-detail-item" v-if="$route.meta.name === 'kmskey' && resource.hsmprofile">
+              <div class="resource-detail-item__label">{{ $t('label.hsm.profile') }}</div>
+              <div class="resource-detail-item__details">
+                <safety-outlined />
+                <router-link
+                  v-if="resource.hsmprofileid && $router.resolve('/hsmprofile/' + resource.hsmprofileid).matched[0].redirect !== '/exception/404'"
+                  :to="{ path: '/hsmprofile/' + resource.hsmprofileid }">
+                  {{ resource.hsmprofile }}
+                </router-link>
+                <span v-else>{{ resource.hsmprofile }}</span>
               </div>
             </div>
             <div class="resource-detail-item" v-if="resource.nic || ('networkkbsread' in resource && 'networkkbswrite' in resource)">
@@ -524,7 +553,7 @@
                 </span>
                 <project-outlined v-else />
                 <router-link v-if="!isStatic && resource.projectid" :to="{ path: '/project/' + resource.projectid }">{{ resource.project || resource.projectname || resource.projectid }}</router-link>
-                <router-link v-else :to="{ path: '/project', query: { name: resource.projectname }}">{{ resource.projectname }}</router-link>
+                <span v-else>{{ resource.projectname || resource.projectid }}</span>
               </div>
             </div>
 
@@ -863,6 +892,18 @@
                 <span v-else>{{ resource.domain || resource.domainid }}</span>
               </div>
             </div>
+            <div class="resource-detail-item" v-if="resource.currency">
+              <div class="resource-detail-item__label">{{ $t('label.currency') }}</div>
+              <div class="resource-detail-item__details">
+                <span>{{ resource.currency }}</span>
+              </div>
+            </div>
+            <div class="resource-detail-item" v-if="resource.balance">
+              <div class="resource-detail-item__label">{{ $t('label.quota.current.balance') }}</div>
+              <div class="resource-detail-item__details">
+                <span>{{ resource.balance }}</span>
+              </div>
+            </div>
             <div class="resource-detail-item" v-if="resource.payloadurl">
               <div class="resource-detail-item__label">{{ $t('label.payloadurl') }}</div>
               <div class="resource-detail-item__details">
@@ -892,11 +933,11 @@
               </div>
             </div>
             <div class="resource-detail-item" v-if="resource.managementserverid">
-              <div class="resource-detail-item__label">{{ $t('label.management.servers') }}</div>
+              <div class="resource-detail-item__label">{{ $t('label.management.server') }}</div>
               <div class="resource-detail-item__details">
                 <rocket-outlined />
-                <router-link v-if="!isStatic && $router.resolve('/managementserver/' + resource.managementserverid).matched[0].redirect !== '/exception/404'" :to="{ path: '/managementserver/' + resource.managementserverid }">{{ resource.managementserver || resource.managementserverid }}</router-link>
-                <span v-else>{{ resource.managementserver || resource.managementserverid }}</span>
+                <router-link v-if="!isStatic && $router.resolve('/managementserver/' + resource.managementserverid).matched[0].redirect !== '/exception/404'" :to="{ path: '/managementserver/' + resource.managementserverid }">{{ resource.managementservername || resource.managementserver || resource.managementserverid }}</router-link>
+                <span v-else>{{ resource.managementservername || resource.managementserver || resource.managementserverid }}</span>
               </div>
             </div>
             <div class="resource-detail-item" v-if="resource.created && !['template', 'iso'].includes($route.path.split('/')[1])">
@@ -1102,7 +1143,8 @@ export default {
     },
     name () {
       return this.resource.displayname || this.resource.name || this.resource.displaytext || this.resource.username ||
-        this.resource.ipaddress || this.resource.virtualmachinename || this.resource.osname || this.resource.osdisplayname || this.resource.templatetype
+        this.resource.ipaddress || this.resource.virtualmachinename || this.resource.osname || this.resource.osdisplayname || this.resource.templatetype ||
+        (this.resource.cmd && this.resource.cmd.split('.').pop())
     },
     keypairs () {
       if (!this.resource.keypairs) {

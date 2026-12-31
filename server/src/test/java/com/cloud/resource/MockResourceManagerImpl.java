@@ -205,7 +205,7 @@ public class MockResourceManagerImpl extends ManagerBase implements ResourceMana
      * @see com.cloud.resource.ResourceService#getSupportedHypervisorTypes(long, boolean, java.lang.Long)
      */
     @Override
-    public List<HypervisorType> getSupportedHypervisorTypes(final long zoneId, final boolean forVirtualRouter, final Long podId) {
+    public List<HypervisorType> getSupportedHypervisorTypes(final long zoneId, final boolean forSystemVm, final Long podId) {
         // TODO Auto-generated method stub
         return null;
     }
@@ -734,6 +734,11 @@ public class MockResourceManagerImpl extends ManagerBase implements ResourceMana
 
     @Override
     public List<HostVO> getEligibleUpAndEnabledHostsInZoneForStorageConnection(DataStore dataStore, long zoneId, HypervisorType hypervisorType) {
+        return null;
+    }
+
+    @Override
+    public List<Long> getEligibleUpHostIdsInZoneForStorageConnection(DataStore dataStore, long zoneId, HypervisorType hypervisorType) {
         return null;
     }
 

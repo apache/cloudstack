@@ -16,6 +16,39 @@
 // under the License.
 package com.cloud.storage.snapshot;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutionException;
+
+import org.apache.cloudstack.api.command.user.snapshot.DeleteSnapshotPoliciesCmd;
+import org.apache.cloudstack.api.command.user.snapshot.ListSnapshotPoliciesCmd;
+import org.apache.cloudstack.context.CallContext;
+import org.apache.cloudstack.engine.subsystem.api.storage.CreateCmdResult;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreManager;
+import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotDataFactory;
+import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotInfo;
+import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotResult;
+import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotService;
+import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
+import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
+import org.apache.cloudstack.framework.async.AsyncCallFuture;
+import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreVO;
+import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
+import org.junit.After;
+import org.junit.Assert;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
+import org.mockito.junit.MockitoJUnitRunner;
+import org.mockito.stubbing.Answer;
+
 import com.cloud.dc.DataCenter;
 import com.cloud.dc.DataCenterVO;
 import com.cloud.dc.dao.DataCenterDao;
@@ -23,14 +56,17 @@ import com.cloud.event.ActionEventUtils;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.PermissionDeniedException;
 import com.cloud.exception.ResourceUnavailableException;
+import com.cloud.hypervisor.Hypervisor;
+import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.org.Grouping;
+import com.cloud.server.TaggedResourceService;
 import com.cloud.storage.DataStoreRole;
+import com.cloud.storage.ScopeType;
 import com.cloud.storage.Snapshot;
 import com.cloud.storage.Storage.StoragePoolType;
 import com.cloud.storage.SnapshotPolicyVO;
 import com.cloud.storage.SnapshotVO;
 import com.cloud.storage.VolumeVO;
-import com.cloud.server.TaggedResourceService;
 import com.cloud.storage.dao.SnapshotDao;
 import com.cloud.storage.dao.SnapshotPolicyDao;
 import com.cloud.storage.dao.SnapshotZoneDao;
@@ -42,41 +78,9 @@ import com.cloud.user.ResourceLimitService;
 import com.cloud.user.User;
 import com.cloud.user.dao.AccountDao;
 import com.cloud.utils.Pair;
-
 import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
-import org.apache.cloudstack.api.command.user.snapshot.DeleteSnapshotPoliciesCmd;
-import org.apache.cloudstack.api.command.user.snapshot.ListSnapshotPoliciesCmd;
-import org.apache.cloudstack.context.CallContext;
-import org.apache.cloudstack.engine.subsystem.api.storage.CreateCmdResult;
-import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
-import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreManager;
-import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotDataFactory;
-import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotInfo;
-import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotResult;
-import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotService;
-import org.apache.cloudstack.framework.async.AsyncCallFuture;
-import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
-import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreDao;
-import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreVO;
-import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
-
-import org.junit.Assert;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-
-import org.mockito.InjectMocks;
-import org.mockito.Mock;
-import org.mockito.MockedStatic;
-import org.mockito.Mockito;
-import org.mockito.junit.MockitoJUnitRunner;
-import org.mockito.stubbing.Answer;
-
-import java.util.ArrayList;
-import java.util.List;
-import java.util.concurrent.ExecutionException;
+import com.cloud.vm.dao.UserVmDao;
 
 @RunWith(MockitoJUnitRunner.class)
 public class SnapshotManagerImplTest {
@@ -110,6 +114,11 @@ public class SnapshotManagerImplTest {
     TaggedResourceService taggedResourceService;
     @Mock
     PrimaryDataStoreDao primaryDataStoreDao;
+    @Mock
+    VolumeDataFactory volFactory;
+    @Mock
+    UserVmDao userVmDao;
+
     @InjectMocks
     SnapshotManagerImpl snapshotManager = new SnapshotManagerImpl();
 
@@ -126,6 +135,69 @@ public class SnapshotManagerImplTest {
     @After
     public void tearDown() {
         CallContext.unregister();
+    }
+
+    @Test
+    public void testAllocSnapshotRejectsDuplicateNameForVolume() {
+        long volumeId = 1L;
+        CallContext.register(Mockito.mock(User.class), Mockito.mock(Account.class));
+        try {
+            VolumeInfo volume = Mockito.mock(VolumeInfo.class);
+            Mockito.when(volFactory.getVolume(volumeId)).thenReturn(volume);
+            DataStore dataStore = Mockito.mock(DataStore.class);
+            Mockito.when(volume.getDataStore()).thenReturn(dataStore);
+            Mockito.when(dataStore.getId()).thenReturn(10L);
+            StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
+            Mockito.when(primaryDataStoreDao.findById(10L)).thenReturn(pool);
+            Mockito.when(pool.getScope()).thenReturn(ScopeType.ZONE);
+            Mockito.when(pool.getHypervisor()).thenReturn(HypervisorType.None);
+            Mockito.when(volume.getInstanceId()).thenReturn(null);
+            Mockito.when(volume.getAccountId()).thenReturn(2L);
+
+            Mockito.when(snapshotDao.findByVolumeIdAndNameNotInStatus(volumeId, "dup", Snapshot.State.Destroyed, Snapshot.State.Error))
+                    .thenReturn(Mockito.mock(SnapshotVO.class));
+
+            Assert.assertThrows(InvalidParameterValueException.class, () ->
+                    snapshotManager.allocSnapshot(volumeId, Snapshot.MANUAL_POLICY_ID, "dup", null));
+        } finally {
+            CallContext.unregister();
+        }
+    }
+
+    @Test
+    public void testAllocSnapshotDoesNotCheckDuplicateForAutoGeneratedName() {
+        long volumeId = 1L;
+        CallContext.register(Mockito.mock(User.class), Mockito.mock(Account.class));
+        try {
+            VolumeInfo volume = Mockito.mock(VolumeInfo.class);
+            Mockito.when(volFactory.getVolume(volumeId)).thenReturn(volume);
+            DataStore dataStore = Mockito.mock(DataStore.class);
+            Mockito.when(volume.getDataStore()).thenReturn(dataStore);
+            Mockito.lenient().when(dataStore.getId()).thenReturn(10L);
+            StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
+            Mockito.lenient().when(primaryDataStoreDao.findById(10L)).thenReturn(pool);
+            Mockito.lenient().when(pool.getScope()).thenReturn(ScopeType.ZONE);
+            Mockito.lenient().when(pool.getHypervisor()).thenReturn(HypervisorType.None);
+            Mockito.when(volume.getInstanceId()).thenReturn(null);
+            Mockito.when(volume.getAccountId()).thenReturn(2L);
+
+            // A recurring snapshot carries no caller-supplied name, so the auto-generated name must not be checked.
+            Mockito.lenient().when(snapshotDao.findByVolumeIdAndNameNotInStatus(Mockito.eq(volumeId), Mockito.anyString(),
+                    Mockito.eq(Snapshot.State.Destroyed), Mockito.eq(Snapshot.State.Error)))
+                    .thenReturn(Mockito.mock(SnapshotVO.class));
+
+            try {
+                snapshotManager.allocSnapshot(volumeId, Snapshot.MANUAL_POLICY_ID, null, null);
+            } catch (Exception e) {
+                // The rest of allocSnapshot is not stubbed here; this test only asserts the duplicate-name guard is
+                // not applied to an auto-generated name.
+            }
+
+            Mockito.verify(snapshotDao, Mockito.never()).findByVolumeIdAndNameNotInStatus(Mockito.eq(volumeId),
+                    Mockito.anyString(), Mockito.eq(Snapshot.State.Destroyed), Mockito.eq(Snapshot.State.Error));
+        } finally {
+            CallContext.unregister();
+        }
     }
 
     @Test
@@ -248,7 +320,7 @@ public class SnapshotManagerImplTest {
         DataCenterVO zone1 = Mockito.mock(DataCenterVO.class);
         Mockito.when(zone1.getAllocationState()).thenReturn(Grouping.AllocationState.Disabled);
         Mockito.when(dataCenterDao.findById(2L)).thenReturn(zone1);
-        Mockito.when(accountManager.isRootAdmin(Mockito.any())).thenReturn(false);
+        Mockito.when(accountManager.isRootAdmin(Mockito.anyLong())).thenReturn(false);
         snapshotManager.validatePolicyZones(List.of(2L), null, volumeVO, Mockito.mock(Account.class));
     }
 
@@ -668,5 +740,142 @@ public class SnapshotManagerImplTest {
 
         Mockito.verify(snapshotStoreDao, Mockito.never()).removeBySnapshotStore(
                 Mockito.anyLong(), Mockito.anyLong(), Mockito.any());
+    }
+
+    @Test
+    public void testIsIncrementalChainRefNonKvmHypervisor() {
+        SnapshotDataStoreVO ref = Mockito.mock(SnapshotDataStoreVO.class);
+        Assert.assertFalse(snapshotManager.isIncrementalChainRef(ref, Hypervisor.HypervisorType.XenServer));
+    }
+
+    @Test
+    public void testIsIncrementalChainRefKvmWithCheckpointPath() {
+        SnapshotDataStoreVO ref = Mockito.mock(SnapshotDataStoreVO.class);
+        Mockito.when(ref.getKvmCheckpointPath()).thenReturn("checkpoints/2/5/uuid");
+        Assert.assertTrue(snapshotManager.isIncrementalChainRef(ref, Hypervisor.HypervisorType.KVM));
+    }
+
+    @Test
+    public void testIsIncrementalChainRefKvmWithParentLinkOnly() {
+        SnapshotDataStoreVO ref = Mockito.mock(SnapshotDataStoreVO.class);
+        Mockito.when(ref.getKvmCheckpointPath()).thenReturn(null);
+        Mockito.when(ref.getParentSnapshotId()).thenReturn(2L);
+        Assert.assertTrue(snapshotManager.isIncrementalChainRef(ref, Hypervisor.HypervisorType.KVM));
+    }
+
+    @Test
+    public void testIsIncrementalChainRefKvmStandalone() {
+        SnapshotDataStoreVO ref = Mockito.mock(SnapshotDataStoreVO.class);
+        Mockito.when(ref.getKvmCheckpointPath()).thenReturn(null);
+        Mockito.when(ref.getParentSnapshotId()).thenReturn(0L);
+        Assert.assertFalse(snapshotManager.isIncrementalChainRef(ref, Hypervisor.HypervisorType.KVM));
+    }
+
+    private void mockParentLinkedChain(long chainLength, long zoneId) {
+        // snapshot i is a delta on snapshot i - 1, snapshot 1 is the full chain start (parent 0)
+        for (long i = 1; i <= chainLength; i++) {
+            SnapshotDataStoreVO ref = Mockito.mock(SnapshotDataStoreVO.class);
+            Mockito.when(ref.getParentSnapshotId()).thenReturn(i - 1);
+            Mockito.when(snapshotStoreDao.findOneBySnapshotId(i, zoneId)).thenReturn(ref);
+        }
+    }
+
+    @Test
+    public void testEndCurrentChainIfNeededMarksEndOfChainAtDeltaMax() {
+        final long zoneId = 1L;
+        final long deltaMax = SnapshotManager.snapshotDeltaMax.value();
+        mockParentLinkedChain(deltaMax, zoneId);
+        SnapshotDataStoreVO leafPrimaryRef = Mockito.mock(SnapshotDataStoreVO.class);
+        SnapshotDataStoreVO leafImageRef = Mockito.mock(SnapshotDataStoreVO.class);
+        Mockito.when(snapshotStoreDao.listBySnapshotId(deltaMax)).thenReturn(List.of(leafPrimaryRef, leafImageRef));
+
+        snapshotManager.endCurrentChainIfNeeded(deltaMax, zoneId);
+
+        Mockito.verify(leafPrimaryRef).setEndOfChain(true);
+        Mockito.verify(leafImageRef).setEndOfChain(true);
+        Mockito.verify(snapshotStoreDao, Mockito.times(2)).update(Mockito.anyLong(), Mockito.any(SnapshotDataStoreVO.class));
+    }
+
+    @Test
+    public void testEndCurrentChainIfNeededKeepsChainBelowDeltaMax() {
+        final long zoneId = 1L;
+        final long chainLength = SnapshotManager.snapshotDeltaMax.value() - 1;
+        mockParentLinkedChain(chainLength, zoneId);
+
+        snapshotManager.endCurrentChainIfNeeded(chainLength, zoneId);
+
+        Mockito.verify(snapshotStoreDao, Mockito.never()).listBySnapshotId(Mockito.anyLong());
+        Mockito.verify(snapshotStoreDao, Mockito.never()).update(Mockito.anyLong(), Mockito.any(SnapshotDataStoreVO.class));
+    }
+
+    @Test
+    public void testEndCurrentChainIfNeededStopsOnMissingParentRef() {
+        final long zoneId = 1L;
+        SnapshotDataStoreVO leafRef = Mockito.mock(SnapshotDataStoreVO.class);
+        Mockito.when(leafRef.getParentSnapshotId()).thenReturn(5L);
+        Mockito.when(snapshotStoreDao.findOneBySnapshotId(6L, zoneId)).thenReturn(leafRef);
+        Mockito.when(snapshotStoreDao.findOneBySnapshotId(5L, zoneId)).thenReturn(null);
+
+        snapshotManager.endCurrentChainIfNeeded(6L, zoneId);
+
+        Mockito.verify(snapshotStoreDao, Mockito.never()).update(Mockito.anyLong(), Mockito.any(SnapshotDataStoreVO.class));
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validateClvmSnapshotBackupToSecondaryRejectsClvmNgWithoutBackup() {
+        snapshotManager.validateClvmSnapshotBackupToSecondary(StoragePoolType.CLVM_NG, false);
+    }
+
+    @Test
+    public void validateClvmSnapshotBackupToSecondaryAllowsClvmNgWithBackup() {
+        snapshotManager.validateClvmSnapshotBackupToSecondary(StoragePoolType.CLVM_NG, true);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validateClvmSnapshotBackupToSecondaryRejectsClvmWithoutBackup() {
+        snapshotManager.validateClvmSnapshotBackupToSecondary(StoragePoolType.CLVM, false);
+    }
+
+    @Test
+    public void validateClvmSnapshotBackupToSecondaryAllowsOtherPoolsWithoutBackup() {
+        snapshotManager.validateClvmSnapshotBackupToSecondary(StoragePoolType.NetworkFilesystem, false);
+        snapshotManager.validateClvmSnapshotBackupToSecondary(StoragePoolType.RBD, false);
+    }
+
+    private SnapshotManagerImpl spyWithPolicyVolume(VolumeVO volume, StoragePoolType poolType, boolean backupToSecondary) {
+        StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
+        Mockito.when(pool.getPoolType()).thenReturn(poolType);
+        Mockito.when(volume.getPoolId()).thenReturn(2L);
+        Mockito.when(volume.getDataCenterId()).thenReturn(1L);
+        Mockito.when(primaryDataStoreDao.findById(2L)).thenReturn(pool);
+        SnapshotManagerImpl spy = Mockito.spy(snapshotManager);
+        Mockito.doReturn(backupToSecondary).when(spy).isBackupSnapshotToSecondaryForZone(1L);
+        return spy;
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void validateClvmSnapshotPolicyBackupToSecondaryRejectsClvmNgWithoutBackup() {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        spyWithPolicyVolume(volume, StoragePoolType.CLVM_NG, false).validateClvmSnapshotPolicyBackupToSecondary(volume);
+    }
+
+    @Test
+    public void validateClvmSnapshotPolicyBackupToSecondaryAllowsClvmNgWithBackup() {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        spyWithPolicyVolume(volume, StoragePoolType.CLVM_NG, true).validateClvmSnapshotPolicyBackupToSecondary(volume);
+    }
+
+    @Test
+    public void validateClvmSnapshotPolicyBackupToSecondaryAllowsNfsWithoutBackup() {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        spyWithPolicyVolume(volume, StoragePoolType.NetworkFilesystem, false).validateClvmSnapshotPolicyBackupToSecondary(volume);
+    }
+
+    @Test
+    public void validateClvmSnapshotPolicyBackupToSecondarySkipsVolumeWithoutPool() {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        Mockito.when(volume.getPoolId()).thenReturn(null);
+        snapshotManager.validateClvmSnapshotPolicyBackupToSecondary(volume);
+        Mockito.verifyNoInteractions(primaryDataStoreDao);
     }
 }
