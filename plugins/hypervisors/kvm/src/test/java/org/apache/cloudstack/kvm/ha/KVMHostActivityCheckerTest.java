@@ -34,6 +34,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -151,12 +152,10 @@ public class KVMHostActivityCheckerTest {
         when(clvmPoolManager.hasClvmPool(host)).thenReturn(hasClvmPool);
         when(clvmPoolManager.getClvmVolumesByPool(host)).thenReturn(hasClvmPool ? Map.of("pool", List.of("lv")) : Map.of());
         when(agentMgr.easySend(eq(8L), any(CheckOnHostCommand.class))).thenReturn(null);
-        CheckOnHostAnswer first = new CheckOnHostAnswer(null, neighbourAliveAnswers[0], "");
-        CheckOnHostAnswer[] rest = new CheckOnHostAnswer[neighbourAliveAnswers.length - 1];
-        for (int i = 1; i < neighbourAliveAnswers.length; i++) {
-            rest[i - 1] = new CheckOnHostAnswer(null, neighbourAliveAnswers[i], "");
-        }
-        when(agentMgr.easySend(eq(9L), any(CheckOnHostCommand.class))).thenReturn(first, rest);
+        CheckOnHostAnswer[] answers = Arrays.stream(neighbourAliveAnswers)
+                .map(alive -> alive == null ? null : new CheckOnHostAnswer(null, alive, ""))
+                .toArray(CheckOnHostAnswer[]::new);
+        when(agentMgr.easySend(eq(9L), any(CheckOnHostCommand.class))).thenReturn(answers[0], Arrays.copyOfRange(answers, 1, answers.length));
         KVMHostActivityChecker spied = spy(checker);
         doReturn(true).when(spied).sleep(anyLong());
         return spied;
@@ -173,6 +172,12 @@ public class KVMHostActivityCheckerTest {
     public void testHostStaysDisconnectedWhenClvmLeaseNeverExpires() {
         KVMHostActivityChecker spied = prepareUnreachableHostWithUpNeighbour(true, true);
         assertEquals(Status.Disconnected, spied.getHostAgentStatus(host));
+    }
+
+    @Test
+    public void testClvmLeaseWaitContinuesWhenNoNeighbourAnswersAPoll() {
+        KVMHostActivityChecker spied = prepareUnreachableHostWithUpNeighbour(true, true, null, false);
+        assertEquals(Status.Down, spied.getHostAgentStatus(host));
     }
 
     @Test

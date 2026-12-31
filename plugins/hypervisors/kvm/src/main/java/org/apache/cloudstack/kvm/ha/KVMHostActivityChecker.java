@@ -166,7 +166,8 @@ public class KVMHostActivityChecker extends AdapterBase implements ActivityCheck
             }
             Status hostStatusFromNeighbour = checkHostStatusWithNeighbourHosts(host);
             logger.debug("{} status reported by neighbor after waiting for its CLVM lease to expire: {}", host.toString(), hostStatusFromNeighbour);
-            if (hostStatusFromNeighbour != Status.Up) {
+            // Unknown means no neighbour answered this poll, so keep waiting
+            if (hostStatusFromNeighbour == Status.Down) {
                 return combineHostStatus(hostStatusFromItself, hostStatusFromNeighbour);
             }
         }
