@@ -50,6 +50,9 @@ import org.apache.cloudstack.backup.InternalBackupService;
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.StrategyPriority;
+import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
+import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
+import org.apache.cloudstack.engine.subsystem.api.storage.VolumeService;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreVO;
@@ -77,6 +80,7 @@ import com.cloud.host.HostVO;
 import com.cloud.host.dao.HostDao;
 import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.storage.DataStoreRole;
+import com.cloud.storage.Storage;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.VolumeDao;
@@ -105,6 +109,8 @@ public class KvmFileBasedStorageVmSnapshotStrategyTest {
     private HostDetailsDao hostDetailsDao;
     private HostDao hostDao;
     private PrimaryDataStoreDao storagePoolDao;
+    private VolumeService volumeService;
+    private VolumeDataFactory volumeDataFactory;
 
     @Before
     public void setup() {
@@ -125,6 +131,10 @@ public class KvmFileBasedStorageVmSnapshotStrategyTest {
         strategy.snapshotDataStoreDao = snapshotDataStoreDao;
         strategy.hostDao = hostDao;
         strategy.storagePool = storagePoolDao;
+        volumeService = mock(VolumeService.class);
+        volumeDataFactory = mock(VolumeDataFactory.class);
+        strategy.volumeService = volumeService;
+        strategy.volumeDataFactory = volumeDataFactory;
         strategy.resourceLimitManager = mock(ResourceLimitService.class);
         strategy.snapshotDataFactory = mock(SnapshotDataFactory.class);
         strategy.userVmDao = mock(UserVmDao.class);
@@ -804,5 +814,78 @@ public class KvmFileBasedStorageVmSnapshotStrategyTest {
         when(storagePool.getDataCenterId()).thenReturn(dataCenterId);
         when(host.getId()).thenReturn(hostId);
         when(hostDao.listAllUpAndEnabledNonHAHosts(Host.Type.Routing, clusterId, podId, dataCenterId, null)).thenReturn(List.of(host));
+    }
+
+    @Test
+    public void pickHostForVmStoppedUsesLockHolderAndMovesOtherLocks() {
+        UserVm userVm = Mockito.mock(UserVm.class);
+        when(userVm.getState()).thenReturn(VirtualMachine.State.Stopped);
+        StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
+        when(pool.getPoolType()).thenReturn(Storage.StoragePoolType.CLVM_NG);
+        when(storagePoolDao.findById(5L)).thenReturn(pool);
+        VolumeVO volume1 = Mockito.mock(VolumeVO.class);
+        VolumeInfo info1 = Mockito.mock(VolumeInfo.class);
+        when(volume1.getId()).thenReturn(1L);
+        when(volume1.getPoolId()).thenReturn(5L);
+        when(volumeDataFactory.getVolume(1L)).thenReturn(info1);
+        when(volumeService.queryVolumeLockHost(info1)).thenReturn(7L);
+        VolumeVO volume2 = Mockito.mock(VolumeVO.class);
+        VolumeInfo info2 = Mockito.mock(VolumeInfo.class);
+        when(volume2.getId()).thenReturn(2L);
+        when(volume2.getPoolId()).thenReturn(5L);
+        when(volumeDataFactory.getVolume(2L)).thenReturn(info2);
+        when(volumeService.queryVolumeLockHost(info2)).thenReturn(8L);
+        when(strategy.volumeDao.findByInstance(3L)).thenReturn(List.of(volume1, volume2));
+        when(volumeService.transferVolumeLock(info2, 8L, 7L)).thenReturn(true);
+        when(hostDao.findById(7L)).thenReturn(mock(HostVO.class));
+
+        assertEquals(Long.valueOf(7L), strategy.pickHostForVm(userVm, 3L));
+
+        Mockito.verify(volumeService).transferVolumeLock(info2, 8L, 7L);
+        Mockito.verify(vmSnapshotHelper, Mockito.never()).pickRunningHost(3L);
+    }
+
+    @Test
+    public void pickHostForVmRunningDoesNotQueryLocks() {
+        UserVm userVm = Mockito.mock(UserVm.class);
+        when(userVm.getState()).thenReturn(VirtualMachine.State.Running);
+        when(vmSnapshotHelper.pickRunningHost(3L)).thenReturn(9L);
+
+        assertEquals(Long.valueOf(9L), strategy.pickHostForVm(userVm, 3L));
+
+        Mockito.verifyNoInteractions(volumeService);
+    }
+
+    @Test
+    public void pickHostForVmStoppedMovesLocksOffHostInMaintenance() {
+        UserVm userVm = Mockito.mock(UserVm.class);
+        when(userVm.getState()).thenReturn(VirtualMachine.State.Stopped);
+        StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
+        when(pool.getPoolType()).thenReturn(Storage.StoragePoolType.CLVM_NG);
+        when(storagePoolDao.findById(5L)).thenReturn(pool);
+        VolumeVO volume1 = Mockito.mock(VolumeVO.class);
+        VolumeInfo info1 = Mockito.mock(VolumeInfo.class);
+        when(volume1.getId()).thenReturn(1L);
+        when(volume1.getPoolId()).thenReturn(5L);
+        when(volumeDataFactory.getVolume(1L)).thenReturn(info1);
+        when(volumeService.queryVolumeLockHost(info1)).thenReturn(7L);
+        VolumeVO volume2 = Mockito.mock(VolumeVO.class);
+        VolumeInfo info2 = Mockito.mock(VolumeInfo.class);
+        when(volume2.getId()).thenReturn(2L);
+        when(volume2.getPoolId()).thenReturn(5L);
+        when(volumeDataFactory.getVolume(2L)).thenReturn(info2);
+        when(volumeService.queryVolumeLockHost(info2)).thenReturn(8L);
+        when(strategy.volumeDao.findByInstance(3L)).thenReturn(List.of(volume1, volume2));
+        HostVO holder = mock(HostVO.class);
+        when(holder.isInMaintenanceStates()).thenReturn(true);
+        when(hostDao.findById(7L)).thenReturn(holder);
+        when(vmSnapshotHelper.pickRunningHost(3L)).thenReturn(9L);
+        when(volumeService.transferVolumeLock(info1, 7L, 9L)).thenReturn(true);
+        when(volumeService.transferVolumeLock(info2, 8L, 9L)).thenReturn(true);
+
+        assertEquals(Long.valueOf(9L), strategy.pickHostForVm(userVm, 3L));
+
+        Mockito.verify(volumeService).transferVolumeLock(info1, 7L, 9L);
+        Mockito.verify(volumeService).transferVolumeLock(info2, 8L, 9L);
     }
 }

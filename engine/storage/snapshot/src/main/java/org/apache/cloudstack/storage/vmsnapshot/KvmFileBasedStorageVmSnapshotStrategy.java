@@ -21,6 +21,7 @@ package org.apache.cloudstack.storage.vmsnapshot;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -30,6 +31,7 @@ import java.util.stream.Collectors;
 
 import javax.inject.Inject;
 
+import com.cloud.storage.clvm.ClvmPoolManager;
 import com.cloud.utils.StringUtils;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.backup.BackupManagerImpl;
@@ -44,6 +46,7 @@ import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.StrategyPriority;
 import org.apache.cloudstack.engine.subsystem.api.storage.VMSnapshotOptions;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
+import org.apache.cloudstack.engine.subsystem.api.storage.VolumeService;
 import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreVO;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
@@ -129,6 +132,9 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
 
     @Inject
     protected AlertManager alertManager;
+
+    @Inject
+    protected VolumeService volumeService;
 
     @Override
     public VMSnapshot takeVMSnapshot(VMSnapshot vmSnapshot) {
@@ -904,8 +910,47 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
         return nvramDetail != null ? nvramDetail.getValue() : null;
     }
 
+    /** A stopped VM keeps its CLVM LVs active, so the operation has to run on the host that holds them. */
+    protected Long pickHostForVm(UserVm userVm, long vmId) {
+        Map<VolumeInfo, Long> lockHolders = VirtualMachine.State.Running.equals(userVm.getState()) ? Map.of() : findClvmLockHolders(vmId);
+        if (lockHolders.isEmpty()) {
+            return vmSnapshotHelper.pickRunningHost(vmId);
+        }
+        Long hostId = lockHolders.values().iterator().next();
+        if (hostDao.findById(hostId).isInMaintenanceStates()) {
+            hostId = vmSnapshotHelper.pickRunningHost(vmId);
+        }
+        transferLocksToHost(lockHolders, hostId);
+        return hostId;
+    }
+
+    private Map<VolumeInfo, Long> findClvmLockHolders(long vmId) {
+        Map<VolumeInfo, Long> lockHolders = new LinkedHashMap<>();
+        for (VolumeVO volume : volumeDao.findByInstance(vmId)) {
+            StoragePoolVO pool = storagePool.findById(volume.getPoolId());
+            if (pool == null || !ClvmPoolManager.isClvmPoolType(pool.getPoolType())) {
+                continue;
+            }
+            VolumeInfo volumeInfo = volumeDataFactory.getVolume(volume.getId());
+            Long lockHostId = volumeService.queryVolumeLockHost(volumeInfo);
+            if (lockHostId != null) {
+                lockHolders.put(volumeInfo, lockHostId);
+            }
+        }
+        return lockHolders;
+    }
+
+    private void transferLocksToHost(Map<VolumeInfo, Long> lockHolders, Long hostId) {
+        lockHolders.forEach((volumeInfo, lockHostId) -> {
+            if (!lockHostId.equals(hostId) && !volumeService.transferVolumeLock(volumeInfo, lockHostId, hostId)) {
+                throw new CloudRuntimeException(String.format("Unable to move the CLVM lock of volume [%s] from host [%s] to host [%s].",
+                        volumeInfo.getUuid(), lockHostId, hostId));
+            }
+        });
+    }
+
     protected Long pickHostForUefiNvramAwareDiskOnlySnapshot(UserVm userVm, String operation) {
-        Long selectedHostId = vmSnapshotHelper.pickRunningHost(userVm.getId());
+        Long selectedHostId = pickHostForVm(userVm, userVm.getId());
         if (!isUefiVm(userVm)) {
             return selectedHostId;
         }
@@ -933,7 +978,7 @@ public class KvmFileBasedStorageVmSnapshotStrategy extends StorageVMSnapshotStra
     }
 
     protected Long pickHostForNvramSidecarCleanup(VMSnapshotVO vmSnapshotVO, UserVm userVm, String operation) {
-        Long selectedHostId = vmSnapshotHelper.pickRunningHost(vmSnapshotVO.getVmId());
+        Long selectedHostId = pickHostForVm(userVm, vmSnapshotVO.getVmId());
         List<String> requiredCapabilities = new ArrayList<>();
         if (StringUtils.isNotBlank(getNvramSnapshotPath(vmSnapshotVO))) {
             requiredCapabilities.add(Host.HOST_KVM_DISK_ONLY_VM_SNAPSHOT_NVRAM);

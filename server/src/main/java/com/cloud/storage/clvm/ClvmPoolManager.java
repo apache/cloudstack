@@ -309,7 +309,7 @@ public class ClvmPoolManager implements Configurable {
     private Long selectActivationTargetHost(Long dbHostId, List<HostVO> hosts) {
         if (dbHostId != null) {
             HostVO dbHost = _hostDao.findById(dbHostId);
-            if (dbHost != null && dbHost.getStatus() == Status.Up
+            if (dbHost != null && dbHost.getStatus() == Status.Up && !dbHost.isInMaintenanceStates()
                     && dbHost.getHypervisorType() == Hypervisor.HypervisorType.KVM) {
                 logger.debug("selectActivationTargetHost: preferring DB host {} (last known lock holder)", dbHostId);
                 return dbHostId;
@@ -317,7 +317,7 @@ public class ClvmPoolManager implements Configurable {
         }
         if (hosts != null) {
             List<HostVO> eligible = hosts.stream()
-                    .filter(h -> h.getStatus() == Status.Up
+                    .filter(h -> h.getStatus() == Status.Up && !h.isInMaintenanceStates()
                             && h.getType() == Host.Type.Routing
                             && h.getHypervisorType() == Hypervisor.HypervisorType.KVM)
                     .collect(Collectors.toList());

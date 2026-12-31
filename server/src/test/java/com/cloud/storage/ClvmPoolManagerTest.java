@@ -40,6 +40,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -932,5 +933,23 @@ public class ClvmPoolManagerTest {
         Mockito.lenient().when(host.getType()).thenReturn(Host.Type.Routing);
         Mockito.lenient().when(host.getHypervisorType()).thenReturn(hypervisor);
         return host;
+    }
+
+    @Test
+    public void testSelectActivationTargetHostSkipsHostInMaintenance() {
+        HostVO maintenanceHost = Mockito.mock(HostVO.class);
+        when(maintenanceHost.getStatus()).thenReturn(Status.Up);
+        when(maintenanceHost.isInMaintenanceStates()).thenReturn(true);
+        HostVO usableHost = Mockito.mock(HostVO.class);
+        when(usableHost.getStatus()).thenReturn(Status.Up);
+        when(usableHost.getType()).thenReturn(Host.Type.Routing);
+        when(usableHost.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
+        when(usableHost.getId()).thenReturn(2L);
+        when(hostDao.findById(1L)).thenReturn(maintenanceHost);
+
+        Long target = ReflectionTestUtils.invokeMethod(clvmPoolManager, "selectActivationTargetHost", 1L,
+                Arrays.asList(maintenanceHost, usableHost));
+
+        Assert.assertEquals(Long.valueOf(2L), target);
     }
 }
