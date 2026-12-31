@@ -241,7 +241,7 @@ public class UserPasswordResetManagerImpl extends ManagerBase implements UserPas
         mailProperties.setRecipients(addresses);
 
         // Save the token only once the email is sent. If the send fails, the previous
-        // link keeps working and the user can retry without waiting for the cooldown.
+        // link keeps working, but the user still has to wait for the cooldown to retry.
         if (!mailSender.trySendMail(mailProperties)) {
             logger.error("Failed to send password reset email for user {} account id: {} domain id: {}. The existing token was kept.",
                     userAccount, userAccount.getAccountId(), userAccount.getDomainId());
