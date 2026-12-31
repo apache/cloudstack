@@ -1342,7 +1342,7 @@ def remove_rule_log_for_vm(vmName):
 
 @echo
 def inflate_rules (zipped):
-    return zlib.decompress(base64.b64decode(zipped))
+    return zlib.decompress(base64.b64decode(zipped)).decode()
 
 @echo
 def cache_ipset_keyword():
