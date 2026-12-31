@@ -28,9 +28,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -72,6 +74,7 @@ import org.apache.cloudstack.config.ApiServiceConfiguration;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
+import org.apache.cloudstack.resourcedetail.dao.FirewallRuleDetailsDao;
 import org.apache.cloudstack.userdata.UserDataManager;
 import org.apache.commons.codec.binary.Base64;
 import org.apache.commons.collections.CollectionUtils;
@@ -216,6 +219,8 @@ public class KubernetesClusterActionWorker {
     private NicDao nicDao;
     @Inject
     protected AffinityGroupDao affinityGroupDao;
+    @Inject
+    protected FirewallRuleDetailsDao firewallRuleDetailsDao;
 
     protected KubernetesClusterDao kubernetesClusterDao;
     protected KubernetesClusterVmMapDao kubernetesClusterVmMapDao;
@@ -286,10 +291,18 @@ public class KubernetesClusterActionWorker {
         Hypervisor.HypervisorType type = template.getHypervisorType();
         KubernetesSupportedVersionVO kubernetesSupportedVersion = kubernetesSupportedVersionDao.findById(this.kubernetesCluster.getKubernetesVersionId());
         this.clusterTemplate = manager.getKubernetesServiceTemplate(dataCenterVO, type, null, KubernetesClusterNodeType.DEFAULT, kubernetesSupportedVersion);
-        this.controlNodeTemplate = templateDao.findById(this.kubernetesCluster.getControlNodeTemplateId());
-        this.workerNodeTemplate = templateDao.findById(this.kubernetesCluster.getWorkerNodeTemplateId());
-        this.etcdTemplate = templateDao.findById(this.kubernetesCluster.getEtcdNodeTemplateId());
+        this.controlNodeTemplate = getNodeTypeTemplate(this.kubernetesCluster.getControlNodeTemplateId());
+        this.workerNodeTemplate = getNodeTypeTemplate(this.kubernetesCluster.getWorkerNodeTemplateId());
+        this.etcdTemplate = getNodeTypeTemplate(this.kubernetesCluster.getEtcdNodeTemplateId());
         this.sshKeyFile = getManagementServerSshPublicKeyFile();
+    }
+
+    /**
+     * A cluster created before 4.21 has no template set for its node types. Its nodes are deployed from the default
+     * template, as they were before.
+     */
+    protected VirtualMachineTemplate getNodeTypeTemplate(Long nodeTypeTemplateId) {
+        return nodeTypeTemplateId != null ? templateDao.findById(nodeTypeTemplateId) : clusterTemplate;
     }
 
     protected String readResourceFile(String resource) throws IOException {
@@ -392,6 +405,11 @@ public class KubernetesClusterActionWorker {
 
     protected void logAndThrow(final Level logLevel, final String message, final Exception ex) throws CloudRuntimeException {
         logTransitStateAndThrow(logLevel, message, null, null, ex);
+    }
+
+    protected String getAutoscalerEnableCommand(Long minSize, Long maxSize) {
+        return String.format("sudo /opt/bin/autoscale-kube-cluster -i %s -e -M %d -m %d",
+                kubernetesCluster.getUuid(), maxSize, minSize);
     }
 
     protected File getManagementServerSshPublicKeyFile() {
@@ -984,11 +1002,50 @@ public class KubernetesClusterActionWorker {
         return serviceOfferingDao.findById(offeringId);
     }
 
+    /**
+     * A cluster created before 4.21 has no control or worker node template, so it uses the default template, see
+     * {@link #getNodeTypeTemplate(Long)}.
+     */
     protected boolean isDefaultTemplateUsed() {
+        if (kubernetesCluster.getControlNodeTemplateId() == null || kubernetesCluster.getWorkerNodeTemplateId() == null) {
+            return true;
+        }
         if (Arrays.asList(kubernetesCluster.getControlNodeTemplateId(), kubernetesCluster.getWorkerNodeTemplateId(), kubernetesCluster.getEtcdNodeTemplateId()).contains(kubernetesCluster.getTemplateId())) {
             return true;
         }
         return false;
+    }
+
+    /**
+     * Detail of a port forwarding rule CKS created, with the cluster's id as its value. It tells the rule from a rule
+     * the user created for the same VM and port, which otherwise looks the same.
+     */
+    public static final String KUBERNETES_CLUSTER_RULE_DETAIL = "kubernetesclusterid";
+
+    protected void markAsClusterRule(final long ruleId) {
+        firewallRuleDetailsDao.addDetail(ruleId, KUBERNETES_CLUSTER_RULE_DETAIL, String.valueOf(kubernetesCluster.getId()), false);
+    }
+
+    /** Ids of the port forwarding rules this cluster created. Rules created before CKS marked its rules are not among them. */
+    protected Set<Long> getClusterRuleIds() {
+        return new HashSet<>(firewallRuleDetailsDao.findResourceIdsByNameAndValueIn(KUBERNETES_CLUSTER_RULE_DETAIL,
+                new Object[]{String.valueOf(kubernetesCluster.getId())}));
+    }
+
+    /**
+     * Of the given node SSH rules, the ones the cluster created, for each node that has one. A user's own rule to a
+     * node must not be opened or revoked by CKS. The rules of a node with no marked rule, made before CKS marked its
+     * rules, are all kept: they can't be told from a user's.
+     */
+    protected List<PortForwardingRuleVO> filterClusterSshRules(List<PortForwardingRuleVO> rules) {
+        if (rules.isEmpty()) {
+            return rules;
+        }
+        Set<Long> clusterRuleIds = getClusterRuleIds();
+        Set<Long> markedVmIds = rules.stream().filter(rule -> clusterRuleIds.contains(rule.getId()))
+                .map(PortForwardingRuleVO::getVirtualMachineId).collect(Collectors.toSet());
+        return rules.stream().filter(rule -> clusterRuleIds.contains(rule.getId()) || !markedVmIds.contains(rule.getVirtualMachineId()))
+                .collect(Collectors.toList());
     }
 
     protected void provisionPublicIpPortForwardingRule(IpAddress publicIp, Network network, Account account,
@@ -1009,6 +1066,7 @@ public class KubernetesClusterActionWorker {
             newRule.setDisplay(true);
             newRule.setState(FirewallRule.State.Add);
             newRule = portForwardingRulesDao.persist(newRule);
+            markAsClusterRule(newRule.getId());
             return newRule;
         });
         rulesService.applyPortForwardingRules(publicIp.getId(), account);
@@ -1026,6 +1084,7 @@ public class KubernetesClusterActionWorker {
         final String routerIpKey = "{{ k8s.vr.iso.mounted.ip }}";
         final String installWaitTime = "{{ k8s.install.wait.time }}";
         final String installReattemptsCount = "{{ k8s.install.reattempts.count }}";
+        final String k8sVersionKey = "{{ k8s.version }}";
 
         final Long waitTime = KubernetesClusterService.KubernetesWorkerNodeInstallAttemptWait.value();
         final Long reattempts = KubernetesClusterService.KubernetesWorkerNodeInstallReattempts.value();
@@ -1051,6 +1110,8 @@ public class KubernetesClusterActionWorker {
         k8sNodeConfig = k8sNodeConfig.replace(routerIpKey, routerIp);
         k8sNodeConfig = k8sNodeConfig.replace(installWaitTime, String.valueOf(waitTime));
         k8sNodeConfig = k8sNodeConfig.replace(installReattemptsCount, String.valueOf(reattempts));
+        KubernetesSupportedVersion version = kubernetesSupportedVersionDao.findById(kubernetesCluster.getKubernetesVersionId());
+        k8sNodeConfig = k8sNodeConfig.replace(k8sVersionKey, version == null ? "" : version.getSemanticVersion());
 
         k8sNodeConfig = updateKubeConfigWithRegistryDetails(k8sNodeConfig);
 

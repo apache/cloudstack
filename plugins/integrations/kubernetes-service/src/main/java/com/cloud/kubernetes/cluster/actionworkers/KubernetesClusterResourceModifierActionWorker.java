@@ -490,6 +490,7 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
             newRule.setDisplay(true);
             newRule.setState(FirewallRule.State.Add);
             newRule = portForwardingRulesDao.persist(newRule);
+            markAsClusterRule(newRule.getId());
             return newRule;
         });
         rulesService.applyPortForwardingRules(publicIp.getId(), account);
@@ -963,8 +964,7 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
 
         try {
             if (enable) {
-                String command = String.format("sudo /opt/bin/autoscale-kube-cluster -i %s -e -M %d -m %d",
-                    kubernetesCluster.getUuid(), maxSize, minSize);
+                String command = getAutoscalerEnableCommand(minSize, maxSize);
                 Pair<Boolean, String> result = SshHelper.sshExecute(publicIpAddress, sshPort, getControlNodeLoginUser(),
                     pkFile, null, command, 10000, 10000, 60000);
 

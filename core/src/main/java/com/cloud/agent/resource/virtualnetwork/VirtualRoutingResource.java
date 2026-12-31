@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.channels.SocketChannel;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -91,7 +92,8 @@ public class VirtualRoutingResource {
     protected Logger logger = LogManager.getLogger(getClass());
     private VirtualRouterDeployer _vrDeployer;
     private Map<String, Queue<NetworkElementCommand>> _vrAggregateCommandsSet;
-    protected Map<String, Lock> _vrLockMap = new HashMap<String, Lock>();
+    private Map<String, String> aggregatedApplyFailurePerRouter;
+    protected Map<String, Lock> _vrLockMap = Collections.synchronizedMap(new HashMap<>());
 
     private String _name;
     private int _sleep;
@@ -108,13 +110,7 @@ public class VirtualRoutingResource {
     public Answer executeRequest(final NetworkElementCommand cmd) {
         boolean aggregated = false;
         String routerName = cmd.getAccessDetail(NetworkElementCommand.ROUTER_NAME);
-        Lock lock;
-        if (_vrLockMap.containsKey(routerName)) {
-            lock = _vrLockMap.get(routerName);
-        } else {
-            lock = new ReentrantLock();
-            _vrLockMap.put(routerName, lock);
-        }
+        Lock lock = _vrLockMap.computeIfAbsent(routerName, k -> new ReentrantLock());
         lock.lock();
 
         try {
@@ -550,7 +546,8 @@ public class VirtualRoutingResource {
             throw new ConfigurationException("Unable to find the resource for VirtualRouterDeployer!");
         }
 
-        _vrAggregateCommandsSet = new HashMap<>();
+        _vrAggregateCommandsSet = Collections.synchronizedMap(new HashMap<>());
+        aggregatedApplyFailurePerRouter = Collections.synchronizedMap(new HashMap<>());
         return true;
     }
 
@@ -610,6 +607,29 @@ public class VirtualRoutingResource {
         return configItemFacade.generateConfig(cmd);
     }
 
+    /**
+     * Answers a Start for a router whose aggregation is already in progress. The running queue is kept: the first
+     * Finish applies the commands of both jobs.
+     */
+    private Answer joinAggregationInProgress(AggregationControlCommand cmd, String routerName) {
+        logger.warn("Command aggregation is already in progress for router {}, joining it", routerName);
+        return new Answer(cmd, true, "Command aggregation already in progress");
+    }
+
+    /**
+     * Answers a Finish for a router with no aggregation in progress. The first Finish of a joined aggregation already
+     * applied it, so this reports that apply's result.
+     */
+    private Answer answerAppliedAggregation(AggregationControlCommand cmd, String routerName) {
+        String failure = aggregatedApplyFailurePerRouter.get(routerName);
+        logger.warn("No command aggregation in progress for router {}, the last aggregated apply {}", routerName,
+                failure == null ? "succeeded" : "failed: " + failure);
+        if (failure != null) {
+            return new Answer(cmd, false, failure);
+        }
+        return new Answer(cmd, true, "Aggregated commands already applied");
+    }
+
     private Answer execute(AggregationControlCommand cmd) {
         Action action = cmd.getAction();
         String routerName = cmd.getAccessDetail(NetworkElementCommand.ROUTER_NAME);
@@ -617,14 +637,20 @@ public class VirtualRoutingResource {
         assert cmd.getRouterAccessIp() != null;
 
         if (action == Action.Start) {
-            assert (!_vrAggregateCommandsSet.containsKey(routerName));
-
+            if (_vrAggregateCommandsSet.containsKey(routerName)) {
+                return joinAggregationInProgress(cmd, routerName);
+            }
             Queue<NetworkElementCommand> queue = new LinkedBlockingQueue<>();
             _vrAggregateCommandsSet.put(routerName, queue);
             return new Answer(cmd, true, "Command aggregation started");
         } else if (action == Action.Finish) {
             Queue<NetworkElementCommand> queue = _vrAggregateCommandsSet.get(routerName);
+            if (queue == null) {
+                return answerAppliedAggregation(cmd, routerName);
+            }
             int answerCounts = 0;
+            boolean applied = false;
+            String failure = "Failed to apply aggregated commands";
             try {
                 StringBuilder sb = new StringBuilder();
                 sb.append("#Apache CloudStack Virtual Router Config File\n");
@@ -654,16 +680,24 @@ public class VirtualRoutingResource {
 
                 ExecutionResult result = applyConfigToVR(cmd.getRouterAccessIp(), fileConfigItem, timeout);
                 if (!result.isSuccess()) {
+                    failure = StringUtils.defaultIfBlank(result.getDetails(), failure);
                     return new Answer(cmd, false, result.getDetails());
                 }
 
                 result = applyConfigToVR(cmd.getRouterAccessIp(), scriptConfigItem, timeout);
                 if (!result.isSuccess()) {
+                    failure = StringUtils.defaultIfBlank(result.getDetails(), failure);
                     return new Answer(cmd, false, result.getDetails());
                 }
 
+                applied = true;
                 return new Answer(cmd, true, "Command aggregation finished");
             } finally {
+                if (applied) {
+                    aggregatedApplyFailurePerRouter.remove(routerName);
+                } else {
+                    aggregatedApplyFailurePerRouter.put(routerName, failure);
+                }
                 queue.clear();
                 _vrAggregateCommandsSet.remove(routerName);
             }

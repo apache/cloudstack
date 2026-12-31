@@ -17,43 +17,34 @@
 
 package com.cloud.kubernetes.cluster.actionworkers;
 
-import java.util.List;
-import java.util.Set;
-import java.util.stream.Collectors;
-
 import com.cloud.kubernetes.cluster.KubernetesCluster;
 import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
-import com.cloud.kubernetes.cluster.KubernetesClusterService;
 import com.cloud.kubernetes.cluster.KubernetesClusterVO;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDetailsDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterVmMapDao;
 import com.cloud.kubernetes.version.dao.KubernetesSupportedVersionDao;
+import com.cloud.network.IpAddress;
 import com.cloud.network.Network;
-import com.cloud.network.dao.IPAddressDao;
-import com.cloud.network.dao.IPAddressVO;
-import com.cloud.network.vpc.NetworkACL;
-import com.cloud.network.vpc.NetworkACLItem;
-import com.cloud.network.vpc.NetworkACLItemDao;
-import com.cloud.network.vpc.NetworkACLItemVO;
-import com.cloud.network.vpc.NetworkACLService;
+import com.cloud.network.NetworkModel;
+import com.cloud.network.rules.PortForwardingRuleVO;
+import com.cloud.network.rules.RulesService;
+import com.cloud.network.rules.dao.PortForwardingRulesDao;
 import com.cloud.user.Account;
-import com.cloud.uservm.UserVm;
-import com.cloud.utils.component.ComponentContext;
 import com.cloud.utils.db.Transaction;
 import com.cloud.utils.db.TransactionCallback;
-import org.apache.cloudstack.api.command.user.network.CreateNetworkACLCmd;
-import org.apache.cloudstack.context.CallContext;
+import com.cloud.utils.db.TransactionCallbackWithException;
+import com.cloud.utils.net.Ip;
+import com.cloud.vm.Nic;
+import org.apache.cloudstack.resourcedetail.dao.FirewallRuleDetailsDao;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import static com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClusterNodeType.WORKER;
 
@@ -77,15 +68,6 @@ public class KubernetesClusterResourceModifierActionWorkerTest {
     @Mock
     private KubernetesCluster kubernetesClusterMock;
 
-    @Mock
-    private Network network;
-
-    @Mock
-    private NetworkACLItemDao networkACLItemDao;
-
-    @Mock
-    private NetworkACLService networkACLService;
-
     private KubernetesClusterResourceModifierActionWorker kubernetesClusterResourceModifierActionWorker;
 
     @Before
@@ -96,8 +78,6 @@ public class KubernetesClusterResourceModifierActionWorkerTest {
         kubernetesClusterManagerMock.kubernetesClusterVmMapDao = kubernetesClusterVmMapDaoMock;
 
         kubernetesClusterResourceModifierActionWorker = new KubernetesClusterResourceModifierActionWorker(kubernetesClusterMock, kubernetesClusterManagerMock);
-        kubernetesClusterResourceModifierActionWorker.networkACLItemDao = networkACLItemDao;
-        kubernetesClusterResourceModifierActionWorker.networkACLService = networkACLService;
     }
 
     @Test
@@ -231,103 +211,31 @@ public class KubernetesClusterResourceModifierActionWorkerTest {
         Mockito.verify(kubernetesClusterDaoMock).update(stored.getId(), stored);
     }
 
-    private void prepareTierWithoutAcl(MockedStatic<ComponentContext> components) {
-        Mockito.when(network.getNetworkACLId()).thenReturn(null);
-        Mockito.when(network.getId()).thenReturn(42L);
-        components.when(() -> ComponentContext.inject(Mockito.any(CreateNetworkACLCmd.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0));
-        NetworkACLItem rule = Mockito.mock(NetworkACLItem.class);
-        Mockito.when(rule.getAclId()).thenReturn(7L);
-        Mockito.when(networkACLService.createNetworkACLItem(Mockito.any(CreateNetworkACLCmd.class))).thenReturn(rule);
-    }
-
-    private void verifyTierAclRules(Set<Integer> expectedPorts) throws Exception {
-        ArgumentCaptor<CreateNetworkACLCmd> commands = ArgumentCaptor.forClass(CreateNetworkACLCmd.class);
-        Mockito.verify(networkACLService, Mockito.times(expectedPorts.size())).createNetworkACLItem(commands.capture());
-        for (CreateNetworkACLCmd command : commands.getAllValues()) {
-            Assert.assertEquals(Long.valueOf(42L), command.getNetworkId());
-            Assert.assertNull(command.getACLId());
-            Assert.assertEquals("TCP", command.getProtocol());
-            Assert.assertEquals(NetworkACLItem.TrafficType.Ingress, command.getTrafficType());
-            Assert.assertEquals(NetworkACLItem.Action.Allow.toString(), command.getAction());
-            Assert.assertEquals(command.getPublicStartPort(), command.getPublicEndPort());
+    @Test
+    public void provisionPublicIpPortForwardingRuleTestMarksRuleAsClusters() throws Exception {
+        PortForwardingRulesDao portForwardingRulesDao = Mockito.mock(PortForwardingRulesDao.class);
+        FirewallRuleDetailsDao firewallRuleDetailsDao = Mockito.mock(FirewallRuleDetailsDao.class);
+        NetworkModel networkModel = Mockito.mock(NetworkModel.class);
+        kubernetesClusterResourceModifierActionWorker.portForwardingRulesDao = portForwardingRulesDao;
+        kubernetesClusterResourceModifierActionWorker.firewallRuleDetailsDao = firewallRuleDetailsDao;
+        kubernetesClusterResourceModifierActionWorker.networkModel = networkModel;
+        kubernetesClusterResourceModifierActionWorker.rulesService = Mockito.mock(RulesService.class);
+        Mockito.when(kubernetesClusterMock.getId()).thenReturn(4L);
+        Nic nic = Mockito.mock(Nic.class);
+        Mockito.when(nic.getIPv4Address()).thenReturn("10.1.1.10");
+        Mockito.when(networkModel.getNicInNetwork(12L, 3L)).thenReturn(nic);
+        Network network = Mockito.mock(Network.class);
+        Mockito.when(network.getId()).thenReturn(3L);
+        IpAddress publicIp = Mockito.mock(IpAddress.class);
+        Mockito.lenient().when(publicIp.getAddress()).thenReturn(new Ip("203.0.113.10"));
+        PortForwardingRuleVO persisted = Mockito.mock(PortForwardingRuleVO.class);
+        Mockito.when(persisted.getId()).thenReturn(9L);
+        Mockito.when(portForwardingRulesDao.persist(Mockito.any(PortForwardingRuleVO.class))).thenReturn(persisted);
+        try (MockedStatic<Transaction> transaction = Mockito.mockStatic(Transaction.class)) {
+            transaction.when(() -> Transaction.execute(Mockito.any(TransactionCallbackWithException.class)))
+                    .thenAnswer(invocation -> ((TransactionCallbackWithException<?, ?>) invocation.getArgument(0)).doInTransaction(null));
+            kubernetesClusterResourceModifierActionWorker.provisionPublicIpPortForwardingRule(publicIp, network, Mockito.mock(Account.class), 12L, 2222, 22);
         }
-        Assert.assertEquals(expectedPorts, commands.getAllValues().stream().map(CreateNetworkACLCmd::getPublicStartPort).collect(Collectors.toSet()));
-        Mockito.verify(networkACLService, Mockito.times(expectedPorts.size())).applyNetworkACL(7L);
-    }
-
-    @Test
-    public void createVpcTierAclRulesWithoutAclProvisionsRules() throws Exception {
-        try (MockedStatic<CallContext> ignored = Mockito.mockStatic(CallContext.class);
-                MockedStatic<ComponentContext> components = Mockito.mockStatic(ComponentContext.class)) {
-            prepareTierWithoutAcl(components);
-            kubernetesClusterResourceModifierActionWorker.createVpcTierAclRules(network);
-        }
-        verifyTierAclRules(Set.of(6443, 22));
-    }
-
-    @Test
-    public void createVpcTierAclRulesWithDefaultAllowDoesNotProvisionRules() throws Exception {
-        Mockito.when(network.getNetworkACLId()).thenReturn(NetworkACL.DEFAULT_ALLOW);
-
-        kubernetesClusterResourceModifierActionWorker.createVpcTierAclRules(network);
-
-        Mockito.verifyNoInteractions(networkACLItemDao, networkACLService);
-    }
-
-    @Test
-    public void removeVpcTierAclRulesWithoutAclDoesNotRemoveRules() throws Exception {
-        Mockito.when(network.getNetworkACLId()).thenReturn(null);
-
-        kubernetesClusterResourceModifierActionWorker.removeVpcTierAclRules(network);
-
-        Mockito.verifyNoInteractions(networkACLItemDao, networkACLService);
-    }
-
-    private NetworkACLItemVO allowRule(long id, int port) {
-        NetworkACLItemVO rule = new NetworkACLItemVO();
-        ReflectionTestUtils.setField(rule, "id", id);
-        rule.setProtocol("TCP");
-        rule.setSourcePortStart(port);
-        rule.setSourcePortEnd(port);
-        rule.setAction(NetworkACLItem.Action.Allow);
-        return rule;
-    }
-
-    @Test
-    public void removeVpcTierAclRulesWithCustomAclRemovesRules() throws Exception {
-        Mockito.when(network.getNetworkACLId()).thenReturn(3L);
-        Mockito.when(networkACLItemDao.listByACL(3L)).thenReturn(List.of(
-                allowRule(11L, 6443), allowRule(12L, 22), allowRule(13L, 443)));
-
-        kubernetesClusterResourceModifierActionWorker.removeVpcTierAclRules(network);
-
-        Mockito.verify(networkACLService).revokeNetworkACLItem(11L);
-        Mockito.verify(networkACLService).revokeNetworkACLItem(12L);
-        Mockito.verifyNoMoreInteractions(networkACLService);
-    }
-
-    @Test
-    public void setupKubernetesEtcdNetworkRulesWithoutAclProvisionsAclRule() throws Exception {
-        Mockito.when(network.getVpcId()).thenReturn(1L);
-        UserVm etcdVm = Mockito.mock(UserVm.class);
-        Mockito.when(etcdVm.getId()).thenReturn(9L);
-        IPAddressVO publicIp = Mockito.mock(IPAddressVO.class);
-        KubernetesClusterStartWorker worker = Mockito.spy(new KubernetesClusterStartWorker(kubernetesClusterMock, kubernetesClusterManagerMock));
-        worker.networkACLItemDao = networkACLItemDao;
-        worker.networkACLService = networkACLService;
-        worker.ipAddressDao = Mockito.mock(IPAddressDao.class);
-        worker.owner = Mockito.mock(Account.class);
-        worker.publicIpAddress = "192.0.2.1";
-        Mockito.when(worker.ipAddressDao.findByIpAndDcId(kubernetesClusterMock.getZoneId(), worker.publicIpAddress)).thenReturn(publicIp);
-        int sourcePort = KubernetesClusterService.KubernetesEtcdNodeStartPort.value();
-        Mockito.doNothing().when(worker).provisionPublicIpPortForwardingRule(publicIp, network, worker.owner, 9L, sourcePort, 22);
-
-        try (MockedStatic<ComponentContext> components = Mockito.mockStatic(ComponentContext.class)) {
-            prepareTierWithoutAcl(components);
-            worker.setupKubernetesEtcdNetworkRules(List.of(etcdVm), network);
-        }
-        verifyTierAclRules(Set.of(2379));
-        Mockito.verify(worker).provisionPublicIpPortForwardingRule(publicIp, network, worker.owner, 9L, sourcePort, 22);
+        Mockito.verify(firewallRuleDetailsDao).addDetail(9L, KubernetesClusterActionWorker.KUBERNETES_CLUSTER_RULE_DETAIL, "4", false);
     }
 }

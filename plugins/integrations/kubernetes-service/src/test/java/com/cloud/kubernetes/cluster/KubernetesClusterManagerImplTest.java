@@ -44,8 +44,15 @@ import com.cloud.user.AccountManager;
 import com.cloud.user.User;
 import com.cloud.utils.Pair;
 import com.cloud.utils.net.NetUtils;
+import com.cloud.vm.NicVO;
 import com.cloud.vm.VMInstanceVO;
+import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.VMInstanceDao;
+import org.apache.cloudstack.acl.Role;
+import org.apache.cloudstack.acl.RolePermission;
+import org.apache.cloudstack.acl.RolePermissionEntity;
+import org.apache.cloudstack.acl.RoleService;
+import org.apache.cloudstack.acl.Rule;
 import org.apache.cloudstack.api.BaseCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.AddVirtualMachinesToKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.RemoveVirtualMachinesFromKubernetesClusterCmd;
@@ -57,6 +64,7 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
@@ -68,8 +76,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClusterNodeType.CONTROL;
 import static com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClusterNodeType.DEFAULT;
@@ -103,6 +113,12 @@ public class KubernetesClusterManagerImplTest {
     @Mock
     private ServiceOfferingDao serviceOfferingDao;
 
+    @Mock
+    private NicDao nicDao;
+
+    @Mock
+    private RoleService roleService;
+
     @Spy
     @InjectMocks
     KubernetesClusterManagerImpl kubernetesClusterManager;
@@ -111,6 +127,14 @@ public class KubernetesClusterManagerImplTest {
     public void testValidateVpcTierAllocated() {
         Network network = Mockito.mock(Network.class);
         Mockito.when(network.getState()).thenReturn(Network.State.Allocated);
+        kubernetesClusterManager.validateVpcTier(network);
+    }
+
+    @Test
+    public void testValidateVpcTierWithoutAcl() {
+        Network network = Mockito.mock(Network.class);
+        Mockito.when(network.getState()).thenReturn(Network.State.Implemented);
+        Mockito.when(network.getNetworkACLId()).thenReturn(null);
         kubernetesClusterManager.validateVpcTier(network);
     }
 
@@ -127,14 +151,6 @@ public class KubernetesClusterManagerImplTest {
         Network network = Mockito.mock(Network.class);
         Mockito.when(network.getState()).thenReturn(Network.State.Implemented);
         Mockito.when(network.getNetworkACLId()).thenReturn(NetworkACL.DEFAULT_ALLOW);
-        kubernetesClusterManager.validateVpcTier(network);
-    }
-
-    @Test
-    public void testValidateVpcTierWithoutAcl() {
-        Network network = Mockito.mock(Network.class);
-        Mockito.when(network.getState()).thenReturn(Network.State.Implemented);
-        Mockito.when(network.getNetworkACLId()).thenReturn(null);
         kubernetesClusterManager.validateVpcTier(network);
     }
 
@@ -197,7 +213,7 @@ public class KubernetesClusterManagerImplTest {
     public void testValidateKubernetesClusterScaleSizeSameNewSizeNoError() {
         Long size = 2L;
         KubernetesClusterVO clusterVO = Mockito.mock(KubernetesClusterVO.class);
-        Mockito.when(clusterVO.getNodeCount()).thenReturn(size);
+        Mockito.lenient().when(clusterVO.getNodeCount()).thenReturn(size);
         kubernetesClusterManager.validateKubernetesClusterScaleSize(clusterVO, size, 100, Mockito.mock(DataCenter.class));
     }
 
@@ -205,7 +221,7 @@ public class KubernetesClusterManagerImplTest {
     public void testValidateKubernetesClusterScaleSizeStoppedCluster() {
         Long size = 2L;
         KubernetesClusterVO clusterVO = Mockito.mock(KubernetesClusterVO.class);
-        Mockito.when(clusterVO.getNodeCount()).thenReturn(size);
+        Mockito.lenient().when(clusterVO.getNodeCount()).thenReturn(size);
         Mockito.when(clusterVO.getState()).thenReturn(KubernetesCluster.State.Stopped);
         kubernetesClusterManager.validateKubernetesClusterScaleSize(clusterVO, 3L, 100, Mockito.mock(DataCenter.class));
     }
@@ -214,7 +230,6 @@ public class KubernetesClusterManagerImplTest {
     public void testValidateKubernetesClusterScaleSizeZeroNewSize() {
         Long size = 2L;
         KubernetesClusterVO clusterVO = Mockito.mock(KubernetesClusterVO.class);
-        Mockito.when(clusterVO.getState()).thenReturn(KubernetesCluster.State.Running);
         Mockito.when(clusterVO.getNodeCount()).thenReturn(size);
         kubernetesClusterManager.validateKubernetesClusterScaleSize(clusterVO, 0L, 100, Mockito.mock(DataCenter.class));
     }
@@ -232,8 +247,162 @@ public class KubernetesClusterManagerImplTest {
         KubernetesClusterVO clusterVO = Mockito.mock(KubernetesClusterVO.class);
         Mockito.when(clusterVO.getState()).thenReturn(KubernetesCluster.State.Running);
         Mockito.when(clusterVO.getControlNodeCount()).thenReturn(1L);
-        Mockito.when(clusterVO.getNodeCount()).thenReturn(4L);
+        Mockito.lenient().when(clusterVO.getNodeCount()).thenReturn(4L);
+        Mockito.doReturn(4L).when(kubernetesClusterManager).getWorkerNodeCount(clusterVO);
         kubernetesClusterManager.validateKubernetesClusterScaleSize(clusterVO, 2L, 10, Mockito.mock(DataCenter.class));
+    }
+
+    private KubernetesClusterVO mockRunningClusterWithAddedNodes(long nodeCount, int addedNodes) {
+        KubernetesClusterVO clusterVO = Mockito.mock(KubernetesClusterVO.class);
+        Mockito.lenient().when(clusterVO.getId()).thenReturn(1L);
+        Mockito.when(clusterVO.getState()).thenReturn(KubernetesCluster.State.Running);
+        Mockito.when(clusterVO.getControlNodeCount()).thenReturn(1L);
+        Mockito.lenient().when(clusterVO.getNodeCount()).thenReturn(nodeCount);
+        List<KubernetesClusterVmMapVO> vmMaps = new ArrayList<>();
+        for (int i = 0; i < nodeCount + 1; i++) {
+            KubernetesClusterVmMapVO vmMap = Mockito.mock(KubernetesClusterVmMapVO.class);
+            Mockito.lenient().when(vmMap.isControlNode()).thenReturn(i == 0);
+            Mockito.lenient().when(vmMap.isExternalNode()).thenReturn(i > 0 && i <= addedNodes);
+            vmMaps.add(vmMap);
+        }
+        Mockito.lenient().when(kubernetesClusterVmMapDao.listByClusterId(1L)).thenReturn(vmMaps);
+        return clusterVO;
+    }
+
+    @Test
+    public void testValidateKubernetesClusterScaleSizeDownscaleToAddedNodesNoError() {
+        kubernetesClusterManager.validateKubernetesClusterScaleSize(mockRunningClusterWithAddedNodes(6L, 2), 2L, 10, Mockito.mock(DataCenter.class));
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateKubernetesClusterScaleSizeDownscaleBelowAddedNodes() {
+        kubernetesClusterManager.validateKubernetesClusterScaleSize(mockRunningClusterWithAddedNodes(6L, 2), 1L, 10, Mockito.mock(DataCenter.class));
+    }
+
+    @Test
+    public void testValidateKubernetesClusterScaleSizeUpscaleWithAddedNodesNoError() {
+        KubernetesClusterVO clusterVO = mockRunningClusterWithAddedNodes(4L, 2);
+        Mockito.when(templateDao.findById(Mockito.anyLong())).thenReturn(Mockito.mock(VMTemplateVO.class));
+        Mockito.when(templateJoinDao.newTemplateView(Mockito.any(VMTemplateVO.class), Mockito.anyLong(), Mockito.anyBoolean())).thenReturn(List.of(Mockito.mock(TemplateJoinVO.class)));
+        kubernetesClusterManager.validateKubernetesClusterScaleSize(clusterVO, 6L, 10, Mockito.mock(DataCenter.class));
+    }
+
+    @Test
+    public void testGetWorkerNodeCountFromClusterVms() {
+        KubernetesClusterVO clusterVO = mockRunningClusterWithAddedNodes(6L, 2);
+        Mockito.when(clusterVO.getNodeCount()).thenReturn(4L);
+        Assert.assertEquals(6L, kubernetesClusterManager.getWorkerNodeCount(clusterVO));
+        Mockito.when(clusterVO.getState()).thenReturn(KubernetesCluster.State.Created);
+        Assert.assertEquals(4L, kubernetesClusterManager.getWorkerNodeCount(clusterVO));
+    }
+
+    @Test
+    public void testValidateKubernetesClusterScaleSizeDriftedNewSize() {
+        KubernetesClusterVO clusterVO = mockRunningClusterWithAddedNodes(5L, 2);
+        Mockito.when(clusterVO.getNodeCount()).thenReturn(3L);
+        try {
+            kubernetesClusterManager.validateKubernetesClusterScaleSize(clusterVO, 4L, 10, Mockito.mock(DataCenter.class));
+            Assert.fail("Expected a new size on a drifted cluster to be rejected");
+        } catch (InvalidParameterValueException e) {
+            Assert.assertTrue(e.getMessage().contains("records size 3 but has 5 worker nodes"));
+        }
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateKubernetesClusterScaleSizeNoWorkerNodes() {
+        KubernetesClusterVO clusterVO = Mockito.mock(KubernetesClusterVO.class);
+        Mockito.when(clusterVO.getNodeCount()).thenReturn(2L);
+        Mockito.when(clusterVO.getState()).thenReturn(KubernetesCluster.State.Running);
+        Mockito.doReturn(0L).when(kubernetesClusterManager).getWorkerNodeCount(clusterVO);
+        kubernetesClusterManager.validateKubernetesClusterScaleSize(clusterVO, 3L, 10, Mockito.mock(DataCenter.class));
+    }
+
+    @Test
+    public void testValidateKubernetesClusterScaleSizeDriftedRealSizeNoError() {
+        KubernetesClusterVO clusterVO = mockRunningClusterWithAddedNodes(5L, 2);
+        Mockito.when(clusterVO.getNodeCount()).thenReturn(3L);
+        kubernetesClusterManager.validateKubernetesClusterScaleSize(clusterVO, 5L, 10, Mockito.mock(DataCenter.class));
+    }
+
+    @Test
+    public void testValidateKubernetesClusterScaleSizeDriftedStoredSizeNoError() {
+        KubernetesClusterVO clusterVO = Mockito.mock(KubernetesClusterVO.class);
+        Mockito.when(clusterVO.getNodeCount()).thenReturn(3L);
+        kubernetesClusterManager.validateKubernetesClusterScaleSize(clusterVO, 3L, 10, Mockito.mock(DataCenter.class));
+        Mockito.verify(kubernetesClusterManager, Mockito.never()).getWorkerNodeCount(clusterVO);
+    }
+
+    @Test
+    public void testValidateKubernetesClusterSizeNotBelowAddedNodesMinSize() {
+        KubernetesClusterVO clusterVO = mockRunningClusterWithAddedNodes(4L, 2);
+        kubernetesClusterManager.validateKubernetesClusterSizeNotBelowAddedNodes(clusterVO, "minsize", 2L);
+        try {
+            kubernetesClusterManager.validateKubernetesClusterSizeNotBelowAddedNodes(clusterVO, "minsize", 1L);
+            Assert.fail("Expected minsize below the added nodes to be rejected");
+        } catch (InvalidParameterValueException e) {
+            Assert.assertTrue(e.getMessage().contains("minsize 1, it has 2 nodes added"));
+        }
+    }
+
+    @Test
+    public void testGetWorkerNodeCountWithoutControlNodeFlags() {
+        KubernetesClusterVO clusterVO = Mockito.mock(KubernetesClusterVO.class);
+        Mockito.when(clusterVO.getId()).thenReturn(1L);
+        Mockito.when(clusterVO.getState()).thenReturn(KubernetesCluster.State.Running);
+        Mockito.when(clusterVO.getControlNodeCount()).thenReturn(1L);
+        Mockito.when(clusterVO.getNodeCount()).thenReturn(2L);
+        KubernetesClusterVmMapVO unflagged = Mockito.mock(KubernetesClusterVmMapVO.class);
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(1L)).thenReturn(List.of(unflagged, unflagged, unflagged));
+        Assert.assertEquals(2L, kubernetesClusterManager.getWorkerNodeCount(clusterVO));
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateKubernetesClusterScaleNodeIdsAddedNode() {
+        KubernetesClusterVO clusterVO = Mockito.mock(KubernetesClusterVO.class);
+        Mockito.when(clusterVO.getId()).thenReturn(1L);
+        KubernetesClusterVmMapVO addedNode = Mockito.mock(KubernetesClusterVmMapVO.class);
+        Mockito.when(addedNode.isExternalNode()).thenReturn(true);
+        List<Long> nodeIds = List.of(10L);
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterIdAndVmIdsIn(1L, nodeIds)).thenReturn(List.of(addedNode));
+        kubernetesClusterManager.validateKubernetesClusterScaleNodeIds(clusterVO, nodeIds);
+    }
+
+    private void assertScaleNodeIdsRejected(boolean control, boolean etcd) {
+        KubernetesClusterVO clusterVO = Mockito.mock(KubernetesClusterVO.class);
+        Mockito.when(clusterVO.getId()).thenReturn(1L);
+        KubernetesClusterVmMapVO node = Mockito.mock(KubernetesClusterVmMapVO.class);
+        Mockito.lenient().when(node.isControlNode()).thenReturn(control);
+        Mockito.lenient().when(node.isEtcdNode()).thenReturn(etcd);
+        List<Long> nodeIds = List.of(10L);
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterIdAndVmIdsIn(1L, nodeIds)).thenReturn(List.of(node));
+        try {
+            kubernetesClusterManager.validateKubernetesClusterScaleNodeIds(clusterVO, nodeIds);
+            Assert.fail("Expected a non-worker node id to be rejected");
+        } catch (InvalidParameterValueException e) {
+            Assert.assertTrue(e.getMessage().contains("can only include worker nodes"));
+        }
+    }
+
+    @Test
+    public void testValidateKubernetesClusterScaleNodeIdsControlNode() {
+        assertScaleNodeIdsRejected(true, false);
+    }
+
+    @Test
+    public void testValidateKubernetesClusterScaleNodeIdsEtcdNode() {
+        assertScaleNodeIdsRejected(false, true);
+    }
+
+    @Test
+    public void testValidateKubernetesClusterScaleNodeIdsWorkerNoError() {
+        KubernetesClusterVO clusterVO = Mockito.mock(KubernetesClusterVO.class);
+        Mockito.when(clusterVO.getId()).thenReturn(1L);
+        Mockito.lenient().when(clusterVO.getNodeCount()).thenReturn(3L);
+        Mockito.doReturn(3L).when(kubernetesClusterManager).getWorkerNodeCount(clusterVO);
+        KubernetesClusterVmMapVO worker = Mockito.mock(KubernetesClusterVmMapVO.class);
+        List<Long> nodeIds = List.of(10L);
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterIdAndVmIdsIn(1L, nodeIds)).thenReturn(List.of(worker));
+        kubernetesClusterManager.validateKubernetesClusterScaleNodeIds(clusterVO, nodeIds);
     }
 
     @Test(expected = InvalidParameterValueException.class)
@@ -241,7 +410,8 @@ public class KubernetesClusterManagerImplTest {
         KubernetesClusterVO clusterVO = Mockito.mock(KubernetesClusterVO.class);
         Mockito.when(clusterVO.getState()).thenReturn(KubernetesCluster.State.Running);
         Mockito.when(clusterVO.getControlNodeCount()).thenReturn(1L);
-        Mockito.when(clusterVO.getNodeCount()).thenReturn(2L);
+        Mockito.lenient().when(clusterVO.getNodeCount()).thenReturn(2L);
+        Mockito.doReturn(2L).when(kubernetesClusterManager).getWorkerNodeCount(clusterVO);
         Mockito.when(templateDao.findById(Mockito.anyLong())).thenReturn(null);
         kubernetesClusterManager.validateKubernetesClusterScaleSize(clusterVO, 4L, 10, Mockito.mock(DataCenter.class));
     }
@@ -251,7 +421,8 @@ public class KubernetesClusterManagerImplTest {
         KubernetesClusterVO clusterVO = Mockito.mock(KubernetesClusterVO.class);
         Mockito.when(clusterVO.getState()).thenReturn(KubernetesCluster.State.Running);
         Mockito.when(clusterVO.getControlNodeCount()).thenReturn(1L);
-        Mockito.when(clusterVO.getNodeCount()).thenReturn(2L);
+        Mockito.lenient().when(clusterVO.getNodeCount()).thenReturn(2L);
+        Mockito.doReturn(2L).when(kubernetesClusterManager).getWorkerNodeCount(clusterVO);
         Mockito.when(templateDao.findById(Mockito.anyLong())).thenReturn(Mockito.mock(VMTemplateVO.class));
         Mockito.when(templateJoinDao.newTemplateView(Mockito.any(VMTemplateVO.class), Mockito.anyLong(), Mockito.anyBoolean())).thenReturn(null);
         kubernetesClusterManager.validateKubernetesClusterScaleSize(clusterVO, 4L, 10, Mockito.mock(DataCenter.class));
@@ -262,7 +433,8 @@ public class KubernetesClusterManagerImplTest {
         KubernetesClusterVO clusterVO = Mockito.mock(KubernetesClusterVO.class);
         Mockito.when(clusterVO.getState()).thenReturn(KubernetesCluster.State.Running);
         Mockito.when(clusterVO.getControlNodeCount()).thenReturn(1L);
-        Mockito.when(clusterVO.getNodeCount()).thenReturn(2L);
+        Mockito.lenient().when(clusterVO.getNodeCount()).thenReturn(2L);
+        Mockito.doReturn(2L).when(kubernetesClusterManager).getWorkerNodeCount(clusterVO);
         Mockito.when(templateDao.findById(Mockito.anyLong())).thenReturn(Mockito.mock(VMTemplateVO.class));
         Mockito.when(templateJoinDao.newTemplateView(Mockito.any(VMTemplateVO.class), Mockito.anyLong(), Mockito.anyBoolean())).thenReturn(List.of(Mockito.mock(TemplateJoinVO.class)));
         kubernetesClusterManager.validateKubernetesClusterScaleSize(clusterVO, 4L, 10, Mockito.mock(DataCenter.class));
@@ -303,6 +475,65 @@ public class KubernetesClusterManagerImplTest {
         Mockito.when(kubernetesClusterDao.findById(Mockito.anyLong())).thenReturn(cluster);
         Mockito.when(kubernetesClusterVmMapDao.listByClusterIdAndVmIdsIn(1L, vmIds)).thenReturn(Collections.emptyList());
         Assert.assertTrue(kubernetesClusterManager.addVmsToCluster(cmd));
+    }
+
+    private void mockNodeForAdd(long vmId, long networkId) {
+        VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+        VMTemplateVO template = Mockito.mock(VMTemplateVO.class);
+        NicVO nic = Mockito.mock(NicVO.class);
+        Mockito.when(vm.getTemplateId()).thenReturn(10L);
+        Mockito.when(template.isForCks()).thenReturn(true);
+        Mockito.when(nic.getNetworkId()).thenReturn(networkId);
+        Mockito.when(vmInstanceDao.findById(vmId)).thenReturn(vm);
+        Mockito.when(templateDao.findById(10L)).thenReturn(template);
+        Mockito.when(nicDao.findDefaultNicForVM(vmId)).thenReturn(nic);
+    }
+
+    @Test
+    public void validateNodesAcceptsNodeNotInAnyCluster() {
+        mockNodeForAdd(1L, 5L);
+        Mockito.when(kubernetesClusterVmMapDao.listByVmId(1L)).thenReturn(Collections.emptyList());
+        Assert.assertEquals(List.of(1L), kubernetesClusterManager.validateNodes(List.of(1L), 5L, "net", false));
+    }
+
+    @Test
+    public void validateNodesRejectsNodeInAnotherCluster() {
+        mockNodeForAdd(1L, 5L);
+        KubernetesClusterVmMapVO map = Mockito.mock(KubernetesClusterVmMapVO.class);
+        Mockito.when(map.getClusterId()).thenReturn(7L);
+        Mockito.when(kubernetesClusterVmMapDao.listByVmId(1L)).thenReturn(List.of(map));
+        Mockito.when(kubernetesClusterDao.findById(7L)).thenReturn(Mockito.mock(KubernetesClusterVO.class));
+        Assert.assertTrue(kubernetesClusterManager.validateNodes(List.of(1L), 5L, "net", false).isEmpty());
+    }
+
+    @Test
+    public void validateNodesAcceptsNodeMappedToRemovedCluster() {
+        mockNodeForAdd(1L, 5L);
+        KubernetesClusterVmMapVO map = Mockito.mock(KubernetesClusterVmMapVO.class);
+        Mockito.when(map.getClusterId()).thenReturn(7L);
+        Mockito.when(kubernetesClusterVmMapDao.listByVmId(1L)).thenReturn(List.of(map));
+        Mockito.when(kubernetesClusterDao.findById(7L)).thenReturn(null);
+        Assert.assertEquals(List.of(1L), kubernetesClusterManager.validateNodes(List.of(1L), 5L, "net", false));
+    }
+
+    @Test
+    public void validateNodesRejectsNodeWithLiveMappingBehindStaleOne() {
+        mockNodeForAdd(1L, 5L);
+        KubernetesClusterVmMapVO stale = Mockito.mock(KubernetesClusterVmMapVO.class);
+        KubernetesClusterVmMapVO live = Mockito.mock(KubernetesClusterVmMapVO.class);
+        Mockito.when(stale.getClusterId()).thenReturn(7L);
+        Mockito.when(live.getClusterId()).thenReturn(8L);
+        Mockito.when(kubernetesClusterVmMapDao.listByVmId(1L)).thenReturn(List.of(stale, live));
+        Mockito.when(kubernetesClusterDao.findById(7L)).thenReturn(null);
+        Mockito.when(kubernetesClusterDao.findById(8L)).thenReturn(Mockito.mock(KubernetesClusterVO.class));
+        Assert.assertTrue(kubernetesClusterManager.validateNodes(List.of(1L), 5L, "net", false).isEmpty());
+    }
+
+    @Test
+    public void validateNodesDropsDuplicateIds() {
+        mockNodeForAdd(1L, 5L);
+        Mockito.when(kubernetesClusterVmMapDao.listByVmId(1L)).thenReturn(Collections.emptyList());
+        Assert.assertEquals(List.of(1L), kubernetesClusterManager.validateNodes(Arrays.asList(1L, 1L), 5L, "net", false));
     }
 
     @Test
@@ -448,5 +679,177 @@ public class KubernetesClusterManagerImplTest {
         Mockito.when(cksIso.getArch()).thenReturn(CPU.CPUArch.amd64);
         String cksClusterPreferredArch = kubernetesClusterManager.getCksClusterPreferredArch(systemVMArch, cksIso);
         Assert.assertEquals(CPU.CPUArch.amd64.getType(), cksClusterPreferredArch);
+    }
+
+    @Test
+    public void testCheckIfVmsAssociatedWithBackupOfferingSkipsMissingVms() {
+        VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+        Mockito.when(vm.getBackupOfferingId()).thenReturn(null);
+        Assert.assertFalse(KubernetesClusterManagerImpl.checkIfVmsAssociatedWithBackupOffering(Arrays.asList(null, vm)));
+        Mockito.when(vm.getBackupOfferingId()).thenReturn(1L);
+        Assert.assertTrue(KubernetesClusterManagerImpl.checkIfVmsAssociatedWithBackupOffering(Arrays.asList(null, vm)));
+    }
+
+    private RolePermission mockRolePermission(String rule) {
+        RolePermission permission = Mockito.mock(RolePermission.class);
+        Mockito.when(permission.getRule()).thenReturn(new Rule(rule));
+        return permission;
+    }
+
+    private Role mockProjectKubernetesAccountRole(String description) {
+        Role role = Mockito.mock(Role.class);
+        Mockito.when(role.getDescription()).thenReturn(description);
+        return role;
+    }
+
+    @Test
+    public void addMissingProjectKubernetesAccountRolePermissionsAddsMissingApisBeforeDenyAll() {
+        Role role = mockProjectKubernetesAccountRole(KubernetesClusterService.PROJECT_KUBEADMIN_ACCOUNT_ROLE_NAME);
+        Mockito.when(role.getId()).thenReturn(1L);
+        Mockito.when(roleService.isEnabled()).thenReturn(true);
+        RolePermission listClusters = mockRolePermission("listKubernetesClusters");
+        RolePermission adminDeny = mockRolePermission("createVolume");
+        RolePermission denyAll = mockRolePermission("*");
+        Mockito.when(roleService.findAllPermissionsBy(1L)).thenReturn(Arrays.asList(listClusters, adminDeny, denyAll));
+        Mockito.when(roleService.updateRolePermission(Mockito.eq(role), Mockito.anyList())).thenReturn(true);
+        Mockito.when(roleService.createRolePermission(Mockito.eq(role), Mockito.any(Rule.class),
+                Mockito.eq(RolePermissionEntity.Permission.ALLOW), Mockito.anyString()))
+                .thenAnswer(invocation -> mockRolePermission(invocation.getArgument(1, Rule.class).toString()));
+
+        kubernetesClusterManager.addMissingProjectKubernetesAccountRolePermissions(role);
+
+        List<String> created = Mockito.mockingDetails(roleService).getInvocations().stream()
+                .filter(i -> i.getMethod().getName().equals("createRolePermission"))
+                .map(i -> i.getArgument(1).toString())
+                .collect(Collectors.toList());
+        Assert.assertTrue(created.contains("attachVolume"));
+        Assert.assertTrue(created.contains("createSnapshot"));
+        Assert.assertFalse(created.contains("listKubernetesClusters"));
+        Assert.assertFalse(created.contains("createVolume"));
+        Assert.assertFalse(created.contains("*"));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<RolePermission>> order = ArgumentCaptor.forClass(List.class);
+        Mockito.verify(roleService).updateRolePermission(Mockito.eq(role), order.capture());
+        Assert.assertSame(adminDeny, order.getValue().get(1));
+        List<String> rules = order.getValue().stream().map(p -> p.getRule().toString()).collect(Collectors.toList());
+        Assert.assertEquals(3 + created.size(), rules.size());
+        Assert.assertEquals("listKubernetesClusters", rules.get(0));
+        Assert.assertEquals("createVolume", rules.get(1));
+        Assert.assertEquals(created, rules.subList(2, rules.size() - 1));
+        Assert.assertEquals("*", rules.get(rules.size() - 1));
+    }
+
+    private static List<String> allowedApiNames() {
+        return KubernetesClusterManagerImpl.PROJECT_KUBERNETES_ACCOUNT_ROLE_ALLOWED_APIS.stream()
+                .map(BaseCmd::getCommandNameByClass).collect(Collectors.toList());
+    }
+
+    @Test
+    public void projectKubernetesAccountRoleAllowsTheApisItsClientsCall() {
+        List<String> cloudControllerManager = Arrays.asList("listCapabilities", "listVirtualMachines", "listNetworks",
+                "listPublicIpAddresses", "associateIpAddress", "disassociateIpAddress", "listLoadBalancerRules",
+                "createLoadBalancerRule", "updateLoadBalancerRule", "deleteLoadBalancerRule", "assignToLoadBalancerRule",
+                "removeFromLoadBalancerRule", "listLoadBalancerRuleInstances", "listLBStickinessPolicies",
+                "createLBStickinessPolicy", "deleteLBStickinessPolicy", "listFirewallRules", "createFirewallRule",
+                "deleteFirewallRule", "listNetworkACLLists", "listNetworkACLs", "createNetworkACL", "updateNetworkACLItem",
+                "deleteNetworkACL", "queryAsyncJobResult");
+        List<String> clusterAutoscaler = Arrays.asList("listKubernetesClusters", "scaleKubernetesCluster", "queryAsyncJobResult");
+        List<String> allowed = allowedApiNames();
+        for (String api : cloudControllerManager) {
+            Assert.assertTrue("cloud controller manager API " + api, allowed.contains(api));
+        }
+        for (String api : clusterAutoscaler) {
+            Assert.assertTrue("cluster autoscaler API " + api, allowed.contains(api));
+        }
+    }
+
+    @Test
+    public void addMissingProjectKubernetesAccountRolePermissionsAddsTheCcmApisToAnOlderRole() {
+        Role role = mockProjectKubernetesAccountRole(KubernetesClusterService.PROJECT_KUBEADMIN_ACCOUNT_ROLE_NAME);
+        Mockito.when(role.getId()).thenReturn(1L);
+        Mockito.when(roleService.isEnabled()).thenReturn(true);
+        List<String> added = Arrays.asList("listCapabilities", "listVPCs", "listLBStickinessPolicies",
+                "createLBStickinessPolicy", "deleteLBStickinessPolicy", "listNetworkACLLists", "updateNetworkACLItem");
+        List<RolePermission> permissions = new ArrayList<>();
+        for (String api : allowedApiNames()) {
+            if (!added.contains(api)) {
+                permissions.add(mockRolePermission(api));
+            }
+        }
+        permissions.add(mockRolePermission("*"));
+        Mockito.when(roleService.findAllPermissionsBy(1L)).thenReturn(permissions);
+        Mockito.when(roleService.updateRolePermission(Mockito.eq(role), Mockito.anyList())).thenReturn(true);
+        Mockito.when(roleService.createRolePermission(Mockito.eq(role), Mockito.any(Rule.class),
+                Mockito.eq(RolePermissionEntity.Permission.ALLOW), Mockito.anyString()))
+                .thenAnswer(invocation -> mockRolePermission(invocation.getArgument(1, Rule.class).toString()));
+
+        kubernetesClusterManager.addMissingProjectKubernetesAccountRolePermissions(role);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<RolePermission>> order = ArgumentCaptor.forClass(List.class);
+        Mockito.verify(roleService).updateRolePermission(Mockito.eq(role), order.capture());
+        List<String> rules = order.getValue().stream().map(p -> p.getRule().toString()).collect(Collectors.toList());
+        int old = permissions.size() - 1;
+        Assert.assertEquals(old + added.size() + 1, rules.size());
+        Assert.assertEquals(new HashSet<>(added), new HashSet<>(rules.subList(old, old + added.size())));
+        Assert.assertEquals("*", rules.get(rules.size() - 1));
+    }
+
+    @Test
+    public void addMissingProjectKubernetesAccountRolePermissionsNothingMissing() {
+        Role role = mockProjectKubernetesAccountRole(KubernetesClusterService.PROJECT_KUBEADMIN_ACCOUNT_ROLE_NAME);
+        Mockito.when(role.getId()).thenReturn(1L);
+        Mockito.when(roleService.isEnabled()).thenReturn(true);
+        RolePermission denyAll = mockRolePermission("*");
+        List<RolePermission> permissions = new ArrayList<>();
+        for (Class<?> api : KubernetesClusterManagerImpl.PROJECT_KUBERNETES_ACCOUNT_ROLE_ALLOWED_APIS) {
+            permissions.add(mockRolePermission(BaseCmd.getCommandNameByClass(api)));
+        }
+        permissions.add(denyAll);
+        Mockito.when(roleService.findAllPermissionsBy(1L)).thenReturn(permissions);
+
+        kubernetesClusterManager.addMissingProjectKubernetesAccountRolePermissions(role);
+
+        Mockito.verify(roleService, Mockito.never()).createRolePermission(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
+        Mockito.verify(roleService, Mockito.never()).updateRolePermission(Mockito.any(), Mockito.anyList());
+    }
+
+    @Test
+    public void addMissingProjectKubernetesAccountRolePermissionsNoDenyAllRule() {
+        Role role = mockProjectKubernetesAccountRole(KubernetesClusterService.PROJECT_KUBEADMIN_ACCOUNT_ROLE_NAME);
+        Mockito.when(role.getId()).thenReturn(1L);
+        Mockito.when(roleService.isEnabled()).thenReturn(true);
+        RolePermission listClusters = mockRolePermission("LISTKUBERNETESCLUSTERS");
+        Mockito.when(roleService.findAllPermissionsBy(1L)).thenReturn(Collections.singletonList(listClusters));
+        Mockito.when(roleService.createRolePermission(Mockito.eq(role), Mockito.any(Rule.class),
+                Mockito.eq(RolePermissionEntity.Permission.ALLOW), Mockito.anyString()))
+                .thenAnswer(invocation -> mockRolePermission(invocation.getArgument(1, Rule.class).toString()));
+
+        kubernetesClusterManager.addMissingProjectKubernetesAccountRolePermissions(role);
+
+        Mockito.verify(roleService, Mockito.times(KubernetesClusterManagerImpl.PROJECT_KUBERNETES_ACCOUNT_ROLE_ALLOWED_APIS.size() - 1))
+                .createRolePermission(Mockito.eq(role), Mockito.any(Rule.class), Mockito.any(), Mockito.anyString());
+        Mockito.verify(roleService, Mockito.never()).updateRolePermission(Mockito.any(), Mockito.anyList());
+    }
+
+    @Test
+    public void addMissingProjectKubernetesAccountRolePermissionsSkipsRoleNotCreatedByCks() {
+        Role role = mockProjectKubernetesAccountRole("Role made by an admin");
+        Mockito.when(roleService.isEnabled()).thenReturn(true);
+
+        kubernetesClusterManager.addMissingProjectKubernetesAccountRolePermissions(role);
+
+        Mockito.verify(roleService, Mockito.never()).findAllPermissionsBy(Mockito.anyLong());
+    }
+
+    @Test
+    public void addMissingProjectKubernetesAccountRolePermissionsSkipsWhenRolesDisabled() {
+        Role role = Mockito.mock(Role.class);
+        Mockito.when(roleService.isEnabled()).thenReturn(false);
+
+        kubernetesClusterManager.addMissingProjectKubernetesAccountRolePermissions(role);
+
+        Mockito.verify(roleService, Mockito.never()).findAllPermissionsBy(Mockito.anyLong());
     }
 }
