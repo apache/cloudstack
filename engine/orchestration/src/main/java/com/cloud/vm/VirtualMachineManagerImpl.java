@@ -445,7 +445,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     @Inject
     BackupDao backupDao;
 
-    private SingleCache<List<Long>> vmIdsInProgressCache;
+    protected SingleCache<List<Long>> vmIdsInProgressCache;
 
     @Inject
     private SnapshotDataStoreDao snapshotDataStoreDao;
@@ -505,7 +505,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             Long.class, "systemvm.root.disk.size", "-1",
             "Size of root volume (in GB) of system VMs and virtual routers", true);
 
-    private boolean syncTransitioningVmPowerState;
+    protected boolean syncTransitioningVmPowerState;
 
     ScheduledExecutorService _executor = null;
 
@@ -4458,14 +4458,33 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         for (final Command cmd : cmds) {
             if (cmd instanceof PingRoutingCommand) {
                 final PingRoutingCommand ping = (PingRoutingCommand)cmd;
-                if (ping.getHostVmStateReport() != null) {
-                    _syncMgr.processHostVmStatePingReport(agentId, ping.getHostVmStateReport(), ping.getOutOfBand());
+                if (!isInstanceReportFailed(agentId, ping)) {
+                    final List<String> uncheckedInstanceNames = ObjectUtils.defaultIfNull(ping.getUncheckedInstanceNames(), Collections.emptyList());
+                    if (ping.getHostVmStateReport() != null) {
+                        _syncMgr.processHostVmStatePingReport(agentId, ping.getHostVmStateReport(), ping.getOutOfBand(), uncheckedInstanceNames);
+                    }
+                    scanStalledVMInTransitionStateOnUpHost(agentId, uncheckedInstanceNames);
                 }
-                scanStalledVMInTransitionStateOnUpHost(agentId);
                 processed = true;
             }
         }
         return processed;
+    }
+
+    /**
+     * Tells whether the host could not list its instances for this ping. A missing report means that only for
+     * KVM and LXC hosts; other resources send a null report on every ping.
+     */
+    protected boolean isInstanceReportFailed(final long hostId, final PingRoutingCommand ping) {
+        if (ping.getHostVmStateReport() != null) {
+            return false;
+        }
+        final HostVO host = _hostDao.findById(hostId);
+        if (host == null || (host.getHypervisorType() != HypervisorType.KVM && host.getHypervisorType() != HypervisorType.LXC)) {
+            return false;
+        }
+        logger.warn("{} sent no instance report; leaving its instances unchanged", host);
+        return true;
     }
 
     @Override
@@ -5725,8 +5744,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
      * it is assumed to be powered off, which is generally a safe assumption.</p>
      *
      * @param hostId the ID of the host to scan for stalled VMs in transition states.
+     * @param uncheckedInstanceNames instances the host could not check for this ping, which are left as they are.
      */
-    private void scanStalledVMInTransitionStateOnUpHost(final long hostId) {
+    private void scanStalledVMInTransitionStateOnUpHost(final long hostId, final Collection<String> uncheckedInstanceNames) {
         if (!syncTransitioningVmPowerState) {
             return;
         }
@@ -5735,7 +5755,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         }
         final long stallThresholdInMs = VmJobStateReportInterval.value() * 2;
         final long cutTime = new Date(DateUtil.currentGMTTime().getTime() - stallThresholdInMs).getTime();
-        final List<VMInstanceVO> hostTransitionVms = _vmDao.listByHostAndState(hostId, State.Starting, State.Stopping, State.Migrating);
+        final List<VMInstanceVO> hostTransitionVms = _vmDao.listByHostAndState(hostId, State.Starting, State.Stopping, State.Migrating)
+                .stream()
+                .filter(vm -> !uncheckedInstanceNames.contains(vm.getInstanceName()))
+                .collect(Collectors.toList());
 
         final List<VMInstanceVO> mostLikelyStoppedVMs = listStalledVMInTransitionStateOnUpHost(hostTransitionVms, cutTime);
         for (final VMInstanceVO vm : mostLikelyStoppedVMs) {

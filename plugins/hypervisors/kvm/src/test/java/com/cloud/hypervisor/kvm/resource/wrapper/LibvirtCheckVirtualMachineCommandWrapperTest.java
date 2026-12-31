@@ -36,6 +36,7 @@ import org.libvirt.LibvirtException;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.CheckVirtualMachineAnswer;
 import com.cloud.agent.api.CheckVirtualMachineCommand;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
@@ -187,5 +188,19 @@ public class LibvirtCheckVirtualMachineCommandWrapperTest {
 
         verify(libvirtComputingResource).getLibvirtUtilitiesHelper();
         verify(libvirtUtilitiesHelper).getConnectionByVmName(VM_NAME);
+    }
+
+    @Test
+    public void checkFailsWhenTheStateCannotBeRead() throws LibvirtException {
+        LibvirtException failure = mock(LibvirtException.class);
+        when(failure.getMessage()).thenReturn("libvirt did not answer");
+        when(libvirtComputingResource.getVmState(conn, VM_NAME)).thenThrow(failure);
+
+        Answer answer = wrapper.execute(command, libvirtComputingResource);
+
+        assertTrue(answer instanceof CheckVirtualMachineAnswer);
+        assertFalse(answer.getResult());
+        assertEquals("libvirt did not answer", answer.getDetails());
+        assertNull(((CheckVirtualMachineAnswer) answer).getState());
     }
 }

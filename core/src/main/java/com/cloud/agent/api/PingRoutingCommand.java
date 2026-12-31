@@ -19,6 +19,7 @@
 
 package com.cloud.agent.api;
 
+import java.util.List;
 import java.util.Map;
 
 import com.cloud.host.Host;
@@ -30,6 +31,10 @@ public class PingRoutingCommand extends PingCommand {
     boolean _gatewayAccessible = true;
     boolean _vnetAccessible = true;
     private Boolean hostHealthCheckResult;
+    /**
+     * Names of the instances the host could not check for this ping. Null from agents that do not send it.
+     */
+    private List<String> uncheckedInstanceNames;
 
     protected PingRoutingCommand() {
     }
@@ -65,5 +70,13 @@ public class PingRoutingCommand extends PingCommand {
 
     public void setHostHealthCheckResult(Boolean hostHealthCheckResult) {
         this.hostHealthCheckResult = hostHealthCheckResult;
+    }
+
+    public List<String> getUncheckedInstanceNames() {
+        return uncheckedInstanceNames;
+    }
+
+    public void setUncheckedInstanceNames(List<String> uncheckedInstanceNames) {
+        this.uncheckedInstanceNames = uncheckedInstanceNames;
     }
 }

@@ -16,6 +16,8 @@
 // under the License.
 package com.cloud.vm;
 
+import java.util.Collection;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -83,14 +85,50 @@ public class VirtualMachinePowerStateSyncImpl implements VirtualMachinePowerStat
     public void processHostVmStateReport(long hostId, Map<String, HostVmStateReportEntry> report) {
         logger.debug("Process host VM state report. host: {}", hostCache.get(hostId));
         Map<Long, VirtualMachine.PowerState> translatedInfo = convertVmStateReport(hostId, report);
-        processReport(hostId, translatedInfo, false);
+        processReport(hostId, translatedInfo, false, Collections.emptySet());
     }
 
     @Override
-    public void processHostVmStatePingReport(long hostId, Map<String, HostVmStateReportEntry> report, boolean force) {
+    public void processHostVmStatePingReport(long hostId, Map<String, HostVmStateReportEntry> report, boolean force,
+            Collection<String> uncheckedInstanceNames) {
         logger.debug("Process host VM state report from ping process. host: {}", hostCache.get(hostId));
-        Map<Long, VirtualMachine.PowerState> translatedInfo = convertVmStateReport(hostId, report);
-        processReport(hostId, translatedInfo, force);
+        Map<String, HostVmStateReportEntry> checkedReport = new HashMap<>(report);
+        Set<Long> uncheckedIds = excludeUncheckedInstances(hostId, checkedReport, uncheckedInstanceNames);
+
+        Map<Long, VirtualMachine.PowerState> translatedInfo = convertVmStateReport(hostId, checkedReport);
+        processReport(hostId, translatedInfo, force, uncheckedIds);
+    }
+
+    /**
+     * Removes the instances that the host could not check from its report, so that their power states are not updated,
+     * and restarts their graceful period. Names that CloudStack has no record of are kept in the report, so that an
+     * instance running unmanaged on the host is still reported as unknown.
+     *
+     * @return the IDs of the instances that could not be checked.
+     */
+    private Set<Long> excludeUncheckedInstances(long hostId, Map<String, HostVmStateReportEntry> report,
+            Collection<String> uncheckedInstanceNames) {
+        if (CollectionUtils.isEmpty(uncheckedInstanceNames)) {
+            return Collections.emptySet();
+        }
+        logger.debug("Host [id: {}] could not check instances {}; leaving them unchanged", hostId, uncheckedInstanceNames);
+        Map<String, Long> uncheckedNameIdMap = _instanceDao.getNameIdMapForVmInstanceNames(uncheckedInstanceNames);
+        report.keySet().removeAll(uncheckedNameIdMap.keySet());
+        Set<Long> uncheckedIds = new HashSet<>(uncheckedNameIdMap.values());
+        restartGracefulPeriod(hostId, uncheckedIds);
+        return uncheckedIds;
+    }
+
+    /**
+     * Only includes instances running on this host. A paused copy of an instance of another host says nothing about it, and
+     * the scan of stalled instances would take the reset for a recent report.
+     */
+    private void restartGracefulPeriod(long hostId, Set<Long> uncheckedIds) {
+        List<Long> runningIds = _instanceDao.findByHostInStates(hostId, VirtualMachine.State.Running).stream()
+                .map(VMInstanceVO::getId)
+                .filter(uncheckedIds::contains)
+                .collect(Collectors.toList());
+        _instanceDao.resetVmPowerStateTracking(runningIds);
     }
 
     protected void updateAndPublishVmPowerStates(long hostId, Map<Long, VirtualMachine.PowerState> instancePowerStates,
@@ -145,11 +183,21 @@ public class VirtualMachinePowerStateSyncImpl implements VirtualMachinePowerStat
         return currentTime.getTime() - lastStateChange.getTime() < milliSecondsGracefulPeriod;
     }
 
-    private void processMissingVmReport(long hostId, Set<Long> vmIds, boolean force) {
+    /**
+     * Looks for instances that should be on the host, but that it did not report, and marks them as missing after the
+     * graceful period. Instances that the host could not check are skipped.
+     *
+     * @param reportedIds instances in the report of the host.
+     * @param uncheckedIds instances that the host could not check.
+     * @param force whether to skip the graceful period since the last report. The one since the last state change still applies.
+     */
+    private void processMissingVmReport(long hostId, Set<Long> reportedIds, Set<Long> uncheckedIds, boolean force) {
+        Set<Long> excludedIds = new HashSet<>(reportedIds);
+        excludedIds.addAll(uncheckedIds);
         // any state outdates should be checked against the time before this list was retrieved
         Date startTime = DateUtil.currentGMTTime();
         // for all running/stopping VMs, we provide monitoring of missing report
-        List<VMInstanceVO> vmsThatAreMissingReport = _instanceDao.findByHostInStatesExcluding(hostId, vmIds,
+        List<VMInstanceVO> vmsThatAreMissingReport = _instanceDao.findByHostInStatesExcluding(hostId, excludedIds,
                 VirtualMachine.State.Running, VirtualMachine.State.Stopping, VirtualMachine.State.Starting);
         // here we need to be wary of out of band migration as opposed to other, more unexpected state changes
         if (vmsThatAreMissingReport.isEmpty()) {
@@ -202,7 +250,8 @@ public class VirtualMachinePowerStateSyncImpl implements VirtualMachinePowerStat
         updateAndPublishVmPowerStates(hostId, instancePowerStates, startTime);
     }
 
-    private void processReport(long hostId, Map<Long, VirtualMachine.PowerState> translatedInfo, boolean force) {
+    private void processReport(long hostId, Map<Long, VirtualMachine.PowerState> translatedInfo, boolean force,
+            Set<Long> uncheckedIds) {
         logger.debug("Process VM state report. {}, number of records in report: {}. VMs: [{}]",
                 () -> hostCache.get(hostId),
                 translatedInfo::size,
@@ -210,7 +259,7 @@ public class VirtualMachinePowerStateSyncImpl implements VirtualMachinePowerStat
                         .collect(Collectors.joining(", ")) + "]");
         updateAndPublishVmPowerStates(hostId, translatedInfo, DateUtil.currentGMTTime());
 
-        processMissingVmReport(hostId, translatedInfo.keySet(), force);
+        processMissingVmReport(hostId, translatedInfo.keySet(), uncheckedIds, force);
 
         logger.debug("Done with process of VM state report. host: {}", () -> hostCache.get(hostId));
     }
