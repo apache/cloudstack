@@ -83,6 +83,7 @@ import com.cloud.kubernetes.cluster.KubernetesClusterNodeGroupVO;
 import com.cloud.kubernetes.cluster.KubernetesClusterService;
 import com.cloud.kubernetes.cluster.KubernetesClusterVO;
 import com.cloud.kubernetes.cluster.utils.KubernetesClusterNodeGroupUtil;
+import com.cloud.kubernetes.cluster.utils.KubernetesClusterUtil;
 import com.cloud.network.IpAddress;
 import com.cloud.network.Network;
 import com.cloud.network.dao.LoadBalancerDao;
@@ -984,8 +985,27 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
             updatedCluster.setMaxSize(maxSize);
             kubernetesClusterDao.persist(updatedCluster);
             // Prevent null attributes set by the createForUpdate method
-            return kubernetesClusterDao.findById(kubernetesCluster.getId());
+            KubernetesClusterVO cluster = kubernetesClusterDao.findById(kubernetesCluster.getId());
+            if (cluster != null) {
+                syncClusterServiceOfferingWithNodeOfferings(cluster);
+            }
+            return cluster;
         });
+    }
+
+    /**
+     * Once every node type that has nodes is on the same offering, it becomes the offering of the cluster. Otherwise the offering of
+     * the cluster stays as it is, as node types without an offering of their own still use it.
+     */
+    protected void syncClusterServiceOfferingWithNodeOfferings(KubernetesClusterVO cluster) {
+        Long commonOfferingId = KubernetesClusterUtil.getCommonNodeServiceOfferingId(cluster);
+        if (commonOfferingId == null || commonOfferingId.equals(cluster.getServiceOfferingId())) {
+            return;
+        }
+        logger.debug("Changing the service offering ID of Kubernetes cluster {} from {} to {}, the offering of all its nodes",
+                cluster, cluster.getServiceOfferingId(), commonOfferingId);
+        cluster.setServiceOfferingId(commonOfferingId);
+        kubernetesClusterDao.update(cluster.getId(), cluster);
     }
 
     private KubernetesClusterVO updateKubernetesClusterEntry(final Boolean autoscaleEnabled, final Long minSize, final Long maxSize) throws CloudRuntimeException {
@@ -1095,12 +1115,12 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
         }
         KubernetesClusterVO previousCluster = kubernetesClusterDao.findById(kubernetesCluster.getId());
         try {
-            updateKubernetesClusterEntry(enable, enable ? minSize : null, enable ? maxSize : null);
+            kubernetesCluster = updateKubernetesClusterEntry(enable, enable ? minSize : null, enable ? maxSize : null);
             updateDefaultNodeGroupAutoscaling(enable, enable ? minSize : null, enable ? maxSize : null);
             try {
                 applyClusterAutoscaler();
             } catch (CloudRuntimeException e) {
-                updateKubernetesClusterEntry(previousCluster.getAutoscalingEnabled(), previousCluster.getMinSize(), previousCluster.getMaxSize());
+                kubernetesCluster = updateKubernetesClusterEntry(previousCluster.getAutoscalingEnabled(), previousCluster.getMinSize(), previousCluster.getMaxSize());
                 updateDefaultNodeGroupAutoscaling(previousCluster.getAutoscalingEnabled(), previousCluster.getMinSize(), previousCluster.getMaxSize());
                 throw e;
             }

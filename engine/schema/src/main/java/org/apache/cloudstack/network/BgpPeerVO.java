@@ -27,6 +27,7 @@ import javax.persistence.GenerationType;
 import javax.persistence.Id;
 import javax.persistence.Table;
 
+import com.cloud.utils.db.Encrypt;
 import com.cloud.utils.db.GenericDao;
 import org.apache.cloudstack.utils.reflectiontostringbuilderutils.ReflectionToStringBuilderUtils;
 
@@ -54,6 +55,7 @@ public class BgpPeerVO implements BgpPeer {
     @Column(name = "as_number")
     private Long asNumber;
 
+    @Encrypt
     @Column(name = "password")
     private String password;
 

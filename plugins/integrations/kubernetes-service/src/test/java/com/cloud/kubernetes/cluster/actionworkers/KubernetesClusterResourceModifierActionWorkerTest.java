@@ -37,17 +37,24 @@ import com.cloud.network.IpAddress;
 import com.cloud.network.Network;
 import com.cloud.offerings.NetworkOfferingVO;
 import com.cloud.offerings.dao.NetworkOfferingDao;
+import com.cloud.utils.db.Transaction;
+import com.cloud.utils.db.TransactionCallback;
+
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InOrder;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
+
 import java.util.HashMap;
 import java.util.List;
+
+import static com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClusterNodeType.WORKER;
 
 @RunWith(MockitoJUnitRunner.class)
 public class KubernetesClusterResourceModifierActionWorkerTest {
@@ -191,6 +198,23 @@ public class KubernetesClusterResourceModifierActionWorkerTest {
     }
 
     @Test
+    public void testAutoscaleClusterUsesUpdatedCluster() {
+        KubernetesClusterVO previousCluster = Mockito.mock(KubernetesClusterVO.class);
+        KubernetesClusterVO updatedCluster = Mockito.mock(KubernetesClusterVO.class);
+        Mockito.when(kubernetesClusterMock.getState()).thenReturn(KubernetesCluster.State.Scaling);
+        Mockito.when(kubernetesClusterDaoMock.findById(Mockito.anyLong())).thenReturn(previousCluster);
+        kubernetesClusterResourceModifierActionWorker.kubernetesClusterNodeGroupDao = Mockito.mock(KubernetesClusterNodeGroupDao.class);
+        KubernetesClusterResourceModifierActionWorker worker = Mockito.spy(kubernetesClusterResourceModifierActionWorker);
+        Mockito.doReturn(updatedCluster).when(worker).updateKubernetesClusterEntry(null, null, null, null, true, 1L, 3L, null, false, false);
+        Mockito.doNothing().when(worker).applyClusterAutoscaler();
+        Mockito.doNothing().when(worker).updateLoginUserDetails(null);
+
+        Assert.assertTrue(worker.autoscaleCluster(true, 1L, 3L));
+        // The next steps of the scaling must not write the previous autoscaling settings back
+        Assert.assertSame(updatedCluster, worker.kubernetesCluster);
+    }
+
+    @Test
     public void testGetClusterAutoscalerNodeGroupSpecs() {
         Mockito.when(kubernetesClusterMock.getUuid()).thenReturn("cluster-uuid");
         mockNodeGroups(mockNodeGroup("default-uuid", true, true, 1), mockNodeGroup("db-uuid", false, false, 1),
@@ -298,5 +322,63 @@ public class KubernetesClusterResourceModifierActionWorkerTest {
 
         Mockito.verify(worker).createVpcTierAclRules(networkMock);
         Mockito.verify(worker, Mockito.never()).createFirewallRules(Mockito.any(), Mockito.anyList(), Mockito.anyBoolean());
+    }
+
+    private KubernetesClusterVO createClusterWithNodeOfferings(long clusterOfferingId, Long controlOfferingId, Long workerOfferingId) {
+        KubernetesClusterVO cluster = new KubernetesClusterVO();
+        cluster.setServiceOfferingId(clusterOfferingId);
+        cluster.setControlNodeCount(1);
+        cluster.setNodeCount(2);
+        cluster.setControlNodeServiceOfferingId(controlOfferingId);
+        cluster.setWorkerNodeServiceOfferingId(workerOfferingId);
+        return cluster;
+    }
+
+    @Test
+    public void syncClusterServiceOfferingWithNodeOfferingsSetsCommonOffering() {
+        KubernetesClusterVO cluster = createClusterWithNodeOfferings(1L, 2L, 2L);
+        kubernetesClusterResourceModifierActionWorker.syncClusterServiceOfferingWithNodeOfferings(cluster);
+        Assert.assertEquals(Long.valueOf(2L), cluster.getServiceOfferingId());
+        Mockito.verify(kubernetesClusterDaoMock).update(cluster.getId(), cluster);
+    }
+
+    @Test
+    public void syncClusterServiceOfferingWithNodeOfferingsKeepsOfferingWhenNodeOfferingsDiffer() {
+        KubernetesClusterVO cluster = createClusterWithNodeOfferings(1L, 2L, 3L);
+        kubernetesClusterResourceModifierActionWorker.syncClusterServiceOfferingWithNodeOfferings(cluster);
+        Assert.assertEquals(Long.valueOf(1L), cluster.getServiceOfferingId());
+        Mockito.verify(kubernetesClusterDaoMock, Mockito.never()).update(Mockito.anyLong(), Mockito.any());
+    }
+
+    @Test
+    public void syncClusterServiceOfferingWithNodeOfferingsKeepsOfferingWhenAlreadyInSync() {
+        KubernetesClusterVO cluster = createClusterWithNodeOfferings(2L, null, 2L);
+        kubernetesClusterResourceModifierActionWorker.syncClusterServiceOfferingWithNodeOfferings(cluster);
+        Assert.assertEquals(Long.valueOf(2L), cluster.getServiceOfferingId());
+        Mockito.verify(kubernetesClusterDaoMock, Mockito.never()).update(Mockito.anyLong(), Mockito.any());
+    }
+
+    @Test
+    public void updateKubernetesClusterEntrySyncsClusterServiceOfferingAfterNodeOfferingScale() {
+        KubernetesClusterVO forUpdate = new KubernetesClusterVO();
+        KubernetesClusterVO stored = createClusterWithNodeOfferings(1L, 2L, null);
+        Mockito.when(kubernetesClusterDaoMock.createForUpdate(Mockito.anyLong())).thenReturn(forUpdate);
+        Mockito.when(kubernetesClusterDaoMock.persist(forUpdate)).thenAnswer(invocation -> {
+            stored.setWorkerNodeServiceOfferingId(forUpdate.getWorkerNodeServiceOfferingId());
+            return forUpdate;
+        });
+        Mockito.when(kubernetesClusterDaoMock.findById(Mockito.anyLong())).thenReturn(stored);
+        try (MockedStatic<Transaction> transactionMock = Mockito.mockStatic(Transaction.class)) {
+            transactionMock.when(() -> Transaction.execute(Mockito.any(TransactionCallback.class))).thenAnswer(invocation ->
+                    ((TransactionCallback<?>) invocation.getArgument(0)).doInTransaction(null));
+            KubernetesClusterVO result = kubernetesClusterResourceModifierActionWorker.updateKubernetesClusterEntry(null, null, null,
+                    2L, false, null, null, WORKER, true, false);
+            Assert.assertSame(stored, result);
+        }
+        Assert.assertEquals(Long.valueOf(2L), forUpdate.getWorkerNodeServiceOfferingId());
+        Assert.assertNull(forUpdate.getServiceOfferingId());
+        Assert.assertEquals(Long.valueOf(2L), stored.getServiceOfferingId());
+        Mockito.verify(kubernetesClusterDaoMock).persist(forUpdate);
+        Mockito.verify(kubernetesClusterDaoMock).update(stored.getId(), stored);
     }
 }

@@ -90,6 +90,8 @@ import static com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClu
 
 public class KubernetesClusterStartWorker extends KubernetesClusterResourceModifierActionWorker {
 
+    private static final String MIN_KUBERNETES_VERSION_KUBEADM_V1BETA4 = "1.31.0";
+
     private KubernetesSupportedVersion kubernetesClusterVersion;
 
     public KubernetesClusterStartWorker(final KubernetesCluster kubernetesCluster, final KubernetesClusterManagerImpl clusterManager) {
@@ -166,6 +168,23 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         return haSupported;
     }
 
+    protected static String getKubeadmApiVersion(String kubernetesVersion) {
+        if (KubernetesVersionManagerImpl.compareSemanticVersions(kubernetesVersion, MIN_KUBERNETES_VERSION_KUBEADM_V1BETA4) >= 0) {
+            return "kubeadm.k8s.io/v1beta4";
+        }
+        return "kubeadm.k8s.io/v1beta3";
+    }
+
+    /**
+     * Fills in the kubeadm config used to init a cluster with external etcd nodes. kubeadm init takes no
+     * --kubernetes-version with --config, and without a kubernetesVersion it looks up the latest patch release online
+     * instead of using the images of the cluster's Kubernetes version.
+     */
+    protected static String fillKubeadmConfig(String config, String kubernetesVersion) {
+        return config.replace("{{ k8s.kubeadm.api.version }}", getKubeadmApiVersion(kubernetesVersion))
+                .replace("{{ k8s.kubernetes.version }}", "v" + kubernetesVersion);
+    }
+
     private Pair<String, String> getKubernetesControlNodeConfig(final String controlNodeIp, final String serverIp,
             final List<Network.IpAddresses> etcdIps, final String hostName, final boolean haSupported,
             final boolean ejectIso, final boolean externalCni, final boolean setupCsi) throws IOException {
@@ -187,6 +206,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         final String k8sCertificate = "{{ k8s_control.certificate_key }}";
         final String externalCniPlugin = "{{ k8s.external.cni.plugin }}";
         final String setupCsiDriver = "{{ k8s.setup.csi.driver }}";
+        final String k8sVersionKey = "{{ k8s.version }}";
 
         final List<String> addresses = new ArrayList<>();
         addresses.add(controlNodeIp);
@@ -231,6 +251,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         initArgs += String.format("--apiserver-cert-extra-sans=%s", serverIp);
         initArgs += String.format(" --kubernetes-version=%s", getKubernetesClusterVersion().getSemanticVersion());
         k8sControlNodeConfig = k8sControlNodeConfig.replace(clusterInitArgsKey, initArgs);
+        k8sControlNodeConfig = k8sControlNodeConfig.replace(k8sVersionKey, getKubernetesClusterVersion().getSemanticVersion());
         k8sControlNodeConfig = k8sControlNodeConfig.replace(ejectIsoKey, String.valueOf(ejectIso));
         k8sControlNodeConfig = k8sControlNodeConfig.replace(etcdEndpointList, endpointList);
         k8sControlNodeConfig = k8sControlNodeConfig.replace(k8sServerIp, serverIp);
@@ -239,6 +260,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         k8sControlNodeConfig = k8sControlNodeConfig.replace(k8sCertificate, KubernetesClusterUtil.generateClusterHACertificateKey(kubernetesCluster));
         k8sControlNodeConfig = k8sControlNodeConfig.replace(externalCniPlugin, String.valueOf(externalCni));
         k8sControlNodeConfig = k8sControlNodeConfig.replace(setupCsiDriver, String.valueOf(setupCsi));
+        k8sControlNodeConfig = fillKubeadmConfig(k8sControlNodeConfig, getKubernetesClusterVersion().getSemanticVersion());
 
         k8sControlNodeConfig = updateKubeConfigWithRegistryDetails(k8sControlNodeConfig);
 
@@ -336,6 +358,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         final String ejectIsoKey = "{{ k8s.eject.iso }}";
         final String installWaitTime = "{{ k8s.install.wait.time }}";
         final String installReattemptsCount = "{{ k8s.install.reattempts.count }}";
+        final String k8sVersionKey = "{{ k8s.version }}";
 
         final Long waitTime = KubernetesClusterService.KubernetesControlNodeInstallAttemptWait.value();
         final Long reattempts = KubernetesClusterService.KubernetesControlNodeInstallReattempts.value();
@@ -354,6 +377,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         k8sControlNodeConfig = k8sControlNodeConfig.replace(joinIpKey, joinIp);
         k8sControlNodeConfig = k8sControlNodeConfig.replace(clusterTokenKey, KubernetesClusterUtil.generateClusterToken(kubernetesCluster));
         k8sControlNodeConfig = k8sControlNodeConfig.replace(clusterHACertificateKey, KubernetesClusterUtil.generateClusterHACertificateKey(kubernetesCluster));
+        k8sControlNodeConfig = k8sControlNodeConfig.replace(k8sVersionKey, getKubernetesClusterVersion().getSemanticVersion());
         k8sControlNodeConfig = k8sControlNodeConfig.replace(ejectIsoKey, String.valueOf(ejectIso));
         k8sControlNodeConfig = updateKubeConfigWithRegistryDetails(k8sControlNodeConfig);
 

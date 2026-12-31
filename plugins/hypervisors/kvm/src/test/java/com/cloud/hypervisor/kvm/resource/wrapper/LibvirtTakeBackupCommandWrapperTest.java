@@ -124,6 +124,23 @@ public class LibvirtTakeBackupCommandWrapperTest {
         Assert.assertFalse(runAndCaptureArgv().contains("--quiesce-timeout"));
     }
 
+    @Test
+    public void executePassesCommandWaitAsScriptTimeout() {
+        List<String> argv = runAndCaptureArgv();
+
+        Assert.assertEquals("60", argv.get(argv.indexOf("--timeout") + 1));
+    }
+
+    @Test
+    public void executePassesAgentTimeoutWhenCommandHasNoWait() {
+        command.setWait(0);
+        when(libvirtComputingResource.getCmdsTimeout()).thenReturn(7200 * 1000);
+
+        List<String> argv = runAndCaptureArgv();
+
+        Assert.assertEquals("7200", argv.get(argv.indexOf("--timeout") + 1));
+    }
+
     private void runFailing(Pair<Integer, String> result, boolean expectJobAbort) {
         try (MockedStatic<Script> scriptMock = mockStatic(Script.class)) {
             scriptMock.when(() -> Script.executePipedCommands(anyList(), anyLong())).thenReturn(result);

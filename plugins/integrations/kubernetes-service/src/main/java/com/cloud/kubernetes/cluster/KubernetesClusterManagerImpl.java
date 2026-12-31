@@ -33,6 +33,7 @@ import java.util.Date;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -61,6 +62,7 @@ import org.apache.cloudstack.acl.RoleService;
 import org.apache.cloudstack.acl.RoleType;
 import org.apache.cloudstack.acl.Rule;
 import org.apache.cloudstack.acl.SecurityChecker;
+import org.apache.cloudstack.affinity.AffinityGroupService;
 import org.apache.cloudstack.affinity.AffinityGroupVO;
 import org.apache.cloudstack.affinity.AffinityProcessorBase;
 import org.apache.cloudstack.affinity.dao.AffinityGroupDao;
@@ -332,6 +334,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     protected StateMachine2<KubernetesCluster.State, KubernetesCluster.Event, KubernetesCluster> _stateMachine = KubernetesCluster.State.getStateMachine();
 
     protected final static List<String> CLUSTER_NODES_TYPES_LIST = Arrays.asList(WORKER.name(), CONTROL.name(), ETCD.name());
+    private static final Set<VirtualMachine.State> GONE_VM_STATES = EnumSet.of(VirtualMachine.State.Destroyed,
+            VirtualMachine.State.Expunging, VirtualMachine.State.Error);
 
     /**
      * Locks of a Kubernetes cluster: the node groups lock serializes the start and completion of the operations on
@@ -391,6 +395,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     protected AffinityGroupDao affinityGroupDao;
     @Inject
     protected AffinityGroupVMMapDao affinityGroupVMMapDao;
+    @Inject
+    protected AffinityGroupService affinityGroupService;
     @Inject
     protected ServiceOfferingDao serviceOfferingDao;
     @Inject
@@ -1371,6 +1377,75 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
     }
 
+    protected String getDefaultAntiAffinityGroupName(KubernetesCluster kubernetesCluster, String nodeType) {
+        return String.format("cks-%s-%s", kubernetesCluster.getUuid(), nodeType.toLowerCase());
+    }
+
+    protected Map<String, List<Long>> addDefaultAntiAffinityGroups(KubernetesClusterVO kubernetesCluster, Account owner,
+            Map<String, Long> nodeTypeCount, Map<String, List<Long>> affinityGroupNodeTypeMap) {
+        Map<String, List<Long>> result = MapUtils.isEmpty(affinityGroupNodeTypeMap) ? new HashMap<>() : new HashMap<>(affinityGroupNodeTypeMap);
+        if (!KubernetesClusterDefaultAntiAffinityEnabled.valueIn(owner.getId())) {
+            return result;
+        }
+        if (!affinityGroupService.isAffinityGroupProcessorAvailable(AffinityProcessorBase.AFFINITY_TYPE_NON_STRICT_HOST_ANTI)) {
+            logger.warn("Not adding default anti-affinity groups for Kubernetes cluster {}: affinity group type '{}' is not available",
+                    kubernetesCluster, AffinityProcessorBase.AFFINITY_TYPE_NON_STRICT_HOST_ANTI);
+            return result;
+        }
+        for (String nodeType : CLUSTER_NODES_TYPES_LIST) {
+            if (nodeTypeCount.getOrDefault(nodeType, 0L) < getMinNodesForDefaultAntiAffinityGroup(nodeType)
+                    || CollectionUtils.isNotEmpty(result.get(nodeType))) {
+                continue;
+            }
+            AffinityGroupVO group = affinityGroupDao.persist(new AffinityGroupVO(getDefaultAntiAffinityGroupName(kubernetesCluster, nodeType),
+                    AffinityProcessorBase.AFFINITY_TYPE_NON_STRICT_HOST_ANTI,
+                    String.format("Spreads %s nodes of Kubernetes cluster %s across hosts", nodeType.toLowerCase(), kubernetesCluster.getName()),
+                    owner.getDomainId(), owner.getId(), ControlledEntity.ACLType.Account));
+            result.put(nodeType, List.of(group.getId()));
+        }
+        return result;
+    }
+
+    /**
+     * The node count from which a node type gets a default anti-affinity group: one for workers, two for the other
+     * types. Only worker nodes can be scaled later, so a single control or etcd node has nothing to spread from.
+     */
+    private long getMinNodesForDefaultAntiAffinityGroup(String nodeType) {
+        return WORKER.name().equals(nodeType) ? 1 : 2;
+    }
+
+    private boolean isVmLive(long vmId) {
+        VMInstanceVO vm = vmInstanceDao.findById(vmId);
+        return vm != null && !GONE_VM_STATES.contains(vm.getState());
+    }
+
+    public void deleteDefaultAntiAffinityGroups(KubernetesCluster kubernetesCluster) {
+        String[] names = CLUSTER_NODES_TYPES_LIST.stream()
+                .map(nodeType -> getDefaultAntiAffinityGroupName(kubernetesCluster, nodeType)).toArray(String[]::new);
+        List<AffinityGroupVO> groups;
+        try {
+            groups = affinityGroupDao.findByAccountAndNames(kubernetesCluster.getAccountId(), names);
+        } catch (Exception e) {
+            logger.warn("Failed to look up the default affinity groups of Kubernetes cluster {}", kubernetesCluster, e);
+            return;
+        }
+        for (AffinityGroupVO group : groups) {
+            try {
+                if (!AffinityProcessorBase.AFFINITY_TYPE_NON_STRICT_HOST_ANTI.equals(group.getType())) {
+                    continue;
+                }
+                if (CollectionUtils.isNotEmpty(kubernetesClusterAffinityGroupMapDao.listByAffinityGroupId(group.getId())) ||
+                        affinityGroupVMMapDao.listVmIdsByAffinityGroup(group.getId()).stream().anyMatch(this::isVmLive)) {
+                    logger.info("Keeping affinity group {} of Kubernetes cluster {}: it is still in use", group, kubernetesCluster);
+                    continue;
+                }
+                affinityGroupService.deleteAffinityGroup(group.getId(), null, null, null, null);
+            } catch (Exception e) {
+                logger.warn("Failed to delete affinity group {} of Kubernetes cluster {}", group, kubernetesCluster, e);
+            }
+        }
+    }
+
     private void addKubernetesClusterDetails(final KubernetesCluster kubernetesCluster, final Network network, final CreateKubernetesClusterCmd cmd) {
         final String externalLoadBalancerIpAddress = cmd.getExternalLoadBalancerIpAddress();
         final String dockerRegistryUserName = cmd.getDockerRegistryUserName();
@@ -1926,7 +2001,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                 newCluster.setCsiEnabled(cmd.getEnableCsi());
                 kubernetesClusterDao.persist(newCluster);
                 createDefaultNodeGroup(newCluster, defaultNodeGroupLabels, defaultNodeGroupTaints, clusterSize);
-                persistAffinityGroupMappings(newCluster.getId(), affinityGroupNodeTypeMap);
+                persistAffinityGroupMappings(newCluster.getId(),
+                        addDefaultAntiAffinityGroups(newCluster, owner, nodeTypeCount, affinityGroupNodeTypeMap));
                 addKubernetesClusterDetails(newCluster, defaultNetwork, cmd);
                 return newCluster;
             }
@@ -2320,7 +2396,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
 
     public static boolean checkIfVmsAssociatedWithBackupOffering(List<VMInstanceVO> vms) {
         for(VMInstanceVO vm : vms) {
-            if (Objects.nonNull(vm.getBackupOfferingId())) {
+            if (vm != null && Objects.nonNull(vm.getBackupOfferingId())) {
                return true;
             }
         }
@@ -2706,7 +2782,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         KubernetesClusterVO kubernetesCluster = validateCluster(cmd.getClusterId());
         long networkId = kubernetesCluster.getNetworkId();
         NetworkVO networkVO = networkDao.findById(networkId);
-        List<Long> validNodeIds = validateNodes(cmd.getNodeIds(), networkId, networkVO.getName(), kubernetesCluster, false);
+        List<Long> validNodeIds = validateNodes(cmd.getNodeIds(), networkId, networkVO.getName(), false);
         if (validNodeIds.isEmpty()) {
             throw new CloudRuntimeException("No valid nodes found to be added to the Kubernetes cluster");
         }
@@ -2726,7 +2802,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             logAndThrow(Level.ERROR, "Kubernetes Service plugin is disabled");
         }
         KubernetesClusterVO kubernetesCluster = validateCluster(cmd.getClusterId());
-        List<Long> validNodeIds = validateNodes(cmd.getNodeIds(), null, null, kubernetesCluster, true);
+        List<Long> validNodeIds = validateNodes(cmd.getNodeIds(), null, null, true);
         if (validNodeIds.isEmpty()) {
             throw new CloudRuntimeException("No valid nodes found to be removed from the Kubernetes cluster");
         }
@@ -2749,10 +2825,10 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         return kubernetesCluster;
     }
 
-    private List<Long> validateNodes(List<Long> nodeIds, Long networkId, String networkName, KubernetesCluster cluster,  boolean removeNodes) {
+    protected List<Long> validateNodes(List<Long> nodeIds, Long networkId, String networkName, boolean removeNodes) {
         Account caller = CallContext.current().getCallingAccount();
-        List<Long> validNodeIds = new ArrayList<>(nodeIds);
-        for (Long id : nodeIds) {
+        List<Long> validNodeIds = new ArrayList<>(new LinkedHashSet<>(nodeIds));
+        for (Long id : new ArrayList<>(validNodeIds)) {
             VMInstanceVO node = vmInstanceDao.findById(id);
             if (Objects.isNull(node)) {
                 logger.error(String.format("Failed to find node (physical or virtual machine) with ID: %s", id));
@@ -2774,10 +2850,13 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                     logger.error(String.format("Node: %s does not have its default NIC in the kubernetes cluster network: %s", node.getId(), networkName));
                     validNodeIds.remove(id);
                 }
-                List<KubernetesClusterVmMapVO> clusterVmMapVO = kubernetesClusterVmMapDao.listByClusterIdAndVmIdsIn(cluster.getId(), Collections.singletonList(id));
-                if (Objects.nonNull(clusterVmMapVO) && !clusterVmMapVO.isEmpty()) {
-                    logger.warn(String.format("Node: %s is already part of the cluster %s", node.getId(), cluster.getName()));
-                    validNodeIds.remove(id);
+                for (KubernetesClusterVmMapVO clusterVmMapVO : kubernetesClusterVmMapDao.listByVmId(id)) {
+                    KubernetesClusterVO mappedCluster = kubernetesClusterDao.findById(clusterVmMapVO.getClusterId());
+                    if (Objects.nonNull(mappedCluster)) {
+                        logger.warn(String.format("Node: %s is already part of the Kubernetes cluster %s", node.getId(), mappedCluster.getUuid()));
+                        validNodeIds.remove(id);
+                        break;
+                    }
                 }
             }
         }
@@ -4598,7 +4677,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             KubernetesWorkerNodeInstallAttemptWait,
             KubernetesWorkerNodeInstallReattempts,
             KubernetesEtcdNodeStartPort,
-            KubernetesClusterAutoscalerImage
+            KubernetesClusterAutoscalerImage,
+            KubernetesClusterDefaultAntiAffinityEnabled
         };
     }
 }
