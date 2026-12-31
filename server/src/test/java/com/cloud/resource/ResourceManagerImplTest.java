@@ -627,7 +627,7 @@ public class ResourceManagerImplTest {
     }
 
     @Test
-    public void testMigrateAwayFailedAlreadyInErrorInPrepareForMaintenanceDoesNotRepeatErrorEvent() throws NoTransitionException {
+    public void testMigrateAwayFailedAlreadyInErrorInPrepareForMaintenanceDoesNotRepeatErrorEvent() {
         when(host.getResourceState()).thenReturn(ResourceState.ErrorInPrepareForMaintenance);
         Assert.assertTrue(resourceManager.migrateAwayFailed(hostId, vm1Id));
         actionEventUtilsMocked.verify(() -> ActionEventUtils.onCompletedActionEvent(
@@ -636,7 +636,7 @@ public class ResourceManagerImplTest {
     }
 
     @Test
-    public void testMigrateAwayFailedWithFailedStateUpdateDoesNotEmitErrorEvent() throws NoTransitionException {
+    public void testMigrateAwayFailedWithFailedStateUpdateDoesNotEmitErrorEvent() {
         when(host.getResourceState()).thenReturn(ResourceState.PrepareForMaintenance);
         when(hostDao.updateResourceState(any(), any(), any(), any())).thenReturn(false);
         Assert.assertFalse(resourceManager.migrateAwayFailed(hostId, vm1Id));
