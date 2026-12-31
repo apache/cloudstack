@@ -98,7 +98,8 @@ echo "==> Starting management server (log: $LOGDIR/management-server.out, prefix
 cd "$LOGDIR"
 : > "$LOGDIR/management-server.out"
 tail -n +1 -F "$LOGDIR/management-server.out" 2>/dev/null | sed -u 's/^/[ms] /' &
-java ${JAVA_OPTS:--Xmx2G} -Djava.awt.headless=true -Djava.security.egd=file:/dev/urandom \
+# Without the log4j option, classes loaded early log only errors.
+java -Dlog4j2.configurationFile=/etc/cloudstack/management/log4j-cloud.xml ${JAVA_OPTS:--Xmx2G} -Djava.awt.headless=true -Djava.security.egd=file:/dev/urandom \
      --add-opens=java.base/java.lang=ALL-UNNAMED --add-exports=java.base/sun.security.x509=ALL-UNNAMED \
      --add-opens=java.base/jdk.internal.reflect=ALL-UNNAMED \
      -cp "/etc/cloudstack/management:$JAR:$A/client/target/lib/*:$A/client/target/utilities" \

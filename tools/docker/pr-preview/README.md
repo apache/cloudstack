@@ -71,7 +71,8 @@ bound to `127.0.0.1` only, because 8096 needs no login.
 
 Startup ends with `==> Ready` in `logs`. Management server output is
 prefixed `[ms]`; inside the container it is
-`/var/log/cloudstack/management/management-server.out`.
+`/var/log/cloudstack/management/management-server.out`. The same folder has
+the full log in `vmops.log` and the API requests in `api.log`.
 
 ### Options
 
@@ -188,8 +189,8 @@ swappable with `UI_FROM`:
 - **`build`**: fetch `ui/` at the commit from `codeload.github.com` and run
   `npm install && npm run build` in a throwaway `node:16` container, the
   same steps as `ui.yml`. `node_modules` is shared between PRs with the same
-  `package-lock.json`, which skips `npm install` and keeps webpack's build
-  cache warm.
+  `package-lock.json`, which skips `npm install`. Webpack's build cache is
+  not kept, as it can mix up files of different PRs.
 - **`artifact`**: download an artifact named `ui-dist` (override with
   `UI_ARTIFACT`) from the `ui.yml` run for the commit, containing the
   contents of `ui/dist`. See [CI artifacts](#ci-artifacts).

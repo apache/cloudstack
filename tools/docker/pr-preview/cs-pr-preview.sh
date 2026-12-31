@@ -190,11 +190,17 @@ pick_port() {
     echo "$p"
 }
 
+# Small downloads sometimes stall, so give up early and try again.
+small_get() { curl -fsSL --connect-timeout 10 --max-time 30 --retry 5 --retry-connrefused "$@"; }
+
+# GNU tar needs --wildcards to match patterns when extracting; bsdtar (macOS) always does and rejects it.
+tar_wildcards() { ! tar --version 2>/dev/null | grep GNU >/dev/null || echo --wildcards; }
+
 # Small source files that the CI artifact does not carry; raw.githubusercontent.com needs no login.
 fetch_source() {
     local sha=$1 f=$2 dir=$3
     mkdir -p "$dir/$(dirname "$f")"
-    curl -fsSL "https://raw.githubusercontent.com/$REPO/$sha/$f" -o "$dir/$f"
+    small_get "https://raw.githubusercontent.com/$REPO/$sha/$f" -o "$dir/$f"
 }
 
 # UI for the PR, always delivered as <dir>/ui/dist. Two interchangeable sources:
@@ -230,13 +236,15 @@ fetch_ui_artifact() {
 }
 
 # Same steps as ui.yml (npm install + build). node_modules is shared between PRs with the same
-# package-lock.json, which also keeps webpack's cache-loader cache (node_modules/.cache) warm.
+# package-lock.json, but not webpack's cache in node_modules/.cache: it compares file times, and
+# GitHub gives all files of a commit the same time, so PRs could get each other's files.
 build_ui() {
     local sha=$1 dir=$2 src="$dir/ui-src" node=${UI_NODE:-16} lockhash nm t0=$SECONDS
     rm -rf "$src" && mkdir -p "$src"
     echo "==> Fetching ui/ source at $sha"
-    curl -fsSL "https://codeload.github.com/$REPO/tar.gz/$sha" \
-        | tar -xz -C "$src" --strip-components=1 '*/ui/*' || return 1
+    # shellcheck disable=SC2046
+    curl -fsSL --connect-timeout 10 --speed-limit 1024 --speed-time 30 "https://codeload.github.com/$REPO/tar.gz/$sha" \
+        | tar -xz -C "$src" --strip-components=1 $(tar_wildcards) '*/ui/*' || return 1
     lockhash=$(sha256sum "$src/ui/package-lock.json" | cut -c1-12)
     nm="$CACHE/ui-cache/node$node-$lockhash"
     # Pre-create the mount point so docker doesn't create it as root.
@@ -248,7 +256,7 @@ build_ui() {
         -e HOME=/tmp -e npm_config_cache=/npm-cache \
         -e NODE_OPTIONS="--max-old-space-size=${UI_BUILD_MEM_MB:-8192}" \
         -v "$src/ui:/ui" -v "$nm:/ui/node_modules" -v "$CACHE/npm-cache:/npm-cache" \
-        -w /ui "node:$node" sh -c "$install && npm run build" || return 1
+        -w /ui "node:$node" sh -c "$install && rm -rf node_modules/.cache && npm run build" || return 1
     rm -rf "$dir/ui/dist" && mkdir -p "$dir/ui" && mv "$src/ui/dist" "$dir/ui/dist"
     [ "${KEEP_UI_SRC:-false}" = "true" ] || rm -rf "$src"
     echo "  UI built in $((SECONDS - t0))s: $(du -sh "$dir/ui/dist" | cut -f1)"
@@ -260,7 +268,7 @@ fetch_runner() {
     dir="$CACHE/runner/$(tr '/' '_' <<<"$TOOL_REPO@$ref")"
     mkdir -p "$dir"
     for f in docker-compose.yml Dockerfile entrypoint.sh; do
-        curl -fsSL "https://raw.githubusercontent.com/$TOOL_REPO/$ref/$TOOL_PATH/$f" -o "$dir/$f.tmp" || {
+        small_get "https://raw.githubusercontent.com/$TOOL_REPO/$ref/$TOOL_PATH/$f" -o "$dir/$f.tmp" || {
             echo "Could not fetch $TOOL_PATH/$f from $TOOL_REPO at '$ref'." >&2
             echo "Set RUNNER_REF (and TOOL_REPO) to a branch that has it, e.g. TOOL_REPO=<owner>/cloudstack RUNNER_REF=<branch>." >&2
             rm -f "$dir/$f.tmp"; return 1; }
@@ -276,7 +284,7 @@ cmd_install() {
     if [ -n "$SELF" ] && [ -f "$SELF" ]; then
         cp "$SELF" "$dest/cs-pr-preview"
     else
-        curl -fsSL "https://raw.githubusercontent.com/$TOOL_REPO/${RUNNER_REF:-main}/$TOOL_PATH/cs-pr-preview.sh" \
+        small_get "https://raw.githubusercontent.com/$TOOL_REPO/${RUNNER_REF:-main}/$TOOL_PATH/cs-pr-preview.sh" \
             -o "$dest/cs-pr-preview"
     fi
     chmod +x "$dest/cs-pr-preview"
@@ -352,7 +360,8 @@ cmd_up() {
             tar -xzf "$dir/$tarball" -C "$dir"
         else
             # target dirs are archived as ./x/target, the explicit paths without ./
-            tar -xzf "$dir/$tarball" -C "$dir" \
+            # shellcheck disable=SC2046
+            tar -xzf "$dir/$tarball" -C "$dir" $(tar_wildcards) \
                 './client/target/cloud-client-ui-*.jar' './client/target/lib' './client/target/conf' './client/target/utilities' \
                 './developer/target/db' 'utils/conf' 'tools/marvin/dist' 'engine/schema/dist'
         fi

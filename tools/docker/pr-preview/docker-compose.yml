@@ -21,6 +21,9 @@ services:
   cloudstack:
     build: .
     image: ${RUNNER_IMAGE:-cloudstack-pr-preview-runner:local}
+    # The management server ID comes from the MAC address. Docker can change it on a restart,
+    # and the hosts then disconnect after a few minutes.
+    mac_address: 02:42:ac:12:00:02
     volumes:
       - ${ARTIFACTS_DIR:?set ARTIFACTS_DIR to an extracted PR build}:/artifacts:ro
     ports:
