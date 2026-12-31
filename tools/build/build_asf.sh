@@ -39,17 +39,9 @@ usage(){
     echo "  -a uploads the release set to the '$atrproject' project on ATR ($atrhost) as this ASF user,"
     echo "     using the SSH key registered with ATR (ATR_HOST overrides the host)"
     echo "  -h"
-    echo "From version 24 on the release set includes a CycloneDX SBOM of the source release,"
+    echo "When the source release contains tools/build/sbom/generate_sboms.sh, the release set includes"
+    echo "a CycloneDX SBOM of the source release,"
     echo "which needs node 20.18 or later with npm, and python3 with venv, besides mvn."
-}
-
-# The SBOM is part of the release set from version 24 on.
-sbom_supported(){
-    major=$(echo "$1" | cut -d. -f1)
-    case "$major" in
-      ''|*[!0-9]*) return 1;;
-    esac
-    [ "$major" -ge 24 ]
 }
 
 while getopts v:s:o:b:u:a:tch opt
@@ -177,20 +169,20 @@ gpg -v --verify apache-cloudstack-$version-src.tar.bz2.asc apache-cloudstack-$ve
 
 releasefiles="apache-cloudstack-$version-src.tar.bz2 apache-cloudstack-$version-src.tar.bz2.asc apache-cloudstack-$version-src.tar.bz2.sha512"
 
-if sbom_supported "$version"; then
+sbomsrc=$(mktemp -d)
+tar -xjf "apache-cloudstack-$version-src.tar.bz2" -C "$sbomsrc"
+sbomgenerator="$sbomsrc/apache-cloudstack-$version-src/tools/build/sbom/generate_sboms.sh"
+if [ -f "$sbomgenerator" ]; then
   echo 'sbom'
-  sbomsrc=$(mktemp -d)
-  tar -xjf "apache-cloudstack-$version-src.tar.bz2" -C "$sbomsrc"
-  if ! "$sbomsrc/apache-cloudstack-$version-src/tools/build/sbom/generate_sboms.sh" \
-      -s "$sbomsrc/apache-cloudstack-$version-src" -v "$version" \
+  if ! bash "$sbomgenerator" -s "$sbomsrc/apache-cloudstack-$version-src" -v "$version" \
       -o "$outputdir/apache-cloudstack-$version-src.tar.bz2.cdx.json"; then
     rm -rf "$sbomsrc"
     echo >&2 "Generating the SBOM of the source release failed"
     exit 1
   fi
-  rm -rf "$sbomsrc"
   releasefiles="$releasefiles apache-cloudstack-$version-src.tar.bz2.cdx.json"
 fi
+rm -rf "$sbomsrc"
 
 if [ "$tag" = "yes" ]; then
   echo 'tag'

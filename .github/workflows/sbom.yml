@@ -17,13 +17,12 @@
 
 name: generate sboms
 
-# Release tags from version 24 on; the release set itself gets its SBOM from tools/build/build_asf.sh,
+# The release set itself gets its SBOM from tools/build/build_asf.sh,
 # which runs the same tools/build/sbom/generate_sboms.sh on the source release.
 on:
   push:
     tags:
-      - '2[4-9].[0-9]+.[0-9]+*'
-      - '[3-9][0-9].[0-9]+.[0-9]+*'
+      - '[0-9]+.[0-9]+.[0-9]+*'
   workflow_dispatch:
 
 permissions:
