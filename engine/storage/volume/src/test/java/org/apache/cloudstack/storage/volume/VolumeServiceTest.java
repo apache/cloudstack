@@ -25,16 +25,21 @@ import com.cloud.agent.api.to.StorageFilerTO;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.StorageUnavailableException;
 import com.cloud.host.HostVO;
+import com.cloud.host.Host;
 import com.cloud.host.dao.HostDao;
 import com.cloud.storage.CheckAndRepairVolumePayload;
 import com.cloud.storage.DiskOfferingVO;
 import com.cloud.storage.Storage;
 import com.cloud.storage.StorageManager;
 import com.cloud.storage.StoragePool;
+import com.cloud.storage.StoragePoolHostVO;
+import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.DiskOfferingDao;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.storage.snapshot.SnapshotManager;
+import com.cloud.vm.VMInstanceVO;
+import com.cloud.vm.dao.VMInstanceDao;
 import com.cloud.utils.Pair;
 
 import java.util.ArrayList;
@@ -43,6 +48,7 @@ import java.util.List;
 import java.util.concurrent.ExecutionException;
 
 import org.apache.cloudstack.engine.subsystem.api.storage.ObjectInDataStoreStateMachine;
+import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeService;
@@ -101,6 +107,9 @@ public class VolumeServiceTest extends TestCase{
     @Mock
     DiskOfferingDao diskOfferingDaoMock;
 
+    @Mock
+    VMInstanceDao vmInstanceDaoMock;
+
     @Before
     public void setup(){
         volumeServiceImplSpy = Mockito.spy(new VolumeServiceImpl());
@@ -111,6 +120,7 @@ public class VolumeServiceTest extends TestCase{
         volumeServiceImplSpy._hostDao = hostDaoMock;
         volumeServiceImplSpy.storagePoolDao = primaryDataStoreDao;
         volumeServiceImplSpy.diskOfferingDao = diskOfferingDaoMock;
+        volumeServiceImplSpy.vmDao = vmInstanceDaoMock;
     }
 
     @Test(expected = InterruptedException.class)
@@ -251,6 +261,116 @@ public class VolumeServiceTest extends TestCase{
 
         volumeServiceImplSpy.destroySourceVolumeAfterMigration(ObjectInDataStoreStateMachine.Event.DestroyRequested, null, volumeObject,
           volumeObject, true);
+    }
+
+    @Test
+    public void validateIsHostConnectedToStoragePoolReturnTrueWhenThePoolIsLinkedToTheHost() {
+        StoragePoolHostVO poolHost = Mockito.mock(StoragePoolHostVO.class);
+        Mockito.doReturn(2L).when(poolHost).getPoolId();
+        Mockito.doReturn(List.of(poolHost)).when(storageManagerMock).findStoragePoolsConnectedToHost(1L);
+
+        Assert.assertTrue(volumeServiceImplSpy.isHostConnectedToStoragePool(1L, 2L));
+    }
+
+    @Test
+    public void validateIsHostConnectedToStoragePoolReturnFalseWhenThePoolIsNotLinkedToTheHost() {
+        StoragePoolHostVO poolHost = Mockito.mock(StoragePoolHostVO.class);
+        Mockito.doReturn(2L).when(poolHost).getPoolId();
+        Mockito.doReturn(List.of(poolHost)).when(storageManagerMock).findStoragePoolsConnectedToHost(1L);
+
+        Assert.assertFalse(volumeServiceImplSpy.isHostConnectedToStoragePool(1L, 3L));
+    }
+
+    @Test
+    public void validateHasVolumeOfStoragePoolOnHostReturnTrueWhenAVolumeBelongsToAVmOnTheHost() {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        Mockito.doReturn(5L).when(volume).getInstanceId();
+        Mockito.doReturn(List.of(volume)).when(volumeDaoMock).findByPoolIdAndState(2L, Volume.State.Ready);
+
+        VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+        Mockito.doReturn(1L).when(vm).getHostId();
+        Mockito.doReturn(vm).when(vmInstanceDaoMock).findById(5L);
+
+        Assert.assertTrue(volumeServiceImplSpy.hasVolumeOfStoragePoolOnHost(2L, 1L));
+    }
+
+    @Test
+    public void validateHasVolumeOfStoragePoolOnHostReturnFalseWhenTheVmIsOnAnotherHost() {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        Mockito.doReturn(5L).when(volume).getInstanceId();
+        Mockito.doReturn(List.of(volume)).when(volumeDaoMock).findByPoolIdAndState(2L, Volume.State.Ready);
+
+        VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+        Mockito.doReturn(9L).when(vm).getHostId();
+        Mockito.doReturn(vm).when(vmInstanceDaoMock).findById(5L);
+
+        Assert.assertFalse(volumeServiceImplSpy.hasVolumeOfStoragePoolOnHost(2L, 1L));
+    }
+
+    @Test
+    public void validateHasVolumeOfStoragePoolOnHostReturnFalseForADetachedVolume() {
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        Mockito.doReturn(null).when(volume).getInstanceId();
+        Mockito.doReturn(List.of(volume)).when(volumeDaoMock).findByPoolIdAndState(2L, Volume.State.Ready);
+
+        Assert.assertFalse(volumeServiceImplSpy.hasVolumeOfStoragePoolOnHost(2L, 1L));
+    }
+
+    @Test
+    public void validateDisconnectHostFromStoragePoolsLinkedForCopyDisconnectOnlyThePoolsLinkedForTheCopy() throws Exception {
+        Host host = Mockito.mock(Host.class);
+        Mockito.doReturn(1L).when(host).getId();
+
+        VolumeInfo srcVolume = Mockito.mock(VolumeInfo.class);
+
+        PrimaryDataStore destStore = Mockito.mock(PrimaryDataStore.class);
+        Mockito.doReturn(3L).when(destStore).getId();
+        VolumeInfo destVolume = Mockito.mock(VolumeInfo.class);
+        Mockito.doReturn(destStore).when(destVolume).getDataStore();
+
+        Mockito.doReturn(true).when(volumeServiceImplSpy).isHostConnectedToStoragePool(1L, 3L);
+        Mockito.doReturn(false).when(volumeServiceImplSpy).hasVolumeOfStoragePoolOnHost(3L, 1L);
+
+        volumeServiceImplSpy.disconnectHostFromStoragePoolsLinkedForCopy(host, srcVolume, destVolume, false, true);
+
+        Mockito.verify(storageManagerMock).disconnectHostFromSharedPool(host, destStore);
+        Mockito.verify(storageManagerMock, Mockito.times(1)).disconnectHostFromSharedPool(Mockito.any(), Mockito.any());
+    }
+
+    @Test
+    public void validateDisconnectHostFromStoragePoolsLinkedForCopyKeepThePoolWithVolumesLeftOnTheHost() throws Exception {
+        Host host = Mockito.mock(Host.class);
+        Mockito.doReturn(1L).when(host).getId();
+
+        PrimaryDataStore destStore = Mockito.mock(PrimaryDataStore.class);
+        Mockito.doReturn(3L).when(destStore).getId();
+        VolumeInfo destVolume = Mockito.mock(VolumeInfo.class);
+        Mockito.doReturn(destStore).when(destVolume).getDataStore();
+
+        Mockito.doReturn(true).when(volumeServiceImplSpy).isHostConnectedToStoragePool(1L, 3L);
+        Mockito.doReturn(true).when(volumeServiceImplSpy).hasVolumeOfStoragePoolOnHost(3L, 1L);
+
+        volumeServiceImplSpy.disconnectHostFromStoragePoolsLinkedForCopy(host, null, destVolume, false, true);
+
+        Mockito.verify(storageManagerMock, Mockito.never()).disconnectHostFromSharedPool(Mockito.any(), Mockito.any());
+    }
+
+    @Test
+    public void validateDisconnectHostFromStoragePoolsLinkedForCopyKeepThePoolTheHostIsNotLinkedTo() throws Exception {
+        Host host = Mockito.mock(Host.class);
+        Mockito.doReturn(1L).when(host).getId();
+
+        PrimaryDataStore destStore = Mockito.mock(PrimaryDataStore.class);
+        Mockito.doReturn(3L).when(destStore).getId();
+        VolumeInfo destVolume = Mockito.mock(VolumeInfo.class);
+        Mockito.doReturn(destStore).when(destVolume).getDataStore();
+
+        Mockito.doReturn(false).when(volumeServiceImplSpy).isHostConnectedToStoragePool(1L, 3L);
+
+        volumeServiceImplSpy.disconnectHostFromStoragePoolsLinkedForCopy(host, null, destVolume, false, true);
+
+        Mockito.verify(storageManagerMock, Mockito.never()).disconnectHostFromSharedPool(Mockito.any(), Mockito.any());
+        Mockito.verify(volumeServiceImplSpy, Mockito.never()).hasVolumeOfStoragePoolOnHost(Mockito.anyLong(), Mockito.anyLong());
     }
 
     private boolean runIsSameVolumeOnStorage(String sourcePath, String destinationPath) {

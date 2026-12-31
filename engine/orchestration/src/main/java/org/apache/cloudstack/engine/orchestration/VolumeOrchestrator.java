@@ -1457,11 +1457,7 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
             }
 
             Volume migratedVolume = result.getVolume();
-            VMInstanceVO vm = volume.getInstanceId() == null ? null : vmInstanceDao.findById(volume.getInstanceId());
-            if (vm != null && vm.getHostId() != null) {
-                grantVolumeAccessToHostIfNeeded((PrimaryDataStore) dataStoreTarget, migratedVolume.getId(), _hostDao.findById(vm.getHostId()),
-                        getReflectOnlySelectedFields(migratedVolume));
-            }
+            grantAccessToVolume(migratedVolume, volume.getInstanceId(), dataStoreTarget);
             return migratedVolume;
         } catch (InterruptedException | ExecutionException e) {
             String msg = String.format("Volume [%s] migration failed due to [%s].", volumeToString, e.getMessage());
@@ -1469,6 +1465,16 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
             logger.debug("Exception: ", e);
             throw new CloudRuntimeException(msg, e);
         }
+    }
+
+    protected void grantAccessToVolume(Volume volume, Long vmId, DataStore destStore) {
+        VMInstanceVO vm = vmId == null ? null : vmInstanceDao.findById(vmId);
+        if (vm == null || vm.getHostId() == null) {
+            return;
+        }
+
+        grantVolumeAccessToHostIfNeeded((PrimaryDataStore) destStore, volume.getId(), _hostDao.findById(vm.getHostId()),
+                getReflectOnlySelectedFields(volume));
     }
 
     @Override

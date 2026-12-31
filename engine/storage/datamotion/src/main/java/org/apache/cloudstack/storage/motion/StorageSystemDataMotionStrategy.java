@@ -2299,10 +2299,12 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 MigrateCommand.MigrateDiskInfo.Source.DEV, destPath, backingPath);
     }
 
+    /**
+     * Handles the special PowerFlex/ScaleIO case, which stores the volume path as <volume id>:<volume name> on the storage, while the disk path on the host contains only the volume id.
+     */
     protected String getMigrationSourceDiskPath(VolumeInfo srcVolumeInfo) {
         String volumePath = srcVolumeInfo.getPath();
 
-        // PowerFlex/ScaleIO stores the volume path as <volume id>:<volume name> on the storage, while the disk path on the host carries only the volume id.
         if (StoragePoolType.PowerFlex.equals(srcVolumeInfo.getStoragePoolType()) && StringUtils.contains(volumePath, ":")) {
             return volumePath.substring(0, volumePath.indexOf(':'));
         }

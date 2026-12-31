@@ -1558,7 +1558,6 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
 
                     if (volClusterId != null) {
                         if (primaryDataStore.isLocal() || !host.getClusterId().equals(volClusterId) || usesLocal) {
-                            // Managed storage, other than PowerFlex, doesn't support migrating a volume to a storage pool of another cluster.
                             if (primaryDataStore.isManaged() && !Storage.StoragePoolType.PowerFlex.equals(primaryDataStore.getPoolType())) {
                                 iterator.remove();
                             } else {
