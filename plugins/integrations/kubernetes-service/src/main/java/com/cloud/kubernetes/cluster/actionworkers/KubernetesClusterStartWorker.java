@@ -91,6 +91,8 @@ import static com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClu
 
 public class KubernetesClusterStartWorker extends KubernetesClusterResourceModifierActionWorker {
 
+    private static final String MIN_KUBERNETES_VERSION_KUBEADM_V1BETA4 = "1.31.0";
+
     private KubernetesSupportedVersion kubernetesClusterVersion;
 
     public KubernetesClusterStartWorker(final KubernetesCluster kubernetesCluster, final KubernetesClusterManagerImpl clusterManager) {
@@ -165,6 +167,23 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
             }
         }
         return haSupported;
+    }
+
+    protected static String getKubeadmApiVersion(String kubernetesVersion) {
+        if (KubernetesVersionManagerImpl.compareSemanticVersions(kubernetesVersion, MIN_KUBERNETES_VERSION_KUBEADM_V1BETA4) >= 0) {
+            return "kubeadm.k8s.io/v1beta4";
+        }
+        return "kubeadm.k8s.io/v1beta3";
+    }
+
+    /**
+     * Fills in the kubeadm config used to init a cluster with external etcd nodes. kubeadm init takes no
+     * --kubernetes-version with --config, and without a kubernetesVersion it looks up the latest patch release online
+     * instead of using the images of the cluster's Kubernetes version.
+     */
+    protected static String fillKubeadmConfig(String config, String kubernetesVersion) {
+        return config.replace("{{ k8s.kubeadm.api.version }}", getKubeadmApiVersion(kubernetesVersion))
+                .replace("{{ k8s.kubernetes.version }}", "v" + kubernetesVersion);
     }
 
     private Pair<String, String> getKubernetesControlNodeConfig(final String controlNodeIp, final String serverIp,
@@ -242,6 +261,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         k8sControlNodeConfig = k8sControlNodeConfig.replace(k8sCertificate, KubernetesClusterUtil.generateClusterHACertificateKey(kubernetesCluster));
         k8sControlNodeConfig = k8sControlNodeConfig.replace(externalCniPlugin, String.valueOf(externalCni));
         k8sControlNodeConfig = k8sControlNodeConfig.replace(setupCsiDriver, String.valueOf(setupCsi));
+        k8sControlNodeConfig = fillKubeadmConfig(k8sControlNodeConfig, getKubernetesClusterVersion().getSemanticVersion());
 
         k8sControlNodeConfig = updateKubeConfigWithRegistryDetails(k8sControlNodeConfig);
 

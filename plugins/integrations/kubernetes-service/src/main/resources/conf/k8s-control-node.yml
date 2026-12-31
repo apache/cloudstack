@@ -276,8 +276,9 @@ write_files:
     permissions: '0644'
     owner: root:root
     content: |
-      apiVersion: kubeadm.k8s.io/v1beta3
+      apiVersion: {{ k8s.kubeadm.api.version }}
       kind: ClusterConfiguration
+      kubernetesVersion: {{ k8s.kubernetes.version }}
       apiServer:
         certSANs:
         {{ k8s_control.server_ips }}
@@ -287,7 +288,7 @@ write_files:
           endpoints:
           {{ etcd.etcd_endpoint_list }}
       ---
-      apiVersion: kubeadm.k8s.io/v1beta3
+      apiVersion: {{ k8s.kubeadm.api.version }}
       kind: InitConfiguration
       bootstrapTokens:
         - token: "{{ k8s_control_node.cluster.token }}"
