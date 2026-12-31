@@ -82,6 +82,12 @@ import com.cloud.utils.script.Script;
 import com.cloud.utils.storage.TemplateDownloaderUtil;
 
 public class LibvirtStorageAdaptor implements StorageAdaptor {
+    /**
+     * Exit values of mountpoint -q for a path that is not a mount point: 32 in newer util-linux releases, 1 in older ones
+     * and for a path that no longer exists.
+     */
+    private static final Set<Integer> NOT_A_MOUNT_POINT_EXIT_VALUES = Set.of(1, 32);
+
     protected Logger logger = LogManager.getLogger(getClass());
     private StorageLayer _storageLayer;
     private String _mountPoint = "/mnt";
@@ -763,30 +769,21 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
     }
 
     /**
-     * adjust refcount
+     * Adjusts the refcount. compute() is atomic for the key, so concurrent callers cannot lose an update. Returning
+     * null from the remapping function removes the entry, which keeps the map free of pools that are no longer in use.
      */
     private int adjustStoragePoolRefCount(String uuid, int adjustment) {
-        final String mutexKey = storagePoolRefCounts.keySet().stream()
-                .filter(k -> k.equals(uuid))
-                .findFirst()
-                .orElse(uuid);
-        synchronized (mutexKey) {
-            // some access on the storagePoolRefCounts.key(mutexKey) element
-            int refCount = storagePoolRefCounts.computeIfAbsent(mutexKey, k -> 0);
-            refCount += adjustment;
-            if (refCount < 1) {
-                storagePoolRefCounts.remove(mutexKey);
-            } else {
-                storagePoolRefCounts.put(mutexKey, refCount);
-            }
-            return refCount;
-        }
+        Integer refCount = storagePoolRefCounts.compute(uuid, (key, count) -> {
+            int adjusted = (count == null ? 0 : count) + adjustment;
+            return adjusted < 1 ? null : adjusted;
+        });
+        return refCount == null ? 0 : refCount;
     }
     /**
      * Thread-safe increment storage pool usage refcount
      * @param uuid UUID of the storage pool to increment the count
      */
-    private void incStoragePoolRefCount(String uuid) {
+    protected void incStoragePoolRefCount(String uuid) {
         adjustStoragePoolRefCount(uuid, 1);
     }
     /**
@@ -794,12 +791,18 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
      * @param uuid UUID of the storage pool to decrement the count
      * @return true if the storage pool is still used, else false.
      */
-    private boolean decStoragePoolRefCount(String uuid) {
+    protected boolean decStoragePoolRefCount(String uuid) {
         return adjustStoragePoolRefCount(uuid, -1) > 0;
     }
 
     @Override
     public KVMStoragePool createStoragePool(String name, String host, int port, String path, String userInfo, StoragePoolType type, Map<String, String> details, boolean isPrimaryStorage) {
+        synchronized (KVMStoragePoolLocks.get(name)) {
+            return createStoragePoolLocked(name, host, port, path, userInfo, type, details, isPrimaryStorage);
+        }
+    }
+
+    protected KVMStoragePool createStoragePoolLocked(String name, String host, int port, String path, String userInfo, StoragePoolType type, Map<String, String> details, boolean isPrimaryStorage) {
         logger.info("Attempting to create storage pool {} ({}) in libvirt", name, type);
         StoragePool sp;
         Connect conn;
@@ -987,6 +990,12 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
 
     @Override
     public boolean deleteStoragePool(String uuid) {
+        synchronized (KVMStoragePoolLocks.get(uuid)) {
+            return deleteStoragePoolLocked(uuid);
+        }
+    }
+
+    protected boolean deleteStoragePoolLocked(String uuid) {
         logger.info("Attempting to remove storage pool " + uuid + " from libvirt");
 
         // decrement and check if storage pool still in use
@@ -1027,19 +1036,36 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
         } catch (LibvirtException e) {
             // handle ebusy error when pool is quickly destroyed
             if (e.toString().contains("exit status 16")) {
-                String targetPath = _mountPoint + File.separator + uuid;
-                    logger.error("deleteStoragePool removed pool from libvirt, but libvirt had trouble unmounting the pool. Trying umount location " + targetPath +
-                        " again in a few seconds");
-                String result = Script.runSimpleBashScript("sleep 5 && umount " + targetPath);
-                if (result == null) {
-                    logger.info("Succeeded in unmounting " + targetPath);
-                    destroyStoragePoolHandleException(conn, uuid);
-                    return true;
-                }
-                logger.error("Failed to unmount " + targetPath);
+                return retryUmountOfRemovedPool(conn, uuid);
             }
             throw new CloudRuntimeException(e.toString(), e);
         }
+    }
+
+    /**
+     * Retries the umount of a pool that libvirt removed but could not unmount. runSimpleBashScript() returns null both
+     * when the command fails, because runScript() discards the output on a non-zero exit, and when it succeeds without
+     * printing anything, so its result cannot say whether the umount worked. It still runs the umount, because it logs
+     * the failure reason, which is the useful diagnostic; the outcome is taken from whether the path is still a mount
+     * point. That also covers the pool having been unmounted by something else in the meantime. Only the exit values
+     * of mountpoint for a path that is not a mount point count as unmounted; any other result, such as a check that did
+     * not run, counts as still mounted. A failure is returned rather than thrown: deleteStoragePool() is called from
+     * finally blocks, where a throw would discard the result of an operation that has already succeeded.
+     *
+     * @return whether the pool's path is no longer a mount point
+     */
+    protected boolean retryUmountOfRemovedPool(Connect conn, String uuid) {
+        String targetPath = _mountPoint + File.separator + uuid;
+        logger.error("deleteStoragePool removed pool from libvirt, but libvirt had trouble unmounting the pool. Trying umount location " + targetPath +
+                " again in a few seconds");
+        Script.runSimpleBashScript("sleep 5 && umount " + targetPath);
+        if (NOT_A_MOUNT_POINT_EXIT_VALUES.contains(Script.runSimpleBashScriptForExitValue("mountpoint -q " + targetPath))) {
+            logger.info("Succeeded in unmounting " + targetPath);
+            destroyStoragePoolHandleException(conn, uuid);
+            return true;
+        }
+        logger.error("Failed to unmount " + targetPath + ", it is still a mount point");
+        return false;
     }
 
     /**
