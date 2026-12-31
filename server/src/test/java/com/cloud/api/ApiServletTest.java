@@ -636,6 +636,35 @@ public class ApiServletTest {
     }
 
     @Test
+    public void postParameterBlockOmitsSessionKeyAndOtherRequestCredentials() {
+        Map<String, String[]> params = queryParameters("command=startVirtualMachine&id=vm-1&response=json");
+        for (String name : new String[] {ApiConstants.SESSIONKEY, ApiConstants.SIGNATURE, ApiConstants.TOKEN, ApiConstants.SECRET_CODE,
+                ApiConstants.CODE_FOR_2FA, ApiConstants.BIND_PASSWORD, ApiConstants.TRUST_STORE_PASSWORD}) {
+            params.put(name, new String[] {name.toUpperCase() + "_SENTINEL"});
+        }
+        List<String> logs = captureRequestLogs("POST", null, params, true, true, HttpServletResponse.SC_OK);
+        assertRequestLogs(logs, "POST", "SENTINEL");
+        Assert.assertTrue(logs.stream().anyMatch(line -> line.contains("===START===") && line.contains("id=vm-1")));
+    }
+
+    @Test
+    public void redactsSignatureTwoFactorCodeAndLdapPasswordsFromQuery() {
+        String query = "command=listZones&apiKey=API_KEY_ID&response=json&signature=SIGNATURE_SENTINEL%2B%3D"
+                + "&codefor2fa=123456&bindpass=BIND_SENTINEL&truststorepass=TRUST_SENTINEL";
+        Assert.assertEquals("command=listZones&apiKey=API_KEY_ID&response=json",
+                servlet.getCleanQueryString("listZones", query, new HashMap<>()));
+    }
+
+    @Test
+    public void masksPasswordInCreateStoragePoolUrlButKeepsTheRest() {
+        String query = "command=createStoragePool&name=ceph-1&url=rbd%3A%2F%2Fcloudstack%3AAQBfake%252Bkey%253D%253D"
+                + "%40mon1.example.test%2Fcloudstack&response=json";
+        List<String> logs = captureRequestLogs("GET", query, queryParameters(query), true, false, HttpServletResponse.SC_OK);
+        assertRequestLogs(logs, "command=createStoragePool&name=ceph-1&url=rbd%3A%2F%2Fcloudstack%3A******%40mon1.example.test"
+                + "%2Fcloudstack&response=json", "AQBfake");
+    }
+
+    @Test
     public void excludesObjectStorageDetailsRegardlessOfEncodingOrderOrDescriptor() {
         for (String fields : new String[] {
                 "details%5b001%5d.KEY=public&DETAILS[%2B1].value=SECRET_SENTINEL",

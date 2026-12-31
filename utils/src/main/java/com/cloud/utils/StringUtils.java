@@ -144,14 +144,24 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
     // removes a password request param and it's value, also considering password is in query parameter value which has been url encoded
     private static final Pattern REGEX_PASSWORD_QUERYSTRING = Pattern.compile("(&|%26)?[^(&|%26)]*(([pP])assword|accesskey|secretkey|[sS]ignature)(=|%3D).*?(?=(%26|[&'\"]|$))");
 
-    // removes a password/accesskey/signature property from a json object, also when that json is itself escaped in a json string
-    private static final Pattern REGEX_PASSWORD_JSON = Pattern.compile("\\\\?\"(([pP])assword|privatekey|accesskey|secretkey|[sS]ignature)\\\\?\":\\s?\\\\?\".*?\\\\?\",?");
+    // request parameters, other than passwords and keys, that carry a credential: the request signature, password reset and
+    // console tokens, OAuth and 2FA codes, a private key and the LDAP bind and trust store passwords
+    private static final String CREDENTIAL_PARAMETER_NAMES = "signature|token|secretcode|codefor2fa|privatekey|bindpass|truststorepass";
+
+    // removes such a request param and its value, as a whole name, from a query (also url encoded) or a parameter map
+    private static final Pattern REGEX_CREDENTIAL_PARAMETER = Pattern.compile("(?:&|%26|(?<=%3F)|(?<![a-z0-9]))(?:" + CREDENTIAL_PARAMETER_NAMES
+            + ")(?:=|%3D)[^&\\s,'\"}]*?(?=%26|[&\\s,'\"}]|$)", Pattern.CASE_INSENSITIVE);
+
+    // removes a password/accesskey/secretkey property, or one that carries another credential, from a json object, such as a
+    // response or the parameters of an async job, also when that json is itself escaped in a json string
+    private static final Pattern REGEX_PASSWORD_JSON = Pattern.compile("\\\\?\"(([pP])assword|accesskey|secretkey|sessionkey|"
+            + CREDENTIAL_PARAMETER_NAMES + ")\\\\?\":\\s?\\\\?\".*?\\\\?\",?", Pattern.CASE_INSENSITIVE);
 
     private static final Pattern REGEX_PASSWORD_DETAILS = Pattern.compile("(&|%26)?details(\\[|%5B)\\d*(\\]|%5D)\\.key(=|%3D)(([pP])assword|accesskey|secretkey)(?=(%26|[&'\"]|$))");
 
     private static final Pattern REGEX_PASSWORD_DETAILS_INDEX = Pattern.compile("details(\\[|%5B)\\d*(\\]|%5D)");
 
-    private static final Pattern REGEX_SESSION_KEY = Pattern.compile("sessionkey=[A-Za-z0-9_-]+");
+    private static final Pattern REGEX_SESSION_KEY = Pattern.compile("sessionkey=[A-Za-z0-9_-]+", Pattern.CASE_INSENSITIVE);
 
     private static final Pattern REGEX_REDUNDANT_AND = Pattern.compile("(&|%26)(&|%26)+");
 
@@ -176,6 +186,7 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
             cleanResult = REGEX_PASSWORD_QUERYSTRING.matcher(stringToClean).replaceAll("");
             cleanResult = REGEX_PASSWORD_JSON.matcher(cleanResult).replaceAll("");
             cleanResult = REGEX_SESSION_KEY.matcher(cleanResult).replaceAll("");
+            cleanResult = REGEX_CREDENTIAL_PARAMETER.matcher(cleanResult).replaceAll("");
             cleanResult = maskUrlUserInfoPassword(cleanResult);
             cleanResult = maskBootArgSecrets(cleanResult);
             final Matcher detailsMatcher = REGEX_PASSWORD_DETAILS.matcher(cleanResult);
