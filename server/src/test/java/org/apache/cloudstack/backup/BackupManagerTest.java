@@ -22,6 +22,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeastOnce;
@@ -593,6 +594,7 @@ public class BackupManagerTest {
             Mockito.when(volumeApiService.stateTransitTo(Mockito.eq(volumeVO), Mockito.eq(Volume.Event.RestoreRequested))).thenReturn(true);
             Mockito.when(virtualMachineManager.stateTransitTo(Mockito.eq(vm), Mockito.eq(VirtualMachine.Event.RestoringFailed), Mockito.any())).thenReturn(true);
             Mockito.when(volumeApiService.stateTransitTo(Mockito.eq(volumeVO), Mockito.eq(Volume.Event.RestoreFailed))).thenReturn(true);
+            Mockito.when(volumeVO.getState()).thenReturn(Volume.State.Restoring);
 
             Mockito.when(vm.getId()).thenReturn(1L);
             Mockito.when(offering.getProvider()).thenReturn("veeam");
@@ -605,6 +607,76 @@ public class BackupManagerTest {
                 assertEquals("Error restoring Instance from Backup [Checking message error.].", e.getMessage());
             }
         }
+    }
+
+    @Test
+    public void tryRestoreVMTestVolumeCannotBeRestoredThenVmLeavesRestoring() throws NoTransitionException {
+        VolumeVO newRootVolume = mock(VolumeVO.class);
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        when(vm.getId()).thenReturn(1L);
+        when(newRootVolume.getState()).thenReturn(Volume.State.Allocated);
+        when(volumeDao.findIncludingRemovedByInstanceAndType(1L, null)).thenReturn(Collections.singletonList(newRootVolume));
+        when(virtualMachineManager.stateTransitTo(eq(vm), eq(VirtualMachine.Event.RestoringRequested), any())).thenReturn(true);
+        when(virtualMachineManager.stateTransitTo(eq(vm), eq(VirtualMachine.Event.RestoringFailed), any())).thenReturn(true);
+        when(volumeApiService.stateTransitTo(newRootVolume, Volume.Event.RestoreRequested)).thenThrow(new NoTransitionException("no transition"));
+
+        Assert.assertThrows(CloudRuntimeException.class,
+                () -> backupManager.tryRestoreVM(mock(BackupVO.class), vm, mock(BackupOffering.class), "details", false, null));
+
+        verify(volumeApiService, never()).stateTransitTo(newRootVolume, Volume.Event.RestoreFailed);
+        verify(virtualMachineManager, times(1)).stateTransitTo(eq(vm), eq(VirtualMachine.Event.RestoringFailed), any());
+    }
+
+    @Test
+    public void tryRestoreVMTestVolumeUpdateFailsThenVmLeavesRestoring() throws NoTransitionException {
+        VolumeVO volume = mock(VolumeVO.class);
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        BackupOffering offering = mock(BackupOffering.class);
+        when(vm.getId()).thenReturn(1L);
+        when(volume.getState()).thenReturn(Volume.State.Restoring);
+        when(volumeDao.findIncludingRemovedByInstanceAndType(1L, null)).thenReturn(Collections.singletonList(volume));
+        when(virtualMachineManager.stateTransitTo(eq(vm), any(), any())).thenReturn(true);
+        when(volumeApiService.stateTransitTo(volume, Volume.Event.RestoreRequested)).thenReturn(true);
+        when(volumeApiService.stateTransitTo(volume, Volume.Event.RestoreFailed)).thenThrow(new NoTransitionException("no transition"));
+
+        try (MockedStatic<ActionEventUtils> utils = Mockito.mockStatic(ActionEventUtils.class)) {
+            when(offering.getProvider()).thenReturn("nas");
+            Mockito.doReturn(backupProvider).when(backupManager).getBackupProvider("nas");
+            Assert.assertThrows(CloudRuntimeException.class,
+                    () -> backupManager.tryRestoreVM(mock(BackupVO.class), vm, offering, "details", false, null));
+        }
+
+        verify(virtualMachineManager, times(1)).stateTransitTo(eq(vm), eq(VirtualMachine.Event.RestoringFailed), any());
+    }
+
+    @Test
+    public void validateVolumeStatesForRestoreTestAllocatedVolumeIsRefused() {
+        VolumeVO oldRootVolume = mock(VolumeVO.class);
+        VolumeVO newRootVolume = mock(VolumeVO.class);
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        when(vm.getId()).thenReturn(1L);
+        when(oldRootVolume.getState()).thenReturn(Volume.State.Destroy);
+        when(newRootVolume.getState()).thenReturn(Volume.State.Allocated);
+        when(volumeDao.findIncludingRemovedByInstanceAndType(1L, null)).thenReturn(List.of(oldRootVolume, newRootVolume));
+
+        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class, () -> backupManager.validateVolumeStatesForRestore(vm));
+
+        assertTrue(e.getMessage().contains("Start and stop the Instance once"));
+    }
+
+    @Test
+    public void validateVolumeStatesForRestoreTestRestorableVolumesAreAccepted() {
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        when(vm.getId()).thenReturn(1L);
+        List<VolumeVO> volumes = new ArrayList<>();
+        for (Volume.State state : List.of(Volume.State.Ready, Volume.State.Destroy, Volume.State.Expunged)) {
+            VolumeVO volume = mock(VolumeVO.class);
+            when(volume.getState()).thenReturn(state);
+            volumes.add(volume);
+        }
+        when(volumeDao.findIncludingRemovedByInstanceAndType(1L, null)).thenReturn(volumes);
+
+        backupManager.validateVolumeStatesForRestore(vm);
     }
 
     @Test
