@@ -860,7 +860,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_VM_RESETPASSWORD, eventDescription = "resetting Vm password", async = true)
-    public UserVm resetVMPassword(ResetVMPasswordCmd cmd, String password) throws ResourceUnavailableException, InsufficientCapacityException {
+    public UserVm resetVMPassword(ResetVMPasswordCmd cmd) throws ResourceUnavailableException, InsufficientCapacityException {
         Account caller = CallContext.current().getCallingAccount();
         Long vmId = cmd.getId();
         UserVmVO userVm = _vmDao.findById(cmd.getId());
@@ -869,6 +869,14 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         if (userVm == null) {
             throw Exceptions.invalidParameterValueException("vm.resetpassword.vm.not.found");
         }
+
+        String logSuffix = "password defined by user";
+        String password = cmd.getPassword();
+        if (StringUtils.isBlank(password)) {
+            password = _mgr.generateRandomPassword();
+            logSuffix = "a randomly generated password";
+        }
+        logger.debug("Resetting {} password to {}.", userVm, logSuffix);
 
         _vmDao.loadDetails(userVm);
 
