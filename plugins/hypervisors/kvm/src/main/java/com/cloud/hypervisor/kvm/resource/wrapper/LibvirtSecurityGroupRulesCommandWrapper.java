@@ -60,7 +60,7 @@ public final class LibvirtSecurityGroupRulesCommandWrapper extends CommandWrappe
         }
 
         final boolean result = libvirtComputingResource.addNetworkRules(command.getVmName(), Long.toString(command.getVmId()), command.getGuestIp(), command.getGuestIp6(), command.getSignature(),
-                Long.toString(command.getSeqNum()), command.getGuestMac(), command.stringifyRules(), vif, brname, command.getSecIpsString());
+                Long.toString(command.getSeqNum()), command.getGuestMac(), command.stringifyRules(), vif, brname, command.getSecIpsString(), command.getAdditionalIpRanges(), command.getAdditionalIpRangesWithArp());
 
         if (!result) {
             logger.warn("Failed to program network rules for vm " + command.getVmName());

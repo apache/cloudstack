@@ -45,6 +45,12 @@ public class SecurityGroupJoinVO extends BaseViewVO implements ControlledViewEnt
     @Column(name = "uuid")
     private String uuid;
 
+    @Column(name = "additional_ip_ranges")
+    private String additionalIpRanges;
+
+    @Column(name = "additional_ip_ranges_arp")
+    private boolean additionalIpRangesArp;
+
     @Column(name = "account_id")
     private long accountId;
 
@@ -228,6 +234,14 @@ public class SecurityGroupJoinVO extends BaseViewVO implements ControlledViewEnt
 
     public String getDescription() {
         return description;
+    }
+
+    public String getAdditionalIpRanges() {
+        return additionalIpRanges;
+    }
+
+    public boolean isAdditionalIpRangesArp() {
+        return additionalIpRangesArp;
     }
 
     public Long getRuleId() {

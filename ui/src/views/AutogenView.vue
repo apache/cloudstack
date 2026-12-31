@@ -1452,7 +1452,7 @@ export default {
       this.showAction = true
       const listIconForFillValues = ['copy-outlined', 'CopyOutlined', 'edit-outlined', 'EditOutlined', 'share-alt-outlined', 'ShareAltOutlined', 'minus-square-outlined']
       for (const param of this.currentAction.paramFields) {
-        if (param.type === 'list' && ['tags', 'hosttags', 'storagetags', 'storageaccessgroups', 'files'].includes(param.name)) {
+        if (param.type === 'list' && ['tags', 'hosttags', 'storagetags', 'storageaccessgroups', 'files', 'additionalipranges'].includes(param.name)) {
           param.type = 'string'
         }
         this.setRules(param)
@@ -1891,14 +1891,14 @@ export default {
             if (input === undefined || input === null ||
               (input === '' && !['updateStoragePool', 'updateHost', 'updatePhysicalNetwork',
                 'updateDiskOffering', 'updateNetworkOffering', 'updateServiceOffering',
-                'updateZone', 'updateAccount', 'updateWebhook'].includes(action.api))) {
+                'updateZone', 'updateAccount', 'updateWebhook', 'updateSecurityGroup'].includes(action.api))) {
               if (param.type === 'boolean') {
                 params[key] = false
               }
               break
             }
             if (input === '' && !['tags', 'hosttags', 'storagetags', 'storageaccessgroups', 'dns2', 'ip6dns1',
-              'ip6dns2', 'internaldns2', 'networkdomain', 'secretkey'].includes(key)) {
+              'ip6dns2', 'internaldns2', 'networkdomain', 'secretkey', 'additionalipranges'].includes(key)) {
               break
             }
             if (action.mapping && key in action.mapping && action.mapping[key].options) {

@@ -203,4 +203,30 @@ public class SecurityGroupJoinDaoImplTest extends TestCase {
         assertTrue(virtualMachineIds.contains(uuidOne));
         assertTrue(virtualMachineIds.contains(uuidTwo));
     }
+
+    @Test
+    public void additionalIpRangesTest() throws NoSuchFieldException, SecurityException, IllegalArgumentException, IllegalAccessException {
+
+        when(vsg.getId()).thenReturn(1L);
+        when(vsg.getAdditionalIpRanges()).thenReturn("192.0.2.0/24,2001:db8::/64");
+
+        SecurityGroupResponse securityGroupResponse = _securityGroupJoinDaoImpl.newSecurityGroupResponse(vsg, caller);
+
+        Field additionalIpRanges = securityGroupResponse.getClass().getDeclaredField("additionalIpRanges");
+        additionalIpRanges.setAccessible(true);
+        assertEquals("192.0.2.0/24,2001:db8::/64", additionalIpRanges.get(securityGroupResponse));
+    }
+
+    @Test
+    public void additionalIpRangesArpTest() throws NoSuchFieldException, SecurityException, IllegalArgumentException, IllegalAccessException {
+
+        when(vsg.getId()).thenReturn(1L);
+        when(vsg.isAdditionalIpRangesArp()).thenReturn(true);
+
+        SecurityGroupResponse securityGroupResponse = _securityGroupJoinDaoImpl.newSecurityGroupResponse(vsg, caller);
+
+        Field additionalIpRangesArp = securityGroupResponse.getClass().getDeclaredField("additionalIpRangesArp");
+        additionalIpRangesArp.setAccessible(true);
+        assertEquals(true, additionalIpRangesArp.get(securityGroupResponse));
+    }
 }

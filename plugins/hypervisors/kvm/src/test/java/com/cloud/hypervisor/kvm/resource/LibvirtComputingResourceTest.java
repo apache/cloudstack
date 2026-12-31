@@ -109,6 +109,7 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.w3c.dom.Document;
 import org.xml.sax.SAXException;
 
@@ -3680,6 +3681,8 @@ public class LibvirtComputingResourceTest {
         final SecurityGroupRulesCmd command = new SecurityGroupRulesCmd(guestIp, guestIp6, guestMac, vmName, vmId, signature, seqNum, ingressRuleSet, egressRuleSet, secIps);
         final VirtualMachineTO vm = Mockito.mock(VirtualMachineTO.class);
         command.setVmTO(vm);
+        command.setAdditionalIpRanges(Arrays.asList("198.51.100.0/24", "2001:db8::/64"));
+        command.setAdditionalIpRangesWithArp(Arrays.asList("198.51.100.0/24"));
 
         final LibvirtUtilitiesHelper libvirtUtilitiesHelper = Mockito.mock(LibvirtUtilitiesHelper.class);
         final Connect conn = Mockito.mock(Connect.class);
@@ -3714,7 +3717,7 @@ public class LibvirtComputingResourceTest {
 
         when(libvirtComputingResourceMock.applyDefaultNetworkRules(conn, vm, true)).thenReturn(true);
         when(libvirtComputingResourceMock.addNetworkRules(command.getVmName(), Long.toString(command.getVmId()), command.getGuestIp(), command.getGuestIp6(), command.getSignature(),
-                Long.toString(command.getSeqNum()), command.getGuestMac(), command.stringifyRules(), vif, brname, command.getSecIpsString())).thenReturn(true);
+                Long.toString(command.getSeqNum()), command.getGuestMac(), command.stringifyRules(), vif, brname, command.getSecIpsString(), command.getAdditionalIpRanges(), command.getAdditionalIpRangesWithArp())).thenReturn(true);
 
         final LibvirtRequestWrapper wrapper = LibvirtRequestWrapper.getInstance();
         assertNotNull(wrapper);
@@ -3771,6 +3774,51 @@ public class LibvirtComputingResourceTest {
             verify(libvirtUtilitiesHelper, times(1)).getConnectionByVmName(command.getVmName());
         } catch (final LibvirtException e) {
             fail(e.getMessage());
+        }
+    }
+
+    private boolean addNetworkRules(final List<String> additionalIpRanges, final List<String> additionalIpRangesWithArp) {
+        ReflectionTestUtils.setField(libvirtComputingResourceSpy, "canBridgeFirewall", true);
+        return libvirtComputingResourceSpy.addNetworkRules("i-2-1-VM", "1", "192.0.2.10", null, "signature", "1", "02:00:00:00:00:01", "", "vnet0", "cloudbr0",
+                "192.0.2.11;", additionalIpRanges, additionalIpRangesWithArp);
+    }
+
+    @Test
+    public void testAddNetworkRulesWithAdditionalIpRanges() {
+        try (MockedConstruction<Script> scripts = Mockito.mockConstruction(Script.class)) {
+            assertTrue(addNetworkRules(Arrays.asList("198.51.100.0/24", "2001:db8::/64"), Arrays.asList("198.51.100.0/24")));
+
+            final Script script = scripts.constructed().get(0);
+            verify(script).add("--additionalipranges", "198.51.100.0/24;2001:db8::/64;");
+            verify(script).add("--additionaliprangeswitharp", "198.51.100.0/24;");
+            // the Instance may use ARP for its secondary IPs, so the IP ranges must not end up there
+            verify(script).add("--nicsecips", "192.0.2.11;");
+        }
+    }
+
+    @Test
+    public void testAddNetworkRulesWithEmptyAdditionalIpRanges() {
+        try (MockedConstruction<Script> scripts = Mockito.mockConstruction(Script.class)) {
+            assertTrue(addNetworkRules(new ArrayList<>(), new ArrayList<>()));
+
+            // the script only removes the IP ranges of the last update if it gets the empty lists
+            final Script script = scripts.constructed().get(0);
+            verify(script).add("--additionalipranges", "");
+            verify(script).add("--additionaliprangeswitharp", "");
+            verify(script).execute();
+        }
+    }
+
+    @Test
+    public void testAddNetworkRulesWithUnknownAdditionalIpRanges() {
+        try (MockedConstruction<Script> scripts = Mockito.mockConstruction(Script.class)) {
+            // null comes from a management server that does not know the additional IP ranges yet
+            assertTrue(addNetworkRules(null, null));
+
+            final Script script = scripts.constructed().get(0);
+            verify(script, never()).add(Mockito.eq("--additionalipranges"), any());
+            verify(script, never()).add(Mockito.eq("--additionaliprangeswitharp"), any());
+            verify(script).execute();
         }
     }
 

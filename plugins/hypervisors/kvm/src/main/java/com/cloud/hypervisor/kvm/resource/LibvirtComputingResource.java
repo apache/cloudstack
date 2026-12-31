@@ -6029,7 +6029,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     }
 
     public boolean addNetworkRules(final String vmName, final String vmId, final String guestIP, final String guestIP6, final String sig, final String seq, final String mac, final String rules, final String vif, final String brname,
-                                   final String secIps) {
+                                   final String secIps, final List<String> additionalIpRanges, final List<String> additionalIpRangesWithArp) {
         if (!canBridgeFirewall) {
             return false;
         }
@@ -6049,6 +6049,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         cmd.add("--vif", vif);
         cmd.add("--brname", brname);
         cmd.add("--nicsecips", secIps);
+        addIpRangesOption(cmd, "--additionalipranges", additionalIpRanges);
+        addIpRangesOption(cmd, "--additionaliprangeswitharp", additionalIpRangesWithArp);
         if (newRules != null && !newRules.isEmpty()) {
             cmd.add("--rules", newRules);
         }
@@ -6057,6 +6059,13 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             return false;
         }
         return true;
+    }
+
+    private void addIpRangesOption(final Script cmd, final String option, final List<String> ipRanges) {
+        // An empty list removes the IP ranges of the last update, without the option they are kept
+        if (ipRanges != null) {
+            cmd.add(option, ipRanges.stream().map(ipRange -> ipRange + ";").collect(Collectors.joining()));
+        }
     }
 
     public boolean configureNetworkRulesVMSecondaryIP(final Connect conn, final String vmName, final String vmMac, final String secIp, final String action) {

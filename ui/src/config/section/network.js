@@ -23,6 +23,12 @@ import { isZoneCreated } from '@/utils/zone'
 import { vueProps } from '@/vue-app'
 import { escapeHtml } from '@/utils/util'
 
+function getAllowedAdditionalIpRangeFields (api) {
+  // The API only offers these parameters to admins
+  const params = store.getters.apis[api]?.params || []
+  return ['additionalipranges', 'additionaliprangesarp'].filter(field => params.some(param => param.name === field))
+}
+
 export default {
   name: 'network',
   title: 'label.network',
@@ -383,7 +389,7 @@ export default {
       permission: ['listSecurityGroups'],
       resourceType: 'SecurityGroup',
       columns: ['name', 'description', 'account', 'domain'],
-      details: ['name', 'id', 'description', 'account', 'domain'],
+      details: ['name', 'id', 'description', 'additionalipranges', 'additionaliprangesarp', 'account', 'domain'],
       tabs: [{
         name: 'details',
         component: shallowRef(defineAsyncComponent(() => import('@/components/view/DetailsTab.vue')))
@@ -408,15 +414,19 @@ export default {
           label: 'label.add.security.group',
           docHelp: 'adminguide/networking_and_traffic.html#adding-a-security-group',
           listView: true,
-          args: ['name', 'description']
+          args: () => ['name', 'description', ...getAllowedAdditionalIpRangeFields('createSecurityGroup')]
         },
         {
           api: 'updateSecurityGroup',
           icon: 'edit-outlined',
           label: 'label.edit',
           dataView: true,
-          args: ['name'],
-          show: (record) => { return record.name !== 'default' }
+          args: (record) => {
+            const fields = getAllowedAdditionalIpRangeFields('updateSecurityGroup')
+            // The default security group cannot be renamed
+            return record.name === 'default' ? fields : ['name', ...fields]
+          },
+          show: (record) => { return record.name !== 'default' || getAllowedAdditionalIpRangeFields('updateSecurityGroup').length > 0 }
         },
         {
           api: 'deleteSecurityGroup',

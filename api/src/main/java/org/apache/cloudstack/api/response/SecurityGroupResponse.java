@@ -87,6 +87,14 @@ public class SecurityGroupResponse extends BaseResponse implements ControlledVie
     @Param(description = "The list of Instance IDs associated with this Security Group", since = "4.6.0")
     private Set<String> virtualMachineIds;
 
+    @SerializedName(ApiConstants.ADDITIONAL_IP_RANGES)
+    @Param(description = "The additional IP ranges, in CIDR notation, that Instances in this Security Group may use as their own addresses besides their assigned IPs. Multiple entries are separated by a single comma character (,).", since = "25.0")
+    private String additionalIpRanges;
+
+    @SerializedName(ApiConstants.ADDITIONAL_IP_RANGES_ARP)
+    @Param(description = "Whether Instances in this Security Group may also use ARP for the additional IPv4 ranges. This setting does not restrict the additional IPv6 ranges.", since = "25.0")
+    private Boolean additionalIpRangesArp;
+
     public SecurityGroupResponse() {
         this.virtualMachineIds = new LinkedHashSet<String>();
         this.ingressRules = new LinkedHashSet<SecurityGroupRuleResponse>();
@@ -204,5 +212,13 @@ public class SecurityGroupResponse extends BaseResponse implements ControlledVie
 
     public void addVirtualMachineId(String virtualMachineId) {
         this.virtualMachineIds.add(virtualMachineId);
+    }
+
+    public void setAdditionalIpRanges(String additionalIpRanges) {
+        this.additionalIpRanges = additionalIpRanges;
+    }
+
+    public void setAdditionalIpRangesArp(Boolean additionalIpRangesArp) {
+        this.additionalIpRangesArp = additionalIpRangesArp;
     }
 }

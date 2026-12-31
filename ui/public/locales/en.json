@@ -384,6 +384,8 @@
 "label.add.zone": "Add Zone",
 "label.adding": "Adding",
 "label.adding.user": "Adding User...",
+"label.additionalipranges": "Additional IP ranges",
+"label.additionaliprangesarp": "Allow ARP for additional IP ranges",
 "label.address": "Address",
 "label.address.group": "Address group",
 "label.admin": "Domain Admin",

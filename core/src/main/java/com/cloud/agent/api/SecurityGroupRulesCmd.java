@@ -50,6 +50,8 @@ public class SecurityGroupRulesCmd extends Command {
     private List<IpPortAndProto> ingressRuleSet;
     private List<IpPortAndProto> egressRuleSet;
     private final List<String> secIps;
+    private List<String> additionalIpRanges;
+    private List<String> additionalIpRangesWithArp;
     private VirtualMachineTO vmTO;
 
     public static class IpPortAndProto {
@@ -157,6 +159,33 @@ public class SecurityGroupRulesCmd extends Command {
 
     public List<String> getSecIps() {
         return secIps;
+    }
+
+    /**
+     * Additional IP ranges, in CIDR notation, that the Instance may use as its own addresses besides its assigned IPs.
+     * Not part of the secondary IPs, because those always get ARP rules as well.
+     *
+     * @return null if the management server does not support additional IP ranges yet
+     */
+    public List<String> getAdditionalIpRanges() {
+        return additionalIpRanges;
+    }
+
+    public void setAdditionalIpRanges(final List<String> additionalIpRanges) {
+        this.additionalIpRanges = additionalIpRanges;
+    }
+
+    /**
+     * The additional IPv4 ranges that the Instance may also use ARP for.
+     *
+     * @return null if the management server does not support additional IP ranges yet
+     */
+    public List<String> getAdditionalIpRangesWithArp() {
+        return additionalIpRangesWithArp;
+    }
+
+    public void setAdditionalIpRangesWithArp(final List<String> additionalIpRangesWithArp) {
+        this.additionalIpRangesWithArp = additionalIpRangesWithArp;
     }
 
     public String getVmName() {
