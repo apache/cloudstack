@@ -124,6 +124,21 @@ public class LinstorUtil {
         return isVersionAtLeast(getRestApiVersion(api), 1, 29, 0);
     }
 
+    /**
+     * Check if the connected controller accepts volume_sizes on a resource-definition clone request
+     * (REST API 1.29.1, LINSTOR 1.35.0). With it the grow happens inside the clone, before an optional
+     * Clone/BalanceAfterClone placement, so it cannot race the balance replica's sync.
+     * An unreachable controller is treated as not supporting it, the grow then happens after the clone.
+     */
+    public static boolean supportsCloneVolumeSizes(DevelopersApi api) {
+        try {
+            return isVersionAtLeast(getRestApiVersion(api), 1, 29, 1);
+        } catch (ApiException apiExc) {
+            LOGGER.warn("Unable to query controller API version: {}", apiExc.getBestMessage());
+            return false;
+        }
+    }
+
     static boolean isVersionAtLeast(String version, int major, int minor, int patch) {
         if (version == null || version.isEmpty()) {
             return false;

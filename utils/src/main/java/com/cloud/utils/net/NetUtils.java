@@ -1215,7 +1215,7 @@ public class NetUtils {
         final Long networkSizeFirst = Long.valueOf(cidrPairFirst[1]);
         final Long networkSizeSecond = Long.valueOf(cidrPairSecond[1]);
         final String ipRangeFirst[] = NetUtils.getIpRangeFromCidr(cidrPairFirst[0], networkSizeFirst);
-        final String ipRangeSecond[] = NetUtils.getIpRangeFromCidr(cidrPairFirst[0], networkSizeSecond);
+        final String ipRangeSecond[] = NetUtils.getIpRangeFromCidr(cidrPairSecond[0], networkSizeSecond);
 
         final long startIpFirst = NetUtils.ip2Long(ipRangeFirst[0]);
         final long endIpFirst = NetUtils.ip2Long(ipRangeFirst[1]);
