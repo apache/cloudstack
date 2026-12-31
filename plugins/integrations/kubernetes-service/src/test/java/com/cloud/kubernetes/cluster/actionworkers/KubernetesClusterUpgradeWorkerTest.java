@@ -247,6 +247,7 @@ public class KubernetesClusterUpgradeWorkerTest {
             ssh.verifyNoInteractions();
             Mockito.verify(spy, Mockito.never()).stateTransitTo(ArgumentMatchers.anyLong(), ArgumentMatchers.any());
             Mockito.verify(spy, Mockito.never()).attachIsoKubernetesVMs(ArgumentMatchers.any(), ArgumentMatchers.any());
+        }
     }
 
     @Test
