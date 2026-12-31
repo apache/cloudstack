@@ -5273,6 +5273,7 @@ public class UserVmManagerImplTest {
     private static final String HONOUR = VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER;
     private static final String ROOT_CONTROLLER = VmDetailConstants.ROOT_DISK_CONTROLLER;
     private static final String DATA_CONTROLLER = VmDetailConstants.DATA_DISK_CONTROLLER;
+    private static final String SKIP_FORCE = VmDetailConstants.KVM_SKIP_FORCE_DISK_CONTROLLER;
 
     private Map<String, String> detailsOf(String... keysAndValues) {
         Map<String, String> details = new HashMap<>();
@@ -5366,6 +5367,93 @@ public class UserVmManagerImplTest {
                 hiddenDetails);
         Assert.assertNull(vm.getDetail(HONOUR));
         Assert.assertTrue(hiddenDetails.isEmpty());
+    }
+
+    private boolean isControllerChanged(Map<String, String> oldDetails, Map<String, String> newDetails) {
+        return userVmManagerImpl.getHonourDiskControllerForChangedSettings(oldDetails, newDetails) != null;
+    }
+
+    @Test
+    public void changedDataDiskControllerDoesNotMoveTheRootDisk() {
+        Map<String, String> oldDetails = detailsOf("UEFI", "SECURE", ROOT_CONTROLLER, "virtio");
+        Map<String, String> newDetails = detailsOf("UEFI", "SECURE", ROOT_CONTROLLER, "virtio", DATA_CONTROLLER, "scsi");
+        Assert.assertEquals("data", userVmManagerImpl.getHonourDiskControllerForChangedSettings(oldDetails, newDetails));
+
+        // a later change of the root disk controller, or of both
+        oldDetails = detailsOf(HONOUR, "data", ROOT_CONTROLLER, "virtio", DATA_CONTROLLER, "scsi");
+        newDetails = detailsOf(HONOUR, "data", ROOT_CONTROLLER, "scsi", DATA_CONTROLLER, "scsi");
+        Assert.assertEquals("true", userVmManagerImpl.getHonourDiskControllerForChangedSettings(oldDetails, newDetails));
+        newDetails = detailsOf(HONOUR, "data", ROOT_CONTROLLER, "sata", DATA_CONTROLLER, "sata");
+        Assert.assertEquals("true", userVmManagerImpl.getHonourDiskControllerForChangedSettings(oldDetails, newDetails));
+
+        // another setting changes afterwards
+        Assert.assertNull(userVmManagerImpl.getHonourDiskControllerForChangedSettings(oldDetails, oldDetails));
+        // with skip.force the VM used both controllers, so it keeps both
+        oldDetails = detailsOf(ROOT_CONTROLLER, "virtio", SKIP_FORCE, "true");
+        newDetails = detailsOf(ROOT_CONTROLLER, "virtio", DATA_CONTROLLER, "scsi");
+        Assert.assertEquals("true", userVmManagerImpl.getHonourDiskControllerForChangedSettings(oldDetails, newDetails));
+    }
+
+    @Test
+    public void diskControllerChangedInSettingsOnlyWhenItsValueChanges() {
+        // added to a VM without one, for example before its first start
+        Assert.assertTrue(isControllerChanged(detailsOf("UEFI", "SECURE"), detailsOf("UEFI", "SECURE", ROOT_CONTROLLER, "virtio")));
+        Assert.assertTrue(isControllerChanged(detailsOf(ROOT_CONTROLLER, "virtio"), detailsOf(ROOT_CONTROLLER, "sata")));
+        Assert.assertTrue(isControllerChanged(detailsOf(ROOT_CONTROLLER, "virtio"), detailsOf(ROOT_CONTROLLER, "virtio", DATA_CONTROLLER, "scsi")));
+        // the same value passed again, alone or with another setting
+        Assert.assertFalse(isControllerChanged(detailsOf(ROOT_CONTROLLER, "virtio"), detailsOf(ROOT_CONTROLLER, "VirtIO")));
+        Assert.assertFalse(isControllerChanged(detailsOf(ROOT_CONTROLLER, "virtio"), detailsOf(ROOT_CONTROLLER, "virtio", "UEFI", "SECURE")));
+        // no value that names a disk bus
+        Assert.assertFalse(isControllerChanged(detailsOf(ROOT_CONTROLLER, "virtio"), detailsOf("UEFI", "SECURE")));
+        Assert.assertFalse(isControllerChanged(detailsOf(), detailsOf(ROOT_CONTROLLER, "osdefault")));
+        // the VM already has the detail, or the update passes it
+        Assert.assertFalse(isControllerChanged(detailsOf(HONOUR, "true"), detailsOf(HONOUR, "true", ROOT_CONTROLLER, "virtio")));
+        Assert.assertFalse(isControllerChanged(detailsOf(), detailsOf(HONOUR, "false", ROOT_CONTROLLER, "virtio")));
+    }
+
+    @Test
+    public void diskControllerStaysInUseWhenSkipForceIsSwitchedOff() {
+        Map<String, String> withSkipForce = detailsOf(ROOT_CONTROLLER, "virtio", SKIP_FORCE, "true");
+        Assert.assertTrue(isControllerChanged(withSkipForce, detailsOf(ROOT_CONTROLLER, "virtio")));
+        Assert.assertTrue(isControllerChanged(withSkipForce, detailsOf(ROOT_CONTROLLER, "virtio", SKIP_FORCE, "false")));
+        Assert.assertTrue(isControllerChanged(withSkipForce, detailsOf(ROOT_CONTROLLER, "virtio", SKIP_FORCE, "true", DATA_CONTROLLER, "scsi")));
+        Assert.assertFalse(isControllerChanged(withSkipForce, withSkipForce));
+        Assert.assertFalse(isControllerChanged(withSkipForce, detailsOf("UEFI", "SECURE")));
+        // when it is switched on, the agent uses the controllers because of it
+        Assert.assertFalse(isControllerChanged(detailsOf(ROOT_CONTROLLER, "virtio"), withSkipForce));
+    }
+
+    private void updateSettingsOfKvmVm(Map<String, String> newDetails) throws Exception {
+        configureDoNothingForMethodsThatWeDoNotWantToTest(true);
+        Mockito.doNothing().when(userVmManagerImpl).verifyVmLimits(Mockito.any(), Mockito.anyMap());
+        ServiceOffering offering = getSvcoffering(512);
+        Mockito.when(_serviceOfferingDao.findById(Mockito.anyLong(), Mockito.anyLong())).thenReturn((ServiceOfferingVO) offering);
+        Mockito.lenient().when(userVmVoMock.getId()).thenReturn(vmId);
+        Mockito.when(userVmVoMock.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
+        Mockito.when(vmInstanceDetailsDao.listDetails(vmId)).thenReturn(List.of(new VMInstanceDetailVO(vmId, "UEFI", "SECURE", true)));
+        Mockito.when(updateVmCommand.getUserdataId()).thenReturn(null);
+        Mockito.when(updateVmCommand.getDetails()).thenReturn(newDetails);
+        userVmManagerImpl.updateVirtualMachine(updateVmCommand);
+        Mockito.verify(userVmDao).saveDetails(userVmVoMock);
+    }
+
+    @Test
+    public void updateVirtualMachineAddsTheHiddenHonourDetailWhenTheDiskControllerChanges() throws Exception {
+        updateSettingsOfKvmVm(detailsOf("UEFI", "SECURE", ROOT_CONTROLLER, "virtio"));
+        Mockito.verify(vmInstanceDetailsDao).addDetail(vmId, HONOUR, "true", false);
+    }
+
+    @Test
+    public void updateVirtualMachineDoesNotAddTheHonourDetailWhenAnotherSettingChanges() throws Exception {
+        updateSettingsOfKvmVm(detailsOf("UEFI", "SECURE", "nicAdapter", "virtio"));
+        Mockito.verify(vmInstanceDetailsDao, never()).addDetail(anyLong(), anyString(), anyString(), Mockito.anyBoolean());
+    }
+
+    @Test
+    public void diskControllerChangedInSettingsDoesNotAddTheHonourDetailOnOtherHypervisors() {
+        Mockito.when(userVmVoMock.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.VMware);
+        userVmManagerImpl.honourDiskControllerChangedInSettings(userVmVoMock, new ArrayList<>(), detailsOf(ROOT_CONTROLLER, "scsi"));
+        Mockito.verify(vmInstanceDetailsDao, never()).addDetail(anyLong(), anyString(), anyString(), Mockito.anyBoolean());
     }
 
     private DeployDestination destinationOnHostWithHonourCapability(String capability) {

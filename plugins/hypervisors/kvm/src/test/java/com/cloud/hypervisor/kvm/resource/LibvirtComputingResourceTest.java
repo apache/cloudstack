@@ -7900,6 +7900,21 @@ public class LibvirtComputingResourceTest {
     }
 
     @Test
+    public void createVbdKeepsRootDiskBusWhenOnlyTheDataDiskControllerIsHonoured() throws Exception {
+        Map<String, String> details = diskControllerTestDetails("SECURE", "virtio", "scsi");
+        details.put(VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER, VmDetailConstants.KVM_HONOUR_DATA_DISK_CONTROLLER_ONLY);
+        List<DiskDef> disks = createVbdForDiskControllerTest(WINDOWS_GUEST_OS, details, Volume.Type.ROOT, Volume.Type.DATADISK);
+        assertDiskDef(disks.get(0), DiskDef.DeviceType.DISK, DiskDef.DiskBus.SATA, "sda");
+        assertDiskDef(disks.get(1), DiskDef.DeviceType.DISK, DiskDef.DiskBus.SCSI, "sdb");
+
+        // without dataDiskController the data disks stay on the bus of the root disk
+        details.remove(VmDetailConstants.DATA_DISK_CONTROLLER);
+        disks = createVbdForDiskControllerTest(WINDOWS_GUEST_OS, details, Volume.Type.ROOT, Volume.Type.DATADISK);
+        assertDiskDef(disks.get(0), DiskDef.DeviceType.DISK, DiskDef.DiskBus.SATA, "sda");
+        assertDiskDef(disks.get(1), DiskDef.DeviceType.DISK, DiskDef.DiskBus.SATA, "sdb");
+    }
+
+    @Test
     public void createVbdHonoursExplicitControllersOfWindowsUefiLegacyVm() throws Exception {
         List<DiskDef> disks = createVbdForDiskControllerTest(WINDOWS_GUEST_OS, diskControllerTestDetails("LEGACY", "virtio", "sata"),
                 Volume.Type.ROOT, Volume.Type.DATADISK);

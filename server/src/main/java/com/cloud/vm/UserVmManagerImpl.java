@@ -3319,6 +3319,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 verifyVmLimits(vmInstance, details);
                 vmInstance.setDetails(details);
                 _vmDao.saveDetails(vmInstance);
+                honourDiskControllerChangedInSettings(vmInstance, existingDetails, details);
             }
         }
         updateVmExtraConfig(userVm, extraConfig, cleanupExtraConfig);
@@ -5909,6 +5910,51 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         String rootDiskController = parameters.getOrDefault(VmDetailConstants.ROOT_DISK_CONTROLLER, templateDetails.get(VmDetailConstants.ROOT_DISK_CONTROLLER));
         // The disk is only known to boot from the root disk controller of the source VM, so the new VM must get the same one
         return StringUtils.equalsIgnoreCase(rootDiskController, getVmDetailValue(sourceVmId, VmDetailConstants.ROOT_DISK_CONTROLLER));
+    }
+
+    /**
+     * Adds the hidden {@link VmDetailConstants#KVM_HONOUR_DISK_CONTROLLER} detail to a KVM VM when an update of its settings
+     * changes a disk controller, so that the VM uses it from the next start.
+     */
+    protected void honourDiskControllerChangedInSettings(UserVmVO vm, List<VMInstanceDetailVO> oldDetails, Map<String, String> newDetails) {
+        if (!HypervisorType.KVM.equals(vm.getHypervisorType())) {
+            return;
+        }
+        Map<String, String> oldValues = new HashMap<>();
+        oldDetails.forEach(detail -> oldValues.put(detail.getName(), detail.getValue()));
+        String honour = getHonourDiskControllerForChangedSettings(oldValues, newDetails);
+        if (honour != null) {
+            logger.info("The disk controller settings of VM {} were changed. The VM uses the new ones from its next start ({}={}).", vm,
+                    VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER, honour);
+            vmInstanceDetailsDao.addDetail(vm.getId(), VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER, honour, false);
+        }
+    }
+
+    /**
+     * The {@link VmDetailConstants#KVM_HONOUR_DISK_CONTROLLER} value a KVM VM gets when its settings are updated, or null when
+     * the update does not change it. The VM must use a disk controller that gets a new value. It must keep using its controllers
+     * when {@link VmDetailConstants#KVM_SKIP_FORCE_DISK_CONTROLLER} is switched off, because it used them until then.
+     * An update passes all settings of the VM again, so a controller passed with the same value is not a change: it may be one
+     * that the VM has never booted from. For the same reason a change of dataDiskController alone does not move the root disk.
+     */
+    protected String getHonourDiskControllerForChangedSettings(Map<String, String> oldDetails, Map<String, String> newDetails) {
+        String honour = newDetails.get(VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER);
+        if (honour != null && !VmDetailConstants.KVM_HONOUR_DATA_DISK_CONTROLLER_ONLY.equalsIgnoreCase(honour)) {
+            return null;
+        }
+        boolean skipForceSwitchedOff = Boolean.parseBoolean(oldDetails.get(VmDetailConstants.KVM_SKIP_FORCE_DISK_CONTROLLER))
+                && !Boolean.parseBoolean(newDetails.get(VmDetailConstants.KVM_SKIP_FORCE_DISK_CONTROLLER));
+        if (skipForceSwitchedOff || isDiskControllerChanged(VmDetailConstants.ROOT_DISK_CONTROLLER, oldDetails, newDetails)) {
+            boolean namesController = Stream.of(VmDetailConstants.ROOT_DISK_CONTROLLER, VmDetailConstants.DATA_DISK_CONTROLLER)
+                    .anyMatch(name -> isExplicitKvmDiskController(newDetails.get(name)));
+            return namesController ? Boolean.TRUE.toString() : null;
+        }
+        return isDiskControllerChanged(VmDetailConstants.DATA_DISK_CONTROLLER, oldDetails, newDetails)
+                ? VmDetailConstants.KVM_HONOUR_DATA_DISK_CONTROLLER_ONLY : null;
+    }
+
+    private boolean isDiskControllerChanged(String name, Map<String, String> oldDetails, Map<String, String> newDetails) {
+        return isExplicitKvmDiskController(newDetails.get(name)) && !newDetails.get(name).equalsIgnoreCase(oldDetails.get(name));
     }
 
     private String getVmDetailValue(long vmId, String name) {

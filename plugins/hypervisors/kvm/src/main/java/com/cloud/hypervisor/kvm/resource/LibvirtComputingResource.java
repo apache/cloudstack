@@ -5204,9 +5204,11 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
      * <ul>
      *     <li>Only VMs with the {@link VmDetailConstants#KVM_HONOUR_DISK_CONTROLLER} detail set to true get it. The
      *     management server sets it on the VMs it creates or imports with an explicit disk controller, from the version
-     *     that introduced it. Older VMs keep the buses they have always booted from: Windows only keeps the storage
+     *     that introduced it, and on the VMs whose disk controller is changed in their settings. Other VMs keep the
+     *     buses they have always booted from: Windows only keeps the storage
      *     driver it booted from ready for boot, so moving such a VM from SATA to virtio stops it with
      *     INACCESSIBLE_BOOT_DEVICE.</li>
+     *     <li>With the value {@link VmDetailConstants#KVM_HONOUR_DATA_DISK_CONTROLLER_ONLY} only the data disks get it.</li>
      *     <li>The data disks of a Windows VM with UEFI follow the root disk when dataDiskController is not set, as
      *     they do when no controller is set at all.</li>
      *     <li>UEFI VMs use the q35 machine type, which has no IDE bus: "ide" gives SATA, as for their CD-ROMs.</li>
@@ -5218,7 +5220,9 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
      */
     protected DiskDef.DiskBus getExplicitDiskBus(VirtualMachineTO vmSpec, Volume.Type volumeType, boolean isWindowsTemplate,
             boolean isUefiEnabled) {
-        if (!MapUtils.getBoolean(vmSpec.getDetails(), VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER, false)) {
+        String honour = MapUtils.getString(vmSpec.getDetails(), VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER);
+        boolean honourDataDiskOnly = VmDetailConstants.KVM_HONOUR_DATA_DISK_CONTROLLER_ONLY.equalsIgnoreCase(honour);
+        if (!Boolean.parseBoolean(honour) && !(honourDataDiskOnly && volumeType == Volume.Type.DATADISK)) {
             return null;
         }
         DiskDef.DiskBus bus;
@@ -5226,7 +5230,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             bus = getDiskModelFromVMDetail(vmSpec);
         } else {
             bus = getDataDiskModelFromVMDetail(vmSpec);
-            if (bus == null && isWindowsTemplate && isUefiEnabled) {
+            if (bus == null && isWindowsTemplate && isUefiEnabled && !honourDataDiskOnly) {
                 bus = getDiskModelFromVMDetail(vmSpec);
             }
         }
