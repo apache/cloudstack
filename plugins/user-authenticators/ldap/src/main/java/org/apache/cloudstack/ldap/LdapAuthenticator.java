@@ -237,14 +237,17 @@ public class LdapAuthenticator extends AdapterBase implements UserAuthenticator 
      * For Microsoft AD with ldap.nested.groups.enable=true a user who belongs to a nested group
      * is not a direct member of the mapped top-level group, so intersecting the mapped groups
      * with the raw memberOf attribute would treat the user as unmapped and disable it at logon.
-     * In that case verify each mapped group on the server side instead: the typed user lookup
+     * Direct memberships take precedence: when one mapped group is nested in another, a direct
+     * member of the inner group must not be treated as mapped to more than one account.
+     * Without a direct match, verify each mapped group on the server side: the typed user lookup
      * builds an LDAP_MATCHING_RULE_IN_CHAIN filter, which matches direct and nested members
      * alike and compares distinguished names on the server.
      */
     List<String> getEffectiveMappedGroups(String username, Long domainId, List<String> mappedGroups, List<String> memberships) throws NoLdapUserMatchingQueryException {
-        if (!isMicrosoftAdWithNestedGroups(domainId)) {
-            mappedGroups.retainAll(memberships);
-            return mappedGroups;
+        final List<String> directGroups = new ArrayList<>(mappedGroups);
+        directGroups.retainAll(memberships);
+        if (!isMicrosoftAdWithNestedGroups(domainId) || !directGroups.isEmpty()) {
+            return directGroups;
         }
         final List<String> effectiveGroups = new ArrayList<>();
         for (String mappedGroup : mappedGroups) {

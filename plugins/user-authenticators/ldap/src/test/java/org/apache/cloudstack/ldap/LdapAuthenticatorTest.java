@@ -170,6 +170,30 @@ public class LdapAuthenticatorTest {
         }
     }
 
+    @Test
+    public void testDirectMembershipTakesPrecedenceOverNestedMembership() throws Exception {
+        String topGroup = "CN=topgroup,CN=Users,DC=example,DC=com";
+        String subgroup = "CN=subgroup,CN=Users,DC=example,DC=com";
+
+        // both groups are mapped and subgroup is nested in topGroup; the user is a direct member of subgroup
+        List<String> memberships = new ArrayList<>();
+        memberships.add(subgroup);
+        List<String> mappedGroups = new ArrayList<>();
+        mappedGroups.add(topGroup);
+        mappedGroups.add(subgroup);
+
+        try (MockedStatic<LdapConfiguration> config = Mockito.mockStatic(LdapConfiguration.class)) {
+            config.when(() -> LdapConfiguration.isNestedGroupsEnabled(domainId)).thenReturn(true);
+            when(ldapConfiguration.getLdapProvider(domainId)).thenReturn(LdapUserManager.Provider.MICROSOFTAD);
+
+            List<String> effective = ldapAuthenticator.getEffectiveMappedGroups(username, domainId, mappedGroups, memberships);
+
+            assertEquals(1, effective.size());
+            assertEquals(subgroup, effective.get(0));
+            verify(ldapManager, never()).getUser(username, "GROUP", topGroup, domainId);
+        }
+    }
+
     @Test(expected = NoLdapUserMatchingQueryException.class)
     public void testLdapTimeoutIsPropagatedNotTreatedAsNonMember() throws Exception {
         String group = "CN=topgroup,CN=Users,DC=example,DC=com";
