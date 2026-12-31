@@ -368,7 +368,6 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     public static final String WINDOWS_GUEST_CONVERSION_SUPPORTED_CHECK_CMD = "rpm -qa | grep -i virtio-win";
     public static final String UBUNTU_WINDOWS_GUEST_CONVERSION_SUPPORTED_CHECK_CMD = "dpkg -l virtio-win";
     public static final String UBUNTU_NBDKIT_PKG_CHECK_CMD = "dpkg -l nbdkit";
-    public static final String VDDK_AUTODETECT_PATH_CMD = "find / -type d -name 'vmware-vix-disklib-distrib' 2>/dev/null | head -n 1";
 
     public static final int LIBVIRT_CGROUP_CPU_SHARES_MIN = 2;
     public static final int LIBVIRT_CGROUP_CPU_SHARES_MAX = 262144;
@@ -1188,18 +1187,14 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             LOGGER.warn("Configured VDDK library dir [{}] is invalid (missing lib64/libvixDiskLib.so), attempting auto-detection", vddkLibDir);
             vddkLibDir = null;
         }
-        if (StringUtils.isBlank(vddkLibDir)) {
-            vddkLibDir = detectVddkLibDir();
-        }
         if (StringUtils.isNotBlank(vddkLibDir)) {
             LOGGER.info("Detected VDDK library dir: {}", vddkLibDir);
+            vddkVersion = detectVddkVersion();
+            if (StringUtils.isNotBlank(vddkVersion)) {
+                LOGGER.info("Detected nbdkit VDDK plugin version: {}", vddkVersion);
+            }
         } else {
             LOGGER.warn("Could not detect a valid VDDK library dir; VDDK conversion will be unavailable");
-        }
-
-        vddkVersion = detectVddkVersion();
-        if (StringUtils.isNotBlank(vddkVersion)) {
-            LOGGER.info("Detected nbdkit VDDK plugin version: {}", vddkVersion);
         }
 
         vddkTransports = StringUtils.trimToNull(
@@ -6013,9 +6008,6 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         if (StringUtils.isBlank(effectiveVddkLibDir)) {
             effectiveVddkLibDir = StringUtils.trimToNull(vddkLibDir);
         }
-        if (StringUtils.isBlank(effectiveVddkLibDir) || !isVddkLibDirValid(effectiveVddkLibDir)) {
-            effectiveVddkLibDir = detectVddkLibDir();
-        }
         return hostSupportsInstanceConversion() && isVddkLibDirValid(effectiveVddkLibDir) && StringUtils.isNotBlank(detectVddkVersion());
     }
 
@@ -6029,14 +6021,6 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         }
         File[] libs = libDir.listFiles((dir, name) -> name.startsWith("libvixDiskLib.so"));
         return libs != null && libs.length > 0;
-    }
-
-    protected String detectVddkLibDir() {
-        String detectedPath = StringUtils.trimToNull(Script.runSimpleBashScript(VDDK_AUTODETECT_PATH_CMD));
-        if (StringUtils.isNotBlank(detectedPath) && isVddkLibDirValid(detectedPath)) {
-            return detectedPath;
-        }
-        return null;
     }
 
     protected String detectVddkVersion() {
@@ -6367,14 +6351,15 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
      * @param snapshotName Name of the snapshot;
      * @param volume VolumeObjectTO of the corresponding volume;
      * @param conn Libvirt connection;
+     * @param timeout the timeout in milisseconds
      * @throws LibvirtException
      */
     public void mergeSnapshotIntoBaseFile(Domain vm, String diskLabel, String baseFilePath, String topFilePath, boolean active, String snapshotName, VolumeObjectTO volume,
-            Connect conn) throws LibvirtException {
+            Connect conn, long timeout) throws LibvirtException {
         if (AgentPropertiesFileHandler.getPropertyValue(AgentProperties.LIBVIRT_EVENTS_ENABLED)) {
             mergeSnapshotIntoBaseFileWithEventsAndConfigurableTimeout(vm, diskLabel, baseFilePath, topFilePath, active, snapshotName, volume, conn);
         } else {
-            mergeSnapshotIntoBaseFileWithoutEvents(vm, diskLabel, baseFilePath, topFilePath, active, snapshotName, volume, conn);
+            mergeSnapshotIntoBaseFileWithoutEvents(vm, diskLabel, baseFilePath, topFilePath, active, snapshotName, volume, conn, timeout);
         }
     }
 
@@ -6439,27 +6424,43 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
     /**
      * Merges the snapshot into base file to keep volume and VM behavior after stopping - starting.
-     * @param vm Domain of the VM;
-     * @param diskLabel Disk label to manage snapshot and base file;
-     * @param baseFilePath Path of the base file;
-     * @param snapshotName Name of the snapshot;
+     *
+     * @param vm
+     *         Domain of the VM;
+     * @param diskLabel
+     *         Disk label to manage snapshot and base file;
+     * @param baseFilePath
+     *         Path of the base file;
+     * @param snapshotName
+     *         Name of the snapshot;
+     * @param timeout
      * @throws LibvirtException
      */
-    protected void mergeSnapshotIntoBaseFileWithoutEvents(Domain vm, String diskLabel, String baseFilePath, String topFilePath, boolean active, String snapshotName, VolumeObjectTO volume, Connect conn) throws LibvirtException {
+    protected void mergeSnapshotIntoBaseFileWithoutEvents(Domain vm, String diskLabel, String baseFilePath, String topFilePath, boolean active, String snapshotName, VolumeObjectTO volume, Connect conn,
+            long timeout) throws LibvirtException {
         boolean isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit = LibvirtUtilitiesHelper.isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit(conn);
         String vmName = vm.getName();
         String mergeCommand = buildMergeCommand(vmName, diskLabel, baseFilePath, topFilePath, active, isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit);
-        String mergeResult = Script.runSimpleBashScript(mergeCommand);
+        Script mergeScript = new Script("/bin/bash", new Duration(timeout));
+        mergeScript.add("-c");
+        mergeScript.add(mergeCommand);
+        String mergeResult = mergeScript.execute(new OutputInterpreter.OneLineParser());
+        int exitCode = -1;
+        try {
+             exitCode = mergeScript.getExitValue();
+        } catch (IllegalThreadStateException ignored) {
+        }
 
-        if (mergeResult == null) {
+        if (mergeResult == null && exitCode == 0) {
             logger.debug("Successfully merged snapshot [{}] into VM [{}] {} base file.", snapshotName, vmName, volume);
             manuallyDeleteUnusedSnapshotFile(isLibvirtSupportingFlagDeleteOnCommandVirshBlockcommit, getSnapshotTemporaryPath(baseFilePath, snapshotName));
             return;
         }
 
-        String errorMsg = String.format("Failed to merge snapshot [%s] into VM [%s] %s base file. Command [%s] resulted in [%s]. If the VM is stopped and then started, it"
-                + " will start to write in the base file again. All changes made between the snapshot and the VM stop will be in the snapshot. If the VM is stopped, the snapshot must be"
-                + " merged into the base file manually.", snapshotName, vmName, volume, mergeCommand, mergeResult);
+        String errorMsg = String.format("Failed to merge snapshot [%s] into VM [%s] %s base file. Command [%s] resulted in [%s] with exit code [%s]." +
+                " If the VM is stopped and then started, it" +
+                " will start to write in the base file again. All changes made between the snapshot and the VM stop will be in the snapshot. If the VM is stopped," +
+                " the snapshot must be merged into the base file manually.", snapshotName, vmName, volume, mergeCommand, mergeResult, exitCode);
 
         logger.warn("%s VM XML: [{}].", errorMsg, vm.getXMLDesc(0));
         throw new CloudRuntimeException(errorMsg);

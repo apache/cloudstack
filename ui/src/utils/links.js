@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { api } from '@/api'
+import { getAPI } from '@/api'
 
 async function isValidObject (apiName, id, params) {
   try {
     const allParams = { ...params, listAll: true, id }
-    const json = await api(apiName, allParams)
+    const json = await getAPI(apiName, allParams)
     const responseName = Object.keys(json).find(key => key.endsWith('response')) || apiName.toLowerCase() + 'response'
     const response = json?.[responseName]
     if (!response) {

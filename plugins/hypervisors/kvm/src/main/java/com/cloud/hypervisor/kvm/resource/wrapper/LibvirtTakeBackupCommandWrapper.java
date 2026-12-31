@@ -19,6 +19,8 @@
 
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
+import static com.cloud.utils.StringUtils.maskCephKey;
+
 import com.cloud.agent.api.Answer;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.hypervisor.kvm.resource.LibvirtVMDef.DiskDef;
@@ -158,11 +160,12 @@ public class LibvirtTakeBackupCommandWrapper extends CommandWrapper<TakeBackupCo
                 command.getBitmapNew(), command.getBitmapParent(), command.getParentPaths(), scratchDevices, timeout);
 
         if (result.first() != 0) {
-            logger.debug("Failed to take VM backup: " + result.second());
+            String error = maskCephKey(result.second());
+            logger.debug("Failed to take VM backup: " + error);
             if (Script.ERR_TIMEOUT.equals(result.second()) && METHOD_CONTENT.equals(command.getMethod())) {
                 abortPullBackupJob(vmName);
             }
-            BackupAnswer answer = new BackupAnswer(command, false, StringUtils.trimToEmpty(result.second()));
+            BackupAnswer answer = new BackupAnswer(command, false, StringUtils.trimToEmpty(error));
             if (EXIT_CLEANUP_FAILED.equals(result.first())) {
                 logger.debug("Backup cleanup failed");
                 answer.setNeedsCleanup(true);
