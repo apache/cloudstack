@@ -53,13 +53,19 @@ public class LibvirtMergeDiskOnlyVMSnapshotCommandWrapper extends CommandWrapper
         List<DeltaMergeTreeTO> deltaMergeTreeTOList = cmd.getDeltaMergeTreeToList();
 
         logger.debug("Merging deltas for stopped VM [{}] using the following Delta Merge Trees [{}].", cmd.getVmName(), deltaMergeTreeTOList);
+        long timeout = resource.getDeltaMergeTimeoutInMillis(cmd.getWait());
 
         for (DeltaMergeTreeTO deltaMergeTreeTO : deltaMergeTreeTOList) {
+            if (timeout <= 0) {
+                return timedOutAnswer(cmd);
+            }
+            long startTime = System.currentTimeMillis();
             try {
-                resource.mergeDeltaForStoppedVm(deltaMergeTreeTO);
+                resource.mergeDeltaForStoppedVm(deltaMergeTreeTO, timeout);
             } catch (IOException ex) {
                 return new Answer(cmd, ex);
             }
+            timeout -= System.currentTimeMillis() - startTime;
         }
         return new Answer(cmd, true, null);
     }
@@ -69,11 +75,23 @@ public class LibvirtMergeDiskOnlyVMSnapshotCommandWrapper extends CommandWrapper
         List<DeltaMergeTreeTO> deltaMergeTreeTOs = cmd.getDeltaMergeTreeToList();
 
         logger.debug("Merging deltas for running VM [{}] using the following Delta Merge Trees [{}].", vmName, deltaMergeTreeTOs);
+        long timeout = resource.getDeltaMergeTimeoutInMillis(cmd.getWait());
 
         for (DeltaMergeTreeTO deltaMergeTreeTO : deltaMergeTreeTOs) {
-            resource.mergeDeltaForRunningVm(deltaMergeTreeTO, vmName, deltaMergeTreeTO.getVolumeObjectTO());
+            if (timeout <= 0) {
+                return timedOutAnswer(cmd);
+            }
+            long startTime = System.currentTimeMillis();
+            resource.mergeDeltaForRunningVm(deltaMergeTreeTO, vmName, deltaMergeTreeTO.getVolumeObjectTO(), timeout);
+            timeout -= System.currentTimeMillis() - startTime;
         }
 
         return new Answer(cmd, true, null);
+    }
+
+    private Answer timedOutAnswer(MergeDiskOnlyVmSnapshotCommand cmd) {
+        String message = String.format("Merging the deltas of VM [%s] timed out. Consider increasing the timeout and trying again later.", cmd.getVmName());
+        logger.warn(message);
+        return new Answer(cmd, false, message);
     }
 }

@@ -1204,6 +1204,7 @@ public class ConsoleProxyManagerImpl extends ManagerBase implements ConsoleProxy
         buf.append(" pod=").append(dest.getPod().getId());
         buf.append(" guid=Proxy.").append(profile.getId());
         buf.append(" proxy_vm=").append(profile.getId());
+        buf.append(" consoleproxy.session.timeout=").append(ConsoleProxySessionTimeout.valueIn(datacenterId));
         Boolean disableRpFilter = ConsoleProxyDisableRpFilter.valueIn(datacenterId);
         if (Boolean.TRUE.equals(disableRpFilter)) {
             buf.append(" disable_rp_filter=true");

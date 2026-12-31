@@ -229,7 +229,7 @@ public class ResourceManagerImplTest {
         BDDMockito.given(SSHCmdHelper.acquireAuthorizedConnection(eq(hostPrivateIp), eq(22),
                 eq(hostUsername), eq(hostPassword), eq(hostPrivateKey))).willReturn(sshConnection);
         BDDMockito.given(SSHCmdHelper.sshExecuteCmdOneShot(eq(sshConnection),
-                eq("service cloudstack-agent restart"))).
+                eq("sudo service cloudstack-agent restart"))).
                 willReturn(new SSHCmdHelper.SSHCmdResult(0,"",""));
 
         overrideDefaultConfigValue(ResourceManager.KvmSshToAgentEnabled, "_defaultValue", "true");
@@ -473,8 +473,14 @@ public class ResourceManagerImplTest {
     @Test(expected = CloudRuntimeException.class)
     public void testConnectAndRestartAgentOnHostCannotRestart() throws Exception {
         BDDMockito.given(SSHCmdHelper.sshExecuteCmdOneShot(eq(sshConnection),
-                eq("service cloudstack-agent restart"))).willThrow(new SshException("exception"));
+                eq("sudo service cloudstack-agent restart"))).willThrow(new SshException("exception"));
         resourceManager.connectAndRestartAgentOnHost(host, hostUsername, hostPassword, hostPrivateKey);
+    }
+
+    @Test
+    public void testGetAgentRestartCommand() {
+        Assert.assertEquals("service cloudstack-agent restart", resourceManager.getAgentRestartCommand("root"));
+        Assert.assertEquals("sudo service cloudstack-agent restart", resourceManager.getAgentRestartCommand("cloudstack"));
     }
 
     @Test
@@ -1127,11 +1133,30 @@ public class ResourceManagerImplTest {
         Assert.assertTrue("Host1 should be included as it matches the storage access group.", hostsToConnect.contains(host1));
         Assert.assertFalse("Host2 should not be included as it does not match any storage access group.", hostsToConnect.contains(host2));
 
+        Mockito.doReturn(Arrays.asList(1L, 2L)).when(hostDao).listIdsForUpByZoneAndHypervisor(1L, Hypervisor.HypervisorType.KVM);
+        List<Long> hostIdsToConnect = resourceManager.getEligibleUpHostIdsInZoneForStorageConnection(dataStore, 1L, Hypervisor.HypervisorType.KVM);
+
+        Assert.assertEquals("Only one host should match the storage access groups.", Collections.singletonList(1L), hostIdsToConnect);
+
         hostsToConnect = resourceManager.getEligibleUpAndEnabledHostsInZoneForStorageConnection(dataStore, 1L, Hypervisor.HypervisorType.KVM);
 
         Assert.assertEquals("Only one host should match the storage access groups.", 1, hostsToConnect.size());
         Assert.assertTrue("Host1 should be included as it matches the storage access group.", hostsToConnect.contains(host1));
         Assert.assertFalse("Host2 should not be included as it does not match any storage access group.", hostsToConnect.contains(host2));
+    }
+
+    @Test
+    public void testEligibleHostIdsInZoneWithoutStorageAccessGroupsSkipsHostLookups() {
+        DataStore dataStore = Mockito.mock(DataStore.class);
+        Mockito.when(dataStore.getId()).thenReturn(1L);
+        List<Long> allHostIds = Arrays.asList(1L, 2L);
+        Mockito.doReturn(allHostIds).when(hostDao).listIdsForUpByZoneAndHypervisor(1L, Hypervisor.HypervisorType.KVM);
+        Mockito.doReturn(new ArrayList<String>()).when(storagePoolAccessGroupMapDao).getStorageAccessGroups(1L);
+
+        List<Long> hostIds = resourceManager.getEligibleUpHostIdsInZoneForStorageConnection(dataStore, 1L, Hypervisor.HypervisorType.KVM);
+
+        Assert.assertEquals(allHostIds, hostIds);
+        Mockito.verify(storageManager, Mockito.never()).getStorageAccessGroups(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyLong());
     }
 
     @Test

@@ -31,7 +31,6 @@ import com.cloud.kubernetes.cluster.KubernetesClusterVO;
 import com.cloud.kubernetes.cluster.utils.KubernetesClusterUtil;
 import com.cloud.network.IpAddress;
 import com.cloud.network.Network;
-import com.cloud.network.dao.FirewallRulesDao;
 import com.cloud.network.rules.FirewallRuleVO;
 import com.cloud.network.rules.PortForwardingRuleVO;
 import com.cloud.service.ServiceOfferingVO;
@@ -49,7 +48,6 @@ import org.apache.cloudstack.context.CallContext;
 import org.apache.commons.codec.binary.Base64;
 import org.apache.logging.log4j.Level;
 
-import javax.inject.Inject;
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -60,8 +58,6 @@ import java.util.stream.Collectors;
 
 public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
 
-    @Inject
-    private FirewallRulesDao firewallRulesDao;
     private long addNodeTimeoutTime;
 
     List<Long> finalNodeIds = new ArrayList<>();
@@ -229,15 +225,20 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
                 provisionFirewallRules(publicIp, owner, sshStartPort, sshStartPort);
             }
             provisionPublicIpPortForwardingRule(publicIp, network, account, nodeId, sshStartPort, DEFAULT_SSH_PORT);
+            if (isVpcFirewallEnabled(network)) {
+                // In a VPC the firewall rule follows the port forwarding rule, see setupKubernetesClusterVpcTierRules
+                provisionFirewallRules(publicIp, owner, sshStartPort, sshStartPort);
+            }
             boolean isCompatible = validateNodeCompatibility(publicIp, nodeId, sshStartPort);
             if (!isCompatible) {
-                revertNetworkRules(network, nodeId, sshStartPort);
+                revertNetworkRules(network, publicIp, nodeId, sshStartPort);
                 return new Pair<>(false, nodeIndex);
             }
 
             userVmManager.updateVirtualMachine(nodeId, null, null, null, null,
                     null, null, base64UserData, null, null, null,
                     BaseCmd.HTTPMethod.POST, null, null, null, null, null);
+            resetNodeProvisioningState(userVmDao.findById(nodeId), publicIp, sshKeyFile, sshStartPort);
 
             RebootVMCmd rebootVMCmd = new RebootVMCmd();
             Field idField = rebootVMCmd.getClass().getDeclaredField("id");
@@ -249,13 +250,13 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
                  InsufficientCapacityException | IllegalAccessException e) {
             logger.error(String.format("Failed to activate API port forwarding rules for the Kubernetes cluster : %s", kubernetesCluster.getName()));
             // remove added Firewall and PF rules
-            revertNetworkRules(network, nodeId, sshStartPort);
+            revertNetworkRules(network, publicIp, nodeId, sshStartPort);
             return new Pair<>( false, nodeIndex);
         } catch (Exception e) {
             String errMsg = String.format("Unexpected exception while trying to add the external node %s to the Kubernetes cluster %s: %s",
                     nodeId, kubernetesCluster.getName(), e.getMessage());
             logger.error(errMsg, e);
-            revertNetworkRules(network, nodeId, sshStartPort);
+            revertNetworkRules(network, publicIp, nodeId, sshStartPort);
             throw new CloudRuntimeException(e);
         }
         return new Pair<>(true, ++nodeIndex);
@@ -292,30 +293,43 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
             logger.error(String.format("Failed to validate node with ID: %s", nodeId), e);
             return false;
         }
-        UserVmVO userVm = userVmDao.findById(nodeId);
-        cleanupCloudInitSemFolder(userVm, publicIp, pkFile, nodeSshPort);
         return true;
     }
 
-    private void cleanupCloudInitSemFolder(UserVm userVm, IpAddress publicIp, File pkFile, int nodeSshPort) {
+    /**
+     * Clears the previous user data run, and any earlier cluster join: a VM removed from a cluster keeps
+     * /home/cloud/success, which makes the join scripts exit early, and kubeadm state if it wasn't reset.
+     */
+    protected String getNodeProvisioningResetCommand(UserVm userVm) {
+        return String.format("sudo rm -rf /var/lib/cloud/instances/%s/sem/* && sudo rm -f /home/cloud/success && " +
+                "{ sudo systemctl stop deploy-kube-system 2>/dev/null; " +
+                "sudo umount /mnt/k8sdisk 2>/dev/null; mountpoint -q /mnt/k8sdisk || sudo rm -rf /mnt/k8sdisk; sudo rm -rf /aux-dwnld; " +
+                "sudo systemctl disable --now kubelet 2>/dev/null; " +
+                "if PATH=$PATH:/opt/bin command -v kubeadm >/dev/null; then " +
+                "sudo env PATH=$PATH:/opt/bin kubeadm reset -f; fi; }", userVm.getUuid());
+    }
+
+    protected void resetNodeProvisioningState(UserVm userVm, IpAddress publicIp, File pkFile, int nodeSshPort) {
         try {
-            String command = String.format("sudo rm -rf /var/lib/cloud/instances/%s/sem/*", userVm.getUuid());
             Pair<Boolean, String> result = SshHelper.sshExecute(publicIp.getAddress().addr(), nodeSshPort, getControlNodeLoginUser(),
-                    pkFile, null, command, 10000, 10000, 10 * 60 * 1000);
+                    pkFile, null, getNodeProvisioningResetCommand(userVm), 10000, 10000, 10 * 60 * 1000);
             if (Boolean.FALSE.equals(result.first())) {
-                logger.error(String.format("Failed to cleanup previous applied userdata on node: %s; This may hamper to addition of the node to the cluster ", userVm.getName()));
+                logger.error(String.format("Failed to reset previous provisioning on node: %s; this may prevent it from joining the cluster: %s",
+                        userVm.getName(), result.second()));
             }
         } catch (Exception e) {
-            logger.error(String.format("Failed to cleanup previous applied userdata on node: %s; This may hamper to addition of the node to the cluster ", userVm.getName()), e);
+            logger.error(String.format("Failed to reset previous provisioning on node: %s; this may prevent it from joining the cluster", userVm.getName()), e);
         }
     }
 
-    private void revertNetworkRules(Network network, long vmId, int port) {
+    private void revertNetworkRules(Network network, IpAddress publicIp, long vmId, int port) {
         logger.debug(String.format("Reverting network rules for VM ID %s on network %s", vmId, network.getName()));
-        FirewallRuleVO ruleVO = firewallRulesDao.findByNetworkIdAndPorts(network.getId(), port, port);
-        if (Objects.isNull(network.getVpcId())) {
-            logger.debug(String.format("Removing firewall rule %s", ruleVO.getId()));
-            firewallService.revokeIngressFirewallRule(ruleVO.getId(), true);
+        if (isPublicIpFirewallRequired(network)) {
+            FirewallRuleVO ruleVO = findIngressFirewallRuleForPorts(network, publicIp.getId(), port, port);
+            if (ruleVO != null) {
+                logger.debug(String.format("Removing firewall rule %s", ruleVO.getId()));
+                firewallService.revokeIngressFirewallRule(ruleVO.getId(), true);
+            }
         }
         List<PortForwardingRuleVO> pfRules = portForwardingRulesDao.listByVm(vmId);
         for (PortForwardingRuleVO pfRule : pfRules) {
