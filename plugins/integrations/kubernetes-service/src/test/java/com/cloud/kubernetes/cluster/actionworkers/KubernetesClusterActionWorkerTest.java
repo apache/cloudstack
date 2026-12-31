@@ -18,31 +18,50 @@ package com.cloud.kubernetes.cluster.actionworkers;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
+import org.apache.cloudstack.resourcedetail.dao.FirewallRuleDetailsDao;
 import org.apache.commons.io.IOUtils;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import com.cloud.kubernetes.cluster.KubernetesCluster;
 import com.cloud.kubernetes.cluster.KubernetesClusterDetailsVO;
 import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
+import com.cloud.kubernetes.cluster.KubernetesClusterVmMapVO;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDetailsDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterVmMapDao;
 import com.cloud.kubernetes.version.KubernetesSupportedVersionVO;
 import com.cloud.kubernetes.version.dao.KubernetesSupportedVersionDao;
 import com.cloud.network.IpAddress;
+import com.cloud.network.NetworkModel;
 import com.cloud.network.Network;
 import com.cloud.network.dao.IPAddressDao;
 import com.cloud.network.dao.IPAddressVO;
+import com.cloud.network.rules.FirewallRule;
+import com.cloud.network.rules.PortForwardingRuleVO;
+import com.cloud.network.rules.RulesService;
+import com.cloud.network.rules.dao.PortForwardingRulesDao;
+import com.cloud.user.Account;
+import com.cloud.uservm.UserVm;
+import com.cloud.utils.Pair;
+import com.cloud.utils.db.Transaction;
+import com.cloud.utils.db.TransactionCallbackWithException;
+import com.cloud.utils.exception.CloudRuntimeException;
+import com.cloud.utils.net.Ip;
+import com.cloud.vm.Nic;
 
 @RunWith(MockitoJUnitRunner.class)
 public class KubernetesClusterActionWorkerTest {
@@ -68,6 +87,12 @@ public class KubernetesClusterActionWorkerTest {
     @Mock
     ConfigurationDao configurationDao;
 
+    @Mock
+    PortForwardingRulesDao portForwardingRulesDao;
+
+    @Mock
+    FirewallRuleDetailsDao firewallRuleDetailsDao;
+
     KubernetesClusterActionWorker actionWorker = null;
 
     final static Long DEFAULT_ID = 1L;
@@ -83,6 +108,8 @@ public class KubernetesClusterActionWorkerTest {
         actionWorker = new KubernetesClusterActionWorker(kubernetesCluster, kubernetesClusterManager);
         actionWorker.ipAddressDao = ipAddressDao;
         actionWorker.configurationDao = configurationDao;
+        actionWorker.portForwardingRulesDao = portForwardingRulesDao;
+        actionWorker.firewallRuleDetailsDao = firewallRuleDetailsDao;
     }
 
     @Test
@@ -153,5 +180,201 @@ public class KubernetesClusterActionWorkerTest {
         String config = worker.getKubernetesNodeConfig("10.1.1.1", false, false);
         Assert.assertTrue(config.contains("K8S_VERSION=\"1.33.1\""));
         Assert.assertFalse(config.contains("{{ k8s.version }}"));
+    }
+
+    private static final String SSH_IP = "203.0.113.10";
+    private static final long SSH_IP_ID = 5L;
+
+    private UserVm mockNode(long id) {
+        UserVm vm = Mockito.mock(UserVm.class);
+        Mockito.when(vm.getId()).thenReturn(id);
+        return vm;
+    }
+
+    private PortForwardingRuleVO sshRule(long vmId, int publicPort, int privatePort, String protocol) {
+        PortForwardingRuleVO rule = new PortForwardingRuleVO(null, SSH_IP_ID, publicPort, new Ip("10.1.1.10"), privatePort, protocol, 1L, 1L, 1L, vmId);
+        rule.setState(FirewallRule.State.Active);
+        return rule;
+    }
+
+    private void mockSshIpRules(List<PortForwardingRuleVO> rules) {
+        Mockito.when(actionWorker.kubernetesCluster.getZoneId()).thenReturn(DEFAULT_ID);
+        IPAddressVO address = Mockito.mock(IPAddressVO.class);
+        Mockito.when(address.getId()).thenReturn(SSH_IP_ID);
+        Mockito.when(ipAddressDao.findByIpAndDcId(DEFAULT_ID, SSH_IP)).thenReturn(address);
+        Mockito.when(portForwardingRulesDao.listByIpAndNotRevoked(SSH_IP_ID)).thenReturn(rules);
+    }
+
+    @Test
+    public void testGetClusterNodesSshIpPortsUsesNodeActiveCksRuleNotPosition() {
+        actionWorker.publicIpAddress = SSH_IP;
+        actionWorker.sshPort = KubernetesClusterActionWorker.CLUSTER_NODES_DEFAULT_START_SSH_PORT;
+        PortForwardingRuleVO staleRule = sshRule(12L, 2225, 22, "tcp");
+        staleRule.setState(FirewallRule.State.Add);
+        PortForwardingRuleVO activeRule = sshRule(12L, 2226, 22, "tcp");
+        activeRule.setState(FirewallRule.State.Active);
+        PortForwardingRuleVO userRule = sshRule(12L, 2022, 22, "tcp");
+        userRule.setState(FirewallRule.State.Active);
+        mockSshIpRules(Arrays.asList(
+                sshRule(10L, 2222, 22, "tcp"),
+                sshRule(11L, 2223, 22, "tcp"),
+                sshRule(12L, 2224, 22, "udp"),
+                sshRule(12L, 8080, 80, "tcp"),
+                staleRule,
+                userRule,
+                activeRule));
+        Map<Long, Pair<String, Integer>> result = actionWorker.getClusterNodesSshIpPorts(Arrays.asList(mockNode(10L), mockNode(12L)));
+        Assert.assertEquals(2, result.size());
+        Assert.assertEquals(SSH_IP, result.get(12L).first());
+        Assert.assertEquals(2226, result.get(12L).second().intValue());
+        Assert.assertEquals(2222, result.get(10L).second().intValue());
+    }
+
+    private PortForwardingRuleVO sshRuleWithId(long id, long vmId, int publicPort) {
+        PortForwardingRuleVO rule = Mockito.spy(sshRule(vmId, publicPort, 22, "tcp"));
+        Mockito.doReturn(id).when(rule).getId();
+        return rule;
+    }
+
+    private void mockClusterRuleIds(Long... ids) {
+        Mockito.when(firewallRuleDetailsDao.findResourceIdsByNameAndValueIn(Mockito.eq(KubernetesClusterActionWorker.KUBERNETES_CLUSTER_RULE_DETAIL),
+                Mockito.argThat(values -> Arrays.equals(values, new Object[]{String.valueOf(DEFAULT_ID)})))).thenReturn(Arrays.asList(ids));
+    }
+
+    /** Node 12 has a user rule and a marked rule; node 10 has only a rule created before CKS marked its rules, which is still used. */
+    @Test
+    public void testGetClusterNodesSshIpPortsPrefersClusterRuleOverUserRule() {
+        actionWorker.publicIpAddress = SSH_IP;
+        actionWorker.sshPort = KubernetesClusterActionWorker.CLUSTER_NODES_DEFAULT_START_SSH_PORT;
+        mockSshIpRules(Arrays.asList(sshRuleWithId(7L, 12L, 2223), sshRuleWithId(8L, 12L, 2225), sshRuleWithId(9L, 10L, 2222)));
+        mockClusterRuleIds(8L);
+        Map<Long, Pair<String, Integer>> result = actionWorker.getClusterNodesSshIpPorts(Arrays.asList(mockNode(10L), mockNode(12L)));
+        Assert.assertEquals(2225, result.get(12L).second().intValue());
+        Assert.assertEquals(2222, result.get(10L).second().intValue());
+    }
+
+    @Test
+    public void testProvisionPublicIpPortForwardingRuleMarksRuleAsClusters() throws Exception {
+        NetworkModel networkModel = Mockito.mock(NetworkModel.class);
+        RulesService rulesService = Mockito.mock(RulesService.class);
+        actionWorker.networkModel = networkModel;
+        actionWorker.rulesService = rulesService;
+        Nic nic = Mockito.mock(Nic.class);
+        Mockito.when(nic.getIPv4Address()).thenReturn("10.1.1.10");
+        Mockito.when(networkModel.getNicInNetwork(12L, 3L)).thenReturn(nic);
+        Network network = Mockito.mock(Network.class);
+        Mockito.when(network.getId()).thenReturn(3L);
+        IpAddress publicIp = Mockito.mock(IpAddress.class);
+        Mockito.when(publicIp.getId()).thenReturn(SSH_IP_ID);
+        Mockito.lenient().when(publicIp.getAddress()).thenReturn(new Ip(SSH_IP));
+        Account account = Mockito.mock(Account.class);
+        PortForwardingRuleVO persisted = Mockito.mock(PortForwardingRuleVO.class);
+        Mockito.when(persisted.getId()).thenReturn(9L);
+        Mockito.when(portForwardingRulesDao.persist(Mockito.any(PortForwardingRuleVO.class))).thenReturn(persisted);
+        try (MockedStatic<Transaction> transaction = Mockito.mockStatic(Transaction.class)) {
+            transaction.when(() -> Transaction.execute(Mockito.any(TransactionCallbackWithException.class)))
+                    .thenAnswer(invocation -> ((TransactionCallbackWithException<?, ?>) invocation.getArgument(0)).doInTransaction(null));
+            actionWorker.provisionPublicIpPortForwardingRule(publicIp, network, account, 12L, 2225, 22);
+        }
+        Mockito.verify(firewallRuleDetailsDao).addDetail(9L, KubernetesClusterActionWorker.KUBERNETES_CLUSTER_RULE_DETAIL, String.valueOf(DEFAULT_ID), false);
+    }
+
+    @Test
+    public void testGetClusterNodesSshIpPortsEtcdNodeBelowDefaultStartPort() {
+        actionWorker.publicIpAddress = SSH_IP;
+        actionWorker.sshPort = KubernetesClusterActionWorker.CLUSTER_NODES_DEFAULT_START_SSH_PORT;
+        actionWorker.kubernetesClusterVmMapDao = kubernetesClusterVmMapDao;
+        List<KubernetesClusterVmMapVO> maps = Arrays.asList(vmMap(1L, true, true), vmMap(10L, false, false), vmMap(11L, false, false));
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(maps);
+        mockSshIpRules(Arrays.asList(sshRule(1L, 2000, 22, "tcp"), sshRule(10L, 2222, 22, "tcp"), sshRule(11L, 2001, 22, "tcp")));
+        Map<Long, Pair<String, Integer>> result = actionWorker.getClusterNodesSshIpPorts(Arrays.asList(mockNode(1L), mockNode(10L)));
+        Assert.assertEquals(2000, result.get(1L).second().intValue());
+        Assert.assertEquals(2222, result.get(10L).second().intValue());
+        UserVm worker = mockNode(11L);
+        Assert.assertThrows(CloudRuntimeException.class, () -> actionWorker.getClusterNodesSshIpPorts(List.of(worker)));
+    }
+
+    @Test
+    public void testGetClusterNodesSshIpPortsSkipsDeletingAndPrefersAddOverStaged() {
+        actionWorker.publicIpAddress = SSH_IP;
+        actionWorker.sshPort = KubernetesClusterActionWorker.CLUSTER_NODES_DEFAULT_START_SSH_PORT;
+        PortForwardingRuleVO stagedRule = sshRule(12L, 2223, 22, "tcp");
+        stagedRule.setState(FirewallRule.State.Staged);
+        PortForwardingRuleVO deletingRule = sshRule(12L, 2224, 22, "tcp");
+        deletingRule.setState(FirewallRule.State.Deleting);
+        PortForwardingRuleVO newRule = sshRule(12L, 2227, 22, "tcp");
+        newRule.setState(FirewallRule.State.Add);
+        mockSshIpRules(Arrays.asList(stagedRule, deletingRule, newRule));
+        Map<Long, Pair<String, Integer>> result = actionWorker.getClusterNodesSshIpPorts(List.of(mockNode(12L)));
+        Assert.assertEquals(2227, result.get(12L).second().intValue());
+    }
+
+    @Test
+    public void testGetClusterNodesSshIpPortsNoRuleFailsNamingNode() {
+        actionWorker.publicIpAddress = SSH_IP;
+        actionWorker.sshPort = KubernetesClusterActionWorker.CLUSTER_NODES_DEFAULT_START_SSH_PORT;
+        mockSshIpRules(Arrays.asList(sshRule(10L, 2222, 22, "tcp"), sshRule(11L, 2223, 22, "tcp")));
+        UserVm vm = mockNode(12L);
+        Mockito.when(vm.getHostName()).thenReturn("cks1-node-ext");
+        try {
+            actionWorker.getClusterNodesSshIpPorts(Arrays.asList(mockNode(10L), vm));
+            Assert.fail("Expected a CloudRuntimeException");
+        } catch (CloudRuntimeException e) {
+            Assert.assertTrue(e.getMessage().contains("cks1-node-ext"));
+            Assert.assertTrue(e.getMessage().contains(SSH_IP));
+        }
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void testGetClusterNodesSshIpPortsUnknownIpFails() {
+        actionWorker.publicIpAddress = SSH_IP;
+        actionWorker.sshPort = KubernetesClusterActionWorker.CLUSTER_NODES_DEFAULT_START_SSH_PORT;
+        Mockito.when(actionWorker.kubernetesCluster.getZoneId()).thenReturn(DEFAULT_ID);
+        actionWorker.getClusterNodesSshIpPorts(List.of(Mockito.mock(UserVm.class)));
+    }
+
+    @Test
+    public void testGetClusterNodesSshIpPortsDirectAccessUsesNodeIp() {
+        actionWorker.publicIpAddress = "10.1.1.5";
+        actionWorker.sshPort = KubernetesClusterActionWorker.DEFAULT_SSH_PORT;
+        UserVm vm = mockNode(12L);
+        Mockito.when(vm.getPrivateIpAddress()).thenReturn("10.1.1.20");
+        Map<Long, Pair<String, Integer>> result = actionWorker.getClusterNodesSshIpPorts(List.of(vm));
+        Assert.assertEquals("10.1.1.20", result.get(12L).first());
+        Assert.assertEquals(KubernetesClusterActionWorker.DEFAULT_SSH_PORT, result.get(12L).second().intValue());
+        Mockito.verifyNoInteractions(portForwardingRulesDao);
+    }
+
+    private KubernetesClusterVmMapVO vmMap(long vmId, boolean etcd) {
+        return vmMap(vmId, etcd, !etcd);
+    }
+
+    private KubernetesClusterVmMapVO vmMap(long vmId, boolean etcd, boolean idUsed) {
+        KubernetesClusterVmMapVO map = Mockito.mock(KubernetesClusterVmMapVO.class);
+        Mockito.when(map.isEtcdNode()).thenReturn(etcd);
+        if (idUsed) {
+            Mockito.when(map.getVmId()).thenReturn(vmId);
+        }
+        return map;
+    }
+
+    @Test
+    public void testGetClusterNodesSshIpPortsExternalLoadBalancerUsesClusterPosition() {
+        actionWorker.publicIpAddress = "198.51.100.7";
+        actionWorker.sshPort = KubernetesClusterActionWorker.CLUSTER_NODES_DEFAULT_START_SSH_PORT;
+        actionWorker.kubernetesClusterVmMapDao = kubernetesClusterVmMapDao;
+        Mockito.when(kubernetesClusterDetailsDao.findDetail(DEFAULT_ID, ApiConstants.EXTERNAL_LOAD_BALANCER_IP_ADDRESS))
+                .thenReturn(new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.EXTERNAL_LOAD_BALANCER_IP_ADDRESS, "198.51.100.7", true));
+        List<KubernetesClusterVmMapVO> maps = Arrays.asList(vmMap(1L, true), vmMap(10L, false), vmMap(11L, false), vmMap(12L, false));
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(maps);
+        Map<Long, Pair<String, Integer>> result = actionWorker.getClusterNodesSshIpPorts(Arrays.asList(mockNode(10L), mockNode(12L)));
+        Assert.assertEquals("198.51.100.7", result.get(12L).first());
+        Assert.assertEquals(KubernetesClusterActionWorker.CLUSTER_NODES_DEFAULT_START_SSH_PORT, result.get(10L).second().intValue());
+        Assert.assertEquals(KubernetesClusterActionWorker.CLUSTER_NODES_DEFAULT_START_SSH_PORT + 2, result.get(12L).second().intValue());
+        UserVm etcd = mockNode(1L);
+        Mockito.when(etcd.getHostName()).thenReturn("cks1-etcd-1");
+        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class, () -> actionWorker.getClusterNodesSshIpPorts(List.of(etcd)));
+        Assert.assertTrue(e.getMessage().contains("cks1-etcd-1"));
+        Mockito.verifyNoInteractions(portForwardingRulesDao);
     }
 }
