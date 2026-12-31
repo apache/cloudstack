@@ -69,8 +69,12 @@ public class NioSocket {
         }
     }
 
+    /**
+     * Connects the channel to the given host and port, using a temporary selector to wait for the connection.
+     * That selector is closed before returning, otherwise the channel would stay registered with it
+     * and {@link #close()} would not release the socket.
+     */
     private void connectSocket(String host, int port) throws IOException {
-        // The channel's socket is only released once every selector it is registered with is closed
         try (Selector selector = Selector.open()) {
             socketChannel.connect(new InetSocketAddress(host, port));
             socketChannel.register(selector, SelectionKey.OP_CONNECT);
