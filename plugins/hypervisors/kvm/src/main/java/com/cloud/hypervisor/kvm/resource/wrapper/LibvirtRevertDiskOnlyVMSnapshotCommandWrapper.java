@@ -34,15 +34,30 @@ import org.libvirt.Domain;
 import org.libvirt.LibvirtException;
 
 import java.io.IOException;
+import java.io.StringReader;
+import java.io.StringWriter;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
+import javax.xml.parsers.ParserConfigurationException;
+import javax.xml.transform.TransformerException;
+import javax.xml.transform.dom.DOMSource;
+import javax.xml.transform.stream.StreamResult;
+
+import org.apache.cloudstack.utils.security.ParserUtils;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
+import org.xml.sax.InputSource;
+import org.xml.sax.SAXException;
 import com.cloud.storage.Volume;
 import com.cloud.utils.script.OutputInterpreter;
 import com.cloud.utils.script.Script;
@@ -76,7 +91,7 @@ public class LibvirtRevertDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
             }
             restoreNvramIfNeeded(cmd, resource, rootVolumeSnapshot, storagePoolMgr);
             restoreMemoryStateIfNeeded(cmd, resource, snapshotToNewDeltaPath, rootVolumeSnapshot, storagePoolMgr);
-        } catch (LibvirtException | QemuImgException | IOException e) {
+        } catch (LibvirtException | QemuImgException | IOException | RuntimeException e) {
             logger.error("Exception while reverting disk-only VM snapshot for VM [{}]. Deleting leftover deltas.", vmName, e);
             for (SnapshotObjectTO snapshotObjectTo : snapshotObjectTos) {
                 String newPath = snapshotToNewDeltaPath.get(snapshotObjectTo);
@@ -88,7 +103,7 @@ public class LibvirtRevertDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
                 KVMStoragePool kvmStoragePool = libvirtUtilitiesHelper.getPrimaryPoolFromDataTo(snapshotObjectTo, storagePoolMgr);
                 try {
                     storagePoolMgr.deleteVmSnapshotDelta(kvmStoragePool, newPath);
-                } catch (IOException ex) {
+                } catch (IOException | RuntimeException ex) {
                     logger.warn("Tried to delete leftover snapshot at [{}] failed.", newPath, ex);
                 }
             }
@@ -101,6 +116,8 @@ public class LibvirtRevertDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
 
             KVMStoragePool kvmStoragePool = libvirtUtilitiesHelper.getPrimaryPoolFromDataTo(snapshotObjectTo, storagePoolMgr);
 
+            storagePoolMgr.releaseVmSnapshotLayers(kvmStoragePool, kvmStoragePool.getLocalPathFor(volumeObjectTo.getPath()),
+                    kvmStoragePool.getLocalPathFor(snapshotToNewDeltaPath.get(snapshotObjectTo)));
             try {
                 storagePoolMgr.deleteVmSnapshotDelta(kvmStoragePool, volumeObjectTo.getPath());
             } catch (IOException ex) {
@@ -126,11 +143,14 @@ public class LibvirtRevertDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
         KVMStoragePool rootPool = resource.getLibvirtUtilitiesHelper().getPrimaryPoolFromDataTo(rootVolumeSnapshot, storagePoolMgr);
         String memoryDevicePath = storagePoolMgr.activateVmSnapshotMemoryFile(rootPool, cmd.getMemorySnapshotPath());
         try {
-            String domainXml = readSavedImageXml(memoryDevicePath);
+            Map<String, String> serialToNewDeltaPath = new HashMap<>();
             for (Map.Entry<SnapshotObjectTO, String> snapshotAndNewDelta : snapshotToNewDeltaPath.entrySet()) {
                 KVMStoragePool pool = resource.getLibvirtUtilitiesHelper().getPrimaryPoolFromDataTo(snapshotAndNewDelta.getKey(), storagePoolMgr);
-                domainXml = replaceDiskPath(domainXml, pool.getLocalPathFor(snapshotAndNewDelta.getKey().getPath()), pool.getLocalPathFor(snapshotAndNewDelta.getValue()));
+                serialToNewDeltaPath.put(resource.diskUuidToSerial(snapshotAndNewDelta.getKey().getVolume().getUuid()),
+                        pool.getLocalPathFor(snapshotAndNewDelta.getValue()));
             }
+            String savedXml = listenForVncOnThisHost(readSavedImageXml(memoryDevicePath), resource, cmd.getVmName());
+            String domainXml = pointDisksAtNewDeltas(savedXml, serialToNewDeltaPath);
             Path domainXmlFile = Files.createTempFile("vm-snapshot-restore-", ".xml");
             try {
                 Files.writeString(domainXmlFile, domainXml);
@@ -159,11 +179,54 @@ public class LibvirtRevertDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
         return parser.getLines();
     }
 
-    protected String replaceDiskPath(String domainXml, String snapshotLayerPath, String newDeltaPath) throws IOException {
-        if (!domainXml.contains(snapshotLayerPath)) {
-            throw new IOException(String.format("The memory image does not reference the snapshot layer [%s]; it does not belong to this snapshot.", snapshotLayerPath));
+    /** The VM may have migrated since the snapshot, and the saved VNC address only binds on the host it was taken on. */
+    protected String listenForVncOnThisHost(String domainXml, LibvirtComputingResource resource, String vmName) {
+        return new LibvirtMigrateCommandWrapper().replaceIpForVNCInDescFileAndNormalizePassword(domainXml, resource.getPrivateIp(), null, vmName);
+    }
+
+    /**
+     * Disks are matched by serial, as deleting an older snapshot renames their layers. The saved chains are dropped for libvirt to read them from the
+     * image headers.
+     */
+    protected String pointDisksAtNewDeltas(String domainXml, Map<String, String> serialToNewDeltaPath) throws IOException {
+        try {
+            Document document = ParserUtils.getSaferDocumentBuilderFactory().newDocumentBuilder().parse(new InputSource(new StringReader(domainXml)));
+            Set<String> pendingSerials = new HashSet<>(serialToNewDeltaPath.keySet());
+            NodeList disks = document.getElementsByTagName("disk");
+            for (int i = 0; i < disks.getLength(); i++) {
+                Element disk = (Element) disks.item(i);
+                String serial = getChildText(disk, "serial");
+                if (pendingSerials.remove(serial)) {
+                    removeChildren(disk, "backingStore");
+                    setSourcePath(disk, serialToNewDeltaPath.get(serial));
+                }
+            }
+            if (!pendingSerials.isEmpty()) {
+                throw new IOException(String.format("The memory image has no disk with serial %s; it does not belong to this snapshot.", pendingSerials));
+            }
+            StringWriter result = new StringWriter();
+            ParserUtils.getSaferTransformerFactory().newTransformer().transform(new DOMSource(document), new StreamResult(result));
+            return result.toString();
+        } catch (ParserConfigurationException | SAXException | TransformerException e) {
+            throw new IOException("Unable to update the disks in the domain definition of the memory image.", e);
         }
-        return domainXml.replace(snapshotLayerPath, newDeltaPath);
+    }
+
+    private String getChildText(Element parent, String tagName) {
+        NodeList children = parent.getElementsByTagName(tagName);
+        return children.getLength() == 0 ? null : children.item(0).getTextContent();
+    }
+
+    private void removeChildren(Element parent, String tagName) {
+        NodeList children = parent.getElementsByTagName(tagName);
+        while (children.getLength() > 0) {
+            children.item(0).getParentNode().removeChild(children.item(0));
+        }
+    }
+
+    private void setSourcePath(Element disk, String path) {
+        Element source = (Element) disk.getElementsByTagName("source").item(0);
+        source.setAttribute(source.hasAttribute("dev") ? "dev" : "file", path);
     }
 
     protected void destroyDomainIfRunning(LibvirtComputingResource resource, String vmName) throws LibvirtException {

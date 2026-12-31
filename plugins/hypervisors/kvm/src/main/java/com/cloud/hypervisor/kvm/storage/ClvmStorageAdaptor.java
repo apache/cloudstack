@@ -16,7 +16,6 @@
 // under the License.
 package com.cloud.hypervisor.kvm.storage;
 
-import java.util.ArrayList;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import static com.cloud.utils.NumbersUtil.toHumanReadableSize;
 
@@ -24,6 +23,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -949,6 +949,14 @@ public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
     public void releaseVmSnapshotDelta(KVMStoragePool pool, String lvPath) {
         List<String> layerPaths = new ArrayList<>(ClvmBackingChain.getSnapshotLayerLvPaths(lvPath));
         layerPaths.add(0, lvPath);
+        layerPaths.forEach(LibvirtComputingResource::deactivateClvmVolume);
+    }
+
+    @Override
+    public void releaseVmSnapshotLayers(KVMStoragePool pool, String oldLvPath, String newLvPath) {
+        List<String> layerPaths = new ArrayList<>(ClvmBackingChain.getSnapshotLayerLvPaths(oldLvPath));
+        // Deactivating a layer a running VM holds open only fails, after seconds.
+        layerPaths.removeAll(ClvmBackingChain.getSnapshotLayerLvPaths(newLvPath));
         layerPaths.forEach(LibvirtComputingResource::deactivateClvmVolume);
     }
 

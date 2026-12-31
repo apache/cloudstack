@@ -194,7 +194,7 @@ public class LibvirtCreateDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
 
                 mapVolumeToSnapshotSize.put(volumeObjectTO.getUuid(), getFileSize(currentDeltaFullPath));
             }
-        } catch (LibvirtException | QemuImgException | IOException e) {
+        } catch (LibvirtException | QemuImgException | IOException | RuntimeException e) {
             logger.error("Exception while creating disk-only VM snapshot for VM [{}]. Deleting leftover deltas.", vmName, e);
             for (Pair<VolumeObjectTO, String> volumeObjectTOAndNewPath : cmd.getVolumeTosAndNewPaths()) {
                 VolumeObjectTO volumeObjectTO = volumeObjectTOAndNewPath.first();
@@ -203,7 +203,7 @@ public class LibvirtCreateDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
 
                 try {
                     storagePoolMgr.deleteVmSnapshotDelta(kvmStoragePool, volumeObjectTOAndNewPath.second());
-                } catch (IOException ex) {
+                } catch (IOException | RuntimeException ex) {
                     logger.warn("Tried to delete leftover snapshot at [{}] failed.", volumeObjectTOAndNewPath.second(), ex);
                 }
             }
@@ -214,17 +214,18 @@ public class LibvirtCreateDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
         return new CreateDiskOnlyVmSnapshotAnswer(cmd, true, null, mapVolumeToSnapshotSize, nvramSnapshotPath);
     }
 
+    /** Libvirt reuses existing files for all disks or none, so one block disk means pre-creating every delta. */
     protected Map<String, KVMStoragePool> createBlockDeltas(CreateDiskOnlyVmSnapshotCommand cmd, LibvirtComputingResource resource, List<LibvirtVMDef.DiskDef> disks)
             throws QemuImgException, LibvirtException {
         Map<String, KVMStoragePool> created = new HashMap<>();
         KVMStoragePoolManager storagePoolMgr = resource.getStoragePoolMgr();
+        if (!usesBlockDeltas(cmd, storagePoolMgr)) {
+            return created;
+        }
         try {
             for (Pair<VolumeObjectTO, String> volumeAndNewPath : cmd.getVolumeTosAndNewPaths()) {
                 PrimaryDataStoreTO dataStore = (PrimaryDataStoreTO) volumeAndNewPath.first().getDataStore();
                 KVMStoragePool pool = storagePoolMgr.getStoragePool(dataStore.getPoolType(), dataStore.getUuid());
-                if (!storagePoolMgr.usesBlockVmSnapshotDeltas(pool)) {
-                    continue;
-                }
                 String backingPath = resource.getDiskWithPathOfVolumeObjectTO(disks, volumeAndNewPath.first()).getDiskPath();
                 storagePoolMgr.createVmSnapshotDelta(pool, volumeAndNewPath.second(), backingPath);
                 created.put(volumeAndNewPath.second(), pool);
@@ -234,6 +235,12 @@ public class LibvirtCreateDiskOnlyVMSnapshotCommandWrapper extends CommandWrappe
             throw e;
         }
         return created;
+    }
+
+    protected boolean usesBlockDeltas(CreateDiskOnlyVmSnapshotCommand cmd, KVMStoragePoolManager storagePoolMgr) {
+        return cmd.getVolumeTOs().stream()
+                .map(volume -> (PrimaryDataStoreTO) volume.getDataStore())
+                .anyMatch(store -> storagePoolMgr.usesBlockVmSnapshotDeltas(storagePoolMgr.getStoragePool(store.getPoolType(), store.getUuid())));
     }
 
     protected void deleteBlockDeltas(CreateDiskOnlyVmSnapshotCommand cmd, LibvirtComputingResource resource, Map<String, KVMStoragePool> deltasAndPools) {

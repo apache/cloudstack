@@ -18,6 +18,10 @@
  */
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
+import org.mockito.InOrder;
+import org.mockito.Mockito;
+import com.cloud.agent.api.Answer;
+import com.cloud.utils.exception.CloudRuntimeException;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -37,6 +41,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Map;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -324,19 +329,6 @@ public class LibvirtDiskOnlyVMSnapshotCommandWrapperTest {
 
         assertEquals(".cloudstack-vm-snapshot-memory/7.img", wrapper.getMemorySnapshotRelativePath(7L));
         assertEquals(".cloudstack-vm-snapshot-nvram/7.fd", wrapper.getNvramSnapshotRelativePath(7L));
-    }
-
-    @Test
-    public void testReplaceDiskPathPointsTheRestoredDomainAtTheNewDelta() throws Exception {
-        LibvirtRevertDiskOnlyVMSnapshotCommandWrapper wrapper = new LibvirtRevertDiskOnlyVMSnapshotCommandWrapper();
-        String xml = "<disk><source dev='/dev/vg/frozen'/></disk>";
-
-        assertEquals("<disk><source dev='/dev/vg/delta'/></disk>", wrapper.replaceDiskPath(xml, "/dev/vg/frozen", "/dev/vg/delta"));
-    }
-
-    @Test(expected = IOException.class)
-    public void testReplaceDiskPathRefusesAMemoryImageThatDoesNotBelongToTheSnapshot() throws Exception {
-        new LibvirtRevertDiskOnlyVMSnapshotCommandWrapper().replaceDiskPath("<disk><source dev='/dev/vg/other'/></disk>", "/dev/vg/frozen", "/dev/vg/delta");
     }
 
     @Test
@@ -931,5 +923,81 @@ public class LibvirtDiskOnlyVMSnapshotCommandWrapperTest {
         CreateDiskOnlyVmSnapshotAnswer answer = (CreateDiskOnlyVmSnapshotAnswer) wrapper.takeDiskOnlyVmSnapshotOfRunningVm(command, resource);
 
         assertFalse(answer.getResult());
+    }
+
+    @Test
+    public void testPointDisksAtNewDeltasMatchesBySerialAndDropsTheSavedChain() throws Exception {
+        String xml = "<domain><devices><disk><source dev='/dev/vg/merged-away'/><backingStore type='block'><source dev='/dev/vg/base'/><backingStore/>"
+                + "</backingStore><serial>root</serial></disk><disk><source file='/mnt/iso'/></disk></devices></domain>";
+
+        String result = new LibvirtRevertDiskOnlyVMSnapshotCommandWrapper().pointDisksAtNewDeltas(xml, Map.of("root", "/dev/vg/delta"));
+
+        assertTrue(result.contains("/dev/vg/delta"));
+        assertTrue(result.contains("/mnt/iso"));
+        assertFalse(result.contains("backingStore"));
+        assertFalse(result.contains("/dev/vg/merged-away"));
+    }
+
+    @Test(expected = IOException.class)
+    public void testPointDisksAtNewDeltasRefusesAMemoryImageWithoutTheVolume() throws Exception {
+        String xml = "<domain><devices><disk><source dev='/dev/vg/other'/><serial>other</serial></disk></devices></domain>";
+
+        new LibvirtRevertDiskOnlyVMSnapshotCommandWrapper().pointDisksAtNewDeltas(xml, Map.of("root", "/dev/vg/delta"));
+    }
+
+    @Test
+    public void testListenForVncOnThisHostReplacesTheAddressSavedOnAnotherHost() {
+        LibvirtComputingResource resource = mock(LibvirtComputingResource.class);
+        when(resource.getPrivateIp()).thenReturn("10.0.0.2");
+        String xml = "<domain><devices><graphics type='vnc' listen='10.0.0.1'><listen type='address' address='10.0.0.1'/></graphics></devices></domain>";
+
+        String result = new LibvirtRevertDiskOnlyVMSnapshotCommandWrapper().listenForVncOnThisHost(xml, resource, "i-2-3-VM");
+
+        assertEquals(xml.replace("10.0.0.1", "10.0.0.2"), result);
+    }
+
+    @Test
+    public void testRevertReleasesTheOldLayersBeforeDeletingTheOldDelta() throws Exception {
+        LibvirtComputingResource resource = mock(LibvirtComputingResource.class);
+        LibvirtUtilitiesHelper helper = mock(LibvirtUtilitiesHelper.class);
+        KVMStoragePoolManager storagePoolManager = mock(KVMStoragePoolManager.class);
+        KVMStoragePool pool = mock(KVMStoragePool.class);
+        RevertDiskOnlyVmSnapshotCommand command = mock(RevertDiskOnlyVmSnapshotCommand.class);
+        SnapshotObjectTO snapshot = mock(SnapshotObjectTO.class);
+        VolumeObjectTO volume = mock(VolumeObjectTO.class);
+        when(snapshot.getVolume()).thenReturn(volume);
+        when(volume.getPath()).thenReturn("old-delta");
+        when(command.getSnapshotObjectTos()).thenReturn(List.of(snapshot));
+        when(resource.getStoragePoolMgr()).thenReturn(storagePoolManager);
+        when(resource.getLibvirtUtilitiesHelper()).thenReturn(helper);
+        when(helper.getPrimaryPoolFromDataTo(snapshot, storagePoolManager)).thenReturn(pool);
+        when(helper.generateUUIDName()).thenReturn("new-delta");
+        when(pool.getLocalPathFor("old-delta")).thenReturn("/dev/vg/old-delta");
+        when(pool.getLocalPathFor("new-delta")).thenReturn("/dev/vg/new-delta");
+
+        Answer answer = new LibvirtRevertDiskOnlyVMSnapshotCommandWrapper().execute(command, resource);
+
+        assertTrue(answer.getResult());
+        InOrder inOrder = Mockito.inOrder(storagePoolManager);
+        inOrder.verify(storagePoolManager).releaseVmSnapshotLayers(pool, "/dev/vg/old-delta", "/dev/vg/new-delta");
+        inOrder.verify(storagePoolManager).deleteVmSnapshotDelta(pool, "old-delta");
+    }
+
+    @Test
+    public void testStoppedVmSnapshotDeletesTheDeltasMadeBeforeAPoolRanOutOfSpace() throws Exception {
+        LibvirtComputingResource resource = mock(LibvirtComputingResource.class);
+        KVMStoragePoolManager storagePoolManager = mock(KVMStoragePoolManager.class);
+        CreateDiskOnlyVmSnapshotCommand command = mock(CreateDiskOnlyVmSnapshotCommand.class);
+        VolumeObjectTO volume = mock(VolumeObjectTO.class);
+        when(volume.getDataStore()).thenReturn(mock(PrimaryDataStoreTO.class));
+        when(command.getVolumeTosAndNewPaths()).thenReturn(List.of(new Pair<>(volume, "new-delta")));
+        when(resource.getStoragePoolMgr()).thenReturn(storagePoolManager);
+        when(storagePoolManager.getStoragePool(any(), any())).thenReturn(mock(KVMStoragePool.class));
+        Mockito.doThrow(new CloudRuntimeException("no space")).when(storagePoolManager).createVmSnapshotDelta(any(), any(), any());
+
+        Answer answer = new LibvirtCreateDiskOnlyVMSnapshotCommandWrapper().takeDiskOnlyVmSnapshotOfStoppedVm(command, resource);
+
+        assertFalse(answer.getResult());
+        Mockito.verify(storagePoolManager).deleteVmSnapshotDelta(any(), Mockito.eq("new-delta"));
     }
 }

@@ -7223,6 +7223,15 @@ public class LibvirtComputingResourceTest {
         assertLeftoverMergedDeltaDeletion("/dev/vg/parent", false, Mockito.never());
     }
 
+    @Test(expected = CloudRuntimeException.class)
+    public void ensureDeltaNotInImageChainThrowsWhenImageStillDependsOnDelta() throws Exception {
+        DataTO deltaTO = Mockito.mock(DataTO.class);
+        Mockito.doReturn("child").when(deltaTO).getPath();
+        Mockito.doReturn(true).when(libvirtComputingResourceSpy).isDeltaInImageChain("/dev/vg/top", "child");
+
+        libvirtComputingResourceSpy.ensureDeltaNotInImageChain("/dev/vg/top", deltaTO, Mockito.mock(VolumeObjectTO.class));
+    }
+
     @Test
     public void isVolumeAlreadyMergedTestChildIsDiskPath() {
         DiskDef diskDef = Mockito.mock(DiskDef.class);

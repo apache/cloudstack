@@ -175,6 +175,10 @@ public interface StorageAdaptor {
         // file based deltas are always accessible
     }
 
+    /** Releases the layers a revert leaves out of the disk chain, which would otherwise stay locked on this host. */
+    default void releaseVmSnapshotLayers(KVMStoragePool pool, String oldDeltaPath, String newDeltaPath) {
+    }
+
     default boolean vmSnapshotDeltaExists(KVMStoragePool pool, String deltaName) {
         throw new UnsupportedOperationException("VM snapshot block deltas are not supported by " + getClass().getSimpleName());
     }

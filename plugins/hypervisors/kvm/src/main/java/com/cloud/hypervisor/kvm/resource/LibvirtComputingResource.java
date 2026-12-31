@@ -7901,6 +7901,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         ensureDeltaParentIsExclusive(storagePool, parentSnapshotLocalPath);
         boolean alreadyMerged = isVolumeAlreadyMerged(diskDef, childTO);
         if (alreadyMerged) {
+            ensureDeltaNotInImageChain(diskDef.getDiskPath(), childTO, volumeObjectTO);
             logger.info("Volume [{}] was already merged in a previous attempt. Skipping the merge for it.", volumeObjectTO.getUuid());
         } else {
             String childDeltaPath = storagePool.getLocalPathFor(childTO.getPath());
@@ -7931,6 +7932,26 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             logger.info("Deleting merged delta [{}] left over by a previous attempt.", childTO.getPath());
             deleteMergedDelta(volumeObjectTO, false, pool.getLocalPathFor(childTO.getPath()));
         }
+    }
+
+    /** Libvirt's chain can omit a layer that the image headers still depend on; such a layer must not count as merged. */
+    protected void ensureDeltaNotInImageChain(String diskPath, DataTO deltaTO, VolumeObjectTO volumeObjectTO) throws QemuImgException, LibvirtException {
+        if (isDeltaInImageChain(diskPath, deltaTO.getPath())) {
+            throw new CloudRuntimeException(String.format("Volume [%s] still depends on [%s], but libvirt does not list it in the disk chain. Restart the VM and retry.",
+                    volumeObjectTO.getUuid(), deltaTO.getPath()));
+        }
+    }
+
+    protected boolean isDeltaInImageChain(String diskPath, String deltaName) throws QemuImgException, LibvirtException {
+        QemuImg qemuImg = new QemuImg(0);
+        String path = diskPath;
+        while (StringUtils.isNotBlank(path)) {
+            if (path.contains(deltaName)) {
+                return true;
+            }
+            path = qemuImg.info(new QemuImgFile(path)).get(QemuImg.BACKING_FILE);
+        }
+        return false;
     }
 
     /**

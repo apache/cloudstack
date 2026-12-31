@@ -639,6 +639,10 @@ public class KVMStoragePoolManager {
         getStorageAdaptor(pool.getType()).releaseVmSnapshotDelta(pool, deltaPath);
     }
 
+    public void releaseVmSnapshotLayers(KVMStoragePool pool, String oldDeltaPath, String newDeltaPath) {
+        getStorageAdaptor(pool.getType()).releaseVmSnapshotLayers(pool, oldDeltaPath, newDeltaPath);
+    }
+
     public boolean vmSnapshotDeltaExists(KVMStoragePool pool, String deltaName) {
         return getStorageAdaptor(pool.getType()).vmSnapshotDeltaExists(pool, deltaName);
     }
