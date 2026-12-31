@@ -181,7 +181,11 @@ public class SMTPMailSender {
 
             smtpTrans.connect();
             smtpTrans.sendMessage(message, message.getAllRecipients());
-            smtpTrans.close();
+            try {
+                smtpTrans.close();
+            } catch (MessagingException ex) {
+                logger.warn("Mail [{}] was sent but closing the connection failed.", mailProps.getSubject(), ex);
+            }
             return true;
 
         } catch (MessagingException | UnsupportedEncodingException ex) {
