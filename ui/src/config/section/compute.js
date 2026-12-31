@@ -217,7 +217,7 @@ export default {
               label: 'label.go.to.networks',
               show: (store) => { return ('listNetworks' in store.getters.apis) },
               run: (store, router) => {
-                router.push({ name: 'guestnetworks' })
+                router.push({ name: 'guestnetwork' })
                 return false
               }
             }

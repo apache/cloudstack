@@ -486,7 +486,7 @@ export default {
             return await hasNoItems(
               store,
               'listTemplates',
-              { isvnf: false, templatefilter: 'executable', isready: true },
+              { isvnf: true, templatefilter: 'executable', isready: true },
               null,
               'listtemplatesresponse',
               'template'
