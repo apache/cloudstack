@@ -616,6 +616,35 @@ public class ResourceManagerImplTest {
         Assert.assertEquals(Host.class, EventTypes.getEntityClassForEvent(EventTypes.EVENT_MAINTENANCE_PREPARE_ERROR));
     }
 
+    @Test
+    public void testMigrateAwayFailedFromPrepareForMaintenanceEmitsErrorEvent() throws NoTransitionException {
+        when(host.getResourceState()).thenReturn(ResourceState.PrepareForMaintenance);
+        Assert.assertTrue(resourceManager.migrateAwayFailed(hostId, vm1Id));
+        verify(resourceManager).resourceStateTransitTo(eq(host), eq(UnableToMigrate), anyLong());
+        actionEventUtilsMocked.verify(() -> ActionEventUtils.onCompletedActionEvent(
+                anyLong(), anyLong(), eq(EventVO.LEVEL_ERROR), eq(EventTypes.EVENT_MAINTENANCE_PREPARE_ERROR),
+                anyString(), eq(hostId), eq("Host"), eq(0L)));
+    }
+
+    @Test
+    public void testMigrateAwayFailedAlreadyInErrorInPrepareForMaintenanceDoesNotRepeatErrorEvent() throws NoTransitionException {
+        when(host.getResourceState()).thenReturn(ResourceState.ErrorInPrepareForMaintenance);
+        Assert.assertTrue(resourceManager.migrateAwayFailed(hostId, vm1Id));
+        actionEventUtilsMocked.verify(() -> ActionEventUtils.onCompletedActionEvent(
+                anyLong(), anyLong(), anyString(), eq(EventTypes.EVENT_MAINTENANCE_PREPARE_ERROR),
+                anyString(), anyLong(), any(), anyLong()), never());
+    }
+
+    @Test
+    public void testMigrateAwayFailedWithFailedStateUpdateDoesNotEmitErrorEvent() throws NoTransitionException {
+        when(host.getResourceState()).thenReturn(ResourceState.PrepareForMaintenance);
+        when(hostDao.updateResourceState(any(), any(), any(), any())).thenReturn(false);
+        Assert.assertFalse(resourceManager.migrateAwayFailed(hostId, vm1Id));
+        actionEventUtilsMocked.verify(() -> ActionEventUtils.onCompletedActionEvent(
+                anyLong(), anyLong(), anyString(), eq(EventTypes.EVENT_MAINTENANCE_PREPARE_ERROR),
+                anyString(), anyLong(), any(), anyLong()), never());
+    }
+
     private void verifyReturnToPrepareForMaintenanceCalls() throws NoTransitionException {
         boolean enterMaintenanceMode = resourceManager.checkAndMaintain(hostId);
         verify(resourceManager).attemptMaintain(host);

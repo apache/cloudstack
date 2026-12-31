@@ -1732,18 +1732,29 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
     }
 
     /**
-     * Set host into ErrorInPrepareForMaintenance state. The agent monitor calls this on every check while the errors
-     * persist, so the error event is only emitted when the host enters this state, and only by the management server
-     * whose state update succeeded.
+     * Set host into ErrorInPrepareForMaintenance state, as errors occurred during VM migrations or VMs are in error state.
      */
     protected boolean setHostIntoErrorInPrepareForMaintenance(HostVO host, List<VMInstanceVO> errorVms) throws NoTransitionException {
         logger.debug("Host {} entering in PrepareForMaintenanceWithErrors state", host);
-        final boolean alreadyInErrorState = host.getResourceState() == ResourceState.ErrorInPrepareForMaintenance;
         configureVncAccessForKVMHostFailedMigrations(host, errorVms);
-        if (resourceStateTransitTo(host, ResourceState.Event.UnableToMigrate, _nodeId) && !alreadyInErrorState) {
-            emitMaintenanceErrorEvent(host, String.format("failed to prepare host %s for maintenance due to migration or VM state errors", host));
-        }
+        transitToErrorInPrepareForMaintenance(host, String.format("failed to prepare host %s for maintenance due to migration or VM state errors", host));
         return false;
+    }
+
+    /**
+     * Apply {@link ResourceState.Event#UnableToMigrate}, which puts the host into ErrorInPrepareForMaintenance. Both the
+     * agent monitor, on every check while the errors persist, and failed HA migrations get here, so the error event is
+     * only emitted when the host enters this state, and only by the management server whose state update succeeded.
+     *
+     * @return whether the state update succeeded
+     */
+    private boolean transitToErrorInPrepareForMaintenance(HostVO host, String eventDescription) throws NoTransitionException {
+        final boolean alreadyInErrorState = host.getResourceState() == ResourceState.ErrorInPrepareForMaintenance;
+        final boolean transited = resourceStateTransitTo(host, ResourceState.Event.UnableToMigrate, _nodeId);
+        if (transited && !alreadyInErrorState) {
+            emitMaintenanceErrorEvent(host, eventDescription);
+        }
+        return transited;
     }
 
     private void emitMaintenanceErrorEvent(HostVO host, String description) {
@@ -3233,8 +3244,9 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
             return false;
         } else {
             try {
-                logger.warn("Migration of VM {} failed from host {}. Emitting event UnableToMigrate.", _vmDao.findById(vmId), host);
-                return resourceStateTransitTo(host, ResourceState.Event.UnableToMigrate, _nodeId);
+                final VMInstanceVO vm = _vmDao.findById(vmId);
+                logger.warn("Migration of VM {} failed from host {}. Emitting event UnableToMigrate.", vm, host);
+                return transitToErrorInPrepareForMaintenance(host, String.format("failed to prepare host %s for maintenance as migration of VM %s failed", host, vm));
             } catch (final NoTransitionException e) {
                 logger.debug(String.format("No next resource state for %s while current state is [%s] with event %s", host, host.getResourceState(), ResourceState.Event.UnableToMigrate), e);
                 return false;
