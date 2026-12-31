@@ -179,8 +179,8 @@ public class VeeamControlServer {
         return new Handler.Sequence(ctx, root);
     }
 
+    /** Logs every request handled by the server (all contexts/paths) */
     private static RequestLog buildRequestLog() {
-        // Logs every request handled by the server (all contexts/paths)
         return (request, response) -> LOGGER.debug("Handled request - {}",
                 () -> getRequestResponseMetadata(request, response));
     }

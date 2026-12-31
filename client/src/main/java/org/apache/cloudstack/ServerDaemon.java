@@ -250,7 +250,7 @@ public class ServerDaemon implements Daemon {
 
             // HTTPS config
             final HttpConfiguration httpsConfig = new HttpConfiguration(httpConfig);
-            // do not reject requests whose host name is not in the certificate (Jetty 9 did not check it)
+            // do not reject requests whose host name is not in the certificate.
             httpsConfig.addCustomizer(new SecureRequestCustomizer(false));
 
             // HTTPS Connector
@@ -291,13 +291,22 @@ public class ServerDaemon implements Daemon {
             webApp.setWar(webAppLocation);
         }
 
-        // Redirect root context to the webapp context path, keeping the path and the query of the request
-        final String newContextUrl = contextPath;
-        final Handler rootRedirect = new Handler.Abstract() {
+        final Handler rootRedirect = createRootRedirectHandler(contextPath);
+
+        // Put rootRedirect at the end!
+        return new Pair<>(webApp.getSessionHandler(), new Handler.Sequence(gzipHandler, rootRedirect));
+    }
+
+    /**
+     * Creates a handler redirecting the requests of the root context to the webapp context path,
+     * keeping the path and the query of the request.
+     */
+    private static Handler createRootRedirectHandler(final String contextPath) {
+        return new Handler.Abstract() {
             @Override
             public boolean handle(Request request, Response response, Callback callback) {
                 final HttpURI uri = request.getHttpURI();
-                final StringBuilder location = new StringBuilder(newContextUrl);
+                final StringBuilder location = new StringBuilder(contextPath);
                 if (uri.getPath() != null) {
                     location.append(uri.getPath());
                 }
@@ -310,9 +319,6 @@ public class ServerDaemon implements Daemon {
                 return true;
             }
         };
-
-        // Put rootRedirect at the end!
-        return new Pair<>(webApp.getSessionHandler(), new Handler.Sequence(gzipHandler, rootRedirect));
     }
 
     private RequestLog createRequestLog() {

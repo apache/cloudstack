@@ -91,7 +91,7 @@ public class SMTPMailSender {
                 props.put("mail.smtp.ssl.protocols", protocols);
             }
 
-            // Angus Mail checks the server identity by default, javax.mail did not
+            // do not check the identity of the SMTP server against its certificate
             props.put("mail.smtp.ssl.checkserveridentity", "false");
 
             if (sessionProps.getUseAuth()) {
