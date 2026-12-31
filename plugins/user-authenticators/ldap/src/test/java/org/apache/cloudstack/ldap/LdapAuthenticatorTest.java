@@ -31,6 +31,8 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import java.util.ArrayList;
@@ -43,7 +45,9 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 
@@ -56,6 +60,8 @@ public class LdapAuthenticatorTest {
     UserAccountDao userAccountDao;
     @Mock
     AccountManager accountManager;
+    @Mock
+    LdapConfiguration ldapConfiguration;
     @Mock
     UserAccount user = new UserAccountVO();
 
@@ -129,5 +135,70 @@ public class LdapAuthenticatorTest {
         Pair<Boolean, UserAuthenticator.ActionOnFailedAuthentication> rc = ldapAuthenticator.authenticate(username, hardcoded, domainId, user);
         assertTrue("authentication failed when it should have succeeded", rc.first());
         assertNull(rc.second());
+    }
+
+    @Test
+    public void testNestedGroupMemberIsMappedWhenServerResolvesChain() throws Exception {
+        String topGroup = "CN=topgroup,CN=Users,DC=example,DC=com";
+        String otherGroup = "CN=othergroup,CN=Users,DC=example,DC=com";
+        String subgroup = "CN=subgroup,CN=Users,DC=example,DC=com";
+
+        // the raw memberOf attribute lists only the direct group; the user reaches
+        // topGroup through subgroup
+        List<String> memberships = new ArrayList<>();
+        memberships.add(subgroup);
+
+        try (MockedStatic<LdapConfiguration> config = Mockito.mockStatic(LdapConfiguration.class)) {
+            config.when(() -> LdapConfiguration.isNestedGroupsEnabled(domainId)).thenReturn(true);
+            when(ldapConfiguration.getLdapProvider(domainId)).thenReturn(LdapUserManager.Provider.MICROSOFTAD);
+
+            LdapUser nestedUser = new LdapUser(username, "a@b", "b", "banner", principal, "", false, memberships);
+            // the typed lookup uses the AD matching rule and finds the user in topGroup,
+            // but not in otherGroup
+            when(ldapManager.getUser(username, "GROUP", topGroup, domainId)).thenReturn(nestedUser);
+            when(ldapManager.getUser(username, "GROUP", otherGroup, domainId))
+                    .thenThrow(new NoLdapUserMatchingQueryException("not a member"));
+
+            List<String> mappedGroups = new ArrayList<>();
+            mappedGroups.add(topGroup);
+            mappedGroups.add(otherGroup);
+
+            List<String> effective = ldapAuthenticator.getEffectiveMappedGroups(username, domainId, mappedGroups, memberships);
+
+            assertEquals("nested member should be mapped to exactly one group", 1, effective.size());
+            assertEquals(topGroup, effective.get(0));
+        }
+    }
+
+    @Test(expected = NoLdapUserMatchingQueryException.class)
+    public void testLdapTimeoutIsPropagatedNotTreatedAsNonMember() throws Exception {
+        String group = "CN=topgroup,CN=Users,DC=example,DC=com";
+        try (MockedStatic<LdapConfiguration> config = Mockito.mockStatic(LdapConfiguration.class)) {
+            config.when(() -> LdapConfiguration.isNestedGroupsEnabled(domainId)).thenReturn(true);
+            when(ldapConfiguration.getLdapProvider(domainId)).thenReturn(LdapUserManager.Provider.MICROSOFTAD);
+            when(ldapManager.getUser(username, "GROUP", group, domainId))
+                    .thenThrow(new NoLdapUserMatchingQueryException("LDAP response read timed out"));
+
+            List<String> mappedGroups = new ArrayList<>();
+            mappedGroups.add(group);
+            ldapAuthenticator.getEffectiveMappedGroups(username, domainId, mappedGroups, new ArrayList<>());
+        }
+    }
+
+    @Test
+    public void testDirectMembershipIntersectionUnchangedForNonAd() throws Exception {
+        when(ldapConfiguration.getLdapProvider(domainId)).thenReturn(LdapUserManager.Provider.OPENLDAP);
+
+        List<String> memberships = new ArrayList<>();
+        memberships.add("g1");
+        List<String> mappedGroups = new ArrayList<>();
+        mappedGroups.add("g1");
+        mappedGroups.add("g2");
+
+        List<String> effective = ldapAuthenticator.getEffectiveMappedGroups(username, domainId, mappedGroups, memberships);
+
+        assertEquals(1, effective.size());
+        assertEquals("g1", effective.get(0));
+        verify(ldapManager, never()).getUser(username, "GROUP", "g1", domainId);
     }
 }
