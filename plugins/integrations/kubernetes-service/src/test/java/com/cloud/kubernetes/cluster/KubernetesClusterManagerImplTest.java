@@ -46,6 +46,7 @@ import com.cloud.utils.Pair;
 import com.cloud.utils.net.NetUtils;
 import com.cloud.vm.NicVO;
 import com.cloud.vm.VMInstanceVO;
+import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.VMInstanceDao;
 import org.apache.cloudstack.acl.Role;
@@ -843,5 +844,167 @@ public class KubernetesClusterManagerImplTest {
         kubernetesClusterManager.addMissingProjectKubernetesAccountRolePermissions(role);
 
         Mockito.verify(roleService, Mockito.never()).findAllPermissionsBy(Mockito.anyLong());
+    }
+
+    /**
+     * A cluster with a control node VM in the given state and a stopped worker VM, the usual reason for Alert.
+     */
+    private KubernetesClusterVO mockClusterForScaleState(KubernetesCluster.State state, VirtualMachine.State controlVmState) {
+        KubernetesClusterVO cluster = Mockito.mock(KubernetesClusterVO.class);
+        Mockito.when(cluster.getState()).thenReturn(state);
+        Mockito.lenient().when(cluster.getId()).thenReturn(1L);
+        Mockito.lenient().when(cluster.getServiceOfferingId()).thenReturn(1L);
+        Mockito.lenient().when(cluster.getWorkerNodeServiceOfferingId()).thenReturn(2L);
+        Mockito.lenient().when(cluster.getNodeCount()).thenReturn(2L);
+        Mockito.lenient().when(cluster.getTotalNodeCount()).thenReturn(2L);
+        Mockito.lenient().when(cluster.getAutoscalingEnabled()).thenReturn(false);
+        KubernetesClusterVmMapVO controlVmMap = Mockito.mock(KubernetesClusterVmMapVO.class);
+        Mockito.lenient().when(controlVmMap.getVmId()).thenReturn(100L);
+        Mockito.lenient().when(controlVmMap.isControlNode()).thenReturn(true);
+        KubernetesClusterVmMapVO workerVmMap = Mockito.mock(KubernetesClusterVmMapVO.class);
+        Mockito.lenient().when(workerVmMap.getVmId()).thenReturn(10L);
+        Mockito.lenient().when(kubernetesClusterVmMapDao.listByClusterId(1L)).thenReturn(List.of(controlVmMap, workerVmMap));
+        VMInstanceVO controlVm = Mockito.mock(VMInstanceVO.class);
+        Mockito.lenient().when(controlVm.getState()).thenReturn(controlVmState);
+        Mockito.lenient().when(vmInstanceDao.findById(100L)).thenReturn(controlVm);
+        VMInstanceVO workerVm = Mockito.mock(VMInstanceVO.class);
+        Mockito.lenient().when(workerVm.getState()).thenReturn(VirtualMachine.State.Stopped);
+        Mockito.lenient().when(vmInstanceDao.findById(10L)).thenReturn(workerVm);
+        return cluster;
+    }
+
+    private KubernetesClusterVO mockClusterForScaleState(KubernetesCluster.State state) {
+        return mockClusterForScaleState(state, VirtualMachine.State.Running);
+    }
+
+    @Test
+    public void testValidateKubernetesClusterStateForScaleAlertSize() {
+        KubernetesClusterVO cluster = mockClusterForScaleState(KubernetesCluster.State.Alert);
+        kubernetesClusterManager.validateKubernetesClusterStateForScale(cluster, 3L, null, null, null, null, null, null);
+    }
+
+    @Test
+    public void testValidateKubernetesClusterStateForScaleAlertNodeIds() {
+        KubernetesClusterVO cluster = mockClusterForScaleState(KubernetesCluster.State.Alert);
+        kubernetesClusterManager.validateKubernetesClusterStateForScale(cluster, null, List.of(10L), null, null, null, null, null);
+    }
+
+    @Test
+    public void testValidateKubernetesClusterStateForScaleAlertSizeWithCurrentSettings() {
+        KubernetesClusterVO cluster = mockClusterForScaleState(KubernetesCluster.State.Alert);
+        kubernetesClusterManager.validateKubernetesClusterStateForScale(cluster, 3L, null, 1L, Map.of(WORKER.name(), 2L), false, null, null);
+    }
+
+    @Test(expected = PermissionDeniedException.class)
+    public void testValidateKubernetesClusterStateForScaleAlertOfferingChange() {
+        KubernetesClusterVO cluster = mockClusterForScaleState(KubernetesCluster.State.Alert);
+        kubernetesClusterManager.validateKubernetesClusterStateForScale(cluster, 3L, null, 5L, null, null, null, null);
+    }
+
+    @Test(expected = PermissionDeniedException.class)
+    public void testValidateKubernetesClusterStateForScaleAlertNodeOfferingChange() {
+        KubernetesClusterVO cluster = mockClusterForScaleState(KubernetesCluster.State.Alert);
+        kubernetesClusterManager.validateKubernetesClusterStateForScale(cluster, 3L, null, null, Map.of(WORKER.name(), 5L), null, null, null);
+    }
+
+    @Test(expected = PermissionDeniedException.class)
+    public void testValidateKubernetesClusterStateForScaleAlertAutoscaling() {
+        KubernetesClusterVO cluster = mockClusterForScaleState(KubernetesCluster.State.Alert);
+        kubernetesClusterManager.validateKubernetesClusterStateForScale(cluster, null, null, null, null, true, null, null);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateKubernetesClusterStateForScaleAlertNothingToDo() {
+        KubernetesClusterVO cluster = mockClusterForScaleState(KubernetesCluster.State.Alert);
+        kubernetesClusterManager.validateKubernetesClusterStateForScale(cluster, null, null, 1L, null, null, null, null);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testValidateKubernetesClusterStateForScaleAlertSameSize() {
+        KubernetesClusterVO cluster = mockClusterForScaleState(KubernetesCluster.State.Alert);
+        kubernetesClusterManager.validateKubernetesClusterStateForScale(cluster, 2L, null, null, null, null, null, null);
+    }
+
+    @Test
+    public void testValidateKubernetesClusterStateForScaleAlertControlNodeDown() {
+        KubernetesClusterVO cluster = mockClusterForScaleState(KubernetesCluster.State.Alert, VirtualMachine.State.Stopped);
+        PermissionDeniedException e = Assert.assertThrows(PermissionDeniedException.class, () ->
+                kubernetesClusterManager.validateKubernetesClusterStateForScale(cluster, 3L, null, null, null, null, null, null));
+        Assert.assertTrue(e.getMessage().contains("stop and start the cluster"));
+    }
+
+    @Test(expected = PermissionDeniedException.class)
+    public void testValidateKubernetesClusterStateForScaleAlertAutoscalingSizeChange() {
+        KubernetesClusterVO cluster = mockClusterForScaleState(KubernetesCluster.State.Alert);
+        kubernetesClusterManager.validateKubernetesClusterStateForScale(cluster, 3L, null, null, null, false, 1L, 3L);
+    }
+
+    @Test
+    public void testValidateKubernetesClusterStateForScaleAlertExtraVms() {
+        KubernetesClusterVO cluster = mockClusterForScaleState(KubernetesCluster.State.Alert);
+        Mockito.when(cluster.getTotalNodeCount()).thenReturn(1L);
+        PermissionDeniedException e = Assert.assertThrows(PermissionDeniedException.class, () ->
+                kubernetesClusterManager.validateKubernetesClusterStateForScale(cluster, 3L, null, null, null, null, null, null));
+        Assert.assertTrue(e.getMessage().contains("stop and start the cluster"));
+    }
+
+    @Test(expected = PermissionDeniedException.class)
+    public void testValidateKubernetesClusterStateForScaleAlertAllVmsRunning() {
+        KubernetesClusterVO cluster = mockClusterForScaleState(KubernetesCluster.State.Alert);
+        VMInstanceVO workerVm = Mockito.mock(VMInstanceVO.class);
+        Mockito.when(workerVm.getState()).thenReturn(VirtualMachine.State.Running);
+        Mockito.when(vmInstanceDao.findById(10L)).thenReturn(workerVm);
+        kubernetesClusterManager.validateKubernetesClusterStateForScale(cluster, 3L, null, null, null, null, null, null);
+    }
+
+    @Test(expected = PermissionDeniedException.class)
+    public void testValidateKubernetesClusterStateForScaleAlertNoVmDown() {
+        KubernetesClusterVO cluster = mockClusterForScaleState(KubernetesCluster.State.Alert);
+        VMInstanceVO workerVm = Mockito.mock(VMInstanceVO.class);
+        Mockito.when(workerVm.getState()).thenReturn(VirtualMachine.State.Unknown);
+        Mockito.when(vmInstanceDao.findById(10L)).thenReturn(workerVm);
+        kubernetesClusterManager.validateKubernetesClusterStateForScale(cluster, 3L, null, null, null, null, null, null);
+    }
+
+    @Test(expected = PermissionDeniedException.class)
+    public void testValidateKubernetesClusterStateForScaleAlertEtcdVmDown() {
+        KubernetesClusterVO cluster = mockClusterForScaleState(KubernetesCluster.State.Alert);
+        Mockito.when(cluster.getTotalNodeCount()).thenReturn(3L);
+        KubernetesClusterVmMapVO etcdVmMap = Mockito.mock(KubernetesClusterVmMapVO.class);
+        Mockito.when(etcdVmMap.getVmId()).thenReturn(200L);
+        Mockito.when(etcdVmMap.isEtcdNode()).thenReturn(true);
+        List<KubernetesClusterVmMapVO> vmMaps = new ArrayList<>(kubernetesClusterVmMapDao.listByClusterId(1L));
+        vmMaps.add(etcdVmMap);
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(1L)).thenReturn(vmMaps);
+        VMInstanceVO etcdVm = Mockito.mock(VMInstanceVO.class);
+        Mockito.when(etcdVm.getState()).thenReturn(VirtualMachine.State.Stopped);
+        Mockito.when(vmInstanceDao.findById(200L)).thenReturn(etcdVm);
+        kubernetesClusterManager.validateKubernetesClusterStateForScale(cluster, 3L, null, null, null, null, null, null);
+    }
+
+    @Test(expected = PermissionDeniedException.class)
+    public void testValidateKubernetesClusterStateForScaleAlertOnlyExternalNodeDown() {
+        KubernetesClusterVO cluster = mockClusterForScaleState(KubernetesCluster.State.Alert);
+        KubernetesClusterVmMapVO workerVmMap = kubernetesClusterVmMapDao.listByClusterId(1L).get(1);
+        Mockito.when(workerVmMap.isExternalNode()).thenReturn(true);
+        kubernetesClusterManager.validateKubernetesClusterStateForScale(cluster, 3L, null, null, null, null, null, null);
+    }
+
+    @Test(expected = PermissionDeniedException.class)
+    public void testValidateKubernetesClusterStateForScaleAlertRemoveControlNode() {
+        KubernetesClusterVO cluster = mockClusterForScaleState(KubernetesCluster.State.Alert);
+        kubernetesClusterManager.validateKubernetesClusterStateForScale(cluster, null, List.of(100L), null, null, null, null, null);
+    }
+
+    @Test
+    public void testValidateKubernetesClusterStateForScaleRunningOfferingChange() {
+        KubernetesClusterVO cluster = mockClusterForScaleState(KubernetesCluster.State.Running);
+        kubernetesClusterManager.validateKubernetesClusterStateForScale(cluster, null, null, 5L, null, null, null, null);
+    }
+
+    @Test(expected = PermissionDeniedException.class)
+    public void testValidateKubernetesClusterStateForScaleUpgrading() {
+        KubernetesClusterVO cluster = mockClusterForScaleState(KubernetesCluster.State.Upgrading);
+        kubernetesClusterManager.validateKubernetesClusterStateForScale(cluster, 3L, null, null, null, null, null, null);
     }
 }
