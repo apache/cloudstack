@@ -1027,4 +1027,24 @@ public class ConfigurationManagerImplTest {
 
         Mockito.verify(configurationManagerImplSpy).warnAboutFieldsShorterThanColumns();
     }
+
+    @Test
+    public void isFieldLengthCheckEnabledUsesSettingWithoutOverride() {
+        System.clearProperty(ConfigurationManager.CheckFieldLengthsAtStartup.key());
+
+        Assert.assertFalse(configurationManagerImplSpy.isFieldLengthCheckEnabled());
+    }
+
+    @Test
+    public void isFieldLengthCheckEnabledUsesCommandLineOverride() {
+        try {
+            System.setProperty(ConfigurationManager.CheckFieldLengthsAtStartup.key(), "true");
+            Assert.assertTrue(configurationManagerImplSpy.isFieldLengthCheckEnabled());
+
+            System.setProperty(ConfigurationManager.CheckFieldLengthsAtStartup.key(), "false");
+            Assert.assertFalse(configurationManagerImplSpy.isFieldLengthCheckEnabled());
+        } finally {
+            System.clearProperty(ConfigurationManager.CheckFieldLengthsAtStartup.key());
+        }
+    }
 }

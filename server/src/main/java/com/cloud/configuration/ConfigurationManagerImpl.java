@@ -680,7 +680,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
 
     @Override
     public boolean start() {
-        checkFieldLengths(CheckFieldLengthsAtStartup.value());
+        checkFieldLengths(isFieldLengthCheckEnabled());
 
         // TODO : this may not be a good place to do integrity check here, we
         // put it here as we need _alertMgr to be properly
@@ -8221,6 +8221,18 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
     @Override
     public String getConfigComponentName() {
         return ConfigurationManagerImpl.class.getSimpleName();
+    }
+
+    /**
+     * A JVM system property with the name of {@link ConfigurationManager#CheckFieldLengthsAtStartup}, for instance
+     * {@code -Dcheck.field.lengths.at.startup=true} on the command line, overrides the global setting.
+     */
+    protected Boolean isFieldLengthCheckEnabled() {
+        final String override = System.getProperty(CheckFieldLengthsAtStartup.key());
+        if (StringUtils.isNotBlank(override)) {
+            return Boolean.parseBoolean(override.trim());
+        }
+        return CheckFieldLengthsAtStartup.value();
     }
 
     /**
