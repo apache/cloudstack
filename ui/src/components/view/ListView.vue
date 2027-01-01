@@ -1406,7 +1406,13 @@ export default {
               setTimeout(poll, pollIntervalMs)
             }
           }).catch(error => {
-            reject(error)
+            const status = error?.response?.status
+            const isFatalClientError = status >= 400 && status < 500 && status !== 408 && status !== 429
+            if (isFatalClientError || attempts >= maxAttempts) {
+              reject(error)
+            } else {
+              setTimeout(poll, pollIntervalMs)
+            }
           })
         }
         poll()
@@ -1444,7 +1450,7 @@ export default {
       if (hasDuplicates) {
         const isDescending = originalSortKeys[0] > originalSortKeys[originalSortKeys.length - 1]
         const step = isDescending ? -1 : 1
-        for (let i = firstChanged; i < data.length; i++) {
+        for (let i = firstChanged; i <= lastChanged; i++) {
           if (i === 0) {
             continue
           }

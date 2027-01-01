@@ -462,9 +462,6 @@ export default {
           fields.push('serviceofferingname')
         }
         fields.push('zonename')
-        if (isAdmin()) {
-          fields.push('order')
-        }
         return fields
       },
       searchFilters: ['name', 'zoneid', 'domainid', 'account', 'groupid', 'tags'],

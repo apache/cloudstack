@@ -205,7 +205,17 @@ describe('Components > View > ListView.vue', () => {
 
     mockAxios.mockClear()
 
-    await wrapper.vm.moveItemBottom(items[1])
+    // Simulate the refreshed order after Move to Top before running Move to Bottom
+    await wrapper.setProps({
+      items: [
+        { id: 'net-c', name: 'Net C', sortkey: 2 },
+        { id: 'net-a', name: 'Net A', sortkey: 5 },
+        { id: 'net-b', name: 'Net B', sortkey: 8 },
+        { id: 'net-d', name: 'Net D', sortkey: 12 }
+      ]
+    })
+
+    await wrapper.vm.moveItemBottom(wrapper.props('items')[1])
     await flushPromises()
 
     const bottomPostCalls = mockAxios.mock.calls.filter(([cfg]) => cfg.method === 'POST')
@@ -214,10 +224,69 @@ describe('Components > View > ListView.vue', () => {
       id: cfg.data.get('id'),
       sortKey: Number(cfg.data.get('sortKey'))
     }))).toEqual([
-      { id: 'net-c', sortKey: 5 },
+      { id: 'net-b', sortKey: 5 },
       { id: 'net-d', sortKey: 8 },
-      { id: 'net-b', sortKey: 12 }
+      { id: 'net-a', sortKey: 12 }
     ])
+    wrapper.unmount()
+  })
+
+  it('bounds duplicate-key tie-breaking to the moved range', async () => {
+    const { wrapper } = await mountListView({
+      items: [
+        { id: 'net-1', name: 'Net 1', sortkey: 1 },
+        { id: 'net-2', name: 'Net 2', sortkey: 1 },
+        { id: 'net-3', name: 'Net 3', sortkey: 3 },
+        { id: 'net-4', name: 'Net 4', sortkey: 3 }
+      ]
+    })
+    const previousItems = [...wrapper.props('items')]
+    const reordered = [previousItems[1], previousItems[0], previousItems[2], previousItems[3]]
+
+    const updates = wrapper.vm.computeOrderUpdates(reordered, previousItems)
+    expect(updates.map(({ item, sortKey }) => ({ id: item.id, sortKey }))).toEqual([
+      { id: 'net-1', sortKey: 2 }
+    ])
+    wrapper.unmount()
+  })
+
+  it('retries transient queryAsyncJobResult errors before failing', async () => {
+    jest.useFakeTimers()
+    let pollCountJobC = 0
+    mockAxios.mockImplementation((config) => {
+      if (config.method === 'POST') {
+        const id = config.data.get('id')
+        return Promise.resolve({ updatenetworkresponse: { jobid: `job-${id}` } })
+      }
+      if (config.params.jobId === 'job-net-c') {
+        pollCountJobC++
+        if (pollCountJobC === 1) {
+          return Promise.reject(new Error('Network Error'))
+        }
+        return Promise.resolve({ queryasyncjobresultresponse: { jobstatus: 1 } })
+      }
+      return Promise.resolve({ queryasyncjobresultresponse: { jobstatus: 1 } })
+    })
+
+    const { wrapper, parentFetchData } = await mountListView()
+    const notificationSpy = jest.spyOn(wrapper.vm.$notification, 'error').mockImplementation(() => {})
+    const items = wrapper.props('items')
+
+    const movePromise = wrapper.vm.moveItemUp(items[2])
+    await flushPromises()
+
+    expect(parentFetchData).not.toHaveBeenCalled()
+    expect(notificationSpy).not.toHaveBeenCalled()
+
+    jest.advanceTimersByTime(500)
+    await flushPromises()
+    await movePromise
+
+    expect(pollCountJobC).toBe(2)
+    expect(notificationSpy).not.toHaveBeenCalled()
+    expect(parentFetchData).toHaveBeenCalledTimes(1)
+
+    jest.useRealTimers()
     wrapper.unmount()
   })
 
