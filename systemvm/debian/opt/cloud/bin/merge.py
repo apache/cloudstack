@@ -22,6 +22,7 @@ import uuid
 import logging
 import gzip
 import shutil
+import tempfile
 import cs_ip
 import cs_guestnetwork
 import cs_cmdline
@@ -77,6 +78,42 @@ class DataBag:
 
     def getDataBag(self):
         return self.dbag
+
+    @classmethod
+    def read_all(cls):
+        """
+        Return the contents of every data bag except cmdline, by file name. Only cmd_line.json and
+        a redundant state change write cmdline, and neither is rolled back.
+        """
+        bags = {}
+        for name in os.listdir(cls.DPATH):
+            if name.endswith(".json") and name != "cmdline.json":
+                with open(os.path.join(cls.DPATH, name), "rb") as _fh:
+                    bags[name] = _fh.read()
+        return bags
+
+    @classmethod
+    def restore(cls, bags):
+        """
+        Put back the data bags returned by read_all() that changed since, and return their names.
+        Each bag is written to a temporary file and renamed, so it is either the old one or the new one.
+        """
+        current = cls.read_all()
+        restored = sorted(name for name in set(bags) | set(current) if bags.get(name) != current.get(name))
+        for name in restored:
+            path = os.path.join(cls.DPATH, name)
+            if name not in bags:
+                os.remove(path)
+                continue
+            fd, tmp = tempfile.mkstemp(prefix=".%s." % name, dir=cls.DPATH)
+            try:
+                with os.fdopen(fd, "wb") as _fh:
+                    _fh.write(bags[name])
+                os.replace(tmp, path)
+            except OSError:
+                os.remove(tmp)
+                raise
+        return restored
 
     def setKey(self, key):
         self.key = key
