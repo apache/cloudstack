@@ -250,8 +250,6 @@ public class VirtualMachineManagerImplTest {
     @Mock
     private HostDao hostDaoMock;
     @Mock
-    private NetworkOrchestrationService networkMgrMock;
-    @Mock
     private UserVmJoinDao userVmJoinDaoMock;
     @Mock
     private UserVmDao userVmDaoMock;
@@ -2642,7 +2640,7 @@ public class VirtualMachineManagerImplTest {
 
         virtualMachineManagerImpl.resetVmLastHostAfterRootVolumeMigration(vmInstanceVoMockId, destPool);
 
-        Mockito.verify(networkMgrMock).reallocate(Mockito.any(), Mockito.any());
+        Mockito.verify(_networkMgr).reallocate(Mockito.any(), Mockito.any());
         Mockito.verify(vm).setLastHostId(null);
         Mockito.verify(vm).setPodIdToDeployIn(7L);
         Mockito.verify(vmInstanceDaoMock).update(vmInstanceVoMockId, vm);
