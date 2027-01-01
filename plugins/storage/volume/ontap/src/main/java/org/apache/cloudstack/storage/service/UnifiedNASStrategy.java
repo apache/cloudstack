@@ -97,7 +97,7 @@ public class UnifiedNASStrategy extends NASStrategy {
             }
             return cloudstackVolume;
         }catch (Exception e) {
-            logger.error("createCloudStackVolume: error occured " + e);
+            logger.error("createCloudStackVolume: error occurred " + e);
             throw new CloudRuntimeException(e);
         }
     }
@@ -133,7 +133,7 @@ public class UnifiedNASStrategy extends NASStrategy {
                 throw new CloudRuntimeException(errMsg);
             }
         } catch (Exception e) {
-            logger.error("deleteCloudStackVolume: error occured " + e);
+            logger.error("deleteCloudStackVolume: error occurred " + e);
             throw new CloudRuntimeException(e);
         }
     }

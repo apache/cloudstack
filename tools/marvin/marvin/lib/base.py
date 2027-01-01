@@ -584,6 +584,30 @@ class VirtualMachine:
         return str(getattr(templates[0], "hypervisor", "")).lower() != "simulator"
 
     @classmethod
+    def network_supports_userdata(cls, apiclient, networkids, projectid=None):
+        """Check that the default network of the VM (the first one) offers the
+        UserData service. A network without it (an L2 network, for example)
+        refuses a VM deployed with a userdata. When the network can not be
+        looked up, assume it does, as before"""
+        if not networkids:
+            return True
+        if isinstance(networkids, str):
+            networkids = networkids.split(",")
+        cmd = listNetworks.listNetworksCmd()
+        cmd.id = networkids[0]
+        cmd.listall = True
+        if projectid:
+            cmd.projectid = projectid
+        try:
+            networks = apiclient.listNetworks(cmd)
+        except Exception:
+            return True
+        if not networks:
+            return True
+        services = [service.name for service in (getattr(networks[0], "service", None) or [])]
+        return "UserData" in services
+
+    @classmethod
     def create(cls, apiclient, services, templateid=None, accountid=None,
                domainid=None, zoneid=None, networkids=None,
                serviceofferingid=None, securitygroupids=None,
@@ -692,7 +716,8 @@ class VirtualMachine:
 
         if "userdata" in services:
             cmd.userdata = base64.urlsafe_b64encode(services["userdata"].encode()).decode()
-        elif userdataid is None and getattr(cmd, "templateid", None) and cls.needs_default_userdata(apiclient, cmd.templateid):
+        elif userdataid is None and getattr(cmd, "templateid", None) and cls.needs_default_userdata(apiclient, cmd.templateid) \
+                and cls.network_supports_userdata(apiclient, getattr(cmd, "networkids", None), getattr(cmd, "projectid", None)):
             # the built-in templates do not allow ssh login with password by default
             cmd.userdata = base64.urlsafe_b64encode(BUILTIN_TEMPLATE_USERDATA.encode()).decode()
 

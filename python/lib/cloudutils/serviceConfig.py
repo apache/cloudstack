@@ -119,7 +119,7 @@ class networkConfigBase:
             brDevice = self.netcfg.getDevInfo(brName)
             self.writeToCfgFile(brDevice.name, device)
         elif device.type == "bridge":
-            #Fixme, assuming the outgoing physcial device is on port 1
+            #Fixme, assuming the outgoing physical device is on port 1
             enslavedDev = self.netcfg.getEnslavedDev(device.name, 1)
             if enslavedDev is None:
                 raise CloudInternalException("Failed to get enslaved devices on bridge:%s"%device.name)

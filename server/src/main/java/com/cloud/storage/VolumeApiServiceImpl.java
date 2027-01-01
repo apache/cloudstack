@@ -224,6 +224,7 @@ import com.cloud.utils.db.UUIDManager;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.fsm.NoTransitionException;
 import com.cloud.utils.fsm.StateMachine2;
+import com.cloud.utils.net.NetUtils;
 import com.cloud.vm.DiskProfile;
 import com.cloud.vm.UserVmManager;
 import com.cloud.vm.UserVmService;
@@ -534,7 +535,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                     GetUploadParamsResponse response = new GetUploadParamsResponse();
 
                     String ssvmUrlDomain = _configDao.getValue(Config.SecStorageSecureCopyCert.key());
-                    String protocol = UseHttpsToUpload.value() ? "https" : "http";
+                    String protocol = UseHttpsToUpload.valueIn(zoneId) ? NetUtils.HTTPS_PROTO : NetUtils.HTTP_PROTO;
 
                     String url = ImageStoreUtil.generatePostUploadUrl(ssvmUrlDomain, ep.getPublicAddr(), vol.getUuid(),  protocol);
                     response.setPostURL(new URL(url));
@@ -1860,10 +1861,10 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
      *
      * A volume can be destroyed if it is not in any of the following states.
      * <ul>
-     *  <li> {code}Volume.State#Destroy{code};
-     *  <li> {code}Volume.State#Expunging{code};
-     *  <li> {code}Volume.State#Expunged{code};
-     *  <li> {code}Volume.State#Allocated{code}.
+     *  <li> {@code Volume.State#Destroy};
+     *  <li> {@code Volume.State#Expunging};
+     *  <li> {@code Volume.State#Expunged};
+     *  <li> {@code Volume.State#Allocated}.
      * </ul>
      *
      * The volume is destroyed via {@link VolumeService#destroyVolume(long)} method.
@@ -3980,7 +3981,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         DiskOfferingVO newDiskOffering = retrieveAndValidateNewDiskOffering(cmd);
         // if no new disk offering was provided, and match is required, default to the offering of the
         // original volume.  otherwise it falls through with no check and the target volume may
-        // not work correctly in some scenarios with the target provider.  Adminstrator
+        // not work correctly in some scenarios with the target provider.  Administrator
         // can disable this flag dynamically for certain bulk migration scenarios if required.
         if (newDiskOffering == null && Boolean.TRUE.equals(MatchStoragePoolTagsWithDiskOffering.value())) {
             newDiskOffering = diskOffering;
@@ -4580,7 +4581,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                 if (dataStore != null
                         && !dataStore.getDriver().getCapabilities().containsKey(DataStoreCapabilities.CAN_COPY_SNAPSHOT_BETWEEN_ZONES_AND_SAME_POOL_TYPE.toString())
                         && sPool.getPoolType() != volume.getStoragePoolType()
-                && volume.getPoolId() == poolId) {
+                && Objects.equals(volume.getPoolId(), poolId)) {
                     throw new InvalidParameterValueException("The specified pool doesn't support copying snapshots between zones" + poolId);
                 }
             }

@@ -235,7 +235,7 @@ public abstract class ExternalLoadBalancerDeviceManagerImpl extends AdapterBase 
 
         pNetwork = _physicalNetworkDao.findById(physicalNetworkId);
         if (pNetwork == null) {
-            throw new InvalidParameterValueException("Could not find phyical network with ID: " + physicalNetworkId);
+            throw new InvalidParameterValueException("Could not find physical network with ID: " + physicalNetworkId);
         }
 
         zoneId = pNetwork.getDataCenterId();

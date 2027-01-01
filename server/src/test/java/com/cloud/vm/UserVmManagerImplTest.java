@@ -5277,6 +5277,7 @@ public class UserVmManagerImplTest {
         Mockito.verify(nicDao, Mockito.times(1)).update(Mockito.anyLong(), Mockito.any(NicVO.class));
     }
 
+    @Test
     public void stopVirtualMachineForDestroyUsesTheDestroyStop() throws Exception {
         UserVmVO vm = mock(UserVmVO.class);
         when(vm.getUuid()).thenReturn("vm-uuid");

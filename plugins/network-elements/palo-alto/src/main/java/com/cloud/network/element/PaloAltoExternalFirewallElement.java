@@ -344,12 +344,12 @@ public class PaloAltoExternalFirewallElement extends ExternalFirewallDeviceManag
 
     @Override
     public List<ExternalFirewallDeviceVO> listPaloAltoFirewalls(ListPaloAltoFirewallsCmd cmd) {
-        Long physcialNetworkId = cmd.getPhysicalNetworkId();
+        Long physicalNetworkId = cmd.getPhysicalNetworkId();
         Long fwDeviceId = cmd.getFirewallDeviceId();
         PhysicalNetworkVO pNetwork = null;
         List<ExternalFirewallDeviceVO> fwDevices = new ArrayList<ExternalFirewallDeviceVO>();
 
-        if (physcialNetworkId == null && fwDeviceId == null) {
+        if (physicalNetworkId == null && fwDeviceId == null) {
             throw new InvalidParameterValueException("Either physical network Id or load balancer device Id must be specified");
         }
 
@@ -361,12 +361,12 @@ public class PaloAltoExternalFirewallElement extends ExternalFirewallDeviceManag
             fwDevices.add(fwDeviceVo);
         }
 
-        if (physcialNetworkId != null) {
-            pNetwork = _physicalNetworkDao.findById(physcialNetworkId);
+        if (physicalNetworkId != null) {
+            pNetwork = _physicalNetworkDao.findById(physicalNetworkId);
             if (pNetwork == null) {
-                throw new InvalidParameterValueException("Could not find phyical network with ID: " + physcialNetworkId);
+                throw new InvalidParameterValueException("Could not find physical network with ID: " + physicalNetworkId);
             }
-            fwDevices = _fwDevicesDao.listByPhysicalNetworkAndProvider(physcialNetworkId, Provider.PaloAlto.getName());
+            fwDevices = _fwDevicesDao.listByPhysicalNetworkAndProvider(physicalNetworkId, Provider.PaloAlto.getName());
         }
 
         return fwDevices;
