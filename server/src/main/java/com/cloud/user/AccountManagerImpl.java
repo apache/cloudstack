@@ -1032,10 +1032,14 @@ public class AccountManagerImpl extends ManagerBase implements AccountManager, M
                         }
                     }
                 }
-                // no need to catch exception at this place as expunging vm
-                // should pass in order to perform further cleanup
-                if (!_vmMgr.expunge(vm)) {
-                    logger.error("Unable to expunge vm: {}", vm);
+                // a failure to expunge an instance should not prevent further cleanup
+                try {
+                    if (!_vmMgr.expunge(vm)) {
+                        logger.error("Unable to expunge vm: {}", vm);
+                        accountCleanupNeeded = true;
+                    }
+                } catch (RuntimeException e) {
+                    logger.error("Unable to expunge vm: {}", vm, e);
                     accountCleanupNeeded = true;
                 }
             }
