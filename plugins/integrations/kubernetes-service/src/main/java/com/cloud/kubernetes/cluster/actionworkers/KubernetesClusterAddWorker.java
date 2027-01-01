@@ -106,9 +106,10 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
                 throw new CloudRuntimeException(String.format("No free port left on public IP %s for SSH to new nodes of Kubernetes cluster %s",
                         publicIp.getAddress().addr(), kubernetesCluster.getName()));
             }
+            createJoinToken(KubernetesClusterService.KubernetesClusterAddNodeTimeout.value());
             attachCksIsoForNodesAdditionToCluster(nodeIds, kubernetesCluster.getId(), mountCksIsoOnVr);
-            String controlNodeGuestIp = getControlVmPrivateIp();
-            Ternary<Integer, Long, Long> nodesAddedAndMemory = importNodeToCluster(nodeIds, network, publicIp, controlNodeGuestIp, mountCksIsoOnVr);
+            String joinIp = getNodeJoinIp();
+            Ternary<Integer, Long, Long> nodesAddedAndMemory = importNodeToCluster(nodeIds, network, publicIp, joinIp, mountCksIsoOnVr);
             int nodesAdded = nodesAddedAndMemory.first();
             updateKubernetesCluster(kubernetesCluster.getId(), nodesAddedAndMemory, manualUpgrade);
             List<Long> failedNodeIds = nodeIds.stream().filter(nodeId -> !finalNodeIds.contains(nodeId)).collect(Collectors.toList());
@@ -118,6 +119,7 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
             if (!waitForReadyNodes()) {
                 throw failNodesNotReady(mountCksIsoOnVr);
             }
+            deleteJoinToken();
             detachCksIsoFromNodesAddedToCluster(nodeIds, kubernetesCluster.getId(), mountCksIsoOnVr);
             stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationSucceeded);
             String description = String.format("Successfully added %s nodes to Kubernetes Cluster %s", nodesAdded, kubernetesCluster.getUuid());
@@ -129,10 +131,18 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
             if (isOperationStarted()) {
                 stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
             }
+            deleteUnusedJoinToken();
             if (e instanceof CloudRuntimeException) {
                 throw (CloudRuntimeException) e;
             }
             throw new CloudRuntimeException(e);
+        }
+    }
+
+    /** A node rebooted with join userdata may still be joining; otherwise the token is no longer needed */
+    private void deleteUnusedJoinToken() {
+        if (finalNodeIds.isEmpty()) {
+            deleteJoinToken();
         }
     }
 
@@ -194,6 +204,7 @@ public class KubernetesClusterAddWorker extends KubernetesClusterActionWorker {
                 logger.error(String.format("Failed to check ready nodes of Kubernetes cluster %s", kubernetesCluster.getName()), e);
                 msg += String.format(". Could not check whether the added nodes joined: %s", Objects.toString(e.getMessage(), e.getClass().getSimpleName()));
             }
+            deleteJoinToken();
         }
         if (mountCksIsoOnVr || !finalNodeIds.isEmpty()) {
             detachCksIsoAfterFailure(finalNodeIds, mountCksIsoOnVr);

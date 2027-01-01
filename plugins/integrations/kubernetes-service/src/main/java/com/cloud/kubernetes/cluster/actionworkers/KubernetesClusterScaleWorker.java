@@ -486,7 +486,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         }
     }
 
-    private void validateKubernetesClusterScaleSizeParameters() throws CloudRuntimeException {
+    protected void validateKubernetesClusterScaleSizeParameters() throws CloudRuntimeException {
         final long originalClusterSize = kubernetesCluster.getNodeCount();
         if (network == null) {
             logTransitStateToFailedIfNeededAndThrow(Level.WARN, String.format("Scaling failed for Kubernetes cluster : %s, cluster network not found", kubernetesCluster.getName()));
@@ -1378,6 +1378,11 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
             launchPermissionDao.persist(launchPermission);
         }
         try {
+            createJoinToken(KubernetesClusterService.KubernetesClusterScaleTimeout.value());
+        } catch (CloudRuntimeException e) {
+            logTransitStateToFailedIfNeededAndThrow(Level.ERROR, String.format("Scaling failed for Kubernetes cluster : %s, unable to create a join token", kubernetesCluster.getName()), e);
+        }
+        try {
             clusterVMs = provisionKubernetesClusterNodeVms((int)(newVmCount + kubernetesCluster.getNodeCount()), (int)kubernetesCluster.getNodeCount(), apiPublicIpAddress, kubernetesCluster.getDomainId(), kubernetesCluster.getAccountId());
             updateLoginUserDetails(clusterVMs.stream().map(InternalIdentity::getId).collect(Collectors.toList()));
         } catch (CloudRuntimeException | ManagementServerException | ResourceUnavailableException | InsufficientCapacityException e) {
@@ -1400,7 +1405,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         }
     }
 
-    private void scaleKubernetesClusterSize(KubernetesClusterNodeType nodeType) throws CloudRuntimeException {
+    protected void scaleKubernetesClusterSize(KubernetesClusterNodeType nodeType) throws CloudRuntimeException {
         validateKubernetesClusterScaleSizeParameters();
         final long originalClusterSize = kubernetesCluster.getNodeCount();
         final long newVmRequiredCount = clusterSize - originalClusterSize;
@@ -1421,7 +1426,11 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         if (newVmRequiredCount < 0) { // downscale
             scaleDownKubernetesClusterSize();
         } else { // upscale, same node count handled above
-            scaleUpKubernetesClusterSize(newVmRequiredCount);
+            try {
+                scaleUpKubernetesClusterSize(newVmRequiredCount);
+            } finally {
+                deleteJoinToken();
+            }
         }
         boolean updateNodeOffering = serviceOfferingNodeTypeMap.containsKey(nodeType.name());
         ServiceOffering nodeOffering = serviceOfferingNodeTypeMap.getOrDefault(nodeType.name(), null);
