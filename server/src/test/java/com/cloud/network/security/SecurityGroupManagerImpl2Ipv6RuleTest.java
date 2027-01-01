@@ -68,7 +68,7 @@ public class SecurityGroupManagerImpl2Ipv6RuleTest {
         SecurityGroupVMMapVO memberMap = Mockito.mock(SecurityGroupVMMapVO.class);
         when(memberMap.getGuestIpAddress()).thenReturn("10.1.1.5");
         when(memberMap.getGuestIpv6Address()).thenReturn("2001:db8::5");
-        when(_securityGroupVMMapDao.listBySecurityGroup(20L, State.Running)).thenReturn(Collections.singletonList(memberMap));
+        when(_securityGroupVMMapDao.listBySecurityGroup(20L, State.Running, State.Migrating)).thenReturn(Collections.singletonList(memberMap));
 
         Map<PortAndProto, Set<String>> allowed = manager.generateRulesForVM(vmId, type);
 

@@ -71,7 +71,7 @@ public class SecurityGroupManagerImplIpv6RuleTest {
         // Group 20 has one running member VM with both an IPv4 and an IPv6 address.
         SecurityGroupVMMapVO memberMap = Mockito.mock(SecurityGroupVMMapVO.class);
         when(memberMap.getInstanceId()).thenReturn(2L);
-        when(_securityGroupVMMapDao.listBySecurityGroup(20L, State.Running)).thenReturn(Collections.singletonList(memberMap));
+        when(_securityGroupVMMapDao.listBySecurityGroup(20L, State.Running, State.Migrating)).thenReturn(Collections.singletonList(memberMap));
 
         Nic nic = Mockito.mock(Nic.class);
         when(nic.getIPv4Address()).thenReturn("10.1.1.5");

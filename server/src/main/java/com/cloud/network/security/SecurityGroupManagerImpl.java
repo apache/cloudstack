@@ -334,6 +334,24 @@ public class SecurityGroupManagerImpl extends ManagerBase implements SecurityGro
 
     }
 
+    /**
+     * Lists the members of a security group that are running, including the ones that are being live migrated.
+     * A stopped VM is in state Migrating as well while its volumes are being moved, but it has no host then.
+     */
+    protected List<SecurityGroupVMMapVO> listRunningMembersOfSecurityGroup(long securityGroupId) {
+        List<SecurityGroupVMMapVO> runningMembers = new ArrayList<>();
+        for (SecurityGroupVMMapVO member : _securityGroupVMMapDao.listBySecurityGroup(securityGroupId, State.Running, State.Migrating)) {
+            if (member.getVmState() == State.Migrating) {
+                VMInstanceVO vm = _vmDao.findById(member.getInstanceId());
+                if (vm == null || vm.getHostId() == null) {
+                    continue;
+                }
+            }
+            runningMembers.add(member);
+        }
+        return runningMembers;
+    }
+
     protected Map<PortAndProto, Set<String>> generateRulesForVM(Long userVmId, SecurityRuleType type) {
 
         Map<PortAndProto, Set<String>> allowed = new TreeMap<PortAndProto, Set<String>>();
@@ -348,7 +366,7 @@ public class SecurityGroupManagerImpl extends ManagerBase implements SecurityGro
                     cidrs = new TreeSet<String>(new CidrComparator());
                 }
                 if (rule.getAllowedNetworkId() != null) {
-                    List<SecurityGroupVMMapVO> allowedInstances = _securityGroupVMMapDao.listBySecurityGroup(rule.getAllowedNetworkId(), State.Running);
+                    List<SecurityGroupVMMapVO> allowedInstances = listRunningMembersOfSecurityGroup(rule.getAllowedNetworkId());
                     for (SecurityGroupVMMapVO ngmapVO : allowedInstances) {
                         Nic defaultNic = _networkModel.getDefaultNic(ngmapVO.getInstanceId());
                         if (defaultNic != null) {
