@@ -56,7 +56,7 @@ public class CreateAccountCmdTest {
     private CreateAccountCmd createAccountCmd = new CreateAccountCmd();
 
     private long roleId = 1L;
-    private Integer accountType = 1;
+    private String accountType = Account.Type.NORMAL.name();
     private Long domainId = 1L;
 
     private AutoCloseable closeable;

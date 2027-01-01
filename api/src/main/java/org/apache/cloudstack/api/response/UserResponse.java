@@ -64,8 +64,12 @@ public class UserResponse extends BaseResponse implements SetResourceIconRespons
     private String accountName;
 
     @SerializedName("accounttype")
-    @Param(description = "The Account type of the user")
+    @Param(description = "The type of the user's account: 0 (NORMAL), 1 (ADMIN), 2 (DOMAIN_ADMIN), 5 (PROJECT)")
     private Integer accountType;
+
+    @SerializedName(ApiConstants.ACCOUNT_TYPE_NAME)
+    @Param(description = "account type name (NORMAL, ADMIN, DOMAIN_ADMIN, PROJECT)")
+    private String accountTypeName;
 
     @SerializedName(ApiConstants.USER_SOURCE)
     @Param(description = "The source type of the user in lowercase, such as native, ldap, saml2")
@@ -207,6 +211,10 @@ public class UserResponse extends BaseResponse implements SetResourceIconRespons
 
     public void setAccountType(Account.Type accountType) {
         this.accountType = accountType.ordinal();
+    }
+
+    public void setAccountTypeName(String accountTypeName) {
+        this.accountTypeName = accountTypeName;
     }
 
     public void setRoleId(String roleId) {

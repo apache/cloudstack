@@ -62,7 +62,7 @@ public class InstanceGroupVO implements InstanceGroup {
     private String uuid;
 
     @Column(name = "type", table = "account", insertable = false, updatable = false)
-    @Enumerated(value = EnumType.ORDINAL)
+    @Enumerated(value = EnumType.STRING)
     private Account.Type accountType;
 
     public InstanceGroupVO(String name, long accountId) {

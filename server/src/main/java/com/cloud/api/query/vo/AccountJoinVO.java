@@ -47,7 +47,7 @@ public class AccountJoinVO extends BaseViewVO implements InternalIdentity, Ident
     private String accountName = null;
 
     @Column(name = "type")
-    @Enumerated(value = EnumType.ORDINAL)
+    @Enumerated(value = EnumType.STRING)
     private Account.Type type;
 
     @Column(name = "role_id")

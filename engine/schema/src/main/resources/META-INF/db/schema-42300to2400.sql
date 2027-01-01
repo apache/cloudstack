@@ -502,3 +502,29 @@ CALL `cloud`.`IDEMPOTENT_ADD_KEY`('i_event__async_job_id', 'cloud.event', '(`asy
 
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_requested', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Cancel requested flag'' ');
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_delivered', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Set once the cancel stopped or refused a command of the job, on any management server'' ');
+
+-- Change accounts `type` column from integer to string
+ALTER TABLE `cloud`.`account` MODIFY COLUMN `type` varchar(100) NOT NULL;
+ALTER TABLE `cloud`.`ldap_trust_map` MODIFY COLUMN `account_type` varchar(100) NOT NULL;
+ALTER TABLE `cloud_usage`.`account` MODIFY COLUMN `type` varchar(100) NOT NULL;
+
+UPDATE `cloud`.`account` account SET account.`type` = 'NORMAL' WHERE account.`type` = '0';
+UPDATE `cloud`.`account` account SET account.`type` = 'ADMIN' WHERE account.`type` = '1';
+UPDATE `cloud`.`account` account SET account.`type` = 'DOMAIN_ADMIN' WHERE account.`type` = '2';
+UPDATE `cloud`.`account` account SET account.`type` = 'RESOURCE_DOMAIN_ADMIN' WHERE account.`type` = '3';
+UPDATE `cloud`.`account` account SET account.`type` = 'READ_ONLY_ADMIN' WHERE account.`type` = '4';
+UPDATE `cloud`.`account` account SET account.`type` = 'PROJECT' WHERE account.`type` = '5';
+
+UPDATE `cloud`.`ldap_trust_map` account SET account.`account_type` = 'NORMAL' WHERE account.`account_type` = '0';
+UPDATE `cloud`.`ldap_trust_map` account SET account.`account_type` = 'ADMIN' WHERE account.`account_type` = '1';
+UPDATE `cloud`.`ldap_trust_map` account SET account.`account_type` = 'DOMAIN_ADMIN' WHERE account.`account_type` = '2';
+UPDATE `cloud`.`ldap_trust_map` account SET account.`account_type` = 'RESOURCE_DOMAIN_ADMIN' WHERE account.`account_type` = '3';
+UPDATE `cloud`.`ldap_trust_map` account SET account.`account_type` = 'READ_ONLY_ADMIN' WHERE account.`account_type` = '4';
+UPDATE `cloud`.`ldap_trust_map` account SET account.`account_type` = 'PROJECT' WHERE account.`account_type` = '5';
+
+UPDATE `cloud_usage`.`account` account SET account.`type` = 'NORMAL' WHERE account.`type` = '0';
+UPDATE `cloud_usage`.`account` account SET account.`type` = 'ADMIN' WHERE account.`type` = '1';
+UPDATE `cloud_usage`.`account` account SET account.`type` = 'DOMAIN_ADMIN' WHERE account.`type` = '2';
+UPDATE `cloud_usage`.`account` account SET account.`type` = 'RESOURCE_DOMAIN_ADMIN' WHERE account.`type` = '3';
+UPDATE `cloud_usage`.`account` account SET account.`type` = 'READ_ONLY_ADMIN' WHERE account.`type` = '4';
+UPDATE `cloud_usage`.`account` account SET account.`type` = 'PROJECT' WHERE account.`type` = '5';

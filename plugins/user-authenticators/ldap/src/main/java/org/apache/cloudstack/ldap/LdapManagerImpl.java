@@ -450,7 +450,7 @@ public class LdapManagerImpl extends ComponentLifecycleBase implements LdapManag
         DomainVO domain = getDomainToLink(domainId);
         LdapTrustMapVO vo = _ldapTrustMapDao.persist(new LdapTrustMapVO(domain.getId(), linkType, name, accountType, 0));
         String domainUuid = domain.getUuid();
-        return new LinkDomainToLdapResponse(domainUuid, vo.getType().toString(), vo.getName(), vo.getAccountType().ordinal());
+        return new LinkDomainToLdapResponse(domainUuid, vo.getType().toString(), vo.getName(), vo.getAccountType().ordinal(), vo.getAccountType().name());
     }
 
     @NotNull
@@ -480,7 +480,7 @@ public class LdapManagerImpl extends ComponentLifecycleBase implements LdapManag
             clearAccountsOwnMapping(cmd.getDomainId(), accountId);
             return _ldapTrustMapDao.persist(new LdapTrustMapVO(cmd.getDomainId(), linkType, cmd.getLdapDomain(), cmd.getAccountType(), accountId));
         });
-        return new LinkAccountToLdapResponse(domain.getUuid(), vo.getType().toString(), vo.getName(), vo.getAccountType().ordinal(), account.getUuid(), cmd.getAccountName());
+        return new LinkAccountToLdapResponse(domain.getUuid(), vo.getType().toString(), vo.getName(), vo.getAccountType().ordinal(), vo.getAccountType().name(), account.getUuid(), cmd.getAccountName());
     }
 
     private boolean unlinkDomainFromLdap(Long domainId) {
@@ -516,6 +516,7 @@ public class LdapManagerImpl extends ComponentLifecycleBase implements LdapManag
         Validate.notNull(cmd.getType(), "type cannot be null. It should either be GROUP or OU");
         Validate.notEmpty(cmd.getLdapDomain(), "GROUP or OU name cannot be empty");
         Validate.isTrue(cmd.getAccountType() != null || cmd.getRoleId() != null, "Either account type or role ID must be given");
+        Validate.isTrue(cmd.getAccountType() != Account.Type.UNKNOWN, "Provide a valid account type number or its textual equivalent: 0 (NORMAL), 1 (ADMIN), 2 (DOMAIN_ADMIN), or 5 (PROJECT).");
 
         return linkAccountToLdapAndGetResponse(cmd);
     }
