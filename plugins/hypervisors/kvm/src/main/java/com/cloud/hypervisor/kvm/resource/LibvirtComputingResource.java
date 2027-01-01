@@ -5479,7 +5479,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             if (nic.isSecurityGroupEnabled() || nic.getIsolationUri() != null && nic.getIsolationUri().getScheme().equalsIgnoreCase(IsolationType.Ec2.toString())) {
                 if (vm.getType() != VirtualMachine.Type.User) {
                     configureDefaultNetworkRulesForSystemVm(conn, vm.getName());
-                    break;
+                    return true;
                 }
                 if (!applyDefaultNetworkRulesOnNic(conn, vm.getName(), vm.getId(), nic, isFirstNic, checkBeforeApply)) {
                     LOGGER.error("Unable to apply default network rule for nic " + nic.getName() + " for VM " + vm.getName());
@@ -5488,7 +5488,19 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                 isFirstNic = false;
             }
         }
+        if (vm.getType() != VirtualMachine.Type.User) {
+            configureDefaultNetworkRulesForSystemVmOnExistingFramework(conn, vm.getName());
+        }
         return true;
+    }
+
+    /**
+     * Programs a system VM without security group enabled NICs into the bridge firewall frameworks which
+     * already exist on its bridges, without creating one. Such a VM can still share a bridge with security
+     * grouped instances, e.g. when the shared network and the public network use the same VLAN.
+     */
+    private boolean configureDefaultNetworkRulesForSystemVmOnExistingFramework(final Connect conn, final String vmName) {
+        return configureDefaultNetworkRulesForSystemVm(conn, vmName, true);
     }
 
     /**
@@ -5593,6 +5605,10 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     }
 
     public boolean configureDefaultNetworkRulesForSystemVm(final Connect conn, final String vmName) {
+        return configureDefaultNetworkRulesForSystemVm(conn, vmName, false);
+    }
+
+    public boolean configureDefaultNetworkRulesForSystemVm(final Connect conn, final String vmName, final boolean onlyExistingFramework) {
         if (!canBridgeFirewall) {
             return false;
         }
@@ -5601,6 +5617,9 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         cmd.add("default_network_rules_systemvm");
         cmd.add("--vmname", vmName);
         cmd.add("--localbrname", linkLocalBridgeName);
+        if (onlyExistingFramework) {
+            cmd.add("--onlyexistingframework");
+        }
         final String result = cmd.execute();
         if (result != null) {
             return false;

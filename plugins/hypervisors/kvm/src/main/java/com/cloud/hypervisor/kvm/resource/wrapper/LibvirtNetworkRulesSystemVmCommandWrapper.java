@@ -31,7 +31,10 @@ import com.cloud.resource.ResourceWrapper;
 @ResourceWrapper(handles =  NetworkRulesSystemVmCommand.class)
 public final class LibvirtNetworkRulesSystemVmCommandWrapper extends CommandWrapper<NetworkRulesSystemVmCommand, Answer, LibvirtComputingResource> {
 
-
+    /**
+     * Re-applies the default network rules of a system VM on the destination host after a migration.
+     * The VM is only programmed into bridge firewall frameworks which already exist on the host, none is created.
+     */
     @Override
     public Answer execute(final NetworkRulesSystemVmCommand command, final LibvirtComputingResource libvirtComputingResource) {
         boolean success = false;
@@ -39,7 +42,7 @@ public final class LibvirtNetworkRulesSystemVmCommandWrapper extends CommandWrap
             final LibvirtUtilitiesHelper libvirtUtilitiesHelper = libvirtComputingResource.getLibvirtUtilitiesHelper();
 
             final Connect conn = libvirtUtilitiesHelper.getConnectionByVmName(command.getVmName());
-            success = libvirtComputingResource.configureDefaultNetworkRulesForSystemVm(conn, command.getVmName());
+            success = libvirtComputingResource.configureDefaultNetworkRulesForSystemVm(conn, command.getVmName(), true);
         } catch (final LibvirtException e) {
             logger.trace("Ignoring libvirt error.", e);
         }
