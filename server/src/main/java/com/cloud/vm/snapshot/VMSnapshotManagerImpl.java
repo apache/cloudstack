@@ -1028,6 +1028,11 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
         for (VMSnapshotVO vmSnapshotVO: vmSnapshotVOs) {
             if (vmSnapshotVO.getType() == VMSnapshot.Type.DiskAndMemory) {
                 VMSnapshotVO snapshot = _vmSnapshotDao.findById(vmSnapshotVO.getId());
+                if (!wasCreatedOnHypervisor(snapshot)) {
+                    logger.debug("Not restoring Instance Snapshot {} of {}: its creation failed (state {}), so it is not in the disk image",
+                            snapshot.getName(), userVm.getInstanceName(), snapshot.getState());
+                    continue;
+                }
                 VMSnapshotTO parent = getSnapshotWithParents(snapshot).getParent();
                 VMSnapshotOptions options = snapshot.getOptions();
                 boolean quiescevm = true;
@@ -1401,6 +1406,16 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
 
     private VMSnapshotTO convert2VMSnapshotTO(VMSnapshotVO vo) {
         return new VMSnapshotTO(vo.getId(), vo.getName(), vo.getType(), vo.getCreated().getTime(), vo.getDescription(), vo.getCurrent(), null, true);
+    }
+
+    /**
+     * The "current" flag of an Instance Snapshot is first set when the hypervisor reports it as created
+     * (DefaultVMSnapshotStrategy#finalizeCreate). A snapshot whose creation failed never gets it, and is not in
+     * the disk image, so it must not be restored. A snapshot that went to Error because its deletion failed
+     * keeps the flag, and is still in the disk image.
+     */
+    private boolean wasCreatedOnHypervisor(VMSnapshotVO snapshot) {
+        return snapshot.getCurrent() != null;
     }
 
     private VMSnapshotTO getSnapshotWithParents(VMSnapshotVO snapshot) {

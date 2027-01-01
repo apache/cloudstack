@@ -17,6 +17,7 @@
 package com.cloud.vm.snapshot;
 
 import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.RestoreVMSnapshotCommand;
 import com.cloud.exception.AgentUnavailableException;
 import com.cloud.exception.ConcurrentOperationException;
 import com.cloud.exception.InvalidParameterValueException;
@@ -76,12 +77,15 @@ import org.mockito.Spy;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -497,5 +501,57 @@ public class VMSnapshotManagerTest {
         assertTrue(appliedNames.contains(VmDetailConstants.CPU_NUMBER));
         assertTrue(appliedNames.contains(VmDetailConstants.MEMORY));
         assertFalse("UEFI must not be applied from snapshot so that existing UEFI setting is preserved", appliedNames.contains("UEFI"));
+    }
+
+    private VMSnapshotVO mockMemorySnapshot(long id, VMSnapshot.State state, Boolean current) {
+        VMSnapshotVO snapshot = mock(VMSnapshotVO.class);
+        when(snapshot.getId()).thenReturn(id);
+        when(snapshot.getVmId()).thenReturn(TEST_VM_ID);
+        when(snapshot.getName()).thenReturn("i-3-VM-TEST_VS_" + id);
+        when(snapshot.getType()).thenReturn(VMSnapshot.Type.DiskAndMemory);
+        when(snapshot.getState()).thenReturn(state);
+        when(snapshot.getCurrent()).thenReturn(current);
+        when(snapshot.getCreated()).thenReturn(new Date());
+        when(_vmSnapshotDao.findById(id)).thenReturn(snapshot);
+        return snapshot;
+    }
+
+    private RestoreVMSnapshotCommand createKvmRestoreCommand(VMSnapshotVO... snapshots) {
+        when(vmMock.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
+        when(_volumeDao.findByInstance(anyLong())).thenReturn(new ArrayList<>());
+        List<VMSnapshotVO> vmSnapshots = Arrays.asList(snapshots);
+        when(_vmSnapshotDao.findByVm(TEST_VM_ID)).thenReturn(vmSnapshots);
+        return _vmSnapshotMgr.createRestoreCommand(vmMock, vmSnapshots);
+    }
+
+    @Test
+    public void testCreateRestoreCommandSkipsSnapshotThatWasNeverCreated() {
+        // Creating -> Error: the hypervisor never created it, so "current" was never set
+        VMSnapshotVO failedToCreate = mockMemorySnapshot(11L, VMSnapshot.State.Error, null);
+        VMSnapshotVO ready = mockMemorySnapshot(12L, VMSnapshot.State.Ready, true);
+
+        RestoreVMSnapshotCommand command = createKvmRestoreCommand(failedToCreate, ready);
+
+        assertNotNull(command);
+        assertEquals(1, command.getSnapshots().size());
+        assertEquals(Long.valueOf(12L), command.getSnapshots().get(0).getId());
+        assertFalse(command.getSnapshotAndParents().containsKey(11L));
+    }
+
+    @Test
+    public void testCreateRestoreCommandIsNullWhenNoSnapshotWasCreated() {
+        RestoreVMSnapshotCommand command = createKvmRestoreCommand(mockMemorySnapshot(11L, VMSnapshot.State.Error, null));
+
+        assertNull(command);
+    }
+
+    @Test
+    public void testCreateRestoreCommandKeepsErrorSnapshotWhoseDeletionFailed() {
+        // Expunging -> Error: it was created, so it is still in the disk image and libvirt must know about it
+        RestoreVMSnapshotCommand command = createKvmRestoreCommand(mockMemorySnapshot(13L, VMSnapshot.State.Error, false));
+
+        assertNotNull(command);
+        assertEquals(1, command.getSnapshots().size());
+        assertEquals(Long.valueOf(13L), command.getSnapshots().get(0).getId());
     }
 }
