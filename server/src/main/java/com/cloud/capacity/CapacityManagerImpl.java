@@ -533,13 +533,11 @@ public class CapacityManagerImpl extends ManagerBase implements CapacityManager,
         } else {
 
             if (checkFromReservedCapacity) {
-                logger.debug("STATS: Failed to alloc resource from host: {} reservedCpu: {}, requested cpu: {}, reservedMem: {}, requested mem: {}", host, reservedCpu, cpu, toHumanReadableSize(reservedMem), toHumanReadableSize(ram));
+                logger.debug("STATS: Failed to alloc reserved resource from host: {} reservedCpu: {}, requested cpu: {}, reservedMem: {}, requested mem: {}", host, reservedCpu, cpu, toHumanReadableSize(reservedMem), toHumanReadableSize(ram));
+                logger.info("{} when checking for reserved resources. Checking for available resources now.", failureReason);
             } else {
                 logger.debug("STATS: Failed to alloc resource from host: {}, reservedCpu: {}, used cpu: {}, requested cpu: {}, actual total cpu: {}, total cpu with overprovisioning: {}, reservedMem: {}, used Mem: {}, requested mem: {}, total Mem: {}, considerReservedCapacity?: {}", host, reservedCpu, usedCpu, cpu, actualTotalCpu, totalCpu, toHumanReadableSize(reservedMem), toHumanReadableSize(usedMem), toHumanReadableSize(ram), toHumanReadableSize(totalMem), considerReservedCapacity);
-            }
-
-            if (logger.isDebugEnabled()) {
-                logger.debug(failureReason + ", cannot allocate to this host.");
+                logger.info("{} when checking for available resources. Cannot allocate to this host.", failureReason);
             }
         }
 
