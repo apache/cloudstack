@@ -18,3 +18,6 @@
 --;
 -- Schema upgrade from 4.22.2.0 to 4.22.3.0
 --;
+
+-- Allow template links up to 2048 characters for sites that are already on 4.22.2.0
+ALTER TABLE `cloud`.`vm_template` MODIFY COLUMN `url` VARCHAR(2048) DEFAULT NULL COMMENT 'the url where the template exists externally';
