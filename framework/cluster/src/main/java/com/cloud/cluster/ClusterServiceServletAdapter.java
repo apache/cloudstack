@@ -57,13 +57,6 @@ public class ClusterServiceServletAdapter extends AdapterBase implements Cluster
 
     @Override
     public ClusterService getPeerService(String strPeer) throws RemoteException {
-        try {
-            init();
-        } catch (ConfigurationException e) {
-            logger.error("Unable to init ClusterServiceServletAdapter");
-            throw new RemoteException("Unable to init ClusterServiceServletAdapter");
-        }
-
         String serviceUrl = getServiceEndpointName(strPeer);
         if (serviceUrl == null)
             return null;
@@ -71,13 +64,6 @@ public class ClusterServiceServletAdapter extends AdapterBase implements Cluster
     }
 
     protected String getServiceEndpointName(String strPeer) {
-        try {
-            init();
-        } catch (ConfigurationException e) {
-            logger.error("Unable to init ClusterServiceServletAdapter");
-            return null;
-        }
-
         long msid = Long.parseLong(strPeer);
 
         ManagementServerHostVO mshost = _mshostDao.findByMsid(msid);
@@ -100,7 +86,9 @@ public class ClusterServiceServletAdapter extends AdapterBase implements Cluster
 
     @Override
     public boolean configure(String name, Map<String, Object> params) throws ConfigurationException {
-        init();
+        Properties dbProps = DbProperties.getDbProperties();
+        _clusterServicePort = NumbersUtil.parseInt(dbProps.getProperty("cluster.servlet.port"), DEFAULT_SERVICE_PORT);
+        logger.info("Cluster servlet port: {}", _clusterServicePort);
         return true;
     }
 
@@ -117,16 +105,5 @@ public class ClusterServiceServletAdapter extends AdapterBase implements Cluster
         if (_servletContainer != null)
             _servletContainer.stop();
         return true;
-    }
-
-    private void init() throws ConfigurationException {
-        if (_mshostDao != null)
-            return;
-
-        Properties dbProps = DbProperties.getDbProperties();
-
-        _clusterServicePort = NumbersUtil.parseInt(dbProps.getProperty("cluster.servlet.port"), DEFAULT_SERVICE_PORT);
-        if (logger.isInfoEnabled())
-            logger.info("Cluster servlet port : " + _clusterServicePort);
     }
 }

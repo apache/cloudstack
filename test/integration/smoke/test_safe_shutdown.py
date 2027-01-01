@@ -22,6 +22,12 @@ from marvin.lib.utils import *
 from marvin.lib.base import *
 from marvin.lib.common import *
 
+DB_PROPERTIES = "/etc/cloudstack/management/db.properties"
+DB_PROPERTIES_BACKUP = DB_PROPERTIES + ".marvin-backup"
+CLUSTER_SERVLET_PORT = "cluster.servlet.port"
+DEFAULT_CLUSTER_SERVLET_PORT = 9090
+TEST_CLUSTER_SERVLET_PORT = 19090
+
 class TestSafeShutdown(cloudstackTestCase):
     """
         Tests safely shutting down the Management Server
@@ -81,6 +87,56 @@ class TestSafeShutdown(cloudstackTestCase):
             time.sleep(5)
         return self.fail("Management server did not come up, failing")
 
+    def runOnServer(self, command):
+        """Run a command on the management server and return its output lines"""
+
+        sshClient = SshClient(
+            self.mgtSvrDetails["mgtSvrIp"],
+            22,
+            self.mgtSvrDetails["user"],
+            self.mgtSvrDetails["passwd"]
+        )
+        return sshClient.execute(command)
+
+    def restartServer(self):
+        """Stop the management server and start it again, so that it reads db.properties"""
+
+        self.runOnServer("service cloudstack-management stop")
+        self.startServer()
+
+    def getDbProperty(self, name):
+        """Return the value of a setting in db.properties, or None if it is not there"""
+
+        lines = self.runOnServer("grep '^%s=' %s 2>/dev/null" % (name, DB_PROPERTIES))
+        return lines[-1].split("=", 1)[1].strip() if lines else None
+
+    def setClusterServletPort(self, port):
+        """Set the cluster port in db.properties, adding the setting if it is not there"""
+
+        setting = "%s=%s" % (CLUSTER_SERVLET_PORT, port)
+        self.runOnServer(
+            "grep -q '^%s=' %s && sed -i --follow-symlinks 's/^%s=.*/%s/' %s || printf '\\n%s\\n' >> %s" % (
+                CLUSTER_SERVLET_PORT, DB_PROPERTIES,
+                CLUSTER_SERVLET_PORT, setting, DB_PROPERTIES,
+                setting, DB_PROPERTIES))
+        self.assertEqual(self.getDbProperty(CLUSTER_SERVLET_PORT), str(port),
+                         "Failed to set %s in db.properties" % CLUSTER_SERVLET_PORT)
+
+    def getRegisteredClusterPort(self, nodeIp):
+        """Return the cluster port that the running management server stored in the database"""
+
+        rows = self.testClient.getDbConnection().execute(
+            "SELECT service_port FROM mshost WHERE service_ip = %s AND state = 'Up' AND removed IS NULL "
+            "ORDER BY last_update DESC LIMIT 1", (nodeIp,))
+        self.assertTrue(rows, "No running management server found in mshost with IP %s" % nodeIp)
+        return rows[0][0]
+
+    def getJavaListeningPorts(self):
+        """Return the TCP ports that Java processes on the management server listen on"""
+
+        addresses = self.runOnServer("ss -ltnp | awk '/\"java\"/ {print $4}'")
+        return [int(address.rsplit(":", 1)[1]) for address in addresses]
+
     def run_async_cmd(self) :
         return Project.create(
             self.apiclient,
@@ -119,3 +175,47 @@ class TestSafeShutdown(cloudstackTestCase):
             self.isServerShutdown()
         finally :
             self.startServer()
+
+    @attr(tags=["advanced", "smoke"])
+    def test_03_cluster_servlet_port(self):
+        """
+            Test that the management server uses cluster.servlet.port from db.properties
+
+            1. Set a port other than the current one in db.properties and restart the management server
+            2. Verify that the management server stored the new port in the mshost table
+            3. Verify that it listens on the new port, and no longer on the original one
+            4. Restore db.properties and restart the management server
+        """
+        nodeIp = self.getDbProperty("cluster.node.IP")
+        if not nodeIp:
+            self.skipTest("Skipping test case, cluster.node.IP was not found in %s" % DB_PROPERTIES)
+
+        originalPort = int(self.getDbProperty(CLUSTER_SERVLET_PORT) or DEFAULT_CLUSTER_SERVLET_PORT)
+        if originalPort == TEST_CLUSTER_SERVLET_PORT:
+            self.skipTest("Skipping test case, %s is already %s" % (CLUSTER_SERVLET_PORT, originalPort))
+
+        self.runOnServer("cp -p %s %s" % (DB_PROPERTIES, DB_PROPERTIES_BACKUP))
+        try :
+            self.setClusterServletPort(TEST_CLUSTER_SERVLET_PORT)
+            self.restartServer()
+
+            self.assertEqual(
+                self.getRegisteredClusterPort(nodeIp),
+                TEST_CLUSTER_SERVLET_PORT,
+                "The management server did not register the configured cluster port"
+            )
+            listeningPorts = self.getJavaListeningPorts()
+            self.assertIn(
+                TEST_CLUSTER_SERVLET_PORT,
+                listeningPorts,
+                "The management server does not listen on the configured cluster port"
+            )
+            self.assertNotIn(
+                originalPort,
+                listeningPorts,
+                "The management server still listens on the original cluster port"
+            )
+        finally :
+            self.runOnServer("test -s %s && cat %s > %s && rm -f %s" % (
+                DB_PROPERTIES_BACKUP, DB_PROPERTIES_BACKUP, DB_PROPERTIES, DB_PROPERTIES_BACKUP))
+            self.restartServer()
