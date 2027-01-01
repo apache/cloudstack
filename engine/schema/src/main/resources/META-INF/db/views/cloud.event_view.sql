@@ -37,6 +37,7 @@ select
     `event`.`user_id` AS `user_id`,
     `event`.`archived` AS `archived`,
     `event`.`display` AS `display`,
+    `event`.`context_ids` AS `context_ids`,
     `user`.`username` AS `user_name`,
     `account`.`id` AS `account_id`,
     `account`.`uuid` AS `account_uuid`,

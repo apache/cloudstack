@@ -18,3 +18,6 @@
 --;
 -- Schema upgrade from 4.22.2.0 to 4.22.3.0
 --;
+
+-- Log context ids (logid:…, ctx-…, job-…) of the thread that recorded each event, so its log lines can be found
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.event', 'context_ids', 'varchar(1024) DEFAULT NULL COMMENT "comma-separated log context ids of the thread that recorded the event"');
