@@ -52,6 +52,7 @@ import static com.cloud.network.Network.Service.SourceNat;
 import static com.cloud.network.Network.Service.StaticNat;
 import static com.cloud.network.Network.Service.UserData;
 
+import static com.cloud.network.Network.Service.Vpn;
 import static org.apache.cloudstack.api.command.utils.OfferingUtils.isNsxWithoutLb;
 import static org.apache.cloudstack.api.command.utils.OfferingUtils.isNetrisNatted;
 import static org.apache.cloudstack.api.command.utils.OfferingUtils.isNetrisRouted;
@@ -216,6 +217,16 @@ public abstract class NetworkOfferingBaseCmd extends BaseCmd {
             description = "the routing mode for the network offering. Supported types are: Static or Dynamic.")
     private String routingMode;
 
+    @Parameter(name = ApiConstants.PUBLIC_MULTIQUEUE_NUMBER, type = CommandType.INTEGER, since = "24.0",
+            description = "Multiqueue number for the public NIC of VRs belonging to guest networks. This parameter " +
+                    "is not allowed for L2 network and isolated network for VPC (tier) offerings.")
+    private Integer publicMultiqueueNumber;
+
+    @Parameter(name = ApiConstants.PRIVATE_MULTIQUEUE_NUMBER, type = CommandType.INTEGER, since = "24.0",
+            description = "Multiqueue number for the private NICs of VRs belonging to guest networks and VPC tiers. " +
+                    "This parameter is not allowed for L2 network offerings")
+    private Integer privateMultiqueueNumber;
+
     private Map<String, String> sourceDetailsMap;
 
     /////////////////////////////////////////////////////
@@ -289,6 +300,10 @@ public abstract class NetworkOfferingBaseCmd extends BaseCmd {
                 services.add(NetworkACL.getName());
             } else {
                 services.add(Firewall.getName());
+            }
+
+            if (isNetrisNatted(getProvider(), getNetworkMode())) {
+                services.add(Vpn.getName());
             }
             return services;
         }
@@ -395,6 +410,9 @@ public abstract class NetworkOfferingBaseCmd extends BaseCmd {
                 serviceProviderMap.remove(Lb.getName());
             }
         }
+        if (isNetrisNatted(getProvider(), getNetworkMode())) {
+            serviceProviderMap.put(Vpn.getName(), List.of(routerProvider));
+        }
     }
 
     public Map<Network.Capability, String> getServiceCapabilities(Network.Service service) {
@@ -482,6 +500,14 @@ public abstract class NetworkOfferingBaseCmd extends BaseCmd {
 
     public String getRoutingMode() {
         return routingMode;
+    }
+
+    public Integer getPublicMultiqueueNumber() {
+        return publicMultiqueueNumber;
+    }
+
+    public Integer getPrivateMultiqueueNumber() {
+        return privateMultiqueueNumber;
     }
 
     /////////////////////////////////////////////////////

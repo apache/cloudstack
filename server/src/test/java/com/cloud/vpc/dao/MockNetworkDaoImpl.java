@@ -302,4 +302,9 @@ public class MockNetworkDaoImpl extends GenericDaoBase<NetworkVO, Long> implemen
     public int getNextGuestNetworkSortKey(boolean ascending) {
         return 0;
     }
+
+    @Override
+    public List<NetworkVO> listByIds(List<Long> ids) {
+        return List.of();
+    }
 }

@@ -42,6 +42,7 @@ import time
 import urllib.parse
 
 from marvin.cloudstackTestCase import cloudstackTestCase
+from marvin.codes import FAILED
 from marvin.cloudstackAPI import (listPhysicalNetworks,
                                   listTrafficTypes,
                                   listManagementServers,
@@ -71,7 +72,6 @@ from marvin.lib.base import (Account,
                              ServiceOffering,
                              SSHKeyPair,
                              StaticNATRule,
-                             Template,
                              VirtualMachine,
                              VPC,
                              VpcOffering)
@@ -408,6 +408,8 @@ class TestNetworkExtensionNamespace(cloudstackTestCase):
       test_09 — VPC source NAT IP update without VPC restart
       test_10 — custom-action smoke for Policy-Based Routing (PBR) actions on VPC tier network
       test_11 — IPv6 dualstack isolated network: namespace IPv6 address + radvd
+      test_12 — service of a deleted network offering can be removed from the extension
+      test_13 — service of a deleted VPC offering can be removed from the extension
     """
 
     @staticmethod
@@ -511,34 +513,14 @@ class TestNetworkExtensionNamespace(cloudstackTestCase):
         cls.logger.info("KVM hosts from config: %s",
                         [h['ip'] for h in cls.kvm_host_configs if h.get('ip')])
 
-        # ---- Cloud-init template (Ubuntu 22.04) ----
+        # ---- Cloud-init template (built-in Debian 13) ----
         # Used for hardware tests that verify actual SSH connectivity.
-        # Falls back to the default test template when the cloud-init entry
-        # is absent from the services config (e.g. on simulator).
-        try:
-            tpl_data = (cls.services
-                        .get("test_templates_cloud_init", {})
-                        .get(cls.hv.lower()))
-            if tpl_data:
-                cls.logger.info("Registering cloud-init template for %s", cls.hv)
-                tpl = Template.register(
-                    cls.apiclient,
-                    tpl_data,
-                    zoneid=cls.zone.id,
-                    hypervisor=cls.hv,
-                )
-                tpl.download(cls.apiclient)
-                cls._cleanup.append(tpl)
-                cls.template = tpl
-                cls.logger.info("Cloud-init template registered: %s", tpl.id)
-            else:
-                cls.logger.info("No cloud-init template for %s; using default",
-                                cls.hv)
-                cls.template = get_template(cls.apiclient, cls.zone.id, cls.hv)
-        except Exception as e:
-            cls.logger.warning("Cloud-init template registration failed: %s; "
-                               "falling back to default", e)
-            cls.template = get_template(cls.apiclient, cls.zone.id, cls.hv)
+        # The built-in template is a Debian 13 cloud image with cloud-init,
+        # the default user is ``debian``.
+        cls.template = get_template(cls.apiclient, cls.zone.id, hypervisor=cls.hv)
+        if cls.template == FAILED:
+            assert False, "failed to get the built-in template"
+        cls.logger.info("Using the built-in template: %s", cls.template)
 
         # ---- Download wrapper scripts from GitHub ----
         try:
@@ -737,8 +719,8 @@ class TestNetworkExtensionNamespace(cloudstackTestCase):
     def _verify_vm_ssh_access(self, ip, port=22, timeout=30, retries=10):
         """Return True if SSH to *ip*:*port* succeeds using the active keypair.
 
-        The VM is expected to run Ubuntu 22.04 (cloud-init) with username
-        ``ubuntu``.  Returns False if no keypair is available or if the
+        The VM is expected to run the built-in Debian 13 template (cloud-init)
+        with username ``debian``.  Returns False if no keypair is available or if the
         connection fails.
         """
         key_file = self._ssh_private_key_file
@@ -750,7 +732,7 @@ class TestNetworkExtensionNamespace(cloudstackTestCase):
             return False
         try:
             ssh = SshClient(
-                ip, int(port), "ubuntu", None,
+                ip, int(port), "debian", None,
                 keyPairFiles=key_file,
                 timeout=timeout,
                 retries=retries,
@@ -859,6 +841,8 @@ class TestNetworkExtensionNamespace(cloudstackTestCase):
         excluded from the check — the connectivity failure will surface
         naturally when the test later tries to deploy scripts.
         """
+        if self.hv.lower() != 'kvm':
+            raise self.skipTest("Skipping test case for non-kvm hypervisor")
         if tools is None:
             tools = ['arping', 'dnsmasq', 'haproxy']
         if not self.kvm_host_configs:
@@ -1055,7 +1039,7 @@ class TestNetworkExtensionNamespace(cloudstackTestCase):
         """Create an account, an isolated network, and deploy a cloud-init VM.
 
         The VM is deployed with an account-scoped SSH keypair so that SSH
-        access can be tested directly.  Username is ``ubuntu``.
+        access can be tested directly.  Username is ``debian``.
 
         Returns ``(account, network, vm)``.
         """
@@ -1250,6 +1234,169 @@ class TestNetworkExtensionNamespace(cloudstackTestCase):
         self.physical_network = None
         self.logger.info("test_03 PASSED")
 
+    def _register_extension_without_hosts(self, ext_name_prefix):
+        """Create a NetworkOrchestrator extension, register it to the guest
+        physical network without any hosts and enable its NSP.
+
+        Returns the extension (= provider) name.
+        """
+        self.physical_network = self._get_physical_network()
+        ext_name = "%s-%s" % (ext_name_prefix, random_gen())
+        self.extension = Extension.create(
+            self.apiclient,
+            name=ext_name,
+            type='NetworkOrchestrator',
+            details=[
+                {"network.services": NETWORK_SERVICES},
+                {"network.service.capabilities": NETWORK_SERVICE_CAPABILITIES_JSON},
+            ]
+        )
+        self.extension.register(self.apiclient, self.physical_network.id,
+                                'PhysicalNetwork')
+        provider = self._find_provider(self.physical_network.id, ext_name)
+        self.assertIsNotNone(provider,
+                             "NSP '%s' not found after registration" % ext_name)
+        self.provider_id = provider.id
+        if provider.state != 'Enabled':
+            self._update_provider_state(provider.id, 'Enabled')
+        return ext_name
+
+    def _count_service_map_rows(self, map_table, offering_column,
+                                offering_table, offering_uuid, provider):
+        """Count CustomAction rows in an offering service map for *provider*."""
+        rows = self.dbclient.execute(
+            "SELECT COUNT(*) FROM %s m JOIN %s o ON o.id = m.%s "
+            "WHERE o.uuid = '%s' AND m.service = 'CustomAction' "
+            "AND m.provider = '%s'"
+            % (map_table, offering_table, offering_column, offering_uuid,
+               provider))
+        return int(rows[0][0])
+
+    def _remove_custom_action_from_extension(self):
+        """Drop CustomAction from the extension's network.services detail."""
+        reduced_services = ",".join(
+            s for s in NETWORK_SERVICES.split(",") if s != "CustomAction")
+        self.extension.update(
+            self.apiclient,
+            details=[
+                {"network.services": reduced_services},
+                {"network.service.capabilities": NETWORK_SERVICE_CAPABILITIES_JSON},
+            ]
+        )
+
+    def _get_extension_services(self):
+        ext = Extension.list(self.apiclient, id=self.extension.id)[0]
+        d = (ext.details.__dict__
+             if not isinstance(ext.details, dict) else ext.details)
+        return d["network.services"].split(",")
+
+    def _get_provider_services(self, ext_name):
+        return self._find_provider(self.physical_network.id,
+                                   ext_name).servicelist
+
+    def _assert_custom_action_removal_refused(self, ext_name):
+        """Removing CustomAction must fail and leave both the extension
+        detail and the NSP service list untouched."""
+        with self.assertRaises(Exception) as ctx:
+            self._remove_custom_action_from_extension()
+        self.assertIn("Cannot remove service CustomAction", str(ctx.exception))
+        self.assertIn("CustomAction", self._get_extension_services())
+        self.assertIn("CustomAction", self._get_provider_services(ext_name))
+
+    def _assert_service_map_row_kept(self, ext_name, offering, map_table,
+                                     offering_column, offering_table):
+        """Deleting an offering only marks it removed: its service map row
+        tying CustomAction to the provider must still be there."""
+        self.assertEqual(
+            1,
+            self._count_service_map_rows(map_table, offering_column,
+                                         offering_table, offering.id,
+                                         ext_name),
+            "Expected the %s row of the deleted offering to remain"
+            % map_table)
+
+    def _assert_custom_action_removed(self, ext_name):
+        """Removing CustomAction must succeed and drop it from both the
+        extension detail and the NSP service list."""
+        self._remove_custom_action_from_extension()
+        self.assertNotIn("CustomAction", self._get_extension_services())
+        self.assertNotIn("CustomAction", self._get_provider_services(ext_name))
+
+    def _delete_offering_ignoring_errors(self, offering):
+        """Cleanup helper: the test may already have deleted *offering*
+        before failing, so a failed delete is only logged."""
+        try:
+            offering.delete(self.apiclient)
+        except Exception as e:
+            self.logger.warning("Failed to delete offering: %s", e)
+
+    def _assert_custom_action_removable_after_offering_deleted(
+            self, ext_name, offering, map_table, offering_column,
+            offering_table):
+        """Removing CustomAction from the extension must be refused while
+        *offering* exists and allowed once it has been deleted, even though
+        deleting the offering leaves its service map rows behind."""
+        self._assert_custom_action_removal_refused(ext_name)
+        offering.delete(self.apiclient)
+        self._assert_service_map_row_kept(ext_name, offering, map_table,
+                                          offering_column, offering_table)
+        self._assert_custom_action_removed(ext_name)
+
+    @attr(tags=["advanced", "smoke"], required_hardware="false")
+    def test_12_remove_service_used_by_deleted_network_offering(self):
+        """A service whose only network offering was deleted can be removed
+        from the extension."""
+        self.dbclient = self.testClient.getDbConnection()
+        ext_name = self._register_extension_without_hosts("extnet-rmsvc-nw")
+        offering = None
+        try:
+            svc = ISOLATED_NETWORK_SERVICES
+            offering = NetworkOffering.create(self.apiclient, {
+                "name":              "ExtNet-RmSvc-%s" % random_gen(),
+                "displaytext":       "ExtNet remove service offering",
+                "guestiptype":       "Isolated",
+                "traffictype":       "GUEST",
+                "supportedservices": svc,
+                "serviceProviderList": {s: ext_name for s in svc.split(',')},
+                "serviceCapabilityList": {
+                    "SourceNat": {"SupportedSourceNatTypes": "peraccount"},
+                },
+            })
+            self._assert_custom_action_removable_after_offering_deleted(
+                ext_name, offering, "ntwk_offering_service_map",
+                "network_offering_id", "network_offerings")
+            offering = None
+        finally:
+            if offering:
+                self._delete_offering_ignoring_errors(offering)
+            self._teardown_extension()
+        self.logger.info("test_12 PASSED")
+
+    @attr(tags=["advanced", "smoke"], required_hardware="false")
+    def test_13_remove_service_used_by_deleted_vpc_offering(self):
+        """A service whose only VPC offering was deleted can be removed from
+        the extension."""
+        self.dbclient = self.testClient.getDbConnection()
+        ext_name = self._register_extension_without_hosts("extnet-rmsvc-vpc")
+        offering = None
+        try:
+            svc = VPC_NETWORK_SERVICES
+            offering = VpcOffering.create(self.apiclient, {
+                "name":              "ExtNet-RmSvc-VPC-%s" % random_gen(),
+                "displaytext":       "ExtNet remove service VPC offering",
+                "supportedservices": svc,
+                "serviceProviderList": {s: ext_name for s in svc.split(',')},
+            })
+            self._assert_custom_action_removable_after_offering_deleted(
+                ext_name, offering, "vpc_offering_service_map",
+                "vpc_offering_id", "vpc_offerings")
+            offering = None
+        finally:
+            if offering:
+                self._delete_offering_ignoring_errors(offering)
+            self._teardown_extension()
+        self.logger.info("test_13 PASSED")
+
     # ------------------------------------------------------------------
     # Tests — hardware required
     # ------------------------------------------------------------------
@@ -1307,8 +1454,8 @@ class TestNetworkExtensionNamespace(cloudstackTestCase):
     def test_05_isolated_network_full_lifecycle(self):
         """Full isolated-network lifecycle with SSH connectivity verification.
 
-        Uses a single cloud-init VM (Ubuntu 22.04, SSH keypair, username
-        ``ubuntu``) throughout.
+        Uses a single cloud-init VM (built-in Debian 13, SSH keypair, username
+        ``debian``) throughout.
 
         Sub-tests in order
         ------------------
@@ -2176,7 +2323,7 @@ class TestNetworkExtensionNamespace(cloudstackTestCase):
         # This tests that the ACL egress rules work and inter-tier routing is OK
         try:
             ssh_vm2 = SshClient(
-                tier2_public_ip, 22, "ubuntu", None,
+                tier2_public_ip, 22, "debian", None,
                 keyPairFiles=self._ssh_private_key_file,
                 timeout=30, retries=10
             )
@@ -2387,7 +2534,7 @@ class TestNetworkExtensionNamespace(cloudstackTestCase):
     @attr(tags=["advanced", "smoke"], required_hardware="true")
     def test_09_vpc_source_nat_ip_update(self):
         """Update VPC source NAT IP and verify old/new source NAT flags flip correctly."""
-        self._check_kvm_host_prerequisites(['arping'])
+        self._check_kvm_host_prerequisites(['ip', 'arping', 'dnsmasq', 'haproxy'])
 
         svc  = VPC_NETWORK_SERVICES
         _nw_offering, ext_name = self._setup_extension_nsp_offering(

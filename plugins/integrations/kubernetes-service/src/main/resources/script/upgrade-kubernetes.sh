@@ -40,13 +40,30 @@ if [ $# -gt 4 ]; then
   EXTERNAL_CNI="${5}"
 fi
 
-export PATH=$PATH:/opt/bin
+export PATH=/opt/bin:$PATH
 if [[ "$PATH" != *:/usr/sbin && "$PATH" != *:/usr/sbin:* ]]; then
   export PATH=$PATH:/usr/sbin
 fi
 
 ISO_MOUNT_DIR=/mnt/k8sdisk
 BINARIES_DIR=${ISO_MOUNT_DIR}/
+
+unmount_iso() {
+  while mountpoint -q "${ISO_MOUNT_DIR}"; do
+    if ! umount "${ISO_MOUNT_DIR}" && ! umount -l "${ISO_MOUNT_DIR}"; then
+      echo "Warning: Unable to unmount ${ISO_MOUNT_DIR}"
+      return 0
+    fi
+  done
+  if [ -d "${ISO_MOUNT_DIR}" ] && ! rmdir "${ISO_MOUNT_DIR}"; then
+    echo "Warning: Unable to remove ${ISO_MOUNT_DIR}"
+  fi
+}
+
+# An attempt that failed after mounting the ISO leaves it mounted. Mounting it again stacks a second mount on top, and
+# the cleanup at the end then fails.
+unmount_iso
+trap unmount_iso EXIT
 
 OFFLINE_INSTALL_ATTEMPT_SLEEP=5
 MAX_OFFLINE_INSTALL_ATTEMPTS=10
@@ -151,10 +168,16 @@ if [ -d "$BINARIES_DIR" ]; then
     if [[ ${EXTERNAL_CNI} == true ]]; then
       /opt/bin/kubectl apply -f ${BINARIES_DIR}/network.yaml
     fi
-    /opt/bin/kubectl apply -f ${BINARIES_DIR}/dashboard.yaml
+    if [ -f "${BINARIES_DIR}/headlamp.yaml" ]; then
+      /opt/bin/kubectl apply -f ${BINARIES_DIR}/headlamp.yaml
+    elif [ -f "${BINARIES_DIR}/dashboard.yaml" ]; then
+      /opt/bin/kubectl apply -f ${BINARIES_DIR}/dashboard.yaml
+    else
+      echo "Warning: No dashboard YAML found in ISO (neither headlamp.yaml nor dashboard.yaml)"
+    fi
   fi
 
-  umount "${ISO_MOUNT_DIR}" && rmdir "${ISO_MOUNT_DIR}"
+  unmount_iso
   if [ "$EJECT_ISO_FROM_OS" = true ] && [ "$iso_drive_path" != "" ]; then
     eject "${iso_drive_path}"
   fi

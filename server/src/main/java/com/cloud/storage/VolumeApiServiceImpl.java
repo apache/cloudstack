@@ -103,7 +103,7 @@ import org.apache.cloudstack.resourcelimit.Reserver;
 import org.apache.cloudstack.snapshot.SnapshotHelper;
 import org.apache.cloudstack.storage.command.AttachAnswer;
 import org.apache.cloudstack.storage.command.AttachCommand;
-import org.apache.cloudstack.storage.command.DettachCommand;
+import org.apache.cloudstack.storage.command.DetachCommand;
 import org.apache.cloudstack.storage.command.TemplateOrVolumePostUploadCommand;
 import org.apache.cloudstack.storage.datastore.db.ImageStoreDao;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
@@ -186,6 +186,7 @@ import com.cloud.storage.Storage.ImageFormat;
 import com.cloud.storage.Storage.StoragePoolType;
 import com.cloud.storage.dao.DiskOfferingDao;
 import com.cloud.storage.dao.SnapshotDao;
+import com.cloud.storage.dao.StoragePoolHostDao;
 import com.cloud.storage.dao.StoragePoolTagsDao;
 import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.storage.dao.VolumeDao;
@@ -223,6 +224,7 @@ import com.cloud.utils.db.UUIDManager;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.fsm.NoTransitionException;
 import com.cloud.utils.fsm.StateMachine2;
+import com.cloud.utils.net.NetUtils;
 import com.cloud.vm.DiskProfile;
 import com.cloud.vm.UserVmManager;
 import com.cloud.vm.UserVmService;
@@ -304,6 +306,8 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     private VMInstanceDao _vmInstanceDao;
     @Inject
     private PrimaryDataStoreDao _storagePoolDao;
+    @Inject
+    private StoragePoolHostDao _storagePoolHostDao;
     @Inject
     private ImageStoreDao imageStoreDao;
     @Inject
@@ -531,7 +535,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                     GetUploadParamsResponse response = new GetUploadParamsResponse();
 
                     String ssvmUrlDomain = _configDao.getValue(Config.SecStorageSecureCopyCert.key());
-                    String protocol = UseHttpsToUpload.value() ? "https" : "http";
+                    String protocol = UseHttpsToUpload.valueIn(zoneId) ? NetUtils.HTTPS_PROTO : NetUtils.HTTP_PROTO;
 
                     String url = ImageStoreUtil.generatePostUploadUrl(ssvmUrlDomain, ep.getPublicAddr(), vol.getUuid(),  protocol);
                     response.setPostURL(new URL(url));
@@ -1127,6 +1131,15 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             throw new InvalidParameterValueException(String.format("Disk offering: %s is not compatible with the storage pool", diskOffering.getUuid()));
         }
 
+        HypervisorType hypervisorType = _volsDao.getHypervisorType(volume.getId());
+        DiskProfile diskProfile = new DiskProfile(volume, diskOffering, hypervisorType);
+        if (!storageMgr.storagePoolHasEnoughSpace(Collections.singletonList(new Pair<>(volume, diskProfile)), storagePool, storagePool.getClusterId())) {
+            throw new InvalidParameterValueException(String.format("Storage pool %s does not have enough space to create volume %s.",
+                    storagePool.getName(), volume.getUuid()));
+        }
+
+        _volumeMgr.setUpVolumeEncryption(volumeId, diskOffering);
+
         DataStore dataStore = dataStoreMgr.getDataStore(storageId, DataStoreRole.Primary);
         VolumeInfo volumeInfo = volFactory.getVolume(volumeId, dataStore);
         AsyncCallFuture<VolumeApiResult> createVolumeFuture = volService.createVolumeAsync(volumeInfo, dataStore);
@@ -1151,10 +1164,12 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     public VolumeVO createVolume(long volumeId, Long vmId, Long snapshotId, Long storageId, Boolean display) {
         VolumeVO volume = _volsDao.findById(volumeId);
         boolean created = true;
+        boolean usageRecorded = snapshotId == null && volume.isDisplayVolume();
 
         try {
             if (snapshotId != null) {
                 volume = createVolumeFromSnapshot(volume, snapshotId, vmId);
+                usageRecorded = volume.isDisplayVolume();
                 if (volume.getState() != Volume.State.Ready) {
                     created = false;
                 }
@@ -1184,6 +1199,12 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             created = false;
             VolumeInfo vol = volFactory.getVolume(volumeId);
             vol.stateTransit(Volume.Event.DestroyRequested);
+            if (e instanceof InvalidParameterValueException) {
+                throw (InvalidParameterValueException) e;
+            }
+            if (isCurrentJobCancelled()) {
+                expungeCancelledVolume(volumeId, usageRecorded);
+            }
             throw new CloudRuntimeException(String.format("Failed to create volume: %s", volume), e);
         } finally {
             if (!created) {
@@ -1192,6 +1213,37 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                 _resourceLimitMgr.decrementVolumeResourceCount(volume.getAccountId(), display,
                         volume.getSize(), _diskOfferingDao.findByIdIncludingRemoved(volume.getDiskOfferingId()), null);
             }
+        }
+    }
+
+    protected boolean isCurrentJobCancelled() {
+        final AsyncJobExecutionContext context = AsyncJobExecutionContext.getCurrentExecutionContext();
+        return context != null && context.getJob() != null && _jobMgr.getCancellationReason(context.getJob().getId()) != null;
+    }
+
+    protected void removeSnapshotIfCancelledBeforeItRan(final long snapshotId) {
+        if (isCurrentJobCancelled()) {
+            logger.info("Snapshot {} was cancelled before its work started, removing it", snapshotId);
+            _snapshotMgr.removeAllocatedSnapshot(snapshotId);
+        }
+    }
+
+    protected void expungeCancelledVolume(long volumeId, boolean usageRecorded) {
+        final VolumeInfo volume = volFactory.getVolume(volumeId);
+        if (volume == null) {
+            return;
+        }
+        logger.info("Creation of volume {} was cancelled, expunging it", volume);
+        if (usageRecorded && volume.getState() == Volume.State.Destroy) {
+            volume.stateTransit(Volume.Event.OperationSucceeded);
+        }
+        try {
+            final VolumeApiResult result = volService.expungeVolumeAsync(volume).get();
+            if (result.isFailed()) {
+                logger.warn("Could not expunge volume {} whose creation was cancelled: {}", volume, result.getResult());
+            }
+        } catch (InterruptedException | ExecutionException e) {
+            logger.warn("Could not expunge volume {} whose creation was cancelled", volume, e);
         }
     }
 
@@ -1446,11 +1498,13 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             if (currentSize != newSize || !compareEqualsIncludingNullOrZero(newMaxIops, volume.getMaxIops()) || !compareEqualsIncludingNullOrZero(newMinIops, volume.getMinIops())) {
                 volumeResizeRequired = true;
             }
-            if (!volumeMigrateRequired && !volumeResizeRequired && newDiskOffering != null) {
-                _volsDao.updateDiskOffering(volume.getId(), newDiskOffering.getId());
-                volume = _volsDao.findById(volume.getId());
-                updateStorageWithTheNewDiskOffering(volume, newDiskOffering);
+            if (!volumeMigrateRequired && !volumeResizeRequired) {
 
+                if (newDiskOffering != null && newDiskOffering.getId() != diskOffering.getId()) {
+                    _volsDao.updateDiskOffering(volume.getId(), newDiskOffering.getId());
+                    volume = _volsDao.findById(volume.getId());
+                    updateStorageWithTheNewDiskOffering(volume, newDiskOffering);
+                }
                 return volume;
             }
 
@@ -1807,10 +1861,10 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
      *
      * A volume can be destroyed if it is not in any of the following states.
      * <ul>
-     *  <li> {code}Volume.State#Destroy{code};
-     *  <li> {code}Volume.State#Expunging{code};
-     *  <li> {code}Volume.State#Expunged{code};
-     *  <li> {code}Volume.State#Allocated{code}.
+     *  <li> {@code Volume.State#Destroy};
+     *  <li> {@code Volume.State#Expunging};
+     *  <li> {@code Volume.State#Expunged};
+     *  <li> {@code Volume.State#Allocated}.
      * </ul>
      *
      * The volume is destroyed via {@link VolumeService#destroyVolume(long)} method.
@@ -2601,7 +2655,8 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
 
                 if (storagePoolVO.isManaged() && !List.of(
                         Storage.StoragePoolType.PowerFlex,
-                        Storage.StoragePoolType.FiberChannel).contains(storagePoolVO.getPoolType())) {
+                        Storage.StoragePoolType.FiberChannel,
+                        Storage.StoragePoolType.NVMeTCP).contains(storagePoolVO.getPoolType())) {
                     Long instanceId = volume.getInstanceId();
 
                     if (instanceId != null) {
@@ -3534,7 +3589,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                 || vm.getHypervisorType() == HypervisorType.Simulator)) {
             throw new InvalidParameterValueException("Root volume detach is not supported for hypervisor type " + vm.getHypervisorType());
         }
-        if (!(vm.getState() == State.Stopped) || (vm.getState() == State.Destroyed)) {
+        if (!(vm.getState() == State.Stopped || vm.getState() == State.Destroyed)) {
             throw new InvalidParameterValueException("Root volume detach can happen only when vm is in states: " + State.Stopped.toString() + " or " + State.Destroyed.toString());
         }
 
@@ -3588,7 +3643,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                 }
             }
 
-            DettachCommand cmd = new DettachCommand(disk, vm.getInstanceName());
+            DetachCommand cmd = new DetachCommand(disk, vm.getInstanceName());
 
             cmd.setManaged(volumePool.isManaged());
 
@@ -3731,7 +3786,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     public Volume migrateVolume(MigrateVolumeCmd cmd) {
         Account caller = CallContext.current().getCallingAccount();
         Long volumeId = cmd.getVolumeId();
-        Long storagePoolId = cmd.getStoragePoolId();
+        Long destPoolId = cmd.getStoragePoolId();
 
         VolumeVO vol = _volsDao.findById(volumeId);
         if (vol == null) {
@@ -3744,7 +3799,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             throw new InvalidParameterValueException("Volume must be in ready state");
         }
 
-        if (vol.getPoolId() == storagePoolId.longValue()) {
+        if (vol.getPoolId() == destPoolId.longValue()) {
             throw new InvalidParameterValueException("Volume " + vol + " is already on the destination storage pool");
         }
 
@@ -3793,13 +3848,17 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                 }
 
                 if (liveMigrateVolume && HypervisorType.KVM.equals(host.getHypervisorType()) && !srcStoragePoolVO.getPoolType().equals(Storage.StoragePoolType.PowerFlex)) {
-                    StoragePoolVO destinationStoragePoolVo = _storagePoolDao.findById(storagePoolId);
+                    StoragePoolVO destinationStoragePoolVo = _storagePoolDao.findById(destPoolId);
 
                     if (isSourceOrDestNotOnStorPool(srcStoragePoolVO, destinationStoragePoolVo)) {
-                        throw new InvalidParameterValueException("KVM does not support volume live migration due to the limited possibility to refresh VM XML domain. " +
-                                "Therefore, to live migrate a volume between storage pools, one must migrate the VM to a different host as well to force the VM XML domain update. " +
-                                "Use 'migrateVirtualMachineWithVolumes' instead.");
+                        checkKvmLiveMigrationFromManagedPool(vol, srcStoragePoolVO, destPoolId);
+                        if (!Storage.isCopiedInPlaceOnKvm(srcStoragePoolVO.getPoolType(), destinationStoragePoolVo.getPoolType())) {
+                            throw new InvalidParameterValueException("KVM does not support volume live migration due to the limited possibility to refresh VM XML domain. " +
+                                    "Therefore, to live migrate a volume between storage pools, one must migrate the VM to a different host as well to force the VM XML domain update. " +
+                                    "Use 'migrateVirtualMachineWithVolumes' instead.");
+                        }
                     }
+                    checkLocalPoolsOnHostOfRunningVm(vm, srcStoragePoolVO, destinationStoragePoolVo);
                     srcAndDestOnStorPool = isSourceAndDestOnStorPool(srcStoragePoolVO, destinationStoragePoolVo);
                 }
             }
@@ -3814,7 +3873,14 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             }
         }
 
-        if ((vol.getPassphraseId() != null || vol.getKmsKeyId() != null) && !srcAndDestOnStorPool && !srcStoragePoolVO.getPoolType().equals(Storage.StoragePoolType.PowerFlex)) {
+        // An encrypted (KVM) volume can be migrated between two RBD pools and between an RBD pool and a file based one,
+        // whether it is in use by a running Instance or not
+        StoragePoolVO destinationStoragePoolVO = _storagePoolDao.findById(destPoolId);
+        boolean copiedInPlaceOnKvm = destinationStoragePoolVO != null && Storage.isCopiedInPlaceOnKvm(srcStoragePoolVO.getPoolType(), destinationStoragePoolVO.getPoolType());
+
+        if ((vol.getPassphraseId() != null || vol.getKmsKeyId() != null) && !srcAndDestOnStorPool
+                && !srcStoragePoolVO.getPoolType().equals(Storage.StoragePoolType.PowerFlex)
+                && !copiedInPlaceOnKvm) {
             throw new InvalidParameterValueException("Migration of encrypted volumes is unsupported");
         }
 
@@ -3825,9 +3891,9 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             liveMigrateVolume = true;
         }
 
-        StoragePool destPool = (StoragePool)dataStoreMgr.getDataStore(storagePoolId, DataStoreRole.Primary);
+        StoragePool destPool = (StoragePool)dataStoreMgr.getDataStore(destPoolId, DataStoreRole.Primary);
         if (destPool == null) {
-            throw new InvalidParameterValueException("Failed to find the destination storage pool: " + storagePoolId);
+            throw new InvalidParameterValueException("Failed to find the destination storage pool: " + destPoolId);
         } else if (destPool.isInMaintenance()) {
             throw new InvalidParameterValueException("Cannot migrate volume " + vol + "to the destination storage pool " + destPool.getName() + " as the storage pool is in maintenance mode.");
         }
@@ -3985,6 +4051,15 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         }
     }
 
+    // migrateVirtualMachineWithVolumes refuses this too, so dont point the user there
+    protected void checkKvmLiveMigrationFromManagedPool(VolumeVO vol, StoragePoolVO srcPool, Long destPoolId) {
+        if (srcPool.isManaged() && destPoolId != null && srcPool.getId() != destPoolId) {
+            throw new InvalidParameterValueException(String.format("Volume %s is on managed storage pool %s. " +
+                    "Moving a volume off managed storage while its VM is running is not supported on KVM. " +
+                    "Detach the volume or stop the VM, then migrate it.", vol.getName(), srcPool.getName()));
+        }
+    }
+
     private boolean isSourceOrDestNotOnStorPool(StoragePoolVO storagePoolVO, StoragePoolVO destinationStoragePoolVo) {
         return storagePoolVO.getPoolType() != Storage.StoragePoolType.StorPool
                 || destinationStoragePoolVo.getPoolType() != Storage.StoragePoolType.StorPool;
@@ -3993,6 +4068,22 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     private boolean isSourceAndDestOnStorPool(StoragePoolVO storagePoolVO, StoragePoolVO destinationStoragePoolVo) {
         return storagePoolVO.getPoolType() == Storage.StoragePoolType.StorPool
                 && destinationStoragePoolVo.getPoolType() == Storage.StoragePoolType.StorPool;
+    }
+
+    /**
+     * A volume of a running Instance is live migrated in place on the host the Instance runs on, so a local (host scoped)
+     * pool involved in the migration must be the local pool of that very host.
+     */
+    protected void checkLocalPoolsOnHostOfRunningVm(VMInstanceVO vm, StoragePoolVO srcPool, StoragePoolVO destPool) {
+        for (StoragePoolVO pool : new StoragePoolVO[] {srcPool, destPool}) {
+            if (pool == null || !Storage.StoragePoolType.Filesystem.equals(pool.getPoolType())) {
+                continue;
+            }
+            if (vm.getHostId() == null || _storagePoolHostDao.findByPoolHost(pool.getId(), vm.getHostId()) == null) {
+                throw new InvalidParameterValueException(String.format("The volume of a running Instance can only be migrated to or from the local storage pool %s " +
+                        "of the host the Instance is running on", pool.getName()));
+            }
+        }
     }
 
     /**
@@ -4302,6 +4393,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
 
                 Object jobResult = _jobMgr.unmarshallResultObject(outcome.getJob());
                 if (jobResult != null) {
+                    removeSnapshotIfCancelledBeforeItRan(snapshotId);
                     if (jobResult instanceof ConcurrentOperationException) {
                         throw (ConcurrentOperationException)jobResult;
                     } else if (jobResult instanceof ResourceAllocationException) {
@@ -4489,7 +4581,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                 if (dataStore != null
                         && !dataStore.getDriver().getCapabilities().containsKey(DataStoreCapabilities.CAN_COPY_SNAPSHOT_BETWEEN_ZONES_AND_SAME_POOL_TYPE.toString())
                         && sPool.getPoolType() != volume.getStoragePoolType()
-                && volume.getPoolId() == poolId) {
+                && Objects.equals(volume.getPoolId(), poolId)) {
                     throw new InvalidParameterValueException("The specified pool doesn't support copying snapshots between zones" + poolId);
                 }
             }
@@ -5357,14 +5449,39 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         return StringUtils.isBlank(minHwVersion) ? defaultHypervisorVersion : minHwVersion;
     }
 
+    @Override
+    public Set<Long> getReservedDeviceIds(VirtualMachine vm) {
+        return _tmpltMgr.getCdromDeviceIds(vm);
+    }
+
+    @Override
+    public Set<Long> getReservedDeviceIds(VirtualMachine vm, boolean configDriveUsed) {
+        return _tmpltMgr.getCdromDeviceIds(vm, configDriveUsed);
+    }
+
+    /**
+     * Returns the first {@code maxDataVolumes} device ids (starting from 1) which are not reserved.
+     */
+    private List<Long> getAvailableDeviceIds(int maxDataVolumes, Set<Long> reservedDeviceIds) {
+        List<Long> availableDeviceIds = new ArrayList<>();
+        for (long id = 1; availableDeviceIds.size() < maxDataVolumes; id++) {
+            if (!reservedDeviceIds.contains(id)) {
+                availableDeviceIds.add(id);
+            }
+        }
+        return availableDeviceIds;
+    }
+
     private Long getDeviceId(UserVmVO vm, Long deviceId) {
         // allocate deviceId
-        int maxDevices = getMaxDataVolumesSupported(vm) + 2; // add 2 to consider devices root volume and cdrom
-        int maxDeviceId = maxDevices - 1;
+        Set<Long> reservedDeviceIds = getReservedDeviceIds(vm);
+        List<Long> availableDeviceIds = getAvailableDeviceIds(getMaxDataVolumesSupported(vm), reservedDeviceIds);
+        long maxDeviceId = availableDeviceIds.get(availableDeviceIds.size() - 1);
         List<VolumeVO> vols = _volsDao.findByInstance(vm.getId());
         if (deviceId != null) {
-            if (deviceId.longValue() < 0 || deviceId.longValue() > maxDeviceId || deviceId.longValue() == 3) {
-                throw new RuntimeException("deviceId should be 0,1,2,4-" + maxDeviceId);
+            if (deviceId.longValue() < 0 || deviceId.longValue() > maxDeviceId || reservedDeviceIds.contains(deviceId)) {
+                throw new RuntimeException(String.format("deviceId should be 0 or between 1 and %d, except the ones reserved for CD-ROM/config drive devices: %s",
+                        maxDeviceId, reservedDeviceIds));
             }
             for (VolumeVO vol : vols) {
                 if (vol.getDeviceId().equals(deviceId)) {
@@ -5373,18 +5490,13 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             }
         } else {
             // allocate deviceId here
-            List<String> devIds = new ArrayList<String>();
-            for (int i = 1; i <= maxDeviceId; i++) {
-                devIds.add(String.valueOf(i));
-            }
-            devIds.remove("3");
             for (VolumeVO vol : vols) {
-                devIds.remove(vol.getDeviceId().toString().trim());
+                availableDeviceIds.remove(vol.getDeviceId());
             }
-            if (devIds.isEmpty()) {
+            if (availableDeviceIds.isEmpty()) {
                 throw new RuntimeException(String.format("All device Ids are used by vm %s", vm));
             }
-            deviceId = Long.parseLong(devIds.iterator().next());
+            deviceId = availableDeviceIds.get(0);
         }
 
         return deviceId;

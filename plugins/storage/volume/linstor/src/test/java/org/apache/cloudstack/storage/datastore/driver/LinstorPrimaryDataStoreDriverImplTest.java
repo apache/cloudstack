@@ -19,7 +19,9 @@ package org.apache.cloudstack.storage.datastore.driver;
 import com.linbit.linstor.api.ApiException;
 import com.linbit.linstor.api.DevelopersApi;
 import com.linbit.linstor.api.model.AutoSelectFilter;
+import com.linbit.linstor.api.model.ControllerVersion;
 import com.linbit.linstor.api.model.LayerType;
+import com.linbit.linstor.api.model.ResourceDefinitionCloneRequest;
 import com.linbit.linstor.api.model.ResourceGroup;
 
 import java.util.Arrays;
@@ -29,22 +31,32 @@ import java.util.Map;
 
 import com.cloud.agent.api.to.DataObjectType;
 import com.cloud.storage.DataStoreRole;
+
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreCapabilities;
+import org.apache.cloudstack.engine.subsystem.api.storage.ObjectInDataStoreStateMachine;
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
+import org.apache.cloudstack.storage.command.CopyCmdAnswer;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreVO;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.storage.datastore.util.LinstorUtil;
+import org.apache.cloudstack.storage.to.SnapshotObjectTO;
+
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -55,12 +67,96 @@ public class LinstorPrimaryDataStoreDriverImplTest {
     @Mock
     private PrimaryDataStoreDao _storagePoolDao;
 
+    @Mock
+    private SnapshotDataStoreDao snapshotStoreDao;
+
     @InjectMocks
     private LinstorPrimaryDataStoreDriverImpl linstorPrimaryDataStoreDriver;
 
     @Before
     public void setUp() {
         api = mock(DevelopersApi.class);
+    }
+
+    private SnapshotDataStoreVO mockDestRef(long parentSnapshotId, long size) {
+        SnapshotDataStoreVO destRef = mock(SnapshotDataStoreVO.class);
+        when(destRef.getParentSnapshotId()).thenReturn(parentSnapshotId);
+        if (parentSnapshotId > 0) {
+            Mockito.lenient().when(destRef.getRole()).thenReturn(DataStoreRole.Image);
+            Mockito.lenient().when(destRef.getDataStoreId()).thenReturn(10L);
+            Mockito.lenient().when(destRef.getSize()).thenReturn(size);
+        }
+        return destRef;
+    }
+
+    private SnapshotDataStoreVO mockParentRef(String installPath, ObjectInDataStoreStateMachine.State state, long size) {
+        SnapshotDataStoreVO parentRef = mock(SnapshotDataStoreVO.class);
+        Mockito.lenient().when(parentRef.getInstallPath()).thenReturn(installPath);
+        Mockito.lenient().when(parentRef.getState()).thenReturn(state);
+        Mockito.lenient().when(parentRef.getSize()).thenReturn(size);
+        when(snapshotStoreDao.findByStoreSnapshot(DataStoreRole.Image, 10L, 2L)).thenReturn(parentRef);
+        return parentRef;
+    }
+
+    @Test
+    public void testGetIncrementalParentPathNoDestRef() {
+        Assert.assertNull(linstorPrimaryDataStoreDriver.getIncrementalParentPath(null));
+    }
+
+    @Test
+    public void testGetIncrementalParentPathNoParentLink() {
+        Assert.assertNull(linstorPrimaryDataStoreDriver.getIncrementalParentPath(mockDestRef(0, 100L)));
+    }
+
+    @Test
+    public void testGetIncrementalParentPathParentRefMissing() {
+        when(snapshotStoreDao.findByStoreSnapshot(DataStoreRole.Image, 10L, 2L)).thenReturn(null);
+        Assert.assertNull(linstorPrimaryDataStoreDriver.getIncrementalParentPath(mockDestRef(2L, 100L)));
+    }
+
+    @Test
+    public void testGetIncrementalParentPathParentNotReady() {
+        mockParentRef("snapshots/2/5/parent", ObjectInDataStoreStateMachine.State.Destroyed, 100L);
+        Assert.assertNull(linstorPrimaryDataStoreDriver.getIncrementalParentPath(mockDestRef(2L, 100L)));
+    }
+
+    @Test
+    public void testGetIncrementalParentPathVolumeResized() {
+        mockParentRef("snapshots/2/5/parent", ObjectInDataStoreStateMachine.State.Ready, 50L);
+        Assert.assertNull(linstorPrimaryDataStoreDriver.getIncrementalParentPath(mockDestRef(2L, 100L)));
+    }
+
+    @Test
+    public void testGetIncrementalParentPathReadyParent() {
+        mockParentRef("snapshots/2/5/parent", ObjectInDataStoreStateMachine.State.Ready, 100L);
+        Assert.assertEquals("snapshots/2/5/parent",
+            linstorPrimaryDataStoreDriver.getIncrementalParentPath(mockDestRef(2L, 100L)));
+    }
+
+    @Test
+    public void testClearChainParentIfFullCopyClearsOnFullBackup() {
+        SnapshotDataStoreVO destRef = mock(SnapshotDataStoreVO.class);
+        when(destRef.getParentSnapshotId()).thenReturn(2L);
+
+        SnapshotObjectTO to = new SnapshotObjectTO();
+        to.setKvmIncrementalSnapshot(false);
+        linstorPrimaryDataStoreDriver.clearChainParentIfFullCopy(destRef, new CopyCmdAnswer(to));
+
+        Mockito.verify(destRef).setParentSnapshotId(0);
+        Mockito.verify(snapshotStoreDao).update(Mockito.anyLong(), Mockito.eq(destRef));
+    }
+
+    @Test
+    public void testClearChainParentIfFullCopyKeepsLinkOnIncremental() {
+        SnapshotDataStoreVO destRef = mock(SnapshotDataStoreVO.class);
+        when(destRef.getParentSnapshotId()).thenReturn(2L);
+
+        SnapshotObjectTO to = new SnapshotObjectTO();
+        to.setKvmIncrementalSnapshot(true);
+        linstorPrimaryDataStoreDriver.clearChainParentIfFullCopy(destRef, new CopyCmdAnswer(to));
+
+        Mockito.verify(destRef, Mockito.never()).setParentSnapshotId(Mockito.anyLong());
+        Mockito.verify(snapshotStoreDao, Mockito.never()).update(Mockito.anyLong(), Mockito.any());
     }
 
     @Test
@@ -193,5 +289,46 @@ public class LinstorPrimaryDataStoreDriverImplTest {
 
         Assert.assertFalse("canCopy should return false when destination is Image store",
                 linstorPrimaryDataStoreDriver.canCopy(snapshot, volume));
+    }
+
+    private DevelopersApi mockApiWithRestVersion(String restApiVersion) throws ApiException {
+        DevelopersApi apiMock = mock(DevelopersApi.class);
+        ControllerVersion version = new ControllerVersion();
+        version.setRestApiVersion(restApiVersion);
+        when(apiMock.controllerVersion()).thenReturn(version);
+        return apiMock;
+    }
+
+    @Test
+    public void testApplyCloneSizeNewController() throws ApiException {
+        DevelopersApi newCtrl = mockApiWithRestVersion("1.29.1");
+        ResourceDefinitionCloneRequest req = new ResourceDefinitionCloneRequest();
+
+        boolean resizeAfter = LinstorPrimaryDataStoreDriverImpl.applyCloneSize(newCtrl, req, 40L * 1024 * 1024 * 1024);
+
+        Assert.assertFalse(resizeAfter);
+        Assert.assertEquals(Collections.singletonList(40L * 1024 * 1024), req.getVolumeSizes());
+    }
+
+    @Test
+    public void testApplyCloneSizeOldController() throws ApiException {
+        DevelopersApi oldCtrl = mockApiWithRestVersion("1.28.0");
+        ResourceDefinitionCloneRequest req = new ResourceDefinitionCloneRequest();
+
+        boolean resizeAfter = LinstorPrimaryDataStoreDriverImpl.applyCloneSize(oldCtrl, req, 40L * 1024 * 1024 * 1024);
+
+        Assert.assertTrue(resizeAfter);
+        Assert.assertNull(req.getVolumeSizes());
+    }
+
+    @Test
+    public void testApplyCloneSizeWithoutSize() throws ApiException {
+        DevelopersApi newCtrl = mockApiWithRestVersion("1.29.1");
+        ResourceDefinitionCloneRequest req = new ResourceDefinitionCloneRequest();
+
+        Assert.assertFalse(LinstorPrimaryDataStoreDriverImpl.applyCloneSize(newCtrl, req, null));
+        Assert.assertFalse(LinstorPrimaryDataStoreDriverImpl.applyCloneSize(newCtrl, req, 0L));
+        Assert.assertNull(req.getVolumeSizes());
+        verify(newCtrl, never()).controllerVersion();
     }
 }

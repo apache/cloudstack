@@ -19,17 +19,33 @@ package com.cloud.kubernetes.cluster.actionworkers;
 
 import com.cloud.kubernetes.cluster.KubernetesCluster;
 import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
+import com.cloud.kubernetes.cluster.KubernetesClusterVO;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDetailsDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterVmMapDao;
 import com.cloud.kubernetes.version.dao.KubernetesSupportedVersionDao;
+import com.cloud.network.IpAddress;
+import com.cloud.network.Network;
+import com.cloud.offerings.NetworkOfferingVO;
+import com.cloud.offerings.dao.NetworkOfferingDao;
+import com.cloud.utils.db.Transaction;
+import com.cloud.utils.db.TransactionCallback;
+
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.InOrder;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
+
+
+import java.util.HashMap;
+import java.util.List;
+
+import static com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClusterNodeType.WORKER;
 
 @RunWith(MockitoJUnitRunner.class)
 public class KubernetesClusterResourceModifierActionWorkerTest {
@@ -50,6 +66,18 @@ public class KubernetesClusterResourceModifierActionWorkerTest {
 
     @Mock
     private KubernetesCluster kubernetesClusterMock;
+
+    @Mock
+    private NetworkOfferingDao networkOfferingDaoMock;
+
+    @Mock
+    private NetworkOfferingVO networkOfferingMock;
+
+    @Mock
+    private Network networkMock;
+
+    @Mock
+    private IpAddress publicIpMock;
 
     private KubernetesClusterResourceModifierActionWorker kubernetesClusterResourceModifierActionWorker;
 
@@ -134,5 +162,108 @@ public class KubernetesClusterResourceModifierActionWorkerTest {
 
         Mockito.when(kubernetesClusterMock.getName()).thenReturn(originalPrefix);
         Assert.assertEquals(expectedPrefix, kubernetesClusterResourceModifierActionWorker.getKubernetesClusterNodeNamePrefix());
+    }
+
+    private KubernetesClusterResourceModifierActionWorker mockWorkerForVpcTierRules(boolean vpcFirewall) throws Exception {
+        KubernetesClusterResourceModifierActionWorker worker = Mockito.spy(kubernetesClusterResourceModifierActionWorker);
+        worker.networkOfferingDao = networkOfferingDaoMock;
+        Mockito.when(networkMock.getNetworkOfferingId()).thenReturn(1L);
+        Mockito.when(networkOfferingDaoMock.findById(1L)).thenReturn(networkOfferingMock);
+        Mockito.when(networkOfferingMock.isConserveMode()).thenReturn(true);
+        Mockito.doNothing().when(worker).createVpcTierAclRules(networkMock);
+        Mockito.doReturn(vpcFirewall).when(worker).isVpcFirewallEnabled(networkMock);
+        Mockito.doNothing().when(worker).provisionLoadBalancerRule(Mockito.eq(publicIpMock), Mockito.eq(networkMock), Mockito.any(),
+                Mockito.anyList(), Mockito.anyInt());
+        Mockito.doReturn(new HashMap<>()).when(worker).getVmPortMap();
+        Mockito.doNothing().when(worker).provisionSshPortForwardingRules(Mockito.eq(publicIpMock), Mockito.eq(networkMock), Mockito.any(),
+                Mockito.anyList(), Mockito.anyMap());
+        return worker;
+    }
+
+    @Test
+    public void setupKubernetesClusterVpcTierRulesTestOpensPublicIpFirewallWhenVpcFirewallIsEnabled() throws Exception {
+        List<Long> clusterVmIds = List.of(10L, 11L);
+        KubernetesClusterResourceModifierActionWorker worker = mockWorkerForVpcTierRules(true);
+        Mockito.doReturn(new HashMap<>()).when(worker).createFirewallRules(publicIpMock, clusterVmIds, true);
+
+        worker.setupKubernetesClusterVpcTierRules(publicIpMock, networkMock, clusterVmIds);
+
+        // Firewall rules on a VPC public IP must follow the LB/PF rules, which associate the IP with the VR
+        InOrder inOrder = Mockito.inOrder(worker);
+        inOrder.verify(worker).createVpcTierAclRules(networkMock);
+        inOrder.verify(worker).provisionLoadBalancerRule(Mockito.eq(publicIpMock), Mockito.eq(networkMock), Mockito.any(),
+                Mockito.anyList(), Mockito.anyInt());
+        inOrder.verify(worker).provisionSshPortForwardingRules(Mockito.eq(publicIpMock), Mockito.eq(networkMock), Mockito.any(),
+                Mockito.anyList(), Mockito.anyMap());
+        inOrder.verify(worker).createFirewallRules(publicIpMock, clusterVmIds, true);
+    }
+
+    @Test
+    public void setupKubernetesClusterVpcTierRulesTestKeepsAclOnlyWhenVpcHasNoFirewall() throws Exception {
+        List<Long> clusterVmIds = List.of(10L, 11L);
+        KubernetesClusterResourceModifierActionWorker worker = mockWorkerForVpcTierRules(false);
+
+        worker.setupKubernetesClusterVpcTierRules(publicIpMock, networkMock, clusterVmIds);
+
+        Mockito.verify(worker).createVpcTierAclRules(networkMock);
+        Mockito.verify(worker, Mockito.never()).createFirewallRules(Mockito.any(), Mockito.anyList(), Mockito.anyBoolean());
+    }
+
+    private KubernetesClusterVO createClusterWithNodeOfferings(long clusterOfferingId, Long controlOfferingId, Long workerOfferingId) {
+        KubernetesClusterVO cluster = new KubernetesClusterVO();
+        cluster.setServiceOfferingId(clusterOfferingId);
+        cluster.setControlNodeCount(1);
+        cluster.setNodeCount(2);
+        cluster.setControlNodeServiceOfferingId(controlOfferingId);
+        cluster.setWorkerNodeServiceOfferingId(workerOfferingId);
+        return cluster;
+    }
+
+    @Test
+    public void syncClusterServiceOfferingWithNodeOfferingsSetsCommonOffering() {
+        KubernetesClusterVO cluster = createClusterWithNodeOfferings(1L, 2L, 2L);
+        kubernetesClusterResourceModifierActionWorker.syncClusterServiceOfferingWithNodeOfferings(cluster);
+        Assert.assertEquals(Long.valueOf(2L), cluster.getServiceOfferingId());
+        Mockito.verify(kubernetesClusterDaoMock).update(cluster.getId(), cluster);
+    }
+
+    @Test
+    public void syncClusterServiceOfferingWithNodeOfferingsKeepsOfferingWhenNodeOfferingsDiffer() {
+        KubernetesClusterVO cluster = createClusterWithNodeOfferings(1L, 2L, 3L);
+        kubernetesClusterResourceModifierActionWorker.syncClusterServiceOfferingWithNodeOfferings(cluster);
+        Assert.assertEquals(Long.valueOf(1L), cluster.getServiceOfferingId());
+        Mockito.verify(kubernetesClusterDaoMock, Mockito.never()).update(Mockito.anyLong(), Mockito.any());
+    }
+
+    @Test
+    public void syncClusterServiceOfferingWithNodeOfferingsKeepsOfferingWhenAlreadyInSync() {
+        KubernetesClusterVO cluster = createClusterWithNodeOfferings(2L, null, 2L);
+        kubernetesClusterResourceModifierActionWorker.syncClusterServiceOfferingWithNodeOfferings(cluster);
+        Assert.assertEquals(Long.valueOf(2L), cluster.getServiceOfferingId());
+        Mockito.verify(kubernetesClusterDaoMock, Mockito.never()).update(Mockito.anyLong(), Mockito.any());
+    }
+
+    @Test
+    public void updateKubernetesClusterEntrySyncsClusterServiceOfferingAfterNodeOfferingScale() {
+        KubernetesClusterVO forUpdate = new KubernetesClusterVO();
+        KubernetesClusterVO stored = createClusterWithNodeOfferings(1L, 2L, null);
+        Mockito.when(kubernetesClusterDaoMock.createForUpdate(Mockito.anyLong())).thenReturn(forUpdate);
+        Mockito.when(kubernetesClusterDaoMock.persist(forUpdate)).thenAnswer(invocation -> {
+            stored.setWorkerNodeServiceOfferingId(forUpdate.getWorkerNodeServiceOfferingId());
+            return forUpdate;
+        });
+        Mockito.when(kubernetesClusterDaoMock.findById(Mockito.anyLong())).thenReturn(stored);
+        try (MockedStatic<Transaction> transactionMock = Mockito.mockStatic(Transaction.class)) {
+            transactionMock.when(() -> Transaction.execute(Mockito.any(TransactionCallback.class))).thenAnswer(invocation ->
+                    ((TransactionCallback<?>) invocation.getArgument(0)).doInTransaction(null));
+            KubernetesClusterVO result = kubernetesClusterResourceModifierActionWorker.updateKubernetesClusterEntry(null, null, null,
+                    2L, false, null, null, WORKER, true, false);
+            Assert.assertSame(stored, result);
+        }
+        Assert.assertEquals(Long.valueOf(2L), forUpdate.getWorkerNodeServiceOfferingId());
+        Assert.assertNull(forUpdate.getServiceOfferingId());
+        Assert.assertEquals(Long.valueOf(2L), stored.getServiceOfferingId());
+        Mockito.verify(kubernetesClusterDaoMock).persist(forUpdate);
+        Mockito.verify(kubernetesClusterDaoMock).update(stored.getId(), stored);
     }
 }

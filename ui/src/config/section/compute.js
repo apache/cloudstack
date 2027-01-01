@@ -83,8 +83,10 @@ export default {
           fields.splice(2, 0, 'instancename')
           fields.push('hostname')
           fields.push('account')
+          fields.push('domain')
         } else if (store.getters.userInfo.roletype === 'DomainAdmin') {
           fields.push('account')
+          fields.push('domain')
         } else {
           fields.push('serviceofferingname')
         }
@@ -216,7 +218,7 @@ export default {
           show: (record) => {
             return record.hypervisor !== 'External' && (((['Running'].includes(record.state) && record.hypervisor !== 'LXC') ||
               (['Stopped'].includes(record.state) && (!['KVM', 'LXC'].includes(record.hypervisor) ||
-              (record.hypervisor === 'KVM' && ['PowerFlex', 'Filesystem', 'NetworkFilesystem', 'SharedMountPoint'].includes(record.pooltype))))) && record.vmtype !== 'sharedfsvm')
+              (record.hypervisor === 'KVM' && ['PowerFlex', 'Filesystem', 'NetworkFilesystem', 'SharedMountPoint', 'OntapiSCSI'].includes(record.pooltype))))) && record.vmtype !== 'sharedfsvm')
           },
           disabled: (record) => { return record.hostcontrolstate === 'Offline' && record.hypervisor === 'KVM' },
           mapping: {
@@ -518,6 +520,12 @@ export default {
           show: () => { return 'listEvents' in store.getters.apis }
         },
         {
+          name: 'jobs',
+          resourceType: 'VmSnapshot',
+          component: shallowRef(defineAsyncComponent(() => import('@/views/infra/AsyncJobsTab.vue'))),
+          show: () => { return 'listAsyncJobs' in store.getters.apis }
+        },
+        {
           name: 'comments',
           component: shallowRef(defineAsyncComponent(() => import('@/components/view/AnnotationsTab.vue')))
         }
@@ -582,6 +590,7 @@ export default {
         var fields = ['name', 'state', 'clustertype', 'size', 'cpunumber', 'memory', 'kubernetesversionname']
         if (['Admin', 'DomainAdmin'].includes(store.userInfo.roletype)) {
           fields.push('account')
+          fields.push('domain')
         }
         if (store.listAllProjects) {
           fields.push('project')
@@ -897,6 +906,9 @@ export default {
       searchFilters: ['name', 'zoneid', 'domainid', 'account'],
       columns: (store) => {
         var fields = ['name', 'state', 'associatednetworkname', 'publicip', 'publicport', 'privateport', 'minmembers', 'maxmembers', 'availablevirtualmachinecount', 'account']
+        if (['Admin', 'DomainAdmin'].includes(store.userInfo.roletype)) {
+          fields.push('domain')
+        }
         if (store.listAllProjects) {
           fields.push('project')
         }
@@ -1058,6 +1070,99 @@ export default {
           icon: 'delete-outlined',
           label: 'label.delete.instance.group',
           message: 'message.action.delete.instance.group',
+          dataView: true,
+          groupAction: true,
+          popup: true,
+          groupMap: (selection) => { return selection.map(x => { return { id: x } }) }
+        }
+      ]
+    },
+    {
+      name: 'instancebootgroup',
+      title: 'label.instance.boot.groups',
+      icon: 'ordered-list-outlined',
+      resourceType: 'InstanceBootGroup',
+      permission: ['listInstanceBootGroups'],
+      searchFilters: ['name', 'domainid', 'account'],
+      columns: (store) => {
+        var fields = ['name', 'description', 'account']
+        if (store.listAllProjects) {
+          fields.push('project')
+        }
+        fields.push('domain')
+        fields.push('created')
+        return fields
+      },
+      details: ['name', 'id', 'description', 'account', 'domain', 'created'],
+      tabs: [
+        {
+          name: 'details',
+          component: shallowRef(defineAsyncComponent(() => import('@/components/view/DetailsTab.vue')))
+        },
+        {
+          name: 'members',
+          component: shallowRef(defineAsyncComponent(() => import('@/views/compute/InstanceBootGroupMembersTab.vue')))
+        },
+        {
+          name: 'events',
+          resourceType: 'InstanceBootGroup',
+          component: shallowRef(defineAsyncComponent(() => import('@/components/view/EventsTab.vue')))
+        }
+      ],
+      actions: [
+        {
+          api: 'createInstanceBootGroup',
+          icon: 'plus-outlined',
+          label: 'label.add.instance.boot.group',
+          listView: true,
+          args: (record, store) => {
+            var fields = ['name', 'description']
+            if (['Admin', 'DomainAdmin'].includes(store.userInfo.roletype)) {
+              fields.push('domainid')
+              fields.push('account')
+            }
+            fields.push('readinessattempttimeoutseconds', 'readinessmaxretryattempts', 'readinessrebootonretry', 'readinessinitialdelayseconds')
+            return fields
+          }
+        },
+        {
+          api: 'updateInstanceBootGroup',
+          icon: 'edit-outlined',
+          label: 'label.update.instance.boot.group',
+          dataView: true,
+          args: ['name', 'description', 'readinessattempttimeoutseconds', 'readinessmaxretryattempts', 'readinessrebootonretry', 'readinessinitialdelayseconds']
+        },
+        {
+          api: 'startInstanceBootGroup',
+          icon: 'caret-right-outlined',
+          label: 'label.action.start.instance.boot.group',
+          message: 'message.action.start.instance.boot.group',
+          dataView: true,
+          popup: true
+        },
+        {
+          api: 'stopInstanceBootGroup',
+          icon: 'poweroff-outlined',
+          label: 'label.action.stop.instance.boot.group',
+          message: 'message.action.stop.instance.boot.group',
+          dataView: true,
+          popup: true,
+          args: ['forced']
+        },
+        {
+          api: 'rebootInstanceBootGroup',
+          icon: 'reload-outlined',
+          label: 'label.action.reboot.instance.boot.group',
+          message: 'message.action.reboot.instance.boot.group',
+          dataView: true,
+          popup: true,
+          args: ['forced']
+        },
+        {
+          api: 'deleteInstanceBootGroup',
+          icon: 'delete-outlined',
+          label: 'label.delete.instance.boot.group',
+          message: 'message.action.delete.instance.boot.group',
           dataView: true,
           groupAction: true,
           popup: true,

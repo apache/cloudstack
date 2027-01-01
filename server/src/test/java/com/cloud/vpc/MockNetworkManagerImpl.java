@@ -26,6 +26,9 @@ import javax.naming.ConfigurationException;
 
 import org.apache.cloudstack.acl.ControlledEntity.ACLType;
 import org.apache.cloudstack.api.command.admin.address.ReleasePodIpCmdByAdmin;
+import org.apache.cloudstack.api.command.admin.network.AssociateNetworkToNicCmd;
+import org.apache.cloudstack.api.command.admin.network.ChangeNicPrimaryNetworkCmd;
+import org.apache.cloudstack.api.command.admin.network.DisassociateNetworkFromNicCmd;
 import org.apache.cloudstack.api.command.admin.network.DedicateGuestVlanRangeCmd;
 import org.apache.cloudstack.api.command.admin.network.ListDedicatedGuestVlanRangesCmd;
 import org.apache.cloudstack.api.command.admin.network.ListGuestVlansCmd;
@@ -675,6 +678,11 @@ public class MockNetworkManagerImpl extends ManagerBase implements NetworkOrches
     }
 
     @Override
+    public void markNetworkImplemented(long networkId) {
+        // TODO Auto-generated method stub
+    }
+
+    @Override
     public Map<Integer, String> getExtraDhcpOptions(long nicId) {
         return null;
     }
@@ -772,6 +780,10 @@ public class MockNetworkManagerImpl extends ManagerBase implements NetworkOrches
     }
 
     @Override
+    public void reconcileNicsForRunningVm(VirtualMachineProfile vmProfile, DeployDestination dest, ReservationContext context) {
+    }
+
+    @Override
     public NicProfile prepareNic(VirtualMachineProfile vmProfile, DeployDestination dest, ReservationContext context, long nicId, Network network)
         throws InsufficientVirtualNetworkCapacityException, InsufficientAddressCapacityException, ConcurrentOperationException, InsufficientCapacityException,
         ResourceUnavailableException {
@@ -851,6 +863,12 @@ public class MockNetworkManagerImpl extends ManagerBase implements NetworkOrches
     @Override
     public void implementNetworkElementsAndResources(DeployDestination dest, ReservationContext context, Network network, NetworkOffering findById)
         throws ConcurrentOperationException, InsufficientAddressCapacityException, ResourceUnavailableException, InsufficientCapacityException {
+        // TODO Auto-generated method stub
+
+    }
+
+    @Override
+    public void ensureRouterForLazilyImplementedAssociation(Network network, DeployDestination dest, ReservationContext context) {
         // TODO Auto-generated method stub
 
     }
@@ -1008,6 +1026,14 @@ public class MockNetworkManagerImpl extends ManagerBase implements NetworkOrches
     }
 
     @Override
+    public void checkRoutersCanBeReplaced(final List<? extends VirtualRouter> routers) throws ResourceUnavailableException {
+    }
+
+    @Override
+    public void destroyReplacedRouters(final List<? extends VirtualRouter> routers, final ReservationContext context) throws ResourceUnavailableException, ConcurrentOperationException {
+    }
+
+    @Override
     public boolean areRoutersRunning(final List<? extends VirtualRouter> routers) {
         return false;
     }
@@ -1063,6 +1089,25 @@ public class MockNetworkManagerImpl extends ManagerBase implements NetworkOrches
     @Override
     public List<? extends NicSecondaryIp> listVmNicSecondaryIps(ListNicsCmd listNicsCmd) {
         return null;
+    }
+
+    @Override
+    public Nic associateNetworkToNic(AssociateNetworkToNicCmd cmd) {
+        return null;
+    }
+
+    @Override
+    public Nic disassociateNetworkFromNic(DisassociateNetworkFromNicCmd cmd) {
+        return null;
+    }
+
+    @Override
+    public Nic changeNicPrimaryNetwork(ChangeNicPrimaryNetworkCmd cmd) {
+        return null;
+    }
+
+    @Override
+    public void associateNetworksToNic(Nic nic, List<Long> networkIds, Map<Long, IpAddresses> requestedIps) {
     }
 
     @Override
@@ -1160,6 +1205,14 @@ public class MockNetworkManagerImpl extends ManagerBase implements NetworkOrches
     @Override
     public String getNicVlanValueForExternalVm(NicTO nic) {
         return null;
+    }
+
+    @Override
+    public void reapplyLiveVlanMembership(VirtualMachine vm) {
+    }
+
+    @Override
+    public void refreshTrunkNicsAssociatedToNetwork(Network network) {
     }
 
     @Override

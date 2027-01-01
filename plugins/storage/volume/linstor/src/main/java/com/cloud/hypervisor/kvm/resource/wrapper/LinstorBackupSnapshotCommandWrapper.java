@@ -66,6 +66,24 @@ public final class LinstorBackupSnapshotCommandWrapper
         return script.execute();
     }
 
+    private String lvmSetActive(boolean activate, String devMapperPath) {
+        // lvm resolves /dev/mapper/vg-lv names textually, works also for inactive LVs
+        Script script = new Script("lvchange", Duration.millis(30000));
+        if (activate) {
+            script.add("-ay");
+            script.add("-K"); // snapshot LVs carry the skip-activation flag
+        } else {
+            script.add("-an");
+        }
+        // never talk to dmeventd: registering the snapshot for monitoring can block lvchange
+        // indefinitely (and with it the whole LVM lock on the node); a full-size thick COW
+        // snapshot cannot overflow, so monitoring is not needed for the backup window
+        script.add("--monitor");
+        script.add("n");
+        script.add(devMapperPath);
+        return script.execute();
+    }
+
     private String qemuShrink(String path, long sizeByte, long timeout) {
         Script qemuImg = new Script("qemu-img", Duration.millis(timeout));
         qemuImg.add("resize");
@@ -121,6 +139,36 @@ public final class LinstorBackupSnapshotCommandWrapper
         return dstPath;
     }
 
+    /**
+     * Writes an incremental backup: a qcow2 on secondary storage containing only the blocks of the
+     * snapshot device that differ from the parent snapshot qcow2, with the parent as backing file.
+     * The overlay starts out backed by the raw snapshot device itself; the safe-mode rebase onto the
+     * parent then copies every cluster in which the two backing files differ into the overlay. The
+     * explicit virtual size clips the DRBD metadata trailing the storage snapshot device.
+     */
+    private String createIncrementalQCow2(final String srcPath, final SnapshotObjectTO dst, final KVMStoragePool secondaryPool,
+        final File parentFile, final long netSize, int waitMilliSeconds) throws LibvirtException, QemuImgException, IOException {
+        final String dstDir = secondaryPool.getLocalPathFor(dst.getPath());
+        FileUtils.forceMkdir(new File(dstDir));
+        final String dstPath = dstDir + File.separator + dst.getName();
+
+        final QemuImg qemu = new QemuImg(waitMilliSeconds);
+        final QemuImgFile dstFile = new QemuImgFile(dstPath, netSize, QemuImg.PhysicalDiskFormat.QCOW2);
+        try {
+            qemu.create(dstFile, new QemuImgFile(srcPath, QemuImg.PhysicalDiskFormat.RAW));
+            qemu.rebase(dstFile, new QemuImgFile(parentFile.getAbsolutePath(), QemuImg.PhysicalDiskFormat.QCOW2),
+                QemuImg.PhysicalDiskFormat.QCOW2.toString(), true);
+            // metadata-only rewrite to a relative backing name, so the chain stays valid on any mount point
+            qemu.rebase(dstFile, new QemuImgFile(parentFile.getName(), QemuImg.PhysicalDiskFormat.QCOW2),
+                QemuImg.PhysicalDiskFormat.QCOW2.toString(), false);
+        } catch (final QemuImgException e) {
+            FileUtils.deleteQuietly(new File(dstPath));
+            throw e;
+        }
+        LOGGER.info("Incremental backup snapshot '{}' to '{}' (parent '{}')", srcPath, dstPath, parentFile.getName());
+        return dstPath;
+    }
+
     private SnapshotObjectTO setCorrectSnapshotSize(final SnapshotObjectTO dst, final String dstPath) {
         final File snapFile = new File(dstPath);
         long size;
@@ -146,6 +194,7 @@ public final class LinstorBackupSnapshotCommandWrapper
         final KVMStoragePoolManager storagePoolMgr = serverResource.getStoragePoolMgr();
         KVMStoragePool linstorPool = storagePoolMgr.getStoragePool(Storage.StoragePoolType.Linstor, src.getDataStore().getUuid());
         boolean zfsHidden = false;
+        String lvmSnapDev = null;  // vg/lv we activated for the copy, deactivated on cleanup
         String srcPath = src.getPath();
 
         if (linstorPool == null) {
@@ -169,6 +218,12 @@ public final class LinstorBackupSnapshotCommandWrapper
                     return new CopyCmdAnswer("Unable to unhide zfs snapshot device.");
                 }
                 srcPath = "/dev/zvol/" + srcPath.substring(6);
+            } else if (srcPath.startsWith("/dev/mapper/") && !new File(srcPath).exists()) {
+                // thick LVM snapshot LVs are created inactive with the skip-activation flag
+                if (lvmSetActive(true, srcPath) != null) {
+                    return new CopyCmdAnswer("Unable to activate LVM snapshot device " + srcPath);
+                }
+                lvmSnapDev = srcPath;
             }
 
             secondaryPool = storagePoolMgr.getStoragePoolByURI(dstDataStore.getUrl());
@@ -176,12 +231,33 @@ public final class LinstorBackupSnapshotCommandWrapper
             final byte[] passphrase = src.getVolume() != null ? src.getVolume().getPassphrase() : null;
             final boolean encrypted = passphrase != null && passphrase.length > 0;
 
-            String dstPath = convertImageToQCow2(srcPath, dst, secondaryPool, passphrase, cmd.getWaitInMillSeconds());
+            final Map<String, String> options = cmd.getOptions();
+            final String parentInstallPath = options != null ?
+                options.get(LinstorBackupSnapshotCommand.OPTION_PARENT_PATH) : null;
 
-            if (!encrypted) {
+            boolean incremental = false;
+            String dstPath = null;
+            if (!encrypted && parentInstallPath != null && src.getVolume() != null) {
+                final File parentFile = new File(secondaryPool.getLocalPathFor(parentInstallPath));
+                if (parentFile.isFile()) {
+                    dstPath = createIncrementalQCow2(
+                        srcPath, dst, secondaryPool, parentFile, src.getVolume().getSize(), cmd.getWaitInMillSeconds());
+                    incremental = true;
+                } else {
+                    LOGGER.warn("Parent snapshot file '{}' missing on secondary storage, taking a full backup instead",
+                        parentFile.getAbsolutePath());
+                }
+            }
+
+            if (dstPath == null) {
+                dstPath = convertImageToQCow2(srcPath, dst, secondaryPool, passphrase, cmd.getWaitInMillSeconds());
+            }
+
+            if (!encrypted && !incremental) {
                 // resize to real volume size, cutting of drbd metadata
                 // For encrypted volumes the source is the decrypted DRBD device (already net-sized,
                 // no drbd metadata to cut); shrinking an encrypted qcow2 would also need the secret.
+                // Incremental backups are created with the net size already, nothing to cut there.
                 String result = qemuShrink(dstPath, src.getVolume().getSize(), cmd.getWaitInMillSeconds());
                 if (result != null) {
                     return new CopyCmdAnswer("qemu-img shrink failed: " + result);
@@ -190,6 +266,12 @@ public final class LinstorBackupSnapshotCommandWrapper
             }
 
             SnapshotObjectTO snapshot = setCorrectSnapshotSize(dst, dstPath);
+            // tells the management server whether the file is a delta qcow2 backed by the parent
+            // snapshot or a standalone full copy, so it can fix up the chain bookkeeping:
+            // SnapshotObject.processEvent drops the store ref's parent link when
+            // parentSnapshotPath is null, and the driver clears it when the answer is not incremental
+            snapshot.setKvmIncrementalSnapshot(incremental);
+            snapshot.setParentSnapshotPath(incremental ? parentInstallPath : null);
             LOGGER.info("Actual file size for '{}' is {}", dstPath, snapshot.getPhysicalSize());
             return new CopyCmdAnswer(snapshot);
         } catch (final Exception e) {
@@ -204,6 +286,9 @@ public final class LinstorBackupSnapshotCommandWrapper
             cleanupSecondaryPool(secondaryPool);
             if (zfsHidden) {
                 zfsSnapdev(true, src.getPath());
+            }
+            if (lvmSnapDev != null) {
+                lvmSetActive(false, lvmSnapDev);
             }
         }
     }

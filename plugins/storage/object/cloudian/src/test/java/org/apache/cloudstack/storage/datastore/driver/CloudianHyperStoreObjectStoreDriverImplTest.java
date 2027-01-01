@@ -563,6 +563,7 @@ public class CloudianHyperStoreObjectStoreDriverImplTest {
         cloudianHyperStoreObjectStoreDriverImpl.setBucketQuota(bucket, TEST_STORE_ID, 5L);
     }
 
+    @Test
     public void testSetBucketQuotaToZero() {
         BucketTO bucket = mock(BucketTO.class);
         when(bucket.getName()).thenReturn(TEST_BUCKET_NAME);

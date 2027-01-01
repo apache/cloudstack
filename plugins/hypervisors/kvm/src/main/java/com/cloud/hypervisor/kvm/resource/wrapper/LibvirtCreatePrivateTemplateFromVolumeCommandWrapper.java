@@ -19,6 +19,8 @@
 
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
+import static com.cloud.utils.StringUtils.maskCephKey;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -118,7 +120,7 @@ public final class LibvirtCreatePrivateTemplateFromVolumeCommandWrapper extends 
                     final QemuImg q = new QemuImg(0);
                     q.convert(srcFile, destFile);
                 } catch (final QemuImgException | LibvirtException e) {
-                    logger.error("Failed to create new template while converting " + srcFile.getFileName() + " to " + destFile.getFileName() + " the error was: " +
+                    logger.error("Failed to create new template while converting " + maskCephKey(srcFile.getFileName()) + " to " + destFile.getFileName() + " the error was: " +
                             e.getMessage());
                 }
 
