@@ -41,7 +41,6 @@ import org.apache.logging.log4j.LogManager;
 import java.io.IOException;
 import java.nio.channels.ClosedChannelException;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -52,11 +51,11 @@ import java.util.function.Predicate;
 public class HostConnectProcess {
     private static final Logger logger = LogManager.getLogger(HostConnectProcess.class);
 
-    public static final int DEFAULT_ASYNC_COMMAND_TIMEOUT_SEC =
-            AgentPropertiesFileHandler.getPropertyValue(AgentProperties.ASYNC_COMMAND_TIMEOUT_SEC);
+    public static final int DEFAULT_ASYNC_COMMAND_TIMEOUT_SEC = positiveOrDefault(
+            AgentPropertiesFileHandler.getPropertyValue(AgentProperties.ASYNC_COMMAND_TIMEOUT_SEC), AgentProperties.ASYNC_COMMAND_TIMEOUT_SEC);
 
-    public static final int DEFAULT_ASYNC_STARTUP_COMMAND_TIMEOUT_SEC =
-            AgentPropertiesFileHandler.getPropertyValue(AgentProperties.ASYNC_STARTUP_COMMAND_TIMEOUT_SEC);
+    public static final int DEFAULT_ASYNC_STARTUP_COMMAND_TIMEOUT_SEC = positiveOrDefault(
+            AgentPropertiesFileHandler.getPropertyValue(AgentProperties.ASYNC_STARTUP_COMMAND_TIMEOUT_SEC), AgentProperties.ASYNC_STARTUP_COMMAND_TIMEOUT_SEC);
 
     static final long HOST_STATUS_CHECK_INITIAL_DELAY_SEC = 10;
     private long hostStatusCheckDelaySec = sanitizeHostStatusCheckDelay(AgentPropertiesFileHandler.getPropertyValue(AgentProperties.AGENT_HOST_STATUS_CHECK_DELAY_SEC));
@@ -134,6 +133,15 @@ public class HostConnectProcess {
         return hostStatusCheckDelaySec;
     }
 
+    // a non-positive timeout would make the synchronous wait unbounded
+    static int positiveOrDefault(Integer value, AgentProperties.Property<Integer> property) {
+        if (value != null && value > 0) {
+            return value;
+        }
+        logger.warn("Ignoring {}={}, it must be positive; using {}", property.getName(), value, property.getDefaultValue());
+        return property.getDefaultValue();
+    }
+
     static long sanitizeHostStatusCheckDelay(long delaySec) {
         if (delaySec > 0) {
             return delaySec;
@@ -149,8 +157,6 @@ public class HostConnectProcess {
      * Host is not {@link Status#Connecting}.
      */
     public static class HostStatusTask implements Runnable, AsyncSend {
-        private final Set<Status> operationalStatuses = Set.of(Status.Connecting, Status.Up, Status.Rebalancing);
-
         private final Link link;
         private final boolean forceConnect;
         private final Agent agent;
@@ -182,8 +188,16 @@ public class HostConnectProcess {
                 logger.debug("Running {}", getClass().getSimpleName());
                 runInternal();
             } catch (Exception e) {
+                if (stopped()) {
+                    logger.debug("{} was stopped", getClass().getSimpleName());
+                    return;
+                }
                 logger.error("Failed to run {}", getClass().getSimpleName(), e);
             }
+        }
+
+        private static boolean stopped() {
+            return Thread.currentThread().isInterrupted();
         }
 
         private void runInternal() {
@@ -197,6 +211,9 @@ public class HostConnectProcess {
             try {
                 answer = getAgentConnectStatusAnswer(attache);
             } catch (IOException e) {
+                if (stopped()) {
+                    return;
+                }
                 cancel();
                 logger.error("The connection to {} interrupted, restarting the whole process", link, e);
                 agent.getRequestHandler().submit(() -> agent.reconnect(link, null, forceConnect));
@@ -212,13 +229,18 @@ public class HostConnectProcess {
                 // send startup command here
                 logger.info("There is no lock and Host status is {}", status);
                 try {
+                    // the agent stops this process when it processes the startup answer
                     sendStartupCommand();
                     logger.debug("Sending startup command to {} finished", link);
-                    cancel();
-                    logger.debug("Unscheduled {}", getClass().getSimpleName());
                 } catch (RuntimeException e) {
+                    if (stopped()) {
+                        return;
+                    }
                     logger.error("Failed to send startup command to {}", link, e);
                 } catch (IOException e) {
+                    if (stopped()) {
+                        return;
+                    }
                     cancel();
                     logger.error("The connection to {} interrupted, restarting the whole process", link, e);
                     agent.getRequestHandler().submit(() -> agent.reconnect(link, null, forceConnect));
@@ -269,6 +291,10 @@ public class HostConnectProcess {
                 var answer = send(attache, commands, StartupAnswer.class, DEFAULT_ASYNC_STARTUP_COMMAND_TIMEOUT_SEC);
                 logger.info("Received answer for {} from {}: {}, cancelling", commandName, link, answer);
             } catch (RuntimeException e) {
+                if (stopped()) {
+                    logger.debug("Connect process was stopped while sending {} to {}", commandName, link);
+                    return;
+                }
                 Throwable cause = e.getCause();
                 if (cause instanceof OperationTimedoutException) {
                     String msg = String.format("Failed to retrieve answer for the command %s, sent to %s",
@@ -290,12 +316,13 @@ public class HostConnectProcess {
                 }
                 Boolean lockAvailable = answer.isLockAvailable();
                 Status status = answer.getHostStatus();
-                if (Boolean.TRUE.equals(lockAvailable) && status != null && operationalStatuses.contains(status)) {
-                    logger.info("Host is in operational state {} on {}", status, link);
-                } else if (Boolean.FALSE.equals(lockAvailable)) {
-                    logger.info("Host is locked and has state {} on {}", status, link);
+                if (Boolean.FALSE.equals(lockAvailable)) {
+                    // startup is not complete; the scheduled task retries and registers the status updater then
+                    logger.info("Host is locked and has state {} on {}, the startup command will be sent again later", status, link);
+                    return;
                 } else {
-                    logger.info("Host is locked and has state {} on {}, reconnecting", status, link);
+                    // without the startup answer the agent has no id and no ping watch, so a fresh connect is needed
+                    logger.info("Host has state {} on {} but the startup answer was not received, reconnecting", status, link);
                     agent.getRequestHandler().submit(() -> agent.reconnect(link, null, forceConnect));
                     return;
                 }

@@ -49,13 +49,13 @@ public final class ConfigKeyUtil {
      * @return configuration values map
      */
     public static Map<String, String> toMap(String configValue) {
-        if (StringUtils.isEmpty(configValue)) {
+        if (StringUtils.isBlank(configValue)) {
             return Map.of();
         }
 
-        return Arrays.stream(ENTRY_SEPARATOR_PATTERN.split(configValue))
+        return Arrays.stream(ENTRY_SEPARATOR_PATTERN.split(configValue.trim()))
                 .map(pair -> KEY_VALUE_SEPARATOR_PATTERN.split(pair, 2))
                 .filter(keyValue -> keyValue.length == 2)
-                .collect(Collectors.toMap(keyValue -> keyValue[0], keyValue -> keyValue[1]));
+                .collect(Collectors.toMap(keyValue -> keyValue[0], keyValue -> keyValue[1], (first, second) -> second));
     }
 }

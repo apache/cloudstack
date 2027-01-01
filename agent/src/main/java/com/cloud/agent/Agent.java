@@ -70,6 +70,7 @@ import org.apache.cloudstack.managed.context.ManagedContextTimerTask;
 import org.apache.cloudstack.threadcontext.ThreadContextCommandUtil;
 import org.apache.cloudstack.utils.security.KeyStoreUtils;
 import org.apache.commons.collections.CollectionUtils;
+import org.apache.commons.collections.MapUtils;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.ObjectUtils;
@@ -384,6 +385,11 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
             requestHandler = null;
         }
 
+        if (watchTaskExecutor != null) {
+            watchTaskExecutor.shutdown();
+            watchTaskExecutor = null;
+        }
+
         if (hostLbCheckExecutor != null) {
             hostLbCheckExecutor.shutdown();
             hostLbCheckExecutor = null;
@@ -602,7 +608,7 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
     /**
      * Select the host to reconnect to based on priority:
      * 1. preferredHost if defined and not blank
-     * 2. Link's socket address IP if available and not null
+     * 2. the host string the link was opened with (the configured hostname or IP), if available
      * 3. shell.getNextHost() if the above two options are not met
      *
      * @param preferredHost the preferred host to connect to
@@ -614,8 +620,7 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
                 .filter(org.apache.commons.lang3.StringUtils::isNotBlank)
                 .orElseGet(() -> Optional.ofNullable(link)
                         .map(Link::getSocketAddress)
-                        .map(InetSocketAddress::getAddress)
-                        .map(InetAddress::getHostAddress)
+                        .map(InetSocketAddress::getHostString)
                         .orElseGet(shell::getNextHost));
     }
 
@@ -822,10 +827,15 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
             setLink(null);
             cancelTasks();
             serverResource.disconnected();
-            stopAndCleanupConnection();
-            shell.updateConnectedHost(null);
         } catch (Exception ex) {
             logger.error("Failed to cleanup previous connection", ex);
+        } finally {
+            try {
+                stopAndCleanupConnection();
+            } catch (Exception ex) {
+                logger.error("Failed to stop previous connection", ex);
+            }
+            shell.updateConnectedHost(null);
         }
         logger.info("Lost connection to host: {}. Attempting reconnection while we still have" +
                 " {} commands in progress.", lastConnectedHost, commandsInProgress.get());
@@ -859,6 +869,11 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
     }
 
     public void processStartupAnswer(final StartupAnswer startup, final Response response, final Link link) {
+        if (link != this.link) {
+            // a delayed answer from a link that was already replaced must not stop the current connect process
+            logger.warn("Ignoring startup answer from a stale connection {}, current connection is {}", link, this.link);
+            return;
+        }
         setBackoffAlgorithm(startup);
 
         if (!startup.getResult()) {
@@ -936,9 +951,15 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
     }
 
     private void setBackoffAlgorithm(StartupAnswer startup) {
+        Map<String, String> params = startup.getParams();
+        if (MapUtils.isEmpty(params)) {
+            // a management server that predates the setting sends none; keep what the agent is configured with
+            logger.info("Startup answer carries no backoff settings, keeping the current backoff algorithm");
+            return;
+        }
         try {
             logger.info("Updating backoff delay algorithm implementation, defined in {}", startup.getClass().getSimpleName());
-            shell.setBackoffAlgorithm(BackoffFactory.create(startup.getParams()));
+            shell.setBackoffAlgorithm(BackoffFactory.create(params));
             logger.info("Created {} delay algorithm implementation", shell.getBackoffAlgorithm().getClass()
                     .getSimpleName());
         } catch (Exception e) {
@@ -1058,10 +1079,10 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
             }
             response = new Response(request, answers);
         } finally {
-            if (logger.isDebugEnabled()) {
+            if (logger.isDebugEnabled() && response != null) {
                 final String responseMsg = response.toString();
                 if (responseMsg != null) {
-                    logger.debug(response.toString());
+                    logger.debug(responseMsg);
                 }
             }
 
@@ -1245,13 +1266,13 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
         final Answer answer = response.getAnswer();
         logger.debug("Received response: {}", response);
         if (answer instanceof StartupAnswer) {
-            processStartupAnswer((StartupAnswer) answer, response, link);
-            // the connect process sent the startup synchronously and is still blocked on this sequence;
-            // deliver only after the process was stopped above so that stop() still saw it running
+            // the connect process sent the startup synchronously and is blocked on this sequence; release it
+            // before processStartupAnswer stops (and interrupts) the process, it does not cancel itself
             ServerAttache attachment = (ServerAttache) link.attachment();
             if (attachment != null) {
                 attachment.processAnswers(response.getSequence(), response);
             }
+            processStartupAnswer((StartupAnswer) answer, response, link);
         } else if (answer instanceof AgentControlAnswer) {
             // Notice, we are doing callback while holding a lock!
             for (final IAgentControlListener listener : controlListeners) {
@@ -1272,6 +1293,11 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
 
     private void processPingAnswer(final Link link, final PingAnswer answer) {
         if ((answer.isSendStartup()) && reconnectAllowed) {
+            if (link != this.link) {
+                // a delayed answer from a replaced link must not oust the current connect process
+                logger.warn("Ignoring startup request from a stale connection {}, current connection is {}", link, this.link);
+                return;
+            }
             logger.info("Management server requested startup command to reinitialize the agent");
             hostConnectProcess.scheduleConnectProcess(link, false);
         } else {

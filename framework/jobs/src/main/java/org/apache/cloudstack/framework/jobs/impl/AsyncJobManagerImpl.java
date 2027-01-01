@@ -706,19 +706,15 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
                     ThreadContext.put("logcontextid", logContext);
 
                     if (StringUtils.isBlank(ThreadContext.get(ThreadContextUtil.MDC_UUID_KEY))) {
-                        AsyncJob jobToCheck = job;
                         logger.debug("Updating UUID ThreadContext value");
-
-                        // If current job has no cmdInfo and has a related parent job, check parent instead
-                        if (StringUtils.isNotBlank(related)) {
+                        // the job's own entity comes first; a child job without one inherits its parent's
+                        ThreadContextUtil.extractAndSetUuidFromCmdInfo(job.getCmdInfo());
+                        if (StringUtils.isBlank(ThreadContext.get(ThreadContextUtil.MDC_UUID_KEY)) && StringUtils.isNotBlank(related)) {
                             AsyncJob parentJob = _jobDao.findByIdIncludingRemoved(Long.parseLong(related));
                             if (parentJob != null && StringUtils.isNotBlank(parentJob.getCmdInfo())) {
-                                jobToCheck = parentJob;
+                                ThreadContextUtil.extractAndSetUuidFromCmdInfo(parentJob.getCmdInfo());
                             }
                         }
-
-                        // Extract entity UUID from the selected job
-                        ThreadContextUtil.extractAndSetUuidFromCmdInfo(jobToCheck.getCmdInfo());
                     }
 
                     // cancelled between being queued and being picked up: nothing to run

@@ -80,4 +80,13 @@ public class HostConnectProcessTest {
         Assert.assertEquals(defaultDelay, HostConnectProcess.sanitizeHostStatusCheckDelay(-5));
         Assert.assertEquals(20, HostConnectProcess.sanitizeHostStatusCheckDelay(20));
     }
+
+    @Test
+    public void testPositiveOrDefaultFallsBackForNonPositiveTimeouts() {
+        int defaultTimeout = AgentProperties.ASYNC_COMMAND_TIMEOUT_SEC.getDefaultValue();
+        Assert.assertEquals(defaultTimeout, HostConnectProcess.positiveOrDefault(0, AgentProperties.ASYNC_COMMAND_TIMEOUT_SEC));
+        Assert.assertEquals(defaultTimeout, HostConnectProcess.positiveOrDefault(-1, AgentProperties.ASYNC_COMMAND_TIMEOUT_SEC));
+        Assert.assertEquals(defaultTimeout, HostConnectProcess.positiveOrDefault(null, AgentProperties.ASYNC_COMMAND_TIMEOUT_SEC));
+        Assert.assertEquals(42, HostConnectProcess.positiveOrDefault(42, AgentProperties.ASYNC_COMMAND_TIMEOUT_SEC));
+    }
 }

@@ -17,6 +17,11 @@
 package com.cloud.agent.manager;
 
 import com.cloud.agent.Listener;
+import org.apache.cloudstack.config.ApiServiceConfiguration;
+import java.util.List;
+import java.lang.reflect.Field;
+import org.apache.cloudstack.agent.lb.IndirectAgentLB;
+import com.cloud.cluster.dao.ManagementServerHostDao;
 import com.cloud.utils.backoff.impl.ExponentialWithJitterBackoff;
 import com.cloud.utils.backoff.impl.ConstantTimeBackoff;
 import com.cloud.exception.InvalidParameterValueException;
@@ -98,6 +103,9 @@ public class AgentManagerImplTest {
         mgr._hostDetailsDao = hostDetailsDao;
         mgr._hostMonitors = new ArrayList<>();
         mgr._hostMonitors.add(new Pair<>(0, storagePoolMonitor));
+        // the ready command now always carries the avoid list and check interval
+        FieldUtils.writeField(mgr, "_mshostDao", Mockito.mock(ManagementServerHostDao.class), true);
+        mgr.indirectAgentLB = Mockito.mock(IndirectAgentLB.class);
     }
 
     private AgentAttache createClusterAttache(boolean forForward) {
@@ -110,11 +118,27 @@ public class AgentManagerImplTest {
         when(hostDao.findById(Mockito.anyLong())).thenReturn(host);
         Mockito.doNothing().when(storagePoolMonitor).processConnect(eq(host), eq(cmds[0]), eq(false));
         Mockito.doReturn(true).when(mgr).handleDisconnectWithoutInvestigation(Mockito.any(attache.getClass()), Mockito.any(Status.Event.class), Mockito.anyBoolean(), Mockito.anyBoolean());
-        Mockito.doReturn(Mockito.mock(Answer.class)).when(mgr).easySend(Mockito.anyLong(), Mockito.any(ReadyCommand.class));
+        Answer readyAnswer = Mockito.mock(Answer.class);
+        when(readyAnswer.getResult()).thenReturn(true);
+        Mockito.doReturn(readyAnswer).when(mgr).easySend(Mockito.anyLong(), Mockito.any(ReadyCommand.class));
         Mockito.doReturn(true).when(mgr).agentStatusTransitTo(eq(host), eq(Status.Event.Ready), Mockito.anyLong());
 
         final AgentAttache agentAttache = mgr.notifyMonitorsOfConnection(attache, cmds, false);
         Assert.assertTrue(agentAttache.isReady()); // Agent is in UP state
+    }
+
+    @Test
+    public void testNotifyMonitorsOfConnectionFailedReadyDoesNotMarkReady() throws ConnectionException {
+        when(hostDao.findById(Mockito.anyLong())).thenReturn(host);
+        Mockito.doNothing().when(storagePoolMonitor).processConnect(eq(host), eq(cmds[0]), eq(false));
+        Mockito.doReturn(true).when(mgr).handleDisconnectWithoutInvestigation(Mockito.any(attache.getClass()), Mockito.any(Status.Event.class), Mockito.anyBoolean(), Mockito.anyBoolean());
+        Mockito.doReturn(null).when(mgr).easySend(Mockito.anyLong(), Mockito.any(ReadyCommand.class));
+
+        final AgentAttache agentAttache = mgr.notifyMonitorsOfConnection(attache, cmds, false);
+
+        Assert.assertFalse("a failed Ready exchange must not mark the attache ready", agentAttache.isReady());
+        Mockito.verify(mgr).handleDisconnectWithoutInvestigation(Mockito.any(attache.getClass()), eq(Status.Event.AgentDisconnected), eq(true), eq(true));
+        Mockito.verify(mgr, Mockito.never()).agentStatusTransitTo(eq(host), eq(Status.Event.Ready), Mockito.anyLong());
     }
 
     @Test
@@ -746,6 +770,7 @@ public class AgentManagerImplTest {
                 "backoff.seconds=-5",
                 "backoff.seconds=abc",
                 "backoff.secondss=5",
+                "backoff.seconds=5;backoff.seconds=6",
         };
         for (String value : invalid) {
             assertConfigValueRejected(mgr.BackoffConfiguration, value);
@@ -761,5 +786,32 @@ public class AgentManagerImplTest {
         }
         ((ValidatedConfigKey<?>) mgr.AliveHostStatuses).validateValue("up, Alert");
         Assert.assertEquals(Set.of(Status.Up, Status.Alert), AgentManagerImpl.parseAliveHostStatuses("up, Alert"));
+    }
+
+    private void setManagementServerAddresses(String value) throws Exception {
+        Field defaultValue = ConfigKey.class.getDeclaredField("_defaultValue");
+        defaultValue.setAccessible(true);
+        defaultValue.set(ApiServiceConfiguration.ManagementServerAddresses, value);
+    }
+
+    @Test
+    public void testAvoidMsListCoversMixedHostList() throws Exception {
+        String original = ApiServiceConfiguration.ManagementServerAddresses.defaultValue();
+        ManagementServerHostDao msHostDao = Mockito.mock(ManagementServerHostDao.class);
+        Mockito.when(msHostDao.listNonUpStateMsIPs()).thenReturn(List.of("192.168.1.1"));
+        Mockito.when(msHostDao.listNonUpStateMsHostnames()).thenReturn(List.of("ms1.example.com"));
+        FieldUtils.writeField(mgr, "_mshostDao", msHostDao, true);
+        try {
+            setManagementServerAddresses("ms1.example.com,192.168.1.2");
+            Assert.assertEquals(List.of("192.168.1.1", "ms1.example.com"), mgr.getAvoidMsList());
+
+            setManagementServerAddresses("192.168.1.1,192.168.1.2");
+            Assert.assertEquals(List.of("192.168.1.1"), mgr.getAvoidMsList());
+
+            setManagementServerAddresses("ms1.example.com,ms2.example.com");
+            Assert.assertEquals(List.of("ms1.example.com"), mgr.getAvoidMsList());
+        } finally {
+            setManagementServerAddresses(original);
+        }
     }
 }

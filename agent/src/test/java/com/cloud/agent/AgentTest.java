@@ -27,6 +27,7 @@ import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.never;
@@ -319,6 +320,8 @@ public class AgentTest {
         String currentHost = "ms-host-0.example.com";
         Agent spyAgent = setupAgentSpyForStartupAnswerTests(currentHost);
         Link link = mock(Link.class);
+        // the answer must come from the agent's current link
+        spyAgent.setLink(link);
 
         StartupAnswer answer = new StartupAnswer(new StartupRoutingCommand(), "duplicate");
         answer.setRetryCurrentMs(true);
@@ -336,6 +339,8 @@ public class AgentTest {
     public void testProcessStartupAnswerRetryCurrentMsAppliesBackoffBeforeReconnect() throws Exception {
         Agent spyAgent = setupAgentSpyForStartupAnswerTests("ms-host-0.example.com");
         Link link = mock(Link.class);
+        // the answer must come from the agent's current link
+        spyAgent.setLink(link);
 
         BackoffAlgorithm mockBackoff = mock(BackoffAlgorithm.class);
         when(shell.getBackoffAlgorithm()).thenReturn(mockBackoff);
@@ -356,9 +361,12 @@ public class AgentTest {
     public void testProcessStartupAnswerNoRetryCurrentMsReconnectsWithNullAndNoBackoff() throws Exception {
         Agent spyAgent = setupAgentSpyForStartupAnswerTests("ms-host-0.example.com");
         Link link = mock(Link.class);
+        // the answer must come from the agent's current link
+        spyAgent.setLink(link);
 
         BackoffAlgorithm mockBackoff = mock(BackoffAlgorithm.class);
-        when(shell.getBackoffAlgorithm()).thenReturn(mockBackoff);
+        // the startup answer has no backoff settings, so the current algorithm is kept and never consulted here
+        lenient().when(shell.getBackoffAlgorithm()).thenReturn(mockBackoff);
 
         StartupAnswer answer = new StartupAnswer(new StartupRoutingCommand(), "not a duplicate");
         // retryCurrentMs defaults to false

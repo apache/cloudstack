@@ -1283,6 +1283,11 @@ public class ClusterManagerImpl extends ManagerBase implements ClusterManager, C
                 sch.socket().setSoTimeout(5000);
 
                 final InetSocketAddress addr = new InetSocketAddress(connectTarget, mshost.getServicePort());
+                if (addr.isUnresolved()) {
+                    // connect() would throw the unchecked UnresolvedAddressException past the IOException handling below
+                    logger.error("Unable to ping management server at {}:{}, the address cannot be resolved", connectTarget, mshost.getServicePort());
+                    return false;
+                }
                 sch.connect(addr);
                 return true;
             } catch (final IOException e) {

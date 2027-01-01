@@ -288,7 +288,8 @@ public class ServerAttache {
             req.setSequence(getNextSequence());
         }
         SynchronousListener sl = new SynchronousListener();
-        sl.setTimeout(wait + 5);
+        // no alarm: this method waits up to twice the interval itself and unregisters the listener in finally
+        sl.setTimeout(-1);
         send(req, sl);
 
         long seq = req.getSequence();
@@ -298,7 +299,13 @@ public class ServerAttache {
                 try {
                     answers = sl.waitFor(wait);
                 } catch (InterruptedException e) {
-                    logger.debug(log(seq, "Interrupted"));
+                    Thread.currentThread().interrupt();
+                    answers = sl.getAnswers();
+                    if (answers != null) {
+                        new Response(req, answers).logD("Received before interruption: ", false);
+                        return answers;
+                    }
+                    throw new CloudException(log(seq, "Interrupted while waiting for the answer"));
                 }
                 if (answers != null) {
                     new Response(req, answers).logD("Received: ", false);
@@ -323,6 +330,14 @@ public class ServerAttache {
             throw new OperationTimedoutException(req.getCommands(), -1, seq, wait * 2, true);
         } catch (OperationTimedoutException e) {
             logger.warn(log(seq, "Timed out on " + req));
+            cancel(seq);
+            Long current = _currentSequence;
+            if (req.executeInSequence() && (current != null && current == seq)) {
+                sendNext(seq);
+            }
+            throw e;
+        } catch (CloudException e) {
+            logger.debug(e.getMessage());
             cancel(seq);
             Long current = _currentSequence;
             if (req.executeInSequence() && (current != null && current == seq)) {
@@ -357,11 +372,12 @@ public class ServerAttache {
         }
         try {
             send(req);
+            _currentSequence = req.getSequence();
         } catch (CloudException e) {
             logger.debug(log(req.getSequence(), "Unable to send the next sequence"));
             cancel(req.getSequence());
+            sendNext(req.getSequence());
         }
-        _currentSequence = req.getSequence();
     }
 
     public void process(Answer[] answers) {

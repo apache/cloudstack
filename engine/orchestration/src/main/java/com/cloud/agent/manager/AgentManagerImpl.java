@@ -17,6 +17,8 @@
 package com.cloud.agent.manager;
 
 import java.io.IOException;
+import com.cloud.utils.net.NetUtils;
+import java.util.LinkedHashSet;
 import java.util.TreeSet;
 import java.util.EnumSet;
 import java.util.function.Consumer;
@@ -402,7 +404,9 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
             if (keyValue.length != 2 || org.apache.commons.lang3.StringUtils.isAnyBlank(keyValue[0], keyValue[1])) {
                 throw new InvalidParameterValueException(String.format("Invalid backoff.configuration entry '%s'; expected format key1=value1;key2=value2", entry));
             }
-            params.put(keyValue[0].trim(), keyValue[1].trim());
+            if (params.put(keyValue[0].trim(), keyValue[1].trim()) != null) {
+                throw new InvalidParameterValueException(String.format("Duplicate backoff.configuration key '%s'", keyValue[0].trim()));
+            }
         }
         BackoffAlgorithm backoff;
         try {
@@ -509,6 +513,8 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
             }
         } catch (Exception e) {
             logger.error("Failed to register new connection {}", address, e);
+            // the admission limit counts this map, so an unknown peer must still be counted
+            newAgentConnections.putIfAbsent(address.toString(), System.currentTimeMillis());
         }
     }
 
@@ -1080,9 +1086,7 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
             logger.debug("Finished process connect for host: {} ({}) for rebalance: {} duration, s: {}",
                     hostName, hostUuid, forRebalance, processDurationSec);
         }
-        if (processSuccessful) {
-            sendReadyCommand(attache, host, hostId);
-
+        if (processSuccessful && sendReadyCommand(attache, host, hostId)) {
             agentStatusTransitTo(host, Event.Ready, _nodeId);
             attache.ready();
         }
@@ -1131,7 +1135,7 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
                         commandClassName, commandIndex, commandsSize, hostName, hostUuid, monitorClassName, forRebalance, connTransferred);
                 listener.processConnect(host, command, forRebalance);
             } catch (Exception e) {
-                handleConnectionException(attache, e, processStart, host, monitorClassName);
+                handleConnectionException(attache, e, processStart, host, hostName, hostUuid, monitorClassName);
                 processSuccessful = false;
             } finally {
                 long commandDurationSec = (System.currentTimeMillis() - processStart) / 1000;
@@ -1142,10 +1146,10 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
         return processSuccessful;
     }
 
-    private void handleConnectionException(AgentAttache attache, Exception e, long processStart, HostVO host, String monitorClassName) throws ConnectionException {
+    private void handleConnectionException(AgentAttache attache, Exception e, long processStart, HostVO host, String hostName, String hostUuid, String monitorClassName) throws ConnectionException {
         long processDurationMs = System.currentTimeMillis() - processStart;
         StringBuilder summaryBuilder = getSummaryMsgBuilder("Failed to connect Host",
-                EventTypes.EVENT_HOST_RECONNECT, host.getUuid(), host.getName(), null,
+                EventTypes.EVENT_HOST_RECONNECT, hostUuid, hostName, null,
                 e.getMessage(), monitorClassName, processDurationMs);
         logger.fatal(summaryBuilder.toString(), e);
 
@@ -1173,15 +1177,21 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
         }
     }
 
-    private void sendReadyCommand(AgentAttache attache, HostVO host, long hostId) {
+    /**
+     * Returns false when the agent did not confirm the Ready command; the attache is then already disconnected
+     * and must not be marked ready.
+     */
+    private boolean sendReadyCommand(AgentAttache attache, HostVO host, long hostId) {
         ReadyCommand ready = new ReadyCommand(host, NumbersUtil.enableHumanReadableSizes);
         ready.setWait(ReadyCommandWait.value());
+        setReadyCommandAgentSettings(host, ready);
         final Answer answer = easySend(hostId, ready);
         if (answer == null || !answer.getResult()) {
             // this is tricky part for secondary storage
             // make it as disconnected, wait for secondary storage VM to be up
             // return the attache instead of null, even it is disconnected
             handleDisconnectWithoutInvestigation(attache, Event.AgentDisconnected, true, true);
+            return false;
         }
         if (answer instanceof ReadyAnswer) {
             ReadyAnswer readyAnswer = (ReadyAnswer)answer;
@@ -1325,6 +1335,7 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
                 }
             }
         }
+        return true;
     }
 
     protected boolean syncBooleanHostCapability(HostVO host, String capabilityName, String advertisedValue) {
@@ -1980,24 +1991,39 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
         if (!indirectAgentLB.compareManagementServerListAndLBAlgorithm(host.getId(), host.getDataCenterId(), agentMSHostList, lbAlgorithm)) {
             setReadyCommandMSList(host, ready);
         }
+        setReadyCommandAgentSettings(host, ready);
+    }
+
+    private void setReadyCommandAgentSettings(HostVO host, ReadyCommand ready) {
+        ready.setAvoidMsHostList(getAvoidMsList());
+        ready.setLbCheckInterval(indirectAgentLB.getLBPreferredHostCheckInterval(host.getClusterId()));
+        if (host.getArch() != null) {
+            ready.setArch(host.getArch().getType());
+        }
     }
 
     public List<String> getAvoidMsList() {
         List<String> nonUpMsIps = _mshostDao.listNonUpStateMsIPs();
-        if (!ManagementServerAddressUtil.isManagementServerAddressListUsingHostnames()) {
+        List<String> configuredAddresses = ManagementServerAddressUtil.getConfiguredAddressList();
+        boolean anyHostnameConfigured = configuredAddresses.stream().anyMatch(address -> !NetUtils.isValidIp4(address) && !NetUtils.isValidIp6(address));
+        if (!anyHostnameConfigured) {
             return nonUpMsIps;
         }
         // agents hold the configured addresses, which may be aliases of the persisted hostnames
-        return ManagementServerAddressUtil.getConfiguredAddresses(_mshostDao.listNonUpStateMsHostnames(), nonUpMsIps);
+        List<String> configuredNonUp = ManagementServerAddressUtil.getConfiguredAddresses(_mshostDao.listNonUpStateMsHostnames(), nonUpMsIps);
+        if (ManagementServerAddressUtil.isManagementServerAddressListUsingHostnames()) {
+            return configuredNonUp;
+        }
+        // a mixed list: agents know some servers by IP and others by hostname, so avoid both forms
+        Set<String> avoid = new LinkedHashSet<>(nonUpMsIps);
+        avoid.addAll(configuredNonUp);
+        return new ArrayList<>(avoid);
     }
 
     private void setReadyCommandMSList(HostVO host, ReadyCommand ready) {
         List<String> newMSList = indirectAgentLB.getManagementServerList(host.getId(), host.getDataCenterId(), null);
         ready.setMsHostList(newMSList);
-        List<String> avoidMsList = getAvoidMsList();
-        ready.setAvoidMsHostList(avoidMsList);
         ready.setLbAlgorithm(indirectAgentLB.getLBAlgorithmName());
-        ready.setLbCheckInterval(indirectAgentLB.getLBPreferredHostCheckInterval(host.getClusterId()));
         logger.debug("Agent's management server host list is not up to date, sending list update:{}", newMSList);
     }
 
@@ -2164,28 +2190,25 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
         @Override
         protected void runInContext() {
             _request.logD("Processing the first command");
-            final StartupCommand[] startups = new StartupCommand[_cmds.length];
-            for (int i = 0; i < _cmds.length; i++) {
-                startups[i] = (StartupCommand)_cmds[i];
-            }
-
-            if (_link.isTerminated()) {
-                logger.warn("Link is already terminated for agent: {}, skipping connection processing", _request);
-                if (startups[0] != null && startups[0].getGuid() != null) {
-                    _processingAgentGuids.remove(startups[0].getGuid());
-                }
-                unregisterNewConnection(_link.getSocketAddress());
-                return;
-            }
-
+            final String agentGuid = _cmds[0] instanceof StartupCommand ? ((StartupCommand)_cmds[0]).getGuid() : null;
             try {
+                final StartupCommand[] startups = new StartupCommand[_cmds.length];
+                for (int i = 0; i < _cmds.length; i++) {
+                    startups[i] = (StartupCommand)_cmds[i];
+                }
+
+                if (_link.isTerminated()) {
+                    logger.warn("Link is already terminated for agent: {}, skipping connection processing", _request);
+                    return;
+                }
+
                 AgentAttache attache = handleConnectedAgent(_link, startups, _request);
                 if (attache == null) {
                     logger.warn("Unable to create attache for agent: {}", _request);
                 }
             } finally {
-                if (startups[0] != null && startups[0].getGuid() != null) {
-                    _processingAgentGuids.remove(startups[0].getGuid());
+                if (agentGuid != null) {
+                    _processingAgentGuids.remove(agentGuid);
                 }
                 unregisterNewConnection(_link.getSocketAddress());
             }
@@ -2214,6 +2237,9 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
             // path below and release the connection slot before returning.
             logger.warn("No startup answer built for leading command {}; skipping connect processing", cmds[0] != null ? cmds[0].getClass().getSimpleName() : "null");
             unregisterNewConnection(link.getSocketAddress());
+            // nothing will ever answer on this link, so close it instead of letting the agent wait on it
+            link.close();
+            link.terminated();
             return;
         }
 
@@ -2249,6 +2275,10 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
                     _processingAgentGuids.remove(agentGuid);
                 }
                 unregisterNewConnection(link.getSocketAddress());
+                // the agent already holds a successful startup answer but no attache will ever serve this link;
+                // closing it makes the agent reconnect instead of waiting for the ping timeout
+                link.close();
+                link.terminated();
             }
         } else {
             // Duplicate/rejected connection: HandleAgentConnectTask (which unregisters the connection) is
