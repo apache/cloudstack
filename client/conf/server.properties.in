@@ -15,8 +15,10 @@
 # specific language governing permissions and limitations
 # under the License.
 
-# The binding interface for the management server
-# The management server will listen on all interfaces by default
+# The IP address or hostname the management server binds to, not a network interface name
+# The management server will listen on all addresses by default
+# When set to a specific non-loopback address, it is also used as the source address for
+# requests to other management servers in the cluster
 # bind.interface=::
 
 # The service context path where URL requests should be served
