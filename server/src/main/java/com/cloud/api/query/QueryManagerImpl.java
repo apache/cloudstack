@@ -3018,6 +3018,7 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
         Object isCleanupRequired = cmd.isCleanupRequired();
         Object keyword = cmd.getKeyword();
         String apiKeyAccess = cmd.getApiKeyAccess();
+        Long roleId = cmd.getRoleId();
 
         SearchBuilder<AccountVO> accountSearchBuilder = _accountDao.createSearchBuilder();
         accountSearchBuilder.select(null, Func.DISTINCT, accountSearchBuilder.entity().getId()); // select distinct
@@ -3027,6 +3028,7 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
         accountSearchBuilder.and("type", accountSearchBuilder.entity().getType(), SearchCriteria.Op.EQ);
         accountSearchBuilder.and("state", accountSearchBuilder.entity().getState(), SearchCriteria.Op.EQ);
         accountSearchBuilder.and("needsCleanup", accountSearchBuilder.entity().getNeedsCleanup(), SearchCriteria.Op.EQ);
+        accountSearchBuilder.and("roleId", accountSearchBuilder.entity().getRoleId(), SearchCriteria.Op.EQ);
         accountSearchBuilder.and("typeNEQ", accountSearchBuilder.entity().getType(), SearchCriteria.Op.NEQ);
         accountSearchBuilder.and("idNEQ", accountSearchBuilder.entity().getId(), SearchCriteria.Op.NEQ);
         accountSearchBuilder.and("type2NEQ", accountSearchBuilder.entity().getType(), SearchCriteria.Op.NEQ);
@@ -3074,6 +3076,10 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
 
         if (isCleanupRequired != null) {
             sc.setParameters("needsCleanup", isCleanupRequired);
+        }
+
+        if (roleId != null) {
+            sc.setParameters("roleId", roleId);
         }
 
         if (accountName != null) {
