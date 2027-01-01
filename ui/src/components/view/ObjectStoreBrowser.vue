@@ -18,19 +18,31 @@
 <template>
   <a-modal
     :visible="showUploadModal"
-    :closable="true"
     :destroyOnClose="true"
     :title="$t('label.upload')"
     :maskClosable="false"
     :cancelText="$t('label.cancel')"
-    @cancel="() => showUploadModal = false"
+    :confirmLoading="uploading"
+    :closable="!uploading"
+    :cancelButtonProps="{ disabled: uploading }"
+    :keyboard="!uploading"
+    @cancel="resetUpload"
     :okText="$t('label.upload')"
     @ok="uploadFiles()"
     centered
     >
+    <a-checkbox
+      v-model:checked="uploadFolder"
+      :disabled="uploading"
+      @change="uploadFileList = []">
+      {{ $t('label.upload.folder') }}
+    </a-checkbox>
     <a-upload-dragger
+      :key="uploadFolder ? 'folder' : 'files'"
+      :directory="uploadFolder"
+      :disabled="uploading"
       :multiple="true"
-      :v-model:file-list="uploadFileList"
+      @remove="removeUpload"
       listType="picture"
       :beforeUpload="beforeUpload">
       <p class="ant-upload-drag-icon">
@@ -46,11 +58,11 @@
     <a-input
       v-model:value="uploadDirectory"
       :placeholder="$t('label.upload.description')"
-      :loading="loading"
+      :disabled="uploading"
       enter-button/>
     <a-divider dashed/>
-    <tooltip-label bold :title="$t('label.metadata')" :tooltip="$t('label.metadata.upload.description')"/>
-    <KeyValuePairInput :pairs="uploadMetaData" @update-pairs="(pairs) => uploadMetaData = pairs" />
+    <tooltip-label v-show="!uploading" bold :title="$t('label.metadata')" :tooltip="$t('label.metadata.upload.description')"/>
+    <KeyValuePairInput v-show="!uploading" :pairs="uploadMetaData" @update-pairs="(pairs) => uploadMetaData = pairs" />
   </a-modal>
 
   <a-drawer
@@ -225,7 +237,6 @@
 </template>
 
 <script>
-import { reactive } from 'vue'
 import * as Minio from 'minio'
 import { genericCompare } from '@/utils/sort.js'
 import InfoCard from '@/components/view/InfoCard'
@@ -281,7 +292,9 @@ export default {
       selectedRows: [],
       searchPrefix: '',
       showUploadModal: false,
-      uploadFileList: reactive([]),
+      uploadFolder: false,
+      uploading: false,
+      uploadFileList: [],
       uploadDirectory: this.$route.query.browserPath || '',
       uploadMetaData: {},
       record: {},
@@ -464,50 +477,73 @@ export default {
       this.selectedRows = selectedRow
     },
     beforeUpload (file) {
-      this.uploadFileList.push(file)
+      if (!this.uploading) {
+        this.uploadFileList.push(file)
+      }
       return false
     },
-    uploadFiles () {
-      this.uploadDirectory = this.uploadDirectory.trim()
-      if (this.uploadDirectory.length !== 0 && !this.uploadDirectory.endsWith('/')) {
-        this.uploadDirectory = this.uploadDirectory + '/'
+    removeUpload (file) {
+      if (this.uploading) {
+        return false
       }
-      var promises = []
-      while (this.uploadFileList.length > 0) {
-        const file = this.uploadFileList.pop()
-        const objectName = this.uploadDirectory + file.name
-        promises.push(this.asyncUploadFile(file, objectName))
-      }
-      Promise.allSettled(promises).then(() => {
-        this.uploadDirectory = this.browserPath
-        this.uploadMetaData = {}
-        this.uploadFileList = []
-        this.listObjects()
-      })
-      this.showUploadModal = false
+      this.uploadFileList = this.uploadFileList.filter(item => item.uid !== file.uid)
     },
-    asyncUploadFile (file, objectName) {
-      return new Promise((resolve, reject) => {
-        file.arrayBuffer().then((buffer) => {
-          const metadata = {
-            ...this.uploadMetaData,
-            'Content-Type': file.type || 'binary/octet-stream'
-          }
-
+    resetUpload () {
+      this.showUploadModal = false
+      this.uploadFolder = false
+      this.uploadFileList = []
+      this.uploadDirectory = this.browserPath
+      this.uploadMetaData = {}
+    },
+    async uploadFiles () {
+      if (this.uploading || !this.uploadFileList.length) {
+        return
+      }
+      this.uploading = true
+      const directory = this.uploadDirectory.trim()
+      const prefix = directory && !directory.endsWith('/') ? directory + '/' : directory
+      // Each upload buffers a whole file. Avoid reading an entire folder into memory.
+      const batchSize = 4
+      try {
+        for (let i = 0; i < this.uploadFileList.length; i += batchSize) {
+          const batch = this.uploadFileList.slice(i, i + batchSize)
+          await Promise.allSettled(batch.map(file => {
+            const objectName = prefix + (file.webkitRelativePath || file.name)
+            return this.asyncUploadFile(file, objectName)
+          }))
+        }
+      } finally {
+        this.uploading = false
+        this.resetUpload()
+        this.listObjects()
+      }
+    },
+    async asyncUploadFile (file, objectName) {
+      try {
+        const buffer = await file.arrayBuffer()
+        const metadata = {
+          ...this.uploadMetaData,
+          'Content-Type': file.type || 'binary/octet-stream'
+        }
+        await new Promise((resolve, reject) => {
           this.client.putObject(this.resource.name, objectName, Buffer.from(buffer), file.size, metadata, err => {
             if (err) {
-              return reject(this.$notification.error({
-                message: this.$t('message.upload.failed'),
-                description: err.message
-              }))
+              reject(err)
+            } else {
+              resolve()
             }
-            return resolve(this.$notification.success({
-              message: this.$t('message.success.upload'),
-              description: objectName.split('/').pop()
-            }))
           })
         })
-      })
+        this.$notification.success({
+          message: this.$t('message.success.upload'),
+          description: objectName
+        })
+      } catch (err) {
+        this.$notification.error({
+          message: this.$t('message.upload.failed'),
+          description: objectName + ': ' + err.message
+        })
+      }
     },
     showObjectDescription (record) {
       this.record = { ...record }
