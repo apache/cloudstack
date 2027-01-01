@@ -34,6 +34,7 @@ import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -116,6 +117,39 @@ public class BackupRepositoryServiceImplTest {
             verify(repositoryDao).update(eq(1L), any(BackupRepositoryVO.class));
             verify(callContext).setEventDetails(anyString());
         }
+    }
+
+    private void updateWithParameters(UpdateBackupRepositoryCmd cmd) {
+        ReflectionTestUtils.setField(cmd, "id", 1L);
+        when(repositoryDao.findById(1L)).thenReturn(repositoryVO);
+        when(repositoryDao.createForUpdate(1L)).thenReturn(repositoryVO);
+        when(repositoryDao.update(eq(1L), any(BackupRepositoryVO.class))).thenReturn(true);
+
+        try (MockedStatic<CallContext> callContextMock = mockStatic(CallContext.class)) {
+            callContextMock.when(CallContext::current).thenReturn(callContext);
+            backupRepositoryService.updateBackupRepository(cmd);
+        }
+    }
+
+    @Test
+    public void testUpdateBackupRepositoryKeepsMountOptionsWhenNotPassed() {
+        UpdateBackupRepositoryCmd cmd = new UpdateBackupRepositoryCmd();
+        ReflectionTestUtils.setField(cmd, "name", "updated-repo");
+
+        updateWithParameters(cmd);
+
+        verify(repositoryVO).setName("updated-repo");
+        verify(repositoryVO, never()).setMountOptions(any());
+    }
+
+    @Test
+    public void testUpdateBackupRepositoryClearsMountOptionsWhenEmpty() {
+        UpdateBackupRepositoryCmd cmd = new UpdateBackupRepositoryCmd();
+        ReflectionTestUtils.setField(cmd, "mountOptions", "");
+
+        updateWithParameters(cmd);
+
+        verify(repositoryVO).setMountOptions("");
     }
 
     @Test

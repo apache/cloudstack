@@ -82,7 +82,7 @@ public class UpdateBackupRepositoryCmd extends BaseCmd {
     }
 
     public String getMountOptions() {
-        return mountOptions == null ? "" : mountOptions;
+        return mountOptions;
     }
 
     public Boolean crossZoneInstanceCreationEnabled() {
