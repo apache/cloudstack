@@ -350,6 +350,8 @@ class CsNetfilter(object):
         rule = rule.replace('bootpc', '68')
         # Ugly hack no.23 split this or else I will have an odd number of parameters
         rule = rule.replace('--checksum-fill', '--checksum fill')
+        rule = rule.replace('--save-mark', '--save-mark true')
+        rule = rule.replace('--restore-mark', '--restore-mark true')
         # -m can appear twice in a string
         rule = rule.replace('-m state', '-m2 state')
         rule = rule.replace('ESTABLISHED,RELATED', 'RELATED,ESTABLISHED')
@@ -386,8 +388,9 @@ class CsNetfilter(object):
         """ Convert the rule back into syntactically correct iptables command """
         # Order is important
         order = ['-A', '-s', '-d', '!_-d', '-i', '!_-i', '-p', '-m', '-m2', '--icmp-type', '--state',
-                 '--dport', '--destination-port', '-o', '!_-o', '-j', '--set-xmark', '--checksum',
-                 '--to-source', '--to-destination', '--mark']
+                 '--dport', '--destination-port', '-o', '!_-o', '-j', '--set-xmark', '--save-mark',
+                 '--restore-mark', '--nfmask', '--ctmask', '--checksum', '--to-source', '--to-destination',
+                 '--mark', '--helper']
         str = ''
         for k in order:
             if k in list(self.rule.keys()):
@@ -400,6 +403,8 @@ class CsNetfilter(object):
                 else:
                     str = "%s %s %s" % (str, printable, self.rule[k])
         str = str.replace("--checksum fill", "--checksum-fill")
+        str = str.replace("--save-mark true", "--save-mark")
+        str = str.replace("--restore-mark true", "--restore-mark")
         return str
 
     def __eq__(self, rule):
