@@ -60,6 +60,11 @@ export default {
       component: shallowRef(defineAsyncComponent(() => import('@/components/view/ResourceLimitTab.vue')))
     },
     {
+      name: 'object.storage',
+      component: shallowRef(defineAsyncComponent(() => import('@/components/view/AccountObjectStorageTab.vue'))),
+      show: (record, route, user) => { return ['Admin', 'DomainAdmin'].includes(user.roletype) && 'listObjectStoragePools' in store.getters.apis }
+    },
+    {
       name: 'events',
       resourceType: 'Project',
       component: shallowRef(defineAsyncComponent(() => import('@/components/view/EventsTab.vue'))),

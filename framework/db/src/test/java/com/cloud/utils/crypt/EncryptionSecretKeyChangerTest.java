@@ -19,6 +19,12 @@
 
 package com.cloud.utils.crypt;
 
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -83,5 +89,29 @@ public class EncryptionSecretKeyChangerTest {
 
         path = String.format("username=user&password=%s&add=false", encryptedValue);
         Assert.assertEquals(path.replaceAll("password=" + encryptedValue, "password=" + newEncryptedValue), changer.migrateUrlOrPath(path));
+    }
+
+    @Test
+    public void migrateEncryptedAccountDetailsIncludesObjectStoreKeysTest() throws SQLException {
+        ResultSet noRows = Mockito.mock(ResultSet.class);
+        PreparedStatement selectSettings = Mockito.mock(PreparedStatement.class);
+        Mockito.when(selectSettings.executeQuery()).thenReturn(noRows);
+        ResultSet objectStoreKeys = Mockito.mock(ResultSet.class);
+        Mockito.when(objectStoreKeys.next()).thenReturn(true, false);
+        Mockito.when(objectStoreKeys.getLong(1)).thenReturn(7L);
+        Mockito.when(objectStoreKeys.getString(2)).thenReturn(encryptedValue);
+        PreparedStatement selectObjectStoreKeys = Mockito.mock(PreparedStatement.class);
+        Mockito.when(selectObjectStoreKeys.executeQuery()).thenReturn(objectStoreKeys);
+        PreparedStatement update = Mockito.mock(PreparedStatement.class);
+        Connection conn = Mockito.mock(Connection.class);
+        Mockito.when(conn.prepareStatement(Mockito.startsWith("SELECT"))).thenReturn(selectSettings);
+        Mockito.when(conn.prepareStatement(Mockito.contains("name LIKE 'objectstore-%-root-secretkey'"))).thenReturn(selectObjectStoreKeys);
+        Mockito.when(conn.prepareStatement(Mockito.startsWith("UPDATE"))).thenReturn(update);
+
+        ReflectionTestUtils.invokeMethod(changer, "migrateEncryptedAccountDetails", conn);
+
+        Mockito.verify(update).setBytes(1, newEncryptedValue.getBytes(StandardCharsets.UTF_8));
+        Mockito.verify(update).setLong(2, 7L);
+        Mockito.verify(update).executeUpdate();
     }
 }

@@ -50,6 +50,7 @@ import org.apache.cloudstack.annotation.dao.AnnotationDao;
 import org.apache.cloudstack.api.ResponseObject;
 import org.apache.cloudstack.api.response.AutoScaleVmGroupResponse;
 import org.apache.cloudstack.api.response.AutoScaleVmProfileResponse;
+import org.apache.cloudstack.api.response.BucketResponse;
 import org.apache.cloudstack.api.response.ConsoleSessionResponse;
 import org.apache.cloudstack.api.response.DirectDownloadCertificateResponse;
 import org.apache.cloudstack.api.response.GuestOSCategoryResponse;
@@ -63,12 +64,17 @@ import org.apache.cloudstack.api.response.UnmanagedInstanceResponse;
 import org.apache.cloudstack.api.response.UsageRecordResponse;
 import org.apache.cloudstack.api.response.TrafficTypeResponse;
 import org.apache.cloudstack.context.CallContext;
+import org.apache.cloudstack.storage.datastore.db.ObjectStoreDao;
+import org.apache.cloudstack.storage.datastore.db.ObjectStoreVO;
+import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreVO;
+import org.apache.cloudstack.storage.object.Bucket;
+import org.apache.cloudstack.storage.object.BucketApiService;
+import org.apache.cloudstack.storage.object.ObjectStoreEntity;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreCapabilities;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreDriver;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreManager;
-import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreDao;
-import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreVO;
 import org.apache.cloudstack.usage.Usage;
 import org.apache.cloudstack.usage.UsageService;
 import org.apache.cloudstack.usage.UsageTypes;
@@ -202,6 +208,15 @@ public class ApiResponseHelperTest {
     @Mock
     UserVmJoinDao userVmJoinDao;
 
+    @Mock
+    ObjectStoreDao objectStoreDao;
+
+    @Mock
+    DataStoreManager dataStoreManager;
+
+    @Mock
+    BucketApiService bucketApiService;
+
     @Spy
     @InjectMocks
     ApiResponseHelper apiResponseHelper = new ApiResponseHelper();
@@ -260,6 +275,29 @@ public class ApiResponseHelperTest {
                 .getDateStringInternal(dateFormat.parse("2014-06-29 23:05:11 UTC")));
         assertEquals("2014-05-29'T'08:45:11+00:00", helper
                 .getDateStringInternal(dateFormat.parse("2014-05-29 08:45:11 UTC")));
+    }
+
+    @Test
+    public void testBucketResponseShowsTheKeyOnceTheBucketIsCreated() {
+        BucketVO bucket = new BucketVO("bucket1");
+        bucket.setSize(0L);
+        bucket.setAccessKey("access-key");
+        bucket.setSecretKey("secret-key");
+        when(objectStoreDao.findById(anyLong())).thenReturn(Mockito.mock(ObjectStoreVO.class));
+        when(bucketApiService.listBucketKeys(anyLong())).thenReturn(null);
+        when(dataStoreManager.getDataStore(anyLong(), Mockito.eq(DataStoreRole.Object))).thenReturn(Mockito.mock(ObjectStoreEntity.class));
+
+        try (MockedStatic<ApiDBUtils> ignored = Mockito.mockStatic(ApiDBUtils.class)) {
+            when(ApiDBUtils.findAccountById(anyLong())).thenReturn(new AccountVO());
+
+            for (Bucket.State state : Bucket.State.values()) {
+                bucket.setState(state);
+                BucketResponse response = apiResponseHelper.createBucketResponse(bucket);
+                boolean created = state == Bucket.State.Created;
+                assertEquals(created ? "access-key" : null, ReflectionTestUtils.getField(response, "accessKey"), state.toString());
+                assertEquals(created ? "secret-key" : null, ReflectionTestUtils.getField(response, "secretKey"), state.toString());
+            }
+        }
     }
 
     @Test

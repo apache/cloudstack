@@ -84,6 +84,7 @@ jobs:
                   smoke/test_async_jobs
                   smoke/test_attach_multiple_volumes
                   smoke/test_backup_recovery_dummy
+                  smoke/test_bucket
                   smoke/test_certauthority_root
                   smoke/test_console_endpoint
                   smoke/test_create_list_domain_account_project
@@ -257,7 +258,8 @@ jobs:
                   smoke/test_list_hosts
                   smoke/test_list_service_offerings
                   smoke/test_list_storage_pools
-                  smoke/test_list_volumes"]
+                  smoke/test_list_volumes",
+                "smoke/test_bucket_credentials_ceph"]
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -287,7 +289,11 @@ jobs:
           sudo chmod 755 /usr/bin/ipmitool
       - name: Install Python dependencies
         run: |
-          python3 -m pip install --user --upgrade urllib3 lxml paramiko nose texttable ipmisim pyopenssl pycryptodome mock flask netaddr pylint pycodestyle six astroid pynose
+          python3 -m pip install --user --upgrade urllib3 lxml paramiko nose texttable ipmisim pyopenssl pycryptodome mock flask netaddr pylint pycodestyle six astroid pynose boto3
+      - name: Start Ceph object stores
+        if: contains(matrix.tests, 'smoke/test_bucket_credentials_ceph')
+        run: |
+          setup/dev/ceph-rgw.sh start 18.2.7 19.2.3 20.2.4
       - name: Install jacoco dependencies
         run: |
           wget https://github.com/jacoco/jacoco/releases/download/v0.8.10/jacoco-0.8.10.zip

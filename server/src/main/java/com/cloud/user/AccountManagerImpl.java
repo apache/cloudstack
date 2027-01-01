@@ -119,6 +119,7 @@ import org.apache.cloudstack.network.dao.NetworkPermissionDao;
 import org.apache.cloudstack.region.gslb.GlobalLoadBalancerRuleDao;
 import org.apache.cloudstack.resourcedetail.UserDetailVO;
 import org.apache.cloudstack.resourcedetail.dao.UserDetailsDao;
+import org.apache.cloudstack.storage.object.ObjectStore;
 import org.apache.cloudstack.utils.baremetal.BaremetalUtils;
 import org.apache.cloudstack.webhook.WebhookHelper;
 import org.apache.commons.codec.binary.Base64;
@@ -2522,6 +2523,8 @@ public class AccountManagerImpl extends ManagerBase implements AccountManager, M
         checkAccess(caller, _domainMgr.getDomain(account.getDomainId()));
         verifyCallerPrivilegeForUserOrAccountOperations(account);
 
+        checkNoInternalAccountDetails(details);
+
         validateAndUpdateAccountApiKeyAccess(cmd, acctForUpdate);
 
         if(newAccountName != null) {
@@ -2956,9 +2959,18 @@ public class AccountManagerImpl extends ManagerBase implements AccountManager, M
         _userDao.update(userId, userForUpdate);
     }
 
+    /** The keys CloudStack keeps for an account's object stores are account details too. */
+    private void checkNoInternalAccountDetails(Map<String, String> details) {
+        if (details != null && details.keySet().stream().anyMatch(ObjectStore::isInternalAccountDetail)) {
+            throw new InvalidParameterValueException("Account details starting with " + ObjectStore.ACCOUNT_DETAIL_PREFIX + " are reserved for CloudStack and cannot be set");
+        }
+    }
+
     @Override
     @DB
     public AccountVO createAccount(final String accountName, final Account.Type accountType, final Long roleId, final Long domainId, final String networkDomain, final Map<String, String> details, final String uuid) {
+        checkNoInternalAccountDetails(details);
+
         // Validate domain
         Domain domain = _domainMgr.getDomain(domainId);
         if (domain == null) {

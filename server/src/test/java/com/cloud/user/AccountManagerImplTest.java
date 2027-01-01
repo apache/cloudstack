@@ -2475,4 +2475,42 @@ public class AccountManagerImplTest extends AccountManagentImplTestBase {
 
         Assert.assertTrue(accountManagerImpl.isRootAdmin(1L));
     }
+
+    private void updateAccountDetail(String name) {
+        Mockito.doReturn(1L).when(UpdateAccountCmdMock).getId();
+        Mockito.doReturn(Map.of(name, "value")).when(UpdateAccountCmdMock).getDetails();
+        Mockito.doReturn(null).when(UpdateAccountCmdMock).getRoleId();
+        Mockito.doReturn(accountVoMock).when(_accountDao).findById(Mockito.anyLong());
+        Mockito.doReturn(5L).when(accountVoMock).getId();
+        Mockito.doReturn(Account.Type.NORMAL).when(accountVoMock).getType();
+        Mockito.doReturn(callingAccount).when(accountManagerImpl).getCurrentCallingAccount();
+        Mockito.doNothing().when(accountManagerImpl).checkAccess(Mockito.any(Account.class), Mockito.nullable(Domain.class));
+        Mockito.doNothing().when(accountManagerImpl).verifyCallerPrivilegeForUserOrAccountOperations(Mockito.any(Account.class));
+        Mockito.doReturn(true).when(_accountDao).update(Mockito.anyLong(), Mockito.any());
+        accountManagerImpl.updateAccount(UpdateAccountCmdMock);
+    }
+
+    @Test
+    public void testUpdateAccountRefusesObjectStoreDetails() {
+        for (String name : List.of("objectstore-3-root-accesskey", "ObjectStore-3-account-id")) {
+            InvalidParameterValueException refused = Assert.assertThrows(InvalidParameterValueException.class, () -> updateAccountDetail(name));
+            Assert.assertTrue(refused.getMessage().contains("cannot be set"));
+        }
+        Mockito.verify(_accountDao, Mockito.never()).update(Mockito.anyLong(), Mockito.any());
+        Mockito.verifyNoInteractions(_accountDetailsDao);
+    }
+
+    @Test
+    public void testUpdateAccountKeepsAcceptingOtherDetails() {
+        updateAccountDetail("contact");
+        Mockito.verify(_accountDetailsDao).update(5L, Map.of("contact", "value"));
+    }
+
+    @Test
+    public void testCreateAccountRefusesObjectStoreDetails() {
+        InvalidParameterValueException refused = Assert.assertThrows(InvalidParameterValueException.class, () -> accountManagerImpl.createAccount("tenant",
+                Account.Type.NORMAL, 4L, 1L, null, Map.of("objectstore-3-account-id", "value"), null));
+        Assert.assertTrue(refused.getMessage().contains("cannot be set"));
+        Mockito.verify(_accountDao, Mockito.never()).persist(Mockito.any());
+    }
 }

@@ -83,6 +83,7 @@ function generateRouterMap (section) {
           filters: child.filters,
           params: child.params ? child.params : {},
           columns: child.columns,
+          optionalColumns: child.optionalColumns,
           advisories: !vueProps.$config.advisoriesDisabled ? child.advisories : undefined,
           details: child.details,
           searchFilters: child.searchFilters,
@@ -181,6 +182,10 @@ function generateRouterMap (section) {
 
   if (section.columns) {
     map.meta.columns = section.columns
+  }
+
+  if (section.optionalColumns) {
+    map.meta.optionalColumns = section.optionalColumns
   }
 
   if (!vueProps.$config.advisoriesDisabled && section.advisories) {
