@@ -25,15 +25,26 @@ import com.cloud.storage.VnfTemplateNicVO;
 import com.cloud.storage.dao.VnfTemplateDetailsDao;
 import com.cloud.storage.dao.VnfTemplateNicDao;
 import com.cloud.template.TemplateManager;
+import com.cloud.storage.dao.VMTemplatePoolDao;
 import com.cloud.user.Account;
+import com.cloud.user.AccountService;
+import org.apache.cloudstack.annotation.dao.AnnotationDao;
+import org.apache.cloudstack.api.ResponseObject.ResponseView;
 import org.apache.cloudstack.api.response.TemplateResponse;
 import org.apache.cloudstack.api.response.VnfTemplateResponse;
+import org.apache.cloudstack.context.CallContext;
+import org.apache.cloudstack.storage.datastore.db.ImageStoreDao;
+import org.apache.cloudstack.storage.datastore.db.ImageStoreVO;
+import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.TemplateDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.TemplateDataStoreVO;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -55,6 +66,24 @@ public class TemplateJoinDaoImplTest extends GenericDaoBaseWithTagInformationBas
 
     @Mock
     private VnfTemplateDetailsDao vnfTemplateDetailsDao;
+
+    @Mock
+    private TemplateDataStoreDao templateDataStoreDao;
+
+    @Mock
+    private ImageStoreDao imageStoreDao;
+
+    @Mock
+    private PrimaryDataStoreDao primaryDataStoreDao;
+
+    @Mock
+    private VMTemplatePoolDao templatePoolDao;
+
+    @Mock
+    private AccountService accountService;
+
+    @Mock
+    private AnnotationDao annotationDao;
 
     private TemplateJoinVO template = new TemplateJoinVO();
     private TemplateResponse templateResponse = new TemplateResponse();
@@ -214,5 +243,49 @@ public class TemplateJoinDaoImplTest extends GenericDaoBaseWithTagInformationBas
         Assert.assertTrue(exact.contains(" AND d.path = ?"));
         String like = buildWhere(TemplateListFilter.builder().domainPathLike("/a/%").build(), new ArrayList<>());
         Assert.assertTrue(like.contains(" AND d.path LIKE ?"));
+    }
+
+    @Test
+    public void testListTemplatesInImageStoresSkipsStorelessEntry() {
+        TemplateDataStoreVO storeless = new TemplateDataStoreVO(null, templateId);
+        TemplateDataStoreVO inStore = new TemplateDataStoreVO(5L, templateId);
+        Mockito.doReturn(Arrays.asList(storeless, inStore)).when(templateDataStoreDao).listByTemplateNotBypassed(templateId);
+
+        List<TemplateDataStoreVO> result = _templateJoinDaoImpl.listTemplatesInImageStores(templateId);
+
+        Assert.assertEquals(1, result.size());
+        Assert.assertEquals(5L, result.get(0).getDataStoreId());
+    }
+
+    @Test
+    public void testListTemplatesInImageStoresOnlyStorelessEntry() {
+        TemplateDataStoreVO storeless = new TemplateDataStoreVO(null, templateId);
+        Mockito.doReturn(List.of(storeless)).when(templateDataStoreDao).listByTemplateNotBypassed(templateId);
+
+        Assert.assertTrue(_templateJoinDaoImpl.listTemplatesInImageStores(templateId).isEmpty());
+    }
+
+    @Test
+    public void testNewIsoResponseWithStorelessEntry() {
+        ReflectionTestUtils.setField(template, "id", templateId);
+        ReflectionTestUtils.setField(template, "templateType", Storage.TemplateType.USER);
+        TemplateDataStoreVO storeless = new TemplateDataStoreVO(null, templateId);
+        TemplateDataStoreVO inStore = new TemplateDataStoreVO(5L, templateId);
+        Mockito.doReturn(Arrays.asList(storeless, inStore)).when(templateDataStoreDao).listByTemplateNotBypassed(templateId);
+        ImageStoreVO imageStore = Mockito.mock(ImageStoreVO.class);
+        Mockito.doReturn("store5").when(imageStore).getName();
+        Mockito.doReturn(imageStore).when(imageStoreDao).findById(5L);
+
+        CallContext callContext = Mockito.mock(CallContext.class);
+        Mockito.doReturn(Mockito.mock(Account.class)).when(callContext).getCallingAccount();
+        try (MockedStatic<CallContext> callContextMocked = Mockito.mockStatic(CallContext.class)) {
+            callContextMocked.when(CallContext::current).thenReturn(callContext);
+
+            TemplateResponse response = _templateJoinDaoImpl.newIsoResponse(template, ResponseView.Restricted);
+
+            List<Map<String, String>> downloadDetails = (List<Map<String, String>>) ReflectionTestUtils.getField(response, "downloadDetails");
+            Assert.assertEquals(1, downloadDetails.size());
+            Assert.assertEquals("store5", downloadDetails.get(0).get("datastore"));
+        }
     }
 }
