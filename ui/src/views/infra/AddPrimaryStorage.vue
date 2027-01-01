@@ -671,7 +671,7 @@ export default {
         this.protocols = ['SMB']
       } else if (this.hypervisorType === 'Ovm') {
         this.protocols = ['nfs', 'ocfs2']
-      } else if (this.hypervisorType === 'LXC') {
+      } else if (this.hypervisorType === 'LXC' || this.hypervisorType === 'LXD') {
         this.protocols = ['nfs', 'SharedMountPoint', 'RBD']
       } else {
         this.protocols = ['nfs']

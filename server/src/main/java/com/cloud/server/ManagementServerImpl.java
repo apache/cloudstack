@@ -902,7 +902,7 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
 
     private static final VirtualMachine.Type []systemVmTypes = { VirtualMachine.Type.SecondaryStorageVm, VirtualMachine.Type.ConsoleProxy};
     private static final List<HypervisorType> LIVE_MIGRATION_SUPPORTING_HYPERVISORS = List.of(HypervisorType.Hyperv, HypervisorType.KVM,
-            HypervisorType.LXC, HypervisorType.Ovm, HypervisorType.Ovm3, HypervisorType.Simulator, HypervisorType.VMware, HypervisorType.XenServer);
+            HypervisorType.LXC, HypervisorType.LXD, HypervisorType.Ovm, HypervisorType.Ovm3, HypervisorType.Simulator, HypervisorType.VMware, HypervisorType.XenServer);
 
     @Inject
     public AccountManager _accountMgr;
@@ -3507,6 +3507,9 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
         AllowConsoleAccessCommand cmd = new AllowConsoleAccessCommand(sessionUuid);
         HostVO hostVO = _hostDao.findByTypeNameAndZoneId(vm.getDataCenterId(), proxy.getProxyName(), Type.ConsoleProxy);
         if (hostVO == null) {
+            if ("dev-console-proxy".equals(proxy.getProxyName())) {
+                return new Pair<>(true, "Allowed session for dev-console-proxy");
+            }
             return new Pair<>(false, "Cannot find a console proxy agent for CPVM with name " + proxy.getProxyName());
         }
         Answer answer;

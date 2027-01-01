@@ -154,6 +154,7 @@ export default {
            record.hypervisor === 'VMware' ||
            record.hypervisor === 'HyperV' ||
            record.hypervisor === 'LXC' ||
+           record.hypervisor === 'LXD' ||
            record.hypervisor === 'Any' ||
            record.hypervisor === 'Simulator')
         )

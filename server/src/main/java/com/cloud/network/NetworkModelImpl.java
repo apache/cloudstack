@@ -1605,25 +1605,31 @@ public class NetworkModelImpl extends ManagerBase implements NetworkModel, Confi
         return networkList.get(0);
     }
 
+    private String resolveTrafficLabel(PhysicalNetworkTrafficTypeVO traffic, HypervisorType hypervisorType) {
+        if (traffic == null || hypervisorType == null) {
+            return null;
+        }
+        if (hypervisorType.equals(HypervisorType.XenServer)) {
+            return traffic.getXenNetworkLabel();
+        } else if (hypervisorType.equals(HypervisorType.KVM) || hypervisorType.equals(HypervisorType.LXD)) {
+            return traffic.getKvmNetworkLabel();
+        } else if (hypervisorType.equals(HypervisorType.VMware)) {
+            return traffic.getVmwareNetworkLabel();
+        } else if (hypervisorType.equals(HypervisorType.Hyperv)) {
+            return traffic.getHypervNetworkLabel();
+        } else if (hypervisorType.equals(HypervisorType.Ovm3)) {
+            return traffic.getOvm3NetworkLabel();
+        }
+        return null;
+    }
+
     @Override
     public String getDefaultManagementTrafficLabel(long zoneId, HypervisorType hypervisorType) {
         try {
             PhysicalNetwork mgmtPhyNetwork = getDefaultPhysicalNetworkByZoneAndTrafficType(zoneId, TrafficType.Management);
             PhysicalNetworkTrafficTypeVO mgmtTraffic = _pNTrafficTypeDao.findBy(mgmtPhyNetwork.getId(), TrafficType.Management);
             if (mgmtTraffic != null) {
-                String label = null;
-                if (hypervisorType.equals(HypervisorType.XenServer)) {
-                    label = mgmtTraffic.getXenNetworkLabel();
-                } else if (hypervisorType.equals(HypervisorType.KVM)) {
-                    label = mgmtTraffic.getKvmNetworkLabel();
-                } else if (hypervisorType.equals(HypervisorType.VMware)) {
-                    label = mgmtTraffic.getVmwareNetworkLabel();
-                } else if (hypervisorType.equals(HypervisorType.Hyperv)) {
-                    label = mgmtTraffic.getHypervNetworkLabel();
-                } else if (hypervisorType.equals(HypervisorType.Ovm3)) {
-                    label = mgmtTraffic.getOvm3NetworkLabel();
-                }
-                return label;
+                return resolveTrafficLabel(mgmtTraffic, hypervisorType);
             }
         } catch (Exception ex) {
             if (logger.isDebugEnabled()) {
@@ -1641,19 +1647,7 @@ public class NetworkModelImpl extends ManagerBase implements NetworkModel, Confi
             PhysicalNetwork storagePhyNetwork = getDefaultPhysicalNetworkByZoneAndTrafficType(zoneId, TrafficType.Storage);
             PhysicalNetworkTrafficTypeVO storageTraffic = _pNTrafficTypeDao.findBy(storagePhyNetwork.getId(), TrafficType.Storage);
             if (storageTraffic != null) {
-                String label = null;
-                if (hypervisorType.equals(HypervisorType.XenServer)) {
-                    label = storageTraffic.getXenNetworkLabel();
-                } else if (hypervisorType.equals(HypervisorType.KVM)) {
-                    label = storageTraffic.getKvmNetworkLabel();
-                } else if (hypervisorType.equals(HypervisorType.VMware)) {
-                    label = storageTraffic.getVmwareNetworkLabel();
-                } else if (hypervisorType.equals(HypervisorType.Hyperv)) {
-                    label = storageTraffic.getHypervNetworkLabel();
-                } else if (hypervisorType.equals(HypervisorType.Ovm3)) {
-                    label = storageTraffic.getOvm3NetworkLabel();
-                }
-                return label;
+                return resolveTrafficLabel(storageTraffic, hypervisorType);
             }
         } catch (Exception ex) {
             if (logger.isDebugEnabled()) {
@@ -2209,19 +2203,7 @@ public class NetworkModelImpl extends ManagerBase implements NetworkModel, Confi
             PhysicalNetwork publicPhyNetwork = getOnePhysicalNetworkByZoneAndTrafficType(dcId, TrafficType.Public);
             PhysicalNetworkTrafficTypeVO publicTraffic = _pNTrafficTypeDao.findBy(publicPhyNetwork.getId(), TrafficType.Public);
             if (publicTraffic != null) {
-                String label = null;
-                if (hypervisorType.equals(HypervisorType.XenServer)) {
-                    label = publicTraffic.getXenNetworkLabel();
-                } else if (hypervisorType.equals(HypervisorType.KVM)) {
-                    label = publicTraffic.getKvmNetworkLabel();
-                } else if (hypervisorType.equals(HypervisorType.VMware)) {
-                    label = publicTraffic.getVmwareNetworkLabel();
-                } else if (hypervisorType.equals(HypervisorType.Hyperv)) {
-                    label = publicTraffic.getHypervNetworkLabel();
-                } else if (hypervisorType.equals(HypervisorType.Ovm3)) {
-                    label = publicTraffic.getOvm3NetworkLabel();
-                }
-                return label;
+                return resolveTrafficLabel(publicTraffic, hypervisorType);
             }
         } catch (Exception ex) {
             if (logger.isDebugEnabled()) {
@@ -2239,19 +2221,7 @@ public class NetworkModelImpl extends ManagerBase implements NetworkModel, Confi
             PhysicalNetwork guestPhyNetwork = getOnePhysicalNetworkByZoneAndTrafficType(dcId, TrafficType.Guest);
             PhysicalNetworkTrafficTypeVO guestTraffic = _pNTrafficTypeDao.findBy(guestPhyNetwork.getId(), TrafficType.Guest);
             if (guestTraffic != null) {
-                String label = null;
-                if (hypervisorType.equals(HypervisorType.XenServer)) {
-                    label = guestTraffic.getXenNetworkLabel();
-                } else if (hypervisorType.equals(HypervisorType.KVM)) {
-                    label = guestTraffic.getKvmNetworkLabel();
-                } else if (hypervisorType.equals(HypervisorType.VMware)) {
-                    label = guestTraffic.getVmwareNetworkLabel();
-                } else if (hypervisorType.equals(HypervisorType.Hyperv)) {
-                    label = guestTraffic.getHypervNetworkLabel();
-                } else if (hypervisorType.equals(HypervisorType.Ovm3)) {
-                    label = guestTraffic.getOvm3NetworkLabel();
-                }
-                return label;
+                return resolveTrafficLabel(guestTraffic, hypervisorType);
             }
         } catch (Exception ex) {
             if (logger.isDebugEnabled()) {

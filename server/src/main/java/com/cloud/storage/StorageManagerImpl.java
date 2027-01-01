@@ -445,7 +445,7 @@ public class StorageManagerImpl extends ManagerBase implements StorageManager, C
     private final Map<String, HypervisorHostListener> hostListeners = new HashMap<>();
 
     private final Set<HypervisorType> zoneWidePoolSupportedHypervisorTypes = Sets.newHashSet(HypervisorType.KVM, HypervisorType.VMware,
-            HypervisorType.Hyperv, HypervisorType.LXC, HypervisorType.Any, HypervisorType.Simulator);
+            HypervisorType.Hyperv, HypervisorType.LXC, HypervisorType.LXD, HypervisorType.Any, HypervisorType.Simulator);
 
     private static final String NFS_MOUNT_OPTIONS_INCORRECT = "An incorrect mount option was specified";
 
@@ -3966,6 +3966,8 @@ public class StorageManagerImpl extends ManagerBase implements StorageManager, C
             templateName = VirtualNetworkApplianceManager.RouterTemplateHyperV.valueIn(zoneId);
         } else if (hType.equals(HypervisorType.LXC)) {
             templateName = VirtualNetworkApplianceManager.RouterTemplateLxc.valueIn(zoneId);
+        } else if (hType.equals(HypervisorType.LXD)) {
+            templateName = VirtualNetworkApplianceManager.RouterTemplateLxd.valueIn(zoneId);
         }
         return templateName;
     }
