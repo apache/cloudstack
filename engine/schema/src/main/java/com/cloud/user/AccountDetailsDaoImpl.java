@@ -50,13 +50,17 @@ public class AccountDetailsDaoImpl extends ResourceDetailsDaoBase<AccountDetailV
     @Inject
     protected DomainDetailsDao _domainDetailsDao;
 
-    // Registered/owned by com.cloud.configuration.ConfigurationManagerImpl#ENABLE_ACCOUNT_SETTINGS_FOR_DOMAIN;
-    // declared here too so this module can read it without a reverse dependency on the server module.
+    /**
+     * Registered and owned by ConfigurationManagerImpl.ENABLE_ACCOUNT_SETTINGS_FOR_DOMAIN in the server module. Declared here too, so this
+     * module can read it without a reverse dependency on the server module.
+     */
     private static final ConfigKey<Boolean> EnableAccountSettingsForDomain = new ConfigKey<>("Advanced", Boolean.class, "enable.account.settings.for.domain", "false",
             "Indicates whether to add Account settings for domain. If True, Account settings will be added to domain settings, all Accounts in the domain will inherit the domain setting if Account setting is not set.", true);
 
-    // Registered/owned by com.cloud.configuration.ConfigurationManagerImpl#ENABLE_DOMAIN_SETTINGS_FOR_CHILD_DOMAIN;
-    // declared here too so this module can read it without a reverse dependency on the server module.
+    /**
+     * Registered and owned by ConfigurationManagerImpl.ENABLE_DOMAIN_SETTINGS_FOR_CHILD_DOMAIN in the server module. Declared here too, so this
+     * module can read it without a reverse dependency on the server module.
+     */
     private static final ConfigKey<Boolean> EnableDomainSettingsForChildDomain = new ConfigKey<>("Advanced", Boolean.class, "enable.domain.settings.for.child.domain", "false",
             "Indicates whether the settings of parent domain should be applied for child domain. If true, the child domain will get value from parent domain if its not configured in child domain else global value is taken.",
             true);
