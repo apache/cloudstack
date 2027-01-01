@@ -112,6 +112,7 @@ import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyMap;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.nullable;
@@ -941,14 +942,14 @@ public class ConfigurationManagerImplTest {
 
     @Test
     public void validateValueRangeTestValidatesIntValueWhenConfigHasNumericRange() {
-        Config config = Mockito.mock(Config.class);
+        Config config = mock(Config.class);
         String range = "0-5";
-        Mockito.doReturn(range).when(config).getRange();
+        doReturn(range).when(config).getRange();
         String name = "some.numeric.range.config";
         String value = "1";
         String expectedResult = "expectedResult";
 
-        Mockito.doReturn(expectedResult).when(configurationManagerImplSpy).validateIfIntValueIsInRange(name, value, range);
+        doReturn(expectedResult).when(configurationManagerImplSpy).validateIfIntValueIsInRange(name, value, range);
 
         String result = configurationManagerImplSpy.validateValueRange(name, value, Integer.class, config);
 
