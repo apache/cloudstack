@@ -20,6 +20,7 @@
 package com.cloud.utils;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -257,6 +258,71 @@ public class StringUtilsTest {
     }
 
     @Test
+    public void testCleanRequestCredentialsFromAccessLogUri() {
+        for (String name : new String[] {"signature", "Signature", "token", "secretcode", "codefor2fa",
+                "privatekey", "bindpass", "truststorepass"}) {
+            String uri = "/client/api?apiKey=API_KEY_ID&command=listZones&" + name + "=SECRET_SENTINEL%2B%3D&response=json";
+            assertEquals(name, "/client/api?apiKey=API_KEY_ID&command=listZones&response=json", StringUtils.cleanString(uri));
+        }
+        assertEquals("/client/api?command=listZones&response=json&",
+                StringUtils.cleanString("/client/api?command=listZones&response=json&SessionKey=SESSION_SENTINEL"));
+    }
+
+    @Test
+    public void testCleanRequestCredentialsDoesNotRemoveSimilarParameters() {
+        String uri = "/client/api?command=listZones&signatureversion=3&expires=2026-12-15T10%3A00%3A00Z&tokenurl=https%3A%2F%2Fidp&response=json";
+        assertEquals(uri, StringUtils.cleanString(uri));
+    }
+
+    @Test
+    public void testCleanRequestCredentialsFromEncodedNestedUrl() {
+        assertEquals("command=registerTemplate&url=https%3A%2F%2Ffiles.example.test%2Fimage%3F%26version%3D1",
+                StringUtils.cleanString("command=registerTemplate&url=https%3A%2F%2Ffiles.example.test%2Fimage%3Ftoken%3DTOKEN_SENTINEL%26version%3D1"));
+    }
+
+    @Test
+    public void testCleanRequestCredentialsFromJsonString() {
+        String json = "{\"command\":\"validateUserTwoFactorAuthenticationCode\",\"codefor2fa\":\"123456\",\"signature\":\"SIG\","
+                + "\"token\":\"TOK\",\"secretcode\":\"CODE\",\"sessionkey\":\"KEY\",\"id\":\"user-1\"}";
+        assertEquals("{\"command\":\"validateUserTwoFactorAuthenticationCode\",\"id\":\"user-1\"}", StringUtils.cleanString(json));
+    }
+
+    @Test
+    public void testCleanPasswordFromUrlUserInfo() {
+        assertEquals("rbd://cloudstack:******@mon1.example.test:6789/cloudstack",
+                StringUtils.cleanString("rbd://cloudstack:AQBfake%2Bkey%2FForUnitTests%3D%3D@mon1.example.test:6789/cloudstack"));
+        assertEquals("command=createStoragePool&url=rbd%3A%2F%2Fcloudstack%3A******%40mon1.example.test%2Fcloudstack&response=json",
+                StringUtils.cleanString("command=createStoragePool&url=rbd%3A%2F%2Fcloudstack%3AAQBfake%252Bkey%252FForUnitTests%253D%253D"
+                        + "%40mon1.example.test%2Fcloudstack&response=json"));
+        assertEquals("Storage pool url [vi://administrator%40vsphere.local:******@vcenter/dc/cluster] is invalid",
+                StringUtils.cleanString("Storage pool url [vi://administrator%40vsphere.local:VC_SECRET@vcenter/dc/cluster] is invalid"));
+    }
+
+    @Test
+    public void testCleanPasswordFromUrlUserInfoWithAtSignInUserName() {
+        assertEquals("Storage pool url [vi://administrator@vsphere.local:******@vcenter/dc/cluster] is invalid",
+                StringUtils.cleanString("Storage pool url [vi://administrator@vsphere.local:VC_SECRET@vcenter/dc/cluster] is invalid"));
+        assertEquals("command=createStoragePool&url=vi%3A%2F%2Fadministrator%40vsphere.local%3A******%40vcenter%2Fdc&response=json",
+                StringUtils.cleanString("command=createStoragePool&url=vi%3A%2F%2Fadministrator%40vsphere.local%3AVC_SECRET%40vcenter%2Fdc&response=json"));
+    }
+
+    @Test
+    public void testCleanSignatureKeepsFollowingFieldsOfAParameterMap() {
+        assertEquals("{command=listZones, , response=json}",
+                StringUtils.cleanString("{command=listZones, signature=SECRET_SENTINEL, response=json}"));
+        assertEquals("command=listZones  response=json",
+                StringUtils.cleanString("command=listZones signature=SECRET_SENTINEL response=json"));
+    }
+
+    @Test
+    public void testCleanUrlUserInfoKeepsUrlsWithoutPassword() {
+        for (String url : new String[] {"rbd://mon1.example.test/cloudstack", "nfs://10.0.0.1/export/primary",
+                "https://user@example.test/path", "http://host.example.test:8080/path?a=b", "PreSetup://localhost/datastore"}) {
+            assertEquals(url, StringUtils.cleanString(url));
+        }
+    }
+
+    @Test
     public void listToCsvTags() {
         assertEquals("a,b,c", StringUtils.listToCsvTags(Arrays.asList("a","b", "c")));
         assertEquals("", StringUtils.listToCsvTags(new ArrayList<String>()));
@@ -306,6 +372,36 @@ public class StringUtilsTest {
         String query = "command%3DaddImageStore%26name%3Dstore-1"
                 + "%26details%5B1%5D.value%3DSECRET_SENTINEL%26details%5B1%5D.key%3Dsecretkey";
         assertEquals("command%3DaddImageStore%26name%3Dstore-1&", StringUtils.cleanString(query));
+    }
+
+    @Test
+    public void testCleanSignatureFromJsonObject() {
+        assertEquals("{\"command\":\"deployVirtualMachine\",\"response\":\"json\"}",
+                StringUtils.cleanString("{\"command\":\"deployVirtualMachine\",\"signature\":\"SECRET_SENTINEL\",\"response\":\"json\"}"));
+    }
+
+    @Test
+    public void testCleanCredentialsFromJsonEscapedInJsonString() {
+        String job = "AsyncJob {\"cmdInfo\":\"{\\\"command\\\":\\\"createUser\\\",\\\"signature\\\":\\\"SECRET_SIG\\\","
+                + "\\\"password\\\":\\\"SECRET_PW\\\",\\\"secretkey\\\":\\\"SECRET_KEY\\\",\\\"response\\\":\\\"json\\\"}\"}";
+        String result = StringUtils.cleanString(job);
+        assertFalse(result, result.contains("SECRET"));
+        assertTrue(result, result.contains("\\\"command\\\":\\\"createUser\\\","));
+        assertTrue(result, result.contains("\\\"response\\\":\\\"json\\\""));
+    }
+
+    @Test
+    public void testMaskBootArgSecrets() {
+        String bootArgs = " template=domP name=r-4-VM baremetalnotificationsecuritykey=SECRET_KEY baremetalnotificationapikey=API_KEY host=10.0.0.1 port=8080";
+        String expected = " template=domP name=r-4-VM baremetalnotificationsecuritykey=****** baremetalnotificationapikey=****** host=10.0.0.1 port=8080";
+        assertEquals(expected, StringUtils.maskBootArgSecrets(bootArgs));
+        assertEquals(expected, StringUtils.cleanString(bootArgs));
+    }
+
+    @Test
+    public void testMaskBootArgSecretsInJsonCommand() {
+        assertEquals("{\"bootArgs\":\" baremetalnotificationsecuritykey=****** baremetalnotificationapikey=******\",\"os\":\"Debian\"}",
+                StringUtils.maskBootArgSecrets("{\"bootArgs\":\" baremetalnotificationsecuritykey=SECRET_KEY baremetalnotificationapikey=API_KEY\",\"os\":\"Debian\"}"));
     }
 
     private static final String CEPH_KEY = "AQBfake+key/ForUnitTests0000000000000000==";
@@ -361,5 +457,29 @@ public class StringUtilsTest {
         assertEquals("null", StringUtils.toNullSafeString(null));
         assertEquals("value", StringUtils.toNullSafeString("value"));
         assertEquals("", StringUtils.toNullSafeString(""));
+    }
+
+    @Test
+    public void testCleanStringRemovesSignature() {
+        String query = "apiKey=abc&command=listZones&response=json&signatureVersion=3&signature=Zm9vYmFy%2B%3D";
+        assertEquals("apiKey=abc&command=listZones&response=json&signatureVersion=3", StringUtils.cleanString(query));
+    }
+
+    @Test
+    public void testCleanStringMasksUrlUserInfoPassword() {
+        assertEquals("command=createStoragePool&url=rbd://cloudstack:******@10.0.0.1/pool",
+                StringUtils.cleanString("command=createStoragePool&url=rbd://cloudstack:" + CEPH_KEY + "@10.0.0.1/pool"));
+        assertEquals("command=createStoragePool&url=rbd%3A%2F%2Fcloudstack%3A******%4010.0.0.1%2Fpool",
+                StringUtils.cleanString("command=createStoragePool&url=rbd%3A%2F%2Fcloudstack%3AAQDk%2Bk%2Fx%3D%3D%4010.0.0.1%2Fpool"));
+        assertEquals("url=rbd%3a%2f%2fcloudstack%3a******%4010.0.0.1%2fpool",
+                StringUtils.cleanString("url=rbd%3a%2f%2fcloudstack%3aAQDk%2bk%2fx%3d%3d%4010.0.0.1%2fpool"));
+    }
+
+    @Test
+    public void testMaskUrlUserInfoPasswordLeavesOtherUrlsAlone() {
+        String text = "nfs://10.0.0.1/export, http://host:8080/path and user@host";
+        assertEquals(text, StringUtils.maskUrlUserInfoPassword(text));
+        assertEquals("https://admin@host/x", StringUtils.maskUrlUserInfoPassword("https://admin@host/x"));
+        assertNull(StringUtils.maskUrlUserInfoPassword(null));
     }
 }

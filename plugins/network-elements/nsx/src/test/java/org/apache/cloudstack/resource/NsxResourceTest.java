@@ -50,10 +50,13 @@ import org.mockito.MockitoAnnotations;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import javax.naming.ConfigurationException;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.apache.cloudstack.test.utils.ConfigureParamsAssert.assertConfigureFailsWithoutLeakingParams;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertThrows;
@@ -295,5 +298,12 @@ public class NsxResourceTest {
                 tier1GatewayName, "SNAT", "10.1.10.10", "natRuleId");
         NsxAnswer answer = (NsxAnswer) nsxResource.executeRequest(command);
         assertTrue(answer.getResult());
+    }
+
+    @Test
+    public void testConfigureMissingParamsDoNotLeakCredentials() {
+        assertConfigureFailsWithoutLeakingParams(NsxResource::new,
+                Collections.emptyList(),
+                Arrays.asList("hostname", "port", "username", "password"));
     }
 }

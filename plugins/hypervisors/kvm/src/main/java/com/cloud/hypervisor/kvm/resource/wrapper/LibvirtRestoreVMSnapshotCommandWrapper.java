@@ -39,6 +39,11 @@ import com.cloud.vm.VirtualMachine;
 @ResourceWrapper(handles =  RestoreVMSnapshotCommand.class)
 public final class LibvirtRestoreVMSnapshotCommandWrapper extends CommandWrapper<RestoreVMSnapshotCommand, Answer, LibvirtComputingResource> {
 
+    /**
+     * VIR_DOMAIN_XML_SECURE: include the VNC password in the domain XML that the snapshots are redefined with,
+     * otherwise reverting to such a snapshot leaves the console without a password.
+     */
+    static final int VIR_DOMAIN_XML_SECURE = 1;
 
     @Override
     public Answer execute(final RestoreVMSnapshotCommand cmd, final LibvirtComputingResource libvirtComputingResource) {
@@ -56,14 +61,14 @@ public final class LibvirtRestoreVMSnapshotCommandWrapper extends CommandWrapper
                 return new RestoreVMSnapshotAnswer(cmd, false,
                         "Restore Instance Snapshot Failed due to can not find Instance: " + vmName);
             }
-            String xmlDesc = dm.getXMLDesc(0);
+            String xmlDesc = dm.getXMLDesc(VIR_DOMAIN_XML_SECURE);
 
             List<VMSnapshotTO> snapshots = cmd.getSnapshots();
             Map<Long, VMSnapshotTO> snapshotAndParents = cmd.getSnapshotAndParents();
             for (VMSnapshotTO snapshot: snapshots) {
                 VMSnapshotTO parent = snapshotAndParents.get(snapshot.getId());
                 String vmSnapshotXML = libvirtUtilitiesHelper.generateVMSnapshotXML(snapshot, parent, xmlDesc);
-                logger.debug("Restoring Instance Snapshot " + snapshot.getSnapshotName() + " on " + vmName + " with XML:\n " + vmSnapshotXML);
+                logger.debug("Restoring Instance Snapshot {} on {} with XML:\n {}", snapshot::getSnapshotName, () -> vmName, () -> LibvirtMigrateCommandWrapper.maskSensitiveInfoInXML(vmSnapshotXML));
                 try {
                     int flags = 1; // VIR_DOMAIN_SNAPSHOT_CREATE_REDEFINE = 1
                     if (snapshot.getCurrent()) {

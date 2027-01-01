@@ -16,6 +16,7 @@
 // under the License.
 package org.apache.cloudstack.network.tungsten.resource;
 
+import static org.apache.cloudstack.test.utils.ConfigureParamsAssert.assertConfigureFailsWithoutLeakingParams;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -1460,5 +1461,12 @@ public class TungstenResourceTest {
         final List<N> list = new ArrayList<>(Arrays.asList(values));
 
         return invocation -> list;
+    }
+
+    @Test
+    public void testConfigureMissingParamsDoNotLeakCredentials() {
+        assertConfigureFailsWithoutLeakingParams(TungstenResource::new,
+                Arrays.asList("name", "guid", "zoneId"),
+                Arrays.asList("hostname", "port", "vrouterPort", "introspectPort"));
     }
 }

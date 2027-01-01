@@ -186,22 +186,22 @@ public class NsxResource implements ServerResource {
     public boolean configure(String name, Map<String, Object> params) throws ConfigurationException {
         hostname = (String) params.get("hostname");
         if (hostname == null) {
-            throw new ConfigurationException("Missing NSX hostname from params: " + params);
+            throw new ConfigurationException("Missing NSX hostname in the configuration parameters");
         }
 
         port = (String) params.get("port");
         if (port == null) {
-            throw new ConfigurationException("Missing NSX port from params: " + params);
+            throw new ConfigurationException("Missing NSX port in the configuration parameters");
         }
 
         username = (String) params.get("username");
         if (username == null) {
-            throw new ConfigurationException("Missing NSX username from params: " + params);
+            throw new ConfigurationException("Missing NSX username in the configuration parameters");
         }
 
         password = (String) params.get("password");
         if (password == null) {
-            throw new ConfigurationException("Missing NSX password from params: " + params);
+            throw new ConfigurationException("Missing NSX password in the configuration parameters");
         }
 
         this.name = (String) params.get("name");

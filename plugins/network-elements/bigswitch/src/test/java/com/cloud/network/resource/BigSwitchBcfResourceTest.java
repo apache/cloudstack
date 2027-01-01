@@ -19,6 +19,7 @@
 
 package com.cloud.network.resource;
 
+import static org.apache.cloudstack.test.utils.ConfigureParamsAssert.assertConfigureFailsWithoutLeakingParams;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -28,6 +29,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -428,4 +430,10 @@ public class BigSwitchBcfResourceTest {
         assertTrue(ans.getResult());
     }
 
+    @Test
+    public void resourceConfigureMissingParamsDoNotLeakCredentials() {
+        assertConfigureFailsWithoutLeakingParams(BigSwitchBcfResource::new,
+                Arrays.asList("name", "guid", "zoneId"),
+                Arrays.asList("hostname", "username", "password"));
+    }
 }

@@ -41,6 +41,7 @@ import com.cloud.resource.ServerResource;
 import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.storage.dao.VMTemplateZoneDao;
 import com.cloud.storage.resource.DummySecondaryStorageResource;
+import com.cloud.utils.StringUtils;
 import com.cloud.utils.component.ComponentContext;
 import com.cloud.utils.net.NfsUtils;
 import com.cloud.utils.script.Script;
@@ -77,7 +78,7 @@ public class SecondaryStorageDiscoverer extends DiscovererBase implements Discov
         find(long dcId, Long podId, Long clusterId, URI uri, String username, String password, List<String> hostTags) {
         if (!uri.getScheme().equalsIgnoreCase("nfs") && !uri.getScheme().equalsIgnoreCase("cifs") && !uri.getScheme().equalsIgnoreCase("file") &&
             !uri.getScheme().equalsIgnoreCase("iso") && !uri.getScheme().equalsIgnoreCase("dummy")) {
-            logger.debug("It's not NFS or file or ISO, so not a secondary storage server: " + uri.toString());
+            logger.debug("It's not NFS or file or ISO, so not a secondary storage server: {}", () -> StringUtils.cleanString(uri.toString()));
             return null;
         }
 
@@ -115,7 +116,7 @@ public class SecondaryStorageDiscoverer extends DiscovererBase implements Discov
         script.add(mountStr, mntPoint);
         String result = script.execute();
         if (result != null && !result.contains("already mounted")) {
-            logger.warn("Unable to mount " + uri.toString() + " due to " + result);
+            logger.warn("Unable to mount {} due to {}", () -> StringUtils.cleanString(uri.toString()), () -> result);
             file.delete();
             return null;
         }

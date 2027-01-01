@@ -174,7 +174,7 @@ public class Script implements Callable<String> {
                 builder.append("******").append(" ");
                 obscureParam = false;
             } else {
-                builder.append(StringUtils.maskCephKey(cmd)).append(" ");
+                builder.append(StringUtils.maskUrlUserInfoPassword(StringUtils.maskCephKey(cmd))).append(" ");
             }
 
             if ("-y".equals(cmd) || "-z".equals(cmd)) {

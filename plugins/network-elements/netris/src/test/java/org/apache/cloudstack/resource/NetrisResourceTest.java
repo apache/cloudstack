@@ -16,6 +16,8 @@
 // under the License.
 package org.apache.cloudstack.resource;
 
+import static org.apache.cloudstack.test.utils.ConfigureParamsAssert.assertConfigureFailsWithoutLeakingParams;
+
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.Command;
 import org.apache.cloudstack.agent.api.AddOrUpdateNetrisStaticRouteCommand;
@@ -43,6 +45,7 @@ import org.mockito.MockitoAnnotations;
 import org.mockito.Spy;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 public class NetrisResourceTest {
@@ -137,5 +140,12 @@ public class NetrisResourceTest {
         Mockito.when(netrisApiClient.releaseNatIp(releaseNatIpCommand)).thenReturn(value);
         Mockito.when(netrisApiClient.createOrUpdateLbRule(createOrUpdateNetrisLoadBalancerRuleCommand)).thenReturn(value);
         Mockito.when(netrisApiClient.deleteLbRule(deleteNetrisLoadBalancerRuleCommand)).thenReturn(value);
+    }
+
+    @Test
+    public void testConfigureMissingParamsDoNotLeakCredentials() {
+        assertConfigureFailsWithoutLeakingParams(NetrisResource::new,
+                Collections.emptyList(),
+                Arrays.asList("url", "username", "password"));
     }
 }

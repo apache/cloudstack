@@ -52,8 +52,8 @@ public class LocalNfsSecondaryStorageResource extends NfsSecondaryStorageResourc
             String dir = mountUri(uri, nfsVersion);
             return _parent + "/" + dir;
         } catch (Exception e) {
-            String msg = "GetRootDir for " + secUrl + " failed due to " + e;
-            logger.error(msg, e);
+            String msg = getRootDirFailureMessage(secUrl, e);
+            logger.error(msg);
             throw new CloudRuntimeException(msg);
         }
     }

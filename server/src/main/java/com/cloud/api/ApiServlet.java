@@ -87,7 +87,8 @@ public class ApiServlet extends HttpServlet {
     private static final String REPLACEMENT = "_";
     private static final String LOGGER_REPLACEMENTS = "[\n\r\t]";
     private static final Pattern SENSITIVE_QUERY_PARAMETER = Pattern.compile(
-            ".*(?:password|privatekey|accesskey|secretkey)|sessionkey|secretcode|token|userdata", Pattern.DOTALL);
+            ".*(?:password|privatekey|accesskey|secretkey)|sessionkey|signature|secretcode|codefor2fa|token|bindpass|truststorepass|userdata",
+            Pattern.DOTALL);
     private static final Pattern GET_REQUEST_COMMANDS = Pattern.compile("^(get|list|query|find)(\\w+)+$");
     private static final HashSet<String> GET_REQUEST_COMMANDS_LIST = new HashSet<>(Set.of("isaccountallowedtocreateofferingswithtags",
             "readyforshutdown", "cloudianisenabled", "quotabalance", "quotasummary", "quotatarifflist", "quotaisenabled", "quotastatement", "verifyoauthcodeandgetuser"));
@@ -755,7 +756,8 @@ public class ApiServlet extends HttpServlet {
             cleanParamsString.append(reqParam.getKey());
             cleanParamsString.append("=");
 
-            if (reqParam.getKey().toLowerCase().contains("password")
+            if (SENSITIVE_QUERY_PARAMETER.matcher(reqParam.getKey().toLowerCase(java.util.Locale.ROOT)).matches()
+                    || reqParam.getKey().toLowerCase().contains("password")
                     || reqParam.getKey().toLowerCase().contains("privatekey")
                     || reqParam.getKey().toLowerCase().contains("accesskey")
                     || reqParam.getKey().toLowerCase().contains("secretkey")) {

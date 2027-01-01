@@ -875,7 +875,7 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
         Script script = new Script(keystoreSetupSetupPath, 300000, logger);
         script.add(agentFile.getAbsolutePath());
         script.add(keyStoreFile);
-        script.add(storedPassword);
+        script.addSensitive(storedPassword);
         script.add(String.valueOf(validityDays));
         script.add(csrFile);
         String result = script.execute();
@@ -919,7 +919,7 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
         String ksPassphrase = shell.getPersistentProperty(null, KeyStoreUtils.KS_PASSPHRASE_PROPERTY);
         Script script = new Script(keystoreCertImportScriptPath, 300000, logger);
         script.add(agentFile.getAbsolutePath());
-        script.add(ksPassphrase);
+        script.addSensitive(ksPassphrase);
         script.add(keyStoreFile);
         script.add(KeyStoreUtils.AGENT_MODE);
         script.add(certFile);
@@ -927,7 +927,7 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
         script.add(caCertFile);
         script.add("");
         script.add(privateKeyFile);
-        script.add(privateKey);
+        script.addSensitive(privateKey);
         String result = script.execute();
         if (result != null) {
             throw new CloudRuntimeException("Unable to import certificate into keystore file");
