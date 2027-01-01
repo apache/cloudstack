@@ -36,7 +36,7 @@ public class CreateSSHKeyPairCmd extends BaseCmd {
     //////////////// API parameters /////////////////////
     /////////////////////////////////////////////////////
 
-    @Parameter(name = ApiConstants.NAME, type = CommandType.STRING, required = true, description = "Name of the keypair")
+    @Parameter(name = ApiConstants.NAME, type = CommandType.STRING, required = true, description = "Name of the keypair. May only contain letters, digits, the characters '.', '_', '-', '@' and '+', and single spaces between words")
     private String name;
 
     //Owner information

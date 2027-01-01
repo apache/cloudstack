@@ -3110,6 +3110,7 @@
 "message.error.delete.tungsten.tag": "Removing Tag failed",
 "message.error.description": "Please enter description.",
 "message.error.discovering.feature": "Exception caught while discovering features.",
+"message.error.keypair.name": "The name may only contain letters, digits, the characters '.', '_', '-', '@' and '+', and single spaces between words.",
 "message.error.setup.2fa": "2FA setup failed while verifying the code, please retry.",
 "message.error.verifying.2fa": "Unable to verify 2FA, please retry.",
 "message.error.display.text": "Please enter display text.",
