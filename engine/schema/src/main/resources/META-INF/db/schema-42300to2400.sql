@@ -305,16 +305,6 @@ CREATE TABLE IF NOT EXISTS `cloud`.`instance_boot_group_details` (
     CONSTRAINT `fk_instance_boot_group_details__group_id` FOREIGN KEY (`boot_group_id`) REFERENCES `instance_boot_group` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Set the guest OS of the built-in Debian 13 templates to 'Debian GNU/Linux 12 (64-bit)', which is only added by later upgrade scripts and is not available in templates.sql
-UPDATE `cloud`.`vm_template` SET `guest_os_id` = (SELECT `id` FROM `cloud`.`guest_os` WHERE `display_name` = 'Debian GNU/Linux 12 (64-bit)' AND `removed` IS NULL LIMIT 1)
-    WHERE `id` = 4 AND `unique_name` = 'debian13-x86_64-kvm' AND `type` = 'BUILTIN'
-    AND EXISTS (SELECT 1 FROM `cloud`.`guest_os` WHERE `display_name` = 'Debian GNU/Linux 12 (64-bit)' AND `removed` IS NULL);
-UPDATE `cloud`.`vm_template` SET `guest_os_id` = (SELECT `id` FROM `cloud`.`guest_os` WHERE `display_name` = 'Debian GNU/Linux 12 (64-bit)' AND `removed` IS NULL LIMIT 1)
-    WHERE `id` = 5 AND `unique_name` = 'debian13-x86_64-xen' AND `type` = 'BUILTIN'
-    AND EXISTS (SELECT 1 FROM `cloud`.`guest_os` WHERE `display_name` = 'Debian GNU/Linux 12 (64-bit)' AND `removed` IS NULL);
-UPDATE `cloud`.`vm_template` SET `guest_os_id` = (SELECT `id` FROM `cloud`.`guest_os` WHERE `display_name` = 'Debian GNU/Linux 12 (64-bit)' AND `removed` IS NULL LIMIT 1)
-    WHERE `id` = 7 AND `unique_name` = 'debian13-x86_64-vmware' AND `type` = 'BUILTIN'
-    AND EXISTS (SELECT 1 FROM `cloud`.`guest_os` WHERE `display_name` = 'Debian GNU/Linux 12 (64-bit)' AND `removed` IS NULL);
 
 -- Use the NIC and disk controller of the built-in Debian 13 VMware template image (vmxnet3, pvscsi), as the guest kernel has no driver for the default e1000 NIC
 INSERT INTO `cloud`.`vm_template_details` (`template_id`, `name`, `value`)
@@ -502,3 +492,50 @@ CALL `cloud`.`IDEMPOTENT_ADD_KEY`('i_event__async_job_id', 'cloud.event', '(`asy
 
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_requested', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Cancel requested flag'' ');
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_delivered', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Set once the cancel stopped or refused a command of the job, on any management server'' ');
+-- Guest OS fallback: a guest OS can reference the previous release of the same OS
+-- (e.g. Ubuntu 26.04 LTS -> Ubuntu 24.04 LTS). Hypervisors that do not support the
+-- current guest OS fall back to the previous guest OS.
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.guest_os', 'previous_guest_os_id', 'BIGINT(20) UNSIGNED DEFAULT NULL');
+-- Guest OS fallback chain: previous_guest_os_id must reference an existing guest os
+CALL `cloud`.`IDEMPOTENT_ADD_FOREIGN_KEY`('cloud.guest_os', 'fk_guest_os__previous_guest_os_id', '(previous_guest_os_id)', '`guest_os`(`id`)');
+
+-- Add guest os and mappings for Ubuntu 26.04 LTS (KVM, XenServer)
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (10, 'Ubuntu 26.04 LTS', 'KVM', 'default', 'Ubuntu 26.04 LTS');
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (10, 'Ubuntu 26.04 LTS', 'XenServer', '8.4.0', 'Ubuntu Resolute Raccoon 26.04');
+
+-- Set previous guest os for Ubuntu releases
+CALL `cloud`.`SET_GUEST_OS_PREVIOUS_GUEST_OS` ('Ubuntu 26.04 LTS', 'Ubuntu 24.04 LTS');
+CALL `cloud`.`SET_GUEST_OS_PREVIOUS_GUEST_OS` ('Ubuntu 24.04 LTS', 'Ubuntu 22.04 LTS');
+
+-- Add guest os and KVM mapping for Debian 13, falling back to Debian 12 where the current guest os is not supported
+-- (debian13_64Guest is only available from vSphere 9.0, so there is no VMware 8.0 mapping for Debian 13)
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (2, 'Debian GNU/Linux 13 (64-bit)', 'KVM', 'default', 'Debian GNU/Linux 13 (64-bit)');
+CALL `cloud`.`SET_GUEST_OS_PREVIOUS_GUEST_OS` ('Debian GNU/Linux 13 (64-bit)', 'Debian GNU/Linux 12 (64-bit)');
+CALL `cloud`.`SET_GUEST_OS_PREVIOUS_GUEST_OS` ('Debian GNU/Linux 12 (64-bit)', 'Debian GNU/Linux 11 (64-bit)');
+
+-- Use Debian 13 guest os for the built-in KVM, XenServer and VMware Debian 13 templates
+UPDATE `cloud`.`vm_template` SET `guest_os_id` = (SELECT `id` FROM `cloud`.`guest_os` WHERE `display_name` = 'Debian GNU/Linux 13 (64-bit)' AND `removed` IS NULL LIMIT 1)
+    WHERE `id` IN (4, 5, 7) AND `unique_name` IN ('debian13-x86_64-kvm', 'debian13-x86_64-xen', 'debian13-x86_64-vmware') AND `type` = 'BUILTIN'
+    AND EXISTS (SELECT 1 FROM `cloud`.`guest_os` WHERE `display_name` = 'Debian GNU/Linux 13 (64-bit)' AND `removed` IS NULL);
+
+-- Add VMware mappings for Debian GNU/Linux 11 (64-bit) on the 7.0 patch releases and the 8.0 releases,
+-- so that Debian 11 guests do not fall back to the generic guest id on these hypervisors
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (2, 'Debian GNU/Linux 11 (64-bit)', 'VMware', '7.0.1.0', 'debian11_64Guest');
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (2, 'Debian GNU/Linux 11 (64-bit)', 'VMware', '7.0.2.0', 'debian11_64Guest');
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (2, 'Debian GNU/Linux 11 (64-bit)', 'VMware', '7.0.3.0', 'debian11_64Guest');
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (2, 'Debian GNU/Linux 11 (64-bit)', 'VMware', '8.0', 'debian11_64Guest');
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (2, 'Debian GNU/Linux 11 (64-bit)', 'VMware', '8.0.1', 'debian11_64Guest');
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (2, 'Debian GNU/Linux 11 (64-bit)', 'VMware', '8.0.2', 'debian11_64Guest');
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (2, 'Debian GNU/Linux 11 (64-bit)', 'VMware', '8.0.3', 'debian11_64Guest');
+
+-- Add VMware mappings for Ubuntu 24.04 LTS on the 8.0 releases (ubuntu64Guest is the only Ubuntu identifier VMware provides)
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (10, 'Ubuntu 24.04 LTS', 'VMware', '8.0', 'ubuntu64Guest');
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (10, 'Ubuntu 24.04 LTS', 'VMware', '8.0.1', 'ubuntu64Guest');
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (10, 'Ubuntu 24.04 LTS', 'VMware', '8.0.2', 'ubuntu64Guest');
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (10, 'Ubuntu 24.04 LTS', 'VMware', '8.0.3', 'ubuntu64Guest');
+
+-- Add XenServer 8.2.0 mapping for Debian GNU/Linux 10 (64-bit); the host provides the Debian Buster 10 template
+CALL ADD_GUEST_OS_AND_HYPERVISOR_MAPPING (2, 'Debian GNU/Linux 10 (64-bit)', 'XenServer', '8.2.0', 'Debian Buster 10');
+
+-- Set previous guest os for Debian 11 (the XenServer 8.2.0 host has no Debian Bullseye 11 template)
+CALL `cloud`.`SET_GUEST_OS_PREVIOUS_GUEST_OS` ('Debian GNU/Linux 11 (64-bit)', 'Debian GNU/Linux 10 (64-bit)');

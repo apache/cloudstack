@@ -60,6 +60,9 @@ public class GuestOSVO implements GuestOS {
     @Column(name = "display", updatable = true, nullable = false)
     protected boolean display = true;
 
+    @Column(name = "previous_guest_os_id")
+    private Long previousGuestOsId;
+
     @Override
     public long getId() {
         return id;
@@ -133,5 +136,13 @@ public class GuestOSVO implements GuestOS {
 
     public void setDisplay(boolean display) {
         this.display = display;
+    }
+
+    public Long getPreviousGuestOsId() {
+        return previousGuestOsId;
+    }
+
+    public void setPreviousGuestOsId(Long previousGuestOsId) {
+        this.previousGuestOsId = previousGuestOsId;
     }
 }

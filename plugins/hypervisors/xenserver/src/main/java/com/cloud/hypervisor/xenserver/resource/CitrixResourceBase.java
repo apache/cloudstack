@@ -47,6 +47,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.Vector;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import javax.naming.ConfigurationException;
 import javax.xml.parsers.ParserConfigurationException;
@@ -1353,10 +1355,31 @@ public abstract class CitrixResourceBase extends ServerResourceBase implements S
 
     public VM createVmFromTemplate(final Connection conn, final VirtualMachineTO vmSpec, final Host host) throws XenAPIException, XmlRpcException {
         final String guestOsTypeName = getGuestOsType(vmSpec.getPlatformEmulator());
-        final Set<VM> templates = VM.getByNameLabel(conn, guestOsTypeName);
-        if (templates == null || templates.isEmpty()) {
+        final List<String> candidates = new ArrayList<>();
+        candidates.add(guestOsTypeName);
+        if (vmSpec.getPreviousPlatformEmulators() != null) {
+            for (final String previous : vmSpec.getPreviousPlatformEmulators()) {
+                if (org.apache.commons.lang3.StringUtils.isNotBlank(previous)) {
+                    candidates.add(previous);
+                }
+            }
+        }
+        final String selectedTemplateName = selectGuestOsTemplateName(candidates, name -> {
+            try {
+                final Set<VM> found = VM.getByNameLabel(conn, name);
+                return found != null && !found.isEmpty();
+            } catch (XenAPIException | XmlRpcException e) {
+                logger.warn("Failed to look up Template " + name + " on XenServer host, trying the next guest OS template", e);
+                return false;
+            }
+        });
+        if (selectedTemplateName == null) {
             throw new CloudRuntimeException("Cannot find Template " + guestOsTypeName + " on XenServer host");
         }
+        if (!selectedTemplateName.equals(guestOsTypeName)) {
+            logger.info("Template " + guestOsTypeName + " not found on XenServer host, using previous guest OS template " + selectedTemplateName);
+        }
+        final Set<VM> templates = VM.getByNameLabel(conn, selectedTemplateName);
         assert templates.size() == 1 : "Should only have 1 Template but found " + templates.size();
         final VM template = templates.iterator().next();
 
@@ -1380,14 +1403,16 @@ public abstract class CitrixResourceBase extends ServerResourceBase implements S
 
         Map<String, String> guestOsDetails = vmSpec.getGuestOsDetails();
 
-        if (guestOsDetails != null) {
-            if (guestOsDetails.containsKey("xenserver.dynamicMin")) {
-                recommendedMemoryMin = Long.parseLong(guestOsDetails.get("xenserver.dynamicMin"));
-            }
+        if (guestOsDetails != null && guestOsDetails.containsKey("xenserver.dynamicMin")) {
+            recommendedMemoryMin = Long.parseLong(guestOsDetails.get("xenserver.dynamicMin"));
+        }
 
-            if (guestOsDetails.containsKey("xenserver.dynamicMax")) {
-                recommendedMemoryMax = Long.parseLong(guestOsDetails.get("xenserver.dynamicMax"));
-            }
+        if (guestOsDetails != null && guestOsDetails.containsKey("xenserver.dynamicMax")) {
+            // The guest OS detail takes precedence
+            recommendedMemoryMax = Long.parseLong(guestOsDetails.get("xenserver.dynamicMax"));
+        } else {
+            // Otherwise use the template's recommended memory-static-max
+            recommendedMemoryMax = getTemplateRecommendedMemoryMax(vmr);
         }
 
         if (isDmcEnabled(conn, host) && vmSpec.isEnableDynamicallyScaleVm()) {
@@ -2250,6 +2275,19 @@ public abstract class CitrixResourceBase extends ServerResourceBase implements S
     }
 
     public HashMap<String, HashMap<String, VgpuTypesInfo>> getGPUGroupDetails(final Connection conn) throws XenAPIException, XmlRpcException {
+        return null;
+    }
+
+    /**
+     * Returns the first candidate template name that exists on the XenServer host, or null if none exists.
+     * The candidates are tried in order, so the first one is the preferred guest OS.
+     */
+    static String selectGuestOsTemplateName(final List<String> candidates, final java.util.function.Predicate<String> templateExists) {
+        for (final String candidate : candidates) {
+            if (templateExists.test(candidate)) {
+                return candidate;
+            }
+        }
         return null;
     }
 
@@ -3285,6 +3323,22 @@ public abstract class CitrixResourceBase extends ServerResourceBase implements S
             return dynamicMaxRam;
         }
         return staticMax;
+    }
+
+    /**
+     * Returns the memory-static-max restriction from the template's XenServer recommendations,
+     * or 0 when the template has none.
+     */
+    private long getTemplateRecommendedMemoryMax(final VM.Record templateRecord) {
+        final String recommendations = templateRecord.recommendations;
+        if (recommendations == null || recommendations.isEmpty()) {
+            return 0L;
+        }
+        final Matcher matcher = Pattern.compile("<restriction field=\"memory-static-max\" max=\"(\\d+)\"").matcher(recommendations);
+        if (matcher.find()) {
+            return Long.parseLong(matcher.group(1));
+        }
+        return 0L;
     }
 
     private long getStaticMin(final String os, final boolean b, final long dynamicMinRam, final long dynamicMaxRam, final long recommendedValue) {

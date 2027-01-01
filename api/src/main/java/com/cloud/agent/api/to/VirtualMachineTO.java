@@ -56,6 +56,7 @@ public class VirtualMachineTO {
     private String arch;
     private String os;
     private String platformEmulator;
+    private List<String> previousPlatformEmulators;
     private String bootArgs;
     private String[] bootupScripts;
     private boolean enableHA;
@@ -336,6 +337,18 @@ public class VirtualMachineTO {
 
     public void setPlatformEmulator(String platformEmulator) {
         this.platformEmulator = platformEmulator;
+    }
+
+    /**
+     * Hypervisor guest OS names of the previous guest OSes of the VM's guest OS, in fallback order.
+     * Used by the hypervisor if platformEmulator is not supported.
+     */
+    public List<String> getPreviousPlatformEmulators() {
+        return previousPlatformEmulators;
+    }
+
+    public void setPreviousPlatformEmulators(List<String> previousPlatformEmulators) {
+        this.previousPlatformEmulators = previousPlatformEmulators;
     }
 
     public Integer getVcpuMaxLimit() {

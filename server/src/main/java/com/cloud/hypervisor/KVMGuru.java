@@ -36,6 +36,7 @@ import com.cloud.storage.VolumeApiService;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.GuestOSDao;
 import com.cloud.storage.dao.GuestOSHypervisorDao;
+import com.cloud.storage.dao.GuestOSMappingChain;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -56,9 +57,11 @@ import javax.inject.Inject;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.apache.cloudstack.utils.bytescale.ByteScaleUtils;
 
 public class KVMGuru extends HypervisorGuruBase implements HypervisorGuru {
@@ -204,16 +207,19 @@ public class KVMGuru extends HypervisorGuruBase implements HypervisorGuru {
         GuestOSVO guestOS = _guestOsDao.findByIdIncludingRemoved(virtualMachine.getGuestOSId());
         String guestOsDisplayName = guestOS.getDisplayName();
         virtualMachineTo.setOs(guestOsDisplayName);
-        GuestOSHypervisorVO guestOsMapping = null;
+        List<GuestOSHypervisorVO> mappings = Collections.emptyList();
 
         if (hostVo != null) {
-            guestOsMapping = _guestOsHypervisorDao.findByOsIdAndHypervisor(guestOS.getId(), getHypervisorType().toString(), hostVo.getHypervisorVersion());
+            mappings = GuestOSMappingChain.resolve(guestOS, _guestOsDao,
+                    os -> _guestOsHypervisorDao.findByOsIdAndHypervisor(os.getId(), getHypervisorType().toString(), hostVo.getHypervisorVersion()));
         }
 
-        if (guestOsMapping == null || hostVo == null) {
+        if (mappings.isEmpty() || hostVo == null) {
             virtualMachineTo.setPlatformEmulator(guestOsDisplayName == null ? "Other" : guestOsDisplayName);
         } else {
-            virtualMachineTo.setPlatformEmulator(guestOsMapping.getGuestOsName());
+            virtualMachineTo.setPlatformEmulator(mappings.get(0).getGuestOsName());
+            virtualMachineTo.setPreviousPlatformEmulators(mappings.subList(1, mappings.size()).stream()
+                    .map(GuestOSHypervisorVO::getGuestOsName).collect(Collectors.toList()));
         }
     }
 
