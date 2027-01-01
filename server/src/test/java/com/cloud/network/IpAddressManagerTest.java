@@ -23,6 +23,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -39,6 +40,8 @@ import com.cloud.network.dao.PublicIpQuarantineDao;
 import com.cloud.network.vo.PublicIpQuarantineVO;
 import com.cloud.user.Account;
 import com.cloud.user.AccountManager;
+import org.apache.cloudstack.annotation.AnnotationService;
+import org.apache.cloudstack.annotation.dao.AnnotationDao;
 import org.apache.cloudstack.context.CallContext;
 import org.junit.Assert;
 import org.junit.Before;
@@ -58,10 +61,15 @@ import com.cloud.network.dao.IPAddressDao;
 import com.cloud.network.dao.IPAddressVO;
 import com.cloud.network.dao.NetworkDao;
 import com.cloud.network.dao.NetworkVO;
+import com.cloud.network.element.NetworkElement;
 import com.cloud.network.rules.FirewallRule;
 import com.cloud.network.rules.StaticNat;
 import com.cloud.network.rules.StaticNatImpl;
+import com.cloud.network.vpc.VpcOfferingServiceMapVO;
+import com.cloud.network.vpc.VpcOfferingVO;
 import com.cloud.network.vpc.dao.VpcDao;
+import com.cloud.network.vpc.dao.VpcOfferingDao;
+import com.cloud.network.vpc.dao.VpcOfferingServiceMapDao;
 import com.cloud.network.vpc.VpcVO;
 import com.cloud.network.vpc.VpcManager;
 import com.cloud.api.ApiDBUtils;
@@ -80,7 +88,9 @@ import com.cloud.dc.Vlan.VlanType;
 import com.cloud.dc.dao.VlanDao;
 import com.cloud.offerings.NetworkOfferingVO;
 import com.cloud.offerings.dao.NetworkOfferingDao;
+import com.cloud.offerings.dao.NetworkOfferingServiceMapDao;
 import com.cloud.user.AccountVO;
+import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.Ip;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -136,6 +146,18 @@ public class IpAddressManagerTest {
     @Mock
     VlanDao vlanDao;
 
+    @Mock
+    AnnotationDao annotationDao;
+
+    @Mock
+    VpcOfferingDao vpcOfferingDao;
+
+    @Mock
+    VpcOfferingServiceMapDao vpcOfferingServiceMapDao;
+
+    @Mock
+    NetworkOfferingServiceMapDao networkOfferingServiceMapDao;
+
     final long dummyID = 1L;
 
     final String UUID = "uuid";
@@ -159,6 +181,136 @@ public class IpAddressManagerTest {
         networkOfferingVO.setSharedSourceNat(false);
 
         Mockito.when(networkOfferingDao.findById(Mockito.anyLong())).thenReturn(networkOfferingVO);
+    }
+
+    @Test
+    public void disassociatePublicIpAddressUnassignsReleasingIpWhenAssociatedNetworkIsMissing() throws ResourceUnavailableException {
+        long networkId = 2L;
+        long vpcId = 3L;
+        long vpcOfferingId = 4L;
+        prepareIpDisassociation(networkId);
+        when(ipAddressVoMock.getId()).thenReturn(dummyID);
+        when(ipAddressVoMock.getState()).thenReturn(IpAddress.State.Releasing);
+        when(ipAddressVoMock.getVpcId()).thenReturn(vpcId);
+        when(networkDao.findById(networkId)).thenReturn(null);
+        doReturn(publicIpQuarantineVOMock).when(ipAddressManager).addPublicIpAddressToQuarantine(ipAddressVoMock, account.getDomainId());
+
+        VpcVO vpc = mock(VpcVO.class);
+        VpcOfferingVO offering = mock(VpcOfferingVO.class);
+        when(vpcDao.findById(vpcId)).thenReturn(vpc);
+        when(vpc.getVpcOfferingId()).thenReturn(vpcOfferingId);
+        when(vpcOfferingDao.findById(vpcOfferingId)).thenReturn(offering);
+        when(offering.getId()).thenReturn(vpcOfferingId);
+        when(vpcOfferingServiceMapDao.listProvidersForServiceForVpcOffering(vpcOfferingId, Service.NetworkACL))
+                .thenReturn(Collections.singletonList(new VpcOfferingServiceMapVO(vpcOfferingId, Service.NetworkACL, Network.Provider.VPCVirtualRouter)));
+        NetworkElement element = mock(NetworkElement.class);
+        doReturn(element).when(networkModel).getElementImplementingProvider(Network.Provider.VPCVirtualRouter.getName());
+
+        boolean result = ipAddressManager.disassociatePublicIpAddress(ipAddressMock, dummyID, account);
+
+        assertTrue(result);
+        verify(ipAddressManager, never()).applyIpAssociations(any(), anyBoolean());
+        verify(ipAddressManager).addPublicIpAddressToQuarantine(ipAddressVoMock, account.getDomainId());
+        verify(ipAddressDao).unassignIpAddress(dummyID);
+        verify(element).releaseIp(ipAddressVoMock);
+        verify(annotationDao).removeByEntityType(AnnotationService.EntityType.PUBLIC_IP_ADDRESS.name(), UUID);
+        verify(ipAddressDao).releaseFromLockTable(dummyID);
+    }
+
+    @Test
+    public void disassociatePublicIpAddressUnassignsReleasingIpWhenAssociatedNetworkIdIsNull() throws ResourceUnavailableException {
+        long vpcId = 3L;
+        long vpcOfferingId = 4L;
+        prepareIpDisassociation(null);
+        when(ipAddressVoMock.getId()).thenReturn(dummyID);
+        when(ipAddressVoMock.getState()).thenReturn(IpAddress.State.Releasing);
+        when(ipAddressVoMock.getVpcId()).thenReturn(vpcId);
+        doReturn(publicIpQuarantineVOMock).when(ipAddressManager).addPublicIpAddressToQuarantine(ipAddressVoMock, account.getDomainId());
+
+        VpcVO vpc = mock(VpcVO.class);
+        VpcOfferingVO offering = mock(VpcOfferingVO.class);
+        when(vpcDao.findById(vpcId)).thenReturn(vpc);
+        when(vpc.getVpcOfferingId()).thenReturn(vpcOfferingId);
+        when(vpcOfferingDao.findById(vpcOfferingId)).thenReturn(offering);
+        when(offering.getId()).thenReturn(vpcOfferingId);
+        when(vpcOfferingServiceMapDao.listProvidersForServiceForVpcOffering(vpcOfferingId, Service.NetworkACL))
+                .thenReturn(Collections.singletonList(new VpcOfferingServiceMapVO(vpcOfferingId, Service.NetworkACL, Network.Provider.VPCVirtualRouter)));
+        NetworkElement element = mock(NetworkElement.class);
+        doReturn(element).when(networkModel).getElementImplementingProvider(Network.Provider.VPCVirtualRouter.getName());
+
+        boolean result = ipAddressManager.disassociatePublicIpAddress(ipAddressMock, dummyID, account);
+
+        assertTrue(result);
+        verify(ipAddressManager, never()).applyIpAssociations(any(), anyBoolean());
+        verify(ipAddressManager).addPublicIpAddressToQuarantine(ipAddressVoMock, account.getDomainId());
+        verify(ipAddressDao).unassignIpAddress(dummyID);
+        verify(element).releaseIp(ipAddressVoMock);
+        verify(annotationDao).removeByEntityType(AnnotationService.EntityType.PUBLIC_IP_ADDRESS.name(), UUID);
+        verify(ipAddressDao).releaseFromLockTable(dummyID);
+    }
+
+    @Test
+    public void disassociatePublicIpAddressAppliesAssociationsWhenNetworkExists() throws ResourceUnavailableException {
+        verifyDisassociationWithExistingNetwork(true);
+    }
+
+    @Test
+    public void disassociatePublicIpAddressReturnsFailureWhenAssociationsFail() throws ResourceUnavailableException {
+        verifyDisassociationWithExistingNetwork(false);
+    }
+
+    @Test
+    public void disassociatePublicIpAddressWrapsResourceUnavailableExceptionWhenNetworkExists() throws ResourceUnavailableException {
+        long networkId = 2L;
+        prepareIpDisassociation(networkId);
+        NetworkVO network = mock(NetworkVO.class);
+        when(networkDao.findById(networkId)).thenReturn(network);
+        doThrow(new ResourceUnavailableException("router unavailable", Network.class, networkId))
+                .when(ipAddressManager).applyIpAssociations(network, IpAddressManagerImpl.rulesContinueOnErrFlag);
+
+        Assert.assertThrows(CloudRuntimeException.class,
+                () -> ipAddressManager.disassociatePublicIpAddress(ipAddressMock, dummyID, account));
+        verify(ipAddressDao, never()).unassignIpAddress(anyLong());
+        verify(ipAddressDao).releaseFromLockTable(dummyID);
+    }
+
+    private void verifyDisassociationWithExistingNetwork(boolean associationsApplied) throws ResourceUnavailableException {
+        long networkId = 2L;
+        prepareIpDisassociation(networkId);
+        NetworkVO network = mock(NetworkVO.class);
+        when(networkDao.findById(networkId)).thenReturn(network);
+        doReturn(associationsApplied).when(ipAddressManager).applyIpAssociations(network, IpAddressManagerImpl.rulesContinueOnErrFlag);
+
+        boolean result = ipAddressManager.disassociatePublicIpAddress(ipAddressMock, dummyID, account);
+
+        Assert.assertEquals(associationsApplied, result);
+        verify(ipAddressManager).applyIpAssociations(network, IpAddressManagerImpl.rulesContinueOnErrFlag);
+        verify(ipAddressManager, never()).addPublicIpAddressToQuarantine(any(), anyLong());
+        verify(ipAddressDao, never()).unassignIpAddress(anyLong());
+        verify(ipAddressDao).releaseFromLockTable(dummyID);
+    }
+
+    @Test
+    public void disassociatePublicIpAddressDoesNotUnassignFreeIpWhenNetworkIsMissing() throws ResourceUnavailableException {
+        prepareIpDisassociation(2L);
+        when(ipAddressVoMock.getState()).thenReturn(IpAddress.State.Free);
+
+        boolean result = ipAddressManager.disassociatePublicIpAddress(ipAddressMock, dummyID, account);
+
+        assertTrue(result);
+        verify(ipAddressManager, never()).applyIpAssociations(any(), anyBoolean());
+        verify(ipAddressManager, never()).addPublicIpAddressToQuarantine(any(), anyLong());
+        verify(ipAddressDao, never()).unassignIpAddress(anyLong());
+        verify(ipAddressDao).releaseFromLockTable(dummyID);
+    }
+
+    private void prepareIpDisassociation(Long networkId) {
+        when(ipAddressMock.getId()).thenReturn(dummyID);
+        when(ipAddressDao.acquireInLockTable(dummyID)).thenReturn(ipAddressVoMock);
+        doReturn(true).when(ipAddressManager).cleanupIpResources(ipAddressMock, dummyID, account);
+        doReturn(ipAddressVoMock).when(ipAddressManager).markIpAsUnavailable(dummyID);
+        when(ipAddressVoMock.getAssociatedWithNetworkId()).thenReturn(networkId);
+        when(ipAddressVoMock.getUuid()).thenReturn(UUID);
     }
 
     @Test
