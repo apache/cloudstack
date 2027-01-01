@@ -60,7 +60,6 @@ import java.net.URISyntaxException;
 import java.security.KeyManagementException;
 import java.security.NoSuchAlgorithmException;
 import java.text.ParseException;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -587,9 +586,8 @@ public class NetworkerBackupProvider extends AdapterBase implements BackupProvid
             backup.setVmId(vm.getId());
             backup.setExternalId(strayNetworkerBackup.getId());
             backup.setType(strayNetworkerBackup.getType());
-            SimpleDateFormat formatterDateTime = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ");
             try {
-                backup.setDate(formatterDateTime.parse(strayNetworkerBackup.getSaveTime()));
+                backup.setDate(NetworkerClient.parseDateTime(strayNetworkerBackup.getSaveTime()));
             } catch (ParseException e) {
                 String msg = String.format("Unable to parse date [%s].", strayNetworkerBackup.getSaveTime());
                 LOG.error(msg, e);
