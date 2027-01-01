@@ -31,6 +31,7 @@ import static org.mockito.Mockito.when;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import org.apache.cloudstack.utils.qemu.QemuImg;
 import org.junit.Assert;
@@ -51,6 +52,8 @@ import com.linbit.linstor.api.DevelopersApi;
 import com.linbit.linstor.api.model.ApiCallRc;
 import com.linbit.linstor.api.model.ApiCallRcList;
 import com.linbit.linstor.api.model.AutoPlaceRequest;
+import com.linbit.linstor.api.model.ControllerVersion;
+import com.linbit.linstor.api.model.CreateMultiSnapshotRequest;
 import com.linbit.linstor.api.model.DrbdResource;
 import com.linbit.linstor.api.model.LayerType;
 import com.linbit.linstor.api.model.Properties;
@@ -59,6 +62,7 @@ import com.linbit.linstor.api.model.ResourceDefinitionCreate;
 import com.linbit.linstor.api.model.ResourceLayer;
 import com.linbit.linstor.api.model.ResourceMakeAvailable;
 import com.linbit.linstor.api.model.ResourceWithVolumes;
+import com.linbit.linstor.api.model.Snapshot;
 import com.linbit.linstor.api.model.StorageResource;
 import com.linbit.linstor.api.model.Volume;
 import com.linbit.linstor.api.model.VolumeDefinitionCreate;
@@ -340,5 +344,56 @@ public class LinstorStorageAdaptorTest {
 
         Assert.assertSame(registered, adaptor.getStoragePool("pool-http://sweep-3:3370"));
         verify(api, never()).resourceDefinitionDelete(anyString());
+    }
+
+    private void mockRestApiVersion(String version) throws ApiException {
+        ControllerVersion controllerVersion = new ControllerVersion();
+        controllerVersion.setRestApiVersion(version);
+        when(api.controllerVersion()).thenReturn(controllerVersion);
+    }
+
+    private LinstorStoragePool poolOf(String uuid, String controller) {
+        return new LinstorStoragePool(uuid, controller, 3370, "other-group", Storage.StoragePoolType.Linstor, adaptor,
+                false);
+    }
+
+    @Test
+    public void prepareBackupSnapshotCoversVolumesOfAllPoolsOfTheController() throws ApiException {
+        mockRestApiVersion("1.30.0");
+
+        KVMBackupSnapshot snapshot = pool.prepareBackupSnapshot(Arrays.asList(
+                new Pair<>(pool, "vol-1"), new Pair<>(poolOf("pool-2", "http://controller:3370"), "vol-2")));
+
+        Assert.assertTrue(snapshot instanceof LinstorBackupSnapshot);
+        when(api.createMultiSnapshot(any())).thenReturn(success());
+        snapshot.create();
+        ArgumentCaptor<CreateMultiSnapshotRequest> request = ArgumentCaptor.forClass(CreateMultiSnapshotRequest.class);
+        verify(api).createMultiSnapshot(request.capture());
+        Assert.assertEquals(Arrays.asList("cs-vol-1", "cs-vol-2"), request.getValue().getSnapshots().stream()
+                .map(Snapshot::getResourceName).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void prepareBackupSnapshotNeedsAControllerWithCbt() throws ApiException {
+        mockRestApiVersion("1.29.1");
+
+        Assert.assertNull(pool.prepareBackupSnapshot(Collections.singletonList(new Pair<>(pool, "vol-1"))));
+    }
+
+    @Test
+    public void prepareBackupSnapshotNeedsAReachableController() throws ApiException {
+        when(api.controllerVersion()).thenThrow(new ApiException(0, "connection refused"));
+
+        Assert.assertNull(pool.prepareBackupSnapshot(Collections.singletonList(new Pair<>(pool, "vol-1"))));
+    }
+
+    @Test
+    public void prepareBackupSnapshotNeedsAllVolumesOnOneController() throws ApiException {
+        Assert.assertNull(pool.prepareBackupSnapshot(Arrays.asList(
+                new Pair<>(pool, "vol-1"), new Pair<>(poolOf("pool-2", "http://other:3370"), "vol-2"))));
+        Assert.assertNull(pool.prepareBackupSnapshot(Arrays.asList(
+                new Pair<>(pool, "vol-1"), new Pair<>(mock(KVMStoragePool.class), "vol-2"))));
+
+        verify(api, never()).controllerVersion();
     }
 }
