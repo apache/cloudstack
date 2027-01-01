@@ -23,7 +23,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -81,7 +80,6 @@ import com.cloud.utils.ssh.SshHelper;
 import com.cloud.vm.Nic;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.dao.UserVmDao;
-import com.cloud.vm.UserVmVO;
 
 @RunWith(MockitoJUnitRunner.class)
 public class KubernetesClusterActionWorkerTest {
@@ -988,7 +986,7 @@ public class KubernetesClusterActionWorkerTest {
             String config = actionWorker.updateKubeConfigWithRegistryDetails(actionWorker.readResourceFile("conf/" + template));
             Assert.assertTrue(template, config.contains("  - sed -i 's/SystemdCgroup = false/SystemdCgroup = true/g' /etc/containerd/config.toml\n" +
                     "  - bash /opt/bin/setup-containerd\n"));
-            Assert.assertTrue(template, config.contains("url='http://registry.example:5000'"));
+            Assert.assertTrue(template, config.contains("url=$(echo 'aHR0cDovL3JlZ2lzdHJ5LmV4YW1wbGU6NTAwMA==' | base64 -d)"));
             Assert.assertTrue(template, config.contains("\"dXNlcjpwYXNz\" >> \"$config_new\""));
             Assert.assertFalse(template, config.contains("bash -x"));
             Assert.assertFalse(template, config.contains("set -x"));
@@ -1076,7 +1074,7 @@ public class KubernetesClusterActionWorkerTest {
         Assert.assertTrue(config.contains("{% if \"true\" == \"true\" %}"));
         Assert.assertTrue(config.contains("- path: /opt/bin/setup-containerd"));
         Assert.assertTrue(config.contains("- bash /opt/bin/setup-containerd"));
-        Assert.assertTrue(config.contains("url='https://index.docker.io/v1/'"));
+        Assert.assertTrue(config.contains("aHR0cHM6Ly9pbmRleC5kb2NrZXIuaW8vdjEv"));
     }
 
     @Test
@@ -1101,7 +1099,7 @@ public class KubernetesClusterActionWorkerTest {
     }
 
     private static String encode(String value) {
-        return Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8));
+        return java.util.Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8));
     }
 
     @Test
@@ -1115,7 +1113,7 @@ public class KubernetesClusterActionWorkerTest {
             Assert.assertFalse(template, config.contains("{{registry."));
             Assert.assertTrue(template, config.contains("url=$(echo '" + encode(REGISTRY_URL) + "' | base64 -d)"));
             Assert.assertTrue(template, config.contains("host=$(echo '" + encode("registry.example.com:5000/p'$(x)&y") + "' | base64 -d)"));
-            Assert.assertTrue(template, config.contains("auth = \\\"" + encode(REGISTRY_USERNAME + ":" + REGISTRY_PASSWORD) + "\\\""));
+            Assert.assertTrue(template, config.contains("\"$auth_table\" \"" + encode(REGISTRY_USERNAME + ":" + REGISTRY_PASSWORD) + "\" >> \"$config_new\""));
         }
     }
 
