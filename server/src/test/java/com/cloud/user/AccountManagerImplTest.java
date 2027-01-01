@@ -69,6 +69,7 @@ import com.cloud.exception.PermissionDeniedException;
 import com.cloud.exception.ResourceUnavailableException;
 import com.cloud.projects.Project;
 import com.cloud.projects.ProjectAccountVO;
+import com.cloud.projects.ProjectVO;
 import com.cloud.user.Account.State;
 import com.cloud.utils.Pair;
 import com.cloud.utils.component.ComponentContext;
@@ -1425,7 +1426,46 @@ public class AccountManagerImplTest extends AccountManagentImplTestBase {
         List<Long> managedProjectIds = List.of(1L);
 
         Mockito.when(_projectAccountDao.listAdministratedProjectIds(accountId)).thenReturn(managedProjectIds);
+        Mockito.when(_projectDao.findById(1L)).thenReturn(Mockito.mock(ProjectVO.class));
         accountManagerImpl.checkIfAccountManagesProjects(accountId);
+    }
+
+    @Test
+    public void checkIfAccountManagesProjectsIgnoresDeletedProjects() {
+        Mockito.when(_projectAccountDao.listAdministratedProjectIds(1L)).thenReturn(List.of(10L, 20L));
+
+        accountManagerImpl.checkIfAccountManagesProjects(1L);
+
+        Mockito.verify(_projectDao).findById(10L);
+        Mockito.verify(_projectDao).findById(20L);
+    }
+
+    @Test
+    public void checkIfAccountManagesProjectsReportsOnlyExistingProjects() {
+        Mockito.when(_projectAccountDao.listAdministratedProjectIds(1L)).thenReturn(List.of(10L, 20L));
+        Mockito.when(_projectDao.findById(20L)).thenReturn(Mockito.mock(ProjectVO.class));
+
+        try {
+            accountManagerImpl.checkIfAccountManagesProjects(1L);
+            Assert.fail("An existing managed project must block account deletion");
+        } catch (InvalidParameterValueException expected) {
+            Assert.assertTrue(expected.getMessage().contains("project(s): [20]"));
+        }
+    }
+
+    @Test
+    public void checkIfAccountManagesProjectsStillBlocksDisabledProjects() {
+        ProjectVO disabledProject = new ProjectVO("disabled", "Disabled project", 1L, 2L);
+        disabledProject.setState(Project.State.Disabled);
+        Mockito.when(_projectAccountDao.listAdministratedProjectIds(1L)).thenReturn(List.of(20L));
+        Mockito.when(_projectDao.findById(20L)).thenReturn(disabledProject);
+
+        try {
+            accountManagerImpl.checkIfAccountManagesProjects(1L);
+            Assert.fail("A disabled managed project must still block account deletion");
+        } catch (InvalidParameterValueException expected) {
+            Assert.assertTrue(expected.getMessage().contains("project(s): [20]"));
+        }
     }
 
     @Test

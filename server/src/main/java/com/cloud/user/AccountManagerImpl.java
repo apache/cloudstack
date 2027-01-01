@@ -2159,6 +2159,12 @@ public class AccountManagerImpl extends ManagerBase implements AccountManager, M
 
     protected void checkIfAccountManagesProjects(long accountId) {
         List<Long> managedProjectIds = _projectAccountDao.listAdministratedProjectIds(accountId);
+        if (CollectionUtils.isEmpty(managedProjectIds)) {
+            return;
+        }
+        managedProjectIds = managedProjectIds.stream()
+                .filter(projectId -> _projectDao.findById(projectId) != null)
+                .collect(Collectors.toList());
         if (!CollectionUtils.isEmpty(managedProjectIds)) {
             throw new InvalidParameterValueException(String.format(
                     "Unable to delete account [%s], because it manages the following project(s): %s. Please, remove the account from these projects or demote it to a regular project role first.",
