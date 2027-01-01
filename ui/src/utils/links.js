@@ -16,6 +16,7 @@
 // under the License.
 
 import { getAPI } from '@/api'
+import { addProjectFilter } from '@/utils/util'
 
 async function isValidObject (apiName, id, params) {
   try {
@@ -56,7 +57,7 @@ export function validateLinks (router, isStatic, resource) {
   return validLinks
 }
 
-export async function validateLinksAsync (router, isStatic, resource) {
+export async function validateLinksAsync (router, isStatic, resource, isAdmin = false) {
   const validLinks = {
     volume: false,
     template: false,
@@ -79,8 +80,14 @@ export async function validateLinksAsync (router, isStatic, resource) {
   if (resource.templateid) {
     const templatePath = (resource.templateformat === 'ISO' ? '/iso/' : '/template/') + resource.templateid
     if (router.resolve(templatePath).matched[0].redirect !== '/exception/404') {
+      const params = {
+        templatefilter: isAdmin ? 'all' : 'executable'
+      }
+
+      addProjectFilter(params, resource)
+
       pendingChecks.push(
-        isValidObject('listTemplates', resource.templateid, { templatefilter: 'executable' }).then(result => {
+        isValidObject('listTemplates', resource.templateid, params).then(result => {
           validLinks.template = result
         })
       )

@@ -1080,7 +1080,7 @@ export default {
         this.newResource = newData
         this.showKeys = false
         this.setData()
-        this.validLinks = await validateLinksAsync(this.$router, this.isStatic, this.resource)
+        this.validLinks = await validateLinksAsync(this.$router, this.isStatic, this.resource, this.isAdmin())
 
         if ('apikey' in this.resource) {
           this.getUserKeys()
