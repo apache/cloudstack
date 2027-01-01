@@ -3729,6 +3729,7 @@
 "message.error.time": "Please select time.",
 "message.error.traffic.label": "Please enter traffic label.",
 "message.error.try.save.setting": "There was an error saving this setting. Please try again later.",
+"message.error.update.order": "Failed to update order. Some changes may not have been saved.",
 "message.error.upload.iso.description": "Only one ISO can be uploaded at a time.",
 "message.error.upload.template": "Template upload failed.",
 "message.error.upload.template.description": "Only one Template can be uploaded at a time.",

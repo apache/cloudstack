@@ -64,6 +64,7 @@ public class NetworkProfile implements Network {
     private boolean strechedL2Subnet;
     private String externalId;
     private Integer networkCidrSize;
+    private int sortKey;
 
     public NetworkProfile(Network network) {
         id = network.getId();
@@ -101,6 +102,7 @@ public class NetworkProfile implements Network {
         isRollingRestart = network.isRollingRestart();
         externalId = network.getExternalId();
         networkCidrSize = network.getNetworkCidrSize();
+        sortKey = network.getSortKey();
     }
 
     @Override
@@ -388,6 +390,11 @@ public class NetworkProfile implements Network {
     @Override
     public boolean getKeepMacAddressOnPublicNic() {
         return true;
+    }
+
+    @Override
+    public int getSortKey() {
+        return sortKey;
     }
 
     @Override

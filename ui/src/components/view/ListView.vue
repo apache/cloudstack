@@ -1069,6 +1069,7 @@
 
 <script>
 import { getAPI, postAPI } from '@/api'
+import _ from 'lodash'
 import OsLogo from '@/components/widgets/OsLogo'
 import Status from '@/components/widgets/Status'
 import QuickView from '@/components/view/QuickView'
@@ -1335,67 +1336,209 @@ export default {
         case 'guestoscategory':
           apiCommand = 'updateOsCategory'
           break
+        case 'guestnetwork':
+          apiCommand = 'updateNetwork'
+          break
       }
       return apiCommand
     },
     isOrderUpdatable () {
-      return this.getUpdateApi() in this.$store.getters.apis
-    },
-    handleUpdateOrder (id, index) {
-      this.parentToggleLoading()
       const apiCommand = this.getUpdateApi()
-
+      if (!(apiCommand in this.$store.getters.apis)) {
+        return false
+      }
+      if (this.$route.name === 'guestnetwork') {
+        return ['Admin'].includes(this.$store.getters.userInfo?.roletype)
+      }
+      return true
+    },
+    extractAsyncJobId (response) {
+      if (!response || typeof response !== 'object') {
+        return null
+      }
+      for (const key of Object.keys(response)) {
+        if (key.toLowerCase().endsWith('response') && response[key]?.jobid) {
+          return response[key].jobid
+        }
+      }
+      return response.jobid || null
+    },
+    extractErrorMessage (reason) {
+      if (!reason) {
+        return ''
+      }
+      if (reason.response) {
+        if (reason.response.headers?.['x-description']) {
+          return reason.response.headers['x-description']
+        }
+        if (reason.response.data) {
+          const responseKey = _.findKey(reason.response.data, 'errortext')
+          if (responseKey) {
+            return reason.response.data[responseKey].errortext
+          }
+          if (typeof reason.response.data === 'string') {
+            return reason.response.data
+          }
+        }
+      }
+      return reason.message || String(reason)
+    },
+    waitForAsyncJob (jobId) {
+      const pollIntervalMs = 500
+      const maxAttempts = 120
+      let attempts = 0
       return new Promise((resolve, reject) => {
-        postAPI(apiCommand, {
-          id,
-          sortKey: index
-        }).then((response) => {
-          resolve(response)
-        }).catch((reason) => {
-          reject(reason)
-        })
+        const poll = () => {
+          attempts++
+          getAPI('queryAsyncJobResult', { jobId }).then(json => {
+            const result = json?.queryasyncjobresultresponse
+            if (!result) {
+              reject(new Error(this.$t('error.fetching.async.job.result')))
+              return
+            }
+            if (result.jobstatus === 1) {
+              resolve(result)
+            } else if (result.jobstatus === 2) {
+              reject(new Error(result.jobresult?.errortext || this.$t('error.execute.api.failed')))
+            } else if (attempts >= maxAttempts) {
+              reject(new Error(this.$t('error.fetching.async.job.result')))
+            } else {
+              setTimeout(poll, pollIntervalMs)
+            }
+          }).catch(error => {
+            reject(error)
+          })
+        }
+        poll()
       })
     },
-    updateOrder (data) {
-      const promises = []
-      const previousSortKeys = this.pageSize && this.currentPage ? this.pageSize * (this.currentPage - 1) : 0
+    computeOrderUpdates (data, previousItems = null) {
+      const hasDbSortKeys = previousItems && previousItems.length === data.length &&
+        previousItems.every(item => typeof item.sortkey === 'number')
+      if (!hasDbSortKeys) {
+        const previousSortKeys = this.pageSize && this.currentPage ? this.pageSize * (this.currentPage - 1) : 0
+        return data.map((item, index) => ({
+          item,
+          sortKey: previousSortKeys + index + 1
+        }))
+      }
+
+      const originalSortKeys = previousItems.map(item => item.sortkey)
+      let firstChanged = -1
+      let lastChanged = -1
+      for (let i = 0; i < data.length; i++) {
+        if (data[i].id !== previousItems[i].id) {
+          if (firstChanged === -1) {
+            firstChanged = i
+          }
+          lastChanged = i
+        }
+      }
+      if (firstChanged === -1) {
+        return []
+      }
+
+      const targetSortKeys = [...originalSortKeys]
+      const affectedKeys = originalSortKeys.slice(firstChanged, lastChanged + 1)
+      const hasDuplicates = new Set(affectedKeys).size < affectedKeys.length
+      if (hasDuplicates) {
+        const isDescending = originalSortKeys[0] > originalSortKeys[originalSortKeys.length - 1]
+        const step = isDescending ? -1 : 1
+        for (let i = firstChanged; i < data.length; i++) {
+          if (i === 0) {
+            continue
+          }
+          const prev = targetSortKeys[i - 1]
+          const curr = targetSortKeys[i]
+          if ((step > 0 && curr <= prev) || (step < 0 && curr >= prev)) {
+            targetSortKeys[i] = prev + step
+          }
+        }
+      }
+
+      const updates = []
       data.forEach((item, index) => {
-        promises.push(this.handleUpdateOrder(item.id, previousSortKeys + index + 1))
+        const targetSortKey = targetSortKeys[index]
+        if (item.sortkey !== targetSortKey) {
+          updates.push({ item, sortKey: targetSortKey })
+        }
       })
-      Promise.all(promises).catch((reason) => {
-        console.log(reason)
-      }).finally(() => {
+      return updates
+    },
+    async handleUpdateOrder (id, index) {
+      const apiCommand = this.getUpdateApi()
+      const response = await postAPI(apiCommand, {
+        id,
+        sortKey: index
+      })
+      const jobId = this.extractAsyncJobId(response)
+      if (jobId) {
+        await this.waitForAsyncJob(jobId)
+      }
+      return response
+    },
+    async updateOrder (data, previousItems = null) {
+      const updates = this.computeOrderUpdates(data, previousItems)
+      if (updates.length === 0) {
+        return
+      }
+      this.parentToggleLoading()
+      try {
+        const results = await Promise.allSettled(
+          updates.map(({ item, sortKey }) => this.handleUpdateOrder(item.id, sortKey))
+        )
+        const failures = []
+        results.forEach((result, idx) => {
+          if (result.status === 'rejected') {
+            const failedItem = updates[idx].item
+            const label = failedItem.name || failedItem.id
+            const reason = this.extractErrorMessage(result.reason)
+            failures.push(reason ? `${label}: ${reason}` : label)
+          }
+        })
+        if (failures.length > 0) {
+          this.$notification.error({
+            message: this.$t('label.error'),
+            description: `${this.$t('message.error.update.order')} (${failures.join('; ')})`,
+            duration: 0
+          })
+        }
+      } finally {
         this.parentToggleLoading()
         this.parentFetchData()
-      })
+      }
     },
     moveItemUp (record) {
-      const data = this.items
+      const previousItems = [...this.items]
+      const data = [...this.items]
       const index = data.findIndex(item => item.id === record.id)
-      if (index === 0) return
+      if (index <= 0) return Promise.resolve()
       data.splice(index - 1, 0, data.splice(index, 1)[0])
-      this.updateOrder(data)
+      return this.updateOrder(data, previousItems)
     },
     moveItemDown (record) {
-      const data = this.items
+      const previousItems = [...this.items]
+      const data = [...this.items]
       const index = data.findIndex(item => item.id === record.id)
-      if (index === data.length - 1) return
+      if (index === -1 || index === data.length - 1) return Promise.resolve()
       data.splice(index + 1, 0, data.splice(index, 1)[0])
-      this.updateOrder(data)
+      return this.updateOrder(data, previousItems)
     },
     moveItemTop (record) {
-      const data = this.items
+      const previousItems = [...this.items]
+      const data = [...this.items]
       const index = data.findIndex(item => item.id === record.id)
-      if (index === 0) return
+      if (index <= 0) return Promise.resolve()
       data.unshift(data.splice(index, 1)[0])
-      this.updateOrder(data)
+      return this.updateOrder(data, previousItems)
     },
     moveItemBottom (record) {
-      const data = this.items
+      const previousItems = [...this.items]
+      const data = [...this.items]
       const index = data.findIndex(item => item.id === record.id)
-      if (index === data.length - 1) return
+      if (index === -1 || index === data.length - 1) return Promise.resolve()
       data.push(data.splice(index, 1)[0])
-      this.updateOrder(data)
+      return this.updateOrder(data, previousItems)
     },
     ipV6Address (text, record) {
       if (!record || !record.nic || record.nic.length === 0) {

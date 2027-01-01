@@ -33,9 +33,16 @@ import java.util.List;
 import java.util.Map;
 
 import com.cloud.dc.DataCenter;
+import com.cloud.deploy.DataCenterDeployment;
 import com.cloud.exception.InsufficientVirtualNetworkCapacityException;
 import com.cloud.network.IpAddressManager;
+import com.cloud.network.dao.NetworkDetailsDao;
+import com.cloud.offerings.dao.NetworkOfferingServiceMapDao;
+import com.cloud.user.Account;
+import com.cloud.user.AccountVO;
+import com.cloud.user.dao.AccountDao;
 import com.cloud.utils.Pair;
+import org.apache.cloudstack.acl.ControlledEntity.ACLType;
 import org.apache.cloudstack.extension.Extension;
 import org.apache.cloudstack.extension.ExtensionHelper;
 import org.apache.cloudstack.framework.extensions.network.NetworkExtensionElement;
@@ -82,6 +89,7 @@ import com.cloud.offerings.NetworkOfferingVO;
 import com.cloud.utils.db.EntityManager;
 import com.cloud.utils.db.Transaction;
 import com.cloud.utils.db.TransactionCallback;
+import com.cloud.utils.db.TransactionCallbackNoReturn;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.Ip;
 import com.cloud.vm.DomainRouterVO;
@@ -1072,5 +1080,57 @@ public class NetworkOrchestratorTest extends TestCase {
 
         assertNotNull(result);
         assertEquals(1, result.size());
+    }
+
+    @Test
+    public void testSetupNetworkSetsNextSortKeyForNewGuestNetworkAfterReordering() throws Exception {
+        Account owner = mock(Account.class);
+        when(owner.getId()).thenReturn(2L);
+        when(owner.getDomainId()).thenReturn(1L);
+
+        AccountDao accountDao = mock(AccountDao.class);
+        AccountVO lockedOwner = mock(AccountVO.class);
+        when(lockedOwner.getId()).thenReturn(2L);
+        when(accountDao.acquireInLockTable(2L)).thenReturn(lockedOwner);
+        testOrchestrator._accountDao = accountDao;
+        testOrchestrator.networkOfferingServiceMapDao = mock(NetworkOfferingServiceMapDao.class);
+        testOrchestrator._ntwkOfferingSrvcDao = mock(NetworkOfferingServiceMapDao.class);
+        testOrchestrator.networkDetailsDao = mock(NetworkDetailsDao.class);
+
+        NetworkOfferingVO guestOffering = mock(NetworkOfferingVO.class);
+        when(guestOffering.getId()).thenReturn(10L);
+        when(guestOffering.getTrafficType()).thenReturn(TrafficType.Guest);
+        when(guestOffering.getGuestType()).thenReturn(GuestType.Shared);
+        when(guestOffering.isSpecifyIpRanges()).thenReturn(false);
+        when(guestOffering.isRedundantRouter()).thenReturn(false);
+        when(guestOffering.isSupportingStrechedL2()).thenReturn(false);
+
+        NetworkVO designed = new NetworkVO(TrafficType.Guest, com.cloud.network.Networks.Mode.Dhcp,
+                com.cloud.network.Networks.BroadcastDomainType.Vlan, 10L, Network.State.Allocated, 1L, 1L, false);
+        Network predefined = mock(Network.class);
+        when(predefined.getKeepMacAddressOnPublicNic()).thenReturn(true);
+        DataCenterDeployment plan = new DataCenterDeployment(1L, null, null, null, null, 1L);
+
+        when(guru.design(guestOffering, plan, predefined, "new-net", null, owner)).thenReturn(designed);
+        when(testOrchestrator._networksDao.getNextInSequence(Long.class, "id")).thenReturn(50L);
+        when(testOrchestrator._networksDao.getNextGuestNetworkSortKey(true)).thenReturn(11);
+        when(testOrchestrator._networksDao.persist(any(NetworkVO.class), Mockito.eq(false), Mockito.anyMap()))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        try (MockedStatic<Transaction> transactionMocked = Mockito.mockStatic(Transaction.class)) {
+            transactionMocked.when(() -> Transaction.execute(any(TransactionCallbackNoReturn.class)))
+                    .thenAnswer(invocation -> {
+                        invocation.getArgument(0, TransactionCallbackNoReturn.class).doInTransactionWithoutResult(null);
+                        return null;
+                    });
+
+            List<? extends Network> created = testOrchestrator.setupNetwork(
+                    owner, guestOffering, predefined, plan, "new-net", "New Net",
+                    true, 1L, ACLType.Domain, true, null, true);
+
+            assertEquals(1, created.size());
+            assertEquals(11, created.get(0).getSortKey());
+            verify(testOrchestrator._networksDao).getNextGuestNetworkSortKey(true);
+        }
     }
 }

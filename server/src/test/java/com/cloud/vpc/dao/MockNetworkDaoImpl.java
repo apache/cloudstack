@@ -297,4 +297,9 @@ public class MockNetworkDaoImpl extends GenericDaoBase<NetworkVO, Long> implemen
     public NetworkVO findByZoneIdAndAccountIdAndGuestTypeAndName(long zoneId, long accountId, GuestType guestType, String name) {
         return null;
     }
+
+    @Override
+    public int getNextGuestNetworkSortKey(boolean ascending) {
+        return 0;
+    }
 }

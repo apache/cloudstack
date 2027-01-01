@@ -2907,6 +2907,10 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
             response.setKeepMacAddressOnPublicNic(network.getKeepMacAddressOnPublicNic());
         }
 
+        if (view == ResponseView.Full) {
+            response.setSortKey(network.getSortKey());
+        }
+
         response.setObjectName("network");
         return response;
     }

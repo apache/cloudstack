@@ -19,6 +19,7 @@ package org.apache.cloudstack.api.command.user.network;
 
 import org.apache.cloudstack.api.ResponseGenerator;
 import org.apache.cloudstack.api.ResponseObject;
+import org.apache.cloudstack.api.command.admin.network.UpdateNetworkCmdByAdmin;
 import org.apache.cloudstack.api.response.NetworkResponse;
 import org.junit.Assert;
 import org.junit.Test;
@@ -189,5 +190,27 @@ public class UpdateNetworkCmdTest {
         NetworkResponse actualResponse = (NetworkResponse) cmd.getResponseObject();
 
         Assert.assertEquals(response, actualResponse);
+    }
+
+    @Test
+    public void testGetSortKey() {
+        Integer sortKey = 5;
+        ReflectionTestUtils.setField(cmd, "sortKey", sortKey);
+        Assert.assertEquals(sortKey, cmd.getSortKey());
+    }
+
+    @Test
+    public void testAdminHideIpAddressUsageSpecified() {
+        UpdateNetworkCmdByAdmin adminCmd = new UpdateNetworkCmdByAdmin();
+        Assert.assertFalse(adminCmd.isHideIpAddressUsageSpecified());
+        Assert.assertFalse(adminCmd.getHideIpAddressUsage());
+
+        ReflectionTestUtils.setField(adminCmd, "hideIpAddressUsage", Boolean.FALSE);
+        Assert.assertTrue(adminCmd.isHideIpAddressUsageSpecified());
+        Assert.assertFalse(adminCmd.getHideIpAddressUsage());
+
+        ReflectionTestUtils.setField(adminCmd, "hideIpAddressUsage", Boolean.TRUE);
+        Assert.assertTrue(adminCmd.isHideIpAddressUsageSpecified());
+        Assert.assertTrue(adminCmd.getHideIpAddressUsage());
     }
 }

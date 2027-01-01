@@ -20,6 +20,7 @@
 package com.cloud.network.dao;
 
 import com.cloud.network.Networks;
+import com.cloud.utils.db.GenericSearchBuilder;
 import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
 import org.junit.Assert;
@@ -29,6 +30,7 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import java.util.Collections;
 import java.util.List;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -60,5 +62,29 @@ public class NetworkDaoImplTest {
         }
 
         Mockito.verify(searchCriteriaNetworkVoMock, Mockito.times(Networks.TrafficType.values().length)).setParameters("physicalNetworkId", expectedPhysicalNetwork);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void getNextGuestNetworkSortKeyTest() {
+        NetworkDaoImpl networkDaoImplSpy = Mockito.spy(NetworkDaoImpl.class);
+        GenericSearchBuilder<NetworkVO, Integer> maxSearchBuilder = Mockito.mock(GenericSearchBuilder.class);
+        GenericSearchBuilder<NetworkVO, Integer> minSearchBuilder = Mockito.mock(GenericSearchBuilder.class);
+        SearchCriteria<Integer> maxCriteria = Mockito.mock(SearchCriteria.class);
+        SearchCriteria<Integer> minCriteria = Mockito.mock(SearchCriteria.class);
+
+        networkDaoImplSpy.MaxSortKeySearch = maxSearchBuilder;
+        networkDaoImplSpy.MinSortKeySearch = minSearchBuilder;
+        Mockito.doReturn(maxCriteria).when(maxSearchBuilder).create();
+        Mockito.doReturn(minCriteria).when(minSearchBuilder).create();
+
+        Mockito.doReturn(Collections.singletonList(null)).when(networkDaoImplSpy).customSearch(maxCriteria, null);
+        Assert.assertEquals(1, networkDaoImplSpy.getNextGuestNetworkSortKey(true));
+
+        Mockito.doReturn(Collections.singletonList(10)).when(networkDaoImplSpy).customSearch(maxCriteria, null);
+        Assert.assertEquals(11, networkDaoImplSpy.getNextGuestNetworkSortKey(true));
+
+        Mockito.doReturn(Collections.singletonList(1)).when(networkDaoImplSpy).customSearch(minCriteria, null);
+        Assert.assertEquals(0, networkDaoImplSpy.getNextGuestNetworkSortKey(false));
     }
 }

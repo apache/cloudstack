@@ -110,6 +110,13 @@ public class UpdateNetworkCmd extends BaseAsyncCustomIdCmd implements UserCmd {
             type = CommandType.BOOLEAN, since = "4.23.0", authorized = {RoleType.Admin})
     private Boolean keepMacAddressOnPublicNic;
 
+    @Parameter(name = ApiConstants.SORT_KEY,
+            type = CommandType.INTEGER,
+            description = "Sort key of the network, integer",
+            since = "4.23.0",
+            authorized = {RoleType.Admin})
+    private Integer sortKey;
+
     /////////////////////////////////////////////////////
     /////////////////// Accessors ///////////////////////
     /////////////////////////////////////////////////////
@@ -193,6 +200,10 @@ public class UpdateNetworkCmd extends BaseAsyncCustomIdCmd implements UserCmd {
 
     public Boolean getKeepMacAddressOnPublicNic() {
         return keepMacAddressOnPublicNic;
+    }
+
+    public Integer getSortKey() {
+        return sortKey;
     }
 
     /////////////////////////////////////////////////////
