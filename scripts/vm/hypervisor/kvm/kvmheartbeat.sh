@@ -138,7 +138,8 @@ check_hbLog() {
   diff=`expr $now - $hb`
   if [ $diff -gt $interval ]
   then
-    return $diff
+    # The age stays in $diff: a return status only holds 0-255, so returning the age would wrap
+    return 1
   fi
   return 0
 }
@@ -146,8 +147,7 @@ check_hbLog() {
 if [ "$rflag" == "1" ]
 then
   check_hbLog
-  diff=$?
-  if [ $diff == 0 ]
+  if [ $? == 0 ]
   then
     echo "=====> ALIVE <====="
   else
