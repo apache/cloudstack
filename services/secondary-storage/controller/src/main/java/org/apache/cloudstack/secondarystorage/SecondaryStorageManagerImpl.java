@@ -16,7 +16,6 @@
 // under the License.
 package org.apache.cloudstack.secondarystorage;
 
-import static com.cloud.configuration.Config.SecStorageAllowedInternalDownloadSites;
 import static com.cloud.vm.VirtualMachineManager.SystemVmEnableUserData;
 
 import java.net.URI;
