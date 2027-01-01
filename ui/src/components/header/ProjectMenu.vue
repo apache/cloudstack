@@ -84,7 +84,7 @@ export default {
   },
   methods: {
     changeProject (project) {
-      this.$store.dispatch('ProjectView', project.id)
+      this.$store.dispatch('ProjectView', project.id || undefined)
       this.$store.dispatch('SetProject', project.id ? project : {})
       this.$store.dispatch('ToggleTheme', project.id ? 'dark' : 'light')
       this.$message.success(`${this.$t('message.switch.to')} "${project.displaytext || project.name}"`)
