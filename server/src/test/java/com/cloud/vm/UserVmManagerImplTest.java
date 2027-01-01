@@ -3201,4 +3201,263 @@ public class UserVmManagerImplTest {
         Assert.assertEquals(Long.valueOf(500L), volume.getMinIops());
         Assert.assertEquals(Long.valueOf(2000L), volume.getMaxIops());
     }
+
+    private DeployVMCmd prepareDeployVmCmdWithDetails(Map<String, String> rawDetails) throws Exception {
+        DeployVMCmd deployVMCmd = Mockito.spy(new DeployVMCmd());
+        ReflectionTestUtils.setField(deployVMCmd, "zoneId", zoneId);
+        ReflectionTestUtils.setField(deployVMCmd, "templateId", templateId);
+        ReflectionTestUtils.setField(deployVMCmd, "serviceOfferingId", serviceOfferingId);
+        if (rawDetails != null) {
+            Map<String, Map<String, String>> wrapped = new HashMap<>();
+            wrapped.put("0", new HashMap<>(rawDetails));
+            ReflectionTestUtils.setField(deployVMCmd, "details", wrapped);
+        }
+        deployVMCmd._accountService = accountService;
+
+        Mockito.lenient().when(accountService.finalyzeAccountId(nullable(String.class), nullable(Long.class), nullable(Long.class), eq(true))).thenReturn(accountId);
+        Mockito.lenient().when(accountService.getActiveAccountById(accountId)).thenReturn(account);
+        Mockito.lenient().when(entityManager.findById(DataCenter.class, zoneId)).thenReturn(_dcMock);
+        Mockito.lenient().when(entityManager.findById(ServiceOffering.class, serviceOfferingId)).thenReturn(serviceOffering);
+        Mockito.lenient().when(serviceOffering.getState()).thenReturn(ServiceOffering.State.Active);
+        Mockito.lenient().when(entityManager.findById(VirtualMachineTemplate.class, templateId)).thenReturn(templateMock);
+        Mockito.lenient().when(templateMock.getTemplateType()).thenReturn(Storage.TemplateType.USER);
+        Mockito.lenient().when(templateMock.isDeployAsIs()).thenReturn(false);
+        Mockito.lenient().when(templateMock.getFormat()).thenReturn(Storage.ImageFormat.QCOW2);
+        Mockito.lenient().when(templateMock.getUserDataId()).thenReturn(null);
+
+        ServiceOfferingJoinVO svcOfferingMock = Mockito.mock(ServiceOfferingJoinVO.class);
+        Mockito.lenient().when(serviceOfferingJoinDao.findById(anyLong())).thenReturn(svcOfferingMock);
+        Mockito.lenient().when(_dcMock.isLocalStorageEnabled()).thenReturn(true);
+        Mockito.lenient().when(_dcMock.getNetworkType()).thenReturn(DataCenter.NetworkType.Basic);
+        Mockito.lenient().doReturn(userVmVoMock).when(userVmManagerImpl).createBasicSecurityGroupVirtualMachine(any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), nullable(Boolean.class), any(), any(), any(),
+                any(), any(), any(), any(), eq(true), any());
+        return deployVMCmd;
+    }
+
+    @Test
+    public void createVirtualMachineAcceptsCamelCaseRootIopsAndReadsDetailsOnce() throws Exception {
+        Map<String, String> input = new HashMap<>();
+        input.put("minIops", "100");
+        input.put("maxIops", "500");
+        DeployVMCmd cmd = prepareDeployVmCmdWithDetails(input);
+
+        UserVm result = userVmManagerImpl.createVirtualMachine(cmd);
+
+        assertEquals(userVmVoMock, result);
+        Mockito.verify(cmd, Mockito.times(1)).getDetails();
+        Mockito.verify(userVmManagerImpl).createBasicSecurityGroupVirtualMachine(any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), nullable(Boolean.class), any(), any(),
+                eq(input), any(), any(), any(), any(), eq(true), any());
+    }
+
+    @Test
+    public void createVirtualMachineAcceptsLowercaseRootIops() throws Exception {
+        Map<String, String> input = new HashMap<>();
+        input.put("miniops", "100");
+        input.put("maxiops", "500");
+        DeployVMCmd cmd = prepareDeployVmCmdWithDetails(input);
+
+        UserVm result = userVmManagerImpl.createVirtualMachine(cmd);
+
+        assertEquals(userVmVoMock, result);
+    }
+
+    @Test
+    public void createVirtualMachineAcceptsEqualDualCaseRootIops() throws Exception {
+        Map<String, String> input = new HashMap<>();
+        input.put("miniops", "100");
+        input.put("maxiops", "500");
+        input.put("minIops", "100");
+        input.put("maxIops", "500");
+        DeployVMCmd cmd = prepareDeployVmCmdWithDetails(input);
+
+        UserVm result = userVmManagerImpl.createVirtualMachine(cmd);
+
+        assertEquals(userVmVoMock, result);
+    }
+
+    @Test
+    public void createVirtualMachineAcceptsMixedCaseValidRootIops() throws Exception {
+        Map<String, String> input = new HashMap<>();
+        input.put("miniops", "100");
+        input.put("maxIops", "500");
+        DeployVMCmd cmd = prepareDeployVmCmdWithDetails(input);
+
+        UserVm result = userVmManagerImpl.createVirtualMachine(cmd);
+
+        assertEquals(userVmVoMock, result);
+    }
+
+    @Test
+    public void createVirtualMachineRejectsCamelCaseMinGreaterThanMaxIops() throws Exception {
+        Map<String, String> input = new HashMap<>();
+        input.put("minIops", "900");
+        input.put("maxIops", "300");
+        DeployVMCmd cmd = prepareDeployVmCmdWithDetails(input);
+
+        InvalidParameterValueException ex = assertThrows(InvalidParameterValueException.class,
+                () -> userVmManagerImpl.createVirtualMachine(cmd));
+        Assert.assertTrue(ex.getMessage().contains("less than or equal"));
+    }
+
+    @Test
+    public void createVirtualMachineRejectsCamelCaseMinIopsWithoutMaxIops() throws Exception {
+        Map<String, String> input = new HashMap<>();
+        input.put("minIops", "100");
+        DeployVMCmd cmd = prepareDeployVmCmdWithDetails(input);
+
+        InvalidParameterValueException ex = assertThrows(InvalidParameterValueException.class,
+                () -> userVmManagerImpl.createVirtualMachine(cmd));
+        Assert.assertTrue(ex.getMessage().contains("must both be specified"));
+    }
+
+    @Test
+    public void createVirtualMachineRejectsCamelCaseMaxIopsWithoutMinIops() throws Exception {
+        Map<String, String> input = new HashMap<>();
+        input.put("maxIops", "500");
+        DeployVMCmd cmd = prepareDeployVmCmdWithDetails(input);
+
+        InvalidParameterValueException ex = assertThrows(InvalidParameterValueException.class,
+                () -> userVmManagerImpl.createVirtualMachine(cmd));
+        Assert.assertTrue(ex.getMessage().contains("must both be specified"));
+    }
+
+    @Test
+    public void createVirtualMachineRejectsMalformedCamelCaseRootIops() throws Exception {
+        Map<String, String> input = new HashMap<>();
+        input.put("minIops", "abc");
+        input.put("maxIops", "300");
+        DeployVMCmd cmd = prepareDeployVmCmdWithDetails(input);
+
+        InvalidParameterValueException ex = assertThrows(InvalidParameterValueException.class,
+                () -> userVmManagerImpl.createVirtualMachine(cmd));
+        Assert.assertTrue(ex.getMessage().contains("whole number"));
+    }
+
+    @Test
+    public void createVirtualMachineRejectsBlankCamelCaseRootIops() throws Exception {
+        Map<String, String> input = new HashMap<>();
+        input.put("minIops", "");
+        input.put("maxIops", "300");
+        DeployVMCmd cmd = prepareDeployVmCmdWithDetails(input);
+
+        assertThrows(InvalidParameterValueException.class,
+                () -> userVmManagerImpl.createVirtualMachine(cmd));
+    }
+
+    @Test
+    public void createVirtualMachineRejectsOverflowCamelCaseRootIops() throws Exception {
+        Map<String, String> input = new HashMap<>();
+        input.put("minIops", "100");
+        input.put("maxIops", "99999999999999999999");
+        DeployVMCmd cmd = prepareDeployVmCmdWithDetails(input);
+
+        InvalidParameterValueException ex = assertThrows(InvalidParameterValueException.class,
+                () -> userVmManagerImpl.createVirtualMachine(cmd));
+        Assert.assertTrue(ex.getMessage().contains("whole number"));
+    }
+
+    @Test
+    public void createVirtualMachineRejectsConflictingDualCaseRootIops() throws Exception {
+        Map<String, String> input = new HashMap<>();
+        input.put("miniops", "100");
+        input.put("maxiops", "500");
+        input.put("minIops", "900");
+        input.put("maxIops", "300");
+        DeployVMCmd cmd = prepareDeployVmCmdWithDetails(input);
+
+        InvalidParameterValueException ex = assertThrows(InvalidParameterValueException.class,
+                () -> userVmManagerImpl.createVirtualMachine(cmd));
+        Assert.assertTrue(ex.getMessage().contains("Conflicting values"));
+    }
+
+    @Test
+    public void createVirtualMachineRejectsMixedCaseReversedRootIops() throws Exception {
+        Map<String, String> input = new HashMap<>();
+        input.put("miniops", "900");
+        input.put("maxIops", "300");
+        DeployVMCmd cmd = prepareDeployVmCmdWithDetails(input);
+
+        InvalidParameterValueException ex = assertThrows(InvalidParameterValueException.class,
+                () -> userVmManagerImpl.createVirtualMachine(cmd));
+        Assert.assertTrue(ex.getMessage().contains("less than or equal"));
+    }
+
+    @Test
+    public void createVirtualMachineValidatesDataDiskDoIopsIndependently() throws Exception {
+        Map<String, String> valid = new HashMap<>();
+        valid.put("minIops", "100");
+        valid.put("maxIops", "500");
+        valid.put("minIopsDo", "1");
+        valid.put("maxIopsDo", "5");
+        assertEquals(userVmVoMock, userVmManagerImpl.createVirtualMachine(prepareDeployVmCmdWithDetails(valid)));
+
+        Map<String, String> badDo = new HashMap<>();
+        badDo.put("minIops", "100");
+        badDo.put("maxIops", "500");
+        badDo.put("minIopsDo", "5");
+        badDo.put("maxIopsDo", "1");
+        DeployVMCmd badCmd = prepareDeployVmCmdWithDetails(badDo);
+        assertThrows(InvalidParameterValueException.class,
+                () -> userVmManagerImpl.createVirtualMachine(badCmd));
+    }
+
+    @Test
+    public void clearOverriddenRootDiskIopsDetailsRemovesOppositeCaseTemplateKeys() {
+        UserVmVO vm = new UserVmVO(1L, "i-1-1-VM", "vm", 1L, Hypervisor.HypervisorType.KVM, 1L, false, false, 1L, 1L, 1L, 1L, null, null, null, "vm");
+        vm.setDetail("miniops", "3");
+        vm.setDetail("maxiops", "5");
+        vm.setDetail("minIopsDo", "1");
+        vm.setDetail("maxIopsDo", "2");
+
+        Map<String, String> request = new HashMap<>();
+        request.put("minIops", "100");
+        request.put("maxIops", "500");
+
+        userVmManagerImpl.clearOverriddenRootDiskIopsDetails(vm, request);
+        for (Map.Entry<String, String> entry : request.entrySet()) {
+            vm.setDetail(entry.getKey(), entry.getValue());
+        }
+
+        Assert.assertNull(vm.getDetail("miniops"));
+        Assert.assertNull(vm.getDetail("maxiops"));
+        Assert.assertEquals("100", vm.getDetail("minIops"));
+        Assert.assertEquals("500", vm.getDetail("maxIops"));
+        Assert.assertEquals("1", vm.getDetail("minIopsDo"));
+        Assert.assertEquals("2", vm.getDetail("maxIopsDo"));
+    }
+
+    @Test
+    public void clearOverriddenRootDiskIopsDetailsPreservesInheritedTemplateKeysWhenNotOverridden() {
+        UserVmVO vm = new UserVmVO(1L, "i-1-1-VM", "vm", 1L, Hypervisor.HypervisorType.KVM, 1L, false, false, 1L, 1L, 1L, 1L, null, null, null, "vm");
+        vm.setDetail("miniops", "3");
+        vm.setDetail("maxiops", "5");
+
+        userVmManagerImpl.clearOverriddenRootDiskIopsDetails(vm, Collections.singletonMap("rootdisksize", "20"));
+
+        Assert.assertEquals("3", vm.getDetail("miniops"));
+        Assert.assertEquals("5", vm.getDetail("maxiops"));
+    }
+
+    @Test
+    public void clearOverriddenRootDiskIopsDetailsRemovesCamelCaseTemplateKeysWhenLowercaseRequested() {
+        UserVmVO vm = new UserVmVO(1L, "i-1-1-VM", "vm", 1L, Hypervisor.HypervisorType.KVM, 1L, false, false, 1L, 1L, 1L, 1L, null, null, null, "vm");
+        vm.setDetail("minIops", "3");
+        vm.setDetail("maxIops", "5");
+
+        Map<String, String> request = new HashMap<>();
+        request.put("miniops", "200");
+        request.put("maxiops", "600");
+
+        userVmManagerImpl.clearOverriddenRootDiskIopsDetails(vm, request);
+        for (Map.Entry<String, String> entry : request.entrySet()) {
+            vm.setDetail(entry.getKey(), entry.getValue());
+        }
+
+        Assert.assertNull(vm.getDetail("minIops"));
+        Assert.assertNull(vm.getDetail("maxIops"));
+        Assert.assertEquals("200", vm.getDetail("miniops"));
+        Assert.assertEquals("600", vm.getDetail("maxiops"));
+    }
 }

@@ -4702,6 +4702,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
         vm.setUserVmType(vmType);
         _vmDao.persist(vm);
+        clearOverriddenRootDiskIopsDetails(vm, customParameters);
         for (String key : customParameters.keySet()) {
             // BIOS was explicitly passed as the boot type, so honour it
             if (key.equalsIgnoreCase(ApiConstants.BootType.BIOS.toString())) {
@@ -6124,7 +6125,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         //Verify that all objects exist before passing them to the service
         Account owner = _accountService.getActiveAccountById(cmd.getEntityOwnerId());
 
-        verifyDetails(cmd.getDetails());
+        Map<String, String> customParameters = cmd.getDetails();
+        verifyDetails(customParameters, true);
 
         Long zoneId = cmd.getZoneId();
 
@@ -6149,8 +6151,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             throw new InvalidParameterValueException(String.format("Cannot override disk offering id %d since provided service offering is strictly mapped to its disk offering", overrideDiskOfferingId));
         }
 
-        if (!serviceOffering.isDynamic()) {
-            for(String detail: cmd.getDetails().keySet()) {
+        if (!serviceOffering.isDynamic() && customParameters != null) {
+            for(String detail: customParameters.keySet()) {
                 if(detail.equalsIgnoreCase(VmDetailConstants.CPU_NUMBER) || detail.equalsIgnoreCase(VmDetailConstants.CPU_SPEED) || detail.equalsIgnoreCase(VmDetailConstants.MEMORY)) {
                     throw new InvalidParameterValueException("cpuNumber or cpuSpeed or memory should not be specified for static service offering");
                 }
@@ -6179,7 +6181,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 throw new InvalidParameterValueException("Failed to deploy Virtual Machine as a service offering with root disk size specified cannot be used with a deploy as-is template");
             }
 
-            if (cmd.getDetails().get("rootdisksize") != null) {
+            if (customParameters != null && customParameters.get("rootdisksize") != null) {
                 throw new InvalidParameterValueException("Overriding root disk size isn't supported for VMs deployed from deploy as-is Templates");
             }
 
@@ -6254,7 +6256,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             } else {
                 vm = createBasicSecurityGroupVirtualMachine(zone, serviceOffering, template, getSecurityGroupIdList(cmd, zone, template, owner), owner, name, displayName, diskOfferingId,
                         size , group , cmd.getHypervisor(), cmd.getHttpMethod(), userData, userDataId, userDataDetails, sshKeyPairNames, cmd.getIpToNetworkMap(), addrs, displayVm , keyboard , cmd.getAffinityGroupIdList(),
-                        cmd.getDetails(), cmd.getCustomId(), cmd.getDhcpOptionsMap(),
+                        customParameters, cmd.getCustomId(), cmd.getDhcpOptionsMap(),
                         dataDiskTemplateToDiskOfferingMap, userVmOVFProperties, dynamicScalingEnabled, overrideDiskOfferingId);
             }
         } else {
@@ -6262,7 +6264,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                     cmd.getSecurityGroupIdList()))  {
                 vm = createAdvancedSecurityGroupVirtualMachine(zone, serviceOffering, template, networkIds, getSecurityGroupIdList(cmd, zone, template, owner), owner, name,
                         displayName, diskOfferingId, size, group, cmd.getHypervisor(), cmd.getHttpMethod(), userData, userDataId, userDataDetails, sshKeyPairNames, cmd.getIpToNetworkMap(), addrs, displayVm, keyboard,
-                        cmd.getAffinityGroupIdList(), cmd.getDetails(), cmd.getCustomId(), cmd.getDhcpOptionsMap(),
+                        cmd.getAffinityGroupIdList(), customParameters, cmd.getCustomId(), cmd.getDhcpOptionsMap(),
                         dataDiskTemplateToDiskOfferingMap, userVmOVFProperties, dynamicScalingEnabled, overrideDiskOfferingId, null);
 
             } else {
@@ -6270,7 +6272,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                     throw new InvalidParameterValueException("Can't create vm with security groups; security group feature is not enabled per zone");
                 }
                 vm = createAdvancedVirtualMachine(zone, serviceOffering, template, networkIds, owner, name, displayName, diskOfferingId, size, group,
-                        cmd.getHypervisor(), cmd.getHttpMethod(), userData, userDataId, userDataDetails, sshKeyPairNames, cmd.getIpToNetworkMap(), addrs, displayVm, keyboard, cmd.getAffinityGroupIdList(), cmd.getDetails(),
+                        cmd.getHypervisor(), cmd.getHttpMethod(), userData, userDataId, userDataDetails, sshKeyPairNames, cmd.getIpToNetworkMap(), addrs, displayVm, keyboard, cmd.getAffinityGroupIdList(), customParameters,
                         cmd.getCustomId(), cmd.getDhcpOptionsMap(), dataDiskTemplateToDiskOfferingMap, userVmOVFProperties, dynamicScalingEnabled, null, overrideDiskOfferingId);
                 if (cmd instanceof DeployVnfApplianceCmd) {
                     vnfTemplateManager.createIsolatedNetworkRulesForVnfAppliance(zone, template, owner, vm, (DeployVnfApplianceCmd) cmd);
@@ -6566,10 +6568,35 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     // this is an opportunity to verify that parameters that came in via the Details Map are OK
     // for example, minIops and maxIops should either both be specified or neither be specified and,
     // if specified, minIops should be <= maxIops
+    void clearOverriddenRootDiskIopsDetails(UserVmVO vm, Map<String, String> customParameters) {
+        if (vm == null || vm.details == null || customParameters == null) {
+            return;
+        }
+        if (customParameters.containsKey(MIN_IOPS) || customParameters.containsKey(VmDetailConstants.MIN_IOPS)) {
+            vm.details.remove(MIN_IOPS);
+            vm.details.remove(VmDetailConstants.MIN_IOPS);
+        }
+        if (customParameters.containsKey(MAX_IOPS) || customParameters.containsKey(VmDetailConstants.MAX_IOPS)) {
+            vm.details.remove(MAX_IOPS);
+            vm.details.remove(VmDetailConstants.MAX_IOPS);
+        }
+    }
+
     private void verifyDetails(Map<String,String> details) {
+        verifyDetails(details, false);
+    }
+
+    private void verifyDetails(Map<String, String> details, boolean includeCamelCaseRootIops) {
         if (details != null) {
-            String minIops = details.get(MIN_IOPS);
-            String maxIops = details.get(MAX_IOPS);
+            String minIops;
+            String maxIops;
+            if (includeCamelCaseRootIops) {
+                minIops = resolveRootDiskIopsDetail(details, MIN_IOPS, VmDetailConstants.MIN_IOPS);
+                maxIops = resolveRootDiskIopsDetail(details, MAX_IOPS, VmDetailConstants.MAX_IOPS);
+            } else {
+                minIops = details.get(MIN_IOPS);
+                maxIops = details.get(MAX_IOPS);
+            }
 
             verifyMinAndMaxIops(minIops, maxIops);
 
@@ -6588,6 +6615,16 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 }
             }
         }
+    }
+
+    private String resolveRootDiskIopsDetail(Map<String, String> details, String lowerKey, String camelKey) {
+        String lowerValue = details.get(lowerKey);
+        String camelValue = details.get(camelKey);
+        if (lowerValue != null && camelValue != null && !lowerValue.equals(camelValue)) {
+            throw new InvalidParameterValueException(
+                    String.format("Conflicting values specified for '%s' and '%s'.", lowerKey, camelKey));
+        }
+        return lowerValue != null ? lowerValue : camelValue;
     }
 
     private void verifyMinAndMaxIops(String minIops, String maxIops) {
