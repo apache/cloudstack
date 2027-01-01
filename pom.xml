@@ -89,7 +89,7 @@
         <cs.errorprone.version>2.24.1</cs.errorprone.version>
 
         <!-- Logging versions -->
-        <cs.log4j.version>2.19.0</cs.log4j.version>
+        <cs.log4j.version>2.26.1</cs.log4j.version>
         <cs.reload4j.version>1.2.25</cs.reload4j.version>
         <cs.log4j.extras.version>1.2.17</cs.log4j.extras.version>
 
@@ -137,7 +137,7 @@
         <cs.axiom.version>1.2.8</cs.axiom.version>
         <cs.axis2.version>1.6.4</cs.axis2.version>
         <cs.batik.version>1.14</cs.batik.version>
-        <cs.bcprov.version>1.83</cs.bcprov.version>
+        <cs.bcprov.version>1.85</cs.bcprov.version>
         <cs.cglib.version>3.3.0</cs.cglib.version>
         <cs.checkstyle-lib.version>8.18</cs.checkstyle-lib.version>
         <cs.cron-utils.version>9.2.0</cs.cron-utils.version>

@@ -72,7 +72,11 @@ public class DisableStaticNatCmd extends BaseAsyncCmd {
 
     @Override
     public long getEntityOwnerId() {
-        return _entityMgr.findById(IpAddress.class, ipAddressId).getAccountId();
+        IpAddress ip = _entityMgr.findById(IpAddress.class, ipAddressId);
+        if (ip == null) {
+            throw new InvalidParameterValueException("Unable to find ip address with id=" + ipAddressId);
+        }
+        return ip.getAccountId();
     }
 
     @Override
