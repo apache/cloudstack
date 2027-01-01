@@ -19,15 +19,16 @@
 
 package org.apache.cloudstack.storage.feign.client;
 
-import feign.QueryMap;
+import java.util.Map;
+
 import org.apache.cloudstack.storage.feign.model.Cluster;
 import org.apache.cloudstack.storage.feign.model.ClusterNode;
 import org.apache.cloudstack.storage.feign.model.response.OntapResponse;
+
 import feign.Headers;
 import feign.Param;
+import feign.QueryMap;
 import feign.RequestLine;
-
-import java.util.Map;
 
 public interface ClusterFeignClient {
 

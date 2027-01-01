@@ -42,6 +42,7 @@ import com.cloud.exception.VirtualMachineMigrationException;
 import com.cloud.user.Account;
 import com.cloud.uservm.UserVm;
 import com.cloud.vm.VirtualMachine;
+import com.cloud.vm.VmDetailConstants;
 
 
 @APICommand(name = "scaleVirtualMachine", description = "Scales the  Instance to a new service offering. This command also considers the volume size in the service offering or disk offering linked to the new service offering and apply all characteristics to the root volume.", responseObject = UserVmResponse.class, responseView = ResponseView.Restricted, entityType = {VirtualMachine.class},
@@ -97,8 +98,8 @@ public class ScaleVMCmd extends BaseAsyncCmd implements UserCmd {
 
         if (shrinkOk != null) customparameterMap.put(ApiConstants.SHRINK_OK, String.valueOf(isShrinkOk()));
         if (autoMigrate != null) customparameterMap.put(ApiConstants.AUTO_MIGRATE, String.valueOf(getAutoMigrate()));
-        if (getMinIops() != null) customparameterMap.put(ApiConstants.MIN_IOPS, String.valueOf(getMinIops()));
-        if (getMaxIops() != null) customparameterMap.put(ApiConstants.MAX_IOPS, String.valueOf(getMaxIops()));
+        if (getMinIops() != null) customparameterMap.put(VmDetailConstants.MIN_IOPS, String.valueOf(getMinIops()));
+        if (getMaxIops() != null) customparameterMap.put(VmDetailConstants.MAX_IOPS, String.valueOf(getMaxIops()));
 
         return customparameterMap;
     }
