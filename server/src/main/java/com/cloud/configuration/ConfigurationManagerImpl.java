@@ -27,8 +27,6 @@ import java.net.URISyntaxException;
 import java.net.URLDecoder;
 import java.sql.Date;
 import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -293,7 +291,6 @@ import com.cloud.user.dao.UserDao;
 import com.cloud.utils.NumbersUtil;
 import com.cloud.utils.Pair;
 import com.cloud.utils.UriUtils;
-import com.cloud.utils.component.ComponentContext;
 import com.cloud.utils.component.ManagerBase;
 import com.cloud.utils.crypt.DBEncryptionUtil;
 import com.cloud.utils.db.DB;
@@ -681,7 +678,6 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
     @Override
     public boolean start() {
         GenericDaoBase.setRefusingValuesTooLong(RefuseValuesTooLongForColumn::value);
-        warnAboutFieldsShorterThanColumns();
 
         // TODO : this may not be a good place to do integrity check here, we
         // put it here as we need _alertMgr to be properly
@@ -8222,30 +8218,6 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
     @Override
     public String getConfigComponentName() {
         return ConfigurationManagerImpl.class.getSimpleName();
-    }
-
-    /**
-     * Logs a warning for every VO String field whose {@link javax.persistence.Column#length()} is smaller than its column in the cloud database,
-     * because values longer than the field are cut short or refused even though the database could hold them.
-     */
-    protected void warnAboutFieldsShorterThanColumns() {
-        final Map<String, Long> columnSizes = new HashMap<>();
-        try (TransactionLegacy txn = TransactionLegacy.open(TransactionLegacy.CLOUD_DB);
-             PreparedStatement pstmt = txn.prepareStatement("SELECT table_name, column_name, character_maximum_length FROM information_schema.columns " +
-                     "WHERE table_schema = DATABASE() AND character_maximum_length IS NOT NULL");
-             ResultSet rs = pstmt.executeQuery()) {
-            while (rs.next()) {
-                columnSizes.put((rs.getString(1) + "." + rs.getString(2)).toLowerCase(), rs.getLong(3));
-            }
-        } catch (SQLException e) {
-            logger.warn("Unable to read the column sizes of the database, so VO field lengths are not checked.", e);
-            return;
-        }
-        for (final GenericDaoBase<?, ?> dao : ComponentContext.getComponentsOfType(GenericDaoBase.class).values()) {
-            for (final String field : dao.findFieldsShorterThanColumns(columnSizes)) {
-                logger.warn("Field shorter than its database column, longer values are cut or refused: {}", field);
-            }
-        }
     }
 
     @Override
