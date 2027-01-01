@@ -341,6 +341,9 @@ public class VnfTemplateManagerImpl extends ManagerBase implements VnfTemplateMa
                                                           UserVm vm, DeployVnfApplianceCmd cmd)
             throws InsufficientAddressCapacityException, ResourceAllocationException, ResourceUnavailableException {
 
+        if (!cmd.getVnfConfigureManagement()) {
+            return;
+        }
         Map<Network, String> networkAndIpMap = getManagementNetworkAndIp(template, vm);
         Set<Integer> ports = getOpenPortsForVnfAppliance(template);
         for (Map.Entry<Network, String> entry : networkAndIpMap.entrySet()) {
