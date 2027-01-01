@@ -570,3 +570,170 @@ class TestMetrics(cloudstackTestCase):
             return True
         except ValueError:
             return False
+
+
+class TestStatsCleanup(cloudstackTestCase):
+    """Tests which management server removes the expired rows of vm_stats and volume_stats
+
+    Every management server runs the cleaners once a minute, but only the longest-running
+    server in Up state may delete rows.
+    """
+
+    CLEANUP_INTERVAL = 60
+    CLEANUP_MARGIN = 15
+    STATS_TABLES = {
+        "vm_stats": ("vm_id", "vm_stats_data", "vm.stats.max.retention.time"),
+        "volume_stats": ("volume_id", "volume_stats_data", "vm.disk.stats.max.retention.time")
+    }
+    FAKE_MSID = 1
+
+    @classmethod
+    def setUpClass(cls):
+        cls.testClient = super(TestStatsCleanup, cls).getClsTestClient()
+        cls.apiclient = cls.testClient.getApiClient()
+        cls.dbclient = cls.testClient.getDbConnection()
+        cls._cleanup = []
+
+    @classmethod
+    def tearDownClass(cls):
+        super(TestStatsCleanup, cls).tearDownClass()
+
+    def setUp(self):
+        self.cleanup = []
+        self.addCleanup(self.remove_test_rows)
+        for _, _, retention_setting in self.STATS_TABLES.values():
+            if self.get_retention_minutes(retention_setting) <= 0:
+                self.skipTest("Stats cleanup is disabled by %s" % retention_setting)
+
+    def tearDown(self):
+        super(TestStatsCleanup, self).tearDown()
+
+    def get_retention_minutes(self, retention_setting):
+        return int(Configurations.list(self.apiclient, name=retention_setting)[0].value)
+
+    def remove_test_rows(self):
+        self.remove_older_server()
+        for table in self.STATS_TABLES:
+            self.dbclient.execute("DELETE FROM %s WHERE mgmt_server_id = %d" % (table, self.FAKE_MSID))
+
+    def add_expired_stats(self):
+        for table, (id_column, data_column, retention_setting) in self.STATS_TABLES.items():
+            age = self.get_retention_minutes(retention_setting) + 60
+            self.dbclient.execute(
+                "INSERT INTO %s (%s, mgmt_server_id, timestamp, %s) "
+                "VALUES (0, %d, UTC_TIMESTAMP() - INTERVAL %d MINUTE, '{}')"
+                % (table, id_column, data_column, self.FAKE_MSID, age))
+
+    def count_expired_stats(self):
+        """Returns the number of rows left from add_expired_stats, per table"""
+        return {
+            table: self.dbclient.execute(
+                "SELECT COUNT(*) FROM %s WHERE mgmt_server_id = %d" % (table, self.FAKE_MSID))[0][0]
+            for table in self.STATS_TABLES
+        }
+
+    def add_older_server(self):
+        """Registers an Up management server that started before all the real ones
+
+        The last update lies in the future, so that the real servers do not mark it Down.
+        """
+        self.dbclient.execute(
+            "INSERT INTO mshost (msid, runid, name, state, version, service_ip, service_port, last_update, uuid) "
+            "VALUES (%d, 1, 'stats-cleanup-test', 'Up', '0', '127.0.0.1', 1, "
+            "UTC_TIMESTAMP() + INTERVAL 10 MINUTE, UUID())" % self.FAKE_MSID)
+
+    def remove_older_server(self):
+        self.dbclient.execute(
+            "DELETE FROM mshost_peer WHERE peer_mshost IN (SELECT id FROM mshost WHERE msid = %d)" % self.FAKE_MSID)
+        self.dbclient.execute("DELETE FROM mshost WHERE msid = %d" % self.FAKE_MSID)
+
+    def list_up_servers(self):
+        """Returns (id, uuid) of the management servers in Up state, longest-running first"""
+        return self.dbclient.execute(
+            "SELECT id, uuid FROM mshost WHERE state = 'Up' AND runid > 0 AND removed IS NULL ORDER BY runid")
+
+    def wait_for_expired_stats_removal(self):
+        def is_removed():
+            return not any(self.count_expired_stats().values()), None
+
+        removed, _ = wait_until(5, (self.CLEANUP_INTERVAL + self.CLEANUP_MARGIN) // 5, is_removed)
+        self.assertTrue(removed, "Expired stats were not removed: %s" % self.count_expired_stats())
+
+    def wait_for_server_state(self, server_uuid, state):
+        def has_state():
+            servers = self.apiclient.listManagementServers(listManagementServers.listManagementServersCmd())
+            return any(server.id == server_uuid and server.state == state for server in servers), None
+
+        reached, _ = wait_until(2, 60, has_state)
+        self.assertTrue(reached, "Management server %s did not reach state %s" % (server_uuid, state))
+
+    def count_cleanup_statements(self):
+        """Returns the number of cleanup deletes the database has executed so far, per table"""
+        counts = {}
+        for table in self.STATS_TABLES:
+            rows = self.dbclient.execute(
+                "SELECT COALESCE(SUM(count_star), 0) FROM performance_schema.events_statements_summary_by_digest "
+                "WHERE schema_name = DATABASE() AND digest_text NOT LIKE 'PREPARE%' "
+                "AND digest_text LIKE '%DELETE FROM `" + table + "` WHERE%timestamp%'")
+            counts[table] = int(rows[0][0])
+        return counts
+
+    @attr(tags=["advanced", "advancedns", "smoke", "basic"], required_hardware="false")
+    def test_01_only_longest_running_server_cleans_up_stats(self):
+        """Expired stats stay while an older server is Up and are removed once it is gone"""
+        self.add_older_server()
+        time.sleep(5)
+        self.add_expired_stats()
+
+        time.sleep(self.CLEANUP_INTERVAL + self.CLEANUP_MARGIN)
+        self.assertEqual(
+            self.count_expired_stats(),
+            {table: 1 for table in self.STATS_TABLES},
+            "A management server that is not the longest-running one removed expired stats")
+
+        self.remove_older_server()
+        self.wait_for_expired_stats_removal()
+
+    @attr(tags=["advanced", "advancedns", "smoke", "basic"], required_hardware="false")
+    def test_02_stats_cleanup_runs_once_per_interval(self):
+        """Multiple management servers together run one cleanup per interval"""
+        if len(self.list_up_servers()) < 2:
+            self.skipTest("This test needs at least two management servers in Up state")
+        try:
+            before = self.count_cleanup_statements()
+        except Exception as e:
+            self.skipTest("The database user cannot read the statement statistics: %s" % e)
+
+        window = int(self.CLEANUP_INTERVAL * 2.5)
+        time.sleep(window)
+        after = self.count_cleanup_statements()
+
+        for table in self.STATS_TABLES:
+            executed = after[table] - before[table]
+            self.assertGreaterEqual(executed, 1, "No cleanup of %s in %d seconds" % (table, window))
+            self.assertLessEqual(
+                executed,
+                window // self.CLEANUP_INTERVAL + 1,
+                "%d cleanups of %s in %d seconds, more than one server runs them" % (executed, table, window))
+
+    @attr(tags=["advanced", "smoke"], required_hardware="false")
+    def test_03_stats_cleanup_moves_when_owner_enters_maintenance(self):
+        """Another management server takes over when the longest-running one enters maintenance"""
+        servers = self.list_up_servers()
+        if len(servers) < 2:
+            self.skipTest("This test needs at least two management servers in Up state")
+        owner_id, owner_uuid = servers[0]
+
+        cmd = prepareForMaintenance.prepareForMaintenanceCmd()
+        cmd.managementserverid = owner_uuid
+        self.apiclient.prepareForMaintenance(cmd)
+        try:
+            self.wait_for_server_state(owner_uuid, "Maintenance")
+            self.assertNotIn(owner_id, [server[0] for server in self.list_up_servers()])
+            self.add_expired_stats()
+            self.wait_for_expired_stats_removal()
+        finally:
+            cmd = cancelMaintenance.cancelMaintenanceCmd()
+            cmd.managementserverid = owner_uuid
+            self.apiclient.cancelMaintenance(cmd)
+            self.wait_for_server_state(owner_uuid, "Up")
