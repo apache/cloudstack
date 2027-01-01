@@ -135,3 +135,11 @@ repos:
         types: [yaml]
         files: \.ya?ml$
         exclude: ^.*k8s-.*\.ya?ml$
+  - repo: local
+    hooks:
+      - id: xenserver84-plugin-tests
+        name: run xenserver84 storage plugin unit tests
+        entry: python -m unittest discover -s plugins/hypervisors/xenserver/src/test/python
+        language: python
+        pass_filenames: false
+        files: ^scripts/vm/hypervisor/xenserver/xenserver84/(cloud-plugin-storage|vmopsSnapshot)$|^plugins/hypervisors/xenserver/src/test/python/
