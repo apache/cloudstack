@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 
 import org.apache.cloudstack.storage.NfsMountManager;
+import org.apache.cloudstack.storage.command.StorageSubSystemCommand;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.vm.UnmanagedInstanceTO;
@@ -60,8 +61,10 @@ import com.cloud.agent.api.MigrateVmToPoolCommand;
 import com.cloud.agent.api.to.DataStoreTO;
 import com.cloud.agent.api.to.NfsTO;
 import com.cloud.dc.ClusterDetailsDao;
+import com.cloud.host.Host;
 import com.cloud.host.HostVO;
 import com.cloud.host.dao.HostDao;
+import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.hypervisor.vmware.mo.DatacenterMO;
 import com.cloud.hypervisor.vmware.mo.DatastoreMO;
 import com.cloud.hypervisor.vmware.mo.HostMO;
@@ -71,6 +74,7 @@ import com.cloud.hypervisor.vmware.util.VmwareContext;
 import com.cloud.hypervisor.vmware.util.VmwareHelper;
 import com.cloud.storage.Storage;
 import com.cloud.storage.Storage.ProvisioningType;
+import com.cloud.storage.StorageManager;
 import com.cloud.storage.StoragePool;
 import com.cloud.storage.StoragePoolHostVO;
 import com.cloud.storage.Volume;
@@ -613,5 +617,34 @@ public class VMwareGuruTest {
         String templateDir = "f887b7b3-3d1f-4a7d-93e5-3147f58866c6";
         boolean result = vMwareGuru.removeVMTemplateOutOfBand(dataStore, templateDir);
         assertTrue(result);
+    }
+
+    private StorageSubSystemCommand delegateStorageCommand(Host.Type hostType, HypervisorType hypervisorType) {
+        HostVO host = Mockito.mock(HostVO.class);
+        when(host.getType()).thenReturn(hostType);
+        Mockito.lenient().when(host.getHypervisorType()).thenReturn(hypervisorType);
+        when(_hostDao.findById(1L)).thenReturn(host);
+        StorageSubSystemCommand command = Mockito.mock(StorageSubSystemCommand.class);
+
+        assertEquals(new Pair<>(false, 1L), vMwareGuru.getCommandHostDelegation(1L, command));
+        return command;
+    }
+
+    @Test
+    public void getCommandHostDelegationKeepsExecuteInSequenceForKvmHost() {
+        StorageSubSystemCommand command = delegateStorageCommand(Host.Type.Routing, HypervisorType.KVM);
+        Mockito.verify(command, Mockito.never()).setExecuteInSequence(anyBoolean());
+    }
+
+    @Test
+    public void getCommandHostDelegationSetsExecuteInSequenceForVmwareHost() {
+        StorageSubSystemCommand command = delegateStorageCommand(Host.Type.Routing, HypervisorType.VMware);
+        Mockito.verify(command).setExecuteInSequence(StorageManager.shouldExecuteInSequenceOnVmware());
+    }
+
+    @Test
+    public void getCommandHostDelegationSetsExecuteInSequenceForSecondaryStorageVm() {
+        StorageSubSystemCommand command = delegateStorageCommand(Host.Type.SecondaryStorageVM, HypervisorType.None);
+        Mockito.verify(command).setExecuteInSequence(StorageManager.shouldExecuteInSequenceOnVmware());
     }
 }
