@@ -17,6 +17,7 @@
 package org.apache.cloudstack.api.command.user.loadbalancer;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 
 import com.cloud.vm.VirtualMachine;
@@ -26,12 +27,14 @@ import org.apache.cloudstack.api.response.LoadBalancerRuleVmMapResponse;
 
 import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.ApiConstants;
+import org.apache.cloudstack.api.ApiConstants.VMDetails;
 import org.apache.cloudstack.api.BaseListCmd;
 import org.apache.cloudstack.api.Parameter;
 import org.apache.cloudstack.api.ResponseObject.ResponseView;
 import org.apache.cloudstack.api.response.FirewallRuleResponse;
 import org.apache.cloudstack.api.response.ListResponse;
 import org.apache.cloudstack.api.response.UserVmResponse;
+import org.apache.cloudstack.query.QueryService;
 
 import com.cloud.uservm.UserVm;
 import com.cloud.utils.Pair;
@@ -82,6 +85,25 @@ public class ListLoadBalancerRuleInstancesCmd extends BaseListCmd implements Use
         return isListLbVmip;
     }
 
+    /**
+     * Returns the VM details to include in the response. Follows {@link QueryService#ReturnVmStatsOnVmList}, like
+     * listVirtualMachines does when no details are given: all details by default, or all details except stats
+     * when the setting is false.
+     */
+    public EnumSet<VMDetails> getDetails() {
+        if (isReturnVmStatsOnVmList()) {
+            return EnumSet.of(VMDetails.all);
+        }
+        EnumSet<VMDetails> details = EnumSet.allOf(VMDetails.class);
+        details.remove(VMDetails.stats);
+        details.remove(VMDetails.all);
+        return details;
+    }
+
+    protected boolean isReturnVmStatsOnVmList() {
+        return Boolean.TRUE.equals(QueryService.ReturnVmStatsOnVmList.value());
+    }
+
     /////////////////////////////////////////////////////
     /////////////// API Implementation///////////////////
     /////////////////////////////////////////////////////
@@ -100,9 +122,11 @@ public class ListLoadBalancerRuleInstancesCmd extends BaseListCmd implements Use
         List<String> serviceStates  = vmServiceMap.second();
         logger.debug(String.format("A total of [%s] service states were obtained when listing the load balancer instances: [%s].", serviceStates.size(), serviceStates));
 
+        EnumSet<VMDetails> details = getDetails();
+
         if (!isListLbVmip()) {
             ListResponse<UserVmResponse> response = new ListResponse<>();
-            List<UserVmResponse> vmResponses = _responseGenerator.createUserVmResponse(ResponseView.Restricted, "loadbalancerruleinstance", result.toArray(new UserVm[0]));
+            List<UserVmResponse> vmResponses = _responseGenerator.createUserVmResponse(ResponseView.Restricted, "loadbalancerruleinstance", details, result.toArray(new UserVm[0]));
 
             for (int i = 0; i < result.size(); i++) {
                 vmResponses.get(i).setServiceState(serviceStates.get(i));
@@ -116,7 +140,7 @@ public class ListLoadBalancerRuleInstancesCmd extends BaseListCmd implements Use
 
         ListResponse<LoadBalancerRuleVmMapResponse> lbRes = new ListResponse<>();
 
-        List<UserVmResponse> vmResponses = _responseGenerator.createUserVmResponse(getResponseView(), "loadbalancerruleinstance", result.toArray(new UserVm[0]));
+        List<UserVmResponse> vmResponses = _responseGenerator.createUserVmResponse(getResponseView(), "loadbalancerruleinstance", details, result.toArray(new UserVm[0]));
         List<LoadBalancerRuleVmMapResponse> lbRuleVmMapList = new ArrayList<>();
 
         for (int i=0; i<result.size(); i++) {

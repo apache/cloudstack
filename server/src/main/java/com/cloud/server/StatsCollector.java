@@ -30,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -1335,16 +1336,21 @@ public class StatsCollector extends ManagerBase implements ComponentMethodInterc
      * @return the latest or the accumulation of the stats for the specified VM.
      */
     public VmStats getVmStats(long vmId, Boolean accumulate) {
-        List<VmStatsVO> vmStatsVOList = vmStatsDao.findByVmIdOrderByTimestampDesc(vmId);
+        boolean accumulateStats = accumulate != null ? accumulate.booleanValue() : BooleanUtils.toBoolean(vmStatsIncrementMetrics.value());
+
+        List<VmStatsVO> vmStatsVOList;
+        if (accumulateStats) {
+            vmStatsVOList = vmStatsDao.findByVmIdOrderByTimestampDesc(vmId);
+        } else {
+            VmStatsVO latestVmStats = vmStatsDao.findLatestByVmId(vmId);
+            vmStatsVOList = latestVmStats == null ? Collections.emptyList() : Collections.singletonList(latestVmStats);
+        }
 
         if (CollectionUtils.isEmpty(vmStatsVOList)) {
             return null;
         }
 
-        if (accumulate != null) {
-            return getLatestOrAccumulatedVmMetricsStats(vmStatsVOList, accumulate.booleanValue());
-        }
-        return getLatestOrAccumulatedVmMetricsStats(vmStatsVOList, BooleanUtils.toBoolean(vmStatsIncrementMetrics.value()));
+        return getLatestOrAccumulatedVmMetricsStats(vmStatsVOList, accumulateStats);
     }
 
     /**

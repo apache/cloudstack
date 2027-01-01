@@ -42,6 +42,13 @@ public interface VmStatsDao extends GenericDao<VmStatsVO, Long> {
     List<VmStatsVO> findByVmIdOrderByTimestampDesc(long vmId);
 
     /**
+     * Finds the most recent stats of a VM, reading a single row.
+     * @param vmId the VM ID.
+     * @return the stats with the newest timestamp for the specified VM, or {@code null} if there are none.
+     */
+    VmStatsVO findLatestByVmId(long vmId);
+
+    /**
      * Finds stats by VM ID and timestamp >= a given time.
      * @param vmId the specific VM.
      * @param time the specific time.
