@@ -305,15 +305,15 @@ public class DomainRouterJoinDaoImpl extends GenericDaoBase<DomainRouterJoinVO, 
     @Override
     public List<DomainRouterJoinVO> searchByIds(Long... vrIds) {
         // set detail batch query size
-        int DETAILS_BATCH_SIZE = ManagementServer.DetailBatchQuerySize.value();
+        int detailsBatchSize = ManagementServer.DetailBatchQuerySize.value();
         // query details by batches
         List<DomainRouterJoinVO> uvList = new ArrayList<DomainRouterJoinVO>();
         // query details by batches
         int curr_index = 0;
-        if (vrIds.length > DETAILS_BATCH_SIZE) {
-            while ((curr_index + DETAILS_BATCH_SIZE) <= vrIds.length) {
-                Long[] ids = new Long[DETAILS_BATCH_SIZE];
-                for (int k = 0, j = curr_index; j < curr_index + DETAILS_BATCH_SIZE; j++, k++) {
+        if (vrIds.length > detailsBatchSize) {
+            while ((curr_index + detailsBatchSize) <= vrIds.length) {
+                Long[] ids = new Long[detailsBatchSize];
+                for (int k = 0, j = curr_index; j < curr_index + detailsBatchSize; j++, k++) {
                     ids[k] = vrIds[j];
                 }
                 SearchCriteria<DomainRouterJoinVO> sc = vrSearch.create();
@@ -322,7 +322,7 @@ public class DomainRouterJoinDaoImpl extends GenericDaoBase<DomainRouterJoinVO, 
                 if (vms != null) {
                     uvList.addAll(vms);
                 }
-                curr_index += DETAILS_BATCH_SIZE;
+                curr_index += detailsBatchSize;
             }
         }
         if (curr_index < vrIds.length) {

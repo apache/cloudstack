@@ -2365,8 +2365,7 @@ public class ApiDBUtils {
     }
 
     public static String getDnsNameConfiguredForGslb() {
-        String providerDnsName = ManagementServer.CloudDnsName.value();
-        return providerDnsName;
+        return ManagementServer.CloudDnsName.value();
     }
 
     public static Map<String, String> getResourceDetails(long resourceId, ResourceObjectType resourceType) {

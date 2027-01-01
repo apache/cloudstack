@@ -5816,9 +5816,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             }
 
             if (nic.getTrafficType() == TrafficType.Management) {
-                String mgmt_cidr = ManagementServer.ManagementNetwork.value();
-                if (NetUtils.isValidIp4Cidr(mgmt_cidr)) {
-                    buf.append(" mgmtcidr=").append(mgmt_cidr);
+                String mgmtCidr = ManagementServer.ManagementNetwork.value();
+                if (NetUtils.isValidIp4Cidr(mgmtCidr)) {
+                    buf.append(" mgmtcidr=").append(mgmtCidr);
                 }
                 buf.append(" localgw=").append(dest.getPod().getGateway());
             }

@@ -266,15 +266,15 @@ public class DomainJoinDaoImpl extends GenericDaoBase<DomainJoinVO, Long> implem
     @Override
     public List<DomainJoinVO> searchByIds(Long... domainIds) {
         // set detail batch query size
-        int DETAILS_BATCH_SIZE = ManagementServer.DetailBatchQuerySize.value();
+        int detailsBatchSize = ManagementServer.DetailBatchQuerySize.value();
 
         List<DomainJoinVO> uvList = new ArrayList<>();
         // query details by batches
         int curr_index = 0;
-        if (domainIds.length > DETAILS_BATCH_SIZE) {
-            while ((curr_index + DETAILS_BATCH_SIZE) <= domainIds.length) {
-                Long[] ids = new Long[DETAILS_BATCH_SIZE];
-                for (int k = 0, j = curr_index; j < curr_index + DETAILS_BATCH_SIZE; j++, k++) {
+        if (domainIds.length > detailsBatchSize) {
+            while ((curr_index + detailsBatchSize) <= domainIds.length) {
+                Long[] ids = new Long[detailsBatchSize];
+                for (int k = 0, j = curr_index; j < curr_index + detailsBatchSize; j++, k++) {
                     ids[k] = domainIds[j];
                 }
                 SearchCriteria<DomainJoinVO> sc = domainSearch.create();
@@ -283,7 +283,7 @@ public class DomainJoinDaoImpl extends GenericDaoBase<DomainJoinVO, Long> implem
                 if (domains != null) {
                     uvList.addAll(domains);
                 }
-                curr_index += DETAILS_BATCH_SIZE;
+                curr_index += detailsBatchSize;
             }
         }
         if (curr_index < domainIds.length) {

@@ -21,6 +21,7 @@ import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.cloud.configuration.ConfigurationManagerImpl;
@@ -2677,7 +2678,7 @@ public class ManagementServerImplTest {
 
         spy.configure("management-server", new HashMap<>());
 
-        Mockito.verify(alertExecutor).scheduleAtFixedRate(any(Runnable.class), Mockito.eq(10L), Mockito.eq(10L), Mockito.eq(TimeUnit.SECONDS));
+        verify(alertExecutor).scheduleAtFixedRate(any(Runnable.class), Mockito.eq(10L), Mockito.eq(10L), Mockito.eq(TimeUnit.SECONDS));
         Assert.assertEquals(5, ReflectionTestUtils.getField(spy, "_alertPurgeDelay"));
     }
 

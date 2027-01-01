@@ -396,15 +396,15 @@ public class HostJoinDaoImpl extends GenericDaoBase<HostJoinVO, Long> implements
     @Override
     public List<HostJoinVO> searchByIds(Long... hostIds) {
         // set detail batch query size
-        int DETAILS_BATCH_SIZE = ManagementServer.DetailBatchQuerySize.value();
+        int detailsBatchSize = ManagementServer.DetailBatchQuerySize.value();
         // query details by batches
         List<HostJoinVO> uvList = new ArrayList<HostJoinVO>();
         // query details by batches
         int curr_index = 0;
-        if (hostIds.length > DETAILS_BATCH_SIZE) {
-            while ((curr_index + DETAILS_BATCH_SIZE) <= hostIds.length) {
-                Long[] ids = new Long[DETAILS_BATCH_SIZE];
-                for (int k = 0, j = curr_index; j < curr_index + DETAILS_BATCH_SIZE; j++, k++) {
+        if (hostIds.length > detailsBatchSize) {
+            while ((curr_index + detailsBatchSize) <= hostIds.length) {
+                Long[] ids = new Long[detailsBatchSize];
+                for (int k = 0, j = curr_index; j < curr_index + detailsBatchSize; j++, k++) {
                     ids[k] = hostIds[j];
                 }
                 SearchCriteria<HostJoinVO> sc = hostSearch.create();
@@ -413,7 +413,7 @@ public class HostJoinDaoImpl extends GenericDaoBase<HostJoinVO, Long> implements
                 if (vms != null) {
                     uvList.addAll(vms);
                 }
-                curr_index += DETAILS_BATCH_SIZE;
+                curr_index += detailsBatchSize;
             }
         }
         if (curr_index < hostIds.length) {

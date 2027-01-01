@@ -98,15 +98,15 @@ public class ResourceTagJoinDaoImpl extends GenericDaoBase<ResourceTagJoinVO, Lo
     @Override
     public List<ResourceTagJoinVO> searchByIds(Long... tagIds) {
         // set detail batch query size
-        int DETAILS_BATCH_SIZE = ManagementServer.DetailBatchQuerySize.value();
+        int detailsBatchSize = ManagementServer.DetailBatchQuerySize.value();
         // query details by batches
         List<ResourceTagJoinVO> uvList = new ArrayList<ResourceTagJoinVO>();
         // query details by batches
         int curr_index = 0;
-        if (tagIds.length > DETAILS_BATCH_SIZE) {
-            while ((curr_index + DETAILS_BATCH_SIZE) <= tagIds.length) {
-                Long[] ids = new Long[DETAILS_BATCH_SIZE];
-                for (int k = 0, j = curr_index; j < curr_index + DETAILS_BATCH_SIZE; j++, k++) {
+        if (tagIds.length > detailsBatchSize) {
+            while ((curr_index + detailsBatchSize) <= tagIds.length) {
+                Long[] ids = new Long[detailsBatchSize];
+                for (int k = 0, j = curr_index; j < curr_index + detailsBatchSize; j++, k++) {
                     ids[k] = tagIds[j];
                 }
                 SearchCriteria<ResourceTagJoinVO> sc = tagSearch.create();
@@ -115,7 +115,7 @@ public class ResourceTagJoinDaoImpl extends GenericDaoBase<ResourceTagJoinVO, Lo
                 if (vms != null) {
                     uvList.addAll(vms);
                 }
-                curr_index += DETAILS_BATCH_SIZE;
+                curr_index += detailsBatchSize;
             }
         }
         if (curr_index < tagIds.length) {

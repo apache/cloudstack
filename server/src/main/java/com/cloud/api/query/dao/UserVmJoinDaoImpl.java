@@ -807,15 +807,15 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
     @Override
     public List<UserVmJoinVO> searchByIds(Long... vmIds) {
         // set detail batch query size
-        int DETAILS_BATCH_SIZE = ManagementServer.DetailBatchQuerySize.value();
+        int detailsBatchSize = ManagementServer.DetailBatchQuerySize.value();
         // query details by batches
         List<UserVmJoinVO> uvList = new ArrayList<UserVmJoinVO>();
         // query details by batches
         int curr_index = 0;
-        if (vmIds.length > DETAILS_BATCH_SIZE) {
-            while ((curr_index + DETAILS_BATCH_SIZE) <= vmIds.length) {
-                Long[] ids = new Long[DETAILS_BATCH_SIZE];
-                for (int k = 0, j = curr_index; j < curr_index + DETAILS_BATCH_SIZE; j++, k++) {
+        if (vmIds.length > detailsBatchSize) {
+            while ((curr_index + detailsBatchSize) <= vmIds.length) {
+                Long[] ids = new Long[detailsBatchSize];
+                for (int k = 0, j = curr_index; j < curr_index + detailsBatchSize; j++, k++) {
                     ids[k] = vmIds[j];
                 }
                 SearchCriteria<UserVmJoinVO> sc = VmDetailSearch.create();
@@ -824,7 +824,7 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
                 if (vms != null) {
                     uvList.addAll(vms);
                 }
-                curr_index += DETAILS_BATCH_SIZE;
+                curr_index += detailsBatchSize;
             }
         }
         if (curr_index < vmIds.length) {

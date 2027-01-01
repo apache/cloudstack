@@ -227,15 +227,15 @@ public class SecurityGroupJoinDaoImpl extends GenericDaoBase<SecurityGroupJoinVO
     @Override
     public List<SecurityGroupJoinVO> searchByIds(Long... sgIds) {
         // set detail batch query size
-        int DETAILS_BATCH_SIZE = ManagementServer.DetailBatchQuerySize.value();
+        int detailsBatchSize = ManagementServer.DetailBatchQuerySize.value();
         // query details by batches
         List<SecurityGroupJoinVO> uvList = new ArrayList<SecurityGroupJoinVO>();
         // query details by batches
         int curr_index = 0;
-        if (sgIds.length > DETAILS_BATCH_SIZE) {
-            while ((curr_index + DETAILS_BATCH_SIZE) <= sgIds.length) {
-                Long[] ids = new Long[DETAILS_BATCH_SIZE];
-                for (int k = 0, j = curr_index; j < curr_index + DETAILS_BATCH_SIZE; j++, k++) {
+        if (sgIds.length > detailsBatchSize) {
+            while ((curr_index + detailsBatchSize) <= sgIds.length) {
+                Long[] ids = new Long[detailsBatchSize];
+                for (int k = 0, j = curr_index; j < curr_index + detailsBatchSize; j++, k++) {
                     ids[k] = sgIds[j];
                 }
                 SearchCriteria<SecurityGroupJoinVO> sc = sgSearch.create();
@@ -244,7 +244,7 @@ public class SecurityGroupJoinDaoImpl extends GenericDaoBase<SecurityGroupJoinVO
                 if (vms != null) {
                     uvList.addAll(vms);
                 }
-                curr_index += DETAILS_BATCH_SIZE;
+                curr_index += detailsBatchSize;
             }
         }
         if (curr_index < sgIds.length) {

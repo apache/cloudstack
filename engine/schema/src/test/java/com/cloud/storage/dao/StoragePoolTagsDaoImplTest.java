@@ -79,6 +79,7 @@ public class StoragePoolTagsDaoImplTest extends TestCase {
     }
 
     @After
+    @Override
     public void tearDown() {
         ConfigKey.init(null);
     }

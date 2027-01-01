@@ -1242,12 +1242,12 @@ public class ConsoleProxyManagerImpl extends ManagerBase implements ConsoleProxy
             }
 
             if (nic.getTrafficType() == TrafficType.Management) {
-                String mgmt_cidr = ManagementServer.ManagementNetwork.value();
-                if (NetUtils.isValidCidrList(mgmt_cidr)) {
-                    logger.debug("Management server cidr list is " + mgmt_cidr);
-                    buf.append(" mgmtcidr=").append(mgmt_cidr);
+                String mgmtCidr = ManagementServer.ManagementNetwork.value();
+                if (NetUtils.isValidCidrList(mgmtCidr)) {
+                    logger.debug("Management server cidr list is " + mgmtCidr);
+                    buf.append(" mgmtcidr=").append(mgmtCidr);
                 } else {
-                    logger.error("Invalid management cidr list: " + mgmt_cidr);
+                    logger.error("Invalid management cidr list: " + mgmtCidr);
                 }
                 buf.append(" localgw=").append(dest.getPod().getGateway());
             }
