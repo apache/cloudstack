@@ -129,6 +129,10 @@ public interface VolumeOrchestrationService {
 
     VolumeInfo createVolumeOnPrimaryStorage(VirtualMachine vm, VolumeInfo volume, HypervisorType rootDiskHyperType, StoragePool storagePool) throws NoTransitionException;
 
+    Storage.ImageFormat getSupportedImageFormatForCluster(HypervisorType hypervisorType);
+
+    Storage.ImageFormat getSupportedImageFormatForCluster(HypervisorType hypervisorType, Storage.StoragePoolType poolType);
+
     void release(VirtualMachineProfile profile);
 
     void release(long vmId, long hostId);

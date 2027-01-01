@@ -18,3 +18,16 @@
 --;
 -- Schema upgrade from 4.22.2.0 to 4.22.3.0
 --;
+
+--- Set the image format of volumes created on a specified storage pool that were left without one
+UPDATE `cloud`.`volumes` v
+JOIN `cloud`.`storage_pool` sp ON sp.id = v.pool_id
+LEFT JOIN `cloud`.`cluster` c ON c.id = sp.cluster_id
+SET v.format = CASE
+    WHEN sp.pool_type = 'RBD' THEN 'RAW'
+    WHEN COALESCE(c.hypervisor_type, sp.hypervisor) = 'XenServer' THEN 'VHD'
+    WHEN COALESCE(c.hypervisor_type, sp.hypervisor) = 'KVM' THEN 'QCOW2'
+    WHEN COALESCE(c.hypervisor_type, sp.hypervisor) = 'VMware' THEN 'OVA'
+END
+WHERE v.format IS NULL AND v.removed IS NULL AND v.state = 'Ready' AND v.volume_type = 'DATADISK'
+  AND (sp.pool_type = 'RBD' OR COALESCE(c.hypervisor_type, sp.hypervisor) IN ('XenServer', 'KVM', 'VMware'));

@@ -640,4 +640,19 @@ public class VolumeOrchestratorTest {
         Assert.assertEquals(1, result.second().size());
     }
 
+    @Test
+    public void testGetSupportedImageFormatForClusterUsesRawForRbdPool() {
+        Assert.assertEquals(Storage.ImageFormat.RAW, volumeOrchestrator.getSupportedImageFormatForCluster(Hypervisor.HypervisorType.KVM, Storage.StoragePoolType.RBD));
+        Assert.assertEquals(Storage.ImageFormat.RAW, volumeOrchestrator.getSupportedImageFormatForCluster(null, Storage.StoragePoolType.RBD));
+    }
+
+    @Test
+    public void testGetSupportedImageFormatForClusterUsesHypervisorFormatForOtherPools() {
+        Assert.assertEquals(Storage.ImageFormat.QCOW2, volumeOrchestrator.getSupportedImageFormatForCluster(Hypervisor.HypervisorType.KVM, Storage.StoragePoolType.NetworkFilesystem));
+        Assert.assertEquals(Storage.ImageFormat.QCOW2, volumeOrchestrator.getSupportedImageFormatForCluster(Hypervisor.HypervisorType.KVM, Storage.StoragePoolType.PowerFlex));
+        Assert.assertEquals(Storage.ImageFormat.VHD, volumeOrchestrator.getSupportedImageFormatForCluster(Hypervisor.HypervisorType.XenServer, Storage.StoragePoolType.PreSetup));
+        Assert.assertEquals(Storage.ImageFormat.OVA, volumeOrchestrator.getSupportedImageFormatForCluster(Hypervisor.HypervisorType.VMware, Storage.StoragePoolType.VMFS));
+        Assert.assertNull(volumeOrchestrator.getSupportedImageFormatForCluster(null, Storage.StoragePoolType.NetworkFilesystem));
+    }
+
 }
