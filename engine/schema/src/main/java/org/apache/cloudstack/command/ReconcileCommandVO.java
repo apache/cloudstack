@@ -67,13 +67,13 @@ public class ReconcileCommandVO implements InfrastructureEntity, InternalIdentit
     @Column(name = "command_name")
     private String commandName;
 
-    @Column(name = "command_info", length = 65535)
+    @Column(name = "command_info", length = 16777215)
     private String commandInfo;
 
     @Column(name = "answer_name")
     private String answerName;
 
-    @Column(name = "answer_info", length = 65535)
+    @Column(name = "answer_info", length = 16777215)
     private String answerInfo;
 
     @Column(name = GenericDao.CREATED_COLUMN)

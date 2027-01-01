@@ -59,7 +59,7 @@ public class DnsZoneVO implements DnsZone {
     @Column(name = "domain_id")
     private long domainId;
 
-    @Column(name = "description")
+    @Column(name = "description", length = 1024)
     private String description;
 
     @Column(name = "external_reference")

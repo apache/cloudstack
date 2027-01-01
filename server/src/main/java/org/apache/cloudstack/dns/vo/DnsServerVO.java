@@ -58,7 +58,7 @@ public class DnsServerVO implements DnsServer {
     @Column(name = "name")
     private String name;
 
-    @Column(name = "url")
+    @Column(name = "url", length = 1024)
     private String url;
 
     @Column(name = "port")
@@ -91,7 +91,7 @@ public class DnsServerVO implements DnsServer {
     @Column(name = "domain_id")
     private long domainId;
 
-    @Column(name = "name_servers")
+    @Column(name = "name_servers", length = 1024)
     private String nameServers;
 
     @Column(name = GenericDao.CREATED_COLUMN)

@@ -68,7 +68,7 @@ public class VmwareCbtMigrationDiskVO implements VmwareCbtMigrationDisk {
     @Column(name = "source_disk_device_key")
     private Integer sourceDiskDeviceKey;
 
-    @Column(name = "source_disk_path")
+    @Column(name = "source_disk_path", length = 1024)
     private String sourceDiskPath;
 
     @Column(name = "datastore_name")
@@ -77,7 +77,7 @@ public class VmwareCbtMigrationDiskVO implements VmwareCbtMigrationDisk {
     @Column(name = "capacity_bytes")
     private Long capacityBytes;
 
-    @Column(name = "target_path")
+    @Column(name = "target_path", length = 1024)
     private String targetPath;
 
     @Column(name = "target_format")

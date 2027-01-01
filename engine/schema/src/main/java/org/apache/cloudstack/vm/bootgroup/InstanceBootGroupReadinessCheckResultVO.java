@@ -57,7 +57,7 @@ public class InstanceBootGroupReadinessCheckResultVO {
     @Enumerated(EnumType.STRING)
     private InstanceBootGroupReadinessRule.Status status;
 
-    @Column(name = "message")
+    @Column(name = "message", length = 4096)
     private String message;
 
     @Column(name = "checked_on")
