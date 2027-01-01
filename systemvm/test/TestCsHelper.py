@@ -44,7 +44,7 @@ class TestCsHelper(unittest.TestCase):
     @mock.patch('cs.CsHelper.execute')
     def test_save_nftables_leaves_out_iptables_tables(self, mock_execute):
         tables = ["table ip filter", "table ip nat", "table ip mangle", "table ip6 filter", "table ip6 raw",
-                  "table bridge broute", "table ip6 ip6_firewall", "table ip ip4_firewall", "table inet cloudstack"]
+                  "table ip6 ip6_firewall", "table ip ip4_firewall", "table inet cloudstack"]
         mock_execute.side_effect = lambda command: tables if command == "nft list tables" else \
             ["%s {" % command.replace("nft list ", ""), "}"]
 

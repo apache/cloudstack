@@ -221,7 +221,7 @@ def write_lines(path, lines):
 
 
 IPTABLES_FAMILIES = ["ip", "ip6", "arp", "bridge"]
-IPTABLES_TABLES = ["filter", "nat", "mangle", "raw", "security", "broute"]
+IPTABLES_TABLES = ["filter", "nat", "mangle", "raw", "security"]
 
 
 def save_nftables(nftables_file):
