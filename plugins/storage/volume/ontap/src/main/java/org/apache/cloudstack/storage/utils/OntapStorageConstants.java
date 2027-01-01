@@ -64,6 +64,8 @@ public class OntapStorageConstants {
     // Query params
     public static final String NAME = "name";
     public static final String FIELDS = "fields";
+    /** ONTAP volume field: bytes consumed, {@code space.used}. */
+    public static final String SPACE_USED = "space.used";
     public static final String CLUSTER_NODE_ASUP_FIELDS = "model,is_all_flash_optimized,is_capacity_optimized,is_perf_optimized";
     public  static final String INITIATORS = "initiators";
     public static final String AGGREGATES = "aggregates";
@@ -109,7 +111,18 @@ public class OntapStorageConstants {
     public static final String LUN_DOT_NAME = "lun.name";
     public static final String IQN = "iqn";
     public static final String LUN_DOT_UUID = "lun.uuid";
+    /** Volume detail set on an offline migration destination while the strategy holds host access to it. */
+    public static final String MIGRATION_DESTINATION = "ontap.migration.destination";
     public static final String LUN_DOT_SERIAL_NUMBER = "lun.serial_number";
+    public static final String QOS_POLICY_UUID = "qosPolicyUuid";
+    public static final String IS_AFF = "isAFF";
+    public static final String MIN_IOPS_NOT_SUPPORTED_ON_FAS = "Minimum IOPS must be 0 for FAS. Only a Maximum IOPS limit is supported";
+    public static final String QOS_POLICY_NONE = "none";
+    public static final String QOS_POLICY_NAME_PREFIX = "cs_";
+    public static final String QOS_POLICY_NAME_TO = "to_";
+    public static final String QOS_POLICY_NAME_IOPS = "iops_";
+    public static final String UUID = "uuid";
+    public static final String QOS_POLICY_OBJECT_COUNT_FIELDS = "uuid,name,object_count";
     public static final String LOGICAL_UNIT_NUMBER = "logical_unit_number";
     public static final String IGROUP_DOT_NAME = "igroup.name";
     public static final String IGROUP_DOT_UUID = "igroup.uuid";
