@@ -1302,6 +1302,7 @@ public class NetworkOrchestratorTest extends TestCase {
         when(lockedOwner.getId()).thenReturn(2L);
         when(accountDao.acquireInLockTable(2L)).thenReturn(lockedOwner);
         testOrchestrator._accountDao = accountDao;
+        testOrchestrator._configMgr = mock(ConfigurationManager.class);
         testOrchestrator.networkOfferingServiceMapDao = mock(NetworkOfferingServiceMapDao.class);
         testOrchestrator._ntwkOfferingSrvcDao = mock(NetworkOfferingServiceMapDao.class);
         testOrchestrator.networkDetailsDao = mock(NetworkDetailsDao.class);
