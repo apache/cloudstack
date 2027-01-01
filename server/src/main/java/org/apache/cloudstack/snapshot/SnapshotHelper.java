@@ -104,6 +104,10 @@ public class SnapshotHelper {
      * @param snapInfo the snapshot info to delete.
      */
     public void expungeTemporarySnapshot(boolean kvmSnapshotOnlyInPrimaryStorage, SnapshotInfo snapInfo) {
+        if (snapInfo == null) {
+            logger.debug("Unable to expunge snapshot due to its info is null.");
+            return;
+        }
         long storeId = snapInfo.getDataStore().getId();
         long zoneId = dataStorageManager.getStoreZoneId(storeId, snapInfo.getDataStore().getRole());
 
@@ -114,14 +118,7 @@ public class SnapshotHelper {
 
         List<SnapshotJoinVO> snapshots = snapshotJoinDao.listBySnapshotIdAndZoneId(zoneId, snapInfo.getSnapshotId());
         if (snapshots.size() <= 1) {
-            if (snapInfo != null) {
-                logger.trace("Snapshot [{}] is not a temporary backup to create a volume from snapshot. Not expunging it.", snapInfo.getId());
-            }
-            return;
-        }
-
-        if (snapInfo == null) {
-            logger.warn("Unable to expunge snapshot due to its info is null.");
+            logger.trace("Snapshot [{}] is not a temporary backup to create a volume from snapshot. Not expunging it.", snapInfo.getId());
             return;
         }
 
@@ -148,6 +145,10 @@ public class SnapshotHelper {
 
         if (!DataStoreRole.Image.equals(snapInfo.getDataStore().getRole())) {
             SnapshotInfo imageStoreSnapInfo = snapshotFactory.getSnapshotWithRoleAndZone(snapInfo.getId(), DataStoreRole.Image, zoneId);
+            if (imageStoreSnapInfo == null) {
+                logger.debug("Snapshot [{}] has no image store copy in zone [{}]; nothing to expunge.", snapInfo.getSnapshotVO(), zoneId);
+                return;
+            }
             storeId = imageStoreSnapInfo.getDataStore().getId();
         }
         snapshotDataStoreDao.expungeReferenceBySnapshotIdAndDataStoreRole(snapInfo.getId(), storeId, DataStoreRole.Image);
@@ -224,6 +225,15 @@ public class SnapshotHelper {
         boolean isKvmSnapshotOnlyInPrimaryStorage = snapshots.stream().noneMatch(s -> s.getStoreRole().equals(DataStoreRole.Image));
 
         return snapshot.getHypervisorType() == Hypervisor.HypervisorType.KVM && dataStoreRole == DataStoreRole.Primary && isKvmSnapshotOnlyInPrimaryStorage;
+    }
+
+    /**
+     * Whether the copy found by the snapshot's own role replaces the copy found in the zone. A missing Image copy is
+     * backed up to secondary storage afterwards, while a missing Primary copy is in another zone, so the copy found in
+     * the zone is kept.
+     */
+    public static boolean isSnapshotCopyInRoleUsable(SnapshotInfo snapInfoInRole, DataStoreRole snapshotRole) {
+        return snapInfoInRole != null || DataStoreRole.Image.equals(snapshotRole);
     }
 
     public DataStoreRole getDataStoreRole(Snapshot snapshot) {
