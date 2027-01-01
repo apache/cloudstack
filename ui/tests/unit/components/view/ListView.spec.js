@@ -250,6 +250,26 @@ describe('Components > View > ListView.vue', () => {
     wrapper.unmount()
   })
 
+  it('cascades duplicate-key tie-breaking past lastChanged until keys are strictly ordered', async () => {
+    const { wrapper } = await mountListView({
+      items: [
+        { id: 'net-1', name: 'Net 1', sortkey: 10 },
+        { id: 'net-2', name: 'Net 2', sortkey: 10 },
+        { id: 'net-3', name: 'Net 3', sortkey: 10 },
+        { id: 'net-4', name: 'Net 4', sortkey: 20 }
+      ]
+    })
+    const previousItems = [...wrapper.props('items')]
+    const reordered = [previousItems[1], previousItems[0], previousItems[2], previousItems[3]]
+
+    const updates = wrapper.vm.computeOrderUpdates(reordered, previousItems)
+    expect(updates.map(({ item, sortKey }) => ({ id: item.id, sortKey }))).toEqual([
+      { id: 'net-1', sortKey: 11 },
+      { id: 'net-3', sortKey: 12 }
+    ])
+    wrapper.unmount()
+  })
+
   it('retries transient queryAsyncJobResult errors before failing', async () => {
     jest.useFakeTimers()
     let pollCountJobC = 0

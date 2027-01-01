@@ -1511,7 +1511,7 @@ export default {
       if (hasDuplicates) {
         const isDescending = originalSortKeys[0] > originalSortKeys[originalSortKeys.length - 1]
         const step = isDescending ? -1 : 1
-        for (let i = firstChanged; i <= lastChanged; i++) {
+        for (let i = firstChanged; i < data.length; i++) {
           if (i === 0) {
             continue
           }
@@ -1519,6 +1519,8 @@ export default {
           const curr = targetSortKeys[i]
           if ((step > 0 && curr <= prev) || (step < 0 && curr >= prev)) {
             targetSortKeys[i] = prev + step
+          } else if (i > lastChanged) {
+            break
           }
         }
       }
