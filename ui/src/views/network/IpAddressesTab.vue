@@ -151,12 +151,11 @@
             <a-select
               v-focus="true"
               style="width: 100%;"
-              v-model:value="acquireIp"
+              v-model:value="ipToAcquire"
               showSearch
-              optionFilterProp="label"
-              :filterOption="(input, option) => {
-                return option.label.toLowerCase().indexOf(input.toLowerCase()) >= 0
-              }" >
+              :loading="searchLoading"
+              :filter-option="false"
+              @search="onSearchIpTimed" >
               <a-select-option
                 v-for="ip in listPublicIpAddress"
                 :key="ip.ipaddress"
@@ -212,6 +211,7 @@ import Status from '@/components/widgets/Status'
 import TooltipButton from '@/components/widgets/TooltipButton'
 import BulkActionView from '@/components/view/BulkActionView'
 import eventBus from '@/config/eventBus'
+import debounce from 'lodash/debounce'
 
 export default {
   name: 'IpAddressesTab',
@@ -280,8 +280,10 @@ export default {
       ],
       showAcquireIp: false,
       acquireLoading: false,
-      acquireIp: null,
+      ipToAcquire: null,
       listPublicIpAddress: [],
+      searchLoading: false,
+      searchRequestId: 0,
       changeSourceNat: false
     }
   },
@@ -329,20 +331,48 @@ export default {
         this.fetchLoading = false
       })
     },
-    fetchListPublicIpAddress () {
-      return new Promise((resolve, reject) => {
+    fetchListPublicIpAddress (keyword) {
+      const listByState = (state) => {
         const params = {
           zoneid: this.resource.zoneid,
           domainid: this.resource.domainid,
           account: this.resource.account,
           forvirtualnetwork: true,
-          allocatedonly: false
+          allocatedonly: false,
+          state
         }
-        api('listPublicIpAddresses', params).then(json => {
-          const listPublicIps = json.listpublicipaddressesresponse.publicipaddress || []
-          resolve(listPublicIps)
-        }).catch(reject)
+        if (keyword) {
+          params.keyword = keyword
+        }
+        return api('listPublicIpAddresses', params).then(json => {
+          return json.listpublicipaddressesresponse.publicipaddress || []
+        })
+      }
+      return Promise.all([listByState('Free'), listByState('Reserved')]).then(results => {
+        return results.flat()
       })
+    },
+    async loadAcquirableIps (keyword) {
+      // Only the response of the latest request is applied, so slow older responses cannot overwrite newer ones
+      const requestId = ++this.searchRequestId
+      this.searchLoading = true
+      try {
+        const ips = await this.fetchListPublicIpAddress(keyword)
+        if (requestId !== this.searchRequestId) return false
+        this.listPublicIpAddress = ips
+          .map(item => ({ ipaddress: item.ipaddress, state: item.state }))
+          .sort((a, b) => a.ipaddress < b.ipaddress ? -1 : (a.ipaddress > b.ipaddress ? 1 : 0))
+        return true
+      } catch (e) {
+        if (requestId === this.searchRequestId) {
+          this.$notifyError(e)
+        }
+        return false
+      } finally {
+        if (requestId === this.searchRequestId) {
+          this.searchLoading = false
+        }
+      }
     },
     handleTierSelect (tier) {
       this.vpcTier = tier
@@ -433,7 +463,7 @@ export default {
       } else {
         params.networkid = this.resource.id
       }
-      params.ipaddress = this.acquireIp
+      params.ipaddress = this.ipToAcquire
       this.acquireLoading = true
 
       api('associateIpAddress', params).then(response => {
@@ -538,30 +568,26 @@ export default {
       this.showAcquireIp = true
       this.acquireLoading = true
       this.listPublicIpAddress = []
+      this.ipToAcquire = null
 
-      try {
-        const listPublicIpAddress = await this.fetchListPublicIpAddress()
-        listPublicIpAddress.forEach(item => {
-          if (item.state === 'Free' || item.state === 'Reserved') {
-            this.listPublicIpAddress.push({
-              ipaddress: item.ipaddress,
-              state: item.state
-            })
-          }
-        })
-        this.listPublicIpAddress.sort(function (a, b) {
-          if (a.ipaddress < b.ipaddress) { return -1 }
-          if (a.ipaddress > b.ipaddress) { return 1 }
-          return 0
-        })
-        this.acquireIp = this.listPublicIpAddress && this.listPublicIpAddress.length > 0 ? this.listPublicIpAddress[0].ipaddress : null
-        this.acquireLoading = false
-      } catch (e) {
-        this.acquireLoading = false
-        this.$notifyError(e)
+      const loaded = await this.loadAcquirableIps()
+      if (loaded && this.listPublicIpAddress.length > 0) {
+        this.ipToAcquire = this.listPublicIpAddress[0].ipaddress
       }
+      this.acquireLoading = false
+    },
+    onSearchIpTimed (value) {
+      if (!this.debouncedSearchIp) {
+        this.debouncedSearchIp = debounce(keyword => this.loadAcquirableIps(keyword), 500)
+      }
+      this.debouncedSearchIp(value)
     },
     onCloseModal () {
+      if (this.debouncedSearchIp) {
+        this.debouncedSearchIp.cancel()
+      }
+      this.searchRequestId++
+      this.searchLoading = false
       this.showAcquireIp = false
     },
     closeModal () {

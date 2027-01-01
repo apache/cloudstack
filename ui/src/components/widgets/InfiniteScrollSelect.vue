@@ -45,6 +45,7 @@
   - showIcon (Boolean, optional): Whether to show icon for the options. Default is true
   - defaultIcon (String, optional): Icon to be shown when there is no resource icon for the option. Default is 'cloud-outlined'
   - selectFirstOption (Boolean, optional): Whether to automatically select the first option when options are loaded. Default is false
+  - placeholder (String, optional): Placeholder shown when no value is selected. Default is 'Select'
 
   Events:
   - @change-option-value (Function): Emits the selected option value(s) when value(s) changes. Do not use @change as it will give warnings and may not work
@@ -61,7 +62,7 @@
     :loading="loading"
     show-search
     :allowClear="allowClear"
-    placeholder="Select"
+    :placeholder="placeholder"
     @search="onSearchTimed"
     @popupScroll="onScroll"
     @change="onChange"
@@ -146,6 +147,10 @@ export default {
     selectFirstOption: {
       type: Boolean,
       default: false
+    },
+    placeholder: {
+      type: String,
+      default: 'Select'
     }
   },
   data () {

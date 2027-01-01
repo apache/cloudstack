@@ -291,13 +291,20 @@
               </a-col>
             </a-row>
           </div>
-          <a-form-item v-if="selectedNetworkOfferingSupportsSourceNat" name="sourcenatipaddress" ref="sourcenatipaddress">
+          <a-form-item v-if="selectedZone.id && selectedNetworkOfferingSupportsSourceNat" name="sourcenatipaddress" ref="sourcenatipaddress">
             <template #label>
               <tooltip-label :title="$t('label.routerip')" :tooltip="apiParams.sourcenatipaddress?.description"/>
             </template>
-            <a-input
+            <infinite-scroll-select
               v-model:value="form.sourcenatipaddress"
-              :placeholder="apiParams.sourcenatipaddress?.description"/>
+              api="listPublicIpAddresses"
+              :apiParams="publicIpApiParams"
+              resourceType="publicipaddress"
+              optionValueKey="ipaddress"
+              optionLabelKey="ipaddress"
+              :showIcon="false"
+              :allowClear="true"
+              :placeholder="apiParams.sourcenatipaddress?.description" />
           </a-form-item>
           <div :span="24" class="action-button">
             <a-button
@@ -327,12 +334,14 @@ import { isAdmin, isAdminOrDomainAdmin } from '@/role'
 import { mixinForm } from '@/utils/mixin'
 import ResourceIcon from '@/components/view/ResourceIcon'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
+import InfiniteScrollSelect from '@/components/widgets/InfiniteScrollSelect'
 import OwnershipSelection from '@/views/compute/wizard/OwnershipSelection.vue'
 
 export default {
   name: 'CreateIsolatedNetworkForm',
   mixins: [mixinForm],
   components: {
+    InfiniteScrollSelect,
     TooltipLabel,
     ResourceIcon,
     OwnershipSelection
@@ -402,6 +411,13 @@ export default {
       }
       return false
     },
+    publicIpApiParams () {
+      return {
+        zoneid: this.selectedZone.id,
+        forvirtualnetwork: true,
+        allocatedonly: false
+      }
+    },
     selectedNetworkOfferingSupportsSourceNat () {
       if (this.selectedNetworkOffering) {
         const services = this.selectedNetworkOffering?.service || []
@@ -470,6 +486,7 @@ export default {
     },
     handleZoneChange (zone) {
       this.selectedZone = zone
+      this.form.sourcenatipaddress = undefined
       this.setMTU = zone?.allowuserspecifyvrmtu || false
       this.privateMtuMax = zone?.routerprivateinterfacemaxmtu || 1500
       this.publicMtuMax = zone?.routerpublicinterfacemaxmtu || 1500
