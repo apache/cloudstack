@@ -1455,13 +1455,26 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
                     _snapshotDataStoreDao.updateVolumeIds(vol.getId(), result.getVolume().getId());
                 }
             }
-            return result.getVolume();
+
+            Volume migratedVolume = result.getVolume();
+            grantAccessToVolume(migratedVolume, volume.getInstanceId(), dataStoreTarget);
+            return migratedVolume;
         } catch (InterruptedException | ExecutionException e) {
             String msg = String.format("Volume [%s] migration failed due to [%s].", volumeToString, e.getMessage());
             logger.error(msg);
             logger.debug("Exception: ", e);
             throw new CloudRuntimeException(msg, e);
         }
+    }
+
+    protected void grantAccessToVolume(Volume volume, Long vmId, DataStore destStore) {
+        VMInstanceVO vm = vmId == null ? null : vmInstanceDao.findById(vmId);
+        if (vm == null || vm.getHostId() == null) {
+            return;
+        }
+
+        grantVolumeAccessToHostIfNeeded((PrimaryDataStore) destStore, volume.getId(), _hostDao.findById(vm.getHostId()),
+                getReflectOnlySelectedFields(volume));
     }
 
     @Override

@@ -154,6 +154,7 @@ import com.cloud.utils.Pair;
 import com.cloud.utils.db.DB;
 import com.cloud.utils.db.GlobalLock;
 import com.cloud.utils.exception.CloudRuntimeException;
+import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
 
 @Component
@@ -2026,7 +2027,7 @@ public class VolumeServiceImpl implements VolumeService {
         destroyVolume(sourceVolumeId);
 
         try {
-            if (sourceVolume.getStoragePoolType() == StoragePoolType.PowerFlex) {
+            if (isSameVolumeOnStorage(sourceVolume, destinationVolume)) {
                 logger.info("Source volume {} can be removed.", sourceVolumeVo);
                 sourceVolume.processEvent(Event.ExpungeRequested);
                 sourceVolume.processEvent(Event.OperationSucceeded);
@@ -2039,6 +2040,32 @@ public class VolumeServiceImpl implements VolumeService {
             logger.error("Failed to clean up {} on storage [{}].", sourceVolumeVo, sourceVolume.getDataStore(), e);
             return false;
         }
+    }
+
+    /**
+     * If the migration is on Powerflex/ScaleIO, the storage keeps its volume id,
+     * so the same id on both sides means there is a single volume on the storage.
+     * @return if above is the case true, otherwise false
+     */
+    protected boolean isSameVolumeOnStorage(VolumeInfo sourceVolume, VolumeInfo destinationVolume) {
+        if (sourceVolume.getStoragePoolType() != StoragePoolType.PowerFlex || destinationVolume.getStoragePoolType() != StoragePoolType.PowerFlex) {
+            return false;
+        }
+
+        String sourceVolumeIdOnStorage = getVolumeIdOnStorage(volDao.findById(sourceVolume.getId()));
+        String destinationVolumeIdOnStorage = getVolumeIdOnStorage(volDao.findById(destinationVolume.getId()));
+
+        return StringUtils.isAnyEmpty(sourceVolumeIdOnStorage, destinationVolumeIdOnStorage)
+                || sourceVolumeIdOnStorage.equals(destinationVolumeIdOnStorage);
+    }
+
+    private String getVolumeIdOnStorage(VolumeVO volume) {
+        String path = volume == null ? null : volume.getPath();
+        if (path == null || !path.contains(":")) {
+            return path;
+        }
+
+        return path.substring(0, path.indexOf(':'));
     }
 
     protected void expungeSourceVolumeAfterMigration(VolumeVO sourceVolumeVo, boolean retryExpungeVolumeAsync) throws
@@ -2074,19 +2101,30 @@ public class VolumeServiceImpl implements VolumeService {
         final VolumeInfo destVolume;
         final Host host;
         final AsyncCallFuture<VolumeApiResult> future;
+        final boolean srcPoolLinkedForCopy;
+        final boolean destPoolLinkedForCopy;
 
-        public CopyManagedVolumeContext(AsyncCompletionCallback<T> callback, AsyncCallFuture<VolumeApiResult> future, VolumeInfo srcVolume, VolumeInfo destVolume, Host host) {
+        public CopyManagedVolumeContext(AsyncCompletionCallback<T> callback, AsyncCallFuture<VolumeApiResult> future, VolumeInfo srcVolume, VolumeInfo destVolume, Host host,
+                boolean srcPoolLinkedForCopy, boolean destPoolLinkedForCopy) {
             super(callback);
             this.srcVolume = srcVolume;
             this.destVolume = destVolume;
             this.host = host;
             this.future = future;
+            this.srcPoolLinkedForCopy = srcPoolLinkedForCopy;
+            this.destPoolLinkedForCopy = destPoolLinkedForCopy;
         }
     }
 
     private AsyncCallFuture<VolumeApiResult> copyManagedVolume(VolumeInfo srcVolume, DataStore destStore) {
         AsyncCallFuture<VolumeApiResult> future = new AsyncCallFuture<>();
         VolumeApiResult res = new VolumeApiResult(srcVolume);
+        Host hostWithPoolsAccess = null;
+        VolumeInfo destVolume = null;
+        boolean srcVolumeAccessGranted = false;
+        boolean destVolumeAccessGranted = false;
+        boolean srcPoolLinkedForCopy = false;
+        boolean destPoolLinkedForCopy = false;
         try {
             if (!snapshotMgr.canOperateOnVolume(srcVolume)) {
                 logger.debug("There are snapshots creating for this volume, can not move this volume");
@@ -2106,7 +2144,7 @@ public class VolumeServiceImpl implements VolumeService {
             poolIds.add(srcVolume.getPoolId());
             poolIds.add(destStore.getId());
 
-            Host hostWithPoolsAccess = _storageMgr.findUpAndEnabledHostWithAccessToStoragePools(poolIds);
+            hostWithPoolsAccess = _storageMgr.findUpAndEnabledHostWithAccessToStoragePools(poolIds);
             if (hostWithPoolsAccess == null) {
                 logger.debug("No host(s) available with pool access, can not move this volume");
                 res.setResult("No host(s) available with pool access, can not move this volume");
@@ -2115,7 +2153,7 @@ public class VolumeServiceImpl implements VolumeService {
             }
 
             VolumeVO destVol = duplicateVolumeOnAnotherStorage(srcVolume, (StoragePool)destStore);
-            VolumeInfo destVolume = volFactory.getVolume(destVol.getId(), destStore);
+            destVolume = volFactory.getVolume(destVol.getId(), destStore);
 
             // Create a volume on managed storage.
             AsyncCallFuture<VolumeApiResult> createVolumeFuture = createVolumeAsync(destVolume, destStore);
@@ -2143,7 +2181,10 @@ public class VolumeServiceImpl implements VolumeService {
                 srcPrimaryDataStoreDetails.put(PrimaryDataStore.VOLUME_SIZE, String.valueOf(srcVolume.getSize()));
                 srcPrimaryDataStoreDetails.put(StorageManager.STORAGE_POOL_DISK_WAIT.toString(), String.valueOf(StorageManager.STORAGE_POOL_DISK_WAIT.valueIn(srcPrimaryDataStore.getId())));
                 srcPrimaryDataStore.setDetails(srcPrimaryDataStoreDetails);
+                boolean srcPoolWasLinked = isHostConnectedToStoragePool(hostWithPoolsAccess.getId(), srcPrimaryDataStore.getId());
                 grantAccess(srcVolume, hostWithPoolsAccess, srcVolume.getDataStore());
+                srcVolumeAccessGranted = true;
+                srcPoolLinkedForCopy = !srcPoolWasLinked;
             }
 
             PrimaryDataStore destPrimaryDataStore = (PrimaryDataStore) destStore;
@@ -2157,26 +2198,115 @@ public class VolumeServiceImpl implements VolumeService {
             destPrimaryDataStoreDetails.put(StorageManager.STORAGE_POOL_DISK_WAIT.toString(), String.valueOf(StorageManager.STORAGE_POOL_DISK_WAIT.valueIn(destPrimaryDataStore.getId())));
             destPrimaryDataStore.setDetails(destPrimaryDataStoreDetails);
 
+            boolean destPoolWasLinked = isHostConnectedToStoragePool(hostWithPoolsAccess.getId(), destPrimaryDataStore.getId());
             grantAccess(destVolume, hostWithPoolsAccess, destStore);
+            destVolumeAccessGranted = true;
+            destPoolLinkedForCopy = !destPoolWasLinked;
 
             destVolume.processEvent(Event.CreateRequested);
             srcVolume.processEvent(Event.MigrationRequested);
 
-            CopyManagedVolumeContext<VolumeApiResult> context = new CopyManagedVolumeContext<>(null, future, srcVolume, destVolume, hostWithPoolsAccess);
+            CopyManagedVolumeContext<VolumeApiResult> context = new CopyManagedVolumeContext<>(null, future, srcVolume, destVolume, hostWithPoolsAccess,
+                    srcPoolLinkedForCopy, destPoolLinkedForCopy);
             AsyncCallbackDispatcher<VolumeServiceImpl, CopyCommandResult> caller = AsyncCallbackDispatcher.create(this);
             caller.setCallback(caller.getTarget().copyManagedVolumeCallBack(null, null)).setContext(context);
 
             motionSrv.copyAsync(srcVolume, destVolume, hostWithPoolsAccess, caller);
         } catch (Exception e) {
-            logger.error("Copy to managed volume failed due to: " + e);
-            if(logger.isDebugEnabled()) {
+            logger.error("Copy to managed volume failed due to: {}", String.valueOf(e));
+            if (logger.isDebugEnabled()) {
                 logger.debug("Copy to managed volume failed.", e);
             }
+            revokeAccessOnFailedManagedVolumeCopy(srcVolume, destVolume, hostWithPoolsAccess, srcVolumeAccessGranted, destVolumeAccessGranted);
+            disconnectHostFromStoragePoolsLinkedForCopy(hostWithPoolsAccess, srcVolume, destVolume, srcPoolLinkedForCopy, destPoolLinkedForCopy);
             res.setResult(e.toString());
             future.complete(res);
         }
 
         return future;
+    }
+
+    /**
+     * The copy borrows a host that can reach both pools, and granting the access links that host to the pools it was not linked to
+     * before. Drop those links again once no volume of the pool is left on the host, so the copy does not make the host a permanent
+     * member of a pool it only borrowed.
+     */
+    protected void disconnectHostFromStoragePoolsLinkedForCopy(Host host, VolumeInfo srcVolume, VolumeInfo destVolume,
+      boolean srcPoolLinkedForCopy, boolean destPoolLinkedForCopy) {
+        if (host == null) {
+            return;
+        }
+
+        if (srcPoolLinkedForCopy && srcVolume != null) {
+            disconnectHostFromStoragePoolLinkedForCopy(host, srcVolume.getDataStore());
+        }
+
+        if (destPoolLinkedForCopy && destVolume != null) {
+            disconnectHostFromStoragePoolLinkedForCopy(host, destVolume.getDataStore());
+        }
+    }
+
+    private void disconnectHostFromStoragePoolLinkedForCopy(Host host, DataStore dataStore) {
+        if (!(dataStore instanceof StoragePool)) {
+            return;
+        }
+
+        StoragePool pool = (StoragePool) dataStore;
+        if (!isHostConnectedToStoragePool(host.getId(), pool.getId())) {
+            return;
+        }
+
+        if (hasVolumeOfStoragePoolOnHost(pool.getId(), host.getId())) {
+            logger.debug("Keeping host {} linked to storage pool {}, it still has volumes of the pool", host, pool);
+            return;
+        }
+
+        try {
+            _storageMgr.disconnectHostFromSharedPool(host, pool);
+        } catch (Exception e) {
+            logger.warn("Failed to disconnect host {} from storage pool {} after the volume copy", host, pool, e);
+        }
+    }
+
+    protected boolean isHostConnectedToStoragePool(long hostId, long poolId) {
+        return _storageMgr.findStoragePoolsConnectedToHost(hostId).stream().anyMatch(poolHost -> poolHost.getPoolId() == poolId);
+    }
+
+    protected boolean hasVolumeOfStoragePoolOnHost(long poolId, long hostId) {
+        for (VolumeVO volume : volDao.findByPoolIdAndState(poolId, Volume.State.Ready)) {
+            if (volume.getInstanceId() == null) {
+                continue;
+            }
+
+            VMInstanceVO vm = vmDao.findById(volume.getInstanceId());
+            if (vm != null && vm.getHostId() != null && vm.getHostId() == hostId) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void revokeAccessOnFailedManagedVolumeCopy(VolumeInfo srcVolume, VolumeInfo destVolume, Host host, boolean srcVolumeAccessGranted, boolean destVolumeAccessGranted) {
+        if (host == null) {
+            return;
+        }
+
+        if (srcVolumeAccessGranted) {
+            try {
+                revokeAccess(srcVolume, host, srcVolume.getDataStore());
+            }  catch (Exception e) {
+                logger.warn("Failed to revoke access to volume {} on host {} after a failed managed volume copy", srcVolume, host, e);
+            }
+        }
+
+        if (destVolumeAccessGranted) {
+            try {
+                revokeAccess(destVolume, host, destVolume.getDataStore());
+            } catch (Exception e) {
+                logger.warn("Failed to revoke access to volume {} on host {} after a failed managed volume copy", destVolume, host, e);
+            }
+        }
     }
 
     protected Void copyManagedVolumeCallBack(AsyncCallbackDispatcher<VolumeServiceImpl, CopyCommandResult> callback, CopyManagedVolumeContext<VolumeApiResult> context) {
@@ -2192,6 +2322,8 @@ public class VolumeServiceImpl implements VolumeService {
                 revokeAccess(srcVolume, host, srcVolume.getDataStore());
             }
             revokeAccess(destVolume, host, destVolume.getDataStore());
+
+            disconnectHostFromStoragePoolsLinkedForCopy(host, srcVolume, destVolume, context.srcPoolLinkedForCopy, context.destPoolLinkedForCopy);
 
             if (result.isFailed()) {
                 res.setResult(result.getResult());

@@ -3295,14 +3295,46 @@ public class StorageManagerImpl extends ManagerBase implements StorageManager, C
     @Override
     public Host findUpAndEnabledHostWithAccessToStoragePools(List<Long> poolIds) {
         List<Long> hostIds = _storagePoolHostDao.findHostsConnectedToPools(poolIds);
-        if (hostIds.isEmpty()) {
+        if (CollectionUtils.isNotEmpty(hostIds)) {
+            Collections.shuffle(hostIds);
+
+            for (Long hostId : hostIds) {
+                Host host = _hostDao.findById(hostId);
+                if (canHostAccessStoragePools(host, poolIds)) {
+                    return host;
+                }
+            }
+        }
+
+        return findUpAndEnabledHostAbleToPrepareAccessToStoragePools(poolIds);
+    }
+
+    protected Host findUpAndEnabledHostAbleToPrepareAccessToStoragePools(List<Long> poolIds) {
+        if (CollectionUtils.isEmpty(poolIds)) {
             return null;
         }
-        Collections.shuffle(hostIds);
 
-        for (Long hostId : hostIds) {
-            Host host = _hostDao.findById(hostId);
-            if (canHostAccessStoragePools(host, poolIds)) {
+        Long zoneId = null;
+        for (Long poolId : poolIds) {
+            StoragePoolVO pool = _storagePoolDao.findById(poolId);
+            if (pool == null) {
+                return null;
+            }
+            if (zoneId == null) {
+                zoneId = pool.getDataCenterId();
+            } else if (!zoneId.equals(pool.getDataCenterId())) {
+                return null;
+            }
+        }
+
+        List<HostVO> hosts = _resourceMgr.listAllUpAndEnabledHostsInOneZoneByType(Host.Type.Routing, zoneId);
+        if (CollectionUtils.isEmpty(hosts)) {
+            return null;
+        }
+
+        Collections.shuffle(hosts);
+        for (HostVO host : hosts) {
+            if (canHostAccessOrPrepareStoragePools(host, poolIds)) {
                 return host;
             }
         }
@@ -3318,6 +3350,21 @@ public class StorageManagerImpl extends ManagerBase implements StorageManager, C
         for (Long poolId : poolIds) {
             StoragePool pool = _storagePoolDao.findById(poolId);
             if (!canHostAccessStoragePool(host, pool)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private boolean canHostAccessOrPrepareStoragePools(Host host, List<Long> poolIds) {
+        if (CollectionUtils.isEmpty(poolIds)) {
+            return false;
+        }
+
+        for (Long poolId : poolIds) {
+            StoragePool pool = _storagePoolDao.findById(poolId);
+            if (!checkHostCanAccessOrPrepareStoragePool(host, pool)) {
                 return false;
             }
         }
@@ -3356,6 +3403,67 @@ public class StorageManagerImpl extends ManagerBase implements StorageManager, C
         DataStoreProvider storeProvider = _dataStoreProviderMgr.getDataStoreProvider(pool.getStorageProviderName());
         DataStoreDriver storeDriver = storeProvider.getDataStoreDriver();
         return storeDriver instanceof PrimaryDataStoreDriver && ((PrimaryDataStoreDriver)storeDriver).canHostPrepareStoragePoolAccess(host, pool);
+    }
+
+    @Override
+    public boolean canHostAccessOrPrepareStoragePool(Host host, StoragePool pool) {
+        if (host == null || pool == null) {
+            return false;
+        }
+
+        if (!checkIfHostIsInStoragePoolScope(host, pool)) {
+            logger.debug("Host {} is out of the scope of the storage pool {}", host, pool);
+            return false;
+        }
+
+        return checkHostCanAccessOrPrepareStoragePool(host, pool);
+    }
+
+    protected boolean checkHostCanAccessOrPrepareStoragePool(Host host, StoragePool pool) {
+        if (host == null || pool == null) {
+            return false;
+        }
+
+        if (!checkIfHostAndStoragePoolHasCommonStorageAccessGroups(host, pool)) {
+            logger.debug("Storage pool {} and host {} do not have matching storage access groups", pool, host);
+            return false;
+        }
+
+        if (_storagePoolHostDao.findByPoolHost(pool.getId(), host.getId()) != null && canHostAccessStoragePool(host, pool)) {
+            return true;
+        }
+
+        if (canHostPrepareStoragePoolAccess(host, pool)) {
+            logger.debug("Host {} can prepare access to pool {}", host, pool);
+            return true;
+        }
+
+        logger.debug("Host {} cannot access, nor prepare access to pool {}", host, pool);
+        return false;
+    }
+
+    protected boolean checkIfHostIsInStoragePoolScope(Host host, StoragePool pool) {
+        StoragePoolVO poolVO = _storagePoolDao.findById(pool.getId());
+
+        if (poolVO == null) {
+            return false;
+        }
+
+        ScopeType scope = poolVO.getScope();
+
+        if (ScopeType.ZONE.equals(scope)) {
+            return host.getDataCenterId() == poolVO.getDataCenterId();
+        }
+
+        if (ScopeType.CLUSTER.equals(scope)) {
+            return host.getClusterId() != null && host.getClusterId().equals(poolVO.getClusterId());
+        }
+
+        if (ScopeType.HOST.equals(scope)) {
+            return _storagePoolHostDao.findByPoolHost(poolVO.getId(), host.getId()) != null;
+        }
+
+        return true;
     }
 
     @Override
