@@ -65,6 +65,7 @@ import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.Ip;
 import com.cloud.utils.ssh.SshHelper;
 import com.cloud.vm.Nic;
+import com.cloud.vm.UserVmVO;
 
 @RunWith(MockitoJUnitRunner.class)
 public class KubernetesClusterActionWorkerTest {
@@ -649,5 +650,27 @@ public class KubernetesClusterActionWorkerTest {
 
         Assert.assertFalse(worker.drainKubernetesClusterNode("10.0.0.1", 2222, vm, 3, 5, Long.MAX_VALUE).first());
         Mockito.verify(worker, Mockito.times(1)).executeSshCommand(Mockito.anyString(), Mockito.anyInt(), Mockito.anyString(), Mockito.anyInt(), Mockito.anyInt(), Mockito.anyInt());
+    }
+
+    @Test
+    public void testGetKubernetesNodeNameLowercasesHostName() {
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.when(vm.getHostName()).thenReturn("External-Node-1");
+        Assert.assertEquals("external-node-1", actionWorker.getKubernetesNodeName(vm));
+        Mockito.verify(vm, Mockito.never()).getDisplayName();
+    }
+
+    @Test
+    public void testGetKubernetesNodeNameBlankHostName() {
+        for (String hostName : new String[] {null, "", " "}) {
+            UserVmVO vm = Mockito.mock(UserVmVO.class);
+            Mockito.when(vm.getHostName()).thenReturn(hostName);
+            Assert.assertNull("hostName=" + hostName, actionWorker.getKubernetesNodeName(vm));
+        }
+    }
+
+    @Test
+    public void testGetKubernetesNodeNameNullVm() {
+        Assert.assertNull(actionWorker.getKubernetesNodeName(null));
     }
 }

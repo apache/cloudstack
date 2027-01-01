@@ -172,7 +172,6 @@ public class KubernetesClusterRemoveWorkerDrainTest {
         worker.portForwardingRulesDao = Mockito.mock(PortForwardingRulesDao.class);
         worker.serviceOfferingDao = Mockito.mock(ServiceOfferingDao.class);
         worker.kubernetesClusterVmMapDao = Mockito.mock(KubernetesClusterVmMapDao.class);
-        Mockito.when(vm.getDisplayName()).thenReturn("node-ext");
         Mockito.when(worker.serviceOfferingDao.findById(Mockito.anyLong(), Mockito.anyLong())).thenReturn(Mockito.mock(ServiceOfferingVO.class));
         Mockito.doNothing().when(worker).drainNodeToRemove(vm);
         Mockito.doReturn(null).when(worker).retrieveScriptFile(Mockito.anyString());
