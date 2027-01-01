@@ -58,6 +58,10 @@ public class StaticRouteResponse extends BaseResponse implements ControlledEntit
     @Param(description = "Static route CIDR")
     private String cidr;
 
+    @SerializedName(ApiConstants.DESCRIPTION)
+    @Param(description = "The description of the static route", since = "24.0.0")
+    private String description;
+
     @SerializedName(ApiConstants.ACCOUNT)
     @Param(description = "The Account associated with the static route")
     private String accountName;
@@ -117,6 +121,10 @@ public class StaticRouteResponse extends BaseResponse implements ControlledEntit
 
     public void setCidr(String cidr) {
         this.cidr = cidr;
+    }
+
+    public void setDescription(String description) {
+        this.description = description;
     }
 
     @Override

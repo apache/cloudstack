@@ -27,6 +27,7 @@ public class StaticRouteProfile implements StaticRoute {
     private String nextHop;
     private StaticRoute.State state;
     private long vpcId;
+    private String description;
     String vlanTag;
     String gateway;
     String netmask;
@@ -41,6 +42,7 @@ public class StaticRouteProfile implements StaticRoute {
         gatewayId = staticRoute.getVpcGatewayId();
         state = staticRoute.getState();
         vpcId = staticRoute.getVpcId();
+        description = staticRoute.getDescription();
         vlanTag = gateway.getBroadcastUri();
         this.gateway = gateway.getGateway();
         netmask = gateway.getNetmask();
@@ -56,6 +58,7 @@ public class StaticRouteProfile implements StaticRoute {
         gatewayId = staticRoute.getVpcGatewayId();
         state = staticRoute.getState();
         vpcId = staticRoute.getVpcId();
+        description = staticRoute.getDescription();
         gateway = staticRoute.getNextHop();
     }
 
@@ -92,6 +95,11 @@ public class StaticRouteProfile implements StaticRoute {
     @Override
     public Long getVpcId() {
        return vpcId;
+    }
+
+    @Override
+    public String getDescription() {
+        return description;
     }
 
     @Override

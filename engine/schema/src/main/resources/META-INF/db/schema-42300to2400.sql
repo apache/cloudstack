@@ -460,6 +460,8 @@ CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.network_offerings', 'private_multiqu
 -- Add 'public_multiqueue_number' and 'private_gateway_multiqueue_number' columns to the 'cloud.vpc_offerings' table
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'public_multiqueue_number', 'INT DEFAULT NULL');
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_offerings', 'private_gateway_multiqueue_number', 'INT DEFAULT NULL');
+-- Add description to static routes
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.static_routes', 'description', 'varchar(255) COMMENT "Description of the static route"');
 -- Add description to VPC gateways
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.vpc_gateways', 'description', 'varchar(255) COMMENT "Description of the gateway"');
 
