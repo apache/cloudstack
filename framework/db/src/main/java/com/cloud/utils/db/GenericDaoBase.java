@@ -132,6 +132,29 @@ public abstract class GenericDaoBase<T, ID extends Serializable> extends Compone
     protected final static TimeZone s_gmtTimeZone = TimeZone.getTimeZone("GMT");
 
     /**
+     * Compares the {@link Column#length()} of the String fields of this DAO's VO with the size of their database columns.
+     * @param columnSizes maximum character length per column, keyed by lower case "table.column"
+     * @return a description per String field that is shorter in the VO than in the database, so longer values get cut short
+     */
+    public List<String> findFieldsShorterThanColumns(final Map<String, Long> columnSizes) {
+        final List<String> result = new ArrayList<>();
+        for (final Attribute attr : _allAttributes.values()) {
+            if (attr.field == null || attr.field.getType() != String.class || attr.field.getDeclaredAnnotation(Convert.class) != null
+                    || attr.table == null || attr.columnName == null) {
+                continue;
+            }
+            final Long columnSize = columnSizes.get((attr.table + "." + attr.columnName).toLowerCase());
+            final Column column = attr.field.getAnnotation(Column.class);
+            final int length = column != null ? column.length() : 255;
+            if (columnSize != null && columnSize > length) {
+                result.add(String.format("%s.%s (%s.%s): field length %d, column size %d", attr.field.getDeclaringClass().getSimpleName(),
+                        attr.field.getName(), attr.table, attr.columnName, length, columnSize));
+            }
+        }
+        return result;
+    }
+
+    /**
      * Returns a fresh GMT {@link Calendar} for a single JDBC get/set timestamp call. Calendar is
      * mutable and JDBC drivers may mutate the instance passed to them, so a new one is used per call
      * rather than sharing a single instance across concurrent DAO operations.

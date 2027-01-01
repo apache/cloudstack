@@ -24,7 +24,9 @@ import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collection;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.TimeZone;
 
 import org.junit.Assert;
@@ -405,5 +407,30 @@ public class GenericDaoBaseTest {
         Mockito.when(resultSet.getTimestamp(Mockito.eq(5), Mockito.any(Calendar.class))).thenReturn(null);
 
         Assert.assertNull(GenericDaoBase.getObject(Calendar.class, resultSet, 5));
+    }
+
+    @Test
+    public void findFieldsShorterThanColumnsReportsFieldShorterThanColumn() {
+        Map<String, Long> columnSizes = new HashMap<>();
+        columnSizes.put("test.fld_string", 1024L);
+
+        List<String> result = dbTestDao.findFieldsShorterThanColumns(columnSizes);
+
+        Assert.assertEquals(1, result.size());
+        Assert.assertTrue(result.get(0).contains("DbTestVO.fieldString"));
+        Assert.assertTrue(result.get(0).contains("field length 255, column size 1024"));
+    }
+
+    @Test
+    public void findFieldsShorterThanColumnsIgnoresFieldThatMatchesColumn() {
+        Map<String, Long> columnSizes = new HashMap<>();
+        columnSizes.put("test.fld_string", 255L);
+
+        Assert.assertTrue(dbTestDao.findFieldsShorterThanColumns(columnSizes).isEmpty());
+    }
+
+    @Test
+    public void findFieldsShorterThanColumnsIgnoresUnknownColumn() {
+        Assert.assertTrue(dbTestDao.findFieldsShorterThanColumns(new HashMap<>()).isEmpty());
     }
 }

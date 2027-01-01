@@ -1010,4 +1010,41 @@ public class ConfigurationManagerImplTest {
         configurationManagerImplSpy.getConfigurationType(configuration.key());
         Mockito.verify(configurationManagerImplSpy).parseConfigurationTypeIntoString(configuration.type(), configurationVOMock);
     }
+
+    @Test
+    public void checkFieldLengthsSkipsCheckWhenDisabled() {
+        configurationManagerImplSpy.checkFieldLengths(false);
+        configurationManagerImplSpy.checkFieldLengths(null);
+
+        Mockito.verify(configurationManagerImplSpy, Mockito.never()).warnAboutFieldsShorterThanColumns();
+    }
+
+    @Test
+    public void checkFieldLengthsRunsCheckWhenEnabled() {
+        Mockito.doNothing().when(configurationManagerImplSpy).warnAboutFieldsShorterThanColumns();
+
+        configurationManagerImplSpy.checkFieldLengths(true);
+
+        Mockito.verify(configurationManagerImplSpy).warnAboutFieldsShorterThanColumns();
+    }
+
+    @Test
+    public void isFieldLengthCheckEnabledUsesSettingWithoutOverride() {
+        System.clearProperty(ConfigurationManager.CheckFieldLengthsAtStartup.key());
+
+        Assert.assertFalse(configurationManagerImplSpy.isFieldLengthCheckEnabled());
+    }
+
+    @Test
+    public void isFieldLengthCheckEnabledUsesCommandLineOverride() {
+        try {
+            System.setProperty(ConfigurationManager.CheckFieldLengthsAtStartup.key(), "true");
+            Assert.assertTrue(configurationManagerImplSpy.isFieldLengthCheckEnabled());
+
+            System.setProperty(ConfigurationManager.CheckFieldLengthsAtStartup.key(), "false");
+            Assert.assertFalse(configurationManagerImplSpy.isFieldLengthCheckEnabled());
+        } finally {
+            System.clearProperty(ConfigurationManager.CheckFieldLengthsAtStartup.key());
+        }
+    }
 }
