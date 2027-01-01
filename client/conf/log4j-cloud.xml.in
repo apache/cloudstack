@@ -96,6 +96,10 @@ under the License.
 
       <Logger name="org" level="INFO"/>
 
+      <!-- Dedicated logger for HikariCP DB connection leak detection so leak stack traces print even if parent
+      com.zaxxer.hikari logger is later muted -->
+      <Logger name="com.zaxxer.hikari.pool.ProxyLeakTask" level="INFO"/>
+
       <Logger name="org.springframework" level="WARN"/>
 
       <Logger name="org.apache.cloudstack.spring.module.context.ResourceApplicationContext" level="WARN"/>
