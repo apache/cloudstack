@@ -60,6 +60,7 @@
       <nic-network-select-form
         :resource="selectedNicForNetworkSelection"
         :zoneid="zoneid"
+        :owner="owner"
         :isOpen="!(!selectedNicForNetworkSelection.id)"
         @close-action="closeNicNetworkSelector()"
         @select="handleNicNetworkSelection" />
@@ -76,6 +77,10 @@ export default {
     NicNetworkSelectForm
   },
   props: {
+    owner: {
+      type: Object,
+      default: () => ({})
+    },
     nics: {
       type: Array,
       required: true
