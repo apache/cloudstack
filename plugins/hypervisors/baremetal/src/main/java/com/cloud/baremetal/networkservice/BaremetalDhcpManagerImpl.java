@@ -199,7 +199,7 @@ public class BaremetalDhcpManagerImpl extends ManagerBase implements BaremetalDh
 
         pNetwork = _physicalNetworkDao.findById(cmd.getPhysicalNetworkId());
         if (pNetwork == null) {
-            throw new IllegalArgumentException("Could not find phyical network with ID: " + cmd.getPhysicalNetworkId());
+            throw new IllegalArgumentException("Could not find physical network with ID: " + cmd.getPhysicalNetworkId());
         }
         zoneId = pNetwork.getDataCenterId();
         DataCenterVO zone = _dcDao.findById(zoneId);
