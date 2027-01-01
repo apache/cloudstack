@@ -147,6 +147,7 @@ public final class KVMHAProvider extends HAAbstractHostProvider implements HAPro
             KVMHAConfig.KvmHARecoverTimeout,
             KVMHAConfig.KvmHAFenceTimeout,
             KVMHAConfig.KvmHAActivityCheckInterval,
+            KVMHAConfig.KvmHAStorageActivityCheckInterval,
             KVMHAConfig.KvmHAActivityCheckMaxAttempts,
             KVMHAConfig.KvmHAActivityCheckFailureThreshold,
             KVMHAConfig.KvmHADegradedMaxPeriod,
