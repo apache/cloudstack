@@ -933,3 +933,81 @@ class TestRouterServices(cloudstackTestCase):
             "Router response after force reboot is either invalid\
                     or router in stopped state")
         return
+
+    @attr(tags=["advanced", "basic", "sg", "smoke"], required_hardware="true")
+    def test_11_router_ip_lookup(self):
+        """Test the router finds the device that holds an exact IP address
+        """
+        # Validate the following
+        # 1. With 192.0.2.30 on eth90 and 192.0.2.3 on eth91,
+        #    getEthByIp 192.0.2.3 returns eth91
+        # 2. hasIp matches the whole address on eth91 and not on eth90
+        # 3. getEthByIp returns nothing for an address the router does not hold
+
+        list_router_response = list_routers(
+            self.apiclient,
+            account=self.account.name,
+            domainid=self.account.domainid
+        )
+        self.assertEqual(
+            isinstance(list_router_response, list),
+            True,
+            "Check list response returns a valid list"
+        )
+        router = list_router_response[0]
+
+        hosts = list_hosts(
+            self.apiclient,
+            zoneid=router.zoneid,
+            type='Routing',
+            state='Up',
+            id=router.hostid
+        )
+        self.assertEqual(
+            isinstance(hosts, list),
+            True,
+            "Check list response returns a valid list"
+        )
+        host = hosts[0]
+
+        # The command is quoted once so it runs on the router and not on the host
+        command = "'. /root/func.sh; " \
+                  "ip link add eth90 type dummy; ip addr add 192.0.2.30/24 dev eth90; " \
+                  "ip link add eth91 type dummy; ip addr add 192.0.2.3/24 dev eth91; " \
+                  "echo found:$(getEthByIp 192.0.2.3); " \
+                  "hasIp eth90 192.0.2.3 && echo eth90:match; " \
+                  "hasIp eth91 192.0.2.3 && echo eth91:match; " \
+                  "echo missing:$(getEthByIp 198.51.100.3); " \
+                  "ip link del eth90; ip link del eth91'"
+
+        if self.hypervisor.lower() in ('vmware', 'hyperv'):
+            result = get_process_status(
+                self.apiclient.connection.mgtSvr,
+                22,
+                self.apiclient.connection.user,
+                self.apiclient.connection.passwd,
+                router.linklocalip,
+                command,
+                hypervisor=self.hypervisor
+            )
+        else:
+            try:
+                host.user, host.passwd = get_host_credentials(
+                    self.config, host.ipaddress)
+                result = get_process_status(
+                    host.ipaddress,
+                    22,
+                    host.user,
+                    host.passwd,
+                    router.linklocalip,
+                    command
+                )
+            except KeyError:
+                self.skipTest(
+                    "Marvin configuration has no host credentials\
+                            to check router IP lookup")
+        self.debug("Router IP lookup output: %s" % result)
+        self.assertIn("found:eth91", result, "getEthByIp should return the device that holds the exact address")
+        self.assertNotIn("eth90:match", result, "hasIp should not match 192.0.2.3 to 192.0.2.30")
+        self.assertIn("eth91:match", result, "hasIp should match the address the device holds")
+        self.assertIn("missing:", result, "getEthByIp should return nothing for an address the router does not hold")

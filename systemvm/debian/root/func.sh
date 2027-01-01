@@ -141,3 +141,35 @@ getcidr(){
     local base=$(rangecalc $ipaddr $mask)
     echo $base/$cidrsize
 }
+
+# getIpMask() parameters
+# $1 device
+# $2 IPv4 address, without a mask
+# Prints the device's address/mask entries for exactly this address
+getIpMask() {
+    ip addr show dev $1 2> /dev/null | awk -v ip="$2" '$1 == "inet" { split($2, a, "/"); if (a[1] == ip) print $2 }'
+}
+
+# hasIp() parameters
+# $1 device
+# $2 IPv4 address, without a mask
+# Succeeds when the device holds exactly this address
+hasIp() {
+    [ -n "$(getIpMask $1 $2)" ]
+}
+
+# getEthByIp() parameters
+# $1 IPv4 address, without a mask
+# Prints the eth device that holds the address
+getEthByIp() {
+    local dev
+    for dev in `ls -1 /sys/class/net | grep eth`
+    do
+        if hasIp $dev $1
+        then
+            echo $dev
+            return 0
+        fi
+    done
+    return 1
+}
