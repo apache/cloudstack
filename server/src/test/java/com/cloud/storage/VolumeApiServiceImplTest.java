@@ -2639,4 +2639,37 @@ public class VolumeApiServiceImplTest {
         Mockito.when(src.isManaged()).thenReturn(false);
         volumeApiServiceImpl.checkKvmLiveMigrationFromManagedPool(Mockito.mock(VolumeVO.class), src, 3L);
     }
+
+    @Test
+    public void createVolumeOnStoragePoolRejectsEncryptedOfferingOnPoolWithoutEncryptionSupport() {
+        Mockito.when(createVol.getEntityId()).thenReturn(100L);
+        Mockito.when(createVol.getSnapshotId()).thenReturn(null);
+        Mockito.when(createVol.getStorageId()).thenReturn(200L);
+        VolumeVO vol = Mockito.mock(VolumeVO.class);
+        Mockito.when(volumeDaoMock.findById(100L)).thenReturn(vol);
+        Mockito.when(vol.getDataCenterId()).thenReturn(1L);
+        Mockito.when(vol.getDiskOfferingId()).thenReturn(7L);
+        Mockito.when(volumeDataFactoryMock.getVolume(100L)).thenReturn(volumeInfoMock);
+
+        PrimaryDataStore pool = Mockito.mock(PrimaryDataStore.class);
+        Mockito.when(pool.getStatus()).thenReturn(StoragePoolStatus.Up);
+        Mockito.when(pool.getDataCenterId()).thenReturn(1L);
+        Mockito.when(pool.getPoolType()).thenReturn(Storage.StoragePoolType.CLVM);
+        Mockito.when(dataStoreMgr.getDataStore(200L, DataStoreRole.Primary)).thenReturn(pool);
+
+        DiskOfferingVO diskOffering = Mockito.mock(DiskOfferingVO.class);
+        Mockito.when(diskOffering.getEncrypt()).thenReturn(true);
+        Mockito.when(_diskOfferingDao.findById(7L)).thenReturn(diskOffering);
+        Mockito.doReturn(true).when(volumeApiServiceImpl).doesStoragePoolSupportDiskOffering(pool, diskOffering);
+
+        try {
+            volumeApiServiceImpl.createVolume(createVol);
+            Assert.fail("expected the volume creation to fail");
+        } catch (CloudRuntimeException e) {
+            Assert.assertTrue(String.valueOf(e.getCause()), e.getCause() instanceof InvalidParameterValueException);
+            Assert.assertTrue(e.getCause().getMessage().contains("does not support"));
+        }
+        Mockito.verify(volumeOrchestrationService, Mockito.never()).setUpVolumeEncryption(anyLong(), any());
+        Mockito.verify(volumeServiceMock, Mockito.never()).createVolumeAsync(any(), any());
+    }
 }
