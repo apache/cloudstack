@@ -2673,6 +2673,8 @@ public class ManagementServerImplTest {
         when(configDao.getConfiguration()).thenReturn(new HashMap<>());
         overrideDefaultConfigValue(spy.AlertPurgeInterval, "_defaultValue", "10");
         overrideDefaultConfigValue(spy.AlertPurgeDelay, "_defaultValue", "5");
+        overrideDefaultConfigValue(spy.AlertPurgeInterval, "_value", null);
+        overrideDefaultConfigValue(spy.AlertPurgeDelay, "_value", null);
         ScheduledExecutorService alertExecutor = mock(ScheduledExecutorService.class);
         ReflectionTestUtils.setField(spy, "_alertExecutor", alertExecutor);
 
@@ -2687,6 +2689,8 @@ public class ManagementServerImplTest {
         when(configDao.getConfiguration()).thenReturn(new HashMap<>());
         overrideDefaultConfigValue(spy.AlertPurgeInterval, "_defaultValue", "10");
         overrideDefaultConfigValue(spy.AlertPurgeDelay, "_defaultValue", "0");
+        overrideDefaultConfigValue(spy.AlertPurgeInterval, "_value", null);
+        overrideDefaultConfigValue(spy.AlertPurgeDelay, "_value", null);
         ScheduledExecutorService alertExecutor = mock(ScheduledExecutorService.class);
         ReflectionTestUtils.setField(spy, "_alertExecutor", alertExecutor);
 
