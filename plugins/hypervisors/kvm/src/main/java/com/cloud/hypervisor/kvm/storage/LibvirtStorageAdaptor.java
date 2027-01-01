@@ -989,6 +989,11 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
     }
 
     @Override
+    public boolean deleteStoragePool(String uuid, Map<String, String> details) {
+        return deleteStoragePool(uuid);
+    }
+
+    @Override
     public boolean deleteStoragePool(String uuid) {
         synchronized (KVMStoragePoolLocks.get(uuid)) {
             return deleteStoragePoolLocked(uuid);
