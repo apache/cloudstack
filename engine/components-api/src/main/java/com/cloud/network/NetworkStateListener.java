@@ -45,9 +45,6 @@ public class NetworkStateListener implements StateListener<State, Event, Network
 
     protected Logger logger = LogManager.getLogger(getClass());
 
-    public NetworkStateListener() {
-    }
-
     public void setEventDistributor(EventDistributor eventDistributor) {
         this.eventDistributor = eventDistributor;
     }
