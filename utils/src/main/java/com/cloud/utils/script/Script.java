@@ -28,6 +28,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -42,6 +43,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.apache.commons.collections4.MapUtils;
@@ -49,6 +51,7 @@ import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.io.IOUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.apache.cloudstack.trace.TraceScope;
 import org.joda.time.Duration;
 
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -65,6 +68,10 @@ public class Script implements Callable<String> {
 
     public static final String ERR_EXECUTE = "execute.error";
     public static final String ERR_TIMEOUT = "timeout";
+    static final String SCRIPT_SPAN_PREFIX = "script.exec ";
+    static final String SCRIPT_NAME_ATTRIBUTE = "cloudstack.script.name";
+    static final String SCRIPT_TIMEOUT_ATTRIBUTE = "cloudstack.script.timeout_ms";
+    static final String SCRIPT_EXIT_CODE_ATTRIBUTE = "cloudstack.script.exit_code";
     private static final int DEFAULT_TIMEOUT = 3600 * 1000; /* 1 hour */
     private volatile boolean _isTimeOut = false;
 
@@ -245,6 +252,111 @@ public class Script implements Callable<String> {
     }
 
     private String executeInternal(OutputInterpreter interpreter, Map<String, String> environment) {
+        if (!TraceScope.inRecordedTrace()) {
+            return executeProcess(interpreter, environment);
+        }
+        final String name = traceName(_command);
+        try (TraceScope trace = TraceScope.child(SCRIPT_SPAN_PREFIX + name)) {
+            // The arguments are not recorded: they can hold passwords and keys (see addSensitive and the callers
+            // that pass credentials in bash -c command lines). They are in the debug log under the same trace id.
+            trace.attr(SCRIPT_NAME_ATTRIBUTE, name).attr(SCRIPT_TIMEOUT_ATTRIBUTE, _timeout);
+            final String result = executeProcess(interpreter, environment);
+            // A non-zero exit is not a failure by itself (probes such as "mountpoint -q" report with it); callers
+            // decide. The run itself failed only when it timed out or no process ran.
+            if (_isTimeOut || ERR_TIMEOUT.equals(result)) {
+                trace.error("timed out");
+            } else {
+                final Integer exitValue = exitValueIfExited();
+                if (exitValue != null) {
+                    trace.attr(SCRIPT_EXIT_CODE_ATTRIBUTE, exitValue.longValue());
+                } else {
+                    trace.error("not run");
+                }
+            }
+            return result;
+        }
+    }
+
+    /** sudo options that take the next word as their value ("sudo -u cloud cmd"). */
+    private static final Set<String> SUDO_OPTIONS_WITH_VALUE = new HashSet<>(Arrays.asList("-u", "-g", "-C", "-p", "-r", "-t", "-U",
+            "-D", "-R", "-T", "-h", "--user", "--group", "--close-from", "--prompt", "--role", "--type", "--other-user",
+            "--chdir", "--chroot", "--command-timeout", "--host"));
+    /** Short options of sudo that take a value: the rest of the word ("-uroot") or else the next word ("-nu root"). */
+    private static final String SUDO_SHORT_OPTIONS_WITH_VALUE = "ugCprtUDRTh";
+    private static final Pattern ENVIRONMENT_ASSIGNMENT = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*=.*");
+
+    /**
+     * Span name of a command line: the file name of the executable (after sudo, its options and environment
+     * assignments), without any argument. A command that was given as one string (new Script("ls -l /x")) is cut at
+     * the first blank.
+     */
+    static String traceName(List<String> command) {
+        if (command == null || command.isEmpty()) {
+            return "unknown";
+        }
+        int index = 0;
+        if ("sudo".equals(new File(StringUtils.defaultString(command.get(0)).trim()).getName()) && command.size() > 1) {
+            index = 1;
+            while (index < command.size()) {
+                final String word = StringUtils.defaultString(command.get(index));
+                if ("--".equals(word)) {
+                    index++;
+                    while (index < command.size() && ENVIRONMENT_ASSIGNMENT.matcher(StringUtils.defaultString(command.get(index))).matches()) {
+                        index++;
+                    }
+                    break;
+                }
+                if (SUDO_OPTIONS_WITH_VALUE.contains(word)) {
+                    index += 2;
+                } else if (isShortOptionGroup(word)) {
+                    index += shortOptionGroupWords(word);
+                } else if (word.startsWith("-") || ENVIRONMENT_ASSIGNMENT.matcher(word).matches()) {
+                    index++;
+                } else {
+                    break;
+                }
+            }
+            if (index >= command.size()) {
+                return "sudo";
+            }
+        }
+        String executable = StringUtils.defaultString(command.get(index)).trim();
+        int blank = StringUtils.indexOfAny(executable, ' ', '\t');
+        if (blank > 0) {
+            executable = executable.substring(0, blank);
+        }
+        String name = new File(executable).getName();
+        // never a value in a span name: a word with '=' is an assignment or an option value, not an executable
+        return StringUtils.isEmpty(name) || name.contains("=") ? "unknown" : StringUtils.abbreviate(name, 64);
+    }
+
+    /** -n, -nu, -uroot and the like: one word of short options. */
+    private static boolean isShortOptionGroup(String word) {
+        return word.length() > 1 && word.charAt(0) == '-' && word.charAt(1) != '-';
+    }
+
+    /**
+     * Words taken by a group of short options, read left to right like sudo does: the first option that takes a value
+     * takes the rest of the word ("-uroot", "-nuroot": 1 word) or, when it ends the word, the next word ("-nu root": 2).
+     */
+    private static int shortOptionGroupWords(String word) {
+        for (int i = 1; i < word.length(); i++) {
+            if (SUDO_SHORT_OPTIONS_WITH_VALUE.indexOf(word.charAt(i)) >= 0) {
+                return i == word.length() - 1 ? 2 : 1;
+            }
+        }
+        return 1;
+    }
+
+    private Integer exitValueIfExited() {
+        try {
+            return _process == null ? null : _process.exitValue();
+        } catch (IllegalThreadStateException e) {
+            return null;
+        }
+    }
+
+    private String executeProcess(OutputInterpreter interpreter, Map<String, String> environment) {
         String[] command = _command.toArray(new String[_command.size()]);
         String commandLine = buildCommandLine(command);
         if (_logger.isDebugEnabled() ) {

@@ -19,10 +19,12 @@ package com.cloud.agent.manager;
 import com.cloud.agent.Listener;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.Command;
+import com.cloud.agent.api.PingCommand;
 import com.cloud.agent.api.ReadyAnswer;
 import com.cloud.agent.api.ReadyCommand;
 import com.cloud.agent.api.StartupCommand;
 import com.cloud.agent.api.StartupRoutingCommand;
+import com.cloud.agent.transport.Request;
 import com.cloud.exception.ConnectionException;
 import com.cloud.exception.OperationCancelledException;
 import com.cloud.host.DetailVO;
@@ -33,6 +35,10 @@ import com.cloud.host.dao.HostDao;
 import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.utils.Pair;
+import com.cloud.utils.nio.Link;
+import com.cloud.utils.nio.Task;
+import org.apache.logging.log4j.ThreadContext;
+import org.junit.After;
 import org.apache.cloudstack.framework.jobs.AsyncJobManager;
 import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
 import org.apache.cloudstack.jobs.JobInfo;
@@ -40,6 +46,7 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mockito;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -74,6 +81,80 @@ public class AgentManagerImplTest {
         mgr._hostDetailsDao = hostDetailsDao;
         mgr._hostMonitors = new ArrayList<>();
         mgr._hostMonitors.add(new Pair<>(0, storagePoolMonitor));
+    }
+
+    @After
+    public void tearDown() {
+        ThreadContext.clearMap();
+    }
+
+    private void processAgentRequestWithLogId(String logId) {
+        PingCommand ping = new PingCommand(Host.Type.Routing, 1L);
+        ping.setContextParam("logid", logId);
+        Link link = Mockito.mock(Link.class); // no attachment: the request is thrown away
+        mgr.new AgentHandler(Task.Type.DATA, link, new byte[0])
+                .processRequest(link, new Request(1L, 1L, new Command[] {ping}, true, false));
+    }
+
+    @Test
+    public void testProcessRequestDoesNotLeaveTheRequestLogIdOnTheThread() {
+        processAgentRequestWithLogId("agent-logid");
+
+        Assert.assertNull(ThreadContext.get("logcontextid"));
+    }
+
+    @Test
+    public void testProcessRequestRestoresThePreviousLogId() {
+        ThreadContext.put("logcontextid", "handler-logid");
+
+        processAgentRequestWithLogId("agent-logid");
+
+        Assert.assertEquals("handler-logid", ThreadContext.get("logcontextid"));
+    }
+
+    @Test
+    public void testTagCommandCarriesTheLogIdAndTraceIdToTheAgent() {
+        ThreadContext.put("logcontextid", "api-logid");
+        ThreadContext.put("traceid", "api-traceid");
+        PingCommand cmd = new PingCommand(Host.Type.Routing, 1L);
+
+        ReflectionTestUtils.invokeMethod(AgentManagerImpl.class, "tagCommand", cmd);
+
+        Assert.assertEquals("api-logid", cmd.getContextParam("logid"));
+        Assert.assertEquals("api-traceid", cmd.getContextParam("traceid"));
+    }
+
+    @Test
+    public void testTagCommandWithoutTraceId() {
+        PingCommand cmd = new PingCommand(Host.Type.Routing, 1L);
+
+        ReflectionTestUtils.invokeMethod(AgentManagerImpl.class, "tagCommand", cmd);
+
+        Assert.assertNull(cmd.getContextParam("traceid"));
+    }
+
+    @Test
+    public void testTagCommandDropsTheTraceIdOfAnEarlierSend() {
+        ThreadContext.put("traceid", "first-traceid");
+        PingCommand cmd = new PingCommand(Host.Type.Routing, 1L);
+        ReflectionTestUtils.invokeMethod(AgentManagerImpl.class, "tagCommand", cmd);
+        ThreadContext.remove("traceid");
+
+        ReflectionTestUtils.invokeMethod(AgentManagerImpl.class, "tagCommand", cmd);
+
+        Assert.assertNull(cmd.getContextParam("traceid"));
+    }
+
+    @Test
+    public void testTagCommandReplacesTheTraceIdOfAnEarlierSend() {
+        ThreadContext.put("traceid", "first-traceid");
+        PingCommand cmd = new PingCommand(Host.Type.Routing, 1L);
+        ReflectionTestUtils.invokeMethod(AgentManagerImpl.class, "tagCommand", cmd);
+        ThreadContext.put("traceid", "second-traceid");
+
+        ReflectionTestUtils.invokeMethod(AgentManagerImpl.class, "tagCommand", cmd);
+
+        Assert.assertEquals("second-traceid", cmd.getContextParam("traceid"));
     }
 
     @Test

@@ -116,6 +116,14 @@ public interface VirtualMachineManager extends Manager {
             "Enable user data for system VMs. When enabled, the CPVM, SSVM, and Router system VMs will use the values from the global settings console.proxy.vm.userdata, secstorage.vm.userdata, and virtual.router.userdata, respectively, to provide cloud-init user data to the VM.",
             true, ConfigKey.Scope.Zone, null);
 
+    ConfigKey<String> SystemVmOtelEndpoint = new ConfigKey<>(String.class, "systemvm.otel.exporter.endpoint", "Advanced", "",
+            "OTLP/HTTP endpoint of an OpenTelemetry collector (for example http://collector.example:4318) for the agents of " +
+            "the secondary storage and console proxy VMs, passed to them as the boot argument 'otelendpoint'. They then run " +
+            "with the OpenTelemetry Java agent and continue the management server's traces, if the system VM agent was built " +
+            "with it (Maven property systemvm.otel.javaagent); otherwise this has no effect. The Java agent uses about 100 MB " +
+            "more memory in the system VM. Empty: disabled. Applies when a system VM is started.",
+            true, ConfigKey.Scope.Zone, null);
+
     interface Topics {
         String VM_POWER_STATE = "vm.powerstate";
         String VM_LIFECYCLE_STATE = "vm.lifecycle.state";

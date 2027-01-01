@@ -45,6 +45,13 @@
       <directoryMode>555</directoryMode>
       <fileMode>555</fileMode>
     </fileSet>
+    <!-- the OpenTelemetry Java agent, only when built with -Dsystemvm.otel.javaagent (see _run.sh) -->
+    <fileSet>
+      <directory>target/otel</directory>
+      <outputDirectory>otel</outputDirectory>
+      <directoryMode>555</directoryMode>
+      <fileMode>444</fileMode>
+    </fileSet>
     <fileSet>
       <directory>agent/scripts</directory>
       <outputDirectory></outputDirectory>

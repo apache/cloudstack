@@ -40,6 +40,13 @@ domRIp="$2"
 
 check_gw "$domRIp"
 
-ssh -p 3922 -q -o StrictHostKeyChecking=no -i $cert root@$domRIp "/opt/cloud/bin/$script ${@:3}"
+# W3C trace context of the KVM agent's span for this call (LibvirtComputingResource.executeInVR): the
+# script in the router writes its trace id to its log lines. Only a well-formed value is passed on.
+traceenv=
+if [[ "$TRACEPARENT" =~ ^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$ ]]; then
+  traceenv="TRACEPARENT=$TRACEPARENT "
+fi
+
+ssh -p 3922 -q -o StrictHostKeyChecking=no -i $cert root@$domRIp "$traceenv/opt/cloud/bin/$script ${@:3}"
 
 exit $?

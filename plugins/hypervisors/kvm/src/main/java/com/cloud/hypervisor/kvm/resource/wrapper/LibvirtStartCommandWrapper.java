@@ -30,6 +30,7 @@ import com.cloud.agent.resource.virtualnetwork.VRScripts;
 import com.cloud.hypervisor.kvm.storage.KVMStoragePool;
 import com.cloud.utils.FileUtil;
 import org.apache.cloudstack.storage.to.VolumeObjectTO;
+import org.apache.cloudstack.trace.TraceScope;
 import org.apache.commons.collections4.CollectionUtils;
 import org.libvirt.Connect;
 import org.libvirt.DomainInfo.DomainState;
@@ -56,6 +57,8 @@ import com.cloud.vm.VirtualMachine;
 
 @ResourceWrapper(handles =  StartCommand.class)
 public final class LibvirtStartCommandWrapper extends CommandWrapper<StartCommand, Answer, LibvirtComputingResource> {
+    static final String SPAN_PREFIX = "kvm.start.";
+    static final String ATTEMPTS_ATTRIBUTE = "cloudstack.attempts";
 
 
     @Override
@@ -84,19 +87,27 @@ public final class LibvirtStartCommandWrapper extends CommandWrapper<StartComman
                 }
             }
 
-            libvirtComputingResource.createVbd(conn, vmSpec, vmName, vm);
+            // spans of the slow steps, only inside a recorded agent.exec.StartCommand (see TraceScope)
+            try (TraceScope trace = TraceScope.child(SPAN_PREFIX + "storage")) {
+                libvirtComputingResource.createVbd(conn, vmSpec, vmName, vm);
 
-            if (!storagePoolMgr.connectPhysicalDisksViaVmSpec(vmSpec, false)) {
-                return new StartAnswer(command, "Failed to connect physical disks to host");
+                if (!storagePoolMgr.connectPhysicalDisksViaVmSpec(vmSpec, false)) {
+                    trace.error("Failed to connect physical disks to host");
+                    return new StartAnswer(command, "Failed to connect physical disks to host");
+                }
             }
 
-            libvirtComputingResource.createVifs(vmSpec, vm);
+            try (TraceScope trace = TraceScope.child(SPAN_PREFIX + "network")) {
+                libvirtComputingResource.createVifs(vmSpec, vm);
+            }
             if (logger.isDebugEnabled()) {
                 logger.debug("Starting {} : {}", vmName, LibvirtMigrateCommandWrapper.maskSensitiveInfoInXML(vm.toString()));
             }
             String vmInitialSpecification = vm.toString();
             String vmFinalSpecification = performXmlTransformHook(vmInitialSpecification, libvirtComputingResource);
-            libvirtComputingResource.startVM(conn, vmName, vmFinalSpecification);
+            try (TraceScope trace = TraceScope.child(SPAN_PREFIX + "domain")) {
+                libvirtComputingResource.startVM(conn, vmName, vmFinalSpecification);
+            }
             performAgentStartHook(vmName, libvirtComputingResource);
             applyManualVlanTrunkMembership(conn, vmName, nics, libvirtComputingResource);
 
@@ -111,10 +122,13 @@ public final class LibvirtStartCommandWrapper extends CommandWrapper<StartComman
             // pass cmdline info to system vms
             if (vmSpec.getType() != VirtualMachine.Type.User || (vmSpec.getBootArgs() != null && (vmSpec.getBootArgs().contains(UserVmManager.CKS_NODE) || vmSpec.getBootArgs().contains(UserVmManager.SHAREDFSVM)))) {
                 // try to patch and SSH into the systemvm for up to 5 minutes
-                for (int count = 0; count < 10; count++) {
-                    // wait and try passCmdLine for 30 seconds at most for CLOUDSTACK-2823
-                    if (libvirtComputingResource.passCmdLine(vmName, vmSpec.getBootArgs())) {
-                        break;
+                try (TraceScope trace = TraceScope.child(SPAN_PREFIX + "systemvm.boot_args")) {
+                    for (int count = 0; count < 10; count++) {
+                        // wait and try passCmdLine for 30 seconds at most for CLOUDSTACK-2823
+                        if (libvirtComputingResource.passCmdLine(vmName, vmSpec.getBootArgs())) {
+                            trace.attr(ATTEMPTS_ATTRIBUTE, count + 1);
+                            break;
+                        }
                     }
                 }
 
@@ -129,19 +143,23 @@ public final class LibvirtStartCommandWrapper extends CommandWrapper<StartComman
 
                     final VirtualRoutingResource virtRouterResource = libvirtComputingResource.getVirtRouterResource();
                     // check if the router is up?
-                    for (int count = 0; count < 60; count++) {
-                        final boolean result = virtRouterResource.connect(controlIp, 1, 5000);
-                        if (result) {
-                            break;
+                    try (TraceScope trace = TraceScope.child(SPAN_PREFIX + "systemvm.wait_ssh")) {
+                        for (int count = 0; count < 60; count++) {
+                            final boolean result = virtRouterResource.connect(controlIp, 1, 5000);
+                            if (result) {
+                                trace.attr(ATTEMPTS_ATTRIBUTE, count + 1);
+                                break;
+                            }
                         }
                     }
 
-                    try {
+                    try (TraceScope trace = TraceScope.child(SPAN_PREFIX + "systemvm.patch")) {
                         File pemFile = new File(LibvirtComputingResource.SSHPRVKEYPATH);
                         FileUtil.scpPatchFiles(controlIp, VRScripts.CONFIG_CACHE_LOCATION, Integer.parseInt(LibvirtComputingResource.DEFAULTDOMRSSHPORT), pemFile, LibvirtComputingResource.systemVmPatchFiles, LibvirtComputingResource.BASEPATH);
                         if (!virtRouterResource.isSystemVMSetup(vmName, controlIp)) {
                             String errMsg = "Failed to patch systemVM";
                             logger.error(errMsg);
+                            trace.error(errMsg);
                             return new StartAnswer(command, errMsg);
                         }
                     } catch (Exception e) {

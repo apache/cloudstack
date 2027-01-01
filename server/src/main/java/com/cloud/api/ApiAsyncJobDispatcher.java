@@ -34,9 +34,15 @@ import org.apache.cloudstack.framework.jobs.AsyncJob;
 import org.apache.cloudstack.framework.jobs.AsyncJobDispatcher;
 import org.apache.cloudstack.framework.jobs.AsyncJobManager;
 import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
+import org.apache.cloudstack.framework.jobs.impl.JobTraceContext;
 import org.apache.cloudstack.jobs.JobInfo;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 
+import com.cloud.exception.AccountLimitException;
 import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.exception.NetworkRuleConflictException;
+import com.cloud.exception.PermissionDeniedException;
+import com.cloud.exception.ResourceInUseException;
 import com.cloud.user.Account;
 import com.cloud.user.User;
 import com.cloud.utils.component.AdapterBase;
@@ -140,6 +146,8 @@ public class ApiAsyncJobDispatcher extends AdapterBase implements AsyncJobDispat
                 errorCode = sApiEx.getErrorCode().getHttpCode();
             }
 
+            hintCallerError(errorCode, e);
+
             ExceptionResponse response = new ExceptionResponse();
             response.setErrorCode(errorCode);
             response.setErrorText(errorMsg);
@@ -151,5 +159,33 @@ public class ApiAsyncJobDispatcher extends AdapterBase implements AsyncJobDispat
 
             _asyncJobMgr.completeAsyncJob(job.getId(), JobInfo.Status.FAILED, errorCode, ApiSerializerHelper.toSerializedString(response));
         }
+    }
+
+    /** Metrics and traces only: a caller error wrapped in a generic internal error is not counted as a server error. */
+    static void hintCallerError(int errorCode, Throwable e) {
+        if (errorCode == ApiErrorCode.INTERNAL_ERROR.getHttpCode() && isCausedByCaller(e)) {
+            JobTraceContext.hintErrorClass(JobTraceContext.CLIENT);
+        }
+    }
+
+    /**
+     * Whether a failure reported as a generic internal error was caused by the caller: its cause chain holds an
+     * exception that the synchronous API path reports as a caller error (InvalidParameterValueException 431,
+     * PermissionDeniedException 531, AccountLimitException 532, ResourceInUseException 536,
+     * NetworkRuleConflictException 537), or a nested ServerApiException with a caller error code.
+     */
+    static boolean isCausedByCaller(Throwable e) {
+        for (Throwable t : ExceptionUtils.getThrowableList(e)) {
+            if (t instanceof InvalidParameterValueException || t instanceof PermissionDeniedException
+                    || t instanceof AccountLimitException || t instanceof ResourceInUseException
+                    || t instanceof NetworkRuleConflictException) {
+                return true;
+            }
+            if (t != e && t instanceof ServerApiException && ((ServerApiException) t).getErrorCode() != null
+                    && JobTraceContext.isCallerError(((ServerApiException) t).getErrorCode().getHttpCode())) {
+                return true;
+            }
+        }
+        return false;
     }
 }

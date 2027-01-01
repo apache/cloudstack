@@ -215,5 +215,44 @@
                 </plugins>
             </build>
         </profile>
+        <!-- Bundles the OpenTelemetry Java agent into agent.zip (otel/opentelemetry-javaagent.jar). The SSVM and CPVM
+             agents run with it when the management server passes the boot argument otelendpoint
+             (global setting systemvm.otel.exporter.endpoint), see agent/scripts/_run.sh. -->
+        <profile>
+            <id>otel-javaagent</id>
+            <activation>
+                <property>
+                    <name>systemvm.otel.javaagent</name>
+                </property>
+            </activation>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-dependency-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>copy-otel-javaagent</id>
+                                <phase>prepare-package</phase>
+                                <goals>
+                                    <goal>copy</goal>
+                                </goals>
+                                <configuration>
+                                    <artifactItems>
+                                        <artifactItem>
+                                            <groupId>io.opentelemetry.javaagent</groupId>
+                                            <artifactId>opentelemetry-javaagent</artifactId>
+                                            <version>${cs.opentelemetry-javaagent.version}</version>
+                                            <destFileName>opentelemetry-javaagent.jar</destFileName>
+                                        </artifactItem>
+                                    </artifactItems>
+                                    <outputDirectory>${project.build.directory}/otel</outputDirectory>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
     </profiles>
 </project>

@@ -108,6 +108,8 @@ import org.apache.cloudstack.storage.to.PrimaryDataStoreTO;
 import org.apache.cloudstack.storage.to.TemplateObjectTO;
 import org.apache.cloudstack.storage.to.VolumeObjectTO;
 import org.apache.cloudstack.storage.volume.VolumeOnStorageTO;
+import org.apache.cloudstack.trace.TraceContextCarrier;
+import org.apache.cloudstack.trace.TraceScope;
 import org.apache.cloudstack.utils.bytescale.ByteScaleUtils;
 import org.apache.cloudstack.utils.cryptsetup.CryptSetup;
 import org.apache.cloudstack.utils.rbd.RbdBackupGuestManager;
@@ -281,6 +283,8 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import io.opentelemetry.api.trace.SpanKind;
+
 /**
  * LibvirtComputingResource execute requests on the computing/routing host using
  * the libvirt API
@@ -307,6 +311,14 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
     protected static Logger LOGGER = LogManager.getLogger(LibvirtComputingResource.class);
     private static final String CONFIG_VALUES_SEPARATOR = ",";
+    static final String VR_EXEC_SPAN_PREFIX = "vr.exec ";
+    static final String VR_CREATE_FILE_SPAN = "vr.create_file";
+    static final String VR_SCRIPT_ATTRIBUTE = "cloudstack.vr.script";
+    static final String VR_IP_ATTRIBUTE = "cloudstack.vr.ip";
+    static final String VR_FILE_ATTRIBUTE = "cloudstack.vr.file";
+    static final String VR_EXIT_CODE_ATTRIBUTE = "cloudstack.vr.exit_code";
+    /** Environment variable that carries the W3C traceparent to router_proxy.sh and on into the router. */
+    static final String TRACEPARENT_ENV = "TRACEPARENT";
 
 
     private static final String LEGACY = "legacy";
@@ -705,21 +717,33 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
     @Override
     public ExecutionResult executeInVR(final String routerIp, final String script, final String args, final Duration timeout) {
-        final Script command = new Script(routerProxyPath, timeout, LOGGER);
-        final AllLinesParser parser = new AllLinesParser();
-        command.add(script);
-        command.add(routerIp);
-        if (args != null) {
-            command.add(args);
-        }
-        String details = command.execute(parser);
-        if (details == null) {
-            details = parser.getLines();
-        }
+        // The arguments are not recorded: some carry passwords and user data (e.g. savepassword.sh).
+        try (TraceScope trace = TraceScope.child(VR_EXEC_SPAN_PREFIX + script, SpanKind.CLIENT)) {
+            trace.attr(VR_SCRIPT_ATTRIBUTE, script).attr(VR_IP_ATTRIBUTE, routerIp);
+            final Script command = new Script(routerProxyPath, timeout, LOGGER);
+            final AllLinesParser parser = new AllLinesParser();
+            command.add(script);
+            command.add(routerIp);
+            if (args != null) {
+                command.add(args);
+            }
+            // router_proxy.sh hands it to the script in the router, which writes the trace id to its log lines
+            final String traceparent = TraceContextCarrier.currentTraceparent();
+            String details = traceparent == null ? command.execute(parser)
+                    : command.execute(parser, Collections.singletonMap(TRACEPARENT_ENV, traceparent));
+            if (details == null) {
+                details = parser.getLines();
+            }
 
-        LOGGER.debug("Executing script in VR: " + script);
+            LOGGER.debug("Executing script in VR: " + script);
 
-        return new ExecutionResult(command.getExitValue() == 0, details);
+            final int exitValue = command.getExitValue();
+            trace.attr(VR_EXIT_CODE_ATTRIBUTE, exitValue);
+            if (exitValue != 0) {
+                trace.error("VR script failed");
+            }
+            return new ExecutionResult(exitValue == 0, details);
+        }
     }
 
     @Override
@@ -729,12 +753,16 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         String details = "Creating file in VR, with ip: " + routerIp + ", file: " + filename;
         LOGGER.debug(details);
 
-        try {
-            SshHelper.scpTo(routerIp, 3922, "root", permKey, null, path, content.getBytes(), filename, null);
-        } catch (final Exception e) {
-            LOGGER.warn("Failed to create file " + path + filename + " in VR " + routerIp, e);
-            details = e.getMessage();
-            success = false;
+        try (TraceScope trace = TraceScope.child(VR_CREATE_FILE_SPAN, SpanKind.CLIENT)) {
+            trace.attr(VR_IP_ATTRIBUTE, routerIp).attr(VR_FILE_ATTRIBUTE, path + filename);
+            try {
+                SshHelper.scpTo(routerIp, 3922, "root", permKey, null, path, content.getBytes(), filename, null);
+            } catch (final Exception e) {
+                LOGGER.warn("Failed to create file " + path + filename + " in VR " + routerIp, e);
+                details = e.getMessage();
+                success = false;
+                trace.error(e);
+            }
         }
         return new ExecutionResult(success, details);
     }

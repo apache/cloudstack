@@ -275,6 +275,8 @@ import com.cloud.vm.dao.NicIpAliasDao;
 import com.cloud.vm.dao.NicIpAliasVO;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 
+import io.opentelemetry.instrumentation.annotations.WithSpan;
+
 /**
  * VirtualNetworkApplianceManagerImpl manages the different types of virtual
  * network appliances available in the Cloud Stack.
@@ -1024,6 +1026,12 @@ Configurable, StateListener<VirtualMachine.State, VirtualMachine.Event, VirtualM
                     }
                 }
             }
+        }
+
+        /** Takes networks from the update queue until shutdown: never sampled as one background task run. */
+        @Override
+        protected boolean isLongRunning() {
+            return true;
         }
 
         @Override
@@ -2342,6 +2350,7 @@ Configurable, StateListener<VirtualMachine.State, VirtualMachine.Event, VirtualM
     }
 
     @Override
+    @WithSpan("VirtualRouter.finalizeCommandsOnStart")
     public boolean finalizeCommandsOnStart(final Commands cmds, final VirtualMachineProfile profile) {
         final DomainRouterVO router = _routerDao.findById(profile.getId());
         final NicProfile controlNic = getControlNic(profile);
@@ -2781,6 +2790,7 @@ Configurable, StateListener<VirtualMachine.State, VirtualMachine.Event, VirtualM
     }
 
     @Override
+    @WithSpan("VirtualRouter.finalizeStart")
     public boolean finalizeStart(final VirtualMachineProfile profile, final long hostId, final Commands cmds, final ReservationContext context) {
         final DomainRouterVO router = _routerDao.findById(profile.getId());
 

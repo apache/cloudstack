@@ -22,9 +22,15 @@ cfg=
 version=
 log=/var/log/cloud.log
 
+# Trace id of the KVM agent's span for this call, passed by router_proxy.sh, on every log line
+trace=
+if [[ "$TRACEPARENT" =~ ^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$ ]]; then
+    trace="(traceid:${BASH_REMATCH[1]}) "
+fi
+
 log_it() {
-    logger -t cloud "$*"
-    echo "$(date) : $*" >> $log
+    logger -t cloud "$trace$*"
+    echo "$(date) : $trace$*" >> $log
 }
 
 while getopts 'c:' OPTION; do

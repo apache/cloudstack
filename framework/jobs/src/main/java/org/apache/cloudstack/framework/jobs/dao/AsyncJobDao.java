@@ -16,8 +16,10 @@
 // under the License.
 package org.apache.cloudstack.framework.jobs.dao;
 
+import java.util.Collection;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 
 import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
 
@@ -26,6 +28,12 @@ import com.cloud.utils.db.GenericDao;
 import javax.annotation.Nullable;
 
 public interface AsyncJobDao extends GenericDao<AsyncJobVO, Long> {
+
+    /**
+     * @return the stored context JSON ({@code async_job.context}) of each of the given jobs, removed ones
+     * included, by job id; ids of jobs that do not exist are absent
+     */
+    Map<Long, String> getContextJsonsByIds(Collection<Long> ids);
 
     AsyncJobVO findInstancePendingAsyncJob(String instanceType, long instanceId);
 

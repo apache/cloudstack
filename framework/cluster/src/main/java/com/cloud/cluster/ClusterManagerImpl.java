@@ -25,6 +25,7 @@ import java.sql.Connection;
 import java.sql.SQLNonTransientException;
 import java.sql.SQLRecoverableException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -45,6 +46,8 @@ import org.apache.cloudstack.framework.config.ConfigDepot;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.Configurable;
 import org.apache.cloudstack.managed.context.ManagedContextRunnable;
+import org.apache.cloudstack.trace.TraceContextCarrier;
+import org.apache.cloudstack.trace.TraceScope;
 import org.apache.cloudstack.management.ManagementServerHost;
 import org.apache.cloudstack.utils.identity.ManagementServerNode;
 
@@ -69,7 +72,16 @@ import com.cloud.utils.exception.ExceptionUtil;
 import com.cloud.utils.mgmt.JmxUtil;
 import com.cloud.utils.net.NetUtils;
 
+import io.opentelemetry.api.trace.SpanKind;
+
 public class ClusterManagerImpl extends ManagerBase implements ClusterManager, Configurable {
+    static final String SPAN_PDU_SEND = "cluster.pdu.send";
+    static final String SPAN_PDU_HANDLE = "cluster.pdu.handle";
+    static final String PDU_TYPE_ATTRIBUTE = "cloudstack.cluster.pdu.type";
+    static final String PDU_SOURCE_ATTRIBUTE = "cloudstack.cluster.source_peer";
+    static final String PDU_DEST_ATTRIBUTE = "cloudstack.cluster.dest_peer";
+    static final String PDU_AGENT_ATTRIBUTE = "cloudstack.cluster.agent_id";
+
 
     private static final int EXECUTOR_SHUTDOWN_TIMEOUT = 1000; // 1 second
     private static final int DEFAULT_OUTGOING_WORKERS = 5;
@@ -186,7 +198,43 @@ public class ClusterManagerImpl extends ManagerBase implements ClusterManager, C
         }
     }
 
+    /**
+     * Span of a PDU in the trace it carries (none for a PDU without a context, so the send and notification loops,
+     * which run until shutdown, never start or hold a span themselves). Peer ids and the agent id are recorded, never
+     * the payload: it holds agent commands with their credentials.
+     */
+    static TraceScope startPduSpan(final String name, final SpanKind kind, final ClusterServicePdu pdu) {
+        final TraceScope trace = TraceScope.continueFrom(Collections.singletonMap(TraceContextCarrier.TRACEPARENT, pdu.getTraceParent()),
+                name, kind);
+        trace.attr(PDU_TYPE_ATTRIBUTE, pdu.getPduType())
+                .attr(PDU_SOURCE_ATTRIBUTE, pdu.getSourcePeer())
+                .attr(PDU_DEST_ATTRIBUTE, pdu.getDestPeer());
+        // 0: the PDU is not about an agent (e.g. a management server message)
+        if (pdu.getAgentId() > 0) {
+            trace.attr(PDU_AGENT_ATTRIBUTE, pdu.getAgentId());
+        }
+        return trace;
+    }
+
+    /** Sends {@code pdu} to the peer in a cluster.pdu.send span of the trace it carries, marked failed on an exception. */
+    static String executeInPduSpan(final ClusterService peerService, final ClusterServicePdu pdu) throws RemoteException {
+        final TraceScope trace = startPduSpan(SPAN_PDU_SEND, SpanKind.CLIENT, pdu);
+        try {
+            return peerService.execute(pdu);
+        } catch (final RemoteException | RuntimeException e) {
+            trace.error(e);
+            throw e;
+        } finally {
+            trace.close();
+        }
+    }
+
     private void addOutgoingClusterPdu(final ClusterServicePdu pdu) {
+        // The PDU is sent by another thread: it carries the context of the operation that produced it. A response
+        // needs none, the requester's thread is waiting for it inside its own span.
+        if (pdu.getTraceParent() == null && pdu.getPduType() != ClusterServicePdu.PDU_TYPE_RESPONSE) {
+            pdu.setTraceParent(TraceContextCarrier.currentTraceparent());
+        }
         synchronized (_clusterPduOutgoingQueue) {
             _clusterPduOutgoingQueue.add(pdu);
             _clusterPduOutgoingQueue.notifyAll();
@@ -234,6 +282,12 @@ public class ClusterManagerImpl extends ManagerBase implements ClusterManager, C
 
     private Runnable getClusterPduSendingTask() {
         return new ManagedContextRunnable() {
+            /** Runs until shutdown: never sampled as one background task run. */
+            @Override
+            protected boolean isLongRunning() {
+                return true;
+            }
+
             @Override
             protected void runInContext() {
                 onSendingClusterPdu();
@@ -243,6 +297,12 @@ public class ClusterManagerImpl extends ManagerBase implements ClusterManager, C
 
     private Runnable getClusterPduNotificationTask() {
         return new ManagedContextRunnable() {
+            /** Runs until shutdown: never sampled as one background task run. */
+            @Override
+            protected boolean isLongRunning() {
+                return true;
+            }
+
             @Override
             protected void runInContext() {
                 onNotifyingClusterPdu();
@@ -276,7 +336,7 @@ public class ClusterManagerImpl extends ManagerBase implements ClusterManager, C
                             final Profiler profiler = new Profiler();
                             profiler.start();
 
-                            final String strResult = peerService.execute(pdu);
+                            final String strResult = executeInPduSpan(peerService, pdu);
                             profiler.stop();
 
                             if (logger.isDebugEnabled()) {
@@ -315,6 +375,13 @@ public class ClusterManagerImpl extends ManagerBase implements ClusterManager, C
                 _executor.execute(new ManagedContextRunnable() {
                     @Override
                     protected void runInContext() {
+                        try (TraceScope ignored = pdu.getPduType() == ClusterServicePdu.PDU_TYPE_RESPONSE
+                                ? TraceScope.noop() : startPduSpan(SPAN_PDU_HANDLE, SpanKind.SERVER, pdu)) {
+                            handlePdu();
+                        }
+                    }
+
+                    private void handlePdu() {
                         if (pdu.getPduType() == ClusterServicePdu.PDU_TYPE_RESPONSE) {
                             final ClusterServiceRequestPdu requestPdu = popRequestPdu(pdu.getAckSequenceId());
                             if (requestPdu != null) {
@@ -683,6 +750,12 @@ public class ClusterManagerImpl extends ManagerBase implements ClusterManager, C
 
     private Runnable getNotificationTask() {
         return new ManagedContextRunnable() {
+            /** Runs until shutdown: never sampled as one background task run. */
+            @Override
+            protected boolean isLongRunning() {
+                return true;
+            }
+
             @Override
             protected void runInContext() {
                 while (true) {

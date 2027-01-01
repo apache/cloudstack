@@ -59,6 +59,10 @@ public class AsyncJobResponse extends BaseResponse {
     @Param(description = "The User that executed the async command")
     private String userId;
 
+    @SerializedName("traceid")
+    @Param(description = "The trace id of the request that submitted the job: the OpenTelemetry (W3C) trace id when tracing is enabled, otherwise the traceid of its log lines", since = "24.0.0")
+    private String traceId;
+
     @SerializedName("cmd")
     @Param(description = "The async command executed")
     private String cmd;
@@ -233,5 +237,13 @@ public class AsyncJobResponse extends BaseResponse {
 
     public void setManagementServerName(String managementServerName) {
         this.managementServerName = managementServerName;
+    }
+
+    public String getTraceId() {
+        return traceId;
+    }
+
+    public void setTraceId(String traceId) {
+        this.traceId = traceId;
     }
 }

@@ -315,7 +315,7 @@ public class IndirectAgentLBServiceImpl extends ComponentLifecycleBase implement
     @Override
     public void propagateMSListToAgents(boolean triggerHostLB) {
         logger.debug("Propagating management server list update to the agents");
-        ExecutorService setupMSListExecutorService = Executors.newFixedThreadPool(10, new NamedThreadFactory("SetupMSList-Worker"));
+        ExecutorService setupMSListExecutorService = Executors.newFixedThreadPool(10, new NamedThreadFactory("SetupMSList-Worker", true));
         final String lbAlgorithm = getLBAlgorithmName();
         final Long globalLbCheckInterval = getLBPreferredHostCheckInterval(null);
         List<DataCenterVO> zones = dataCenterDao.listAll();
@@ -373,7 +373,7 @@ public class IndirectAgentLBServiceImpl extends ComponentLifecycleBase implement
             return;
         }
 
-        ExecutorService setupMSListInClusterExecutorService = Executors.newFixedThreadPool(10, new NamedThreadFactory("SetupMSListInCluster-Worker"));
+        ExecutorService setupMSListInClusterExecutorService = Executors.newFixedThreadPool(10, new NamedThreadFactory("SetupMSListInCluster-Worker", true));
         final String lbAlgorithm = getLBAlgorithmName();
         List<Long> clusterHostIds = getAllAgentBasedRoutingHostsFromDB(zone.getId(), clusterId, null, false);
         clusterHostIds.sort(Comparator.comparingLong(x -> x));
@@ -435,7 +435,7 @@ public class IndirectAgentLBServiceImpl extends ComponentLifecycleBase implement
         }
         logger.debug(String.format("Migrating %d non-routing host agents from management server node %d (id: %s) of zone %s",
                 systemVmAgentsInDc.size(), fromMsId, fromMsUuid, dc));
-        ExecutorService migrateAgentsExecutorService = Executors.newFixedThreadPool(5, new NamedThreadFactory("MigrateNonRoutingHostAgent-Worker"));
+        ExecutorService migrateAgentsExecutorService = Executors.newFixedThreadPool(5, new NamedThreadFactory("MigrateNonRoutingHostAgent-Worker", true));
         Long lbCheckInterval = getLBPreferredHostCheckInterval(null);
         boolean stopMigration = false;
         for (final Long hostId : systemVmAgentsInDc) {
@@ -478,7 +478,7 @@ public class IndirectAgentLBServiceImpl extends ComponentLifecycleBase implement
         }
         logger.debug(String.format("Migrating %d indirect routing host agents from management server node %d (id: %s) of zone %s, " +
                 "cluster ID: %d", agentBasedHostsOfMsInDcAndCluster.size(), fromMsId, fromMsUuid, dc, clusterId));
-        ExecutorService migrateAgentsExecutorService = Executors.newFixedThreadPool(10, new NamedThreadFactory("MigrateRoutingHostAgent-Worker"));
+        ExecutorService migrateAgentsExecutorService = Executors.newFixedThreadPool(10, new NamedThreadFactory("MigrateRoutingHostAgent-Worker", true));
         Long lbCheckInterval = getLBPreferredHostCheckInterval(clusterId);
         boolean stopMigration = false;
         for (final Long hostId : agentBasedHostsOfMsInDcAndCluster) {

@@ -19,6 +19,12 @@
 from .CsDatabag import CsCmdLine, CsGuestNetwork
 from .CsAddress import CsAddress
 import logging
+import os
+import re
+
+# W3C traceparent of the KVM agent's span for this router call (router_proxy.sh passes it on)
+# \Z, not $: $ also matches before a trailing newline
+TRACEPARENT = re.compile(r"^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}\Z")
 
 
 class CsConfig(object):
@@ -133,6 +139,10 @@ class CsConfig(object):
         return dns
 
     def get_format(self):
+        # Log lines of a traced call carry the trace id, as in the management server and agent logs
+        match = TRACEPARENT.match(os.environ.get("TRACEPARENT", ""))
+        if match:
+            return "%(asctime)s %(levelname)-8s (traceid:" + match.group(1) + ") %(message)s"
         return self.__LOG_FORMAT
 
     def get_ingress_chain(self, device, ip):
