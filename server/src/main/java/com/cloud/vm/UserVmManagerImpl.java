@@ -3639,10 +3639,14 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
 
         // check if VM exists
-        UserVmVO vm = _vmDao.findById(vmId);
+        UserVmVO vm = _vmDao.findByIdIncludingRemoved(vmId);
 
-        if (vm == null || vm.getRemoved() != null) {
+        if (vm == null) {
             throw Exceptions.invalidParameterValueException("vm.destroy.vm.not.found");
+        }
+
+        if (vm.getRemoved() != null) {
+            return getAlreadyExpungedVm(ctx.getCallingAccount(), vm, cmd.getVolumeIds());
         }
 
         if (Arrays.asList(State.Destroyed, State.Expunging).contains(vm.getState()) && !expunge) {
@@ -3670,13 +3674,58 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             backupManager.checkAndRemoveBackupOfferingBeforeExpunge(vm);
         }
 
-        stopVirtualMachineForDestroy(ctx.getCallingAccount(), vm);
+        UserVm destroyedVm;
+        try {
+            destroyedVm = stopDestroyAndExpungeVm(ctx.getCallingAccount(), vm, expunge);
+        } catch (RuntimeException | ResourceUnavailableException e) {
+            UserVmVO expungedVm = findVmExpungedConcurrently(vm, e);
+            if (expungedVm == null) {
+                throw e;
+            }
+            deleteVolumesFromVm(vm, volumesToBeDeleted, expunge);
+            return expungedVm;
+        }
+
+        autoScaleManager.removeVmFromVmGroup(vmId);
+
+        deleteVolumesFromVm(vm, volumesToBeDeleted, expunge);
+
+        destroyRootVolumeIfConfigured(vm);
+
+        return destroyedVm;
+    }
+
+    /**
+     * Destroys the ROOT volume of the Instance when the domain is configured to do so on Instance destruction.
+     */
+    protected void destroyRootVolumeIfConfigured(UserVmVO vm) {
+        if (!Boolean.TRUE.equals(getDestroyRootVolumeOnVmDestruction(vm.getDomainId()))) {
+            return;
+        }
+        VolumeVO rootVolume = _volsDao.getInstanceRootVolume(vm.getId());
+        if (rootVolume != null) {
+            _volService.destroyVolume(rootVolume.getId());
+        } else {
+            logger.warn("Tried to destroy ROOT volume for VM [{}], but couldn't retrieve it.", vm);
+        }
+    }
+
+    /**
+     * Stops the Instance, detaches its data disks, destroys it and, when requested, expunges it. Fails when the
+     * destroy returns no Instance, which happens when it was expunged by another task in the meantime.
+     */
+    protected UserVm stopDestroyAndExpungeVm(Account caller, UserVmVO vm, boolean expunge) throws ResourceUnavailableException, ConcurrentOperationException {
+        long vmId = vm.getId();
+        stopVirtualMachineForDestroy(caller, vm);
 
         // Detach all data disks from VM
         List<VolumeVO> dataVols = _volsDao.findByInstanceAndType(vmId, Volume.Type.DATADISK);
         detachVolumesFromVm(vm, dataVols);
 
         UserVm destroyedVm = destroyVm(vmId, expunge);
+        if (destroyedVm == null) {
+            throw Exceptions.cloudRuntimeException("vm.destroy.failed");
+        }
         if (expunge) {
             boolean expunged = false;
             String errorMsg = "";
@@ -3687,25 +3736,42 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 errorMsg = e.getMessage();
             }
             if (!expunged) {
-                transitionExpungingToError(vm.getId());
+                transitionExpungingToError(vmId);
                 throw Exceptions.cloudRuntimeException("vm.destroy.expunge.failed", Map.of("instance", vm));
             }
         }
-
-        autoScaleManager.removeVmFromVmGroup(vmId);
-
-        deleteVolumesFromVm(vm, volumesToBeDeleted, expunge);
-
-        if (getDestroyRootVolumeOnVmDestruction(vm.getDomainId())) {
-            VolumeVO rootVolume = _volsDao.getInstanceRootVolume(vm.getId());
-            if (rootVolume != null) {
-                _volService.destroyVolume(rootVolume.getId());
-            } else {
-                logger.warn("Tried to destroy ROOT volume for VM [{}], but couldn't retrieve it.", vm);
-            }
-        }
-
         return destroyedVm;
+    }
+
+    /**
+     * Destroying an Instance that is already expunged has reached the requested end state, so the Instance is
+     * returned instead of failing. The API layer does not check access to removed entities, so the caller's
+     * access to the Instance is verified here before it is returned. Volumes requested for deletion can no longer
+     * be verified to have belonged to the Instance, as expunging detached them, so the request fails when any are
+     * given rather than leaving them behind unnoticed.
+     */
+    protected UserVmVO getAlreadyExpungedVm(Account caller, UserVmVO vm, List<Long> volumeIds) {
+        _accountMgr.checkAccess(caller, AccessType.OperateEntry, true, vm);
+        if (CollectionUtils.isNotEmpty(volumeIds)) {
+            throw Exceptions.invalidParameterValueException("vm.destroy.volumes.vm.already.expunged", Map.of("instance", vm));
+        }
+        logger.debug("Instance {} is already expunged, nothing to destroy", vm);
+        return vm;
+    }
+
+    /**
+     * The background expunge task can expunge an Instance in Error, Destroyed or Expunging state while a destroy
+     * request is working on it, which makes the destroy fail although the Instance is gone. Returns the expunged
+     * Instance when that is what happened, or null when the failure has another cause.
+     */
+    protected UserVmVO findVmExpungedConcurrently(UserVmVO vm, Exception failure) {
+        UserVmVO current = _vmDao.findByIdIncludingRemoved(vm.getId());
+        if (current == null || current.getRemoved() == null) {
+            return null;
+        }
+        logger.info("Instance {} was expunged by another task while it was being destroyed; treating the destroy as successful. Destroy failed with: {}",
+                current, failure.getMessage());
+        return current;
     }
 
     private void validateVmDestroyAllowed(UserVmVO vm) {
