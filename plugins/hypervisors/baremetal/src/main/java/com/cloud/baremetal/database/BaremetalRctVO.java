@@ -42,10 +42,10 @@ public class BaremetalRctVO implements InternalIdentity, Identity  {
     @Column(name = "uuid")
     private String uuid = UUID.randomUUID().toString();
 
-    @Column(name = "url")
+    @Column(name = "url", length = 2048)
     private String url;
 
-    @Column(name = "rct")
+    @Column(name = "rct", length = 65535)
     private String rct;
 
     public long getId() {

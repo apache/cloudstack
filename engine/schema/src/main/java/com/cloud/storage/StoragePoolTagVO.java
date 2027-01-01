@@ -42,7 +42,7 @@ public class StoragePoolTagVO implements InternalIdentity {
     @Column(name = "pool_id")
     private long poolId;
 
-    @Column(name = "tag")
+    @Column(name = "tag", length = 65535)
     private String tag;
 
     @Column(name = "is_tag_a_rule")

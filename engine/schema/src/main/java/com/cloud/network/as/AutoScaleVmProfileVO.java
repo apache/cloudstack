@@ -82,17 +82,17 @@ public class AutoScaleVmProfileVO implements AutoScaleVmProfile, Identity, Inter
     @Column(name = "expunge_vm_grace_period", updatable = true)
     private Integer expungeVmGracePeriod = NetUtils.DEFAULT_AUTOSCALE_EXPUNGE_VM_GRACE_PERIOD;
 
-    @Column(name = "counter_params", updatable = true)
+    @Column(name = "counter_params", updatable = true, length = 1024)
     private String counterParams;
 
-    @Column(name = "user_data", updatable = true, nullable = true, length = 1048576)
+    @Column(name = "user_data", updatable = true, nullable = true, length = 16777215)
     @Basic(fetch = FetchType.LAZY)
     private String userData;
 
     @Column(name = "user_data_id", nullable = true)
     private Long userDataId = null;
 
-    @Column(name = "user_data_details", updatable = true, length = 4096)
+    @Column(name = "user_data_details", updatable = true, length = 16777215)
     private String userDataDetails;
 
     @Column(name = GenericDao.REMOVED_COLUMN)

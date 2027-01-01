@@ -42,10 +42,10 @@ public class HeuristicVO implements Heuristic {
     @Column(name = "uuid", nullable = false)
     private String uuid = UUID.randomUUID().toString();
 
-    @Column(name = "name")
+    @Column(name = "name", length = 65535)
     private String name;
 
-    @Column(name = "description")
+    @Column(name = "description", length = 65535)
     private String description;
 
     @Column(name = "zone_id", nullable = false)

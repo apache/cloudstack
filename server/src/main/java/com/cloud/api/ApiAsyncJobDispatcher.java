@@ -42,6 +42,7 @@ import com.cloud.user.User;
 import com.cloud.utils.component.AdapterBase;
 import com.cloud.utils.component.ComponentContext;
 import com.cloud.utils.db.EntityManager;
+import com.cloud.utils.db.ValueTooLongException;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
@@ -118,6 +119,8 @@ public class ApiAsyncJobDispatcher extends AdapterBase implements AsyncJobDispat
             } catch (InvalidParameterValueException ipve) {
                 throw Exceptions.serverApiException(ApiErrorCode.PARAM_ERROR, ipve.getMessage(), ipve.getMessageKey(),
                         ipve.getMetadata());
+            } catch (ValueTooLongException e) {
+                throw new ServerApiException(ApiErrorCode.PARAM_ERROR, e.getMessage());
             } finally {
                 CallContext.unregister();
             }
