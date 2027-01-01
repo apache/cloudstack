@@ -29,7 +29,6 @@ import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Date;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -128,6 +127,8 @@ import org.apache.cloudstack.config.ApiServiceConfiguration;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.framework.config.ConfigKey;
+import org.apache.cloudstack.framework.jobs.dao.AsyncJobDao;
+import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
 import org.apache.cloudstack.managed.context.ManagedContextRunnable;
 import org.apache.cloudstack.network.RoutedIpv4Manager;
 import org.apache.commons.beanutils.BeanUtils;
@@ -371,6 +372,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     protected UserDao userDao;
     @Inject
     protected VMInstanceDao vmInstanceDao;
+    @Inject
+    protected AsyncJobDao asyncJobDao;
     @Inject
     protected UserVmJoinDao userVmJoinDao;
     @Inject
@@ -2977,35 +2980,20 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                             startWorker = ComponentContext.inject(startWorker);
                             startWorker.reconcileAlertCluster();
                         } else if (isClusterVMsInDesiredState(kubernetesCluster, VirtualMachine.State.Stopped)) {
-                            stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.StopRequested);
-                            stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationSucceeded);
+                            markAlertClusterStopped(kubernetesCluster);
                         }
                     } catch (Exception e) {
                         logger.warn("Failed to run Kubernetes cluster Alert state scanner on Kubernetes cluster: {} status scanner", kubernetesCluster, e);
                     }
                 }
 
+                try {
+                    recoverOrphanedOperationStates();
+                } catch (Exception e) {
+                    logger.warn("Failed to recover Kubernetes clusters left in an operation's state", e);
+                }
 
                 if (firstRun) {
-                    // run through Kubernetes clusters in 'Starting' state and reconcile state as 'Alert' or 'Error' if the VM's are running
-                    List<KubernetesClusterVO> startingKubernetesClusters = kubernetesClusterDao.findManagedKubernetesClustersInState(KubernetesCluster.State.Starting);
-                    for (KubernetesCluster kubernetesCluster : startingKubernetesClusters) {
-                        if ((new Date()).getTime() - kubernetesCluster.getCreated().getTime() < 10*60*1000) {
-                            continue;
-                        }
-                        if (logger.isInfoEnabled()) {
-                            logger.info("Running Kubernetes cluster state scanner on Kubernetes cluster: {} for state: {}", kubernetesCluster, KubernetesCluster.State.Starting.toString());
-                        }
-                        try {
-                            if (isClusterVMsInDesiredState(kubernetesCluster, VirtualMachine.State.Running)) {
-                                stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.FaultsDetected);
-                            } else {
-                                stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
-                            }
-                        } catch (Exception e) {
-                            logger.warn("Failed to run Kubernetes cluster Starting state scanner on Kubernetes cluster: {} status scanner", kubernetesCluster, e);
-                        }
-                    }
                     List<KubernetesClusterVO> destroyingKubernetesClusters = kubernetesClusterDao.findManagedKubernetesClustersInState(KubernetesCluster.State.Destroying);
                     for (KubernetesCluster kubernetesCluster : destroyingKubernetesClusters) {
                         if (logger.isInfoEnabled()) {
@@ -3023,6 +3011,134 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             }
             firstRun = false;
         }
+    }
+
+    /**
+     * States which a cluster holds only while an operation runs on it, and which nothing else moves it out of.
+     */
+    protected static final List<KubernetesCluster.State> OPERATION_STATES = List.of(KubernetesCluster.State.Starting,
+            KubernetesCluster.State.Stopping, KubernetesCluster.State.Scaling, KubernetesCluster.State.ScalingStoppedCluster,
+            KubernetesCluster.State.Upgrading, KubernetesCluster.State.Importing, KubernetesCluster.State.RemovingNodes,
+            KubernetesCluster.State.Recovering);
+
+    /**
+     * Fails the operation of each cluster in an operation's state which has no job in progress on any management
+     * server. Such a cluster was left there by a management server that stopped during the operation: the jobs of a
+     * stopped management server are failed when it starts again or when another one sees it leave, but nothing moved
+     * the cluster on, and every later operation on it was refused.
+     */
+    protected void recoverOrphanedOperationStates() {
+        List<KubernetesClusterVO> clusters = kubernetesClusterDao.findManagedKubernetesClustersInStates(OPERATION_STATES);
+        for (KubernetesClusterVO cluster : clusters) {
+            try {
+                recoverOrphanedOperationState(cluster.getId());
+            } catch (Exception e) {
+                logger.warn("Failed to recover Kubernetes cluster {} from state {}", cluster, cluster.getState(), e);
+            }
+        }
+    }
+
+    /**
+     * Moves a cluster in Alert whose VMs are all stopped to Stopped. The cluster is moved as it was listed, so that an
+     * operation started on it since then, which may also allow a stop, is left alone.
+     */
+    private void markAlertClusterStopped(KubernetesClusterVO cluster) throws NoTransitionException {
+        if (_stateMachine.transitTo(cluster, KubernetesCluster.Event.StopRequested, null, kubernetesClusterDao)) {
+            _stateMachine.transitTo(cluster, KubernetesCluster.Event.OperationSucceeded, null, kubernetesClusterDao);
+        }
+    }
+
+    /**
+     * Whether a job in progress may be acting on the cluster: one that records the cluster, or one that does not record
+     * its cluster and either names the cluster or has no parameters. A management server of an older version does not
+     * record the cluster of its start, stop, scale and upgrade jobs, but their parameters name it by its UUID. The jobs
+     * are read each time, so that a job submitted since the clusters were listed is seen too.
+     */
+    private boolean hasPendingJob(KubernetesClusterVO cluster) {
+        String instanceType = ApiCommandResourceType.KubernetesCluster.toString();
+        if (asyncJobDao.findInstancePendingAsyncJob(instanceType, cluster.getId()) != null) {
+            return true;
+        }
+        for (AsyncJobVO job : asyncJobDao.findInstancePendingAsyncJobs(instanceType, null)) {
+            String cmdInfo = StringUtils.defaultString(job.getCmdInfo());
+            if (job.getInstanceId() == null && (cmdInfo.isEmpty() || cmdInfo.contains(cluster.getUuid()))) {
+                logger.debug("Not recovering Kubernetes cluster {} from state {} while a job of an older management server may be acting on it",
+                        cluster, cluster.getState());
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The cluster is read before its jobs. An operation that ends between the two reads moves the cluster to another
+     * state, so the compare-and-set of the state as read misses. For it to hit a live operation instead, one operation
+     * would have to end and another start and reach the same state between the two reads and the update right after.
+     */
+    protected void recoverOrphanedOperationState(long clusterId) throws NoTransitionException {
+        KubernetesClusterVO cluster = kubernetesClusterDao.findById(clusterId);
+        if (cluster == null || !OPERATION_STATES.contains(cluster.getState()) || hasPendingJob(cluster)) {
+            return;
+        }
+        final KubernetesCluster.State state = cluster.getState();
+        KubernetesClusterScaleWorker.InterruptedScaleUpCleanup cleanup = KubernetesClusterScaleWorker.InterruptedScaleUpCleanup.DONE;
+        if (KubernetesCluster.State.Scaling.equals(state)) {
+            KubernetesClusterVO current = findStillOrphanedCluster(clusterId, state);
+            if (current == null) {
+                return;
+            }
+            cleanup = removeWorkersOfInterruptedScaleUp(current);
+            if (cleanup == KubernetesClusterScaleWorker.InterruptedScaleUpCleanup.WAIT) {
+                return;
+            }
+        }
+        if (_stateMachine.transitTo(cluster, KubernetesCluster.Event.OperationFailed, null, kubernetesClusterDao)) {
+            logger.warn("Kubernetes cluster {} was in state {} with no operation in progress, as its operation ended without moving it on, for example because the management server running it stopped; marked the operation as failed", cluster, state);
+            if (cleanup == KubernetesClusterScaleWorker.InterruptedScaleUpCleanup.LEFT_OVER) {
+                markLeftOverWorkersAsFault(cluster, state);
+            }
+        }
+    }
+
+    /**
+     * Reads the cluster again, before its VMs are changed. An operation that ended since the cluster was read has
+     * moved it on, and none can start in Scaling, so a cluster still in that state with no job is orphaned.
+     *
+     * @return the cluster, or null when it is no longer orphaned in the given state
+     */
+    private KubernetesClusterVO findStillOrphanedCluster(long clusterId, KubernetesCluster.State state) {
+        KubernetesClusterVO current = kubernetesClusterDao.findById(clusterId);
+        if (current == null || !state.equals(current.getState()) || hasPendingJob(current)) {
+            return null;
+        }
+        return current;
+    }
+
+    /**
+     * Removes the workers that an interrupted scale-up added. A scale-up removes them itself when it fails, but not
+     * when the management server running it stopped.
+     */
+    private KubernetesClusterScaleWorker.InterruptedScaleUpCleanup removeWorkersOfInterruptedScaleUp(KubernetesClusterVO cluster) {
+        try {
+            return createScaleWorker(cluster).removeWorkersOfInterruptedScaleUp();
+        } catch (Exception e) {
+            logger.warn("Unable to remove the workers of an interrupted scale-up of Kubernetes cluster {}", cluster, e);
+            return KubernetesClusterScaleWorker.InterruptedScaleUpCleanup.LEFT_OVER;
+        }
+    }
+
+    /**
+     * Moves the cluster to Alert when its failed operation returned it to Running but left workers behind, as they
+     * still need attention.
+     */
+    private void markLeftOverWorkersAsFault(KubernetesClusterVO cluster, KubernetesCluster.State failedState) throws NoTransitionException {
+        if (KubernetesCluster.State.Running.equals(_stateMachine.getNextState(failedState, KubernetesCluster.Event.OperationFailed))) {
+            _stateMachine.transitTo(cluster, KubernetesCluster.Event.FaultsDetected, null, kubernetesClusterDao);
+        }
+    }
+
+    protected KubernetesClusterScaleWorker createScaleWorker(KubernetesCluster cluster) {
+        return ComponentContext.inject(new KubernetesClusterScaleWorker(cluster, this));
     }
 
     // checks if Kubernetes cluster is in desired state

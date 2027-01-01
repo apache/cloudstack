@@ -801,7 +801,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
             logger.info("Starting Kubernetes cluster: {}", kubernetesCluster);
         }
         final long startTimeoutTime = System.currentTimeMillis() + KubernetesClusterService.KubernetesClusterStartTimeout.value() * 1000;
-        stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.StartRequested);
+        transitToOperationState(KubernetesCluster.Event.StartRequested);
         DeployDestination dest = null;
         try {
             VMTemplateVO clusterTemplate = templateDao.findById(kubernetesCluster.getTemplateId());
@@ -928,13 +928,18 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
 
 
 
+    /**
+     * Starts the cluster. A cluster in Error, whose create failed, is started without taking a state, so that it
+     * stays in Error if the start fails too, rather than going to Alert where it could be marked Running without
+     * being set up.
+     */
     public boolean startStoppedKubernetesCluster(Long domainId, Long accountId) throws CloudRuntimeException {
         init();
         if (logger.isInfoEnabled()) {
             logger.info("Starting Kubernetes cluster: {}", kubernetesCluster);
         }
         final long startTimeoutTime = System.currentTimeMillis() + KubernetesClusterService.KubernetesClusterStartTimeout.value() * 1000;
-        stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.StartRequested);
+        transitToOperationState(KubernetesCluster.Event.StartRequested, KubernetesCluster.State.Error);
         startKubernetesClusterVMs(domainId, accountId);
         try {
             InetAddress address = InetAddress.getByName(new URL(kubernetesCluster.getEndpoint()).getHost());
@@ -966,6 +971,10 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         return true;
     }
 
+    /**
+     * Marks a cluster in Alert as Running once it is healthy, unless an operation started on it while the checks ran:
+     * that operation now owns the cluster's state, and completing it here would end that state early.
+     */
     public boolean reconcileAlertCluster() {
         init();
         final long startTimeoutTime = System.currentTimeMillis() + 3 * 60 * 1000;
@@ -1005,8 +1014,9 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         if (!isKubernetesClusterDashboardServiceRunning(false, startTimeoutTime)) {
             return false;
         }
-        // mark the cluster to be running
-        stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.RecoveryRequested);
+        if (!stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.RecoveryRequested)) {
+            return false;
+        }
         stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationSucceeded);
         return true;
     }
