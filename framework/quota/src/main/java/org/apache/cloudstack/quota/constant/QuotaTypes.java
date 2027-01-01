@@ -26,6 +26,7 @@ import com.cloud.network.VpnUser;
 import com.cloud.network.rules.LoadBalancer;
 import com.cloud.network.rules.PortForwardingRule;
 import com.cloud.network.security.SecurityGroup;
+import com.cloud.network.vpc.VpcGateway;
 import com.cloud.network.vpc.Vpc;
 import com.cloud.offering.NetworkOffering;
 import com.cloud.storage.Snapshot;
@@ -74,6 +75,9 @@ public class QuotaTypes extends UsageTypes {
         quotaTypeList.put(BUCKET, new QuotaTypes(BUCKET, "BUCKET", UsageUnitTypes.GB_MONTH.toString(), "Object Store bucket usage", Bucket.class));
         quotaTypeList.put(NETWORK, new QuotaTypes(NETWORK, "NETWORK", UsageUnitTypes.COMPUTE_MONTH.toString(), "Network usage", Network.class));
         quotaTypeList.put(VPC, new QuotaTypes(VPC, "VPC", UsageUnitTypes.COMPUTE_MONTH.toString(), "VPC usage", Vpc.class));
+        quotaTypeList.put(PRIVATE_GATEWAY, new QuotaTypes(PRIVATE_GATEWAY, "PRIVATE_GATEWAY", UsageUnitTypes.COMPUTE_MONTH.toString(), "Private gateway usage", VpcGateway.class));
+        quotaTypeList.put(PRIVATE_GATEWAY_BYTES_SENT, new QuotaTypes(PRIVATE_GATEWAY_BYTES_SENT, "PRIVATE_GATEWAY_BYTES_SENT", UsageUnitTypes.GB.toString(), "Private gateway usage (Bytes Sent)", Network.class));
+        quotaTypeList.put(PRIVATE_GATEWAY_BYTES_RECEIVED, new QuotaTypes(PRIVATE_GATEWAY_BYTES_RECEIVED, "PRIVATE_GATEWAY_BYTES_RECEIVED", UsageUnitTypes.GB.toString(), "Private gateway usage (Bytes Received)", Network.class));
         quotaTypeMap = Collections.unmodifiableMap(quotaTypeList);
     }
 

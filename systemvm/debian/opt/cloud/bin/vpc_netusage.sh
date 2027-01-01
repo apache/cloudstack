@@ -61,6 +61,13 @@ remove_usage_rules () {
 }
 
 get_usage () {
+  # Read the nftables counters first. Only private gateways have them
+  local usage=$(get_nft_usage ip $ethDev out in)
+  if [ -n "$usage" ]
+  then
+    printf "%s" "$usage"
+    return 0
+  fi
   iptables -L NETWORK_STATS_$ethDev -n -v -x 2> /dev/null | awk '$1 ~ /^[0-9]+$/ { printf "%s:", $2}'; > /dev/null
   return 0
 }
@@ -75,6 +82,11 @@ get_vpn_usage () {
 }
 
 reset_usage () {
+  if [ -n "$(get_nft_usage ip $ethDev out in)" ]
+  then
+    reset_nft_usage ip $ethDev out in
+    return 0
+  fi
   iptables -Z NETWORK_STATS_$ethDev > /dev/null
   if [ $? -gt 0  -a $? -ne 2 ]
   then

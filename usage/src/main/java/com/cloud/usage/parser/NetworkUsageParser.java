@@ -33,6 +33,7 @@ import org.apache.cloudstack.usage.UsageTypes;
 import com.cloud.usage.UsageNetworkVO;
 import com.cloud.usage.UsageVO;
 import com.cloud.usage.dao.UsageNetworkDao;
+import com.cloud.usage.dao.UsagePrivateGatewayDao;
 import com.cloud.user.AccountVO;
 import com.cloud.utils.db.SearchCriteria;
 
@@ -42,6 +43,8 @@ import static com.cloud.utils.NumbersUtil.toHumanReadableSize;
 public class NetworkUsageParser extends UsageParser {
     @Inject
     private UsageNetworkDao usageNetworkDao;
+    @Inject
+    private UsagePrivateGatewayDao usagePrivateGatewayDao;
 
     @Override
     public String getParserName() {
@@ -96,26 +99,30 @@ public class NetworkUsageParser extends UsageParser {
                         DateUtil.displayDateInTimezone(UsageManagerImpl.getUsageAggregationTimeZone(), endDate), account.getId(), networkInfo.getZoneId());
 
                 Long hostId = null;
+                boolean isPrivateGateway = networkInfo.getNetworkId() != null && usagePrivateGatewayDao.isPrivateGatewayNetwork(networkInfo.getNetworkId());
+                String descPrefix = isPrivateGateway ? "private gateway network" : "network";
+                int sentType = isPrivateGateway ? UsageTypes.PRIVATE_GATEWAY_BYTES_SENT : UsageTypes.NETWORK_BYTES_SENT;
+                int receivedType = isPrivateGateway ? UsageTypes.PRIVATE_GATEWAY_BYTES_RECEIVED : UsageTypes.NETWORK_BYTES_RECEIVED;
 
                 // Create the usage record for bytes sent
-                String usageDesc = "network bytes sent";
+                String usageDesc = descPrefix + " bytes sent";
                 if (networkInfo.getHostId() != 0) {
                     hostId = networkInfo.getHostId();
                     usageDesc += " for Host: " + networkInfo.getHostId();
                 }
                 UsageVO usageRecord =
                     new UsageVO(networkInfo.getZoneId(), account.getId(), account.getDomainId(), usageDesc, totalBytesSent + " bytes sent",
-                        UsageTypes.NETWORK_BYTES_SENT, new Double(totalBytesSent), hostId, networkInfo.getHostType(), networkInfo.getNetworkId(), startDate, endDate);
+                        sentType, new Double(totalBytesSent), hostId, networkInfo.getHostType(), networkInfo.getNetworkId(), startDate, endDate);
                 usageRecords.add(usageRecord);
 
                 // Create the usage record for bytes received
-                usageDesc = "network bytes received";
+                usageDesc = descPrefix + " bytes received";
                 if (networkInfo.getHostId() != 0) {
                     usageDesc += " for Host: " + networkInfo.getHostId();
                 }
                 usageRecord =
                     new UsageVO(networkInfo.getZoneId(), account.getId(), account.getDomainId(), usageDesc, totalBytesReceived + " bytes received",
-                        UsageTypes.NETWORK_BYTES_RECEIVED, new Double(totalBytesReceived), hostId, networkInfo.getHostType(), networkInfo.getNetworkId(), startDate,
+                        receivedType, new Double(totalBytesReceived), hostId, networkInfo.getHostType(), networkInfo.getNetworkId(), startDate,
                         endDate);
                 usageRecords.add(usageRecord);
             } else {

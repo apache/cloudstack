@@ -43,6 +43,7 @@ from cs.CsProcess import CsProcess
 from cs.CsStaticRoutes import CsStaticRoutes
 from cs.CsVpcGuestNetwork import CsVpcGuestNetwork
 from cs.CsBgpPeers import CsBgpPeers
+from cs.CsPrivateGatewayUsage import CsPrivateGatewayUsage
 
 ICMP_TYPE_ANY = "{ echo-reply, destination-unreachable, source-quench, redirect, echo-request, time-exceeded, \
     parameter-problem, timestamp-request, timestamp-reply, info-request, info-reply, address-mask-request, \
@@ -1762,6 +1763,9 @@ class IpTablesExecutor:
         logging.debug("Configuring iptables rules")
         nf = CsNetfilters()
         nf.compare(self.config.get_fw())
+
+        logging.debug("Configuring private gateway usage counters")
+        CsPrivateGatewayUsage(self.config).process()
 
         logging.info("Configuring nftables IPv4 firewall rules %s" % self.config.get_nft_ipv4_fw())
         acls.flushAllIpv4RoutingRules()

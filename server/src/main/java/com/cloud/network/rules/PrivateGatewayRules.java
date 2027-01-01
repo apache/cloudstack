@@ -30,6 +30,8 @@ import com.cloud.network.router.VirtualRouter;
 import com.cloud.network.vpc.NetworkACLManager;
 import com.cloud.network.vpc.PrivateGateway;
 import com.cloud.network.vpc.PrivateIpVO;
+import com.cloud.user.UserStatisticsVO;
+import com.cloud.user.dao.UserStatisticsDao;
 import com.cloud.vm.NicProfile;
 import com.cloud.vm.VirtualMachineManager;
 
@@ -66,8 +68,17 @@ public class PrivateGatewayRules extends RuleApplier {
             final VirtualMachineManager itMgr = visitor.getVirtualNetworkApplianceFactory().getItMgr();
             _nicProfile = itMgr.addVmToNetwork(_router, _network, requested);
 
-            // setup source nat
             if (_nicProfile != null) {
+                // Create the statistics row for the gateway NIC. Its traffic is counted from here
+                UserStatisticsDao userStatsDao = visitor.getVirtualNetworkApplianceFactory().getUserStatsDao();
+                UserStatisticsVO stats = userStatsDao.findBy(_router.getAccountId(), _router.getDataCenterId(), _network.getId(), _nicProfile.getIPv4Address(), _router.getId(),
+                        _router.getType().toString());
+                if (stats == null) {
+                    stats = new UserStatisticsVO(_router.getAccountId(), _router.getDataCenterId(), _nicProfile.getIPv4Address(), _router.getId(), _router.getType().toString(),
+                            _network.getId());
+                    userStatsDao.persist(stats);
+                }
+                // setup source nat
                 _isAddOperation = true;
                 result = visitor.visit(this);
             }

@@ -1554,6 +1554,10 @@ public class EventTypes {
         return EventTypes.EVENT_VPC_CREATE.equals(eventType) || EventTypes.EVENT_VPC_DELETE.equals(eventType);
     }
 
+    public static boolean isPrivateGatewayEvent(String eventType) {
+        return EventTypes.EVENT_PRIVATE_GATEWAY_CREATE.equals(eventType) || EventTypes.EVENT_PRIVATE_GATEWAY_DELETE.equals(eventType);
+    }
+
     public static void addEntityEventDetail(String event, Class<?> clazz) {
         entityEventDetails.put(event, clazz);
     }

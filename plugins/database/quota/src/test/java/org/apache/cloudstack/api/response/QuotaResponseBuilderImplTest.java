@@ -48,6 +48,7 @@ import org.apache.cloudstack.api.command.QuotaCreditsCmd;
 import org.apache.cloudstack.api.command.QuotaCreditsListCmd;
 import org.apache.cloudstack.api.command.QuotaEmailTemplateListCmd;
 import org.apache.cloudstack.api.command.QuotaEmailTemplateUpdateCmd;
+import org.apache.cloudstack.api.command.QuotaResourceStatementCmd;
 import org.apache.cloudstack.api.command.QuotaSummaryCmd;
 import org.apache.cloudstack.api.command.QuotaValidateActivationRuleCmd;
 import org.apache.cloudstack.context.CallContext;
@@ -68,6 +69,7 @@ import org.apache.cloudstack.quota.dao.QuotaEmailConfigurationDao;
 import org.apache.cloudstack.quota.dao.QuotaEmailTemplatesDao;
 import org.apache.cloudstack.quota.dao.QuotaTariffDao;
 import org.apache.cloudstack.quota.dao.QuotaUsageDao;
+import org.apache.cloudstack.quota.dao.QuotaUsageJoinDao;
 import org.apache.cloudstack.quota.vo.QuotaAccountVO;
 import org.apache.cloudstack.quota.vo.QuotaBalanceVO;
 import org.apache.cloudstack.quota.vo.QuotaCreditsVO;
@@ -151,6 +153,9 @@ public class QuotaResponseBuilderImplTest extends TestCase {
 
     @Mock
     QuotaEmailConfigurationDao quotaEmailConfigurationDaoMock;
+
+    @Mock
+    QuotaUsageJoinDao quotaUsageJoinDaoMock;
 
     @InjectMocks
     @Spy
@@ -1145,6 +1150,28 @@ public class QuotaResponseBuilderImplTest extends TestCase {
 
         Assert.assertNotNull(result);
         Assert.assertEquals(mockResource, result);
+    }
+
+    @Test
+    public void createQuotaResourceStatementTestPrivateGatewayBytesSearchByNetwork() {
+        QuotaResourceStatementCmd cmd = Mockito.mock(QuotaResourceStatementCmd.class);
+        Mockito.doReturn("networkUuid").when(cmd).getId();
+        Mockito.doReturn(new Date(0)).when(cmd).getStartDate();
+        Mockito.doReturn(new Date()).when(cmd).getEndDate();
+        InternalIdentity network = Mockito.mock(InternalIdentity.class);
+        Mockito.doReturn(10L).when(network).getId();
+        Mockito.doReturn(network).when(quotaResponseBuilderSpy).retrieveResource(Mockito.eq("networkUuid"), Mockito.anyInt());
+        Mockito.doReturn(1L).when(quotaResponseBuilderSpy).getAccountIdForQuotaStatement(Mockito.anyLong(), Mockito.any());
+        Mockito.doReturn(new Pair<>(null, null)).when(quotaResponseBuilderSpy).getDomainIdsForQuotaStatement(Mockito.any(), Mockito.any(), Mockito.anyBoolean());
+        Mockito.doReturn(new Pair<>(new ArrayList<>(), 0)).when(quotaTariffDaoMock).listQuotaTariffs(Mockito.any(), Mockito.any(), Mockito.anyInt(), Mockito.any(),
+                Mockito.any(), Mockito.anyBoolean(), Mockito.any(), Mockito.any());
+
+        for (int usageType : List.of(QuotaTypes.PRIVATE_GATEWAY_BYTES_SENT, QuotaTypes.PRIVATE_GATEWAY_BYTES_RECEIVED)) {
+            Mockito.doReturn(usageType).when(cmd).getUsageType();
+            quotaResponseBuilderSpy.createQuotaResourceStatement(cmd);
+            Mockito.verify(quotaUsageJoinDaoMock).findQuotaUsage(Mockito.eq(1L), Mockito.isNull(), Mockito.eq(usageType), Mockito.isNull(), Mockito.eq(10L),
+                    Mockito.isNull(), Mockito.any(), Mockito.any(), Mockito.isNull());
+        }
     }
 
     @Test

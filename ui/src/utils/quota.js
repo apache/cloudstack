@@ -141,6 +141,21 @@ export const QUOTA_TYPES = [
     id: 31,
     type: 'VPC',
     chartColor: '#018391'
+  },
+  {
+    id: 32,
+    type: 'PRIVATE_GATEWAY',
+    chartColor: '#531dab'
+  },
+  {
+    id: 33,
+    type: 'PRIVATE_GATEWAY_BYTES_SENT',
+    chartColor: '#d3adf7'
+  },
+  {
+    id: 34,
+    type: 'PRIVATE_GATEWAY_BYTES_RECEIVED',
+    chartColor: '#391085'
   }
 ]
 

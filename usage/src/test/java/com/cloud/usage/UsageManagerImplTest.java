@@ -25,6 +25,7 @@ import com.cloud.event.UsageEventDetailsVO;
 import com.cloud.event.dao.UsageEventDetailsDao;
 import com.cloud.usage.dao.UsageNetworkOfferingDao;
 import com.cloud.usage.dao.UsageBackupDao;
+import com.cloud.usage.dao.UsagePrivateGatewayDao;
 import com.cloud.usage.dao.UsageVMSnapshotDao;
 import com.cloud.utils.db.SearchCriteria;
 import org.junit.Assert;
@@ -71,6 +72,9 @@ public class UsageManagerImplTest {
 
     @Mock
     private UsageBackupDao usageBackupDaoMock;
+
+    @Mock
+    private UsagePrivateGatewayDao usagePrivateGatewayDaoMock;
 
     @Mock
     private UsageVPNUserVO vpnUserMock;
@@ -188,6 +192,68 @@ public class UsageManagerImplTest {
 
         Mockito.verify(usageManagerImpl, Mockito.never()).createUsageVpnUser(usageEventVOMock,accountMock);
         Mockito.verify(usageManagerImpl, Mockito.never()).deleteUsageVpnUser(usageEventVOMock, accountMock);
+    }
+
+    @Test
+    public void handlePrivateGatewayEventTestCreateGateway() {
+        Mockito.when(usageEventVOMock.getType()).thenReturn(EventTypes.EVENT_PRIVATE_GATEWAY_CREATE);
+        Mockito.when(usageEventVOMock.getResourceId()).thenReturn(5L);
+        Mockito.when(usageEventVOMock.getZoneId()).thenReturn(3L);
+        Mockito.when(usageEventVOMock.getAccountId()).thenReturn(accountMockId);
+        Mockito.when(usageEventVOMock.getId()).thenReturn(9L);
+        UsageEventDetailsVO networkIdDetail = Mockito.mock(UsageEventDetailsVO.class);
+        Mockito.when(networkIdDetail.getValue()).thenReturn("7");
+        Mockito.when(usageEventDetailsDao.findDetail(9L, UsageEventVO.DynamicParameters.networkId.name())).thenReturn(networkIdDetail);
+        Mockito.when(usagePrivateGatewayDaoMock.listAll(5L)).thenReturn(new ArrayList<>());
+
+        usageManagerImpl.handlePrivateGatewayEvent(usageEventVOMock);
+
+        ArgumentCaptor<UsagePrivateGatewayVO> captor = ArgumentCaptor.forClass(UsagePrivateGatewayVO.class);
+        Mockito.verify(usagePrivateGatewayDaoMock).persist(captor.capture());
+        Assert.assertEquals(5L, captor.getValue().getGatewayId());
+        Assert.assertEquals(Long.valueOf(7L), captor.getValue().getNetworkId());
+        Assert.assertEquals(3L, captor.getValue().getZoneId());
+        Assert.assertEquals(accountMockId, captor.getValue().getAccountId());
+        Assert.assertEquals(acountDomainIdMock, captor.getValue().getDomainId());
+    }
+
+    @Test
+    public void handlePrivateGatewayEventTestCreateGatewayWithoutNetworkIdStillTracksHours() {
+        Mockito.when(usageEventVOMock.getType()).thenReturn(EventTypes.EVENT_PRIVATE_GATEWAY_CREATE);
+        Mockito.when(usageEventVOMock.getResourceId()).thenReturn(5L);
+        Mockito.when(usageEventVOMock.getId()).thenReturn(9L);
+        Mockito.when(usagePrivateGatewayDaoMock.listAll(5L)).thenReturn(new ArrayList<>());
+
+        usageManagerImpl.handlePrivateGatewayEvent(usageEventVOMock);
+
+        ArgumentCaptor<UsagePrivateGatewayVO> captor = ArgumentCaptor.forClass(UsagePrivateGatewayVO.class);
+        Mockito.verify(usagePrivateGatewayDaoMock).persist(captor.capture());
+        Assert.assertEquals(5L, captor.getValue().getGatewayId());
+        Assert.assertNull(captor.getValue().getNetworkId());
+    }
+
+    @Test
+    public void handlePrivateGatewayEventTestCreateGatewayAlreadyTracked() {
+        Mockito.when(usageEventVOMock.getType()).thenReturn(EventTypes.EVENT_PRIVATE_GATEWAY_CREATE);
+        Mockito.when(usageEventVOMock.getResourceId()).thenReturn(5L);
+        Mockito.when(usagePrivateGatewayDaoMock.listAll(5L)).thenReturn(Arrays.asList(Mockito.mock(UsagePrivateGatewayVO.class)));
+
+        usageManagerImpl.handlePrivateGatewayEvent(usageEventVOMock);
+
+        Mockito.verify(usagePrivateGatewayDaoMock, Mockito.never()).persist(Mockito.any(UsagePrivateGatewayVO.class));
+    }
+
+    @Test
+    public void handlePrivateGatewayEventTestDeleteGateway() {
+        Date removed = new Date();
+        Mockito.when(usageEventVOMock.getType()).thenReturn(EventTypes.EVENT_PRIVATE_GATEWAY_DELETE);
+        Mockito.when(usageEventVOMock.getResourceId()).thenReturn(5L);
+        Mockito.when(usageEventVOMock.getCreateDate()).thenReturn(removed);
+
+        usageManagerImpl.handlePrivateGatewayEvent(usageEventVOMock);
+
+        Mockito.verify(usagePrivateGatewayDaoMock).remove(5L, removed);
+        Mockito.verify(usagePrivateGatewayDaoMock, Mockito.never()).persist(Mockito.any(UsagePrivateGatewayVO.class));
     }
 
     @Test

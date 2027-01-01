@@ -386,6 +386,7 @@ import com.cloud.network.vpc.PrivateGateway;
 import com.cloud.network.vpc.StaticRoute;
 import com.cloud.network.vpc.Vpc;
 import com.cloud.network.vpc.VpcGateway;
+import com.cloud.network.vpc.VpcGatewayVO;
 import com.cloud.network.vpc.VpcOffering;
 import com.cloud.network.vpc.VpcVO;
 import com.cloud.network.vpc.dao.VpcOfferingDao;
@@ -4334,7 +4335,8 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
             return populateRunningOrAllocatedVmUsageResponse(usageRecord, usageRecResponse, oldFormat, vmInstance, template);
         } else if (usageRecord.getUsageType() == UsageTypes.IP_ADDRESS) {
             return populateIpAddressUsageResponse(usageRecord, usageRecResponse);
-        } else if (usageRecord.getUsageType() == UsageTypes.NETWORK_BYTES_SENT || usageRecord.getUsageType() == UsageTypes.NETWORK_BYTES_RECEIVED) {
+        } else if (usageRecord.getUsageType() == UsageTypes.NETWORK_BYTES_SENT || usageRecord.getUsageType() == UsageTypes.NETWORK_BYTES_RECEIVED
+                || usageRecord.getUsageType() == UsageTypes.PRIVATE_GATEWAY_BYTES_SENT || usageRecord.getUsageType() == UsageTypes.PRIVATE_GATEWAY_BYTES_RECEIVED) {
             return populateNetworkBytesUsageResponse(usageRecord, usageRecResponse, oldFormat);
         } else if (usageRecord.getUsageType() == UsageTypes.VM_DISK_IO_READ || usageRecord.getUsageType() == UsageTypes.VM_DISK_IO_WRITE
                 || usageRecord.getUsageType() == UsageTypes.VM_DISK_BYTES_READ || usageRecord.getUsageType() == UsageTypes.VM_DISK_BYTES_WRITE) {
@@ -4363,6 +4365,8 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
             return populateVolumeSecondaryUsageResponse(usageRecord, usageRecResponse, oldFormat);
         } else if (usageRecord.getUsageType() == UsageTypes.VM_SNAPSHOT_ON_PRIMARY) {
             return populateVmSnapshotOnPrimaryUsageResponse(usageRecord, usageRecResponse, oldFormat, vmInstance);
+        } else if (usageRecord.getUsageType() == UsageTypes.PRIVATE_GATEWAY) {
+            return populatePrivateGatewayUsageResponse(usageRecord, usageRecResponse, oldFormat);
         } else if (usageRecord.getUsageType() == UsageTypes.BUCKET) {
             return populateBucketUsageResponse(usageRecord, usageRecResponse);
         }
@@ -4495,6 +4499,16 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
                 } else {
                     usageRecResponse.setNetworkId(network.getUuid());
                     resourceDetails.resourceId = network.getId();
+                    if (vm != null && (usageRecord.getUsageType() == UsageTypes.PRIVATE_GATEWAY_BYTES_SENT
+                            || usageRecord.getUsageType() == UsageTypes.PRIVATE_GATEWAY_BYTES_RECEIVED)) {
+                        VirtualRouter router = ApiDBUtils.findDomainRouterById(vm.getId());
+                        if (router != null && router.getVpcId() != null) {
+                            Vpc vpc = ApiDBUtils.findVpcByIdIncludingRemoved(router.getVpcId());
+                            if (vpc != null) {
+                                usageRecResponse.setVpcId(vpc.getUuid());
+                            }
+                        }
+                    }
                 }
                 usageRecResponse.setResourceName(network.getName());
             }
@@ -4505,6 +4519,10 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
                 builder.append("Bytes sent by network ");
             } else if (usageRecord.getUsageType() == UsageTypes.NETWORK_BYTES_RECEIVED) {
                 builder.append("Bytes received by network ");
+            } else if (usageRecord.getUsageType() == UsageTypes.PRIVATE_GATEWAY_BYTES_SENT) {
+                builder.append("Bytes sent by private gateway network ");
+            } else if (usageRecord.getUsageType() == UsageTypes.PRIVATE_GATEWAY_BYTES_RECEIVED) {
+                builder.append("Bytes received by private gateway network ");
             }
             if (network != null) {
                 if (network.getName() != null) {
@@ -4885,6 +4903,34 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
                 if (usageRecord.getVirtualSize() != null) {
                     builder.append("with size ").append(toHumanReadableSize(usageRecord.getVirtualSize()));
                 }
+            }
+            usageRecResponse.setDescription(builder.toString());
+        }
+        return resourceDetails;
+    }
+
+    private UsageResourceDetails populatePrivateGatewayUsageResponse(Usage usageRecord, UsageRecordResponse usageRecResponse, boolean oldFormat) {
+        UsageResourceDetails resourceDetails = new UsageResourceDetails();
+        VpcGatewayVO gateway = _entityMgr.findByIdIncludingRemoved(VpcGatewayVO.class, usageRecord.getUsageId());
+        resourceDetails.resourceType = ResourceObjectType.PrivateGateway;
+        if (gateway != null) {
+            usageRecResponse.setUsageId(gateway.getUuid());
+            usageRecResponse.setResourceName(gateway.getIp4Address());
+            resourceDetails.resourceId = gateway.getId();
+            Vpc vpc = ApiDBUtils.findVpcByIdIncludingRemoved(gateway.getVpcId());
+            if (vpc != null) {
+                usageRecResponse.setVpcId(vpc.getUuid());
+            }
+            NetworkVO network = _entityMgr.findByIdIncludingRemoved(NetworkVO.class, gateway.getNetworkId());
+            if (network != null) {
+                usageRecResponse.setNetworkId(network.getUuid());
+            }
+        }
+        if (!oldFormat) {
+            final StringBuilder builder = new StringBuilder();
+            builder.append("Private gateway usage ");
+            if (gateway != null) {
+                builder.append(gateway.getIp4Address()).append(" (").append(gateway.getUuid()).append(")");
             }
             usageRecResponse.setDescription(builder.toString());
         }
