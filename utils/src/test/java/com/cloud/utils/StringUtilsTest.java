@@ -299,6 +299,22 @@ public class StringUtilsTest {
     }
 
     @Test
+    public void testCleanPasswordFromUrlUserInfoWithAtSignInUserName() {
+        assertEquals("Storage pool url [vi://administrator@vsphere.local:******@vcenter/dc/cluster] is invalid",
+                StringUtils.cleanString("Storage pool url [vi://administrator@vsphere.local:VC_SECRET@vcenter/dc/cluster] is invalid"));
+        assertEquals("command=createStoragePool&url=vi%3A%2F%2Fadministrator%40vsphere.local%3A******%40vcenter%2Fdc&response=json",
+                StringUtils.cleanString("command=createStoragePool&url=vi%3A%2F%2Fadministrator%40vsphere.local%3AVC_SECRET%40vcenter%2Fdc&response=json"));
+    }
+
+    @Test
+    public void testCleanSignatureKeepsFollowingFieldsOfAParameterMap() {
+        assertEquals("{command=listZones, , response=json}",
+                StringUtils.cleanString("{command=listZones, signature=SECRET_SENTINEL, response=json}"));
+        assertEquals("command=listZones  response=json",
+                StringUtils.cleanString("command=listZones signature=SECRET_SENTINEL response=json"));
+    }
+
+    @Test
     public void testCleanUrlUserInfoKeepsUrlsWithoutPassword() {
         for (String url : new String[] {"rbd://mon1.example.test/cloudstack", "nfs://10.0.0.1/export/primary",
                 "https://user@example.test/path", "http://host.example.test:8080/path?a=b", "PreSetup://localhost/datastore"}) {
