@@ -26,6 +26,7 @@ import org.apache.cloudstack.api.ApiServerService;
 import com.cloud.api.response.ApiResponseSerializer;
 import com.cloud.exception.CloudAuthenticationException;
 import com.cloud.user.Account;
+import com.cloud.utils.exception.CloudRuntimeException;
 import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.ApiErrorCode;
@@ -80,6 +81,8 @@ public class OauthLoginAPIAuthenticatorCmd extends BaseCmd implements APIAuthent
 
     @Inject
     UserDetailsDao userDetailsDao;
+
+    protected OAuth2AuthManager _oauth2mgr;
 
     /////////////////////////////////////////////////////
     /////////////////// Accessors ///////////////////////
@@ -151,10 +154,26 @@ public class OauthLoginAPIAuthenticatorCmd extends BaseCmd implements APIAuthent
                         "OAuth login is not enabled %s. Please contact your administrator.",
                         domainId == null ? "globally" : "for this domain"));
             }
+            checkProviderAvailable(oauthProvider, domainId);
 
             return doOauthAuthentication(session, domainId, domain, email, params, remoteAddress, responseType, auditTrailSb);
         } catch (final CloudAuthenticationException ex) {
             throw toServerApiException(session, params, responseType, auditTrailSb, ex);
+        }
+    }
+
+    /**
+     * Fails early with the reason when the provider is not usable (not registered, excluded, or not in oauth2.plugins),
+     * so the user sees why the login was refused instead of a generic "failed to authenticate" error.
+     */
+    protected void checkProviderAvailable(String oauthProvider, Long domainId) {
+        if (_oauth2mgr == null) {
+            return;
+        }
+        try {
+            _oauth2mgr.getUserOAuth2AuthenticationProvider(oauthProvider, domainId);
+        } catch (CloudRuntimeException e) {
+            throw new CloudAuthenticationException(e.getMessage());
         }
     }
 
@@ -255,5 +274,10 @@ public class OauthLoginAPIAuthenticatorCmd extends BaseCmd implements APIAuthent
 
     @Override
     public void setAuthenticators(List<PluggableAPIAuthenticator> authenticators) {
+        for (PluggableAPIAuthenticator authManager : authenticators) {
+            if (authManager instanceof OAuth2AuthManager) {
+                _oauth2mgr = (OAuth2AuthManager) authManager;
+            }
+        }
     }
 }

@@ -502,3 +502,7 @@ CALL `cloud`.`IDEMPOTENT_ADD_KEY`('i_event__async_job_id', 'cloud.event', '(`asy
 
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_requested', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Cancel requested flag'' ');
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_delivered', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Set once the cancel stopped or refused a command of the job, on any management server'' ');
+
+-- oauth2.plugins is now an allow-list and keycloak is part of the default.
+-- Add keycloak only where the value is still the old default, so values set by admins are kept.
+UPDATE `cloud`.`configuration` SET `value` = 'google,github,keycloak' WHERE `name` = 'oauth2.plugins' AND `value` = 'google,github';
