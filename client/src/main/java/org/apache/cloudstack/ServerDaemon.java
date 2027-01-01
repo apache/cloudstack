@@ -191,7 +191,8 @@ public class ServerDaemon implements Daemon {
 
         // Setup handlers
         Pair<SessionHandler,HandlerCollection> pair = createHandlers();
-        server.setHandler(pair.second());
+        // outermost: the OpenTelemetry agent's request span must not export credentials from query strings
+        server.setHandler(new SpanQueryRedactionHandler(pair.second()));
 
         // Extra config options
         server.setStopAtShutdown(true);

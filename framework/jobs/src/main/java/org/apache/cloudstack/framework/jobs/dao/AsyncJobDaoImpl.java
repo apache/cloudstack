@@ -18,10 +18,16 @@ package org.apache.cloudstack.framework.jobs.dao;
 
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
+import com.google.gson.Gson;
 import org.apache.cloudstack.api.ApiConstants;
+import org.apache.cloudstack.context.LogContext;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 
@@ -41,6 +47,9 @@ import com.cloud.utils.db.UpdateBuilder;
 
 public class AsyncJobDaoImpl extends GenericDaoBase<AsyncJobVO, Long> implements AsyncJobDao {
 
+    /** Most ids in one IN list of {@link #getContextJsonsByIds(Collection)}. */
+    static final int CONTEXT_IDS_BATCH_SIZE = 500;
+
     private final SearchBuilder<AsyncJobVO> pendingAsyncJobSearch;
     private final SearchBuilder<AsyncJobVO> pendingAsyncJobsSearch;
     private final SearchBuilder<AsyncJobVO> expiringAsyncJobSearch;
@@ -50,6 +59,7 @@ public class AsyncJobDaoImpl extends GenericDaoBase<AsyncJobVO, Long> implements
     private final SearchBuilder<AsyncJobVO> expiringCompletedAsyncJobSearch;
     private final SearchBuilder<AsyncJobVO> failureMsidAsyncJobSearch;
     private final SearchBuilder<AsyncJobVO> byIdResourceIdResourceTypeSearch;
+    private final SearchBuilder<AsyncJobVO> idContextByIdsSearch;
     private final GenericSearchBuilder<AsyncJobVO, Long> asyncJobTypeSearch;
     private final GenericSearchBuilder<AsyncJobVO, Long> pendingNonPseudoAsyncJobsSearch;
     private final SearchBuilder<AsyncJobVO> relatedAsyncJobSearch;
@@ -111,6 +121,11 @@ public class AsyncJobDaoImpl extends GenericDaoBase<AsyncJobVO, Long> implements
         byIdResourceIdResourceTypeSearch.and("instanceType", byIdResourceIdResourceTypeSearch.entity().getInstanceType(), SearchCriteria.Op.EQ);
         byIdResourceIdResourceTypeSearch.done();
 
+        idContextByIdsSearch = createSearchBuilder();
+        idContextByIdsSearch.and("ids", idContextByIdsSearch.entity().getId(), Op.IN);
+        idContextByIdsSearch.selectFields(idContextByIdsSearch.entity().getId(), idContextByIdsSearch.entity().getContextJson());
+        idContextByIdsSearch.done();
+
         asyncJobTypeSearch = createSearchBuilder(Long.class);
         asyncJobTypeSearch.select(null, SearchCriteria.Func.COUNT, asyncJobTypeSearch.entity().getId());
         asyncJobTypeSearch.and("job_info", asyncJobTypeSearch.entity().getCmdInfo(),Op.LIKE);
@@ -154,6 +169,28 @@ public class AsyncJobDaoImpl extends GenericDaoBase<AsyncJobVO, Long> implements
         cancelRequestSearch.and("status", cancelRequestSearch.entity().getStatus(), SearchCriteria.Op.EQ);
         cancelRequestSearch.and("cancelRequested", cancelRequestSearch.entity().isCancelRequested(), SearchCriteria.Op.EQ);
         cancelRequestSearch.done();
+    }
+
+    /**
+     * Reads only the id and context columns (not job_cmd_info and job_result, which can be large), removed
+     * jobs included, with at most {@link #CONTEXT_IDS_BATCH_SIZE} ids per query.
+     */
+    @Override
+    public Map<Long, String> getContextJsonsByIds(Collection<Long> ids) {
+        Map<Long, String> contexts = new HashMap<>();
+        if (CollectionUtils.isEmpty(ids)) {
+            return contexts;
+        }
+        List<Long> idList = new ArrayList<>(ids);
+        for (int from = 0; from < idList.size(); from += CONTEXT_IDS_BATCH_SIZE) {
+            List<Long> batch = idList.subList(from, Math.min(from + CONTEXT_IDS_BATCH_SIZE, idList.size()));
+            SearchCriteria<AsyncJobVO> sc = idContextByIdsSearch.create();
+            sc.setParameters("ids", batch.toArray());
+            for (AsyncJobVO job : customSearchIncludingRemoved(sc, null)) {
+                contexts.put(job.getId(), job.getContextJson());
+            }
+        }
+        return contexts;
     }
 
     @Override
@@ -346,6 +383,14 @@ public class AsyncJobDaoImpl extends GenericDaoBase<AsyncJobVO, Long> implements
         SearchCriteria<Long> sc = sb.create();
         sc.setParameters("accountId", accountId);
         return customSearch(sc, null);
+    }
+
+    @Override
+    public AsyncJobVO persist(AsyncJobVO job) {
+        if (job.getContextJson() == null) {
+            job.setContextJson(new Gson().toJson(LogContext.current().getContextParameters()));
+        }
+        return super.persist(job);
     }
 
     @Override

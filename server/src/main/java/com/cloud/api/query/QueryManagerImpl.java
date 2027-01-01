@@ -176,7 +176,9 @@ import org.apache.cloudstack.extension.ExtensionHelper;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.Configurable;
 import org.apache.cloudstack.framework.jobs.AsyncJobManager;
+import org.apache.cloudstack.framework.jobs.dao.AsyncJobDao;
 import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
+import org.apache.cloudstack.framework.jobs.impl.JobTraceContext;
 import org.apache.cloudstack.outofbandmanagement.OutOfBandManagementVO;
 import org.apache.cloudstack.outofbandmanagement.dao.OutOfBandManagementDao;
 import org.apache.cloudstack.query.QueryService;
@@ -649,6 +651,9 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
 
     @Inject
     private AsyncJobManager jobManager;
+
+    @Inject
+    private AsyncJobDao asyncJobDao;
 
     @Inject
     private StoragePoolAndAccessGroupMapDao storagePoolAndAccessGroupMapDao;
@@ -3233,8 +3238,23 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
         Pair<List<AsyncJobJoinVO>, Integer> result = searchForAsyncJobsInternal(cmd);
         ListResponse<AsyncJobResponse> response = new ListResponse<>();
         List<AsyncJobResponse> jobResponses = ViewResponseHelper.createAsyncJobResponse(result.first().toArray(new AsyncJobJoinVO[0]));
+        setTraceIds(result.first(), jobResponses);
         response.setResponses(jobResponses, result.second());
         return response;
+    }
+
+    /**
+     * Sets the trace id of each job response (in the order of the jobs) from the jobs' stored context,
+     * which async_job_view does not have; only the id and context columns are read.
+     */
+    protected void setTraceIds(List<AsyncJobJoinVO> jobs, List<AsyncJobResponse> responses) {
+        if (CollectionUtils.isEmpty(jobs)) {
+            return;
+        }
+        Map<Long, String> contexts = asyncJobDao.getContextJsonsByIds(jobs.stream().map(AsyncJobJoinVO::getId).collect(Collectors.toList()));
+        for (int i = 0; i < jobs.size() && i < responses.size(); i++) {
+            responses.get(i).setTraceId(JobTraceContext.responseTraceIdOf(contexts.get(jobs.get(i).getId())));
+        }
     }
 
     private Pair<List<AsyncJobJoinVO>, Integer> searchForAsyncJobsInternal(ListAsyncJobsCmd cmd) {
