@@ -48,7 +48,7 @@ public class ACSRequestLog extends NCSARequestLog {
 
     @Override
     public void log(Request request, Response response) {
-        String requestURI = StringUtils.cleanString(request.getOriginalURI());
+        String requestURI = StringUtils.cleanString(StringUtils.maskSensitiveCommandParameters(getApiCommand(request), request.getOriginalURI()));
         try {
             StringBuilder sb = buffers.get();
             sb.setLength(0);
@@ -74,6 +74,22 @@ public class ACSRequestLog extends NCSARequestLog {
             write(sb.toString());
         } catch (Exception e) {
             LOG.warn("Unable to log request", e);
+        }
+    }
+
+    /**
+     * The command of an API request from its parsed parameters, which include a POST body, so that parameters
+     * in the query are masked for the command that was run; null when it is not available.
+     */
+    private static String getApiCommand(Request request) {
+        String path = request.getRequestURI();
+        if (path == null || !path.endsWith("/api")) {
+            return null;
+        }
+        try {
+            return request.getParameter("command");
+        } catch (RuntimeException e) {
+            return null;
         }
     }
 

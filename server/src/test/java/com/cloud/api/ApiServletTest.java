@@ -500,6 +500,35 @@ public class ApiServletTest {
     }
 
     @Test
+    public void omitsConfigurationValueFromGetRequestLogs() {
+        String query = "command=updateConfiguration&name=project.smtp.password&value=CONFIG_SECRET_SENTINEL&response=json";
+        List<String> logs = captureRequestLogs("GET", query, queryParameters(query), true, false, HttpServletResponse.SC_OK);
+        assertRequestLogs(logs, "command=updateConfiguration&name=project.smtp.password&response=json", "CONFIG_SECRET_SENTINEL");
+    }
+
+    @Test
+    public void omitsConfigurationValueFromPostRequestLogs() {
+        String query = "command=updateConfiguration&response=json";
+        Map<String, String[]> params = queryParameters(query);
+        params.put(ApiConstants.NAME, new String[] {"project.smtp.password"});
+        params.put(ApiConstants.VALUE, new String[] {"CONFIG_SECRET_SENTINEL"});
+        List<String> logs = captureRequestLogs("POST", query, params, true, false, HttpServletResponse.SC_OK);
+        assertRequestLogs(logs, query, "CONFIG_SECRET_SENTINEL");
+        Assert.assertTrue(logs.stream().anyMatch(line -> line.contains("===START===") && line.contains("name=project.smtp.password")));
+    }
+
+    @Test
+    public void configurationValueIsOnlySensitiveForUpdateConfiguration() {
+        Assert.assertTrue(StringUtils.isSensitiveCommandParameter("updateConfiguration", "value"));
+        Assert.assertTrue(StringUtils.isSensitiveCommandParameter("UPDATECONFIGURATION", "Value"));
+        Assert.assertFalse(StringUtils.isSensitiveCommandParameter("updateConfiguration", "name"));
+        Assert.assertFalse(StringUtils.isSensitiveCommandParameter("addAnnotation", "value"));
+        Assert.assertFalse(StringUtils.isSensitiveCommandParameter(null, "value"));
+        String query = "command=createTags&tags[0].key=team&tags[0].value=storage&response=json";
+        Assert.assertEquals(query, servlet.getCleanQueryString("createTags", query, queryParameters(query)));
+    }
+
+    @Test
     public void preservesCreateAccountQueryContextInAllRequestLogs() {
         String query = "command=createAccount&username=test-user&account=test-account&password=PASSWORD_SENTINEL&response=json";
         List<String> logs = captureRequestLogs("GET", query, queryParameters(query), true, false, HttpServletResponse.SC_OK);

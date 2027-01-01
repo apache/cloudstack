@@ -20,6 +20,7 @@
 package com.cloud.utils;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -354,6 +355,61 @@ public class StringUtilsTest {
         assertEquals(text, StringUtils.maskCephKey(text));
         String tunnel = "ovstunnel create_tunnel --bridge br0 --remote_ip 10.0.0.2 --key 1234 failed";
         assertEquals(tunnel, StringUtils.maskCephKey(tunnel));
+    }
+
+    @Test
+    public void testMaskSensitiveCommandParametersMasksUpdateConfigurationValue() {
+        assertEquals("/client/api?apiKey=k&command=updateConfiguration&name=ldap.bind.password&value=*****&signature=s",
+                StringUtils.maskSensitiveCommandParameters(null,
+                        "/client/api?apiKey=k&command=updateConfiguration&name=ldap.bind.password&value=CONFIG_SECRET&signature=s"));
+    }
+
+    @Test
+    public void testMaskSensitiveCommandParametersDecodesNamesAndCommand() {
+        assertEquals("/client/api?command=updateConfigur%61tion&name=x&%76alue=*****&VALUE=*****",
+                StringUtils.maskSensitiveCommandParameters(null,
+                        "/client/api?command=updateConfigur%61tion&name=x&%76alue=CONFIG_SECRET&VALUE=CONFIG_SECRET2"));
+        assertEquals("/client/api?COMMAND=UpdateConfiguration&value=*****",
+                StringUtils.maskSensitiveCommandParameters(null, "/client/api?COMMAND=UpdateConfiguration&value=CONFIG_SECRET"));
+    }
+
+    @Test
+    public void testMaskSensitiveCommandParametersMasksTheWholeValue() {
+        assertEquals("/client/api?command=updateConfiguration&value=*****&name=x",
+                StringUtils.maskSensitiveCommandParameters(null, "/client/api?command=updateConfiguration&value=ab'cd\"SECRET&name=x"));
+    }
+
+    @Test
+    public void testMaskSensitiveCommandParametersUsesTheGivenCommand() {
+        // the command of a POST is in the body, the value in the query
+        assertEquals("/client/api?value=*****",
+                StringUtils.maskSensitiveCommandParameters("updateConfiguration", "/client/api?value=CONFIG_SECRET"));
+        assertEquals("/client/api?command=listZones&value=*****",
+                StringUtils.maskSensitiveCommandParameters("updateConfiguration", "/client/api?command=listZones&value=CONFIG_SECRET"));
+    }
+
+    @Test
+    public void testMaskSensitiveCommandParametersKeepsTheRestOfARequestLine() {
+        assertEquals("GET /client/api?command=updateConfiguration&name=x&value=***** HTTP/1.1",
+                StringUtils.maskSensitiveCommandParameters(null, "GET /client/api?command=updateConfiguration&name=x&value=CONFIG_SECRET HTTP/1.1"));
+    }
+
+    @Test
+    public void testMaskSensitiveCommandParametersKeepsOtherCommandsAndUris() {
+        for (String uri : new String[] {"/client/api?command=createTags&tags[0].key=a&tags[0].value=b&value=keep",
+                "/client/api?command=addAnnotation&value=keep", "/client/api", "/client/api?value=x%ZZ", ""}) {
+            assertEquals(uri, StringUtils.maskSensitiveCommandParameters(null, uri));
+        }
+        assertEquals(null, StringUtils.maskSensitiveCommandParameters("updateConfiguration", null));
+    }
+
+    @Test
+    public void testIsSensitiveCommandParameter() {
+        assertTrue(StringUtils.isSensitiveCommandParameter("updateConfiguration", "value"));
+        assertTrue(StringUtils.isSensitiveCommandParameter("UPDATECONFIGURATION", "Value"));
+        assertFalse(StringUtils.isSensitiveCommandParameter("updateConfiguration", "name"));
+        assertFalse(StringUtils.isSensitiveCommandParameter("addAnnotation", "value"));
+        assertFalse(StringUtils.isSensitiveCommandParameter(null, "value"));
     }
 
     @Test

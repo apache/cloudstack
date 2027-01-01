@@ -246,7 +246,7 @@ public class ApiServlet extends HttpServlet {
             reqStr = auditTrailSb.toString() + " " + cleanQueryString;
             if (req.getMethod().equalsIgnoreCase("POST") && org.apache.commons.lang3.StringUtils.isNotBlank(command)) {
                 if (shouldLogRequestParameters(command, reqParams)) {
-                    String cleanParamsString = getCleanParamsString(reqParams);
+                    String cleanParamsString = getCleanParamsString(command, reqParams);
                     if (org.apache.commons.lang3.StringUtils.isNotBlank(cleanParamsString)) {
                         reqStr += "\n" + cleanParamsString;
                     }
@@ -741,7 +741,7 @@ public class ApiServlet extends HttpServlet {
         return null;
     }
 
-    private String getCleanParamsString(Map<String, String[]> reqParams) {
+    protected String getCleanParamsString(String command, Map<String, String[]> reqParams) {
         if (MapUtils.isEmpty(reqParams)) {
             return "";
         }
@@ -758,7 +758,8 @@ public class ApiServlet extends HttpServlet {
             if (reqParam.getKey().toLowerCase().contains("password")
                     || reqParam.getKey().toLowerCase().contains("privatekey")
                     || reqParam.getKey().toLowerCase().contains("accesskey")
-                    || reqParam.getKey().toLowerCase().contains("secretkey")) {
+                    || reqParam.getKey().toLowerCase().contains("secretkey")
+                    || StringUtils.isSensitiveCommandParameter(command, reqParam.getKey())) {
                 cleanParamsString.append("\n");
                 continue;
             }
@@ -809,7 +810,7 @@ public class ApiServlet extends HttpServlet {
                     includeCommand = false;
                 }
                 String lowerName = name.toLowerCase(java.util.Locale.ROOT);
-                if (SENSITIVE_QUERY_PARAMETER.matcher(lowerName).matches()) {
+                if (SENSITIVE_QUERY_PARAMETER.matcher(lowerName).matches() || StringUtils.isSensitiveCommandParameter(command, lowerName)) {
                     continue;
                 }
                 // Sensitive requests can carry credentials in indexed maps. Omit those entries

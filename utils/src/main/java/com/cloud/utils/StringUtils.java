@@ -23,6 +23,7 @@ import com.cloud.utils.exception.CloudRuntimeException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.net.URLDecoder;
 import java.nio.charset.Charset;
 import java.util.Arrays;
 import java.nio.charset.StandardCharsets;
@@ -30,6 +31,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -157,6 +159,78 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
 
     // a Ceph key given as ":key=<key>" in an rbd: image URI, or as "--key <key>" to the rbd CLI
     private static final Pattern REGEX_CEPH_KEY = Pattern.compile("(rbd:[^'\"\\n]*?:key=|\\brbd [^'\"\\n]{0,512}?--key[ =])[^:;\\s'\",]+");
+
+    // API parameters that are not sensitive by name but carry a secret for some commands: the new value of a
+    // configuration setting may be a password or key (Secure and Hidden settings).
+    private static final Map<String, Set<String>> SENSITIVE_COMMAND_PARAMETERS = Map.of(
+            "updateconfiguration", Set.of("value"));
+
+    private static final String MASKED_VALUE = "*****";
+
+    public static boolean isSensitiveCommandParameter(final String command, final String parameterName) {
+        if (isAnyBlank(command, parameterName)) {
+            return false;
+        }
+        final Set<String> parameters = SENSITIVE_COMMAND_PARAMETERS.get(command.toLowerCase(Locale.ROOT));
+        return parameters != null && parameters.contains(parameterName.toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * Masks the query parameters of a request URI (or request line) that carry a secret for the request's command,
+     * e.g. "value" of updateConfiguration. Parameter names are compared decoded and ignoring case, and a value is
+     * masked up to the next '&amp;' or whitespace.
+     *
+     * @param command the request's command when it is known from the parsed request (it may be in a POST body);
+     *                when blank, the command parameter of the query is used
+     */
+    public static String maskSensitiveCommandParameters(final String command, final String uri) {
+        if (uri == null) {
+            return null;
+        }
+        final int queryStart = uri.indexOf('?');
+        if (queryStart < 0) {
+            return uri;
+        }
+        final String[] parameters = uri.substring(queryStart + 1).split("&", -1);
+        String requestCommand = command;
+        if (isBlank(requestCommand)) {
+            for (final String parameter : parameters) {
+                final int separator = parameter.indexOf('=');
+                if (separator > 0 && "command".equalsIgnoreCase(decodeQueryPart(parameter.substring(0, separator)))) {
+                    requestCommand = decodeQueryPart(stripAfterWhitespace(parameter.substring(separator + 1)));
+                }
+            }
+        }
+        if (isBlank(requestCommand) || !SENSITIVE_COMMAND_PARAMETERS.containsKey(requestCommand.toLowerCase(Locale.ROOT))) {
+            return uri;
+        }
+        for (int i = 0; i < parameters.length; i++) {
+            final int separator = parameters[i].indexOf('=');
+            if (separator > 0 && isSensitiveCommandParameter(requestCommand, decodeQueryPart(parameters[i].substring(0, separator)))) {
+                final String value = parameters[i].substring(separator + 1);
+                // keep what follows the query in a request line (" HTTP/1.1")
+                parameters[i] = parameters[i].substring(0, separator + 1) + MASKED_VALUE + value.substring(stripAfterWhitespace(value).length());
+            }
+        }
+        return uri.substring(0, queryStart + 1) + String.join("&", parameters);
+    }
+
+    private static String stripAfterWhitespace(final String value) {
+        for (int i = 0; i < value.length(); i++) {
+            if (Character.isWhitespace(value.charAt(i))) {
+                return value.substring(0, i);
+            }
+        }
+        return value;
+    }
+
+    private static String decodeQueryPart(final String part) {
+        try {
+            return URLDecoder.decode(part, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return part;
+        }
+    }
 
     // Responsible for stripping sensitive content from request and response strings
     public static String cleanString(final String stringToClean) {
