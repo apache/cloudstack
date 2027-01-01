@@ -65,6 +65,11 @@ public interface ConfigurationManager {
             "allow.non.rfc1918.compliant.ips", "Advanced", "false",
             "Allows non-compliant RFC 1918 IPs for Shared, Isolated networks and VPCs", true, null);
 
+    ConfigKey<Boolean> CheckFieldLengthsAtStartup = new ConfigKey<>(Boolean.class,
+            "check.field.lengths.at.startup", "Advanced", "false",
+            "When true, the management server logs a warning at startup for every text field that allows fewer characters " +
+                    "than its database column holds, so that longer values are cut short.", false, null);
+
     /**
      * @param offering
      * @return

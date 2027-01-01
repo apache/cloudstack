@@ -1010,4 +1010,21 @@ public class ConfigurationManagerImplTest {
         configurationManagerImplSpy.getConfigurationType(configuration.key());
         Mockito.verify(configurationManagerImplSpy).parseConfigurationTypeIntoString(configuration.type(), configurationVOMock);
     }
+
+    @Test
+    public void checkFieldLengthsSkipsCheckWhenDisabled() {
+        configurationManagerImplSpy.checkFieldLengths(false);
+        configurationManagerImplSpy.checkFieldLengths(null);
+
+        Mockito.verify(configurationManagerImplSpy, Mockito.never()).warnAboutFieldsShorterThanColumns();
+    }
+
+    @Test
+    public void checkFieldLengthsRunsCheckWhenEnabled() {
+        Mockito.doNothing().when(configurationManagerImplSpy).warnAboutFieldsShorterThanColumns();
+
+        configurationManagerImplSpy.checkFieldLengths(true);
+
+        Mockito.verify(configurationManagerImplSpy).warnAboutFieldsShorterThanColumns();
+    }
 }
