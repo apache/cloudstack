@@ -88,19 +88,19 @@ public class SnapshotSchedulerImpl extends ManagerBase implements SnapshotSchedu
 
     // QA-only test hook: lets snapshots be scheduled on an accelerated, admin-configured clock instead of a real calendar.
     private static final ConfigKey<Boolean> SnapshotRecurringTest = new ConfigKey<>("Advanced", Boolean.class, "snapshot.recurring.test", "false",
-            "Enable accelerated snapshot recurrence for testing purposes.", true);
+            "Enable accelerated snapshot recurrence for testing purposes.", false);
     private static final ConfigKey<Integer> SnapshotTestMinutesPerHour = new ConfigKey<>("Advanced", Integer.class, "snapshot.test.minutes.per.hour", "60",
-            "Minutes per simulated hour when snapshot.recurring.test is enabled.", true);
+            "Minutes per simulated hour when snapshot.recurring.test is enabled.", false);
     private static final ConfigKey<Integer> SnapshotTestHoursPerDay = new ConfigKey<>("Advanced", Integer.class, "snapshot.test.hours.per.day", "24",
-            "Hours per simulated day when snapshot.recurring.test is enabled.", true);
+            "Hours per simulated day when snapshot.recurring.test is enabled.", false);
     private static final ConfigKey<Integer> SnapshotTestDaysPerWeek = new ConfigKey<>("Advanced", Integer.class, "snapshot.test.days.per.week", "7",
-            "Days per simulated week when snapshot.recurring.test is enabled.", true);
+            "Days per simulated week when snapshot.recurring.test is enabled.", false);
     private static final ConfigKey<Integer> SnapshotTestDaysPerMonth = new ConfigKey<>("Advanced", Integer.class, "snapshot.test.days.per.month", "30",
-            "Days per simulated month when snapshot.recurring.test is enabled.", true);
+            "Days per simulated month when snapshot.recurring.test is enabled.", false);
     private static final ConfigKey<Integer> SnapshotTestWeeksPerMonth = new ConfigKey<>("Advanced", Integer.class, "snapshot.test.weeks.per.month", "4",
-            "Weeks per simulated month when snapshot.recurring.test is enabled.", true);
+            "Weeks per simulated month when snapshot.recurring.test is enabled.", false);
     private static final ConfigKey<Integer> SnapshotTestMonthsPerYear = new ConfigKey<>("Advanced", Integer.class, "snapshot.test.months.per.year", "12",
-            "Months per simulated year when snapshot.recurring.test is enabled.", true);
+            "Months per simulated year when snapshot.recurring.test is enabled.", false);
     @Inject
     protected AccountDao _acctDao;
     @Inject
