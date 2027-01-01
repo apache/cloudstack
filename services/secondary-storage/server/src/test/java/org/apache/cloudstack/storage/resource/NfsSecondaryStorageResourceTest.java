@@ -37,7 +37,9 @@ import org.apache.cloudstack.storage.to.SnapshotObjectTO;
 import org.apache.cloudstack.storage.to.TemplateObjectTO;
 import org.apache.logging.log4j.Logger;
 import org.junit.Assert;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -46,7 +48,9 @@ import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.to.DataStoreTO;
+import com.cloud.agent.api.to.NfsTO;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.utils.EncryptionUtil;
 import com.cloud.utils.net.NetUtils;
@@ -75,6 +79,9 @@ public class NfsSecondaryStorageResourceTest {
 
     @Mock
     private Logger loggerMock;
+
+    @Rule
+    public TemporaryFolder temporaryFolder = new TemporaryFolder();
 
     @Test
     public void testSwiftWriteMetadataFile() throws Exception {
@@ -120,6 +127,46 @@ public class NfsSecondaryStorageResourceTest {
 
     private void performGetSnapshotFilepathForDeleteTest(String expected, String path, String name) {
         Assert.assertEquals("Incorrect resultant Snapshot delete path", expected, resource.getSnapshotFilepathForDelete(path, name));
+    }
+
+    private void createFiles(Path directory, String... names) throws Exception {
+        Files.createDirectories(directory);
+        for (String name : names) {
+            Files.createFile(directory.resolve(name));
+        }
+    }
+
+    private Answer deleteSnapshot(Path root, String snapshotPath) {
+        NfsTO store = new NfsTO("nfs://localhost/secondary", null);
+        SnapshotObjectTO snapshot = Mockito.mock(SnapshotObjectTO.class);
+        Mockito.when(snapshot.getDataStore()).thenReturn(store);
+        Mockito.when(snapshot.getPath()).thenReturn(snapshotPath);
+        Mockito.doReturn(root.toString()).when(resource).getRootDir(Mockito.eq(store.getUrl()), any());
+        return resource.deleteSnapshot(new DeleteCommand(snapshot));
+    }
+
+    @Test
+    public void testDeleteSnapshotWithSpecialCharactersInName() throws Exception {
+        Path root = temporaryFolder.getRoot().toPath();
+        Path directory = root.resolve("snapshots/2/10");
+        for (String name : List.of("Backup for VirtualMachine (Ftp01)-17", "it's", "a & b; c", "$HOME `x`", "[a-z]*")) {
+            createFiles(directory, name, "prefix_" + name + ".qcow2", "other");
+
+            Answer answer = deleteSnapshot(root, "snapshots/2/10/" + name);
+
+            Assert.assertTrue(answer.getDetails(), answer.getResult());
+            Assert.assertArrayEquals(new String[] {"other"}, directory.toFile().list());
+            Files.delete(directory.resolve("other"));
+        }
+    }
+
+    @Test
+    public void testDeleteSnapshotRemovesEmptyDirectory() throws Exception {
+        Path root = temporaryFolder.getRoot().toPath();
+        createFiles(root.resolve("snapshots/2/10"), "somename");
+
+        Assert.assertTrue(deleteSnapshot(root, "snapshots/2/10/somename").getResult());
+        Assert.assertFalse(Files.exists(root.resolve("snapshots/2/10")));
     }
 
     @Test

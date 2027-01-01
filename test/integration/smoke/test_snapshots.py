@@ -20,9 +20,12 @@ from nose.plugins.attrib import attr
 from marvin.cloudstackTestCase import cloudstackTestCase
 from marvin.cloudstackException import CloudstackAPIException
 from marvin.lib.utils import (cleanup_resources,
+                              get_snapshot_location_on_nfs,
+                              is_file_on_nfs,
                               is_snapshot_on_nfs,
                               is_snapshot_on_powerflex,
-                              validateList)
+                              validateList,
+                              wait_until)
 from marvin.lib.base import (VirtualMachine,
                              Account,
                              Template,
@@ -392,6 +395,70 @@ class TestSnapshotRootDisk(cloudstackTestCase):
         )
 
         return
+
+    @skipTestIf("hypervisorNotSupported")
+    @attr(tags=["advanced", "advancedns", "smoke"], required_hardware="true")
+    def test_03_delete_snapshot_with_special_characters_in_name(self):
+        """Test deleting a snapshot with shell special characters in its name from NFS secondary storage
+        """
+
+        # Validate the following
+        # 1. the snapshot file on the secondary storage has the snapshot name
+        # 2. deleting the snapshot removes that file
+
+        volume = list_volumes(
+            self.apiclient,
+            virtualmachineid=self.virtual_machine_with_disk.id,
+            type='ROOT',
+            listall=True
+        )[0]
+        self._skip_unless_snapshot_file_is_named_after_snapshot(volume)
+
+        name = "Backup for VirtualMachine (Ftp01)-17"
+        snapshot = Snapshot.create(
+            self.apiclient,
+            volume.id,
+            account=self.account.name,
+            domainid=self.account.domainid,
+            name=name
+        )
+        self.cleanup.append(snapshot)
+
+        location = get_snapshot_location_on_nfs(
+            self.apiclient, self.dbclient, self.zone.id, snapshot.id)
+        self.assertIsNotNone(location, "Snapshot was not backed up to secondary storage")
+        nfsurl, path = location
+        self.assertTrue(path.endswith("/" + name), "Snapshot name is not the file name in %s" % path)
+        self.assertTrue(is_file_on_nfs(self.config, nfsurl, path), "%s is not on %s" % (path, nfsurl))
+
+        snapshot.delete(self.apiclient)
+        self.cleanup.remove(snapshot)
+
+        self.assertTrue(self._wait_until_file_is_gone_from_nfs(nfsurl, path),
+                        "%s is still on %s after deleting the snapshot" % (path, nfsurl))
+
+    def _skip_unless_snapshot_file_is_named_after_snapshot(self, volume):
+        """Skips the test unless the volume is on LINSTOR or StorPool storage
+
+        Only these storage plugins name the file on the secondary storage after the snapshot, the
+        others use a UUID, so the snapshot name cannot affect the delete there.
+        """
+        volume_pool = list_storage_pools(
+            self.apiclient,
+            id=volume.storageid
+        )[0]
+        if volume_pool.type.lower() not in ("linstor", "storpool"):
+            self.skipTest("The snapshot name is not part of the file name for storage pool type %s" % volume_pool.type)
+
+    def _wait_until_file_is_gone_from_nfs(self, nfsurl, path):
+        """Polls for up to a minute, as the NFS client can cache the file attributes for some seconds
+
+        Read the location of the snapshot before deleting it, it is not reliable in the database afterwards.
+
+        @return: True if the file is gone, False if it is still there
+        """
+        gone, _ = wait_until(5, 12, lambda: (not is_file_on_nfs(self.config, nfsurl, path), None))
+        return gone
 
 
 class TestSnapshotStandaloneBackup(cloudstackTestCase):

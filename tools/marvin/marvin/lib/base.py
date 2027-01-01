@@ -1405,7 +1405,8 @@ class Snapshot:
 
     @classmethod
     def create(cls, apiclient, volume_id, account=None,
-               domainid=None, projectid=None, locationtype=None, asyncbackup=None, zoneids=None, pool_ids=None, usestoragereplication=None):
+               domainid=None, projectid=None, locationtype=None, asyncbackup=None, zoneids=None, pool_ids=None, usestoragereplication=None,
+               name=None):
         """Create Snapshot"""
         cmd = createSnapshot.createSnapshotCmd()
         cmd.volumeid = volume_id
@@ -1425,6 +1426,8 @@ class Snapshot:
             cmd.storageids = pool_ids
         if usestoragereplication:
             cmd.usestoragereplication = usestoragereplication
+        if name:
+            cmd.name = name
         return Snapshot(apiclient.createSnapshot(cmd).__dict__)
 
     def delete(self, apiclient, zone_id=None):

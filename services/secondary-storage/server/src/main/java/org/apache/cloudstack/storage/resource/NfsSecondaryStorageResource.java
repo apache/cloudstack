@@ -1812,9 +1812,8 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
                 logger.debug(details);
                 return new Answer(cmd, true, details);
             }
-            // delete all files in the directory
             String lPath = absoluteSnapshotPath + "/*";
-            String result = deleteLocalFile(lPath);
+            String result = deleteAllFilesInDirectory(snapshotDir);
             if (result != null) {
                 String errMsg = "Failed to delete all Snapshots " + lPath + " , err=" + result;
                 logger.warn(errMsg);
@@ -2097,9 +2096,8 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
                 logger.debug(details);
                 return new Answer(cmd, true, details);
             }
-            // delete snapshot in the directory if exists
             String lPath = absoluteSnapshotDirPath + "/*" + snapshotFile.getName() + "*";
-            String snapshotDeleteResult = deleteLocalFile(lPath);
+            String snapshotDeleteResult = deleteFilesInDirectory(snapshotDir, snapshotFile.getName());
             String checkpointDeleteResult = null;
             if (obj instanceof SnapshotObjectTO) {
                 checkpointDeleteResult = deleteCheckpointIfExists(obj, parent);
@@ -2337,10 +2335,49 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
 
     }
 
-    private String deleteLocalFile(String fullPath) {
-        Script command = new Script("/bin/bash", logger);
-        command.add("-c");
-        command.add("rm -rf " + fullPath);
+    /**
+     * Deletes all files in the directory, like <code>rm -rf directory/*</code> would. Hidden files are skipped.
+     *
+     * @return an error message or <code>null</code> on success.
+     */
+    protected String deleteAllFilesInDirectory(File directory) {
+        return deleteFilesInDirectory(directory, "");
+    }
+
+    /**
+     * Deletes the files in the directory whose name contains the given name fragment, like
+     * <code>rm -rf directory/*nameFragment*</code> would, but without treating any character in the fragment as a
+     * wildcard. Hidden files are skipped.
+     *
+     * @return an error message or <code>null</code> on success.
+     */
+    protected String deleteFilesInDirectory(File directory, String nameFragment) {
+        File[] files = directory.listFiles((dir, name) -> !name.startsWith(".") && name.contains(nameFragment));
+        if (files == null) {
+            String errMsg = "Failed to list files in directory " + directory;
+            logger.warn(errMsg);
+            return errMsg;
+        }
+        String result = null;
+        for (File file : files) {
+            String fileResult = deleteLocalFile(file.getPath());
+            if (fileResult != null) {
+                result = fileResult;
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Deletes a file or directory with <code>rm -rf</code>. The path is passed as a single argument and never
+     * through a shell, because it can contain user input such as a snapshot name.
+     *
+     * @return an error message or <code>null</code> on success.
+     */
+    protected String deleteLocalFile(String fullPath) {
+        Script command = new Script("rm", logger);
+        command.add("-rf");
+        command.add(fullPath);
         String result = command.execute();
         if (result != null) {
             String errMsg = "Failed to delete file " + fullPath + ", err=" + result;
