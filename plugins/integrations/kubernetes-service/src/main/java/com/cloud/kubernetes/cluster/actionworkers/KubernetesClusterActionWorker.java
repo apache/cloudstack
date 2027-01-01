@@ -17,10 +17,12 @@
 package com.cloud.kubernetes.cluster.actionworkers;
 
 import java.io.BufferedWriter;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -38,6 +40,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BinaryOperator;
 import java.util.stream.Collectors;
+import java.util.zip.GZIPOutputStream;
 
 import javax.inject.Inject;
 
@@ -91,6 +94,7 @@ import com.cloud.dc.VlanVO;
 import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.dc.dao.VlanDao;
 import com.cloud.exception.InsufficientAddressCapacityException;
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.ResourceAllocationException;
 import com.cloud.exception.ResourceUnavailableException;
 import com.cloud.hypervisor.Hypervisor;
@@ -164,6 +168,16 @@ public class KubernetesClusterActionWorker {
     public static final String CKS_CLUSTER_SECURITY_GROUP_NAME = "CKSSecurityGroup";
     public static final String CKS_SECURITY_GROUP_DESCRIPTION = "Security group for CKS nodes";
     public static final String CKS_CONFIG_PATH = "/usr/share/cloudstack-management/cks";
+    /**
+     * Only clusters created with the cloud controller manager wired up get the kubelet flag, so nodes
+     * added to older clusters are not left tainted waiting for a CCM that may never initialise them.
+     */
+    public static final String EXTERNAL_CLOUD_PROVIDER_DETAIL = "externalCloudProvider";
+    protected static final String KUBELET_CLOUD_PROVIDER_ARG_KEY = "{{ k8s.kubelet.cloud.provider.arg }}";
+    /**
+     * Kubelets 1.29+ leave a node without an InternalIP until the CCM sets one unless --node-ip is given.
+     */
+    protected static final String KUBELET_CLOUD_PROVIDER_ARGS = " --cloud-provider=external$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == \"src\") print \" --node-ip=\" $(i + 1)}')";
 
     protected Logger logger = LogManager.getLogger(getClass());
 
@@ -423,6 +437,9 @@ public class KubernetesClusterActionWorker {
         if (e == null) {
             throw new CloudRuntimeException(message);
         }
+        if (e instanceof InvalidParameterValueException && StringUtils.isNotBlank(e.getMessage()) && !message.contains(e.getMessage())) {
+            throw new CloudRuntimeException(String.format("%s: %s", message, e.getMessage()), e);
+        }
         throw new CloudRuntimeException(message, e);
     }
 
@@ -441,6 +458,142 @@ public class KubernetesClusterActionWorker {
     protected String getAutoscalerEnableCommand(Long minSize, Long maxSize) {
         return String.format("sudo /opt/bin/autoscale-kube-cluster -i %s -e -M %d -m %d",
                 kubernetesCluster.getUuid(), maxSize, minSize);
+    }
+
+    protected void validateNodeUserDataLength(final String base64UserData, final KubernetesClusterNodeType nodeType) {
+        int maxLength = UserDataManager.VM_USERDATA_MAX_LENGTH.value();
+        if (base64UserData.length() > maxLength) {
+            throw new InvalidParameterValueException(String.format("User data for %s node of Kubernetes cluster %s is %d bytes after base64 encoding, over %s (%d). Raise %s.",
+                    nodeType.name().toLowerCase(), kubernetesCluster.getName(), base64UserData.length(), UserDataManager.VM_USERDATA_MAX_LENGTH_STRING, maxLength,
+                    UserDataManager.VM_USERDATA_MAX_LENGTH_STRING));
+        }
+    }
+
+    /**
+     * Base64 user data of a node, with the literal content of its write_files entries encoded as gz+b64 where that is
+     * shorter. The node scripts shrink to about a third, which keeps the node user data under
+     * vm.userdata.max.length; certificates and keys barely compress.
+     */
+    protected static String encodeNodeUserData(final String cloudConfig) {
+        return Base64.encodeBase64String(compressWriteFilesContent(cloudConfig).getBytes(com.cloud.utils.StringUtils.getPreferredCharset()));
+    }
+
+    /**
+     * Replaces each "content: |" block of an entry in the top-level write_files list with "encoding: gz+b64" and the
+     * block's value, gzipped and base64 encoded, when that is shorter. A block that holds a jinja delimiter is left
+     * for cloud-init to render, and an entry that already sets its encoding is left as it is. Nothing outside
+     * write_files changes, nor any other block scalar, such as a script in runcmd that writes YAML itself.
+     */
+    static String compressWriteFilesContent(final String cloudConfig) {
+        List<String> lines = Arrays.asList(cloudConfig.split("\n", -1));
+        List<String> result = new ArrayList<>(lines.size());
+        boolean inWriteFiles = false;
+        int i = 0;
+        while (i < lines.size()) {
+            String line = lines.get(i);
+            int keyIndent = indentOf(line);
+            String text = line.substring(keyIndent);
+            if (keyIndent == 0 && !text.isEmpty() && !text.startsWith("-") && !text.startsWith("#") && !text.startsWith("{")) {
+                inWriteFiles = text.equals("write_files:");
+            }
+            int end = i + 1;
+            while (end < lines.size() && (lines.get(end).isBlank() || indentOf(lines.get(end)) > keyIndent)) {
+                end++;
+            }
+            if (!inWriteFiles || !text.equals("content: |")) {
+                List<String> kept = isBlockScalarKey(text) ? lines.subList(i, end) : lines.subList(i, i + 1);
+                result.addAll(kept);
+                i += kept.size();
+                continue;
+            }
+            String content = getLiteralBlockValue(lines.subList(i + 1, end));
+            String key = line.substring(0, keyIndent);
+            String encoded = content == null || hasEncodingKey(lines, i, end, keyIndent) ? null : gzipBase64(content);
+            String compressed = encoded == null ? null : key + "encoding: gz+b64\n" + key + "content: " + encoded;
+            if (compressed != null && compressed.length() < String.join("\n", lines.subList(i, end)).length()) {
+                result.add(compressed);
+            } else {
+                result.addAll(lines.subList(i, end));
+            }
+            i = end;
+        }
+        return String.join("\n", result);
+    }
+
+    /**
+     * Whether the line, without its indent, is a key whose value is a block scalar. Such a block is kept whole, so
+     * that a line in it is never taken for a key.
+     */
+    private static boolean isBlockScalarKey(final String text) {
+        return text.matches("(- )?[^\\s:#]+:\\s+[|>].*");
+    }
+
+    private static int indentOf(final String line) {
+        int indent = 0;
+        while (indent < line.length() && line.charAt(indent) == ' ') {
+            indent++;
+        }
+        return indent;
+    }
+
+    /**
+     * The value of a literal block scalar with clip chomping, or null if it is empty or holds a jinja delimiter. A
+     * block with carriage returns, which YAML would normalize, or with whitespace-only lines that carry content is
+     * also null, so it is left to cloud-init.
+     */
+    private static String getLiteralBlockValue(final List<String> block) {
+        int last = block.size() - 1;
+        while (last >= 0 && block.get(last).isBlank()) {
+            last--;
+        }
+        if (last < 0) {
+            return null;
+        }
+        int indent = indentOf(block.stream().filter(l -> !l.isBlank()).findFirst().orElse(""));
+        if (block.stream().anyMatch(l -> l.indexOf('\r') >= 0 || (l.isBlank() && l.length() > indent))) {
+            return null;
+        }
+        StringBuilder value = new StringBuilder();
+        for (String l : block.subList(0, last + 1)) {
+            if (!l.isBlank() && indentOf(l) < indent) {
+                return null;
+            }
+            value.append(l.length() > indent ? l.substring(indent) : "").append('\n');
+        }
+        String content = value.toString();
+        return content.contains("{{") || content.contains("{%") || content.contains("{#") ? null : content;
+    }
+
+    /**
+     * Whether the write_files entry around the content key at line contentLine already has an encoding key, either
+     * among the entry's other keys or as its first key, on its "- " line.
+     */
+    private static boolean hasEncodingKey(final List<String> lines, final int contentLine, final int blockEnd, final int keyIndent) {
+        int j = contentLine - 1;
+        for (; j >= 0 && (lines.get(j).isBlank() || indentOf(lines.get(j)) >= keyIndent); j--) {
+            if (lines.get(j).startsWith("encoding:", keyIndent)) {
+                return true;
+            }
+        }
+        if (j >= 0 && keyIndent >= 2 && lines.get(j).startsWith("- encoding:", keyIndent - 2)) {
+            return true;
+        }
+        for (j = blockEnd; j < lines.size() && (lines.get(j).isBlank() || indentOf(lines.get(j)) >= keyIndent); j++) {
+            if (lines.get(j).startsWith("encoding:", keyIndent)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String gzipBase64(final String content) {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(bytes)) {
+            gzip.write(content.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            throw new CloudRuntimeException("Failed to compress the node user data", e);
+        }
+        return Base64.encodeBase64String(bytes.toByteArray());
     }
 
     protected File getManagementServerSshPublicKeyFile() {
@@ -476,19 +629,41 @@ public class KubernetesClusterActionWorker {
         if (controlVm != null) {
             return controlVm;
         }
-        Long etcdNodeCount = kubernetesCluster.getEtcdNodeCount();
         List<KubernetesClusterVmMapVO> clusterVMs = kubernetesClusterVmMapDao.listByClusterId(kubernetesCluster.getId());
         if (CollectionUtils.isEmpty(clusterVMs)) {
             logger.warn(String.format("Unable to retrieve VMs for Kubernetes cluster : %s", kubernetesCluster.getName()));
             return null;
         }
-        List<Long> vmIds = new ArrayList<>();
-        for (KubernetesClusterVmMapVO vmMap : clusterVMs) {
-            vmIds.add(vmMap.getVmId());
+        for (Long vmId : getControlVmIds(clusterVMs)) {
+            UserVm vm = userVmDao.findById(vmId);
+            if (vm != null) {
+                return vm;
+            }
         }
-        Collections.sort(vmIds);
-        int controlNodeIndex = Objects.nonNull(etcdNodeCount) ? etcdNodeCount.intValue() : 0;
-        return userVmDao.findById(vmIds.get(controlNodeIndex));
+        logger.warn(String.format("Unable to find a control node VM for Kubernetes cluster : %s", kubernetesCluster.getName()));
+        return null;
+    }
+
+    /**
+     * Returns the ids of the cluster's control VMs, lowest first: the VMs flagged as control nodes.
+     * <p>
+     * When no VM is flagged, returns the lowest id among the VMs CKS created that are not etcd nodes. This covers
+     * clusters created before the control node flag existed, and ExternalManaged clusters whose VMs were added
+     * without it. Nodes added with addNodesToKubernetesCluster are never picked.
+     */
+    protected List<Long> getControlVmIds(List<KubernetesClusterVmMapVO> clusterVMs) {
+        List<KubernetesClusterVmMapVO> nodeVMs = clusterVMs.stream()
+                .filter(vmMap -> !vmMap.isEtcdNode() && !vmMap.isExternalNode())
+                .sorted(Comparator.comparingLong(KubernetesClusterVmMapVO::getVmId))
+                .collect(Collectors.toList());
+        List<Long> controlVmIds = nodeVMs.stream()
+                .filter(KubernetesClusterVmMapVO::isControlNode)
+                .map(KubernetesClusterVmMapVO::getVmId)
+                .collect(Collectors.toList());
+        if (controlVmIds.isEmpty() && !nodeVMs.isEmpty()) {
+            return List.of(nodeVMs.get(0).getVmId());
+        }
+        return controlVmIds;
     }
 
     protected String getControlVmPrivateIp() {
@@ -1111,6 +1286,10 @@ public class KubernetesClusterActionWorker {
                 String projectId = projectService.findByProjectAccountId(account.getId()).getUuid();
                 command = String.format("%s -p '%s'", command, projectId);
             }
+            DataCenterVO zone = dataCenterDao.findById(kubernetesCluster.getZoneId());
+            if (zone != null) {
+                command = String.format("%s -z '%s'", command, zone.getName().replace("'", "'\\''"));
+            }
             Pair<Boolean, String> result = SshHelper.sshExecute(publicIpAddress, sshPort, getControlNodeLoginUser(),
                     pkFile, null, command, 10000, 10000, 60000);
             return result.first();
@@ -1260,7 +1439,11 @@ public class KubernetesClusterActionWorker {
             if(!vmMap.isControlNode()) {
                 continue;
             }
-            String name = userVmDao.findById(vmMap.getVmId()).getDisplayName().toLowerCase();
+            String name = getKubernetesNodeName(userVmDao.findById(vmMap.getVmId()));
+            if (name == null) {
+                throw new CloudRuntimeException(String.format("Unable to find the Kubernetes node name of control node VM ID %d of Kubernetes cluster %s",
+                        vmMap.getVmId(), kubernetesCluster.getName()));
+            }
             String command = String.format("sudo /opt/bin/kubectl annotate node %s cluster-autoscaler.kubernetes.io/scale-down-disabled=true ; ", name);
             commands.append(command);
         }
@@ -1290,6 +1473,15 @@ public class KubernetesClusterActionWorker {
         return false;
     }
 
+    protected boolean isExternalCloudProviderEnabled() {
+        KubernetesClusterDetailsVO detail = kubernetesClusterDetailsDao.findDetail(kubernetesCluster.getId(), EXTERNAL_CLOUD_PROVIDER_DETAIL);
+        return detail != null && Boolean.parseBoolean(detail.getValue());
+    }
+
+    protected String replaceKubeletCloudProviderArg(String k8sConfig) {
+        return k8sConfig.replace(KUBELET_CLOUD_PROVIDER_ARG_KEY, isExternalCloudProviderEnabled() ? KUBELET_CLOUD_PROVIDER_ARGS : "");
+    }
+
     protected boolean deployProvider() {
         Network network = networkDao.findById(kubernetesCluster.getNetworkId());
         // Since the provider creates IP addresses, don't deploy it unless the underlying network supports it
@@ -1315,8 +1507,7 @@ public class KubernetesClusterActionWorker {
                 copyScripts(publicIpAddress, sshPort);
 
                 if (!createCloudStackSecret(keys)) {
-                    logTransitStateAndThrow(Level.ERROR, String.format("Failed to setup keys for Kubernetes cluster %s",
-                            kubernetesCluster.getName()), kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
+                    throw new CloudRuntimeException(String.format("Failed to setup keys for Kubernetes cluster %s", kubernetesCluster.getName()));
                 }
 
                 // If at first you don't succeed ...
@@ -1329,7 +1520,7 @@ public class KubernetesClusterActionWorker {
             return true;
         } catch (Exception e) {
             String msg = String.format("Failed to deploy kubernetes provider: %s : %s", kubernetesCluster.getName(), e.getMessage());
-            logAndThrow(Level.ERROR, msg);
+            logAndThrow(Level.ERROR, msg, e);
             return false;
         }
     }
@@ -1472,11 +1663,16 @@ public class KubernetesClusterActionWorker {
     }
 
     public String getKubernetesNodeConfig(final String joinIp, final boolean ejectIso, final boolean mountCksIsoOnVR) throws IOException {
+        return setNodeJoinValues(getKubernetesNodeConfigWithoutJoinValues(ejectIso, mountCksIsoOnVR), joinIp, joinToken, joinCaCertHash);
+    }
+
+    /**
+     * The worker node cloud-config with everything but the values a node joins with, which are only known once the
+     * join token exists; {@link #setNodeJoinValues} fills those in.
+     */
+    protected String getKubernetesNodeConfigWithoutJoinValues(final boolean ejectIso, final boolean mountCksIsoOnVR) throws IOException {
         String k8sNodeConfig = readK8sConfigFile("/conf/k8s-node.yml");
         final String sshPubKey = "{{ k8s.ssh.pub.key }}";
-        final String joinIpKey = "{{ k8s_control_node.join_ip }}";
-        final String clusterTokenKey = "{{ k8s_control_node.cluster.token }}";
-        final String caCertHashKey = "{{ k8s_control_node.cluster.ca_cert_hash }}";
         final String ejectIsoKey = "{{ k8s.eject.iso }}";
         final String routerIpKey = "{{ k8s.vr.iso.mounted.ip }}";
         final String installWaitTime = "{{ k8s.install.wait.time }}";
@@ -1501,13 +1697,11 @@ public class KubernetesClusterActionWorker {
             }
         }
         k8sNodeConfig = k8sNodeConfig.replace(sshPubKey, pubKey);
-        k8sNodeConfig = k8sNodeConfig.replace(joinIpKey, joinIp);
-        k8sNodeConfig = k8sNodeConfig.replace(clusterTokenKey, joinToken);
-        k8sNodeConfig = k8sNodeConfig.replace(caCertHashKey, joinCaCertHash);
         k8sNodeConfig = k8sNodeConfig.replace(ejectIsoKey, String.valueOf(ejectIso));
         k8sNodeConfig = k8sNodeConfig.replace(routerIpKey, routerIp);
         k8sNodeConfig = k8sNodeConfig.replace(installWaitTime, String.valueOf(waitTime));
         k8sNodeConfig = k8sNodeConfig.replace(installReattemptsCount, String.valueOf(reattempts));
+        k8sNodeConfig = replaceKubeletCloudProviderArg(k8sNodeConfig);
         KubernetesSupportedVersion version = kubernetesSupportedVersionDao.findById(kubernetesCluster.getKubernetesVersionId());
         k8sNodeConfig = k8sNodeConfig.replace(k8sVersionKey, version == null ? "" : version.getSemanticVersion());
 
@@ -1516,9 +1710,19 @@ public class KubernetesClusterActionWorker {
         return k8sNodeConfig;
     }
 
+    protected static String setNodeJoinValues(final String k8sNodeConfig, final String joinIp, final String token, final String caCertHash) {
+        return k8sNodeConfig.replace("{{ k8s_control_node.join_ip }}", joinIp)
+                .replace("{{ k8s_control_node.cluster.token }}", token)
+                .replace("{{ k8s_control_node.cluster.ca_cert_hash }}", caCertHash);
+    }
+
+    /**
+     * Fills the cluster's registry details into a node's cloud-config, when the cluster has them.
+     * <p>
+     * setup-containerd runs without {@code bash -x}: the trace would write the registry credentials to the cloud-init
+     * output log.
+     */
     protected String updateKubeConfigWithRegistryDetails(String k8sConfig) {
-        /* genarate /etc/containerd/config.toml file on the nodes only if Kubernetes cluster is created to
-         * use docker private registry */
         String registryUsername = null;
         String registryPassword = null;
         String registryUrl = null;
@@ -1536,27 +1740,32 @@ public class KubernetesClusterActionWorker {
             }
         }
 
-        if (StringUtils.isNoneEmpty(registryUsername, registryPassword, registryUrl)) {
+        final String registryEnabledKey = "{{ registry.enabled }}";
+        boolean registryEnabled = StringUtils.isNoneEmpty(registryUsername, registryPassword, registryUrl);
+        k8sConfig = k8sConfig.replace(registryEnabledKey, String.valueOf(registryEnabled));
+        if (registryEnabled) {
             // Update runcmd in the cloud-init configuration to run a script that updates the containerd config with provided registry details
-            String runCmd = "- bash -x /opt/bin/setup-containerd";
+            String runCmd = "- bash /opt/bin/setup-containerd";
 
             String registryEp = registryUrl.split("://")[1];
-            k8sConfig = k8sConfig.replace("- containerd config default > /etc/containerd/config.toml", runCmd);
+            final String systemdCgroupCmd = "- sed -i 's/SystemdCgroup = false/SystemdCgroup = true/g' /etc/containerd/config.toml";
+            k8sConfig = k8sConfig.replace(systemdCgroupCmd, systemdCgroupCmd + "\n  " + runCmd);
             final String registryUrlKey = "{{registry.url}}";
             final String registryUrlEpKey = "{{registry.url.endpoint}}";
             final String registryAuthKey = "{{registry.token}}";
-            final String registryUname = "{{registry.username}}";
-            final String registryPsswd = "{{registry.password}}";
 
-            final String usernamePasswordKey = registryUsername + ":" + registryPassword;
-            String base64Auth = Base64.encodeBase64String(usernamePasswordKey.getBytes(com.cloud.utils.StringUtils.getPreferredCharset()));
-            k8sConfig = k8sConfig.replace(registryUrlKey,   registryUrl);
-            k8sConfig = k8sConfig.replace(registryUrlEpKey, registryEp);
-            k8sConfig = k8sConfig.replace(registryUname, registryUsername);
-            k8sConfig = k8sConfig.replace(registryPsswd, registryPassword);
-            k8sConfig = k8sConfig.replace(registryAuthKey, base64Auth);
+            k8sConfig = k8sConfig.replace(registryUrlKey, encodeBase64(registryUrl));
+            k8sConfig = k8sConfig.replace(registryUrlEpKey, encodeBase64(registryEp));
+            k8sConfig = k8sConfig.replace(registryAuthKey, encodeBase64(registryUsername + ":" + registryPassword));
         }
         return k8sConfig;
+    }
+
+    /**
+     * Base64 keeps any character in a registry value from breaking the cloud-config, the template engine or the shell.
+     */
+    private static String encodeBase64(String value) {
+        return Base64.encodeBase64String(value.getBytes(com.cloud.utils.StringUtils.getPreferredCharset()));
     }
 
     public Map<Long, Integer> addFirewallRulesForNodes(IpAddress publicIp, int size) throws ManagementServerException {

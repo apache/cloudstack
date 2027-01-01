@@ -25,7 +25,8 @@ import static com.cloud.vm.UserVmManager.AllowUserExpungeRecoverVm;
 
 import java.lang.reflect.InvocationTargetException;
 import java.net.MalformedURLException;
-import java.net.URL;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -694,9 +695,14 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
     }
 
-    private void validateDockerRegistryParams(final String dockerRegistryUserName,
-                                              final String dockerRegistryPassword,
-                                              final String dockerRegistryUrl) {
+    /**
+     * Checks that the registry details are all set or all unset, and that the URL parses. The URL is parsed as a URI,
+     * which refuses characters such as double quotes, backslashes and whitespace that would break the containerd
+     * config.
+     */
+    protected void validateDockerRegistryParams(final String dockerRegistryUserName,
+                                                final String dockerRegistryPassword,
+                                                final String dockerRegistryUrl) {
         // if no params related to docker registry specified then nothing to validate so return true
         if ((dockerRegistryUserName == null || dockerRegistryUserName.isEmpty()) &&
                 (dockerRegistryPassword == null || dockerRegistryPassword.isEmpty()) &&
@@ -713,8 +719,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
 
         try {
-            URL url = new URL(dockerRegistryUrl);
-        } catch (MalformedURLException e) {
+            new URI(dockerRegistryUrl).toURL();
+        } catch (URISyntaxException | MalformedURLException | IllegalArgumentException e) {
             throw new InvalidParameterValueException("Invalid docker registry url specified");
         }
     }
@@ -837,6 +843,18 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
     }
 
+    protected Map<String, String> getEtcdIps(List<KubernetesClusterVmMapVO> vmList) {
+        return vmList.stream().filter(KubernetesClusterVmMapVO::isEtcdNode)
+                .flatMap(vmMap -> pfRuleDao.listByVm(vmMap.getVmId()).stream())
+                .filter(rule -> rule.getState() != FirewallRule.State.Revoke
+                        && NetUtils.TCP_PROTO.equalsIgnoreCase(rule.getProtocol())
+                        && rule.getDestinationPortStart() == KubernetesClusterActionWorker.DEFAULT_SSH_PORT
+                        && rule.getDestinationPortEnd() == KubernetesClusterActionWorker.DEFAULT_SSH_PORT)
+                .map(PortForwardingRuleVO::getSourceIpAddressId).distinct()
+                .map(ipAddressDao::findById).filter(Objects::nonNull)
+                .collect(Collectors.toMap(IPAddressVO::getUuid, ip -> ip.getAddress().addr(), (a, b) -> a));
+    }
+
     @Override
     public KubernetesClusterResponse createKubernetesClusterResponse(long kubernetesClusterId) {
         KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(kubernetesClusterId);
@@ -921,19 +939,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                     vmResponses.add(kubernetesUserVmResponse);
                 }
             }
-            List<Long> etcdNodeIds = vmList.stream().filter(KubernetesClusterVmMapVO::isEtcdNode).map(KubernetesClusterVmMapVO::getVmId).collect(Collectors.toList());
-            List<Long> etcdIpIds = new ArrayList<>();
-            Map<String, String> etcdIps = new HashMap<>();
-            int etcdNodeSshPort = KubernetesClusterService.KubernetesEtcdNodeStartPort.value();
-            etcdNodeIds.forEach(id -> {
-               etcdIpIds.addAll(pfRuleDao.listByVm(id).stream().filter(rule -> rule.getSourcePortStart() == etcdNodeSshPort)
-                       .map(PortForwardingRuleVO::getSourceIpAddressId).collect(Collectors.toList()));
-            });
-            etcdIpIds.forEach(id -> {
-                IPAddressVO ipAddress = ipAddressDao.findById(id);
-                etcdIps.put(ipAddress.getUuid(), ipAddress.getAddress().addr());
-            });
-            response.setEtcdIps(etcdIps);
+            response.setEtcdIps(getEtcdIps(vmList));
         }
         response.setHasAnnotation(annotationDao.hasAnnotations(kubernetesCluster.getUuid(),
                 AnnotationService.EntityType.KUBERNETES_CLUSTER.name(), accountService.isRootAdmin(caller.getId())));
@@ -2436,6 +2442,27 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         return false;
     }
 
+    /**
+     * The project of a project-owned cluster the caller may list, so that a lookup by id finds the cluster without
+     * projectid. The cluster autoscaler looks its cluster up by id only, with the key of a project member.
+     */
+    protected Long getProjectIdOfClusterIfAccessible(Account caller, long clusterId) {
+        KubernetesClusterVO cluster = kubernetesClusterDao.findById(clusterId);
+        if (cluster == null) {
+            return null;
+        }
+        Project project = projectManager.findByProjectAccountId(cluster.getAccountId());
+        if (project == null) {
+            return null;
+        }
+        try {
+            accountManager.checkAccess(caller, SecurityChecker.AccessType.ListEntry, false, cluster);
+        } catch (PermissionDeniedException e) {
+            return null;
+        }
+        return project.getId();
+    }
+
     @Override
     public ListResponse<KubernetesClusterResponse> listKubernetesClusters(ListKubernetesClustersCmd cmd) {
         if (!KubernetesServiceEnabled.value()) {
@@ -2451,7 +2478,12 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         List<KubernetesClusterResponse> responsesList = new ArrayList<KubernetesClusterResponse>();
         List<Long> permittedAccounts = new ArrayList<Long>();
         Ternary<Long, Boolean, Project.ListProjectResourcesCriteria> domainIdRecursiveListProject = new Ternary<Long, Boolean, Project.ListProjectResourcesCriteria>(cmd.getDomainId(), cmd.isRecursive(), null);
-        accountManager.buildACLSearchParameters(caller, clusterId, cmd.getAccountName(), cmd.getProjectId(), permittedAccounts, domainIdRecursiveListProject, cmd.listAll(), false);
+        Long projectId = cmd.getProjectId();
+        if (projectId == null && clusterId != null && cmd.getAccountName() == null && cmd.getDomainId() == null
+                && caller.getType() == Account.Type.NORMAL) {
+            projectId = getProjectIdOfClusterIfAccessible(caller, clusterId);
+        }
+        accountManager.buildACLSearchParameters(caller, clusterId, cmd.getAccountName(), projectId, permittedAccounts, domainIdRecursiveListProject, cmd.listAll(), false);
         Long domainId = domainIdRecursiveListProject.first();
         Boolean isRecursive = domainIdRecursiveListProject.second();
         Project.ListProjectResourcesCriteria listProjectResourcesCriteria = domainIdRecursiveListProject.third();
@@ -2538,7 +2570,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         if (KubernetesCluster.State.Alert.equals(kubernetesCluster.getState())) {
             return new HashMap<>();
         }
-        return createNodeTypeToServiceOfferingMap(cmd.getServiceOfferingNodeTypeMap(), cmd.getServiceOfferingId(), kubernetesCluster);
+        return createNodeTypeToServiceOfferingMap(cmd.getServiceOfferingNodeTypeMap(), cmd.getServiceOfferingId());
     }
 
     /**
@@ -2573,9 +2605,9 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     /**
      * Creates a map for the requested node type service offering
      * For the node type DEFAULT: Every node is scaled to the same offering
+     * Empty when no offering is requested, so no node is scaled to a different offering
      */
-    protected Map<String, ServiceOffering> createNodeTypeToServiceOfferingMap(Map<String, Long> idsMapping,
-                                                                              Long serviceOfferingId, KubernetesClusterVO kubernetesCluster) {
+    protected Map<String, ServiceOffering> createNodeTypeToServiceOfferingMap(Map<String, Long> idsMapping, Long serviceOfferingId) {
         Map<String, ServiceOffering> map = new HashMap<>();
         if (MapUtils.isNotEmpty(idsMapping)) {
             for (String key : CLUSTER_NODES_TYPES_LIST) {
@@ -2585,9 +2617,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             }
             return map;
         }
-        Long defaultOfferingId = serviceOfferingId != null ? serviceOfferingId : kubernetesCluster.getServiceOfferingId();
-        if (defaultOfferingId != null) {
-            ServiceOfferingVO offering = serviceOfferingDao.findById(defaultOfferingId);
+        if (serviceOfferingId != null) {
+            ServiceOfferingVO offering = serviceOfferingDao.findById(serviceOfferingId);
             if (offering != null) {
                 map.put(DEFAULT.name(), offering);
             }
@@ -3341,7 +3372,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             KubernetesControlNodeInstallReattempts,
             KubernetesWorkerNodeInstallAttemptWait,
             KubernetesWorkerNodeInstallReattempts,
-            KubernetesEtcdNodeStartPort
+            KubernetesEtcdNodeStartPort,
+            KubernetesClusterExternalCloudProviderEnabled
         };
     }
 }

@@ -19,6 +19,9 @@ package com.cloud.kubernetes.cluster.actionworkers;
 import com.cloud.event.ActionEventUtils;
 import com.cloud.event.EventVO;
 import com.cloud.exception.ResourceUnavailableException;
+import com.cloud.dc.DataCenterVO;
+import com.cloud.dc.dao.DataCenterDao;
+import com.cloud.hypervisor.Hypervisor;
 import com.cloud.kubernetes.cluster.KubernetesCluster;
 import com.cloud.kubernetes.cluster.KubernetesClusterEventTypes;
 import com.cloud.kubernetes.cluster.KubernetesClusterVO;
@@ -36,6 +39,8 @@ import com.cloud.user.dao.AccountDao;
 import com.cloud.offering.ServiceOffering;
 import com.cloud.service.ServiceOfferingVO;
 import com.cloud.service.dao.ServiceOfferingDao;
+import com.cloud.storage.VMTemplateVO;
+import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.uservm.UserVm;
 import com.cloud.utils.Pair;
 import com.cloud.utils.db.Transaction;
@@ -67,6 +72,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Date;
 import java.util.Map;
@@ -102,11 +108,16 @@ public class KubernetesClusterScaleWorkerTest {
     private KubernetesClusterDao kubernetesClusterDao;
     @Mock
     private VMInstanceDao vmInstanceDao;
+    @Mock
+    private DataCenterDao dataCenterDao;
+    @Mock
+    private VMTemplateDao templateDao;
 
     private KubernetesClusterScaleWorker worker;
     private MockedStatic<Transaction> transactionMock;
 
     private static final Long defaultOfferingId = 1L;
+    private static final Long workerOfferingId = 2L;
 
     @Before
     public void setUp() {
@@ -161,9 +172,9 @@ public class KubernetesClusterScaleWorkerTest {
     @Test
     public void testCalculateNewClusterCountAndCapacityNodeTypeScaleControlOffering() {
         long controlNodes = 2L;
-        long kubernetesClusterId = 10L;
-        Mockito.when(kubernetesCluster.getId()).thenReturn(kubernetesClusterId);
         Mockito.when(kubernetesCluster.getControlNodeCount()).thenReturn(controlNodes);
+        Mockito.when(kubernetesCluster.getServiceOfferingId()).thenReturn(defaultOfferingId);
+        Mockito.when(kubernetesCluster.getControlNodeServiceOfferingId()).thenReturn(null);
 
         ServiceOfferingVO existingOffering = Mockito.mock(ServiceOfferingVO.class);
         int existingCores = 2;
@@ -183,12 +194,6 @@ public class KubernetesClusterScaleWorkerTest {
         Mockito.when(newOffering.getCpu()).thenReturn(newCores);
         Mockito.when(newOffering.getRamSize()).thenReturn(newMemory);
 
-        KubernetesClusterVmMapVO controlNodeVM1 = Mockito.mock(KubernetesClusterVmMapVO.class);
-        Mockito.when(controlNodeVM1.getVmId()).thenReturn(10L);
-        UserVmVO userVmVO = Mockito.mock(UserVmVO.class);
-        Mockito.when(userVmVO.getServiceOfferingId()).thenReturn(defaultOfferingId);
-        Mockito.when(userVmDao.findById(10L)).thenReturn(userVmVO);
-        Mockito.when(kubernetesClusterVmMapDao.listByClusterIdAndVmType(kubernetesClusterId, CONTROL)).thenReturn(List.of(controlNodeVM1));
         Pair<Long, Long> newClusterCapacity = worker.calculateNewClusterCountAndCapacity(null, CONTROL, newOffering);
 
         long expectedCores = remainingClusterCpu + (controlNodes * newCores);
@@ -197,6 +202,210 @@ public class KubernetesClusterScaleWorkerTest {
         Assert.assertEquals(expectedMemory, newClusterCapacity.second().longValue());
     }
 
+    private ServiceOfferingVO mockOffering(Long offeringId, int cores, int memory) {
+        ServiceOfferingVO offering = Mockito.mock(ServiceOfferingVO.class);
+        Mockito.when(offering.getCpu()).thenReturn(cores);
+        Mockito.when(offering.getRamSize()).thenReturn(memory);
+        Mockito.lenient().when(serviceOfferingDao.findById(offeringId)).thenReturn(offering);
+        Mockito.lenient().when(serviceOfferingDao.findByIdIncludingRemoved(offeringId)).thenReturn(offering);
+        return offering;
+    }
+
+    @Test
+    public void testCalculateNewClusterCountAndCapacityWorkerOfferingScaleAfterVmUpgrade() {
+        long workerNodes = 3L;
+        long otherNodesCores = 4L;
+        long otherNodesMemory = 4096L;
+        Mockito.when(kubernetesCluster.getNodeCount()).thenReturn(workerNodes);
+        Mockito.when(kubernetesCluster.getServiceOfferingId()).thenReturn(defaultOfferingId);
+        Mockito.when(kubernetesCluster.getWorkerNodeServiceOfferingId()).thenReturn(workerOfferingId);
+        mockOffering(workerOfferingId, 2, 2048);
+        Mockito.when(kubernetesCluster.getCores()).thenReturn(otherNodesCores + workerNodes * 2);
+        Mockito.when(kubernetesCluster.getMemory()).thenReturn(otherNodesMemory + workerNodes * 2048);
+        ServiceOfferingVO newOffering = Mockito.mock(ServiceOfferingVO.class);
+        Mockito.when(newOffering.getCpu()).thenReturn(4);
+        Mockito.when(newOffering.getRamSize()).thenReturn(8192);
+
+        Pair<Long, Long> newClusterCapacity = worker.calculateNewClusterCountAndCapacity(null, WORKER, newOffering);
+
+        Assert.assertEquals(otherNodesCores + workerNodes * 4, newClusterCapacity.first().longValue());
+        Assert.assertEquals(otherNodesMemory + workerNodes * 8192, newClusterCapacity.second().longValue());
+        Mockito.verifyNoInteractions(userVmDao);
+    }
+
+    private KubernetesClusterVmMapVO mockVmMap(long vmId, boolean externalNode) {
+        KubernetesClusterVmMapVO vmMap = Mockito.mock(KubernetesClusterVmMapVO.class);
+        Mockito.lenient().when(vmMap.getVmId()).thenReturn(vmId);
+        Mockito.when(vmMap.isExternalNode()).thenReturn(externalNode);
+        return vmMap;
+    }
+
+    @Test
+    public void testCalculateNewClusterCountAndCapacityWorkerOfferingScaleKeepsAddedNodes() {
+        long kubernetesClusterId = 10L;
+        long cksWorkers = 3L;
+        long addedNodeCores = 8L;
+        long addedNodeMemory = 16384L;
+        long otherNodesCores = 4L;
+        long otherNodesMemory = 4096L;
+        Mockito.when(kubernetesCluster.getId()).thenReturn(kubernetesClusterId);
+        Mockito.when(kubernetesCluster.getNodeCount()).thenReturn(cksWorkers + 1);
+        Mockito.when(kubernetesCluster.getServiceOfferingId()).thenReturn(defaultOfferingId);
+        Mockito.when(kubernetesCluster.getWorkerNodeServiceOfferingId()).thenReturn(workerOfferingId);
+        mockOffering(workerOfferingId, 2, 2048);
+        Mockito.when(kubernetesCluster.getCores()).thenReturn(otherNodesCores + addedNodeCores + cksWorkers * 2);
+        Mockito.when(kubernetesCluster.getMemory()).thenReturn(otherNodesMemory + addedNodeMemory + cksWorkers * 2048);
+        List<KubernetesClusterVmMapVO> workerVmMaps = List.of(mockVmMap(11L, false), mockVmMap(12L, false), mockVmMap(13L, false), mockVmMap(14L, true));
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterIdAndVmType(kubernetesClusterId, WORKER)).thenReturn(workerVmMaps);
+        ServiceOfferingVO newOffering = Mockito.mock(ServiceOfferingVO.class);
+        Mockito.when(newOffering.getCpu()).thenReturn(4);
+        Mockito.when(newOffering.getRamSize()).thenReturn(8192);
+
+        Pair<Long, Long> newClusterCapacity = worker.calculateNewClusterCountAndCapacity(null, WORKER, newOffering);
+
+        Assert.assertEquals(otherNodesCores + addedNodeCores + cksWorkers * 4, newClusterCapacity.first().longValue());
+        Assert.assertEquals(otherNodesMemory + addedNodeMemory + cksWorkers * 8192, newClusterCapacity.second().longValue());
+    }
+
+    @Test
+    public void testCalculateNewClusterCountAndCapacityWorkerSizeAndOfferingKeepsAddedNodes() {
+        long kubernetesClusterId = 10L;
+        long cksWorkers = 2L;
+        long newWorkerSize = 5L;
+        long addedNodeCores = 8L;
+        long addedNodeMemory = 16384L;
+        Mockito.when(kubernetesCluster.getId()).thenReturn(kubernetesClusterId);
+        Mockito.when(kubernetesCluster.getNodeCount()).thenReturn(cksWorkers + 1);
+        Mockito.when(kubernetesCluster.getServiceOfferingId()).thenReturn(defaultOfferingId);
+        Mockito.when(kubernetesCluster.getWorkerNodeServiceOfferingId()).thenReturn(workerOfferingId);
+        mockOffering(workerOfferingId, 2, 2048);
+        Mockito.when(kubernetesCluster.getCores()).thenReturn(addedNodeCores + cksWorkers * 2);
+        Mockito.when(kubernetesCluster.getMemory()).thenReturn(addedNodeMemory + cksWorkers * 2048);
+        List<KubernetesClusterVmMapVO> workerVmMaps = List.of(mockVmMap(11L, false), mockVmMap(12L, false), mockVmMap(14L, true));
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterIdAndVmType(kubernetesClusterId, WORKER)).thenReturn(workerVmMaps);
+        ServiceOfferingVO newOffering = Mockito.mock(ServiceOfferingVO.class);
+        Mockito.when(newOffering.getCpu()).thenReturn(4);
+        Mockito.when(newOffering.getRamSize()).thenReturn(8192);
+
+        Pair<Long, Long> newClusterCapacity = worker.calculateNewClusterCountAndCapacity(newWorkerSize, WORKER, newOffering);
+
+        Assert.assertEquals(addedNodeCores + (newWorkerSize - 1) * 4, newClusterCapacity.first().longValue());
+        Assert.assertEquals(addedNodeMemory + (newWorkerSize - 1) * 8192, newClusterCapacity.second().longValue());
+    }
+
+    @Test
+    public void testGetExistingOfferingIdForWorkerSkipsAddedNodes() {
+        long kubernetesClusterId = 10L;
+        Mockito.when(kubernetesCluster.getId()).thenReturn(kubernetesClusterId);
+        List<KubernetesClusterVmMapVO> workerVmMaps = List.of(mockVmMap(14L, true), mockVmMap(11L, false));
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterIdAndVmType(kubernetesClusterId, WORKER)).thenReturn(workerVmMaps);
+        UserVmVO cksWorker = Mockito.mock(UserVmVO.class);
+        Mockito.when(cksWorker.getServiceOfferingId()).thenReturn(workerOfferingId);
+        Mockito.when(userVmDao.findById(11L)).thenReturn(cksWorker);
+
+        Assert.assertEquals(workerOfferingId, worker.getExistingOfferingIdForNodeType(WORKER, kubernetesCluster));
+        Mockito.verify(userVmDao, Mockito.never()).findById(14L);
+    }
+
+    @Test
+    public void testGetExistingOfferingIdForWorkerWithOnlyAddedNodesUsesWorkerOffering() {
+        long kubernetesClusterId = 10L;
+        Mockito.when(kubernetesCluster.getId()).thenReturn(kubernetesClusterId);
+        Mockito.when(kubernetesCluster.getWorkerNodeServiceOfferingId()).thenReturn(workerOfferingId);
+        List<KubernetesClusterVmMapVO> workerVmMaps = List.of(mockVmMap(14L, true));
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterIdAndVmType(kubernetesClusterId, WORKER)).thenReturn(workerVmMaps);
+
+        Assert.assertEquals(workerOfferingId, worker.getExistingOfferingIdForNodeType(WORKER, kubernetesCluster));
+        Mockito.verifyNoInteractions(userVmDao);
+    }
+
+    @Test
+    public void testCalculateNewClusterCountAndCapacityWorkerSizeFallsBackToClusterOffering() {
+        long workerNodes = 3L;
+        long newWorkerSize = 1L;
+        long otherNodesCores = 4L;
+        long otherNodesMemory = 4096L;
+        Mockito.when(kubernetesCluster.getNodeCount()).thenReturn(workerNodes);
+        Mockito.when(kubernetesCluster.getServiceOfferingId()).thenReturn(defaultOfferingId);
+        Mockito.when(kubernetesCluster.getWorkerNodeServiceOfferingId()).thenReturn(null);
+        ServiceOfferingVO clusterOffering = mockOffering(defaultOfferingId, 2, 2048);
+        Mockito.when(kubernetesCluster.getCores()).thenReturn(otherNodesCores + workerNodes * 2);
+        Mockito.when(kubernetesCluster.getMemory()).thenReturn(otherNodesMemory + workerNodes * 2048);
+
+        Pair<Long, Long> newClusterCapacity = worker.calculateNewClusterCountAndCapacity(newWorkerSize, WORKER, clusterOffering);
+
+        Assert.assertEquals(otherNodesCores + newWorkerSize * 2, newClusterCapacity.first().longValue());
+        Assert.assertEquals(otherNodesMemory + newWorkerSize * 2048, newClusterCapacity.second().longValue());
+    }
+
+    @Test
+    public void testUpdateKubernetesClusterEntryForWorkerSizeUsesWorkerOffering() {
+        long workerNodes = 3L;
+        long newWorkerSize = 5L;
+        int workerCores = 2;
+        int workerMemory = 2048;
+        long otherNodesCores = 4L;
+        long otherNodesMemory = 4096L;
+        Mockito.when(kubernetesCluster.getNodeCount()).thenReturn(workerNodes);
+        Mockito.when(kubernetesCluster.getCores()).thenReturn(otherNodesCores + workerNodes * workerCores);
+        Mockito.when(kubernetesCluster.getMemory()).thenReturn(otherNodesMemory + workerNodes * workerMemory);
+        Mockito.when(kubernetesCluster.getServiceOfferingId()).thenReturn(defaultOfferingId);
+        Mockito.when(kubernetesCluster.getWorkerNodeServiceOfferingId()).thenReturn(workerOfferingId);
+        mockOffering(workerOfferingId, workerCores, workerMemory);
+
+        KubernetesClusterScaleWorker spyWorker = Mockito.spy(worker);
+        KubernetesClusterVO updatedCluster = Mockito.mock(KubernetesClusterVO.class);
+        Mockito.doReturn(updatedCluster).when(spyWorker).updateKubernetesClusterEntry(Mockito.anyLong(), Mockito.anyLong(),
+                Mockito.anyLong(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
+                Mockito.anyBoolean(), Mockito.anyBoolean());
+
+        Assert.assertSame(updatedCluster, spyWorker.updateKubernetesClusterEntryForNodeType(newWorkerSize, WORKER, null, false, false));
+
+        long expectedCores = otherNodesCores + newWorkerSize * workerCores;
+        long expectedMemory = otherNodesMemory + newWorkerSize * workerMemory;
+        Mockito.verify(spyWorker).updateKubernetesClusterEntry(Mockito.eq(expectedCores), Mockito.eq(expectedMemory),
+                Mockito.eq(newWorkerSize), Mockito.isNull(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.eq(WORKER),
+                Mockito.eq(false), Mockito.eq(false));
+    }
+
+    @Test
+    public void testValidateKubernetesClusterScaleSizeParametersPlansWithWorkerOffering() throws Exception {
+        long kubernetesClusterId = 10L;
+        long zoneId = 1L;
+        long templateId = 3L;
+        Mockito.when(kubernetesCluster.getState()).thenReturn(KubernetesCluster.State.Running);
+        Mockito.when(kubernetesCluster.getId()).thenReturn(kubernetesClusterId);
+        Mockito.when(kubernetesCluster.getNodeCount()).thenReturn(3L);
+        Mockito.when(kubernetesCluster.getTotalNodeCount()).thenReturn(4L);
+        Mockito.when(kubernetesCluster.getZoneId()).thenReturn(zoneId);
+        Mockito.when(kubernetesCluster.getTemplateId()).thenReturn(templateId);
+        Mockito.when(kubernetesCluster.getServiceOfferingId()).thenReturn(defaultOfferingId);
+        Mockito.when(kubernetesCluster.getWorkerNodeServiceOfferingId()).thenReturn(workerOfferingId);
+        ServiceOfferingVO workerOffering = Mockito.mock(ServiceOfferingVO.class);
+        Mockito.when(serviceOfferingDao.findById(workerOfferingId)).thenReturn(workerOffering);
+        DataCenterVO zone = Mockito.mock(DataCenterVO.class);
+        Mockito.when(dataCenterDao.findById(zoneId)).thenReturn(zone);
+        VMTemplateVO template = Mockito.mock(VMTemplateVO.class);
+        Mockito.when(template.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
+        Mockito.when(templateDao.findById(templateId)).thenReturn(template);
+        KubernetesClusterVmMapVO vmMap = Mockito.mock(KubernetesClusterVmMapVO.class);
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(kubernetesClusterId)).thenReturn(List.of(vmMap, vmMap, vmMap, vmMap));
+
+        KubernetesClusterScaleWorker sizeWorker = new KubernetesClusterScaleWorker(kubernetesCluster, new HashMap<>(), 5L, null, null, null, null, clusterManager);
+        sizeWorker.serviceOfferingDao = serviceOfferingDao;
+        sizeWorker.dataCenterDao = dataCenterDao;
+        sizeWorker.templateDao = templateDao;
+        sizeWorker.kubernetesClusterVmMapDao = kubernetesClusterVmMapDao;
+        ReflectionTestUtils.setField(sizeWorker, "network", Mockito.mock(Network.class));
+        KubernetesClusterScaleWorker spyWorker = Mockito.spy(sizeWorker);
+        Mockito.doReturn(null).when(spyWorker).plan(Mockito.anyLong(), Mockito.any(), Mockito.any(), Mockito.any(),
+                Mockito.any(), Mockito.any(), Mockito.any());
+
+        spyWorker.validateKubernetesClusterScaleSizeParameters();
+
+        Mockito.verify(spyWorker).plan(Mockito.eq(2L), Mockito.eq(zone), Mockito.eq(workerOffering), Mockito.any(),
+                Mockito.any(), Mockito.eq(Hypervisor.HypervisorType.KVM), Mockito.any());
+    }
 
     @Test
     public void testGetWorkerNodesToRemoveForDownsize_singleRemoval() {
@@ -1606,5 +1815,74 @@ public class KubernetesClusterScaleWorkerTest {
         worker.revokeRemovedNodeVmSshRules(Mockito.mock(UserVmVO.class));
 
         Mockito.verifyNoInteractions(pfRulesDao);
+    }
+
+    private KubernetesClusterScaleWorker mockScaleCluster(Map<String, ServiceOffering> offeringMap, Long clusterSize,
+                                                          Boolean autoscalingEnabled, Long minSize, Long maxSize) {
+        long clusterOfferingId = 1L;
+        long workerOfferingId = 2L;
+        Mockito.when(kubernetesCluster.getNodeCount()).thenReturn(3L);
+        Mockito.lenient().when(kubernetesCluster.getServiceOfferingId()).thenReturn(clusterOfferingId);
+        Mockito.lenient().when(kubernetesCluster.getAutoscalingEnabled()).thenReturn(false);
+
+        ServiceOfferingVO clusterOffering = Mockito.mock(ServiceOfferingVO.class);
+        Mockito.lenient().when(clusterOffering.getId()).thenReturn(clusterOfferingId);
+        ServiceOfferingVO workerOffering = Mockito.mock(ServiceOfferingVO.class);
+        Mockito.lenient().when(workerOffering.getId()).thenReturn(workerOfferingId);
+        Mockito.lenient().when(serviceOfferingDao.findById(clusterOfferingId)).thenReturn(clusterOffering);
+        Mockito.lenient().when(serviceOfferingDao.findById(workerOfferingId)).thenReturn(workerOffering);
+
+        KubernetesClusterScaleWorker scaleWorker = new KubernetesClusterScaleWorker(kubernetesCluster, offeringMap, clusterSize,
+                null, autoscalingEnabled, minSize, maxSize, clusterManager);
+        scaleWorker.serviceOfferingDao = serviceOfferingDao;
+        scaleWorker.kubernetesClusterDao = Mockito.mock(KubernetesClusterDao.class);
+        scaleWorker = Mockito.spy(scaleWorker);
+        Mockito.doNothing().when(scaleWorker).init();
+        Mockito.lenient().doNothing().when(scaleWorker).validateAndSyncWorkerNodeCount();
+        Mockito.lenient().doReturn(clusterOfferingId).when(scaleWorker).getExistingOfferingIdForNodeType(Mockito.any(), Mockito.any());
+        Mockito.lenient().doReturn(workerOfferingId).when(scaleWorker).getExistingOfferingIdForNodeType(WORKER, kubernetesCluster);
+        Mockito.lenient().doReturn(true).when(scaleWorker).stateTransitTo(Mockito.anyLong(), Mockito.any());
+        Mockito.lenient().doNothing().when(scaleWorker).scaleKubernetesClusterSize(Mockito.any());
+        Mockito.lenient().doNothing().when(scaleWorker).scaleKubernetesClusterOffering(Mockito.any(), Mockito.any(), Mockito.anyBoolean(), Mockito.anyBoolean());
+        Mockito.lenient().doReturn(true).when(scaleWorker).autoscaleCluster(Mockito.anyBoolean(), Mockito.any(), Mockito.any());
+        return scaleWorker;
+    }
+
+    @Test
+    public void testScaleClusterSizeOnlyKeepsNodeOfferings() {
+        KubernetesClusterScaleWorker scaleWorker = mockScaleCluster(new HashMap<>(), 2L, null, null, null);
+        Assert.assertTrue(scaleWorker.scaleCluster());
+        Mockito.verify(scaleWorker).scaleKubernetesClusterSize(WORKER);
+        Mockito.verify(scaleWorker, Mockito.never()).scaleKubernetesClusterOffering(Mockito.any(), Mockito.any(), Mockito.anyBoolean(), Mockito.anyBoolean());
+    }
+
+    @Test
+    public void testScaleClusterAutoscalingOnlyKeepsNodeOfferings() {
+        KubernetesClusterScaleWorker scaleWorker = mockScaleCluster(new HashMap<>(), null, true, 1L, 5L);
+        Assert.assertTrue(scaleWorker.scaleCluster());
+        Mockito.verify(scaleWorker).autoscaleCluster(true, 1L, 5L);
+        Mockito.verify(scaleWorker, Mockito.never()).scaleKubernetesClusterOffering(Mockito.any(), Mockito.any(), Mockito.anyBoolean(), Mockito.anyBoolean());
+    }
+
+    @Test
+    public void testScaleClusterAutoscalingDisableKeepsNodeOfferings() {
+        KubernetesClusterScaleWorker scaleWorker = mockScaleCluster(new HashMap<>(), null, false, null, null);
+        Mockito.when(kubernetesCluster.getAutoscalingEnabled()).thenReturn(true);
+        Assert.assertTrue(scaleWorker.scaleCluster());
+        Mockito.verify(scaleWorker).autoscaleCluster(false, null, null);
+        Mockito.verify(scaleWorker, Mockito.never()).scaleKubernetesClusterOffering(Mockito.any(), Mockito.any(), Mockito.anyBoolean(), Mockito.anyBoolean());
+    }
+
+    @Test
+    public void testScaleClusterDefaultOfferingScalesDifferingNodeType() {
+        ServiceOfferingVO clusterOffering = Mockito.mock(ServiceOfferingVO.class);
+        Map<String, ServiceOffering> offeringMap = new HashMap<>();
+        offeringMap.put(DEFAULT.name(), clusterOffering);
+        KubernetesClusterScaleWorker scaleWorker = mockScaleCluster(offeringMap, 2L, null, null, null);
+        Mockito.when(clusterOffering.getId()).thenReturn(1L);
+        Assert.assertTrue(scaleWorker.scaleCluster());
+        Mockito.verify(scaleWorker).scaleKubernetesClusterSize(WORKER);
+        Mockito.verify(scaleWorker).scaleKubernetesClusterOffering(WORKER, clusterOffering, true, true);
+        Mockito.verify(scaleWorker, Mockito.times(1)).scaleKubernetesClusterOffering(Mockito.any(), Mockito.any(), Mockito.anyBoolean(), Mockito.anyBoolean());
     }
 }

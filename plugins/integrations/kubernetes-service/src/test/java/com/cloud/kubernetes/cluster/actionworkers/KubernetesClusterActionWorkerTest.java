@@ -16,19 +16,30 @@
 // under the License.
 package com.cloud.kubernetes.cluster.actionworkers;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.zip.GZIPInputStream;
 
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.resourcedetail.dao.FirewallRuleDetailsDao;
+import org.apache.commons.io.FileUtils;
+import org.apache.cloudstack.userdata.UserDataManager;
+import org.apache.commons.codec.binary.Base64;
 import org.apache.commons.io.IOUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.logging.log4j.Level;
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -37,11 +48,13 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.kubernetes.cluster.KubernetesCluster;
 import com.cloud.kubernetes.cluster.KubernetesClusterDetailsVO;
 import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
 import com.cloud.kubernetes.cluster.KubernetesClusterVO;
 import com.cloud.kubernetes.cluster.KubernetesClusterVmMapVO;
+import com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClusterNodeType;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDetailsDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterVmMapDao;
@@ -65,6 +78,8 @@ import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.Ip;
 import com.cloud.utils.ssh.SshHelper;
 import com.cloud.vm.Nic;
+import com.cloud.vm.UserVmVO;
+import com.cloud.vm.dao.UserVmDao;
 
 @RunWith(MockitoJUnitRunner.class)
 public class KubernetesClusterActionWorkerTest {
@@ -95,6 +110,10 @@ public class KubernetesClusterActionWorkerTest {
 
     @Mock
     FirewallRuleDetailsDao firewallRuleDetailsDao;
+    KubernetesCluster kubernetesCluster;
+
+    @Mock
+    UserVmDao userVmDao;
 
     KubernetesClusterActionWorker actionWorker = null;
 
@@ -106,13 +125,14 @@ public class KubernetesClusterActionWorkerTest {
         kubernetesClusterManager.kubernetesSupportedVersionDao = kubernetesSupportedVersionDao;
         kubernetesClusterManager.kubernetesClusterDetailsDao = kubernetesClusterDetailsDao;
         kubernetesClusterManager.kubernetesClusterVmMapDao = kubernetesClusterVmMapDao;
-        KubernetesCluster kubernetesCluster = Mockito.mock(KubernetesCluster.class);
+        kubernetesCluster = Mockito.mock(KubernetesCluster.class);
         Mockito.when(kubernetesCluster.getId()).thenReturn(DEFAULT_ID);
         actionWorker = new KubernetesClusterActionWorker(kubernetesCluster, kubernetesClusterManager);
         actionWorker.ipAddressDao = ipAddressDao;
         actionWorker.configurationDao = configurationDao;
         actionWorker.portForwardingRulesDao = portForwardingRulesDao;
         actionWorker.firewallRuleDetailsDao = firewallRuleDetailsDao;
+        actionWorker.userVmDao = userVmDao;
     }
 
     private KubernetesClusterActionWorker joinIpWorker(String printedIp) {
@@ -649,5 +669,461 @@ public class KubernetesClusterActionWorkerTest {
 
         Assert.assertFalse(worker.drainKubernetesClusterNode("10.0.0.1", 2222, vm, 3, 5, Long.MAX_VALUE).first());
         Mockito.verify(worker, Mockito.times(1)).executeSshCommand(Mockito.anyString(), Mockito.anyInt(), Mockito.anyString(), Mockito.anyInt(), Mockito.anyInt(), Mockito.anyInt());
+    }
+
+    private void mockExternalCloudProviderDetail(String value) {
+        KubernetesClusterDetailsVO detail = value == null ? null :
+                new KubernetesClusterDetailsVO(DEFAULT_ID, KubernetesClusterActionWorker.EXTERNAL_CLOUD_PROVIDER_DETAIL, value, false);
+        Mockito.when(kubernetesClusterDetailsDao.findDetail(DEFAULT_ID, KubernetesClusterActionWorker.EXTERNAL_CLOUD_PROVIDER_DETAIL)).thenReturn(detail);
+    }
+
+    @Test
+    public void testReplaceKubeletCloudProviderArgEnabled() {
+        mockExternalCloudProviderDetail("true");
+        String config = "KUBELET_EXTRA_ARGS=--cgroup-driver=systemd" + KubernetesClusterActionWorker.KUBELET_CLOUD_PROVIDER_ARG_KEY;
+        String result = actionWorker.replaceKubeletCloudProviderArg(config);
+        Assert.assertTrue(result.startsWith("KUBELET_EXTRA_ARGS=--cgroup-driver=systemd --cloud-provider=external"));
+        Assert.assertFalse(result.contains("{{"));
+    }
+
+    @Test
+    public void testReplaceKubeletCloudProviderArgClusterWithoutDetail() {
+        mockExternalCloudProviderDetail(null);
+        String config = "KUBELET_EXTRA_ARGS=--cgroup-driver=systemd" + KubernetesClusterActionWorker.KUBELET_CLOUD_PROVIDER_ARG_KEY;
+        Assert.assertEquals("KUBELET_EXTRA_ARGS=--cgroup-driver=systemd", actionWorker.replaceKubeletCloudProviderArg(config));
+    }
+
+    @Test
+    public void testIsExternalCloudProviderEnabledFalseValue() {
+        mockExternalCloudProviderDetail("false");
+        Assert.assertFalse(actionWorker.isExternalCloudProviderEnabled());
+    }
+
+    @Test
+    public void testValidateNodeUserDataLengthUnderLimit() {
+        actionWorker.validateNodeUserDataLength(StringUtils.repeat('a', UserDataManager.VM_USERDATA_MAX_LENGTH.value() - 1), KubernetesClusterNodeType.CONTROL);
+    }
+
+    @Test
+    public void testValidateNodeUserDataLengthAtLimit() {
+        actionWorker.validateNodeUserDataLength(StringUtils.repeat('a', UserDataManager.VM_USERDATA_MAX_LENGTH.value()), KubernetesClusterNodeType.WORKER);
+    }
+
+    @Test
+    public void testValidateNodeUserDataLengthOverLimit() {
+        Mockito.when(kubernetesCluster.getName()).thenReturn("test-cluster");
+        int limit = UserDataManager.VM_USERDATA_MAX_LENGTH.value();
+        InvalidParameterValueException e = Assert.assertThrows(InvalidParameterValueException.class, () ->
+                actionWorker.validateNodeUserDataLength(StringUtils.repeat('a', limit + 1), KubernetesClusterNodeType.ETCD));
+        Assert.assertEquals(String.format("User data for etcd node of Kubernetes cluster test-cluster is %d bytes after base64 encoding, over vm.userdata.max.length (%d). Raise vm.userdata.max.length.",
+                limit + 1, limit), e.getMessage());
+    }
+
+    @Test
+    public void testLogTransitStateAndThrowKeepsInvalidParameterMessage() {
+        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class, () ->
+                actionWorker.logTransitStateAndThrow(Level.ERROR, "Provisioning failed", null, null, new InvalidParameterValueException("User data is too big")));
+        Assert.assertEquals("Provisioning failed: User data is too big", e.getMessage());
+    }
+
+    @Test
+    public void testLogTransitStateAndThrowDropsOtherCauseMessage() {
+        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class, () ->
+                actionWorker.logTransitStateAndThrow(Level.ERROR, "Provisioning failed", null, null, new CloudRuntimeException("internal detail")));
+        Assert.assertEquals("Provisioning failed", e.getMessage());
+    }
+
+    @Test
+    public void testLogTransitStateAndThrowDoesNotRepeatCauseMessage() {
+        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class, () ->
+                actionWorker.logTransitStateAndThrow(Level.ERROR, "Scaling failed due to bad offering", null, null, new InvalidParameterValueException("bad offering")));
+        Assert.assertEquals("Scaling failed due to bad offering", e.getMessage());
+    }
+
+    private static final String SCRIPT = "#!/bin/bash -e\n\nif [[ -f /home/cloud/success ]]; then\n  exit 0\nfi\n" +
+            StringUtils.repeat("echo \"Waiting for the binaries\"; sleep 5\n", 20);
+
+    private static String literalBlock(String value) {
+        return "      " + value.replace("\n", "\n      ").replace("      \n", "\n").stripTrailing() + "\n";
+    }
+
+    private static String gunzipBase64(String value) throws IOException {
+        try (GZIPInputStream in = new GZIPInputStream(new ByteArrayInputStream(Base64.decodeBase64(value)))) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    @Test
+    public void testCompressWriteFilesContentEncodesScript() throws IOException {
+        String config = "#cloud-config\nwrite_files:\n  - path: /opt/bin/setup\n    permissions: '0700'\n    content: |\n" +
+                literalBlock(SCRIPT) + "\n\n  - path: /etc/conf.d/nfs\n    content: |\n      OPTS=\"\"\n    owner: root:root\n\nruncmd:\n  - /opt/bin/setup\n";
+
+        String compressed = KubernetesClusterActionWorker.compressWriteFilesContent(config);
+
+        String[] lines = compressed.split("\n");
+        Assert.assertEquals("    permissions: '0700'", lines[3]);
+        Assert.assertEquals("    encoding: gz+b64", lines[4]);
+        Assert.assertTrue(lines[5].startsWith("    content: "));
+        Assert.assertEquals(SCRIPT, gunzipBase64(lines[5].substring("    content: ".length())));
+        Assert.assertTrue(compressed.endsWith("  - path: /etc/conf.d/nfs\n    content: |\n      OPTS=\"\"\n    owner: root:root\n\nruncmd:\n  - /opt/bin/setup\n"));
+        Assert.assertTrue(compressed.length() < config.length() / 2);
+    }
+
+    @Test
+    public void testCompressWriteFilesContentKeepsIndentationBeyondTheBlocks() throws IOException {
+        String value = "[Service]\n  ExecStart=/opt/bin/deploy\n\n  Restart=on-failure\n" + StringUtils.repeat("# comment\n", 40);
+        String config = "write_files:\n  - path: /etc/systemd/system/x.service\n    content: |\n" + literalBlock(value);
+
+        String[] lines = KubernetesClusterActionWorker.compressWriteFilesContent(config).split("\n");
+
+        Assert.assertEquals(value, gunzipBase64(lines[3].substring("    content: ".length())));
+    }
+
+    @Test
+    public void testCompressWriteFilesContentLeavesJinjaForCloudInit() {
+        String config = "write_files:\n  - path: /opt/bin/setup\n    content: |\n" + literalBlock(SCRIPT + "url={{registry.url}}\n");
+        Assert.assertEquals(config, KubernetesClusterActionWorker.compressWriteFilesContent(config));
+    }
+
+    @Test
+    public void testCompressWriteFilesContentLeavesEntryWithEncoding() {
+        String config = "write_files:\n  - path: /opt/bin/setup\n    encoding: b64\n    content: |\n" +
+                literalBlock(StringUtils.repeat("IyEvYmluL2Jhc2gK\n", 40));
+        Assert.assertEquals(config, KubernetesClusterActionWorker.compressWriteFilesContent(config));
+    }
+
+    @Test
+    public void testCompressWriteFilesContentLeavesEntryWithEncodingAsFirstKey() {
+        String config = "write_files:\n  - encoding: b64\n    path: /opt/bin/setup\n    content: |\n" +
+                literalBlock(StringUtils.repeat("IyEvYmluL2Jhc2gK\n", 40));
+        Assert.assertEquals(config, KubernetesClusterActionWorker.compressWriteFilesContent(config));
+    }
+
+    private static String block(String value, int indent) {
+        String pad = " ".repeat(indent);
+        return pad + value.replace("\n", "\n" + pad).replace(pad + "\n", "\n").stripTrailing() + "\n";
+    }
+
+    @Test
+    public void testCompressWriteFilesContentLeavesBlocksWithCarriageReturnsOrWhitespaceLines() {
+        String withCr = "write_files:\n  - path: /opt/bin/setup\n    content: |\n" + literalBlock(SCRIPT).replace("\n", "\r\n");
+        String withSpaces = "write_files:\n  - path: /opt/bin/setup\n    content: |\n" + literalBlock(SCRIPT) + "        \n";
+        Assert.assertEquals(withCr, KubernetesClusterActionWorker.compressWriteFilesContent(withCr));
+        Assert.assertEquals(withSpaces, KubernetesClusterActionWorker.compressWriteFilesContent(withSpaces));
+    }
+
+    @Test
+    public void testCompressWriteFilesContentLeavesEverythingOutsideWriteFiles() {
+        String runcmdScriptWritingYaml = "cat > /etc/x.yaml <<EOF\ncontent: |\n" + block(SCRIPT, 2) + "EOF\n";
+        String before = "#cloud-config\nruncmd:\n  - |\n" + block(runcmdScriptWritingYaml, 4) + "other_module:\n  content: |\n" + block(SCRIPT, 4);
+        String config = before + "write_files:\n  - path: /opt/bin/setup\n    content: |\n" + literalBlock(SCRIPT);
+
+        String compressed = KubernetesClusterActionWorker.compressWriteFilesContent(config);
+
+        Assert.assertTrue(compressed.startsWith(before + "write_files:\n  - path: /opt/bin/setup\n    encoding: gz+b64\n"));
+    }
+
+    @Test
+    public void testCompressWriteFilesContentLeavesOtherBlockScalarsInWriteFiles() {
+        String other = "  - path: /opt/bin/setup\n    description: |\n      content: |\n" + block(SCRIPT, 8);
+        String config = "write_files:\n" + other + "    content: |\n" + literalBlock(SCRIPT);
+
+        String compressed = KubernetesClusterActionWorker.compressWriteFilesContent(config);
+
+        Assert.assertTrue(compressed.startsWith("write_files:\n" + other + "    encoding: gz+b64\n"));
+        Assert.assertEquals(1, StringUtils.countMatches(compressed, "encoding: gz+b64"));
+    }
+
+    @Test
+    public void testCompressWriteFilesContentLeavesContentThatDoesNotShrink() {
+        String config = "write_files:\n  - path: /etc/conf.d/nfs\n    content: |\n      OPTS_RPC_MOUNTD=\"\"\n";
+        Assert.assertEquals(config, KubernetesClusterActionWorker.compressWriteFilesContent(config));
+    }
+
+    @Test
+    public void testEncodeNodeUserData() {
+        String config = "write_files:\n  - path: /opt/bin/setup\n    content: |\n" + literalBlock(SCRIPT);
+        Assert.assertEquals(KubernetesClusterActionWorker.compressWriteFilesContent(config),
+                new String(Base64.decodeBase64(KubernetesClusterActionWorker.encodeNodeUserData(config)), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void testGetKubernetesNodeNameLowercasesHostName() {
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.when(vm.getHostName()).thenReturn("External-Node-1");
+        Assert.assertEquals("external-node-1", actionWorker.getKubernetesNodeName(vm));
+        Mockito.verify(vm, Mockito.never()).getDisplayName();
+    }
+
+    @Test
+    public void testGetKubernetesNodeNameBlankHostName() {
+        for (String hostName : new String[] {null, "", " "}) {
+            UserVmVO vm = Mockito.mock(UserVmVO.class);
+            Mockito.when(vm.getHostName()).thenReturn(hostName);
+            Assert.assertNull("hostName=" + hostName, actionWorker.getKubernetesNodeName(vm));
+        }
+    }
+
+    @Test
+    public void testGetKubernetesNodeNameNullVm() {
+        Assert.assertNull(actionWorker.getKubernetesNodeName(null));
+    }
+
+    private KubernetesClusterVmMapVO mockClusterVm(long vmId, boolean control, boolean etcd, boolean external, String ip) {
+        KubernetesClusterVmMapVO vmMap = new KubernetesClusterVmMapVO(DEFAULT_ID, vmId, control);
+        vmMap.setEtcdNode(etcd);
+        vmMap.setExternalNode(external);
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.lenient().when(vm.getPrivateIpAddress()).thenReturn(ip);
+        Mockito.lenient().when(userVmDao.findById(vmId)).thenReturn(vm);
+        return vmMap;
+    }
+
+    @Test
+    public void testGetControlVmPrivateIpIgnoresExternalNodeWithLowerVmId() {
+        List<KubernetesClusterVmMapVO> vmMaps = List.of(
+                mockClusterVm(7L, true, false, false, "10.0.0.7"),
+                mockClusterVm(8L, false, false, false, "10.0.0.8"),
+                mockClusterVm(4L, false, false, true, "10.0.0.4"));
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(vmMaps);
+        Assert.assertEquals("10.0.0.7", actionWorker.getControlVmPrivateIp());
+    }
+
+    @Test
+    public void testGetControlVmPrivateIpPicksLowestControlVmIdOverEtcdNodes() {
+        Mockito.lenient().when(actionWorker.kubernetesCluster.getEtcdNodeCount()).thenReturn(2L);
+        List<KubernetesClusterVmMapVO> vmMaps = List.of(
+                mockClusterVm(2L, false, true, false, "10.0.0.2"),
+                mockClusterVm(3L, false, true, false, "10.0.0.3"),
+                mockClusterVm(6L, true, false, false, "10.0.0.6"),
+                mockClusterVm(4L, true, false, false, "10.0.0.4"),
+                mockClusterVm(5L, false, false, false, "10.0.0.5"),
+                mockClusterVm(1L, false, false, true, "10.0.0.1"));
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(vmMaps);
+        Assert.assertEquals("10.0.0.4", actionWorker.getControlVmPrivateIp());
+    }
+
+    @Test
+    public void testGetControlVmPrivateIpSkipsRemovedControlVm() {
+        List<KubernetesClusterVmMapVO> vmMaps = List.of(
+                mockClusterVm(3L, true, false, false, "10.0.0.3"),
+                mockClusterVm(5L, true, false, false, "10.0.0.5"));
+        Mockito.when(userVmDao.findById(3L)).thenReturn(null);
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(vmMaps);
+        Assert.assertEquals("10.0.0.5", actionWorker.getControlVmPrivateIp());
+    }
+
+    @Test
+    public void testGetControlVmPrivateIpLegacyClusterWithoutControlFlag() {
+        List<KubernetesClusterVmMapVO> vmMaps = List.of(
+                mockClusterVm(9L, false, false, false, "10.0.0.9"),
+                mockClusterVm(7L, false, false, false, "10.0.0.7"),
+                mockClusterVm(4L, false, false, true, "10.0.0.4"));
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(vmMaps);
+        Assert.assertEquals("10.0.0.7", actionWorker.getControlVmPrivateIp());
+    }
+
+    @Test
+    public void testGetControlVmPrivateIpUnflaggedFallbackSkipsEtcdNodes() {
+        List<KubernetesClusterVmMapVO> vmMaps = List.of(
+                mockClusterVm(1L, false, true, false, "10.0.0.1"),
+                mockClusterVm(6L, false, false, false, "10.0.0.6"),
+                mockClusterVm(3L, false, false, false, "10.0.0.3"));
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(vmMaps);
+        Assert.assertEquals("10.0.0.3", actionWorker.getControlVmPrivateIp());
+    }
+
+    @Test
+    public void testGetControlVmPrivateIpUnflaggedFallbackDoesNotPickNextVm() {
+        List<KubernetesClusterVmMapVO> vmMaps = List.of(
+                mockClusterVm(3L, false, false, false, "10.0.0.3"),
+                mockClusterVm(6L, false, false, false, "10.0.0.6"));
+        Mockito.when(userVmDao.findById(3L)).thenReturn(null);
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(vmMaps);
+        Assert.assertNull(actionWorker.getControlVmPrivateIp());
+    }
+
+    @Test
+    public void testGetControlVmPrivateIpFlaggedControlGoneDoesNotFallBack() {
+        List<KubernetesClusterVmMapVO> vmMaps = List.of(
+                mockClusterVm(5L, true, false, false, "10.0.0.5"),
+                mockClusterVm(3L, false, false, false, "10.0.0.3"));
+        Mockito.when(userVmDao.findById(5L)).thenReturn(null);
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(vmMaps);
+        Assert.assertNull(actionWorker.getControlVmPrivateIp());
+    }
+
+    @Test
+    public void testGetKubernetesClusterServerIpSshPortForSharedNetworkUsesControlVm() {
+        List<KubernetesClusterVmMapVO> vmMaps = List.of(
+                mockClusterVm(7L, true, false, false, "10.0.0.7"),
+                mockClusterVm(4L, false, false, true, "10.0.0.4"));
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(vmMaps);
+        Assert.assertEquals("10.0.0.7", actionWorker.getKubernetesClusterServerIpSshPortForSharedNetwork(null).first());
+    }
+
+    @Test
+    public void testGetControlVmPrivateIpNoClusterVms() {
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(List.of());
+        Assert.assertNull(actionWorker.getControlVmPrivateIp());
+    }
+
+    @Test
+    public void testGetControlVmPrivateIpOnlyExternalNodes() {
+        List<KubernetesClusterVmMapVO> vmMaps = List.of(
+                mockClusterVm(1L, false, false, true, "10.0.0.1"));
+        Mockito.when(kubernetesClusterVmMapDao.listByClusterId(DEFAULT_ID)).thenReturn(vmMaps);
+        Assert.assertNull(actionWorker.getControlVmPrivateIp());
+    }
+
+    @Test
+    public void testUpdateKubeConfigWithRegistryDetailsRunsSetupAfterContainerdConfig() throws IOException {
+        Mockito.when(kubernetesClusterDetailsDao.listDetails(DEFAULT_ID)).thenReturn(Arrays.asList(
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_USER_NAME, "user", true),
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_PASSWORD, "pass", false),
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_URL, "http://registry.example:5000", true)));
+        for (String template : Arrays.asList("k8s-node.yml", "k8s-control-node.yml", "k8s-control-node-add.yml")) {
+            String config = actionWorker.updateKubeConfigWithRegistryDetails(actionWorker.readResourceFile("conf/" + template));
+            Assert.assertTrue(template, config.contains("  - sed -i 's/SystemdCgroup = false/SystemdCgroup = true/g' /etc/containerd/config.toml\n" +
+                    "  - bash /opt/bin/setup-containerd\n"));
+            Assert.assertTrue(template, config.contains("url=$(echo 'aHR0cDovL3JlZ2lzdHJ5LmV4YW1wbGU6NTAwMA==' | base64 -d)"));
+            Assert.assertTrue(template, config.contains("\"dXNlcjpwYXNz\" >> \"$config_new\""));
+            Assert.assertFalse(template, config.contains("bash -x"));
+            Assert.assertFalse(template, config.contains("set -x"));
+        }
+    }
+
+    private static String getSetupContainerdScript(String config) {
+        int start = config.indexOf("\n", config.indexOf("    content: |", config.indexOf("  - path: /opt/bin/setup-containerd"))) + 1;
+        StringBuilder script = new StringBuilder();
+        for (String line : config.substring(start).split("\n", -1)) {
+            if (!line.isEmpty() && !line.startsWith("      ")) {
+                break;
+            }
+            script.append(line.isEmpty() ? "" : line.substring(6)).append("\n");
+        }
+        return script.toString();
+    }
+
+    private static void runScript(File script, File dir) throws IOException, InterruptedException {
+        ProcessBuilder builder = new ProcessBuilder("bash", "-e", script.getPath()).redirectErrorStream(true);
+        builder.environment().put("PATH", new File(dir, "bin").getPath() + File.pathSeparator + System.getenv("PATH"));
+        Process process = builder.start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        Assert.assertTrue(output, process.waitFor(60, TimeUnit.SECONDS));
+        Assert.assertEquals(output, 0, process.exitValue());
+    }
+
+    @Test
+    public void testSetupContainerdReplacesExistingRegistryAuth() throws IOException, InterruptedException {
+        Assume.assumeTrue(new File("/bin/bash").canExecute());
+        Mockito.when(kubernetesClusterDetailsDao.listDetails(DEFAULT_ID)).thenReturn(Arrays.asList(
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_USER_NAME, "user", true),
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_PASSWORD, "pass", false),
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_URL, "http://registry.example:5000", true)));
+        String v2 = "version = 2\n\n[plugins]\n  [plugins.\"io.containerd.grpc.v1.cri\"]\n    [plugins.\"io.containerd.grpc.v1.cri\".registry]\n      config_path = \"\"\n\n" +
+                "[plugins.\"io.containerd.grpc.v1.cri\".registry.configs.\"registry.example:5000\".auth]\n  username = \"old-user\"\n  password = \"old-pass\"\n\n" +
+                "[plugins.\"io.containerd.grpc.v1.cri\".registry.configs.\"registry.example:5000\".tls]\n  insecure_skip_verify = true\n";
+        String v3 = "version = 3\n\n[plugins]\n  [plugins.'io.containerd.cri.v1.images']\n    [plugins.'io.containerd.cri.v1.images'.registry]\n      config_path = ''\n\n" +
+                "[plugins.'io.containerd.cri.v1.images'.registry.configs.'registry.example:5000'.auth]\n  auth = \"b2xkLXVzZXI6b2xkLXBhc3M=\"\n\n" +
+                "[plugins.'io.containerd.cri.v1.images'.registry.configs.'registry.example:5000'.tls]\n  insecure_skip_verify = true\n";
+        String v2Auth = "[plugins.\"io.containerd.grpc.v1.cri\".registry.configs.\"registry.example:5000\".auth]\n  auth = \"dXNlcjpwYXNz\"\n";
+        String v3Auth = "[plugins.'io.containerd.cri.v1.images'.registry.configs.'registry.example:5000'.auth]\n  auth = \"dXNlcjpwYXNz\"\n";
+        for (String template : Arrays.asList("k8s-node.yml", "k8s-control-node.yml", "k8s-control-node-add.yml")) {
+            String script = getSetupContainerdScript(actionWorker.updateKubeConfigWithRegistryDetails(actionWorker.readResourceFile("conf/" + template)));
+            for (String[] existing : new String[][] {{v2, v2Auth}, {v3, v3Auth}}) {
+                File dir = Files.createTempDirectory("setup-containerd").toFile();
+                try {
+                    File bin = new File(dir, "bin");
+                    Assert.assertTrue(bin.mkdir());
+                    File systemctl = new File(bin, "systemctl");
+                    Files.writeString(systemctl.toPath(), "#!/bin/sh\nexit 0\n");
+                    Assert.assertTrue(systemctl.setExecutable(true));
+                    File config = new File(dir, "config.toml");
+                    Files.writeString(config.toPath(), existing[0]);
+                    File scriptFile = new File(dir, "setup-containerd");
+                    Files.writeString(scriptFile.toPath(), script.replace("/etc/containerd", dir.getPath()));
+
+                    runScript(scriptFile, dir);
+                    runScript(scriptFile, dir);
+
+                    String result = Files.readString(config.toPath());
+                    Assert.assertFalse(template + "\n" + result, result.contains("old-"));
+                    Assert.assertFalse(template + "\n" + result, result.contains("b2xkLXVzZXI6b2xkLXBhc3M="));
+                    Assert.assertEquals(template + "\n" + result, result.indexOf(".auth]"), result.lastIndexOf(".auth]"));
+                    Assert.assertTrue(template + "\n" + result, result.endsWith(existing[1]));
+                    Assert.assertTrue(template + "\n" + result, result.contains("registry.example:5000'.tls]\n  insecure_skip_verify = true\n")
+                            || result.contains("registry.example:5000\".tls]\n  insecure_skip_verify = true\n"));
+                    Assert.assertTrue(template + "\n" + result, result.contains("config_path = \"" + dir.getPath() + "/certs.d\""));
+                } finally {
+                    FileUtils.deleteQuietly(dir);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void testUpdateKubeConfigWithRegistryDetailsControlNodeWritesSetupScript() throws IOException {
+        List<KubernetesClusterDetailsVO> details = Arrays.asList(
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_USER_NAME, "user", true),
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_PASSWORD, "pass", false),
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_URL, "https://index.docker.io/v1/", true));
+        Mockito.when(kubernetesClusterDetailsDao.listDetails(DEFAULT_ID)).thenReturn(details);
+        String config = actionWorker.updateKubeConfigWithRegistryDetails(actionWorker.readResourceFile("conf/k8s-control-node.yml"));
+        Assert.assertTrue(config.startsWith("## template: jinja"));
+        Assert.assertTrue(config.contains("{% if \"true\" == \"true\" %}"));
+        Assert.assertTrue(config.contains("- path: /opt/bin/setup-containerd"));
+        Assert.assertTrue(config.contains("- bash /opt/bin/setup-containerd"));
+        Assert.assertTrue(config.contains("aHR0cHM6Ly9pbmRleC5kb2NrZXIuaW8vdjEv"));
+    }
+
+    @Test
+    public void testUpdateKubeConfigWithRegistryDetailsControlNodeNoRegistry() throws IOException {
+        Mockito.when(kubernetesClusterDetailsDao.listDetails(DEFAULT_ID)).thenReturn(new ArrayList<>());
+        String config = actionWorker.updateKubeConfigWithRegistryDetails(actionWorker.readResourceFile("conf/k8s-control-node.yml"));
+        Assert.assertTrue(config.contains("{% if \"false\" == \"true\" %}"));
+        Assert.assertFalse(config.contains("{{ registry.enabled }}"));
+        Assert.assertFalse(config.contains("- bash /opt/bin/setup-containerd"));
+    }
+
+    private static final String REGISTRY_URL = "https://registry.example.com:5000/p'$(x)&y";
+    private static final String REGISTRY_USERNAME = "fake\"user";
+    private static final String REGISTRY_PASSWORD = "fake{{pass}}{% if %}'\"\\: $(x)\nline";
+
+    private String renderWithRegistry(String template) throws IOException {
+        Mockito.when(kubernetesClusterDetailsDao.listDetails(DEFAULT_ID)).thenReturn(List.of(
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_URL, REGISTRY_URL, true),
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_USER_NAME, REGISTRY_USERNAME, true),
+                new KubernetesClusterDetailsVO(DEFAULT_ID, ApiConstants.DOCKER_REGISTRY_PASSWORD, REGISTRY_PASSWORD, false)));
+        return actionWorker.updateKubeConfigWithRegistryDetails(actionWorker.readResourceFile("conf/" + template));
+    }
+
+    private static String encode(String value) {
+        return java.util.Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void testUpdateKubeConfigWithRegistryDetailsSpecialCharacters() throws IOException {
+        for (String template : new String[] {"k8s-node.yml", "k8s-control-node.yml", "k8s-control-node-add.yml"}) {
+            String config = renderWithRegistry(template);
+            Assert.assertFalse(template, config.contains(REGISTRY_URL));
+            Assert.assertFalse(template, config.contains(REGISTRY_USERNAME));
+            Assert.assertFalse(template, config.contains(REGISTRY_PASSWORD));
+            Assert.assertFalse(template, config.contains("{{pass}}"));
+            Assert.assertFalse(template, config.contains("{{registry."));
+            Assert.assertTrue(template, config.contains("url=$(echo '" + encode(REGISTRY_URL) + "' | base64 -d)"));
+            Assert.assertTrue(template, config.contains("host=$(echo '" + encode("registry.example.com:5000/p'$(x)&y") + "' | base64 -d)"));
+            Assert.assertTrue(template, config.contains("\"$auth_table\" \"" + encode(REGISTRY_USERNAME + ":" + REGISTRY_PASSWORD) + "\" >> \"$config_new\""));
+        }
+    }
+
+    @Test
+    public void testUpdateKubeConfigWithRegistryDetailsDoesNotTraceSetupScript() throws IOException {
+        for (String template : new String[] {"k8s-node.yml", "k8s-control-node.yml", "k8s-control-node-add.yml"}) {
+            String config = renderWithRegistry(template);
+            Assert.assertTrue(template, config.contains("\n  - bash /opt/bin/setup-containerd\n"));
+            Assert.assertFalse(template, config.contains("bash -x"));
+            Assert.assertTrue(template, config.contains("  - path: /opt/bin/setup-containerd\n    permissions: '0700'\n"));
+        }
     }
 }

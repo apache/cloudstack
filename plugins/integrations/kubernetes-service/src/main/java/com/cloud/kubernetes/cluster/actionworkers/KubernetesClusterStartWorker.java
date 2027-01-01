@@ -262,6 +262,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         k8sControlNodeConfig = k8sControlNodeConfig.replace(k8sCertificate, certificateKey);
         k8sControlNodeConfig = k8sControlNodeConfig.replace(externalCniPlugin, String.valueOf(externalCni));
         k8sControlNodeConfig = k8sControlNodeConfig.replace(setupCsiDriver, String.valueOf(setupCsi));
+        k8sControlNodeConfig = replaceKubeletCloudProviderArg(k8sControlNodeConfig);
         k8sControlNodeConfig = fillKubeadmConfig(k8sControlNodeConfig, getKubernetesClusterVersion().getSemanticVersion());
 
         k8sControlNodeConfig = updateKubeConfigWithRegistryDetails(k8sControlNodeConfig);
@@ -324,7 +325,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
             logAndThrow(Level.ERROR, "Failed to read Kubernetes control node configuration file", e);
         }
         String k8sControlNodeConfig = k8sControlNodeConfigAndControlIp.first();
-        String base64UserData = Base64.encodeBase64String(k8sControlNodeConfig.getBytes(com.cloud.utils.StringUtils.getPreferredCharset()));
+        String base64UserData = encodeNodeUserData(k8sControlNodeConfig);
         if (Objects.nonNull(userDataId)) {
             logger.info("concatenating userdata");
             UserDataVO cniConfigVo = userDataDao.findById(userDataId);
@@ -338,6 +339,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
             cniConfig = Base64.encodeBase64String(cniConfig.getBytes(com.cloud.utils.StringUtils.getPreferredCharset()));
             base64UserData = userDataManager.concatenateUserData(base64UserData, cniConfig, null);
         }
+        validateNodeUserDataLength(base64UserData, CONTROL);
 
         List<String> keypairs = new ArrayList<String>();
         if (StringUtils.isNotBlank(kubernetesCluster.getKeyPair())) {
@@ -408,6 +410,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         k8sControlNodeConfig = k8sControlNodeConfig.replace(caCertHashKey, joinCaCertHash);
         k8sControlNodeConfig = k8sControlNodeConfig.replace(k8sVersionKey, getKubernetesClusterVersion().getSemanticVersion());
         k8sControlNodeConfig = k8sControlNodeConfig.replace(ejectIsoKey, String.valueOf(ejectIso));
+        k8sControlNodeConfig = replaceKubeletCloudProviderArg(k8sControlNodeConfig);
         k8sControlNodeConfig = updateKubeConfigWithRegistryDetails(k8sControlNodeConfig);
 
         return k8sControlNodeConfig;
@@ -511,7 +514,8 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
             logAndThrow(Level.ERROR, "Failed to read Kubernetes control configuration file", e);
         }
 
-        String base64UserData = Base64.encodeBase64String(k8sControlNodeConfig.getBytes(com.cloud.utils.StringUtils.getPreferredCharset()));
+        String base64UserData = encodeNodeUserData(k8sControlNodeConfig);
+        validateNodeUserDataLength(base64UserData, CONTROL);
         List<String> keypairs = new ArrayList<String>();
         if (StringUtils.isNotBlank(kubernetesCluster.getKeyPair())) {
             keypairs.add(kubernetesCluster.getKeyPair());
@@ -556,7 +560,8 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
             logAndThrow(Level.ERROR, "Failed to read Kubernetes control configuration file", e);
         }
 
-        String base64UserData = Base64.encodeBase64String(k8sControlNodeConfig.getBytes(com.cloud.utils.StringUtils.getPreferredCharset()));
+        String base64UserData = encodeNodeUserData(k8sControlNodeConfig);
+        validateNodeUserDataLength(base64UserData, ETCD);
         List<String> keypairs = new ArrayList<String>();
         if (StringUtils.isNotBlank(kubernetesCluster.getKeyPair())) {
             keypairs.add(kubernetesCluster.getKeyPair());
@@ -921,6 +926,9 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         } catch (ManagementServerException e) {
             logTransitStateAndThrow(Level.ERROR, String.format("Failed to start Kubernetes cluster : %s as its network cannot be started", kubernetesCluster.getName()), kubernetesCluster.getId(), KubernetesCluster.Event.CreateFailed, e);
         }
+        if (!manager.isDirectAccess(network) && KubernetesClusterService.KubernetesClusterExternalCloudProviderEnabled.valueIn(kubernetesCluster.getZoneId())) {
+            kubernetesClusterDetailsDao.addDetail(kubernetesCluster.getId(), EXTERNAL_CLOUD_PROVIDER_DETAIL, "true", false);
+        }
         Pair<String, Integer> publicIpSshPort = new Pair<>(null, null);
         try {
             publicIpSshPort = getKubernetesClusterServerIpSshPort(null, true);
@@ -942,9 +950,13 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         List<UserVm> etcdVms = new ArrayList<>();
         List<Network.IpAddresses> etcdGuestNodeIps = new ArrayList<>();
         if (kubernetesCluster.getEtcdNodeCount() > 0) {
-            Pair<List<UserVm>, List<Network.IpAddresses>> etcdNodesAndIps = provisionEtcdCluster(network, domainId, accountId);
-            etcdVms = etcdNodesAndIps.first();
-            etcdGuestNodeIps = etcdNodesAndIps.second();
+            try {
+                Pair<List<UserVm>, List<Network.IpAddresses>> etcdNodesAndIps = provisionEtcdCluster(network, domainId, accountId);
+                etcdVms = etcdNodesAndIps.first();
+                etcdGuestNodeIps = etcdNodesAndIps.second();
+            } catch (InvalidParameterValueException e) {
+                logTransitStateAndThrow(Level.ERROR, String.format("Provisioning etcd nodes failed in the Kubernetes cluster : %s", kubernetesCluster.getName()), kubernetesCluster.getId(), KubernetesCluster.Event.CreateFailed, e);
+            }
         }
 
         List<UserVm> clusterVMs = new ArrayList<>();
@@ -1022,11 +1034,15 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         if (!isKubernetesClusterKubeConfigAvailable(startTimeoutTime)) {
             logTransitStateAndThrow(Level.ERROR, String.format("Failed to setup Kubernetes cluster : %s in usable state as unable to retrieve kube-config for the cluster", kubernetesCluster.getName()), kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
         }
+        try {
+            deployProvider();
+        } catch (RuntimeException e) {
+            logTransitStateAndThrow(Level.ERROR, String.format("Failed to setup Kubernetes cluster : %s as unable to deploy the CloudStack Kubernetes provider", kubernetesCluster.getName()), kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed, e);
+        }
         if (!isKubernetesClusterDashboardServiceRunning(true, startTimeoutTime)) {
             logTransitStateAndThrow(Level.ERROR, String.format("Failed to setup Kubernetes cluster : %s in usable state as unable to get Dashboard service running for the cluster", kubernetesCluster.getName()), kubernetesCluster.getId(),KubernetesCluster.Event.OperationFailed);
         }
         taintControlNodes();
-        deployProvider();
         if (kubernetesCluster.isCsiEnabled()) {
             deployCsiDriver();
         }
