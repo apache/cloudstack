@@ -27,6 +27,8 @@ import java.net.URISyntaxException;
 import java.net.URLDecoder;
 import java.sql.Date;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -291,11 +293,13 @@ import com.cloud.user.dao.UserDao;
 import com.cloud.utils.NumbersUtil;
 import com.cloud.utils.Pair;
 import com.cloud.utils.UriUtils;
+import com.cloud.utils.component.ComponentContext;
 import com.cloud.utils.component.ManagerBase;
 import com.cloud.utils.crypt.DBEncryptionUtil;
 import com.cloud.utils.db.DB;
 import com.cloud.utils.db.EntityManager;
 import com.cloud.utils.db.Filter;
+import com.cloud.utils.db.GenericDaoBase;
 import com.cloud.utils.db.GlobalLock;
 import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
@@ -676,6 +680,8 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
 
     @Override
     public boolean start() {
+        GenericDaoBase.setRefusingValuesTooLong(RefuseValuesTooLongForColumn::value);
+        warnAboutFieldsShorterThanColumns();
 
         // TODO : this may not be a good place to do integrity check here, we
         // put it here as we need _alertMgr to be properly
@@ -8218,13 +8224,38 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         return ConfigurationManagerImpl.class.getSimpleName();
     }
 
+    /**
+     * Logs a warning for every VO String field whose {@link javax.persistence.Column#length()} is smaller than its column in the cloud database,
+     * because values longer than the field are cut short or refused even though the database could hold them.
+     */
+    protected void warnAboutFieldsShorterThanColumns() {
+        final Map<String, Long> columnSizes = new HashMap<>();
+        try (TransactionLegacy txn = TransactionLegacy.open(TransactionLegacy.CLOUD_DB);
+             PreparedStatement pstmt = txn.prepareStatement("SELECT table_name, column_name, character_maximum_length FROM information_schema.columns " +
+                     "WHERE table_schema = DATABASE() AND character_maximum_length IS NOT NULL");
+             ResultSet rs = pstmt.executeQuery()) {
+            while (rs.next()) {
+                columnSizes.put((rs.getString(1) + "." + rs.getString(2)).toLowerCase(), rs.getLong(3));
+            }
+        } catch (SQLException e) {
+            logger.warn("Unable to read the column sizes of the database, so VO field lengths are not checked.", e);
+            return;
+        }
+        for (final GenericDaoBase<?, ?> dao : ComponentContext.getComponentsOfType(GenericDaoBase.class).values()) {
+            for (final String field : dao.findFieldsShorterThanColumns(columnSizes)) {
+                logger.warn("Field shorter than its database column, longer values are cut or refused: {}", field);
+            }
+        }
+    }
+
     @Override
     public ConfigKey<?>[] getConfigKeys() {
         return new ConfigKey<?>[] {SystemVMUseLocalStorage, IOPS_MAX_READ_LENGTH, IOPS_MAX_WRITE_LENGTH,
                 BYTES_MAX_READ_LENGTH, BYTES_MAX_WRITE_LENGTH, ADD_HOST_ON_SERVICE_RESTART_KVM, SET_HOST_DOWN_TO_MAINTENANCE,
                 VM_SERVICE_OFFERING_MAX_CPU_CORES, VM_SERVICE_OFFERING_MAX_RAM_SIZE, MIGRATE_VM_ACROSS_CLUSTERS,
                 ENABLE_ACCOUNT_SETTINGS_FOR_DOMAIN, ENABLE_DOMAIN_SETTINGS_FOR_CHILD_DOMAIN,
-                ALLOW_DOMAIN_ADMINS_TO_CREATE_TAGGED_OFFERINGS, DELETE_QUERY_BATCH_SIZE, AllowNonRFC1918CompliantIPs
+                ALLOW_DOMAIN_ADMINS_TO_CREATE_TAGGED_OFFERINGS, DELETE_QUERY_BATCH_SIZE, AllowNonRFC1918CompliantIPs,
+                RefuseValuesTooLongForColumn
         };
     }
 

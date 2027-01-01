@@ -39,6 +39,7 @@ import com.cloud.user.User;
 import com.cloud.utils.component.AdapterBase;
 import com.cloud.utils.component.ComponentContext;
 import com.cloud.utils.db.EntityManager;
+import com.cloud.utils.db.ValueTooLongException;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 
@@ -111,8 +112,8 @@ public class ApiAsyncJobDispatcher extends AdapterBase implements AsyncJobDispat
 
                 // serialize this to the async job table
                 _asyncJobMgr.completeAsyncJob(job.getId(), JobInfo.Status.SUCCEEDED, 0, ApiSerializerHelper.toSerializedString(cmdObj.getResponseObject()));
-            } catch (InvalidParameterValueException ipve) {
-                throw new ServerApiException(ApiErrorCode.PARAM_ERROR, ipve.getMessage());
+            } catch (InvalidParameterValueException | ValueTooLongException e) {
+                throw new ServerApiException(ApiErrorCode.PARAM_ERROR, e.getMessage());
             } finally {
                 CallContext.unregister();
             }

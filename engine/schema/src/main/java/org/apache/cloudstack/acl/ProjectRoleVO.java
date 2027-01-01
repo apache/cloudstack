@@ -44,7 +44,7 @@ public class ProjectRoleVO implements ProjectRole {
     @Column(name = "name")
     private String name;
 
-    @Column(name = "description")
+    @Column(name = "description", length = 65535)
     private String description;
 
     @Column(name = "project_id")

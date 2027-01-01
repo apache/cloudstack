@@ -39,10 +39,10 @@ public class QuotaEmailTemplatesVO implements InternalIdentity {
     @Column(name = "template_name")
     private String templateName;
 
-    @Column(name = "template_subject")
+    @Column(name = "template_subject", length = Integer.MAX_VALUE)
     private String templateSubject;
 
-    @Column(name = "template_body")
+    @Column(name = "template_body", length = Integer.MAX_VALUE)
     private String templateBody;
 
     @Column(name = "locale")

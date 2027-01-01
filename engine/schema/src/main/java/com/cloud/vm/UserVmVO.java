@@ -39,14 +39,14 @@ public class UserVmVO extends VMInstanceVO implements UserVm {
     @Column(name = "iso_id", nullable = true, length = 17)
     private Long isoId = null;
 
-    @Column(name = "user_data", updatable = true, nullable = true, length = 1048576)
+    @Column(name = "user_data", updatable = true, nullable = true, length = 16777215)
     @Basic(fetch = FetchType.LAZY)
     private String userData;
 
     @Column(name = "user_data_id", nullable = true)
     private Long userDataId = null;
 
-    @Column(name = "user_data_details", updatable = true, length = 4096)
+    @Column(name = "user_data_details", updatable = true, length = 16777215)
     private String userDataDetails;
 
     @Column(name = "display_name", updatable = true, nullable = true)
