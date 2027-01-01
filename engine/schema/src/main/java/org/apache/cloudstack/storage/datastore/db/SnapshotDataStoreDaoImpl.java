@@ -72,6 +72,7 @@ public class SnapshotDataStoreDaoImpl extends GenericDaoBase<SnapshotDataStoreVO
     private SearchBuilder<SnapshotDataStoreVO> stateSearch;
     private SearchBuilder<SnapshotDataStoreVO> idStateNinSearch;
     private SearchBuilder<SnapshotDataStoreVO> idEqRoleEqStateInSearch;
+    private SearchBuilder<SnapshotDataStoreVO> storeIdEqSnapshotIdEqRoleEqStateInSearch;
     protected SearchBuilder<SnapshotVO> snapshotVOSearch;
     private SearchBuilder<SnapshotDataStoreVO> snapshotCreatedSearch;
     private SearchBuilder<SnapshotDataStoreVO> dataStoreAndInstallPathSearch;
@@ -169,6 +170,13 @@ public class SnapshotDataStoreDaoImpl extends GenericDaoBase<SnapshotDataStoreVO
         idEqRoleEqStateInSearch.and(SNAPSHOT_ID, idEqRoleEqStateInSearch.entity().getSnapshotId(), SearchCriteria.Op.EQ);
         idEqRoleEqStateInSearch.and(STORE_ROLE, idEqRoleEqStateInSearch.entity().getRole(), SearchCriteria.Op.EQ);
         idEqRoleEqStateInSearch.and(STATE, idEqRoleEqStateInSearch.entity().getState(), SearchCriteria.Op.IN);
+
+        storeIdEqSnapshotIdEqRoleEqStateInSearch = createSearchBuilder();
+        storeIdEqSnapshotIdEqRoleEqStateInSearch.and(STORE_ID, storeIdEqSnapshotIdEqRoleEqStateInSearch.entity().getDataStoreId(), SearchCriteria.Op.EQ);
+        storeIdEqSnapshotIdEqRoleEqStateInSearch.and(SNAPSHOT_ID, storeIdEqSnapshotIdEqRoleEqStateInSearch.entity().getSnapshotId(), SearchCriteria.Op.EQ);
+        storeIdEqSnapshotIdEqRoleEqStateInSearch.and(STORE_ROLE, storeIdEqSnapshotIdEqRoleEqStateInSearch.entity().getRole(), SearchCriteria.Op.EQ);
+        storeIdEqSnapshotIdEqRoleEqStateInSearch.and(STATE, storeIdEqSnapshotIdEqRoleEqStateInSearch.entity().getState(), SearchCriteria.Op.IN);
+        storeIdEqSnapshotIdEqRoleEqStateInSearch.done();
 
         snapshotVOSearch = snapshotDao.createSearchBuilder();
         snapshotVOSearch.and(VOLUME_ID, snapshotVOSearch.entity().getVolumeId(), SearchCriteria.Op.EQ);
@@ -311,6 +319,16 @@ public class SnapshotDataStoreDaoImpl extends GenericDaoBase<SnapshotDataStoreVO
     }
 
     @Override
+    public SnapshotDataStoreVO findByStoreSnapshotInStates(DataStoreRole role, long storeId, long snapshotId, State... states) {
+        SearchCriteria<SnapshotDataStoreVO> sc = storeIdEqSnapshotIdEqRoleEqStateInSearch.create();
+        sc.setParameters(STORE_ID, storeId);
+        sc.setParameters(SNAPSHOT_ID, snapshotId);
+        sc.setParameters(STORE_ROLE, role);
+        sc.setParameters(STATE, (Object[])states);
+        return findOneBy(sc);
+    }
+
+    @Override
     public void removeBySnapshotStore(long snapshotId, long storeId, DataStoreRole role) {
         SearchCriteria<SnapshotDataStoreVO> sc = searchFilteringStoreIdEqStateEqStoreRoleEqIdEqUpdateCountEqSnapshotIdEqVolumeIdEq.create();
         sc.setParameters(STORE_ID, storeId);
@@ -426,6 +444,15 @@ public class SnapshotDataStoreDaoImpl extends GenericDaoBase<SnapshotDataStoreVO
     public SnapshotDataStoreVO findBySnapshotIdAndDataStoreRoleAndState(long snapshotId, DataStoreRole role, State state) {
         SearchCriteria<SnapshotDataStoreVO> sc = createSearchCriteriaBySnapshotIdAndStoreRole(snapshotId, role);
         sc.setParameters(STATE, state);
+        return findOneBy(sc);
+    }
+
+    @Override
+    public SnapshotDataStoreVO findBySnapshotIdAndDataStoreRoleAndInStates(long snapshotId, DataStoreRole role, State... states) {
+        SearchCriteria<SnapshotDataStoreVO> sc = idEqRoleEqStateInSearch.create();
+        sc.setParameters(SNAPSHOT_ID, snapshotId);
+        sc.setParameters(STORE_ROLE, role);
+        sc.setParameters(STATE, (Object[])states);
         return findOneBy(sc);
     }
 
