@@ -96,11 +96,14 @@ import com.cloud.hypervisor.Hypervisor;
 import com.cloud.kubernetes.cluster.KubernetesCluster;
 import com.cloud.kubernetes.cluster.KubernetesClusterDetailsVO;
 import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
+import com.cloud.kubernetes.cluster.KubernetesClusterNodeGroupVO;
 import com.cloud.kubernetes.cluster.KubernetesClusterVO;
 import com.cloud.kubernetes.cluster.KubernetesClusterVmMapVO;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterAffinityGroupMapDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDetailsDao;
+import com.cloud.kubernetes.cluster.dao.KubernetesClusterNodeGroupDao;
+import com.cloud.kubernetes.cluster.utils.KubernetesClusterNodeGroupUtil;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterVmMapDao;
 import com.cloud.kubernetes.version.KubernetesSupportedVersion;
 import com.cloud.kubernetes.version.dao.KubernetesSupportedVersionDao;
@@ -119,7 +122,6 @@ import com.cloud.projects.ProjectService;
 import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.storage.Storage;
 import com.cloud.storage.VMTemplateVO;
-import com.cloud.storage.dao.LaunchPermissionDao;
 import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.template.TemplateApiService;
 import com.cloud.template.VirtualMachineTemplate;
@@ -152,6 +154,10 @@ import static com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClu
 
 
 public class KubernetesClusterActionWorker {
+
+    // Details of the cluster with the labels and taints which could not be removed from a node, followed by its VM ID
+    protected static final String LEFTOVER_LABELS_DETAIL_PREFIX = "leftoverNodeLabels.";
+    protected static final String LEFTOVER_TAINTS_DETAIL_PREFIX = "leftoverNodeTaints.";
 
     public static final String CLUSTER_NODE_VM_USER = "cloud";
     public static final int CLUSTER_API_PORT = 6443;
@@ -216,8 +222,6 @@ public class KubernetesClusterActionWorker {
     @Inject
     protected VlanDao vlanDao;
     @Inject
-    protected LaunchPermissionDao launchPermissionDao;
-    @Inject
     public ProjectService projectService;
     @Inject
     public VpcService vpcService;
@@ -244,6 +248,7 @@ public class KubernetesClusterActionWorker {
     protected KubernetesClusterVmMapDao kubernetesClusterVmMapDao;
     protected KubernetesClusterDetailsDao kubernetesClusterDetailsDao;
     protected KubernetesClusterAffinityGroupMapDao kubernetesClusterAffinityGroupMapDao;
+    protected KubernetesClusterNodeGroupDao kubernetesClusterNodeGroupDao;
     protected KubernetesSupportedVersionDao kubernetesSupportedVersionDao;
 
     protected KubernetesCluster kubernetesCluster;
@@ -298,6 +303,7 @@ public class KubernetesClusterActionWorker {
         this.kubernetesClusterDetailsDao = clusterManager.kubernetesClusterDetailsDao;
         this.kubernetesClusterVmMapDao = clusterManager.kubernetesClusterVmMapDao;
         this.kubernetesClusterAffinityGroupMapDao = clusterManager.kubernetesClusterAffinityGroupMapDao;
+        this.kubernetesClusterNodeGroupDao = clusterManager.kubernetesClusterNodeGroupDao;
         this.kubernetesSupportedVersionDao = clusterManager.kubernetesSupportedVersionDao;
         this.manager = clusterManager;
     }
@@ -389,10 +395,7 @@ public class KubernetesClusterActionWorker {
     }
 
     protected void deleteTemplateLaunchPermission() {
-        if (isDefaultTemplateUsed() && owner != null) {
-            logger.info("Revoking launch permission for systemVM Template");
-            launchPermissionDao.removePermissions(clusterTemplate.getId(), Collections.singletonList(owner.getId()));
-        }
+        manager.revokeClusterTemplateLaunchPermission(kubernetesCluster.getId());
     }
 
     protected void logTransitStateAndThrow(final Level logLevel, final String message, final Long kubernetesClusterId, final KubernetesCluster.Event event, final Exception e) throws CloudRuntimeException {
@@ -428,6 +431,30 @@ public class KubernetesClusterActionWorker {
         return new File(keyFile);
     }
 
+    /**
+     * @return the node group of the worker nodes provisioned by this worker, the default node group of the cluster
+     * unless overridden. Null for clusters without node groups
+     */
+    protected KubernetesClusterNodeGroupVO getWorkerNodeGroup() {
+        return kubernetesClusterNodeGroupDao.findDefaultByClusterId(kubernetesCluster.getId());
+    }
+
+    /**
+     * @return the ID of the node group to which the worker nodes provisioned by this worker belong
+     */
+    protected Long getWorkerNodeGroupId() {
+        KubernetesClusterNodeGroupVO nodeGroup = getWorkerNodeGroup();
+        return nodeGroup != null ? nodeGroup.getId() : null;
+    }
+
+    /**
+     * @return additional kubelet arguments (node labels, taints) for the worker nodes provisioned by this worker
+     */
+    protected String getWorkerNodeKubeletExtraArgs() {
+        KubernetesClusterNodeGroupVO nodeGroup = getWorkerNodeGroup();
+        return nodeGroup != null ? KubernetesClusterNodeGroupUtil.getKubeletExtraArgs(nodeGroup) : null;
+    }
+
     protected KubernetesClusterVmMapVO addKubernetesClusterVm(final long kubernetesClusterId, final long vmId,
                                                               boolean isControlNode, boolean isExternalNode,
                                                               boolean isEtcdNode,  boolean markForManualUpgrade) {
@@ -439,6 +466,9 @@ public class KubernetesClusterActionWorker {
                 newClusterVmMap.setExternalNode(isExternalNode);
                 newClusterVmMap.setManualUpgrade(markForManualUpgrade);
                 newClusterVmMap.setEtcdNode(isEtcdNode);
+                if (!isControlNode && !isEtcdNode && !isExternalNode) {
+                    newClusterVmMap.setNodeGroupId(getWorkerNodeGroupId());
+                }
                 if (!isEtcdNode) {
                     newClusterVmMap.setNodeVersion(kubernetesVersion.getSemanticVersion());
                 }
@@ -813,6 +843,21 @@ public class KubernetesClusterActionWorker {
         }
     }
 
+    /**
+     * Moves the cluster to the state of the operation, which is refused while operations on its node groups are in progress
+     */
+    protected void startClusterOperation(final KubernetesCluster.Event event) {
+        manager.startClusterOperation(kubernetesCluster, event);
+    }
+
+    /**
+     * Removes the details kept for a node which is removed from the cluster
+     */
+    protected void removeNodeDetails(final long vmId) {
+        kubernetesClusterDetailsDao.removeDetail(kubernetesCluster.getId(), LEFTOVER_LABELS_DETAIL_PREFIX + vmId);
+        kubernetesClusterDetailsDao.removeDetail(kubernetesCluster.getId(), LEFTOVER_TAINTS_DETAIL_PREFIX + vmId);
+    }
+
     protected boolean createCloudStackSecret(String[] keys) {
         File pkFile = getManagementServerSshPublicKeyFile();
         Pair<String, Integer> publicIpSshPort = getKubernetesClusterServerIpSshPort(null);
@@ -1071,6 +1116,7 @@ public class KubernetesClusterActionWorker {
         final String routerIpKey = "{{ k8s.vr.iso.mounted.ip }}";
         final String installWaitTime = "{{ k8s.install.wait.time }}";
         final String installReattemptsCount = "{{ k8s.install.reattempts.count }}";
+        final String kubeletExtraArgsKey = "{{ k8s.kubelet.extra.args }}";
         final String k8sVersionKey = "{{ k8s.version }}";
 
         final Long waitTime = KubernetesClusterService.KubernetesWorkerNodeInstallAttemptWait.value();
@@ -1097,6 +1143,7 @@ public class KubernetesClusterActionWorker {
         k8sNodeConfig = k8sNodeConfig.replace(routerIpKey, routerIp);
         k8sNodeConfig = k8sNodeConfig.replace(installWaitTime, String.valueOf(waitTime));
         k8sNodeConfig = k8sNodeConfig.replace(installReattemptsCount, String.valueOf(reattempts));
+        k8sNodeConfig = k8sNodeConfig.replace(kubeletExtraArgsKey, StringUtils.defaultString(getWorkerNodeKubeletExtraArgs()));
         KubernetesSupportedVersion version = kubernetesSupportedVersionDao.findById(kubernetesCluster.getKubernetesVersionId());
         k8sNodeConfig = k8sNodeConfig.replace(k8sVersionKey, version == null ? "" : version.getSemanticVersion());
 

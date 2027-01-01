@@ -65,7 +65,7 @@ public class KubernetesClusterRemoveWorker extends KubernetesClusterActionWorker
         } catch (ManagementServerException e) {
             throw new CloudRuntimeException(String.format("Failed to retrieve public IP for the network: %s ", network.getName()));
         }
-        stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.RemoveNodeRequested);
+        startClusterOperation(KubernetesCluster.Event.RemoveNodeRequested);
         boolean result = removeNodesFromCluster(nodeIds, network, publicIp);
         if (!result) {
             stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
@@ -178,5 +178,6 @@ public class KubernetesClusterRemoveWorker extends KubernetesClusterActionWorker
         kubernetesClusterDao.update(clusterId, kubernetesClusterVO);
 
         nodesRemoved.forEach(id -> kubernetesClusterVmMapDao.removeByClusterIdAndVmIdsIn(clusterId, nodesRemoved));
+        nodesRemoved.forEach(this::removeNodeDetails);
     }
 }

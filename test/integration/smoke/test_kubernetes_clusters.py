@@ -37,7 +37,11 @@ from marvin.cloudstackAPI import (listInfrastructure,
                                   addVirtualMachinesToKubernetesCluster,
                                   removeVirtualMachinesFromKubernetesCluster,
                                   addNodesToKubernetesCluster,
-                                  removeNodesFromKubernetesCluster)
+                                  removeNodesFromKubernetesCluster,
+                                  createKubernetesClusterNodeGroup,
+                                  listKubernetesClusterNodeGroups,
+                                  scaleKubernetesClusterNodeGroup,
+                                  deleteKubernetesClusterNodeGroup)
 from marvin.cloudstackException import CloudstackAPIException
 from marvin.codes import PASS, FAILED
 from marvin.lib.base import (Template,
@@ -774,6 +778,45 @@ class TestKubernetesCluster(cloudstackTestCase):
         return
 
     @attr(tags=["advanced", "smoke"], required_hardware="true")
+    @skipTestIf("hypervisorNotSupported")
+    def test_14_node_group_lifecycle_kubernetes_cluster(self):
+        """Test creating, scaling and deleting a node group of a Kubernetes cluster
+
+        # Validate the following:
+        # 1. A new cluster has a default node group holding its worker nodes, which can not be deleted
+        # 2. createKubernetesClusterNodeGroup adds a node group with its own service offering
+        # 3. scaleKubernetesClusterNodeGroup scales the node group up and down, without changing the size of the cluster
+        # 4. deleteKubernetesClusterNodeGroup removes the node group and its nodes
+        """
+        if self.setup_failed == True:
+            self.fail("Setup incomplete")
+        cluster = self.getValidKubernetesCluster()
+        try:
+            node_groups = self.listKubernetesClusterNodeGroups(cluster.id)
+            self.assertEqual(len(node_groups), 1, "A new cluster must only have the default node group")
+            self.assertTrue(node_groups[0].isdefault, "The node group of a new cluster must be the default one")
+            self.assertEqual(node_groups[0].size, 1, "Check default node group size {}".format(node_groups[0].size))
+            with self.assertRaises(Exception):
+                self.deleteKubernetesClusterNodeGroup(node_groups[0].id)
+
+            self.createKubernetesClusterNodeGroup(cluster.id, 'pool', self.cks_worker_nodes_offering.id, 1)
+            node_group = self.verifyKubernetesClusterNodeGroup(cluster.id, 'pool', 1)
+            self.assertEqual(node_group.serviceofferingid, self.cks_worker_nodes_offering.id, "Check node group service offering")
+
+            self.scaleKubernetesClusterNodeGroup(node_group.id, 2)
+            self.verifyKubernetesClusterNodeGroup(cluster.id, 'pool', 2)
+            self.scaleKubernetesClusterNodeGroup(node_group.id, 1)
+            self.verifyKubernetesClusterNodeGroup(cluster.id, 'pool', 1)
+
+            self.deleteKubernetesClusterNodeGroup(node_group.id)
+            node_groups = self.listKubernetesClusterNodeGroups(cluster.id)
+            self.assertEqual([group.isdefault for group in node_groups], [True], "Only the default node group must be left")
+        except Exception as e:
+            self.deleteKubernetesClusterAndVerify(cluster.id, False, True)
+            self.fail("Failed to manage the node groups of the Kubernetes cluster due to: %s" % e)
+        return
+
+    @attr(tags=["advanced", "smoke"], required_hardware="true")
     @skipTestIf("hypervisorIsNotVmware")
     def test_13_test_add_external_nodes_to_cluster(self):
         """Test adding and removing external nodes to CKS clusters
@@ -955,6 +998,43 @@ class TestKubernetesCluster(cloudstackTestCase):
         scaleKubernetesClusterCmd.size = size
         response = self.apiclient.scaleKubernetesCluster(scaleKubernetesClusterCmd)
         return response
+
+    def createKubernetesClusterNodeGroup(self, cluster_id, name, offering_id, size):
+        cmd = createKubernetesClusterNodeGroup.createKubernetesClusterNodeGroupCmd()
+        cmd.clusterid = cluster_id
+        cmd.name = name
+        cmd.serviceofferingid = offering_id
+        cmd.size = size
+        return self.apiclient.createKubernetesClusterNodeGroup(cmd)
+
+    def listKubernetesClusterNodeGroups(self, cluster_id):
+        cmd = listKubernetesClusterNodeGroups.listKubernetesClusterNodeGroupsCmd()
+        cmd.clusterid = cluster_id
+        return self.apiclient.listKubernetesClusterNodeGroups(cmd) or []
+
+    def scaleKubernetesClusterNodeGroup(self, node_group_id, size):
+        cmd = scaleKubernetesClusterNodeGroup.scaleKubernetesClusterNodeGroupCmd()
+        cmd.id = node_group_id
+        cmd.size = size
+        return self.apiclient.scaleKubernetesClusterNodeGroup(cmd)
+
+    def deleteKubernetesClusterNodeGroup(self, node_group_id):
+        cmd = deleteKubernetesClusterNodeGroup.deleteKubernetesClusterNodeGroupCmd()
+        cmd.id = node_group_id
+        return self.apiclient.deleteKubernetesClusterNodeGroup(cmd)
+
+    def verifyKubernetesClusterNodeGroup(self, cluster_id, name, size):
+        """Check the state, size and nodes of a node group, and that the size of the cluster is not affected by it"""
+
+        node_group = next((group for group in self.listKubernetesClusterNodeGroups(cluster_id) if group.name == name), None)
+        self.assertIsNotNone(node_group, "Node group %s not found" % name)
+        self.assertEqual(node_group.state, 'Ready', "Check node group state {}".format(node_group.state))
+        self.assertEqual(node_group.size, size, "Check node group size {}, {}".format(node_group.size, size))
+        self.assertEqual(len(node_group.nodes or []), size, "Check number of nodes of the node group")
+        cluster = self.listKubernetesCluster(cluster_id)
+        self.verifyKubernetesClusterState(cluster, 'Running')
+        self.verifyKubernetesClusterSize(cluster, 1, 1)
+        return node_group
 
     def autoscaleKubernetesCluster(self, cluster_id, minsize, maxsize):
         scaleKubernetesClusterCmd = scaleKubernetesCluster.scaleKubernetesClusterCmd()

@@ -40,7 +40,7 @@ public class KubernetesClusterStopWorker extends KubernetesClusterActionWorker {
         if (logger.isInfoEnabled()) {
             logger.info("Stopping Kubernetes cluster: {}", kubernetesCluster);
         }
-        stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.StopRequested);
+        startClusterOperation(KubernetesCluster.Event.StopRequested);
         List<UserVm> clusterVMs = getKubernetesClusterVMs();
         for (UserVm vm : clusterVMs) {
             if (vm == null) {

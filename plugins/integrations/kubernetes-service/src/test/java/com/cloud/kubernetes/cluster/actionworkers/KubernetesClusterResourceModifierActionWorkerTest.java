@@ -19,11 +19,20 @@ package com.cloud.kubernetes.cluster.actionworkers;
 
 import com.cloud.kubernetes.cluster.KubernetesCluster;
 import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
-import com.cloud.kubernetes.cluster.KubernetesClusterVO;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDetailsDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterVmMapDao;
 import com.cloud.kubernetes.version.dao.KubernetesSupportedVersionDao;
+import java.lang.reflect.Field;
+import org.apache.cloudstack.framework.config.ConfigKey;
+import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.kubernetes.cluster.KubernetesClusterNodeGroupVO;
+import com.cloud.kubernetes.cluster.KubernetesClusterService;
+import com.cloud.kubernetes.cluster.KubernetesClusterVO;
+import com.cloud.kubernetes.cluster.dao.KubernetesClusterNodeGroupDao;
+import com.cloud.service.ServiceOfferingVO;
+import com.cloud.service.dao.ServiceOfferingDao;
+import com.cloud.utils.Pair;
 import com.cloud.network.IpAddress;
 import com.cloud.network.Network;
 import com.cloud.offerings.NetworkOfferingVO;
@@ -162,6 +171,112 @@ public class KubernetesClusterResourceModifierActionWorkerTest {
 
         Mockito.when(kubernetesClusterMock.getName()).thenReturn(originalPrefix);
         Assert.assertEquals(expectedPrefix, kubernetesClusterResourceModifierActionWorker.getKubernetesClusterNodeNamePrefix());
+    }
+
+    private KubernetesClusterNodeGroupVO mockNodeGroup(String uuid, boolean isDefault, boolean autoscaling, long nodeCount) {
+        KubernetesClusterNodeGroupVO nodeGroup = Mockito.mock(KubernetesClusterNodeGroupVO.class);
+        Mockito.lenient().when(nodeGroup.getUuid()).thenReturn(uuid);
+        Mockito.lenient().when(nodeGroup.isDefault()).thenReturn(isDefault);
+        Mockito.lenient().when(nodeGroup.isAutoscalingEnabled()).thenReturn(autoscaling);
+        Mockito.lenient().when(nodeGroup.getMinSize()).thenReturn(1L);
+        Mockito.lenient().when(nodeGroup.getMaxSize()).thenReturn(5L);
+        Mockito.lenient().when(nodeGroup.getNodeCount()).thenReturn(nodeCount);
+        Mockito.lenient().when(nodeGroup.getServiceOfferingId()).thenReturn(9L);
+        return nodeGroup;
+    }
+
+    private void mockNodeGroups(KubernetesClusterNodeGroupVO... nodeGroups) {
+        KubernetesClusterNodeGroupDao nodeGroupDao = Mockito.mock(KubernetesClusterNodeGroupDao.class);
+        Mockito.when(nodeGroupDao.listByClusterId(Mockito.anyLong())).thenReturn(List.of(nodeGroups));
+        kubernetesClusterResourceModifierActionWorker.kubernetesClusterNodeGroupDao = nodeGroupDao;
+    }
+
+    private void setAutoscalerImage(String image) throws Exception {
+        Field field = ConfigKey.class.getDeclaredField("_defaultValue");
+        field.setAccessible(true);
+        field.set(KubernetesClusterService.KubernetesClusterAutoscalerImage, image);
+    }
+
+    @Test
+    public void testAutoscaleClusterUsesUpdatedCluster() {
+        KubernetesClusterVO previousCluster = Mockito.mock(KubernetesClusterVO.class);
+        KubernetesClusterVO updatedCluster = Mockito.mock(KubernetesClusterVO.class);
+        Mockito.when(kubernetesClusterMock.getState()).thenReturn(KubernetesCluster.State.Scaling);
+        Mockito.when(kubernetesClusterDaoMock.findById(Mockito.anyLong())).thenReturn(previousCluster);
+        kubernetesClusterResourceModifierActionWorker.kubernetesClusterNodeGroupDao = Mockito.mock(KubernetesClusterNodeGroupDao.class);
+        KubernetesClusterResourceModifierActionWorker worker = Mockito.spy(kubernetesClusterResourceModifierActionWorker);
+        Mockito.doReturn(updatedCluster).when(worker).updateKubernetesClusterEntry(null, null, null, null, true, 1L, 3L, null, false, false);
+        Mockito.doNothing().when(worker).applyClusterAutoscaler();
+        Mockito.doNothing().when(worker).updateLoginUserDetails(null);
+
+        Assert.assertTrue(worker.autoscaleCluster(true, 1L, 3L));
+        // The next steps of the scaling must not write the previous autoscaling settings back
+        Assert.assertSame(updatedCluster, worker.kubernetesCluster);
+    }
+
+    @Test
+    public void testGetClusterAutoscalerNodeGroupSpecs() {
+        Mockito.when(kubernetesClusterMock.getUuid()).thenReturn("cluster-uuid");
+        mockNodeGroups(mockNodeGroup("default-uuid", true, true, 1), mockNodeGroup("db-uuid", false, false, 1),
+                mockNodeGroup("gpu-uuid", false, true, 1));
+        Assert.assertEquals(List.of("1:5:cluster-uuid", "1:5:gpu-uuid"),
+                kubernetesClusterResourceModifierActionWorker.getClusterAutoscalerNodeGroupSpecs());
+    }
+
+    @Test
+    public void testGetClusterAutoscalerNodeGroupSpecsWithoutDefaultNodeGroup() {
+        KubernetesClusterVO cluster = Mockito.mock(KubernetesClusterVO.class);
+        Mockito.when(cluster.getAutoscalingEnabled()).thenReturn(true);
+        Mockito.when(cluster.getMinSize()).thenReturn(2L);
+        Mockito.when(cluster.getMaxSize()).thenReturn(4L);
+        Mockito.when(cluster.getUuid()).thenReturn("cluster-uuid");
+        Mockito.when(kubernetesClusterDaoMock.findById(Mockito.anyLong())).thenReturn(cluster);
+        mockNodeGroups();
+        Assert.assertEquals(List.of("2:4:cluster-uuid"), kubernetesClusterResourceModifierActionWorker.getClusterAutoscalerNodeGroupSpecs());
+    }
+
+    @Test
+    public void testGetClusterAutoscalerCommand() throws Exception {
+        List<String> specs = List.of("1:5:a", "2:4:b");
+        try {
+            setAutoscalerImage("");
+            Assert.assertEquals("sudo /opt/bin/autoscale-kube-cluster -d",
+                    kubernetesClusterResourceModifierActionWorker.getClusterAutoscalerCommand(List.of()));
+            Assert.assertEquals("sudo /opt/bin/autoscale-kube-cluster -e -n 1:5:a -n 2:4:b",
+                    kubernetesClusterResourceModifierActionWorker.getClusterAutoscalerCommand(specs));
+            setAutoscalerImage("registry.example.com/autoscaler:v1");
+            Assert.assertEquals("sudo /opt/bin/autoscale-kube-cluster -e -n 1:5:a -n 2:4:b -I 'registry.example.com/autoscaler:v1'",
+                    kubernetesClusterResourceModifierActionWorker.getClusterAutoscalerCommand(specs));
+            setAutoscalerImage("autoscaler'; reboot");
+            Assert.assertThrows(InvalidParameterValueException.class,
+                    () -> kubernetesClusterResourceModifierActionWorker.getClusterAutoscalerCommand(specs));
+        } finally {
+            setAutoscalerImage("");
+        }
+    }
+
+    @Test
+    public void testCalculateNodeGroupsCapacityExcludesDefaultNodeGroup() {
+        KubernetesClusterVO cluster = Mockito.mock(KubernetesClusterVO.class);
+        Mockito.when(cluster.getNodeGroupNodeCount()).thenReturn(3L);
+        kubernetesClusterResourceModifierActionWorker = new KubernetesClusterResourceModifierActionWorker(cluster, kubernetesClusterManagerMock);
+        mockNodeGroups(mockNodeGroup("default-uuid", true, false, 2), mockNodeGroup("db-uuid", false, false, 3));
+        ServiceOfferingVO offering = Mockito.mock(ServiceOfferingVO.class);
+        Mockito.when(offering.getCpu()).thenReturn(4);
+        Mockito.when(offering.getRamSize()).thenReturn(8192);
+        ServiceOfferingDao serviceOfferingDao = Mockito.mock(ServiceOfferingDao.class);
+        Mockito.when(serviceOfferingDao.findById(9L)).thenReturn(offering);
+        kubernetesClusterResourceModifierActionWorker.serviceOfferingDao = serviceOfferingDao;
+
+        Pair<Long, Long> capacity = kubernetesClusterResourceModifierActionWorker.calculateNodeGroupsCapacity();
+
+        Assert.assertEquals(12L, capacity.first().longValue());
+        Assert.assertEquals(3 * 8192L, capacity.second().longValue());
+    }
+
+    @Test
+    public void testExternalNodesHaveNoNodeGroupKubeletArgs() {
+        Assert.assertNull(new KubernetesClusterAddWorker(kubernetesClusterMock, kubernetesClusterManagerMock).getWorkerNodeKubeletExtraArgs());
     }
 
     private KubernetesClusterResourceModifierActionWorker mockWorkerForVpcTierRules(boolean vpcFirewall) throws Exception {

@@ -47,6 +47,7 @@ import com.cloud.exception.ResourceUnavailableException;
 import com.cloud.exception.VirtualMachineMigrationException;
 import com.cloud.kubernetes.cluster.KubernetesCluster;
 import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
+import com.cloud.kubernetes.cluster.KubernetesClusterNodeGroupVO;
 import com.cloud.kubernetes.cluster.KubernetesClusterService;
 import com.cloud.kubernetes.cluster.KubernetesClusterVO;
 import com.cloud.kubernetes.cluster.KubernetesClusterVmMapVO;
@@ -55,7 +56,6 @@ import com.cloud.network.IpAddress;
 import com.cloud.network.Network;
 import com.cloud.network.rules.FirewallRule;
 import com.cloud.offering.ServiceOffering;
-import com.cloud.storage.LaunchPermissionVO;
 import com.cloud.uservm.UserVm;
 import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -73,12 +73,13 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
     private Map<String, ServiceOffering> serviceOfferingNodeTypeMap;
     private Long clusterSize;
     private List<Long> nodeIds;
-    private KubernetesCluster.State originalState;
-    private Network network;
+    protected KubernetesCluster.State originalState;
+    protected Network network;
     private Long minSize;
     private Long maxSize;
     private Boolean isAutoscalingEnabled;
-    private long scaleTimeoutTime;
+    protected long scaleTimeoutTime;
+    private boolean clusterStateManagedByCaller;
 
     protected KubernetesClusterScaleWorker(final KubernetesCluster kubernetesCluster, final KubernetesClusterManagerImpl clusterManager) {
         super(kubernetesCluster, clusterManager);
@@ -107,12 +108,25 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
 
     }
 
+    /**
+     * @param clusterStateManagedByCaller whether the caller moves the cluster to the Scaling state before the operation
+     * and back to the Running state after it, in which case the worker does not change the state of the cluster
+     */
+    public void setClusterStateManagedByCaller(final boolean clusterStateManagedByCaller) {
+        this.clusterStateManagedByCaller = clusterStateManagedByCaller;
+    }
+
+    @Override
+    protected boolean stateTransitTo(long kubernetesClusterId, KubernetesCluster.Event e) {
+        return clusterStateManagedByCaller || super.stateTransitTo(kubernetesClusterId, e);
+    }
+
     protected void init() {
         super.init();
         this.network = networkDao.findById(kubernetesCluster.getNetworkId());
     }
 
-    private void logTransitStateToFailedIfNeededAndThrow(final Level logLevel, final String message, final Exception e) throws CloudRuntimeException {
+    protected void logTransitStateToFailedIfNeededAndThrow(final Level logLevel, final String message, final Exception e) throws CloudRuntimeException {
         KubernetesCluster cluster = kubernetesClusterDao.findById(kubernetesCluster.getId());
         if (cluster != null && KubernetesCluster.State.Scaling.equals(cluster.getState())) {
             logTransitStateAndThrow(logLevel, message, kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed, e);
@@ -121,7 +135,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         }
     }
 
-    private void logTransitStateToFailedIfNeededAndThrow(final Level logLevel, final String message) throws CloudRuntimeException {
+    protected void logTransitStateToFailedIfNeededAndThrow(final Level logLevel, final String message) throws CloudRuntimeException {
         logTransitStateToFailedIfNeededAndThrow(logLevel, message, null);
     }
 
@@ -206,7 +220,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
      * @param clusterVMIds
      * @throws ManagementServerException
      */
-    private void scaleKubernetesClusterNetworkRules(final List<Long> clusterVMIds) throws ManagementServerException {
+    protected void scaleKubernetesClusterNetworkRules(final List<Long> clusterVMIds) throws ManagementServerException {
         if (manager.isDirectAccess(network)) {
             if (logger.isDebugEnabled())
                 logger.debug("Network: {} for Kubernetes cluster: {} is not an isolated network " +
@@ -257,11 +271,14 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
     protected Pair<Long, Long> calculateNewClusterCountAndCapacity(Long newWorkerSize, KubernetesClusterNodeType nodeType, ServiceOffering serviceOffering) {
         long cores;
         long memory;
-        long totalClusterSize = newWorkerSize == null ? kubernetesCluster.getTotalNodeCount() : (newWorkerSize + kubernetesCluster.getControlNodeCount() + kubernetesCluster.getEtcdNodeCount());
+        // Node groups have their own service offering, the default offering only applies to the remaining nodes
+        long totalClusterSize = (newWorkerSize == null ? kubernetesCluster.getNodeCount() : newWorkerSize) +
+                kubernetesCluster.getControlNodeCount() + kubernetesCluster.getEtcdNodeCount();
 
         if (nodeType == DEFAULT) {
-            cores = serviceOffering.getCpu() * totalClusterSize;
-            memory = serviceOffering.getRamSize() * totalClusterSize;
+            Pair<Long, Long> nodeGroupsCapacity = calculateNodeGroupsCapacity();
+            cores = serviceOffering.getCpu() * totalClusterSize + nodeGroupsCapacity.first();
+            memory = serviceOffering.getRamSize() * totalClusterSize + nodeGroupsCapacity.second();
         } else {
             long nodeCount = KubernetesClusterManagerImpl.getNodeCountForType(nodeType, kubernetesCluster);
             Long existingOfferingId = getExistingOfferingIdForNodeType(nodeType, kubernetesCluster);
@@ -411,7 +428,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         kubernetesCluster = updateKubernetesClusterEntryForNodeType(null, nodeType, serviceOffering, updateNodeOffering, updateClusterOffering);
     }
 
-    private void removeNodesFromCluster(List<KubernetesClusterVmMapVO> vmMaps) throws CloudRuntimeException {
+    protected void removeNodesFromCluster(List<KubernetesClusterVmMapVO> vmMaps) throws CloudRuntimeException {
         for (KubernetesClusterVmMapVO vmMapVO : vmMaps) {
             UserVmVO userVM = userVmDao.findById(vmMapVO.getVmId());
             logger.info("Removing vm {} from cluster {}", userVM, kubernetesCluster);
@@ -436,6 +453,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
                 CallContext.unregister();
             }
             kubernetesClusterVmMapDao.expunge(vmMapVO.getId());
+            removeNodeDetails(vmMapVO.getVmId());
             if (System.currentTimeMillis() > scaleTimeoutTime) {
                 logTransitStateAndThrow(Level.WARN, String.format("Scaling Kubernetes cluster %s failed, scaling action timed out",
                         kubernetesCluster), kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
@@ -462,7 +480,9 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         }
         List<KubernetesClusterVmMapVO> vmList;
         if (this.nodeIds != null) {
-            vmList = getKubernetesClusterVMMapsForNodes(this.nodeIds).stream().filter(vm -> !vm.isExternalNode()).collect(Collectors.toList());
+            Long defaultNodeGroupId = getDefaultNodeGroupId();
+            vmList = getKubernetesClusterVMMapsForNodes(this.nodeIds).stream()
+                    .filter(vm -> !vm.isExternalNode() && !vm.isInNodeGroupOtherThan(defaultNodeGroupId)).collect(Collectors.toList());
         } else {
             vmList = getWorkerNodesToRemove();
             if (vmList.isEmpty()) {
@@ -474,9 +494,18 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         removeNodesFromCluster(vmList);
     }
 
+    /**
+     * @return the ID of the default node group of the cluster, whose nodes are the worker nodes of the cluster size
+     */
+    protected Long getDefaultNodeGroupId() {
+        KubernetesClusterNodeGroupVO defaultNodeGroup = kubernetesClusterNodeGroupDao.findDefaultByClusterId(kubernetesCluster.getId());
+        return defaultNodeGroup != null ? defaultNodeGroup.getId() : null;
+    }
+
     public List<KubernetesClusterVmMapVO> getWorkerNodesToRemove() {
+        Long defaultNodeGroupId = getDefaultNodeGroupId();
         List<KubernetesClusterVmMapVO> workerVMsMap = getKubernetesClusterVMMaps().stream()
-                .filter(vm -> !vm.isExternalNode() && !vm.isControlNode() && !vm.isEtcdNode())
+                .filter(vm -> !vm.isExternalNode() && !vm.isControlNode() && !vm.isEtcdNode() && !vm.isInNodeGroupOtherThan(defaultNodeGroupId))
                 .collect(Collectors.toList());
         int totalWorkerNodes = workerVMsMap.size();
         int desiredWorkerNodes = clusterSize == null ? (int) kubernetesCluster.getNodeCount() : clusterSize.intValue();
@@ -488,7 +517,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
         return new ArrayList<>(workerVMsMap.subList(startIndex, totalWorkerNodes));
     }
 
-    private void cleanupNewlyCreatedVms(Set<Long> originalVmIds) {
+    protected void cleanupNewlyCreatedVms(Set<Long> originalVmIds) {
         List<KubernetesClusterVmMapVO> currentVmMaps = kubernetesClusterVmMapDao.listByClusterId(kubernetesCluster.getId());
         for (KubernetesClusterVmMapVO clusterVmMap : currentVmMaps) {
             if (originalVmIds.contains(clusterVmMap.getVmId())) {
@@ -522,8 +551,7 @@ public class KubernetesClusterScaleWorker extends KubernetesClusterResourceModif
                 .stream().map(KubernetesClusterVmMapVO::getVmId).collect(Collectors.toSet());
         List<UserVm> clusterVMs = new ArrayList<>();
         if (isDefaultTemplateUsed()) {
-            LaunchPermissionVO launchPermission = new LaunchPermissionVO(clusterTemplate.getId(), owner.getId());
-            launchPermissionDao.persist(launchPermission);
+            manager.grantClusterTemplateLaunchPermission(kubernetesCluster.getId(), clusterTemplate.getId(), owner.getId());
         }
         try {
             clusterVMs = provisionKubernetesClusterNodeVms((int)(newVmCount + kubernetesCluster.getNodeCount()), (int)kubernetesCluster.getNodeCount(), apiPublicIpAddress, kubernetesCluster.getDomainId(), kubernetesCluster.getAccountId());
