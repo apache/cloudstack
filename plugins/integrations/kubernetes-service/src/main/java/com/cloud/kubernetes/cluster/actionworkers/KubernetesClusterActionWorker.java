@@ -1516,6 +1516,12 @@ public class KubernetesClusterActionWorker {
         return k8sNodeConfig;
     }
 
+    /**
+     * Fills the cluster's registry details into a node's cloud-config, when the cluster has them.
+     * <p>
+     * setup-containerd runs without {@code bash -x}: the trace would write the registry credentials to the cloud-init
+     * output log.
+     */
     protected String updateKubeConfigWithRegistryDetails(String k8sConfig) {
         /* genarate /etc/containerd/config.toml file on the nodes only if Kubernetes cluster is created to
          * use docker private registry */
@@ -1538,25 +1544,26 @@ public class KubernetesClusterActionWorker {
 
         if (StringUtils.isNoneEmpty(registryUsername, registryPassword, registryUrl)) {
             // Update runcmd in the cloud-init configuration to run a script that updates the containerd config with provided registry details
-            String runCmd = "- bash -x /opt/bin/setup-containerd";
+            String runCmd = "- bash /opt/bin/setup-containerd";
 
             String registryEp = registryUrl.split("://")[1];
             k8sConfig = k8sConfig.replace("- containerd config default > /etc/containerd/config.toml", runCmd);
             final String registryUrlKey = "{{registry.url}}";
             final String registryUrlEpKey = "{{registry.url.endpoint}}";
             final String registryAuthKey = "{{registry.token}}";
-            final String registryUname = "{{registry.username}}";
-            final String registryPsswd = "{{registry.password}}";
 
-            final String usernamePasswordKey = registryUsername + ":" + registryPassword;
-            String base64Auth = Base64.encodeBase64String(usernamePasswordKey.getBytes(com.cloud.utils.StringUtils.getPreferredCharset()));
-            k8sConfig = k8sConfig.replace(registryUrlKey,   registryUrl);
-            k8sConfig = k8sConfig.replace(registryUrlEpKey, registryEp);
-            k8sConfig = k8sConfig.replace(registryUname, registryUsername);
-            k8sConfig = k8sConfig.replace(registryPsswd, registryPassword);
-            k8sConfig = k8sConfig.replace(registryAuthKey, base64Auth);
+            k8sConfig = k8sConfig.replace(registryUrlKey, encodeBase64(registryUrl));
+            k8sConfig = k8sConfig.replace(registryUrlEpKey, encodeBase64(registryEp));
+            k8sConfig = k8sConfig.replace(registryAuthKey, encodeBase64(registryUsername + ":" + registryPassword));
         }
         return k8sConfig;
+    }
+
+    /**
+     * Base64 keeps any character in a registry value from breaking the cloud-config, the template engine or the shell.
+     */
+    private static String encodeBase64(String value) {
+        return Base64.encodeBase64String(value.getBytes(com.cloud.utils.StringUtils.getPreferredCharset()));
     }
 
     public Map<Long, Integer> addFirewallRulesForNodes(IpAddress publicIp, int size) throws ManagementServerException {
