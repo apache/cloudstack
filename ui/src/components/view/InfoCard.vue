@@ -56,6 +56,9 @@
                     <h4 class="name">
                       {{ name }}
                     </h4>
+                    <span v-if="resource.removed && ['template', 'iso'].includes($route.path.split('/')[1])" class="info-state-template">
+                      {{ $route.path.split('/')[1] === 'iso' ? $t('label.isoremoved') : $t('label.templateremoved') }}
+                    </span>
                   </div>
                 </slot>
               </div>
@@ -560,7 +563,7 @@
               <div class="resource-detail-item__details">
                 <resource-icon v-if="resource.icon" :image="getImage(resource.icon.base64image)" size="1x" style="margin-right: 5px"/>
                 <SaveOutlined v-else />
-                <router-link v-if="validLinks.template" :to="{ path: (resource.templateformat === 'ISO' ? '/iso/' : '/template/') + resource.templateid }">{{ resource.templatedisplaytext || resource.templatename || resource.templateid }} </router-link>
+                <router-link v-if="validLinks.template" :to="{ path: (resource.templateformat === 'ISO' ? '/iso/' : '/template/') + resource.templateid, query: validLinks.templateRemoved ? { showremoved: 'true' } : {} }">{{ resource.templatedisplaytext || resource.templatename || resource.templateid }} </router-link>
                 <span v-else>{{ resource.templatedisplaytext || resource.templatename || resource.templateid }}</span>
               </div>
             </div>
@@ -569,7 +572,7 @@
               <div class="resource-detail-item__details">
                 <resource-icon v-if="resource.icon" :image="getImage(resource.icon.base64image)" size="1x" style="margin-right: 5px"/>
                 <UsbOutlined v-else />
-                <router-link v-if="validLinks.iso" :to="{ path: '/iso/' + resource.isoid }">{{ resource.isodisplaytext || resource.isoname || resource.isoid }} </router-link>
+                <router-link v-if="validLinks.iso" :to="{ path: '/iso/' + resource.isoid, query: validLinks.isoRemoved ? { showremoved: 'true' } : {} }">{{ resource.isodisplaytext || resource.isoname || resource.isoid }} </router-link>
                 <span v-else>{{ resource.isodisplaytext || resource.isoname || resource.isoid }}</span>
               </div>
             </div>
@@ -758,6 +761,12 @@
               <div class="resource-detail-item__label">{{ $t('label.created') }}</div>
               <div class="resource-detail-item__details">
                 <calendar-outlined />{{ $toLocaleDate(resource.created) }}
+              </div>
+            </div>
+            <div class="resource-detail-item" v-if="resource.removed">
+              <div class="resource-detail-item__label">{{ $t('label.removed') }}</div>
+              <div class="resource-detail-item__details">
+                <calendar-outlined />{{ $toLocaleDate(resource.removed) }}
               </div>
             </div>
             <div class="resource-detail-item" v-if="resource.lastupdated">
@@ -1313,6 +1322,13 @@ export default {
       font-size: 18px;
       line-height: 1;
       word-break: break-all;
+      text-align: left;
+    }
+
+    .info-state-template {
+      font-style: italic;
+      word-break: break-word;
+      overflow-wrap: break-word;
       text-align: left;
     }
 
