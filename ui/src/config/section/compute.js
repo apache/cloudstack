@@ -1056,7 +1056,8 @@ export default {
           label: 'label.new.instance.group',
           listView: true,
           show: isZoneCreated,
-          args: ['name']
+          popup: true,
+          component: shallowRef(defineAsyncComponent(() => import('@/views/compute/CreateInstanceGroup.vue')))
         },
         {
           api: 'updateInstanceGroup',
