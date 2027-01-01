@@ -415,7 +415,7 @@ public class StatsCollectorTest {
 
     @Test
     public void getVmStatsTestWithAccumulateNotNull() {
-        Mockito.doReturn(Arrays.asList(vmStatsVoMock1)).when(vmStatsDaoMock).findByVmIdOrderByTimestampDesc(Mockito.anyLong());
+        Mockito.doReturn(vmStatsVoMock1).when(vmStatsDaoMock).findLatestByVmId(Mockito.anyLong());
         Mockito.doReturn(vmStatsEntryMock).when(statsCollector).getLatestOrAccumulatedVmMetricsStats(Mockito.anyList(), Mockito.anyBoolean());
 
         VmStats result = statsCollector.getVmStats(1L, false);
@@ -424,6 +424,66 @@ public class StatsCollectorTest {
         boolean actualArg = booleanCaptor.getValue().booleanValue();
         Assert.assertEquals(false, actualArg);
         Assert.assertEquals(vmStatsEntryMock, result);
+    }
+
+    @Test
+    public void getVmStatsTestNotAccumulatingReadsOnlyTheLatestRow() {
+        String latestStatsData = "{\"vmId\":1,\"cpuUtilization\":7.0,\"networkReadKBs\":1.0,"
+                + "\"networkWriteKBs\":1.1,\"diskReadIOs\":3.0,\"diskWriteIOs\":3.1,\"diskReadKBs\":2.0,"
+                + "\"diskWriteKBs\":2.1,\"memoryKBs\":1.0,\"intFreeMemoryKBs\":1.0,"
+                + "\"targetMemoryKBs\":1.0,\"numCPUs\":1,\"entityType\":\"vm\"}";
+        Mockito.when(vmStatsVoMock1.getVmStatsData()).thenReturn(latestStatsData);
+        Mockito.doReturn(vmStatsVoMock1).when(vmStatsDaoMock).findLatestByVmId(1L);
+
+        VmStats result = statsCollector.getVmStats(1L, false);
+
+        Mockito.verify(vmStatsDaoMock).findLatestByVmId(1L);
+        Mockito.verify(vmStatsDaoMock, Mockito.never()).findByVmIdOrderByTimestampDesc(Mockito.anyLong());
+        Assert.assertEquals(7.0, result.getCPUUtilization(), 0);
+        Assert.assertEquals(1.0, result.getNetworkReadKBs(), 0);
+    }
+
+    @Test
+    public void getVmStatsTestNullAccumulateAndIncrementMetricsFalseReadsOnlyTheLatestRow() {
+        setVmStatsIncrementMetrics("false");
+        Mockito.doReturn(vmStatsVoMock1).when(vmStatsDaoMock).findLatestByVmId(1L);
+        Mockito.doReturn(vmStatsEntryMock).when(statsCollector).getLatestOrAccumulatedVmMetricsStats(Mockito.anyList(), Mockito.anyBoolean());
+
+        VmStats result = statsCollector.getVmStats(1L, null);
+
+        Mockito.verify(vmStatsDaoMock).findLatestByVmId(1L);
+        Mockito.verify(vmStatsDaoMock, Mockito.never()).findByVmIdOrderByTimestampDesc(Mockito.anyLong());
+        Mockito.verify(statsCollector).getLatestOrAccumulatedVmMetricsStats(Mockito.eq(Collections.singletonList(vmStatsVoMock1)), Mockito.eq(false));
+        Assert.assertEquals(vmStatsEntryMock, result);
+    }
+
+    @Test
+    public void getVmStatsTestAccumulatingReadsAllRows() {
+        Mockito.doReturn(Arrays.asList(vmStatsVoMock1, vmStatsVoMock2)).when(vmStatsDaoMock).findByVmIdOrderByTimestampDesc(1L);
+        Mockito.doReturn(vmStatsEntryMock).when(statsCollector).getLatestOrAccumulatedVmMetricsStats(Mockito.anyList(), Mockito.anyBoolean());
+
+        VmStats result = statsCollector.getVmStats(1L, true);
+
+        Mockito.verify(vmStatsDaoMock).findByVmIdOrderByTimestampDesc(1L);
+        Mockito.verify(vmStatsDaoMock, Mockito.never()).findLatestByVmId(Mockito.anyLong());
+        Mockito.verify(statsCollector).getLatestOrAccumulatedVmMetricsStats(Mockito.eq(Arrays.asList(vmStatsVoMock1, vmStatsVoMock2)), Mockito.eq(true));
+        Assert.assertEquals(vmStatsEntryMock, result);
+    }
+
+    @Test
+    public void getVmStatsTestNotAccumulatingWithNoRowsReturnsNull() {
+        Mockito.doReturn(null).when(vmStatsDaoMock).findLatestByVmId(1L);
+
+        Assert.assertNull(statsCollector.getVmStats(1L, false));
+        Mockito.verify(statsCollector, Mockito.never()).getLatestOrAccumulatedVmMetricsStats(Mockito.anyList(), Mockito.anyBoolean());
+    }
+
+    @Test
+    public void getVmStatsTestAccumulatingWithNoRowsReturnsNull() {
+        Mockito.doReturn(new ArrayList<VmStatsVO>()).when(vmStatsDaoMock).findByVmIdOrderByTimestampDesc(1L);
+
+        Assert.assertNull(statsCollector.getVmStats(1L, true));
+        Mockito.verify(statsCollector, Mockito.never()).getLatestOrAccumulatedVmMetricsStats(Mockito.anyList(), Mockito.anyBoolean());
     }
 
     @Test
