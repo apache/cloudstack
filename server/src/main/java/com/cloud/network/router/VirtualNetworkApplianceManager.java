@@ -141,16 +141,16 @@ public interface VirtualNetworkApplianceManager extends Manager, VirtualNetworkA
             "on stopping routers and system VMs the IP will be released to preserve IPv4 space.", true, ConfigKey.Scope.Zone, null);
 
     ConfigKey<Integer> RouterStatsInterval = new ConfigKey<>("Advanced", Integer.class, "router.stats.interval", "300",
-            "Interval (in seconds) to report router statistics.", true);
+            "Interval (in seconds) to report router statistics.", false);
 
     ConfigKey<Integer> RouterCheckInterval = new ConfigKey<>("Advanced", Integer.class, "router.check.interval", "30",
-            "Interval (in seconds) to report redundant router status.", true);
+            "Interval (in seconds) to report redundant router status.", false);
 
     ConfigKey<Integer> RouterCheckPoolSize = new ConfigKey<>("Advanced", Integer.class, "router.check.poolsize", "10",
-            "Numbers of threads using to check redundant router status.", true);
+            "Numbers of threads using to check redundant router status.", false);
 
     ConfigKey<Integer> RouterExtraPublicNics = new ConfigKey<>("Advanced", Integer.class, "router.extra.public.nics", "2",
-            "specify extra public nics used for virtual router(up to 5)", true);
+            "specify extra public nics used for virtual router(up to 5)", false);
 
     ConfigKey<String> DnsBasicZoneUpdates = new ConfigKey<>("Advanced", String.class, "network.dns.basiczone.updates", "all",
             "This parameter can take 2 values: all (default) and pod. It defines if DHCP/DNS requests have to be send to all dhcp servers in cloudstack, or only to the one in the same pod",
@@ -163,7 +163,7 @@ public interface VirtualNetworkApplianceManager extends Manager, VirtualNetworkA
             "Direct-attach VMs using external DHCP server", true);
 
     ConfigKey<String> DirectAttachNetworkExternalAPIURL = new ConfigKey<>("Advanced", String.class, "direct.attach.network.externalIpAllocator.url", null,
-            "Direct-attach VMs using external DHCP server (API url)", true);
+            "Direct-attach VMs using external DHCP server (API url)", false);
 
     int DEFAULT_ROUTER_VM_RAMSIZE = 256;            // 256M
     int DEFAULT_ROUTER_CPU_MHZ = 500;                // 500 MHz

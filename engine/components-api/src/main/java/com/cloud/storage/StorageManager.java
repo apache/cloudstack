@@ -58,7 +58,7 @@ public interface StorageManager extends StorageService {
             null);
 
     ConfigKey<Boolean> StoragePoolCleanupEnabled = new ConfigKey<>("Advanced", Boolean.class, "storage.pool.cleanup.enabled", "true",
-            "Enables/disables cleanup of the garbage-collecting storage pool allocator.", true);
+            "Enables/disables cleanup of the garbage-collecting storage pool allocator.", false);
     ConfigKey<Integer> StorageCleanupInterval = new ConfigKey<>(Integer.class,
             "storage.cleanup.interval",
             "Advanced",
@@ -189,7 +189,7 @@ public interface StorageManager extends StorageService {
             "Default disk I/O write rate in bytes per second allowed in User vm's disk.", true);
 
     ConfigKey<Integer> ExpungeWorkers = new ConfigKey<>("Advanced", Integer.class, "expunge.workers", "1",
-            "Number of workers performing expunge ", true);
+            "Number of workers performing expunge ", false);
 
     ConfigKey<Boolean> DiskProvisioningStrictness = new ConfigKey<>("Storage", Boolean.class, "disk.provisioning.type.strictness", "false",
             "If set to true, the disk is created only when there is a suitable storage pool that supports the disk provisioning type specified by the service/disk offering. " +

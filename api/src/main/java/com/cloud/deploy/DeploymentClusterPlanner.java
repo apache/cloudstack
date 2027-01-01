@@ -81,7 +81,7 @@ public interface DeploymentClusterPlanner extends DeploymentPlanner {
             "Weight for user dispersion heuristic (as a value between 0 and 1) applied to resource allocation during vm deployment. Weight for capacity heuristic will be (1 - weight of user dispersion)", true);
 
     ConfigKey<String> ImplicitHostTags = new ConfigKey<>("Advanced", String.class, "implicit.host.tags", "GPU",
-            "Tag hosts at the time of host discovery based on the host properties/capabilities", true);
+            "Tag hosts at the time of host discovery based on the host properties/capabilities", false);
 
     /**
      * This is called to determine list of possible clusters where a virtual

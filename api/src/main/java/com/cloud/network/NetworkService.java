@@ -96,7 +96,7 @@ public interface NetworkService {
             "Specify the number of secondary ip addresses per nic per vm. Default value 10 is used, if not specified.", true);
 
     ConfigKey<Integer> NetworkGuestCidrLimit = new ConfigKey<>("Network", Integer.class, "network.guest.cidr.limit", "22",
-            "size limit for guest cidr; can't be less than this value", true);
+            "size limit for guest cidr; can't be less than this value", false);
 
     ConfigKey<String> XenServerPublicNetwork = new ConfigKey<>("Hidden", String.class,
             "xenserver.public.network.device", null,

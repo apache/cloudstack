@@ -124,13 +124,13 @@ public interface UserVmManager extends UserVmService {
                     "Can be overridden per call with the createVMFromBackup API's resetpassword parameter.", true, ConfigKey.Scope.Zone);
 
     ConfigKey<Integer> ExpungeDelay = new ConfigKey<>("Advanced", Integer.class, "expunge.delay", "86400",
-            "Determines how long (in seconds) to wait before actually expunging destroyed vm. The default value = the default value of expunge.interval", true);
+            "Determines how long (in seconds) to wait before actually expunging destroyed vm. The default value = the default value of expunge.interval", false);
 
     ConfigKey<Integer> ExpungeInterval = new ConfigKey<>("Advanced", Integer.class, "expunge.interval", "86400",
             "The interval (in seconds) to wait before running the expunge thread.", true);
 
     ConfigKey<Integer> ScaleRetry = new ConfigKey<>("Advanced", Integer.class, "scale.retry", "2",
-            "Number of times to retry scaling up the vm", true);
+            "Number of times to retry scaling up the vm", false);
 
     ConfigKey<Boolean> SetVmInternalNameUsingDisplayName = new ConfigKey<>("Advanced", Boolean.class, "vm.instancename.flag", "false",
             "If set to true, will set guest VM's name as it appears on the hypervisor, to its hostname. The flag is supported for VMware hypervisor only", true);

@@ -34,7 +34,7 @@ import com.cloud.utils.component.PluggableService;
 public interface UcsManager extends Manager, PluggableService {
 
     ConfigKey<Integer> UCSSyncBladeInterval = new ConfigKey<>("Advanced", Integer.class, "ucs.sync.blade.interval", "3600",
-            "the interval cloudstack sync with UCS manager for available blades in case user remove blades from chassis without notifying CloudStack", true);
+            "the interval cloudstack sync with UCS manager for available blades in case user remove blades from chassis without notifying CloudStack", false);
 
     UcsManagerResponse addUcsManager(AddUcsManagerCmd cmd);
 

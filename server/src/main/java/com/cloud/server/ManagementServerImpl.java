@@ -4497,7 +4497,7 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
                 KvmPublicNetwork, KvmPrivateNetwork, KvmGuestNetwork, ElasticLoadBalancerEnabled, ElasticLoadBalancerNetwork,
                 ApiLimitEnabled, ApiLimitInterval, ApiLimitMax,
                 PublishActionEvent, PublishAlertEvent, PublishResourceStateEvent, PublishUsageEvent,
-                EventPurgeInterval, LinkLocalIpNums, HypervisorList, ManagementNetwork, EventPurgeDelay,
+                EventPurgeInterval, LinkLocalIpNums, HypervisorList, ManagementNetwork, EventPurgeDelay, MulticastThrottlingRate,
                 AlertPurgeInterval, AlertPurgeDelay, ControlCidr, ControlGateway, DetailBatchQuerySize, DefaultPageSize, CheckPodCIDRs,
                 S3EnableRRS, S3MaxSingleUploadSize, CloudDnsName, InternalLbVmServiceOfferingId, RouterAggregationCommandEachTimeout,
                 VmwareRootDiskControllerType, VmwareSystemVmNicDeviceType, VmwareUseNexusVSwitch, VmwareUseDVSwitch,

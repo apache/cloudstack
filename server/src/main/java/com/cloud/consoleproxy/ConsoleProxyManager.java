@@ -104,10 +104,10 @@ public interface ConsoleProxyManager extends Manager, ConsoleProxyService {
             "Console proxy VM default CPU speed (in MHz)", true);
 
     ConfigKey<String> ConsoleProxyStaticPublicIp = new ConfigKey<>("Advanced", String.class, "consoleproxy.static.publicIp", null,
-            "Public IP address for a static console proxy VM. Unset disables static console proxy mode.", true);
+            "Public IP address for a static console proxy VM. Unset disables static console proxy mode.", false);
 
     ConfigKey<Integer> ConsoleProxyStaticPort = new ConfigKey<>("Advanced", Integer.class, "consoleproxy.static.port", null,
-            "Port to use for a static console proxy VM. Unset falls back to a caller-determined default.", true);
+            "Port to use for a static console proxy VM. Unset falls back to a caller-determined default.", false);
 
     ConfigKey<String> ConsoleProxyVmUserData = new ConfigKey<>(String.class, "console.proxy.vm.userdata",
             ConfigKey.CATEGORY_ADVANCED, "",

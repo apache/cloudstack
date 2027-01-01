@@ -1553,7 +1553,7 @@ public class SecondaryStorageManagerImpl extends ManagerBase implements Secondar
                                    SecondaryStorageVmUserData, UseSecondaryStorageVm, MountParent, SystemVMAutoReserveCapacity,
                                    SystemVMRandomPassword, MaxTemplateAndIsoSize, SecStorageAllowedInternalDownloadSites,
                                    SecStorageEncryptCopy, SecStorageSecureCopyCert, ExtractURLCleanUpInterval, DisableExtraction,
-                                   ExtractURLExpirationInterval, SecondaryStorageServiceOffering};
+                                   ExtractURLExpirationInterval, SecondaryStorageServiceOffering, SecStorageVmRamSize, SecStorageVmCpuMhz};
     }
 
 }

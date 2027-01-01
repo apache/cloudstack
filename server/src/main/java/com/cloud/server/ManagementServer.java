@@ -113,7 +113,7 @@ public interface ManagementServer extends ManagementService, PluggableService {
             "The number of link local ip that needed by domR(in power of 2)", true);
 
     ConfigKey<Long> DefaultPageSize = new ConfigKey<>("Advanced", Long.class, "default.page.size", "500",
-            "Default page size for API list* commands", true);
+            "Default page size for API list* commands", false);
 
     ConfigKey<Boolean> CheckPodCIDRs = new ConfigKey<>("Advanced", Boolean.class, "check.pod.cidrs", "true",
             "If true, different pods must belong to different CIDR subnets.", true);
@@ -142,19 +142,19 @@ public interface ManagementServer extends ManagementService, PluggableService {
             "The cidr of management server network", true);
 
     ConfigKey<Integer> EventPurgeDelay = new ConfigKey<>("Advanced", Integer.class, "event.purge.delay", "15",
-            "Events older than specified number days will be purged. Set this value to 0 to never delete events", true);
+            "Events older than specified number days will be purged. Set this value to 0 to never delete events", false);
 
     ConfigKey<Integer> AlertPurgeInterval = new ConfigKey<>("Advanced", Integer.class, "alert.purge.interval", "86400",
-            "The interval (in seconds) to wait before running the alert purge thread", true);
+            "The interval (in seconds) to wait before running the alert purge thread", false);
 
     ConfigKey<Integer> AlertPurgeDelay = new ConfigKey<>("Advanced", Integer.class, "alert.purge.delay", "0",
-            "Alerts older than specified number days will be purged. Set this value to 0 to never delete alerts", true);
+            "Alerts older than specified number days will be purged. Set this value to 0 to never delete alerts", false);
 
     ConfigKey<String> ControlCidr = new ConfigKey<>("Advanced", String.class, "control.cidr", "169.254.0.0/16", //NOSONAR: RFC 3927 link-local block, not a real/routable address
             "Changes the cidr for the control network traffic.  Defaults to using link local.  Must be unique within pods", true);
 
     ConfigKey<String> ControlGateway = new ConfigKey<>("Advanced", String.class, "control.gateway", "169.254.0.1", //NOSONAR: RFC 3927 link-local block, not a real/routable address
-            "gateway for the control network traffic", true);
+            "gateway for the control network traffic", false);
 
     ConfigKey<Integer> DetailBatchQuerySize = new ConfigKey<>("Advanced", Integer.class, "detail.batch.query.size", "2000",
             "Default entity detail batch query size for listing", true);
@@ -170,7 +170,7 @@ public interface ManagementServer extends ManagementService, PluggableService {
             "DNS name of the cloud for the GSLB service", true);
 
     ConfigKey<String> InternalLbVmServiceOfferingId = new ConfigKey<>("Advanced", String.class, "internallbvm.service.offering", null,
-            "Uuid of the service offering used by internal lb vm; if NULL - default system internal lb offering will be used", true);
+            "Uuid of the service offering used by internal lb vm; if NULL - default system internal lb offering will be used", false);
 
     ConfigKey<Integer> RouterAggregationCommandEachTimeout = new ConfigKey<>("Advanced", Integer.class, "router.aggregation.command.each.timeout", "600",
             "timeout in seconds for each Virtual Router command being aggregated. The final aggregation command timeout would be determined by this timeout * commands counts ", true);

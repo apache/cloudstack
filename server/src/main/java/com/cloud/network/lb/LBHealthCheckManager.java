@@ -23,7 +23,7 @@ import com.cloud.network.rules.LoadBalancerContainer.Scheme;
 public interface LBHealthCheckManager {
 
     ConfigKey<String> LBHealthCheck = new ConfigKey<>("Advanced", String.class, "healthcheck.update.interval", "600",
-            "Time Interval to fetch the LB health check states (in sec)", true);
+            "Time Interval to fetch the LB health check states (in sec)", false);
 
     void updateLBHealthCheck(Scheme scheme);
 

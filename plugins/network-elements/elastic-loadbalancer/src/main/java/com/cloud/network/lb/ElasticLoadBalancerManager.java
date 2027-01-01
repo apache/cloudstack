@@ -33,16 +33,16 @@ public interface ElasticLoadBalancerManager {
     public static final int DEFAULT_ELB_VM_CPU_MHZ = 256;               // 500 MHz
 
     ConfigKey<Integer> ElasticLoadBalancerVmMemory = new ConfigKey<>("Advanced", Integer.class, "network.loadbalancer.basiczone.elb.vm.ram.size", "512",
-            "Memory in MB for the elastic load balancer vm", true);
+            "Memory in MB for the elastic load balancer vm", false);
 
     ConfigKey<Integer> ElasticLoadBalancerVmCpuMhz = new ConfigKey<>("Advanced", Integer.class, "network.loadbalancer.basiczone.elb.vm.cpu.mhz", "128",
-            "CPU speed for the elastic load balancer vm", true);
+            "CPU speed for the elastic load balancer vm", false);
 
     ConfigKey<Integer> ElasticLoadBalancerVmNumVcpu = new ConfigKey<>("Advanced", Integer.class, "network.loadbalancer.basiczone.elb.vm.vcpu.num", "1",
-            "Number of VCPU  for the elastic load balancer vm", true);
+            "Number of VCPU  for the elastic load balancer vm", false);
 
     ConfigKey<Integer> ElasticLoadBalancerVmGcInterval = new ConfigKey<>("Advanced", Integer.class, "network.loadbalancer.basiczone.elb.gc.interval.minutes", "30",
-            "Garbage collection interval to destroy unused ELB vms in minutes. Minimum of 5", true);
+            "Garbage collection interval to destroy unused ELB vms in minutes. Minimum of 5", false);
 
     public boolean applyLoadBalancerRules(Network network, List<LoadBalancingRule> rules) throws ResourceUnavailableException;
 

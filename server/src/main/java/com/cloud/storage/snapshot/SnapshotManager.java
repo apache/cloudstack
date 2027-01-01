@@ -76,7 +76,7 @@ public interface SnapshotManager extends Configurable {
             "Timeout (in seconds) for BackupSnapshotCommand", true);
 
     ConfigKey<Integer> TotalRetries = new ConfigKey<>("Storage", Integer.class, "total.retries", "4",
-            "The number of times each command sent to a host should be retried in case of failure.", true);
+            "The number of times each command sent to a host should be retried in case of failure.", false);
 
     ConfigKey<Integer> SnapshotPollInterval = new ConfigKey<>("Snapshots", Integer.class, "snapshot.poll.interval", "300",
             "The time interval in seconds when the management server polls for snapshots to be scheduled.", true);

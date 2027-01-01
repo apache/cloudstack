@@ -70,19 +70,19 @@ public interface AgentManager extends JobCancellationHandler {
             "Time (in seconds) to wait for VM migrate finish", true);
 
     ConfigKey<Integer> SecStorageVmMTUSize = new ConfigKey<>("Advanced", Integer.class, "secstorage.vm.mtu.size", "1500",
-            "MTU size (in Byte) of storage network in secondary storage vms", true);
+            "MTU size (in Byte) of storage network in secondary storage vms", false);
 
     ConfigKey<Integer> SecStorageCapacityStandby = new ConfigKey<>("Advanced", Integer.class, "secstorage.capacity.standby", "10",
-            "The minimal number of command execution sessions that system is able to serve immediately(standby capacity)", true);
+            "The minimal number of command execution sessions that system is able to serve immediately(standby capacity)", false);
 
     ConfigKey<Integer> SecStorageSessionMax = new ConfigKey<>("Advanced", Integer.class, "secstorage.session.max", "50",
-            "The max number of command execution sessions that a SSVM can handle", true);
+            "The max number of command execution sessions that a SSVM can handle", false);
 
     ConfigKey<Integer> SecStorageCmdExecutionTimeMax = new ConfigKey<>("Advanced", Integer.class, "secstorage.cmd.execution.time.max", "30",
             "The max command execution time in minute", true);
 
     ConfigKey<String> SecStorageProxy = new ConfigKey<>("Advanced", String.class, "secstorage.proxy", null,
-            "http proxy used by ssvm, in http://username:password@proxyserver:port format", true);
+            "http proxy used by ssvm, in http://username:password@proxyserver:port format", false);
 
     ConfigKey<Integer> XenServerMaxNics = new ConfigKey<>("Advanced", Integer.class, "xenserver.nics.max", "7",
             "Maximum allowed nics for Vms created on XenServer", true);

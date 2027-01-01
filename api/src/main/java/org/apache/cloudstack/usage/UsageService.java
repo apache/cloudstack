@@ -31,25 +31,25 @@ import java.util.TimeZone;
 public interface UsageService {
 
     ConfigKey<String> UsageAggregationTimezone = new ConfigKey<>("Usage", String.class, "usage.aggregation.timezone", "GMT",
-            "The timezone to use for usage stats aggregation", true);
+            "The timezone to use for usage stats aggregation", false);
 
     ConfigKey<String> UsageExecutionTimezone = new ConfigKey<>("Usage", String.class, "usage.execution.timezone", null,
-            "The timezone to use for usage job execution time", true);
+            "The timezone to use for usage job execution time", false);
 
     ConfigKey<Integer> UsageSanityCheckInterval = new ConfigKey<>("Usage", Integer.class, "usage.sanity.check.interval", null,
-            "Interval (in days) to check sanity of usage data. To disable set it to 0 or negative.", true);
+            "Interval (in days) to check sanity of usage data. To disable set it to 0 or negative.", false);
 
     ConfigKey<Integer> UsageStatsJobAggregationRange = new ConfigKey<>("Usage", Integer.class, "usage.stats.job.aggregation.range", "1440",
-            "The range of time for aggregating the user statistics specified in minutes (e.g. 1440 for daily, 60 for hourly.", true);
+            "The range of time for aggregating the user statistics specified in minutes (e.g. 1440 for daily, 60 for hourly.", false);
 
     ConfigKey<String> UsageStatsJobExecTime = new ConfigKey<>("Usage", String.class, "usage.stats.job.exec.time", "00:15",
             "The time at which the usage statistics aggregation job will run as an HH24:MM time, e.g. 00:30 to run at 12:30am.", true);
 
     ConfigKey<Boolean> EnableUsageServer = new ConfigKey<>("Usage", Boolean.class, "enable.usage.server", "true",
-            "Flag for enabling usage", true);
+            "Flag for enabling usage", false);
 
     ConfigKey<Boolean> UsageSnapshotVirtualSizeSelect = new ConfigKey<>("Usage", Boolean.class, "usage.snapshot.virtualsize.select", "false",
-            "Set the value to true if snapshot usage need to consider virtual size, else physical size is considered", true);
+            "Set the value to true if snapshot usage need to consider virtual size, else physical size is considered", false);
 
     /**
      * Generate Billing Records from the last time it was generated to the

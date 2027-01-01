@@ -29,7 +29,7 @@ import com.cloud.utils.component.PluggableService;
 public interface ApiRateLimitService extends PluggableService {
 
     ConfigKey<Integer> ApiLimitCacheSize = new ConfigKey<>("Advanced", Integer.class, "api.throttling.cachesize", "50000",
-            "Account based API count cache size", true);
+            "Account based API count cache size", false);
 
     public ApiLimitResponse searchApiLimit(Account caller);
 

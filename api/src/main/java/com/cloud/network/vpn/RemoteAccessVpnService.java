@@ -36,7 +36,7 @@ public interface RemoteAccessVpnService {
             "The length of the ipsec preshared key (minimum 8, maximum 256)", true);
 
     ConfigKey<Integer> RemoteAccessVpnUserLimit = new ConfigKey<>("Network", Integer.class, "remote.access.vpn.user.limit", "8",
-            "The maximum number of VPN users that can be created per account", true);
+            "The maximum number of VPN users that can be created per account", false);
 
     RemoteAccessVpn createRemoteAccessVpn(long vpnServerAddressId, String ipRange, boolean openFirewall, Boolean forDisplay) throws NetworkRuleConflictException;
 

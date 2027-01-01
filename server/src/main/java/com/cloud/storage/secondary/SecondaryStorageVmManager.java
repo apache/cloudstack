@@ -78,7 +78,7 @@ public interface SecondaryStorageVmManager extends Manager {
             "Password used to authenticate zone-to-zone template copy requests", true);
 
     ConfigKey<Integer> ExtractURLCleanUpInterval = new ConfigKey<>("Advanced", Integer.class, "extract.url.cleanup.interval", "7200",
-            "The interval (in seconds) to wait before cleaning up the extract URL's ", true);
+            "The interval (in seconds) to wait before cleaning up the extract URL's ", false);
 
     ConfigKey<Boolean> DisableExtraction = new ConfigKey<>("Advanced", Boolean.class, "disable.extraction", "false",
             "Flag for disabling extraction of Templates, ISOs, Snapshots and volumes", true);
@@ -87,16 +87,16 @@ public interface SecondaryStorageVmManager extends Manager {
             "The life of an extract URL after which it is deleted ", true);
 
     ConfigKey<String> SecondaryStorageServiceOffering = new ConfigKey<>("Advanced", String.class, "secstorage.service.offering", null,
-            "Uuid of the service offering used by secondary storage; if NULL - system offering will be used", true);
+            "Uuid of the service offering used by secondary storage; if NULL - system offering will be used", false);
 
     public static final int DEFAULT_SS_VM_RAMSIZE = 512;            // 512M
     public static final int DEFAULT_SS_VM_CPUMHZ = 500;             // 500 MHz
 
     ConfigKey<Integer> SecStorageVmRamSize = new ConfigKey<>("Advanced", Integer.class, "ssvm.ram.size", String.valueOf(DEFAULT_SS_VM_RAMSIZE),
-            "Secondary storage VM default RAM size (in MB)", true);
+            "Secondary storage VM default RAM size (in MB)", false);
 
     ConfigKey<Integer> SecStorageVmCpuMhz = new ConfigKey<>("Advanced", Integer.class, "ssvm.cpu.mhz", String.valueOf(DEFAULT_SS_VM_CPUMHZ),
-            "Secondary storage VM default CPU speed (in MHz)", true);
+            "Secondary storage VM default CPU speed (in MHz)", false);
     public static final int DEFAULT_SS_VM_MTUSIZE = 1500;
     public static final int DEFAULT_SS_VM_CAPACITY = 50;            // max command execution session per SSVM
     public static final int DEFAULT_MIGRATE_SS_VM_CAPACITY = 2;     // number of concurrent migrate operations to happen per SSVM
