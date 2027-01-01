@@ -623,6 +623,7 @@ import { ref, reactive, toRaw, h } from 'vue'
 import { Button } from 'ant-design-vue'
 import { getAPI, postAPI, callAPI } from '@/api'
 import { mixinDevice } from '@/utils/mixin.js'
+import { loadBackupRepositoryNames } from '@/utils/backup'
 import { genericCompare } from '@/utils/sort.js'
 import { sourceToken } from '@/utils/request'
 import store from '@/store'
@@ -1284,6 +1285,10 @@ export default {
               col.title = this.$t('label.annotation.admins.only')
             }
           })
+        }
+
+        if (this.apiName === 'listBackupOfferings' && 'listBackupRepositories' in this.$store.getters.apis) {
+          loadBackupRepositoryNames(this.items)
         }
 
         if (this.apiName === 'listBackups') {
