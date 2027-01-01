@@ -27,6 +27,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -1478,13 +1479,7 @@ public class KVMStorageProcessor implements StorageProcessor {
                     }
                 }
 
-                for (final DiskDef disk : disks) {
-                    final String file = disk.getDiskPath();
-                    if (file != null && file.equalsIgnoreCase(attachingDisk.getPath())) {
-                        diskdef = disk;
-                        break;
-                    }
-                }
+                diskdef = findDiskDefByPath(disks, attachingDisk.getPath());
                 if (diskdef == null) {
                     logger.warn(String.format("Could not find disk [%s] attached to VM instance with UUID [%s]. We will set it as detached in the database to ensure consistency.",
                             attachingDisk.getPath(), dm.getUUIDString()));
@@ -1593,6 +1588,53 @@ public class KVMStorageProcessor implements StorageProcessor {
             if (dm != null) {
                 dm.free();
             }
+        }
+    }
+
+    /**
+     * Searches the disk of an instance that is backed by the given path.
+     * The path is first compared as is and, if that finds nothing, by the file both paths resolve to. The latter is
+     * needed as the path of a volume might be a different link to the same device than the one in the domain XML of a
+     * running instance; e.g. Linstor volumes attached as <code>/dev/drbd1000</code> before the plugin switched to
+     * <code>/dev/drbd/by-res/&lt;resource&gt;/0</code> keep the old path until the instance is restarted.
+     * @param disks disks of the instance
+     * @param path path of the disk to search for
+     * @return the disk definition using the given path or null if the instance doesn't have such a disk.
+     */
+    protected DiskDef findDiskDefByPath(List<DiskDef> disks, String path) {
+        for (final DiskDef disk : disks) {
+            final String file = disk.getDiskPath();
+            if (file != null && file.equalsIgnoreCase(path)) {
+                return disk;
+            }
+        }
+
+        final Path realPath = resolveRealPath(path);
+        if (realPath == null) {
+            return null;
+        }
+        for (final DiskDef disk : disks) {
+            if (realPath.equals(resolveRealPath(disk.getDiskPath()))) {
+                logger.info("Disk [{}] is attached with path [{}], both resolve to [{}].", path, disk.getDiskPath(), realPath);
+                return disk;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Resolves all symbolic links of a local path.
+     * @return the real path or null if the path isn't an absolute local path or doesn't exist.
+     */
+    protected Path resolveRealPath(String path) {
+        if (path == null || !path.startsWith(File.separator)) {
+            return null;
+        }
+        try {
+            return Paths.get(path).toRealPath();
+        } catch (IOException | InvalidPathException e) {
+            logger.trace("Unable to resolve path [{}]: {}", path, e.getMessage());
+            return null;
         }
     }
 
