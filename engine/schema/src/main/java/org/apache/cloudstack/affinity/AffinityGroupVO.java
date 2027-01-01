@@ -44,7 +44,7 @@ public class AffinityGroupVO implements AffinityGroup {
     @Column(name = "type")
     private String type;
 
-    @Column(name = "description")
+    @Column(name = "description", length = 4096)
     private String description;
 
     @Column(name = "domain_id")

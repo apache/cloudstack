@@ -49,7 +49,7 @@ public class RoleVO implements Role {
     @Enumerated(value = EnumType.STRING)
     private RoleType roleType = RoleType.User;
 
-    @Column(name = "description")
+    @Column(name = "description", length = 65535)
     private String description;
 
     @Column(name = "is_default")

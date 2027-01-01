@@ -71,7 +71,7 @@ public class ApplicationLoadBalancerRuleVO extends FirewallRuleVO implements App
     @Column(name = "scheme")
     Scheme scheme;
 
-    @Column(name = "cidr_list")
+    @Column(name = "cidr_list", length = 4096)
     String cidrList = null;
 
     public ApplicationLoadBalancerRuleVO() {

@@ -41,7 +41,7 @@ public class VnfTemplateNicVO implements InternalIdentity {
     @Column(name = "device_id")
     private long deviceId;
 
-    @Column(name = "device_name")
+    @Column(name = "device_name", length = 1024)
     private String deviceName;
 
     @Column(name = "required")
@@ -50,7 +50,7 @@ public class VnfTemplateNicVO implements InternalIdentity {
     @Column(name = "management")
     private boolean management = true;
 
-    @Column(name = "description")
+    @Column(name = "description", length = 1024)
     private String description;
 
     public VnfTemplateNicVO() {

@@ -46,7 +46,7 @@ public class NetworkACLVO implements NetworkACL {
     @Column(name = "name")
     private String name;
 
-    @Column(name = "description")
+    @Column(name = "description", length = 1024)
     private String description;
 
     @Column(name = "display", updatable = true, nullable = false)

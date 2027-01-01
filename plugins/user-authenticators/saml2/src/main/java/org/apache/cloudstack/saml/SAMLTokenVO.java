@@ -42,7 +42,7 @@ public class SAMLTokenVO implements Identity, InternalIdentity {
     @Column(name = "domain_id")
     private Long domainId = null;
 
-    @Column(name = "entity")
+    @Column(name = "entity", length = 65535)
     private String entity = null;
 
     @Column(name = GenericDao.CREATED_COLUMN)

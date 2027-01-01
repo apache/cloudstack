@@ -37,7 +37,7 @@ public class SslCertVO implements SslCert {
     @Column(name = "uuid")
     private String uuid;
 
-    @Column(name = "certificate", length = 16384)
+    @Column(name = "certificate", length = 65535)
     private String certificate;
 
     @Column(name = "chain", length = 2097152)
@@ -57,7 +57,7 @@ public class SslCertVO implements SslCert {
     @Column(name = "domain_id")
     long domainId;
 
-    @Column(name = "fingerprint")
+    @Column(name = "fingerprint", length = 65535)
     String fingerPrint;
 
     @Column(name = "name")

@@ -186,7 +186,7 @@ public class VMEntityVO implements VirtualMachine, FiniteStateObject<State, Virt
     @Column(name = "backup_external_id")
     private String backupExternalId;
 
-    @Column(name = "backup_volumes")
+    @Column(name = "backup_volumes", length = 65535)
     private String backupVolumes;
 
     @Column(name = "dynamically_scalable")

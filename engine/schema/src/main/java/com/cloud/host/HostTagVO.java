@@ -37,7 +37,7 @@ public class HostTagVO implements InternalIdentity {
     @Column(name = "host_id")
     private long hostId;
 
-    @Column(name = "tag")
+    @Column(name = "tag", length = 65535)
     private String tag;
 
     @Column(name = "is_implicit")

@@ -51,7 +51,7 @@ public class VsphereStoragePolicyVO implements VsphereStoragePolicy {
     @Column(name = "name")
     private String name;
 
-    @Column(name = "description")
+    @Column(name = "description", length = 65535)
     private String description;
 
     @Column(name = "update_time", updatable = true)

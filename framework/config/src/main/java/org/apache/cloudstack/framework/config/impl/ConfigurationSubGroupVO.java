@@ -36,7 +36,7 @@ public class ConfigurationSubGroupVO implements ConfigurationSubGroup {
     @Column(name = "name")
     private String name;
 
-    @Column(name = "keywords")
+    @Column(name = "keywords", length = 4096)
     private String keywords = null;
 
     @Column(name = "precedence")

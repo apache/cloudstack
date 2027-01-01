@@ -52,14 +52,14 @@ public class UserDataVO implements UserData {
     @Column(name = "domain_id")
     private long domainId;
 
-    @Column(name = "name")
+    @Column(name = "name", length = 256)
     private String name;
 
-    @Column(name = "user_data", updatable = true, length = 1048576)
+    @Column(name = "user_data", updatable = true, length = 16777215)
     @Basic(fetch = FetchType.LAZY)
     private String userData;
 
-    @Column(name = "params", length = 4096)
+    @Column(name = "params", length = 16777215)
     private String params;
 
     @Column(name = GenericDao.REMOVED_COLUMN)

@@ -65,6 +65,11 @@ public interface ConfigurationManager {
             "allow.non.rfc1918.compliant.ips", "Advanced", "false",
             "Allows non-compliant RFC 1918 IPs for Shared, Isolated networks and VPCs", true, null);
 
+    ConfigKey<Boolean> RefuseValuesTooLongForColumn = new ConfigKey<>(Boolean.class,
+            "refuse.values.too.long.for.column", "Advanced", "false",
+            "When true, a text value that is longer than its field allows is refused with an error and not saved. " +
+                    "When false, the value is cut to the allowed length and a warning is logged.", true, null);
+
     /**
      * @param offering
      * @return

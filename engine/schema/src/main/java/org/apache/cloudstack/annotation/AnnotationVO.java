@@ -41,7 +41,7 @@ public class AnnotationVO implements Annotation {
     @Column(name = "uuid")
     private String uuid;
 
-    @Column(name = "annotation")
+    @Column(name = "annotation", length = 65535)
     private String annotation;
 
     @Column(name = "entity_uuid")

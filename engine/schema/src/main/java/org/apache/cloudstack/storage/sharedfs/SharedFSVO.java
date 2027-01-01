@@ -51,7 +51,7 @@ public class SharedFSVO implements SharedFS {
     @Column(name = "uuid")
     private String uuid;
 
-    @Column(name = "description")
+    @Column(name = "description", length = 1024)
     private String description;
 
     @Column(name = "domain_id")

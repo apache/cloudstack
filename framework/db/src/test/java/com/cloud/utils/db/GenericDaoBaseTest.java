@@ -16,6 +16,8 @@
 // under the License.
 package com.cloud.utils.db;
 
+import java.nio.charset.StandardCharsets;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -27,6 +29,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.TimeZone;
 
+import org.apache.commons.lang3.StringUtils;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -405,5 +408,76 @@ public class GenericDaoBaseTest {
         Mockito.when(resultSet.getTimestamp(Mockito.eq(5), Mockito.any(Calendar.class))).thenReturn(null);
 
         Assert.assertNull(GenericDaoBase.getObject(Calendar.class, resultSet, 5));
+    }
+
+    private Attribute stringAttributeOfTestVO() {
+        for (Attribute attr : dbTestDao.getAllAttributes().values()) {
+            if ("fld_string".equals(attr.columnName)) {
+                return attr;
+            }
+        }
+        throw new AssertionError("no fld_string attribute");
+    }
+
+    @Test
+    public void prepareAttributeCutsWrittenValueTooLongByDefault() throws SQLException {
+        PreparedStatement pstmt = Mockito.mock(PreparedStatement.class);
+
+        dbTestDao.prepareAttribute(1, pstmt, stringAttributeOfTestVO(), StringUtils.repeat('a', 300), true);
+
+        Mockito.verify(pstmt).setBytes(1, StringUtils.repeat('a', 255).getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void prepareAttributeRefusesWrittenValueTooLongWhenConfigured() throws SQLException {
+        PreparedStatement pstmt = Mockito.mock(PreparedStatement.class);
+        GenericDaoBase.setRefusingValuesTooLong(() -> true);
+        try {
+            dbTestDao.prepareAttribute(1, pstmt, stringAttributeOfTestVO(), StringUtils.repeat('a', 300), true);
+            Assert.fail("a value too long for its field must be refused");
+        } catch (ValueTooLongException e) {
+            Assert.assertTrue(e.getMessage().contains("fieldString"));
+            Mockito.verifyNoInteractions(pstmt);
+        } finally {
+            GenericDaoBase.setRefusingValuesTooLong(null);
+        }
+    }
+
+    @Test
+    public void prepareAttributeCutsSearchValueTooLongEvenWhenRefusing() throws SQLException {
+        PreparedStatement pstmt = Mockito.mock(PreparedStatement.class);
+        GenericDaoBase.setRefusingValuesTooLong(() -> true);
+        try {
+            dbTestDao.prepareAttribute(1, pstmt, stringAttributeOfTestVO(), StringUtils.repeat('a', 300));
+        } finally {
+            GenericDaoBase.setRefusingValuesTooLong(null);
+        }
+
+        Mockito.verify(pstmt).setBytes(1, StringUtils.repeat('a', 255).getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void prepareAttributeWritesValueThatFits() throws SQLException {
+        PreparedStatement pstmt = Mockito.mock(PreparedStatement.class);
+        GenericDaoBase.setRefusingValuesTooLong(() -> true);
+        try {
+            dbTestDao.prepareAttribute(1, pstmt, stringAttributeOfTestVO(), StringUtils.repeat('a', 255), true);
+        } finally {
+            GenericDaoBase.setRefusingValuesTooLong(null);
+        }
+
+        Mockito.verify(pstmt).setBytes(1, StringUtils.repeat('a', 255).getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void isRefusingValuesTooLongIsFalseWhenSettingCannotBeRead() {
+        GenericDaoBase.setRefusingValuesTooLong(() -> {
+            throw new IllegalStateException("configuration not available yet");
+        });
+        try {
+            Assert.assertFalse(GenericDaoBase.isRefusingValuesTooLong());
+        } finally {
+            GenericDaoBase.setRefusingValuesTooLong(null);
+        }
     }
 }
