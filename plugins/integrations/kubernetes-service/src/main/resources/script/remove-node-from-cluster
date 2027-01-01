@@ -21,20 +21,9 @@ node_name=$1
 node_type=$2
 operation=$3
 
+# The management server drains the node before it removes it
 if [ $operation == "remove" ]; then
-  if [ $node_type == "control" ]; then
-    # get the specific node
-    kubectl get nodes $node_name >/dev/null 2>&1
-    if [[ $(echo $?) -eq 1 ]]; then
-       echo "No node with name $node_name present in the cluster, exiting..."
-       exit 0
-    else
-       # Drain the node
-       kubectl drain $node_name --delete-local-data --force --ignore-daemonsets
-    fi
-  else
-    kubeadm reset -f
-  fi
+  kubeadm reset -f
 else
   sudo mkdir -p /home/cloud/.kube
   sudo cp /root/.kube/config /home/cloud/.kube/

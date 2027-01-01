@@ -488,4 +488,88 @@ public class KubernetesClusterActionWorkerTest {
         Assert.assertFalse(actionWorker.stateTransitTo(DEFAULT_ID, KubernetesCluster.Event.CreateFailed));
         Assert.assertTrue(actionWorker.stateTransitTo(DEFAULT_ID, KubernetesCluster.Event.OperationFailed));
     }
+
+    private UserVm mockNodeVm() {
+        UserVm vm = Mockito.mock(UserVm.class);
+        Mockito.when(vm.getHostName()).thenReturn("Node-1");
+        return vm;
+    }
+
+    private static final String DRAIN_COMMAND = "sudo /opt/bin/kubectl drain node-1 --ignore-daemonsets --delete-emptydir-data --timeout=300s";
+
+    @Test
+    public void testDrainKubernetesClusterNodeRetriesUntilSuccess() throws Exception {
+        KubernetesClusterActionWorker worker = Mockito.spy(actionWorker);
+        UserVm vm = mockNodeVm();
+        Mockito.doReturn(new Pair<>(false, "Cannot evict pod as it would violate the pod's disruption budget"), new Pair<>(true, "node/node-1 drained"))
+                .when(worker).executeSshCommand("10.0.0.1", 2222, DRAIN_COMMAND, 10000, 10000, 360000);
+        Mockito.doReturn(true).when(worker).sleepBeforeRetry(Mockito.anyLong());
+
+        Pair<Boolean, String> result = worker.drainKubernetesClusterNode("10.0.0.1", 2222, vm, 3, 5, Long.MAX_VALUE);
+
+        Assert.assertTrue(result.first());
+        Assert.assertEquals("node/node-1 drained", result.second());
+        Mockito.verify(worker, Mockito.times(2)).executeSshCommand("10.0.0.1", 2222, DRAIN_COMMAND, 10000, 10000, 360000);
+        Mockito.verify(worker, Mockito.times(1)).sleepBeforeRetry(5);
+    }
+
+    /** The node is not uncordoned: the caller does that, as only it knows whether it cordoned the node. */
+    @Test
+    public void testDrainKubernetesClusterNodeUsesEveryAttempt() throws Exception {
+        KubernetesClusterActionWorker worker = Mockito.spy(actionWorker);
+        UserVm vm = mockNodeVm();
+        Mockito.doThrow(new RuntimeException("connection refused")).doReturn(new Pair<>(false, "pdb"))
+                .when(worker).executeSshCommand(Mockito.anyString(), Mockito.anyInt(), Mockito.anyString(), Mockito.anyInt(), Mockito.anyInt(), Mockito.anyInt());
+        Mockito.doReturn(true).when(worker).sleepBeforeRetry(Mockito.anyLong());
+
+        Pair<Boolean, String> result = worker.drainKubernetesClusterNode("10.0.0.1", 2222, vm, 3, 5, Long.MAX_VALUE);
+
+        Assert.assertFalse(result.first());
+        Assert.assertEquals("pdb", result.second());
+        Mockito.verify(worker, Mockito.times(3)).executeSshCommand(Mockito.anyString(), Mockito.anyInt(), Mockito.anyString(), Mockito.anyInt(), Mockito.anyInt(), Mockito.anyInt());
+        Mockito.verify(worker, Mockito.times(2)).sleepBeforeRetry(5);
+        Mockito.verify(worker, Mockito.never()).uncordonKubernetesClusterNode(Mockito.anyString(), Mockito.anyInt(), Mockito.any());
+    }
+
+    /**
+     * With 90 seconds left there is one attempt, with kubectl's timeout cut to what is left after the SSH margin.
+     */
+    @Test
+    public void testDrainKubernetesClusterNodeStopsRetryingAtDeadline() throws Exception {
+        KubernetesClusterActionWorker worker = Mockito.spy(actionWorker);
+        UserVm vm = mockNodeVm();
+        Mockito.doReturn(new Pair<>(false, "timed out"))
+                .when(worker).executeSshCommand(Mockito.anyString(), Mockito.anyInt(), Mockito.anyString(), Mockito.anyInt(), Mockito.anyInt(), Mockito.anyInt());
+
+        Pair<Boolean, String> result = worker.drainKubernetesClusterNode("10.0.0.1", 2222, vm, 3, 60000, System.currentTimeMillis() + 90500);
+
+        Assert.assertFalse(result.first());
+        Mockito.verify(worker, Mockito.times(1)).executeSshCommand(Mockito.eq("10.0.0.1"), Mockito.eq(2222),
+                Mockito.matches(".*--timeout=(29|30)s"), Mockito.anyInt(), Mockito.anyInt(), Mockito.anyInt());
+        Mockito.verify(worker, Mockito.never()).sleepBeforeRetry(Mockito.anyLong());
+    }
+
+    @Test
+    public void testDrainKubernetesClusterNodeWithNoTimeLeft() throws Exception {
+        KubernetesClusterActionWorker worker = Mockito.spy(actionWorker);
+        UserVm vm = mockNodeVm();
+
+        Pair<Boolean, String> result = worker.drainKubernetesClusterNode("10.0.0.1", 2222, vm, 3, 60000, System.currentTimeMillis() + 30000);
+
+        Assert.assertFalse(result.first());
+        Assert.assertTrue(result.second().contains("timed out"));
+        Mockito.verify(worker, Mockito.never()).executeSshCommand(Mockito.anyString(), Mockito.anyInt(), Mockito.anyString(), Mockito.anyInt(), Mockito.anyInt(), Mockito.anyInt());
+    }
+
+    @Test
+    public void testDrainKubernetesClusterNodeStopsRetryingWhenInterrupted() throws Exception {
+        KubernetesClusterActionWorker worker = Mockito.spy(actionWorker);
+        UserVm vm = mockNodeVm();
+        Mockito.doReturn(new Pair<>(false, "pdb"))
+                .when(worker).executeSshCommand(Mockito.anyString(), Mockito.anyInt(), Mockito.anyString(), Mockito.anyInt(), Mockito.anyInt(), Mockito.anyInt());
+        Mockito.doReturn(false).when(worker).sleepBeforeRetry(Mockito.anyLong());
+
+        Assert.assertFalse(worker.drainKubernetesClusterNode("10.0.0.1", 2222, vm, 3, 5, Long.MAX_VALUE).first());
+        Mockito.verify(worker, Mockito.times(1)).executeSshCommand(Mockito.anyString(), Mockito.anyInt(), Mockito.anyString(), Mockito.anyInt(), Mockito.anyInt(), Mockito.anyInt());
+    }
 }

@@ -31,6 +31,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -153,6 +154,12 @@ public class KubernetesClusterActionWorker {
     public static final int ETCD_NODE_CLIENT_REQUEST_PORT = 2379;
     public static final int ETCD_NODE_PEER_COMM_PORT = 2380;
     public static final int CLUSTER_NODES_DEFAULT_SSH_PORT_SG = DEFAULT_SSH_PORT;
+    /** How long to wait before retrying a failed drain of a node, in milliseconds. */
+    protected static final long DRAIN_RETRY_WAIT = 30000;
+    /** How much of the output of a failed drain to put in the error, in characters. */
+    protected static final int MAX_DRAIN_OUTPUT_IN_ERROR = 2000;
+    /** How much longer than kubectl drain's own timeout the SSH call waits, in seconds. */
+    protected static final long DRAIN_SSH_MARGIN = 60;
 
     public static final String CKS_CLUSTER_SECURITY_GROUP_NAME = "CKSSecurityGroup";
     public static final String CKS_SECURITY_GROUP_DESCRIPTION = "Security group for CKS nodes";
@@ -324,6 +331,13 @@ public class KubernetesClusterActionWorker {
         return Files.readString(path);
     }
 
+    protected String getKubernetesNodeName(UserVm vm) {
+        if (vm == null || StringUtils.isBlank(vm.getHostName())) {
+            return null;
+        }
+        return vm.getHostName().toLowerCase(Locale.ROOT);
+    }
+
     protected String getControlNodeLoginUser() {
         List<KubernetesClusterVmMapVO> vmMapVOList = getKubernetesClusterVMMaps();
         if (!vmMapVOList.isEmpty()) {
@@ -375,11 +389,15 @@ public class KubernetesClusterActionWorker {
         }
     }
 
+    /**
+     * Logs the message, detaches the binaries ISO, moves the cluster on with the event and throws. The ISO is
+     * detached before the state changes: once the cluster is in Alert, a retry of the upgrade may attach it again.
+     */
     protected void logTransitStateDetachIsoAndThrow(final Level logLevel, final String message, final KubernetesCluster kubernetesCluster,
                                                     final List<UserVm> clusterVMs, final KubernetesCluster.Event event, final Exception e) throws CloudRuntimeException {
         logMessage(logLevel, message, e);
-        stateTransitTo(kubernetesCluster.getId(), event);
         detachIsoKubernetesVMs(clusterVMs);
+        stateTransitTo(kubernetesCluster.getId(), event);
         if (e == null) {
             throw new CloudRuntimeException(message);
         }
@@ -862,10 +880,132 @@ public class KubernetesClusterActionWorker {
         }
     }
 
+    /** Runs a command on a cluster node over SSH, as the cluster's login user with the management server's key. */
+    protected Pair<Boolean, String> executeSshCommand(final String ipAddress, final int port, final String command,
+                                                      final int connectTimeout, final int kexTimeout, final int waitTimeout) throws Exception {
+        return SshHelper.sshExecute(ipAddress, port, getControlNodeLoginUser(), getManagementServerSshPublicKeyFile(), null,
+                command, connectTimeout, kexTimeout, waitTimeout);
+    }
+
+    /** Waits before a retry. Returns false if the thread was interrupted, in which case the caller should stop retrying. */
+    protected boolean sleepBeforeRetry(final long millis) {
+        try {
+            Thread.sleep(millis);
+            return true;
+        } catch (InterruptedException ie) {
+            logger.warn("Interrupted while waiting to retry an operation on Kubernetes cluster: {}", kubernetesCluster, ie);
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    /**
+     * Drains a Kubernetes node through the cluster's API endpoint, so that it can be removed or upgraded.
+     * Each attempt runs "kubectl drain" with the timeout of the cloud.kubernetes.cluster.node.drain.timeout setting,
+     * and the SSH call waits a little longer than that. A failed attempt, whether the command fails or the SSH call
+     * does, is retried after waiting, until the attempts are used up or the deadline has passed. A retry waits only
+     * if an attempt can still start after the wait. No attempt runs past the deadline, which would evict pods for
+     * nothing. A failed drain leaves the node cordoned: the caller uncordons it if it cordoned it, as only
+     * the caller knows whether the node was cordoned before.
+     *
+     * @return whether the node was drained, and the end of the output of the last attempt, which explains a
+     * failure: a drain blocked by a PodDisruptionBudget logs every retry of every eviction
+     */
+    protected Pair<Boolean, String> drainKubernetesClusterNode(final String ipAddress, final int port, final UserVm vm,
+                                                              final int attempts, final long retryWait, final long deadline) {
+        final String nodeName = getKubernetesNodeName(vm);
+        Long configuredTimeout = KubernetesClusterService.KubernetesClusterNodeDrainTimeout.value();
+        final long drainTimeout = configuredTimeout != null && configuredTimeout >= 1 ? configuredTimeout :
+                Long.parseLong(KubernetesClusterService.KubernetesClusterNodeDrainTimeout.defaultValue());
+        String output = "no time was left to drain the node before the operation timed out";
+        for (int attempt = 1; attempt <= attempts; attempt++) {
+            if (attempt > 1) {
+                if (System.currentTimeMillis() + retryWait + (DRAIN_SSH_MARGIN + 1) * 1000 > deadline || !sleepBeforeRetry(retryWait)) {
+                    break;
+                }
+            }
+            final long secondsLeft = (deadline - System.currentTimeMillis()) / 1000 - DRAIN_SSH_MARGIN;
+            if (secondsLeft < 1) {
+                break;
+            }
+            final long timeout = Math.min(drainTimeout, secondsLeft);
+            final String command = String.format("sudo /opt/bin/kubectl drain %s --ignore-daemonsets --delete-emptydir-data --timeout=%ds",
+                    nodeName, timeout);
+            final int sshWaitTimeout = (int) Math.min(Integer.MAX_VALUE, (timeout + DRAIN_SSH_MARGIN) * 1000);
+            try {
+                Pair<Boolean, String> result = executeSshCommand(ipAddress, port, command, 10000, 10000, sshWaitTimeout);
+                output = result.second();
+                if (Boolean.TRUE.equals(result.first())) {
+                    return new Pair<>(true, output);
+                }
+                logger.warn("Draining node: {} on VM: {} in Kubernetes cluster: {} failed (attempt {} of {}): {}",
+                        nodeName, vm, kubernetesCluster, attempt, attempts, output);
+            } catch (Exception e) {
+                output = e.getMessage();
+                logger.warn("Draining node: {} on VM: {} in Kubernetes cluster: {} failed (attempt {} of {})",
+                        nodeName, vm, kubernetesCluster, attempt, attempts, e);
+            }
+        }
+        return new Pair<>(false, StringUtils.right(output, MAX_DRAIN_OUTPUT_IN_ERROR));
+    }
+
+    /**
+     * Tells whether a node is cordoned already. If that can't be found out, it is taken as cordoned, so that a
+     * rollback doesn't uncordon a node that someone else may have cordoned.
+     */
+    protected boolean isNodeCordoned(final UserVm vm) {
+        try {
+            Pair<Boolean, String> result = executeSshCommand(publicIpAddress, sshPort,
+                    String.format("sudo /opt/bin/kubectl get node %s -o jsonpath='{.spec.unschedulable}'", getKubernetesNodeName(vm)), 10000, 10000, 30000);
+            if (!Boolean.TRUE.equals(result.first()) || result.second() == null) {
+                logger.warn("Unable to find out whether node: {} on VM: {} in Kubernetes cluster: {} is cordoned, taking it as cordoned: {}",
+                        getKubernetesNodeName(vm), vm, kubernetesCluster, result.second());
+                return true;
+            }
+            return outputHasLine(result.second(), "true");
+        } catch (Exception e) {
+            logger.warn("Unable to find out whether node: {} on VM: {} in Kubernetes cluster: {} is cordoned, taking it as cordoned", getKubernetesNodeName(vm), vm, kubernetesCluster, e);
+            return true;
+        }
+    }
+
+    /**
+     * Tells whether the output of a command run over SSH has a line that is the given text, ignoring surrounding
+     * whitespace. The output also holds anything written to stderr, such as a warning from sudo.
+     */
+    protected static boolean outputHasLine(final String output, final String line) {
+        return output != null && output.lines().anyMatch(l -> line.equals(l.trim()));
+    }
+
+    /** Uncordons nodes, only logging a warning for the ones that can't be uncordoned. */
+    protected void uncordonNodes(final List<? extends UserVm> vms) {
+        for (UserVm vm : vms) {
+            if (!uncordonKubernetesClusterNode(publicIpAddress, sshPort, vm)) {
+                logger.warn("Unable to uncordon node: {} on VM: {} in Kubernetes cluster: {}", getKubernetesNodeName(vm), vm, kubernetesCluster);
+            }
+        }
+    }
+
+    /** Uncordons a node, trying for up to a minute. */
+    protected boolean uncordonKubernetesClusterNode(final String ipAddress, final int port, final UserVm vm) {
+        return KubernetesClusterUtil.uncordonKubernetesClusterNode(kubernetesCluster, ipAddress, port, getControlNodeLoginUser(),
+                getManagementServerSshPublicKeyFile(), vm, System.currentTimeMillis() + 60000, 10000);
+    }
+
+    /**
+     * Whether the rule is on the given public IP address.
+     */
+    protected boolean isRuleOnAddress(final PortForwardingRuleVO rule, final String address) {
+        IPAddressVO ip = ipAddressDao.findById(rule.getSourceIpAddressId());
+        return ip != null && ip.getAddress() != null && ip.getAddress().addr().equals(address);
+    }
+
     /**
      * Moves the cluster on with the given event. Once this worker has started its operation with
      * {@link #transitToOperationState}, it only moves the cluster out of the state that the operation last moved it
      * to: a cluster it never moved, or that has moved on since, may be held by another operation by now.
+     * A cluster that is Running or Stopped again is no longer in Alert because of a failed upgrade, so the detail
+     * recording that upgrade is removed.
      */
     protected boolean stateTransitTo(long kubernetesClusterId, KubernetesCluster.Event e) {
         KubernetesClusterVO kubernetesCluster = kubernetesClusterDao.findById(kubernetesClusterId);
@@ -883,6 +1023,10 @@ public class KubernetesClusterActionWorker {
             boolean transitioned = _stateMachine.transitTo(kubernetesCluster, e, null, kubernetesClusterDao);
             if (operationStarted) {
                 ownedState = transitioned ? kubernetesCluster.getState() : null;
+            }
+            if (transitioned && (KubernetesCluster.State.Running.equals(kubernetesCluster.getState()) ||
+                    KubernetesCluster.State.Stopped.equals(kubernetesCluster.getState()))) {
+                kubernetesClusterDetailsDao.removeDetail(kubernetesClusterId, KubernetesClusterUpgradeWorker.UPGRADE_VERSION_DETAIL);
             }
             return transitioned;
         } catch (NoTransitionException nte) {

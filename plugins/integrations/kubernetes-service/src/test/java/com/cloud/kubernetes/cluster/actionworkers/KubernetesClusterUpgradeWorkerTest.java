@@ -38,6 +38,7 @@ import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.Ip;
 import com.cloud.utils.ssh.SshHelper;
 import org.apache.cloudstack.resourcedetail.dao.FirewallRuleDetailsDao;
+import org.apache.logging.log4j.Level;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -47,6 +48,7 @@ import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.File;
 import java.io.IOException;
@@ -54,6 +56,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -465,5 +468,110 @@ public class KubernetesClusterUpgradeWorkerTest {
                     ArgumentMatchers.eq("sudo /opt/bin/autoscale-kube-cluster -i cluster-uuid -e -M 5 -m 1"),
                     ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt()), Mockito.times(2));
         }
+    }
+
+    private static final String VERSION_COMMAND = String.format(KubernetesClusterUtil.CLUSTER_NODE_VERSION_COMMAND, "node-1");
+    private static final String READY_COMMAND = String.format(KubernetesClusterUpgradeWorker.NODE_STATUS_COMMAND, "node-1");
+
+    private KubernetesClusterUpgradeWorker mockNodeAtVersion(String storedVersion) {
+        Mockito.when(kubernetesSupportedVersion.getSemanticVersion()).thenReturn("1.29.2");
+        KubernetesClusterVmMapVO vmMap = Mockito.mock(KubernetesClusterVmMapVO.class);
+        Mockito.when(vmMap.getNodeVersion()).thenReturn(storedVersion);
+        Mockito.when(kubernetesClusterVmMapDao.getClusterMapFromVmId(5L)).thenReturn(vmMap);
+        worker.publicIpAddress = "10.0.0.1";
+        worker.sshPort = 2222;
+        return Mockito.spy(worker);
+    }
+
+    private UserVm mockVm() {
+        UserVm vm = Mockito.mock(UserVm.class);
+        Mockito.when(vm.getId()).thenReturn(5L);
+        return vm;
+    }
+
+    @Test
+    public void testIsNodeUpgradedWhenRecordedAndReported() throws Exception {
+        KubernetesClusterUpgradeWorker spy = mockNodeAtVersion("v1.29.2");
+        Mockito.doReturn(new Pair<>(true, "v1.29.2\n")).when(spy).executeSshCommand("10.0.0.1", 2222, VERSION_COMMAND, 10000, 10000, 20000);
+        Mockito.doReturn(new Pair<>(true, "Ready\n")).when(spy).executeSshCommand("10.0.0.1", 2222, READY_COMMAND, 10000, 10000, 20000);
+        Assert.assertTrue(spy.isNodeUpgraded(mockVm(), "node-1"));
+    }
+
+    @Test
+    public void testIsNodeUpgradedWhenCordonedAfterUpgrade() throws Exception {
+        KubernetesClusterUpgradeWorker spy = mockNodeAtVersion("v1.29.2");
+        Mockito.doReturn(new Pair<>(true, "v1.29.2\n")).when(spy).executeSshCommand("10.0.0.1", 2222, VERSION_COMMAND, 10000, 10000, 20000);
+        Mockito.doReturn(new Pair<>(true, "Ready,SchedulingDisabled\n")).when(spy).executeSshCommand("10.0.0.1", 2222, READY_COMMAND, 10000, 10000, 20000);
+        Assert.assertTrue(spy.isNodeUpgraded(mockVm(), "node-1"));
+    }
+
+    @Test
+    public void testIsNodeUpgradedNotWhenNodeNotReady() throws Exception {
+        KubernetesClusterUpgradeWorker spy = mockNodeAtVersion("v1.29.2");
+        Mockito.doReturn(new Pair<>(true, "v1.29.2\n")).when(spy).executeSshCommand("10.0.0.1", 2222, VERSION_COMMAND, 10000, 10000, 20000);
+        Mockito.doReturn(new Pair<>(true, "NotReady")).when(spy).executeSshCommand("10.0.0.1", 2222, READY_COMMAND, 10000, 10000, 20000);
+        Assert.assertFalse(spy.isNodeUpgraded(mockVm(), "node-1"));
+    }
+
+    @Test
+    public void testIsNodeUpgradedNotTrustingRecordedVersionAlone() throws Exception {
+        KubernetesClusterUpgradeWorker spy = mockNodeAtVersion("v1.29.2");
+        Mockito.doReturn(new Pair<>(true, "v1.28.9")).when(spy).executeSshCommand("10.0.0.1", 2222, VERSION_COMMAND, 10000, 10000, 20000);
+        Assert.assertFalse(spy.isNodeUpgraded(mockVm(), "node-1"));
+    }
+
+    @Test
+    public void testIsNodeUpgradedWhenNodeUnreachable() throws Exception {
+        KubernetesClusterUpgradeWorker spy = mockNodeAtVersion("1.29.2");
+        Mockito.doThrow(new RuntimeException("connection refused")).when(spy).executeSshCommand("10.0.0.1", 2222, VERSION_COMMAND, 10000, 10000, 20000);
+        Assert.assertFalse(spy.isNodeUpgraded(mockVm(), "node-1"));
+    }
+
+    @Test
+    public void testIsNodeUpgradedWhenRecordedAtOldVersion() throws Exception {
+        KubernetesClusterUpgradeWorker spy = mockNodeAtVersion("v1.28.9");
+        Assert.assertFalse(spy.isNodeUpgraded(mockVm(), "node-1"));
+        Mockito.verify(spy, Mockito.never()).executeSshCommand(Mockito.anyString(), Mockito.anyInt(), Mockito.anyString(), Mockito.anyInt(), Mockito.anyInt(), Mockito.anyInt());
+    }
+
+    @Test
+    public void testIsNodeUpgradedComparesWholeVersion() throws Exception {
+        KubernetesClusterUpgradeWorker spy = mockNodeAtVersion("v1.29.20");
+        Assert.assertFalse(spy.isNodeUpgraded(mockVm(), "node-1"));
+    }
+
+    @Test
+    public void testUpgradeTimingOutAfterNodeUpgradeUncordonsNodeCordonedBefore() throws Exception {
+        Mockito.when(kubernetesSupportedVersion.getSemanticVersion()).thenReturn("1.29.2");
+        UserVm vm = mockVm();
+        Mockito.when(vm.getHostName()).thenReturn("node-1");
+        Mockito.when(vm.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
+        worker.publicIpAddress = "10.0.0.1";
+        worker.sshPort = 2222;
+        worker.clusterVMs = List.of(vm);
+        ReflectionTestUtils.setField(worker, "upgradeScriptFile", new File("upgrade-kubernetes.sh"));
+        KubernetesClusterUpgradeWorker spy = Mockito.spy(worker);
+        ReflectionTestUtils.setField(spy, "upgradeTimeoutTime", Long.MAX_VALUE);
+        Mockito.doReturn(false).when(spy).isNodeUpgraded(vm, "node-1");
+        Mockito.doReturn(true).when(spy).isNodeCordoned(vm);
+        Mockito.doReturn(new Pair<>(true, "")).when(spy).drainKubernetesClusterNode(Mockito.eq("10.0.0.1"), Mockito.eq(2222),
+                Mockito.eq(vm), Mockito.anyInt(), Mockito.anyLong(), Mockito.anyLong());
+        Mockito.doAnswer(invocation -> {
+            ReflectionTestUtils.setField(spy, "upgradeTimeoutTime", 0L);
+            return true;
+        }).when(spy).deployProvider();
+        Mockito.doReturn("cloud").when(spy).getControlNodeLoginUser();
+        Mockito.doReturn(true).when(spy).uncordonKubernetesClusterNode("10.0.0.1", 2222, vm);
+        Mockito.doThrow(new CloudRuntimeException("timed out")).when(spy).logTransitStateDetachIsoAndThrow(Mockito.eq(Level.ERROR),
+                Mockito.anyString(), Mockito.any(), Mockito.any(), Mockito.eq(KubernetesCluster.Event.OperationFailed), Mockito.any());
+
+        try (MockedStatic<SshHelper> ssh = Mockito.mockStatic(SshHelper.class)) {
+            ssh.when(() -> SshHelper.sshExecute(Mockito.anyString(), Mockito.anyInt(), Mockito.anyString(), Mockito.any(), Mockito.any(),
+                    Mockito.anyString(), Mockito.anyInt(), Mockito.anyInt(), Mockito.anyInt())).thenReturn(new Pair<>(true, ""));
+
+            Assert.assertThrows(CloudRuntimeException.class,
+                    () -> spy.upgradeKubernetesClusterNodes(Map.of(vm.getId(), new Pair<>("10.0.0.1", 2222))));
+        }
+        Mockito.verify(spy).uncordonKubernetesClusterNode("10.0.0.1", 2222, vm);
     }
 }
