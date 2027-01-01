@@ -36,6 +36,7 @@ import com.cloud.dc.VsphereStoragePolicyVO;
 import com.cloud.dc.dao.VsphereStoragePolicyDao;
 import com.cloud.offering.DiskOffering;
 import com.cloud.offering.ServiceOffering;
+import com.cloud.server.ManagementServer;
 import com.cloud.server.ResourceTag;
 import com.cloud.user.AccountManager;
 import com.cloud.utils.db.Filter;
@@ -168,19 +169,15 @@ public class DiskOfferingJoinDaoImpl extends GenericDaoBase<DiskOfferingJoinVO, 
         Filter searchFilter = new Filter(DiskOfferingJoinVO.class, "sortKey", SortKeyAscending.value());
         searchFilter.addOrderBy(DiskOfferingJoinVO.class, "id", true);
         // set detail batch query size
-        int DETAILS_BATCH_SIZE = 2000;
-        String batchCfg = configDao.getValue("detail.batch.query.size");
-        if (batchCfg != null) {
-            DETAILS_BATCH_SIZE = Integer.parseInt(batchCfg);
-        }
+        int detailsBatchSize = ManagementServer.DetailBatchQuerySize.value();
 
         List<DiskOfferingJoinVO> uvList = new ArrayList<>();
         // query details by batches
         int curr_index = 0;
-        if (offeringIds.length > DETAILS_BATCH_SIZE) {
-            while ((curr_index + DETAILS_BATCH_SIZE) <= offeringIds.length) {
-                Long[] ids = new Long[DETAILS_BATCH_SIZE];
-                for (int k = 0, j = curr_index; j < curr_index + DETAILS_BATCH_SIZE; j++, k++) {
+        if (offeringIds.length > detailsBatchSize) {
+            while ((curr_index + detailsBatchSize) <= offeringIds.length) {
+                Long[] ids = new Long[detailsBatchSize];
+                for (int k = 0, j = curr_index; j < curr_index + detailsBatchSize; j++, k++) {
                     ids[k] = offeringIds[j];
                 }
                 SearchCriteria<DiskOfferingJoinVO> sc = diskOfferingSearch.create();
@@ -189,7 +186,7 @@ public class DiskOfferingJoinDaoImpl extends GenericDaoBase<DiskOfferingJoinVO, 
                 if (accounts != null) {
                     uvList.addAll(accounts);
                 }
-                curr_index += DETAILS_BATCH_SIZE;
+                curr_index += detailsBatchSize;
             }
         }
         if (curr_index < offeringIds.length) {

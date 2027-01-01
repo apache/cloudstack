@@ -21,6 +21,7 @@ import java.util.Collections;
 import java.util.List;
 
 import javax.inject.Inject;
+import com.cloud.server.ManagementServer;
 
 import com.cloud.storage.clvm.ClvmPoolManager;
 import org.apache.cloudstack.annotation.AnnotationService;
@@ -371,19 +372,15 @@ public class VolumeJoinDaoImpl extends GenericDaoBaseWithTagInformation<VolumeJo
     @Override
     public List<VolumeJoinVO> searchByIds(Long... volIds) {
         // set detail batch query size
-        int DETAILS_BATCH_SIZE = 2000;
-        String batchCfg = _configDao.getValue("detail.batch.query.size");
-        if (batchCfg != null) {
-            DETAILS_BATCH_SIZE = Integer.parseInt(batchCfg);
-        }
+        int detailsBatchSize = ManagementServer.DetailBatchQuerySize.value();
         // query details by batches
         List<VolumeJoinVO> uvList = new ArrayList<VolumeJoinVO>();
         // query details by batches
         int curr_index = 0;
-        if (volIds.length > DETAILS_BATCH_SIZE) {
-            while ((curr_index + DETAILS_BATCH_SIZE) <= volIds.length) {
-                Long[] ids = new Long[DETAILS_BATCH_SIZE];
-                for (int k = 0, j = curr_index; j < curr_index + DETAILS_BATCH_SIZE; j++, k++) {
+        if (volIds.length > detailsBatchSize) {
+            while ((curr_index + detailsBatchSize) <= volIds.length) {
+                Long[] ids = new Long[detailsBatchSize];
+                for (int k = 0, j = curr_index; j < curr_index + detailsBatchSize; j++, k++) {
                     ids[k] = volIds[j];
                 }
                 SearchCriteria<VolumeJoinVO> sc = volSearch.create();
@@ -392,7 +389,7 @@ public class VolumeJoinDaoImpl extends GenericDaoBaseWithTagInformation<VolumeJo
                 if (vms != null) {
                     uvList.addAll(vms);
                 }
-                curr_index += DETAILS_BATCH_SIZE;
+                curr_index += detailsBatchSize;
             }
         }
         if (curr_index < volIds.length) {
