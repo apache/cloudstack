@@ -520,7 +520,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
     @Inject
     protected DataCenterLinkLocalIpAddressDao _linkLocalIpAllocDao;
 
-    private long _defaultPageSize = Long.parseLong(ManagementServer.DefaultPageSize.defaultValue());
+    private long defaultPageSize = Long.parseLong(ManagementServer.DefaultPageSize.defaultValue());
     private static final String DOMAIN_NAME_PATTERN = "^((?!-)[A-Za-z0-9-]{1,63}(?<!-)\\.)+[A-Za-z]{1,63}$";
     private Set<String> configValuesForValidation = new HashSet<>();
     private Set<String> configKeysAllowedOnlyForDefaultAdmin = new HashSet<>();
@@ -593,7 +593,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
 
     @Override
     public boolean configure(final String name, final Map<String, Object> params) throws ConfigurationException {
-        _defaultPageSize = ManagementServer.DefaultPageSize.value();
+        defaultPageSize = ManagementServer.DefaultPageSize.value();
 
         populateConfigValuesForValidationSet();
         weightBasedParametersForValidation();
@@ -9289,7 +9289,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
 
     @Override
     public Long getDefaultPageSize() {
-        return _defaultPageSize;
+        return defaultPageSize;
     }
 
     @Override
