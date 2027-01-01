@@ -1132,7 +1132,7 @@ public class ClvmStorageAdaptor extends LibvirtStorageAdaptor {
             String ddResult = ddZeroFill.execute(parser);
             String output = parser.getLines();
 
-            // dd ends with a non-zero exit when it fills the LV, which is the expected end of the wipe
+            // running out of space is the expected end of the wipe
             if (ddResult == null || (output != null && output.contains("No space left on device"))) {
                 logger.info("Successfully zero-filled CLVM volume {} using dd", volumeUuid);
                 return true;

@@ -92,6 +92,10 @@ public class KVMHostActivityChecker extends AdapterBase implements ActivityCheck
         }
     }
 
+    /**
+     * Only the host's own answer can make it healthy; asking neighbours and waiting for the CLVM lease
+     * would outlast the health check timeout.
+     */
     @Override
     public boolean isHealthy(Host r) {
         return isHostAgentUp(r);
@@ -102,7 +106,6 @@ public class KVMHostActivityChecker extends AdapterBase implements ActivityCheck
             throw new IllegalStateException(String.format("Calling KVM investigator for non KVM Host of type [%s].", host.getHypervisorType()));
         }
 
-        // only the host's own answer can make it Up; neighbours and the CLVM lease wait would outlast the health check timeout
         Status hostStatus = checkHostStatusWithSameHost(host);
 
         logger.debug("{} has the status [{}].", host.toString(), hostStatus);

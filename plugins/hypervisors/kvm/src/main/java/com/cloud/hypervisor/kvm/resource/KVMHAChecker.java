@@ -86,7 +86,7 @@ public class KVMHAChecker extends KVMHABase implements Callable<Boolean> {
             }
             anyPoolHasHeartBeat = anyPoolHasHeartBeat || poolHasHeartBeat;
         }
-        // no pool to vote (all unused CLVM pools) is unknown, not dead
+        // none of the pools holds the host's volumes: assume alive
         return !anyPoolChecked || anyPoolHasHeartBeat;
     }
 

@@ -323,7 +323,6 @@ public class ClvmPoolManager implements Configurable {
 
         String lvPath = getLvPath(pool, volumePath);
         Long dbHostId = getClvmLockHostId(volumeId, volumeUuid);
-        // Hosts that did not answer the lock-state query for this volume
         Set<Long> noAnswerHostIds = new HashSet<>();
 
         Boolean dbHostActive = queryDbHostLockState(dbHostId, lvPath, volumeUuid, noAnswerHostIds, lookup);
@@ -392,11 +391,10 @@ public class ClvmPoolManager implements Configurable {
             return null;
         }
 
-        // The DB host was already queried in the fast path
         List<Long> hostIdsToQuery = hosts.stream()
                 .filter(this::isUpKvmRoutingHost)
                 .map(HostVO::getId)
-                .filter(id -> !id.equals(dbHostId) && !lookup.isUnreachable(id))
+                .filter(id -> !id.equals(dbHostId) && !lookup.isUnreachable(id)) // DB host was queried in the fast path
                 .collect(Collectors.toList());
         Map<Long, Boolean> lockStates = queryHostsLockState(hostIdsToQuery, lvPath, volumeUuid, lookup);
 
@@ -942,10 +940,7 @@ public class ClvmPoolManager implements Configurable {
                 logger.debug("Volume {} has no active lock holder, will directly activate on destination", volumeUuid);
             }
 
-            // A live source refuses with "locked by other host": fail fast. Only wait for the destination's lockspace to start.
-            if (tryActivateExclusivelyOnHost(volumeId, volumeUuid, lvPath, destHostId, true,
-                    lookup, List.of(LOCK_START_IN_PROGRESS)) == null) {
-                logger.error("Failed to activate CLVM volume {} exclusively on dest host {}", volumeUuid, destHostId);
+            if (!activateOnDestination(volumeId, volumeUuid, lvPath, destHostId, lookup)) {
                 return false;
             }
 
@@ -958,6 +953,17 @@ public class ClvmPoolManager implements Configurable {
             logger.error("Exception during CLVM lock transfer for volume {}: {}", volumeUuid, e.getMessage(), e);
             return false;
         }
+    }
+
+    /** A live source refuses with "locked by other host": fail fast. Only wait for the destination's lockspace to start. */
+    private boolean activateOnDestination(Long volumeId, String volumeUuid, String lvPath, Long destHostId, LockLookup lookup)
+            throws AgentUnavailableException, OperationTimedoutException {
+        boolean activated = tryActivateExclusivelyOnHost(volumeId, volumeUuid, lvPath, destHostId, true,
+                lookup, List.of(LOCK_START_IN_PROGRESS)) != null;
+        if (!activated) {
+            logger.error("Failed to activate CLVM volume {} exclusively on dest host {}", volumeUuid, destHostId);
+        }
+        return activated;
     }
 
     @Override
