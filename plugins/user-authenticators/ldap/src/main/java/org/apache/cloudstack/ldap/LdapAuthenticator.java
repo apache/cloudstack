@@ -233,15 +233,8 @@ public class LdapAuthenticator extends AdapterBase implements UserAuthenticator 
     }
 
     /**
-     * The memberOf attribute of a user lists only the groups the user is a direct member of.
-     * For Microsoft AD with ldap.nested.groups.enable=true a user who belongs to a nested group
-     * is not a direct member of the mapped top-level group, so intersecting the mapped groups
-     * with the raw memberOf attribute would treat the user as unmapped and disable it at logon.
-     * Direct memberships take precedence: when one mapped group is nested in another, a direct
-     * member of the inner group must not be treated as mapped to more than one account.
-     * Without a direct match, verify each mapped group on the server side: the typed user lookup
-     * builds an LDAP_MATCHING_RULE_IN_CHAIN filter, which matches direct and nested members
-     * alike and compares distinguished names on the server.
+     * Returns the mapped groups the user belongs to. Direct memberships take precedence; nested memberships
+     * are only looked up, for Microsoft AD with nested groups enabled, if there is no direct match.
      */
     List<String> getEffectiveMappedGroups(String username, Long domainId, List<String> mappedGroups, List<String> memberships) throws NoLdapUserMatchingQueryException {
         final List<String> directGroups = new ArrayList<>(mappedGroups);
@@ -249,23 +242,29 @@ public class LdapAuthenticator extends AdapterBase implements UserAuthenticator 
         if (!isMicrosoftAdWithNestedGroups(domainId) || !directGroups.isEmpty()) {
             return directGroups;
         }
-        final List<String> effectiveGroups = new ArrayList<>();
+        final List<String> nestedGroups = new ArrayList<>();
         for (String mappedGroup : mappedGroups) {
-            try {
-                _ldapManager.getUser(username, LdapManager.LinkType.GROUP.toString(), mappedGroup, domainId);
-                effectiveGroups.add(mappedGroup);
-            } catch (NoLdapUserMatchingQueryException e) {
-                // surface LDAP connectivity problems (e.g. a read timeout) to the caller instead
-                // of silently treating them as "not a member of the mapped group"
-                if (e.getMessage() != null && e.getMessage().contains(LDAP_READ_TIMED_OUT_MESSAGE)) {
-                    throw e;
-                }
-                if (logger.isDebugEnabled()) {
-                    logger.debug("user '{}' is not a member of mapped group '{}'", username, mappedGroup);
-                }
+            if (isMemberOfGroup(username, mappedGroup, domainId)) {
+                nestedGroups.add(mappedGroup);
             }
         }
-        return effectiveGroups;
+        return nestedGroups;
+    }
+
+    /**
+     * @throws NoLdapUserMatchingQueryException if the LDAP server timed out, so that a timeout is not mistaken for a missing membership
+     */
+    private boolean isMemberOfGroup(String username, String group, Long domainId) throws NoLdapUserMatchingQueryException {
+        try {
+            _ldapManager.getUser(username, LdapManager.LinkType.GROUP.toString(), group, domainId);
+            return true;
+        } catch (NoLdapUserMatchingQueryException e) {
+            if (StringUtils.contains(e.getMessage(), LDAP_READ_TIMED_OUT_MESSAGE)) {
+                throw e;
+            }
+            logger.debug("user '{}' not found in mapped group '{}': {}", username, group, e.getMessage());
+            return false;
+        }
     }
 
     private boolean isMicrosoftAdWithNestedGroups(Long domainId) {

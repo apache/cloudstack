@@ -137,14 +137,15 @@ public class LdapAuthenticatorTest {
         assertNull(rc.second());
     }
 
+    /**
+     * The user is a direct member of subgroup only, which is not mapped but is nested in the mapped topGroup.
+     */
     @Test
-    public void testNestedGroupMemberIsMappedWhenServerResolvesChain() throws Exception {
+    public void testNestedGroupMemberIsMapped() throws Exception {
         String topGroup = "CN=topgroup,CN=Users,DC=example,DC=com";
         String otherGroup = "CN=othergroup,CN=Users,DC=example,DC=com";
         String subgroup = "CN=subgroup,CN=Users,DC=example,DC=com";
 
-        // the raw memberOf attribute lists only the direct group; the user reaches
-        // topGroup through subgroup
         List<String> memberships = new ArrayList<>();
         memberships.add(subgroup);
 
@@ -153,8 +154,6 @@ public class LdapAuthenticatorTest {
             when(ldapConfiguration.getLdapProvider(domainId)).thenReturn(LdapUserManager.Provider.MICROSOFTAD);
 
             LdapUser nestedUser = new LdapUser(username, "a@b", "b", "banner", principal, "", false, memberships);
-            // the typed lookup uses the AD matching rule and finds the user in topGroup,
-            // but not in otherGroup
             when(ldapManager.getUser(username, "GROUP", topGroup, domainId)).thenReturn(nestedUser);
             when(ldapManager.getUser(username, "GROUP", otherGroup, domainId))
                     .thenThrow(new NoLdapUserMatchingQueryException("not a member"));
@@ -170,12 +169,14 @@ public class LdapAuthenticatorTest {
         }
     }
 
+    /**
+     * Both groups are mapped and subgroup is nested in topGroup. The user is a direct member of subgroup.
+     */
     @Test
     public void testDirectMembershipTakesPrecedenceOverNestedMembership() throws Exception {
         String topGroup = "CN=topgroup,CN=Users,DC=example,DC=com";
         String subgroup = "CN=subgroup,CN=Users,DC=example,DC=com";
 
-        // both groups are mapped and subgroup is nested in topGroup; the user is a direct member of subgroup
         List<String> memberships = new ArrayList<>();
         memberships.add(subgroup);
         List<String> mappedGroups = new ArrayList<>();
@@ -210,19 +211,19 @@ public class LdapAuthenticatorTest {
     }
 
     @Test
-    public void testDirectMembershipIntersectionUnchangedForNonAd() throws Exception {
+    public void testNestedGroupsAreNotLookedUpForOpenLdap() throws Exception {
         when(ldapConfiguration.getLdapProvider(domainId)).thenReturn(LdapUserManager.Provider.OPENLDAP);
 
         List<String> memberships = new ArrayList<>();
-        memberships.add("g1");
+        memberships.add("g3");
         List<String> mappedGroups = new ArrayList<>();
         mappedGroups.add("g1");
         mappedGroups.add("g2");
 
         List<String> effective = ldapAuthenticator.getEffectiveMappedGroups(username, domainId, mappedGroups, memberships);
 
-        assertEquals(1, effective.size());
-        assertEquals("g1", effective.get(0));
+        assertTrue(effective.isEmpty());
         verify(ldapManager, never()).getUser(username, "GROUP", "g1", domainId);
+        verify(ldapManager, never()).getUser(username, "GROUP", "g2", domainId);
     }
 }

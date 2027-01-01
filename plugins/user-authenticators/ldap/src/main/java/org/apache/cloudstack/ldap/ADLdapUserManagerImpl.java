@@ -64,7 +64,7 @@ public class ADLdapUserManagerImpl extends OpenLdapUserManagerImpl implements Ld
 
         final StringBuilder memberOfFilter = new StringBuilder();
         String groupCnName =  LdapConfiguration.getCommonNameAttribute() + "=" +groupName + "," +  LdapConfiguration.getBaseDn(domainId);
-        memberOfFilter.append("(").append(getMemberOfAttribute(domainId)).append("=");
+        memberOfFilter.append("(").append(getMemberOfFilterKey(domainId)).append("=");
         memberOfFilter.append(groupCnName);
         memberOfFilter.append(")");
 
@@ -99,7 +99,7 @@ public class ADLdapUserManagerImpl extends OpenLdapUserManagerImpl implements Ld
         return isDisabledUser;
     }
 
-    protected String getMemberOfAttribute(final Long domainId) {
+    protected String getMemberOfFilterKey(final Long domainId) {
         String rc;
         if(LdapConfiguration.isNestedGroupsEnabled(domainId)) {
             rc = MICROSOFT_AD_NESTED_MEMBERS_FILTER;

@@ -63,11 +63,6 @@ public class OpenLdapUserManagerImpl implements LdapUserManager {
         final String firstname = LdapUtils.getAttributeValue(attributes, LdapConfiguration.getFirstnameAttribute(domainId));
         final String lastname = LdapUtils.getAttributeValue(attributes, LdapConfiguration.getLastnameAttribute(domainId));
         final String principal = result.getNameInNamespace();
-        // Read the group memberships under the configured attribute name (ldap.user.memberof.attribute),
-        // which is also what getReturnAttributes() asks the server for. Do not use getMemberOfAttribute()
-        // here: for Microsoft AD with nested groups enabled that returns the matching-rule filter
-        // "memberOf:1.2.840.113556.1.4.1941:", which is only valid inside a search filter and never
-        // matches an attribute in the search result, silently leaving memberships empty.
         final List<String> memberships = LdapUtils.getAttributeValues(attributes, LdapConfiguration.getUserMemberOfAttribute(domainId));
 
         String domain = principal.replace("cn=" + LdapUtils.getAttributeValue(attributes, LdapConfiguration.getCommonNameAttribute()) + ",", "");
@@ -89,7 +84,7 @@ public class OpenLdapUserManagerImpl implements LdapUserManager {
 
         final StringBuilder usernameFilter = getUsernameFilter(username, domainId);
 
-        String memberOfAttribute = getMemberOfAttribute(domainId);
+        String memberOfFilterKey = getMemberOfFilterKey(domainId);
         StringBuilder ldapGroupsFilter = new StringBuilder();
         if (restrictToLinkedGroups) {
             // this should get the trustmaps for this domain
@@ -97,7 +92,7 @@ public class OpenLdapUserManagerImpl implements LdapUserManager {
             if (CollectionUtils.isNotEmpty(ldapGroups)) {
                 ldapGroupsFilter.append("(|");
                 for (String ldapGroup : ldapGroups) {
-                    ldapGroupsFilter.append(getMemberOfGroupString(ldapGroup, memberOfAttribute));
+                    ldapGroupsFilter.append(getMemberOfGroupString(ldapGroup, memberOfFilterKey));
                 }
                 ldapGroupsFilter.append(')');
             }
@@ -106,7 +101,7 @@ public class OpenLdapUserManagerImpl implements LdapUserManager {
         String pricipleGroup = _ldapConfiguration.getSearchGroupPrinciple(domainId);
         final StringBuilder principleGroupFilter = new StringBuilder();
         if (null != pricipleGroup) {
-            principleGroupFilter.append(getMemberOfGroupString(pricipleGroup, memberOfAttribute));
+            principleGroupFilter.append(getMemberOfGroupString(pricipleGroup, memberOfFilterKey));
         }
 
         String returnString = "(&" +
@@ -149,12 +144,12 @@ public class OpenLdapUserManagerImpl implements LdapUserManager {
         return ldapGroups;
     }
 
-    private String getMemberOfGroupString(String group, String memberOfAttribute) {
+    private String getMemberOfGroupString(String group, String memberOfFilterKey) {
         final StringBuilder memberOfFilter = new StringBuilder();
         if (null != group) {
-            logger.debug("adding search filter for '{}', using '{}'", group, memberOfAttribute);
+            logger.debug("adding search filter for '{}', using '{}'", group, memberOfFilterKey);
             memberOfFilter.append("(")
-                    .append(memberOfAttribute)
+                    .append(memberOfFilterKey)
                     .append("=")
                     .append(group)
                     .append(")");
@@ -208,7 +203,7 @@ public class OpenLdapUserManagerImpl implements LdapUserManager {
 
         final StringBuilder memberOfFilter = new StringBuilder();
         if ("GROUP".equals(type)) {
-            memberOfFilter.append("(").append(getMemberOfAttribute(domainId)).append("=");
+            memberOfFilter.append("(").append(getMemberOfFilterKey(domainId)).append("=");
             memberOfFilter.append(name);
             memberOfFilter.append(")");
         }
@@ -222,7 +217,7 @@ public class OpenLdapUserManagerImpl implements LdapUserManager {
         return searchUser(basedn, searchQuery, context, domainId);
     }
 
-    protected String getMemberOfAttribute(final Long domainId) {
+    protected String getMemberOfFilterKey(final Long domainId) {
         return LdapConfiguration.getUserMemberOfAttribute(domainId);
     }
 

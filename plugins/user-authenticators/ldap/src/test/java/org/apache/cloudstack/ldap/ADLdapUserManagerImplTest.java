@@ -104,16 +104,11 @@ public class ADLdapUserManagerImplTest {
         }
     }
 
+    /**
+     * The nested groups matching rule is only valid in search filters, memberships must be read from the plain memberOf attribute.
+     */
     @Test
     public void testCreateUserReadsMemberOfAttributeWhenNestedGroupsEnabled() throws Exception {
-        // Regression test: with ldap.nested.groups.enable=true and ldap.provider=microsoftad,
-        // ADLdapUserManagerImpl.getMemberOfAttribute() returns the search-filter matching rule
-        // "memberOf:1.2.840.113556.1.4.1941:", which is only valid inside a search filter and
-        // never matches an attribute in the search result. createUser() must read the group
-        // memberships under the configured attribute name (ldap.user.memberof.attribute),
-        // otherwise LdapAuthenticator sees an empty membership list and disables every LDAP
-        // user with "user '<x>' is not mapped to an account in domain and will be removed",
-        // breaking logins even for users directly mapped to a group.
         lenient().when(adLdapUserManager._ldapConfiguration.getUserObject(anyLong())).thenReturn("user");
         lenient().when(adLdapUserManager._ldapConfiguration.getUsernameAttribute(anyLong())).thenReturn("sAMAccountName");
         lenient().when(adLdapUserManager._ldapConfiguration.getEmailAttribute(anyLong())).thenReturn("mail");
