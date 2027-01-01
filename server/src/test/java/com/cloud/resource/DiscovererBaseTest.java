@@ -20,9 +20,11 @@ import static org.junit.Assert.assertEquals;
 
 import java.lang.reflect.Field;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.apache.cloudstack.framework.config.ConfigKey;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mockito;
@@ -35,8 +37,11 @@ import com.cloud.storage.secondary.SecondaryStorageVmManager;
 
 public class DiscovererBaseTest {
 
+    private static final List<String> CONFIG_KEY_STATE_FIELDS = List.of("_defaultValue", "_value");
+
     private DiscovererBase discoverer;
     private HostVO host;
+    private final Map<ConfigKey<?>, Map<String, Object>> savedConfigKeyState = new HashMap<>();
 
     @Before
     public void setUp() {
@@ -50,10 +55,38 @@ public class DiscovererBaseTest {
         Mockito.when(host.getPrivateIpAddress()).thenReturn("10.0.0.5");
     }
 
-    private void overrideDefaultConfigValue(ConfigKey configKey, String value) throws NoSuchFieldException, IllegalAccessException {
-        Field f = ConfigKey.class.getDeclaredField("_defaultValue");
+    /**
+     * Puts back the default and cached value of every ConfigKey the test overrode, as the keys are static and shared by later tests.
+     */
+    @After
+    public void tearDown() throws NoSuchFieldException, IllegalAccessException {
+        for (Map.Entry<ConfigKey<?>, Map<String, Object>> saved : savedConfigKeyState.entrySet()) {
+            for (Map.Entry<String, Object> field : saved.getValue().entrySet()) {
+                configKeyField(field.getKey()).set(saved.getKey(), field.getValue());
+            }
+        }
+        savedConfigKeyState.clear();
+    }
+
+    private static Field configKeyField(String name) throws NoSuchFieldException {
+        Field f = ConfigKey.class.getDeclaredField(name);
         f.setAccessible(true);
-        f.set(configKey, value);
+        return f;
+    }
+
+    /**
+     * Sets the default value of a ConfigKey and clears its cached value, after saving both for {@link #tearDown()}.
+     */
+    private void overrideDefaultConfigValue(ConfigKey<?> configKey, String value) throws NoSuchFieldException, IllegalAccessException {
+        if (!savedConfigKeyState.containsKey(configKey)) {
+            Map<String, Object> state = new HashMap<>();
+            for (String name : CONFIG_KEY_STATE_FIELDS) {
+                state.put(name, configKeyField(name).get(configKey));
+            }
+            savedConfigKeyState.put(configKey, state);
+        }
+        configKeyField("_defaultValue").set(configKey, value);
+        configKeyField("_value").set(configKey, null);
     }
 
     @SuppressWarnings("unchecked")
