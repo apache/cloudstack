@@ -739,7 +739,9 @@ public class InstanceBootGroupReadinessRuleManagerImplTest {
         UserVmVO vm56538 = mockVm(vmId, state, HypervisorType.KVM);
         when(userVmDao.findById(vmId)).thenReturn(vm56538);
         when(instanceBootGroupReadinessRuleDao.listEnabledByItem(BOOT_GROUP_ID, MemberType.VirtualMachine, vmId)).thenReturn(Collections.emptyList());
-        when(instanceGroupVMMapDao.listByInstanceId(vmId)).thenReturn(Collections.emptyList());
+        // Only consulted by callers that resolve a VM's inherited rules via a live membership lookup
+        // (no pinned InstanceGroup id in hand); a caller using the pinned path never reaches it.
+        Mockito.lenient().when(instanceGroupVMMapDao.listByInstanceId(vmId)).thenReturn(Collections.emptyList());
     }
 
     @Test
@@ -751,7 +753,7 @@ public class InstanceBootGroupReadinessRuleManagerImplTest {
         stubNoRuleVm(VM_ID, VirtualMachine.State.Running);
         stubNoRuleVm(VM_ID_2, VirtualMachine.State.Running);
 
-        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet());
+        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet(), null);
         assertEquals(Status.Ready, status);
     }
 
@@ -764,7 +766,7 @@ public class InstanceBootGroupReadinessRuleManagerImplTest {
         stubNoRuleVm(VM_ID, VirtualMachine.State.Running);
         stubNoRuleVm(VM_ID_2, VirtualMachine.State.Starting);
 
-        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet());
+        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet(), null);
         assertEquals(Status.NotReady, status);
     }
 
@@ -778,7 +780,7 @@ public class InstanceBootGroupReadinessRuleManagerImplTest {
         stubNoRuleVm(VM_ID_2, VirtualMachine.State.Starting);
 
         Set<Long> permanentlyFailed = new HashSet<>(Collections.singletonList(VM_ID_2));
-        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, permanentlyFailed);
+        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, permanentlyFailed, null);
         assertEquals(Status.Error, status);
     }
 
@@ -797,7 +799,7 @@ public class InstanceBootGroupReadinessRuleManagerImplTest {
         stubNoRuleVm(VM_ID, VirtualMachine.State.Running);
         stubNoRuleVm(VM_ID_2, VirtualMachine.State.Stopped); // NotReady, but must not affect result since quorum-governed
 
-        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet());
+        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet(), null);
 
         assertEquals(Status.Ready, status);
         verify(instanceBootGroupReadinessCheckResultDao).upsert(eq(RULE_ID), eq(0L), eq(Status.Ready), any(), any(Date.class));
@@ -822,7 +824,7 @@ public class InstanceBootGroupReadinessRuleManagerImplTest {
         when(instanceBootGroupReadinessCheckResultDao.findByRuleAndVm(RULE_ID, VM_ID)).thenReturn(ready);
         when(instanceBootGroupReadinessCheckResultDao.findByRuleAndVm(RULE_ID, VM_ID_2)).thenReturn(notReady);
 
-        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet());
+        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet(), null);
 
         assertEquals(Status.Ready, status);
         verify(instanceBootGroupReadinessCheckResultDao).upsert(eq(RULE_ID), eq(0L), eq(Status.NotReady), any(), any(Date.class));
@@ -845,7 +847,7 @@ public class InstanceBootGroupReadinessRuleManagerImplTest {
         when(instanceBootGroupReadinessCheckResultDao.findByRuleAndVm(RULE_ID, VM_ID)).thenReturn(cached1);
         when(instanceBootGroupReadinessCheckResultDao.findByRuleAndVm(RULE_ID, VM_ID_2)).thenReturn(cached2);
 
-        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet());
+        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet(), null);
 
         assertEquals(Status.Ready, status);
         verify(instanceBootGroupReadinessCheckResultDao).upsert(eq(RULE_ID), eq(0L), eq(Status.Ready), eq("2 of 2 member(s) ready via Ping"), any(Date.class));
@@ -857,7 +859,7 @@ public class InstanceBootGroupReadinessRuleManagerImplTest {
         when(instanceBootGroupReadinessRuleDao.listEnabledByItem(BOOT_GROUP_ID, MemberType.InstanceGroup, GROUP_ID)).thenReturn(Collections.singletonList(pingRule));
         when(instanceGroupVMMapDao.listByGroupId(GROUP_ID)).thenReturn(Collections.emptyList());
 
-        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet());
+        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet(), null);
 
         assertEquals(Status.NotReady, status);
         verify(instanceBootGroupReadinessCheckResultDao).upsert(eq(RULE_ID), eq(0L), eq(Status.NotReady), eq("Instance group has no members"), any(Date.class));
@@ -874,7 +876,7 @@ public class InstanceBootGroupReadinessRuleManagerImplTest {
         InstanceBootGroupReadinessCheckResultVO cached = new InstanceBootGroupReadinessCheckResultVO(RULE_ID, VM_ID, Status.Error, "unreachable", new Date());
         when(instanceBootGroupReadinessCheckResultDao.findByRuleAndVm(RULE_ID, VM_ID)).thenReturn(cached);
 
-        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet());
+        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet(), null);
         assertEquals(Status.Error, status);
     }
 
@@ -884,7 +886,7 @@ public class InstanceBootGroupReadinessRuleManagerImplTest {
         when(instanceBootGroupReadinessRuleDao.listEnabledByItem(BOOT_GROUP_ID, MemberType.InstanceGroup, GROUP_ID)).thenReturn(Collections.singletonList(scriptRule));
         when(instanceGroupVMMapDao.listByGroupId(GROUP_ID)).thenReturn(Collections.emptyList());
 
-        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet());
+        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet(), null);
 
         assertEquals(Status.Error, status);
         verify(instanceBootGroupReadinessCheckResultDao).upsert(eq(RULE_ID), eq(0L), eq(Status.Error),
@@ -900,7 +902,7 @@ public class InstanceBootGroupReadinessRuleManagerImplTest {
         when(instanceBootGroupReadinessRuleDao.listEnabledByItem(BOOT_GROUP_ID, MemberType.InstanceGroup, GROUP_ID)).thenReturn(Collections.singletonList(quorumRule));
         when(instanceBootGroupReadinessRuleDetailsDao.getDetails(RULE_ID)).thenReturn(details);
         when(instanceGroupVMMapDao.listByGroupId(GROUP_ID)).thenReturn(members);
-        return manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, permanentlyFailed);
+        return manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, permanentlyFailed, null);
     }
 
     private Map<String, String> thresholdDetails(String type, String value) {
@@ -977,5 +979,90 @@ public class InstanceBootGroupReadinessRuleManagerImplTest {
         assertEquals(Status.Error, status);
         verify(instanceBootGroupReadinessCheckResultDao).upsert(eq(RULE_ID), eq(0L), eq(Status.Error),
                 eq("Invalid threshold configuration: COUNT=abc"), any(Date.class));
+    }
+
+    // ==================================================================
+    // Quorum recomputes against live group membership, not a snapshot
+    // ==================================================================
+
+    /**
+     * Baseline: with the full 4-member group counted, 1 ready member does not meet a 100% COUNT
+     * threshold. This passes today — it establishes the correct starting point for the next test.
+     */
+    @Test
+    public void testEvaluateInstanceQuorumFullMembershipCountedCorrectly() {
+        List<InstanceGroupVMMapVO> members = new ArrayList<>();
+        for (long i = 0; i < 4; i++) {
+            members.add(new InstanceGroupVMMapVO(GROUP_ID, VM_ID + i));
+            stubNoRuleVm(VM_ID + i, i < 1 ? VirtualMachine.State.Running : VirtualMachine.State.Stopped);
+        }
+        Status status = evaluateQuorum(thresholdDetails("PERCENTAGE", "100"), members, Collections.emptySet());
+        assertEquals(Status.NotReady, status);
+    }
+
+    /**
+     * {@code evaluateInstanceGroupReadiness}/{@code evaluateInstanceQuorum} accept a frozen
+     * membership snapshot (captured by the caller when a boot-group tier started waiting) instead
+     * of always re-querying {@code instanceGroupVMMapDao.listByGroupId} live. This proves the fix:
+     * given the same snapshot across two polls, the verdict stays consistent even though live group
+     * membership has since shrunk to one member — and the live DAO is never even consulted.
+     */
+    @Test
+    public void testEvaluateInstanceQuorumStaysConsistentWhenGivenAMembershipSnapshot() {
+        InstanceBootGroupReadinessRuleVO quorumRule = ruleVO(RULE_ID, BOOT_GROUP_ID, MemberType.InstanceGroup, GROUP_ID, RuleType.MemberQuorum, true);
+        when(instanceBootGroupReadinessRuleDao.listEnabledByItem(BOOT_GROUP_ID, MemberType.InstanceGroup, GROUP_ID))
+                .thenReturn(Collections.singletonList(quorumRule));
+        when(instanceBootGroupReadinessRuleDetailsDao.getDetails(RULE_ID)).thenReturn(thresholdDetails("PERCENTAGE", "100"));
+
+        List<InstanceGroupVMMapVO> fourMembers = new ArrayList<>();
+        for (long i = 0; i < 4; i++) {
+            fourMembers.add(new InstanceGroupVMMapVO(GROUP_ID, VM_ID + i));
+            stubNoRuleVm(VM_ID + i, i < 1 ? VirtualMachine.State.Running : VirtualMachine.State.Stopped);
+        }
+        Set<Long> membershipSnapshot = Set.of(VM_ID, VM_ID + 1, VM_ID + 2, VM_ID + 3);
+
+        // Simulates live membership having shrunk to the one Ready member between two polls — if the
+        // snapshot were ignored and this were ever consulted, the second poll would wrongly flip to Ready.
+        Mockito.lenient().when(instanceGroupVMMapDao.listByGroupId(GROUP_ID)).thenReturn(Collections.singletonList(fourMembers.get(0)));
+
+        Status first = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet(), membershipSnapshot);
+        assertEquals("first poll: all 4 snapshotted members counted, only 1 ready -> correctly NotReady", Status.NotReady, first);
+
+        Status second = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet(), membershipSnapshot);
+        assertEquals("second poll: the frozen snapshot is unaffected by live membership having since shrunk", Status.NotReady, second);
+
+        verify(instanceGroupVMMapDao, never()).listByGroupId(GROUP_ID);
+    }
+
+    /**
+     * A member VM's inherited (PortCheck) rule must keep gating MemberQuorum even after the VM is
+     * moved out of its InstanceGroup mid-evaluation — {@code evaluateInstanceGroupReadiness} already
+     * knows which InstanceGroup it's evaluating, so quorum must resolve each member's inherited
+     * rules against that pinned group instead of re-deriving it from the VM's live
+     * {@code instanceGroupVMMapDao} membership, which the move has just emptied out.
+     */
+    @Test
+    public void testEvaluateInstanceGroupReadinessPinsInheritedRulesToTheGroupBeingEvaluated() {
+        long portCheckRuleId = RULE_ID + 1;
+        InstanceBootGroupReadinessRuleVO quorumRule = ruleVO(RULE_ID, BOOT_GROUP_ID, MemberType.InstanceGroup, GROUP_ID, RuleType.MemberQuorum, true);
+        InstanceBootGroupReadinessRuleVO portCheckRule = ruleVO(portCheckRuleId, BOOT_GROUP_ID, MemberType.InstanceGroup, GROUP_ID, RuleType.PortCheck, true);
+        when(instanceBootGroupReadinessRuleDao.listEnabledByItem(BOOT_GROUP_ID, MemberType.InstanceGroup, GROUP_ID))
+                .thenReturn(Arrays.asList(quorumRule, portCheckRule));
+        when(instanceBootGroupReadinessRuleDetailsDao.getDetails(RULE_ID)).thenReturn(thresholdDetails("COUNT", "1"));
+        stubGroupDirectMember(GROUP_ID);
+
+        stubNoRuleVm(VM_ID, VirtualMachine.State.Running);
+        // The VM has since left the InstanceGroup live, but a correctly pinned fix never consults
+        // that live lookup -- the cached PortCheck result below is what must still be counted.
+        when(instanceBootGroupReadinessCheckResultDao.findByRuleAndVm(portCheckRuleId, VM_ID))
+                .thenReturn(new InstanceBootGroupReadinessCheckResultVO(portCheckRuleId, VM_ID, Status.NotReady, "port closed", new Date()));
+
+        List<InstanceGroupVMMapVO> members = Collections.singletonList(new InstanceGroupVMMapVO(GROUP_ID, VM_ID));
+        when(instanceGroupVMMapDao.listByGroupId(GROUP_ID)).thenReturn(members);
+
+        Status status = manager.evaluateInstanceGroupReadiness(BOOT_GROUP_ID, GROUP_ID, Collections.emptySet(), null);
+
+        assertEquals("quorum must still see the member as NotReady via its pinned inherited rule, not Ready via live (now-empty) membership",
+                Status.NotReady, status);
     }
 }

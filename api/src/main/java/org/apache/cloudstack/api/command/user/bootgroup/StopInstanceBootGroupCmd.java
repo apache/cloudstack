@@ -17,9 +17,13 @@
 
 package org.apache.cloudstack.api.command.user.bootgroup;
 
+import java.util.List;
+
 import javax.inject.Inject;
 
 import org.apache.cloudstack.acl.RoleType;
+import org.apache.cloudstack.acl.SecurityChecker.AccessType;
+import org.apache.cloudstack.api.ACL;
 import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.ApiConstants;
@@ -29,11 +33,12 @@ import org.apache.cloudstack.api.Parameter;
 import org.apache.cloudstack.api.ServerApiException;
 import org.apache.cloudstack.api.command.user.UserCmd;
 import org.apache.cloudstack.api.response.InstanceBootGroupResponse;
-import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.vm.bootgroup.InstanceBootGroup;
 import org.apache.cloudstack.vm.bootgroup.InstanceBootGroupService;
 
 import com.cloud.event.EventTypes;
+import com.cloud.user.Account;
+import com.cloud.utils.Pair;
 
 @APICommand(name = "stopInstanceBootGroup",
         description = "Stops all Instances in an Instance Boot Group in reverse order (highest boot order first). Continues through all tiers even if some Instances fail to stop",
@@ -48,6 +53,7 @@ public class StopInstanceBootGroupCmd extends BaseAsyncCmd implements UserCmd {
     @Inject
     InstanceBootGroupService instanceBootGroupService;
 
+    @ACL(accessType = AccessType.OperateEntry)
     @Parameter(name = ApiConstants.ID, type = CommandType.UUID, entityType = InstanceBootGroupResponse.class, required = true, description = "The ID of the Instance Boot Group")
     private Long id;
 
@@ -65,7 +71,11 @@ public class StopInstanceBootGroupCmd extends BaseAsyncCmd implements UserCmd {
 
     @Override
     public long getEntityOwnerId() {
-        return CallContext.current().getCallingAccount().getId();
+        InstanceBootGroup group = instanceBootGroupService.findInstanceBootGroup(getId());
+        if (group != null) {
+            return group.getAccountId();
+        }
+        return Account.ACCOUNT_ID_SYSTEM;
     }
 
     @Override
@@ -89,12 +99,22 @@ public class StopInstanceBootGroupCmd extends BaseAsyncCmd implements UserCmd {
     }
 
     @Override
+    public String getSyncObjType() {
+        return BaseAsyncCmd.instanceBootGroupSyncObject;
+    }
+
+    @Override
+    public Long getSyncObjId() {
+        return getId();
+    }
+
+    @Override
     public void execute() {
-        InstanceBootGroup result = instanceBootGroupService.stopInstanceBootGroup(this);
-        if (result == null) {
+        Pair<InstanceBootGroup, List<String>> result = instanceBootGroupService.stopInstanceBootGroup(this);
+        if (result == null || result.first() == null) {
             throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, "Failed to stop instance boot group");
         }
-        InstanceBootGroupResponse response = instanceBootGroupService.createInstanceBootGroupResponse(result.getId());
+        InstanceBootGroupResponse response = instanceBootGroupService.createInstanceBootGroupResponse(result.first().getId(), result.second());
         response.setResponseName(getCommandName());
         setResponseObject(response);
     }
