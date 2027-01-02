@@ -19,8 +19,8 @@ package com.cloud.consoleproxy;
 import com.cloud.utils.net.NetUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.eclipse.jetty.websocket.api.Session;
-import org.eclipse.jetty.websocket.api.WebSocketException;
-import org.eclipse.jetty.websocket.api.extensions.Frame;
+import org.eclipse.jetty.websocket.api.exceptions.WebSocketException;
+import org.eclipse.jetty.websocket.api.Frame;
 
 import java.awt.Image;
 import java.io.IOException;
@@ -86,6 +86,19 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
         return true;
     }
 
+    private void sendBytes(ByteBuffer buffer) throws IOException {
+        final org.eclipse.jetty.websocket.api.Callback.Completable callback = new org.eclipse.jetty.websocket.api.Callback.Completable();
+        session.sendBinary(buffer, callback);
+        try {
+            callback.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException(e);
+        } catch (java.util.concurrent.ExecutionException e) {
+            throw new IOException(e.getCause());
+        }
+    }
+
     public void sendClientFrame(Frame f) throws IOException {
         byte[] data = new byte[f.getPayloadLength()];
         f.getPayload().get(data);
@@ -144,7 +157,7 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
                             if (bufferHasData && (bytesRead == 0 || buffer.remaining() <= flushThreshold)) {
                                 buffer.flip();
                                 logger.trace("Flushing buffer with [{}] bytes for client [{}]", buffer.remaining(), clientId);
-                                session.getRemote().sendBytes(buffer);
+                                sendBytes(buffer);
                                 buffer.compact();
                             }
                         } else {
@@ -192,7 +205,7 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
     private boolean sendReadBytesToNoVNC(ByteBuffer buffer) {
         try {
             // Buffer is already prepared for reading by flip()
-            session.getRemote().sendBytes(buffer);
+            sendBytes(buffer);
         } catch (WebSocketException | IOException e) {
             logger.error("VNC server connection exception.", e);
             return false;
@@ -221,10 +234,10 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
         if (!client.isVncOverNioSocket()) {
             logger.debug("Authenticating client [{}] [IP: {}] to VNC server.", clientId, clientSourceIp);
             String ver = client.handshake();
-            session.getRemote().sendBytes(ByteBuffer.wrap(ver.getBytes(), 0, ver.length()));
+            sendBytes(ByteBuffer.wrap(ver.getBytes(), 0, ver.length()));
 
             byte[] b = client.authenticateTunnel(getClientHostPassword());
-            session.getRemote().sendBytes(ByteBuffer.wrap(b, 0, 4));
+            sendBytes(ByteBuffer.wrap(b, 0, 4));
         } else {
             logger.debug("Authenticating client [{}] [IP: {}] to VNC server through NIO Socket.", clientId, clientSourceIp);
             authenticateVNCServerThroughNioSocket();
@@ -300,7 +313,7 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
      */
     private void sendMessageToVNCClient(byte[] arr, int length) {
         try {
-            session.getRemote().sendBytes(ByteBuffer.wrap(arr, 0, length));
+            sendBytes(ByteBuffer.wrap(arr, 0, length));
         } catch (IOException e) {
             logger.error("Error sending a message to the noVNC client", e);
         }
@@ -385,7 +398,7 @@ public class ConsoleProxyNoVncClient implements ConsoleProxyClient {
             if (session != null && session.isOpen()) {
                 session.disconnect();
             }
-        } catch (IOException e) {
+        } catch (Exception e) {
             logger.warn("Failed to disconnect WebSocket session for client [{}].", clientId, e);
         } finally {
             ConsoleProxy.removeViewer(this);

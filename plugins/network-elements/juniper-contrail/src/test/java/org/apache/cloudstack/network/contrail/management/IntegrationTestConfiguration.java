@@ -19,7 +19,7 @@ package org.apache.cloudstack.network.contrail.management;
 
 import java.io.IOException;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 import org.apache.cloudstack.framework.config.dao.ConfigurationGroupDaoImpl;
 import org.apache.cloudstack.framework.config.dao.ConfigurationSubGroupDaoImpl;

@@ -29,14 +29,14 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-import javax.inject.Inject;
-import javax.servlet.ServletConfig;
-import javax.servlet.ServletException;
-import javax.servlet.http.Cookie;
-import javax.servlet.http.HttpServlet;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
-import javax.servlet.http.HttpSession;
+import jakarta.inject.Inject;
+import jakarta.servlet.ServletConfig;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.Cookie;
+import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpSession;
 
 import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.ApiConstants;
@@ -717,13 +717,16 @@ public class ApiServlet extends HttpServlet {
     }
     //This method will try to get login IP of user even if servlet is behind reverseProxy or loadBalancer
     public static InetAddress getClientAddress(final HttpServletRequest request) throws UnknownHostException {
-        final String remote = request.getRemoteAddr();
+        return getClientAddress(request.getRemoteAddr(), request::getHeader);
+    }
+
+    public static InetAddress getClientAddress(final String remote, final java.util.function.Function<String, String> headerLookup) throws UnknownHostException {
         if (doUseForwardHeaders()) {
             final InetAddress remoteAddr = InetAddress.getByName(remote);
             if (NetUtils.isIpInCidrList(remoteAddr, proxyNets())) {
                 for (String header : getClientAddressHeaders()) {
                     header = header.trim();
-                    final String ip = getCorrectIPAddress(request.getHeader(header));
+                    final String ip = getCorrectIPAddress(headerLookup.apply(header));
                     if (StringUtils.isNotBlank(ip)) {
                         LOGGER.debug("found ip {} in header {}", ip, header);
                         return InetAddress.getByName(ip);

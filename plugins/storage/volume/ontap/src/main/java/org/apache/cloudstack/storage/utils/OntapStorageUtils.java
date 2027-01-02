@@ -32,7 +32,6 @@ import org.apache.cloudstack.storage.service.StorageStrategy;
 import org.apache.cloudstack.storage.service.model.ProtocolType;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.springframework.util.Base64Utils;
 
 import com.cloud.alert.AlertManager;
 import com.cloud.exception.InvalidParameterValueException;
@@ -51,7 +50,7 @@ public class OntapStorageUtils {
      * @return
      */
     public static String generateAuthHeader (String username, String password) {
-        byte[] encodedBytes = Base64Utils.encode((username + AUTH_HEADER_COLON + password).getBytes(StandardCharsets.UTF_8));
+        byte[] encodedBytes = java.util.Base64.getEncoder().encode((username + AUTH_HEADER_COLON + password).getBytes(StandardCharsets.UTF_8));
         return BASIC + StringUtils.SPACE + new String(encodedBytes);
     }
 

@@ -17,7 +17,7 @@
 
 package org.apache.cloudstack.network.contrail.api.command;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.ApiCommandResourceType;

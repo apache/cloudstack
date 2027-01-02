@@ -31,7 +31,7 @@ import java.util.Set;
 import java.util.Timer;
 import java.util.TimerTask;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 import javax.naming.ConfigurationException;
 
 import org.apache.cloudstack.network.contrail.model.FloatingIpModel;

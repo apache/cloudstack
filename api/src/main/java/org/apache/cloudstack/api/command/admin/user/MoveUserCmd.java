@@ -16,7 +16,7 @@
 // under the License.
 package org.apache.cloudstack.api.command.admin.user;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 import com.cloud.exception.ResourceAllocationException;
 import org.apache.cloudstack.acl.RoleType;

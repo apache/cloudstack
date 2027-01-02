@@ -18,7 +18,7 @@ package com.cloud.network.guru;
 
 import java.util.List;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 import com.cloud.dc.DataCenter;
 import com.cloud.deploy.DeployDestination;

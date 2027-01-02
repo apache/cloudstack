@@ -21,27 +21,22 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
-import javax.servlet.ServletException;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import org.eclipse.jetty.server.Request;
 import org.eclipse.jetty.websocket.api.Session;
 import org.eclipse.jetty.websocket.api.annotations.OnWebSocketClose;
-import org.eclipse.jetty.websocket.api.annotations.OnWebSocketConnect;
+import org.eclipse.jetty.websocket.api.annotations.OnWebSocketOpen;
 import org.eclipse.jetty.websocket.api.annotations.OnWebSocketError;
 import org.eclipse.jetty.websocket.api.annotations.OnWebSocketFrame;
 import org.eclipse.jetty.websocket.api.annotations.WebSocket;
-import org.eclipse.jetty.websocket.api.extensions.Frame;
-import org.eclipse.jetty.websocket.api.extensions.Frame.Type;
-import org.eclipse.jetty.websocket.server.WebSocketHandler;
-import org.eclipse.jetty.websocket.servlet.WebSocketServletFactory;
+import org.eclipse.jetty.websocket.api.Callback;
+import org.eclipse.jetty.websocket.api.Frame;
+import org.eclipse.jetty.websocket.api.Frame.Type;
 
-@WebSocket
-public class ConsoleProxyNoVNCHandler extends WebSocketHandler {
+@WebSocket(autoDemand = true)
+public class ConsoleProxyNoVNCHandler {
 
     private static final Logger logger = LogManager.getLogger(ConsoleProxyNoVNCHandler.class);
 
@@ -53,31 +48,7 @@ public class ConsoleProxyNoVNCHandler extends WebSocketHandler {
         super();
     }
 
-    @Override
-    public void configure(WebSocketServletFactory webSocketServletFactory) {
-        webSocketServletFactory.register(ConsoleProxyNoVNCHandler.class);
-    }
-
-    @Override
-    public void handle(String target, Request baseRequest, HttpServletRequest request, HttpServletResponse response)
-            throws IOException, ServletException {
-
-        if (this.getWebSocketFactory().isUpgradeRequest(request, response)) {
-            response.addHeader("Sec-WebSocket-Protocol", "binary");
-            if (this.getWebSocketFactory().acceptWebSocket(request, response)) {
-                baseRequest.setHandled(true);
-                return;
-            }
-
-            if (response.isCommitted()) {
-                return;
-            }
-        }
-
-        super.handle(target, baseRequest, request, response);
-    }
-
-    @OnWebSocketConnect
+    @OnWebSocketOpen
     public void onConnect(final Session session) throws IOException, InterruptedException {
         String queries = session.getUpgradeRequest().getQueryString();
         Map<String, String> queryMap = ConsoleProxyHttpHandlerHelper.getQueryMap(queries);
@@ -98,7 +69,7 @@ public class ConsoleProxyNoVNCHandler extends WebSocketHandler {
         String sourceIP = queryMap.get("sourceIP");
         String websocketUrl = queryMap.get("websocketUrl");
         String sessionUuid = queryMap.get("sessionUuid");
-        String clientIp = session.getRemoteAddress().getAddress().getHostAddress();
+        String clientIp = ((java.net.InetSocketAddress) session.getRemoteSocketAddress()).getAddress().getHostAddress();
         boolean sessionRequiresNewViewer = Boolean.parseBoolean(queryMap.get("sessionRequiresNewViewer"));
 
         if (tag == null) {
@@ -132,7 +103,7 @@ public class ConsoleProxyNoVNCHandler extends WebSocketHandler {
 
         try {
             if (ConsoleProxy.sessionTimeoutMillis > 0) {
-                session.setIdleTimeout(ConsoleProxy.sessionTimeoutMillis);
+                session.setIdleTimeout(java.time.Duration.ofMillis(ConsoleProxy.sessionTimeoutMillis));
                 logger.debug("Set noVNC WebSocket idle timeout to {} ms for session UUID {}.",
                         ConsoleProxy.sessionTimeoutMillis, sessionUuid);
             } else {
@@ -198,7 +169,7 @@ public class ConsoleProxyNoVNCHandler extends WebSocketHandler {
 
     private String getRemoteAddressSafely(Session session) {
         try {
-            return session.getRemoteAddress().getAddress().getHostAddress();
+            return ((java.net.InetSocketAddress) session.getRemoteSocketAddress()).getAddress().getHostAddress();
         } catch (Exception e) {
             logger.debug("Failed to get remote address from WebSocket session", e);
             return "unknown";
@@ -206,33 +177,33 @@ public class ConsoleProxyNoVNCHandler extends WebSocketHandler {
     }
 
     @OnWebSocketFrame
-    public void onFrame(Frame f) throws IOException {
+    public void onFrame(Frame f, Callback callback) {
         if (viewer == null) {
             logger.warn("Ignoring WebSocket frame because viewer is not initialized yet.");
+            callback.succeed();
             return;
         }
 
-        if (f.getType() == Type.TEXT) {
-            ByteBuffer payload = f.getPayload().slice();
-            byte[] data = new byte[payload.remaining()];
-            payload.get(data);
+        try {
+            if (f.getType() == Type.TEXT) {
+                ByteBuffer payload = f.getPayload().slice();
+                byte[] data = new byte[payload.remaining()];
+                payload.get(data);
 
-            String message = new String(data, StandardCharsets.UTF_8);
-            if (ACTIVITY_SIGNAL.equals(message)) {
-                viewer.updateFrontEndActivityTime();
-            } else {
-                logger.debug("Ignoring unexpected text WebSocket frame.");
+                String message = new String(data, StandardCharsets.UTF_8);
+                if (ACTIVITY_SIGNAL.equals(message)) {
+                    viewer.updateFrontEndActivityTime();
+                } else {
+                    logger.debug("Ignoring unexpected text WebSocket frame.");
+                }
+            } else if (f.getType() == Type.BINARY) {
+                logger.trace("Sending client [ID: {}] frame of {} bytes.", viewer.getClientId(), f.getPayloadLength());
+                viewer.sendClientFrame(f);
             }
-            return;
+            callback.succeed();
+        } catch (Exception e) {
+            callback.fail(e);
         }
-
-        if (f.getType() != Type.BINARY) {
-            return;
-        }
-
-        logger.trace("Sending client [ID: {}] frame of {} bytes.",
-                viewer.getClientId(), f.getPayloadLength());
-        viewer.sendClientFrame(f);
     }
 
     @OnWebSocketError

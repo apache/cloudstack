@@ -37,17 +37,22 @@ import org.eclipse.jetty.server.SecureRequestCustomizer;
 import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
 import org.eclipse.jetty.server.SslConnectionFactory;
-import org.eclipse.jetty.server.handler.ContextHandler;
-import org.eclipse.jetty.server.handler.HandlerCollection;
-import org.eclipse.jetty.server.handler.MovedContextHandler;
-import org.eclipse.jetty.server.handler.RequestLogHandler;
+import org.eclipse.jetty.ee11.servlet.ServletContextHandler;
+import org.eclipse.jetty.ee11.servlet.SessionHandler;
+import org.eclipse.jetty.http.HttpHeader;
+import org.eclipse.jetty.http.HttpURI;
+import org.eclipse.jetty.http.HttpStatus;
+import org.eclipse.jetty.server.Handler;
+import org.eclipse.jetty.server.Request;
+import org.eclipse.jetty.server.Response;
 import org.eclipse.jetty.server.handler.gzip.GzipHandler;
-import org.eclipse.jetty.server.session.SessionHandler;
+import org.eclipse.jetty.util.Callback;
+import org.eclipse.jetty.util.compression.DeflaterPool;
 import org.eclipse.jetty.util.ssl.KeyStoreScanner;
 import org.eclipse.jetty.util.ssl.SslContextFactory;
 import org.eclipse.jetty.util.thread.QueuedThreadPool;
 import org.eclipse.jetty.util.thread.ScheduledExecutorScheduler;
-import org.eclipse.jetty.webapp.WebAppContext;
+import org.eclipse.jetty.ee11.webapp.WebAppContext;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
 
@@ -190,13 +195,14 @@ public class ServerDaemon implements Daemon {
         createHttpConnector(httpConfig);
 
         // Setup handlers
-        Pair<SessionHandler,HandlerCollection> pair = createHandlers();
+        Pair<SessionHandler,Handler> pair = createHandlers();
         server.setHandler(pair.second());
 
         // Extra config options
         server.setStopAtShutdown(true);
-        server.setAttribute(ContextHandler.MAX_FORM_CONTENT_SIZE_KEY, maxFormContentSize);
-        server.setAttribute(ContextHandler.MAX_FORM_KEYS_KEY, maxFormKeys);
+        server.setAttribute(ServletContextHandler.MAX_FORM_CONTENT_SIZE_KEY, maxFormContentSize);
+        server.setAttribute(ServletContextHandler.MAX_FORM_KEYS_KEY, maxFormKeys);
+        server.setRequestLog(createRequestLog());
 
         // HTTPS Connector
         createHttpsConnector(httpConfig);
@@ -235,7 +241,7 @@ public class ServerDaemon implements Daemon {
         // Configure SSL
         if (httpsEnable && StringUtils.isNotEmpty(keystoreFile) && new File(keystoreFile).exists()) {
             // SSL Context
-            final SslContextFactory sslContextFactory = new SslContextFactory.Server();
+            final SslContextFactory.Server sslContextFactory = new SslContextFactory.Server();
 
             // Define keystore path and passwords
             sslContextFactory.setKeyStorePath(keystoreFile);
@@ -244,7 +250,8 @@ public class ServerDaemon implements Daemon {
 
             // HTTPS config
             final HttpConfiguration httpsConfig = new HttpConfiguration(httpConfig);
-            httpsConfig.addCustomizer(new SecureRequestCustomizer());
+            // do not reject requests whose host name is not in the certificate.
+            httpsConfig.addCustomizer(new SecureRequestCustomizer(false));
 
             // HTTPS Connector
             final ServerConnector sslConnector = new ServerConnector(server,
@@ -264,7 +271,7 @@ public class ServerDaemon implements Daemon {
         }
     }
 
-    private Pair<SessionHandler,HandlerCollection> createHandlers() {
+    private Pair<SessionHandler,Handler> createHandlers() {
         final WebAppContext webApp = new WebAppContext();
         webApp.setContextPath(contextPath);
         webApp.setInitParameter("org.eclipse.jetty.servlet.Default.dirAllowed", "false");
@@ -275,7 +282,7 @@ public class ServerDaemon implements Daemon {
         final GzipHandler gzipHandler = new GzipHandler();
         gzipHandler.addIncludedMimeTypes("text/html", "text/xml", "text/css", "text/plain", "text/javascript", "application/javascript", "application/json", "application/xml");
         gzipHandler.setIncludedMethods("GET", "POST");
-        gzipHandler.setCompressionLevel(9);
+        gzipHandler.setDeflaterPool(new DeflaterPool(-1, 9, true));
         gzipHandler.setHandler(webApp);
 
         if (StringUtils.isEmpty(webAppLocation)) {
@@ -284,18 +291,34 @@ public class ServerDaemon implements Daemon {
             webApp.setWar(webAppLocation);
         }
 
-        // Request log handler
-        final RequestLogHandler log = new RequestLogHandler();
-        log.setRequestLog(createRequestLog());
-
-        // Redirect root context handler_war
-        MovedContextHandler rootRedirect = new MovedContextHandler();
-        rootRedirect.setContextPath("/");
-        rootRedirect.setNewContextURL(contextPath);
-        rootRedirect.setPermanent(true);
+        final Handler rootRedirect = createRootRedirectHandler(contextPath);
 
         // Put rootRedirect at the end!
-        return new Pair<>(webApp.getSessionHandler(), new HandlerCollection(log, gzipHandler, rootRedirect));
+        return new Pair<>(webApp.getSessionHandler(), new Handler.Sequence(gzipHandler, rootRedirect));
+    }
+
+    /**
+     * Creates a handler redirecting the requests of the root context to the webapp context path,
+     * keeping the path and the query of the request.
+     */
+    private static Handler createRootRedirectHandler(final String contextPath) {
+        return new Handler.Abstract() {
+            @Override
+            public boolean handle(Request request, Response response, Callback callback) {
+                final HttpURI uri = request.getHttpURI();
+                final StringBuilder location = new StringBuilder(contextPath);
+                if (uri.getPath() != null) {
+                    location.append(uri.getPath());
+                }
+                if (uri.getQuery() != null) {
+                    location.append('?').append(uri.getQuery());
+                }
+                response.setStatus(HttpStatus.MOVED_PERMANENTLY_301);
+                response.getHeaders().put(HttpHeader.LOCATION, location.toString());
+                callback.succeeded();
+                return true;
+            }
+        };
     }
 
     private RequestLog createRequestLog() {
@@ -308,7 +331,6 @@ public class ServerDaemon implements Daemon {
         log.setFilename(logPath.getPath());
         log.setAppend(true);
         log.setLogTimeZone("GMT");
-        log.setLogLatency(true);
         return log;
     }
 

@@ -20,7 +20,7 @@ package com.cloud.hypervisor.ovm3.resources;
 import java.nio.charset.Charset;
 import java.util.Map;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 import javax.naming.ConfigurationException;
 
 import org.apache.cloudstack.storage.command.AttachCommand;

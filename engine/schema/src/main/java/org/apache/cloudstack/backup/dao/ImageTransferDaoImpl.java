@@ -20,7 +20,7 @@ package org.apache.cloudstack.backup.dao;
 import java.util.Collections;
 import java.util.List;
 
-import javax.annotation.PostConstruct;
+import jakarta.annotation.PostConstruct;
 
 import org.apache.cloudstack.backup.ImageTransfer;
 import org.apache.cloudstack.backup.ImageTransferVO;

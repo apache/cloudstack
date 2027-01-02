@@ -29,7 +29,7 @@ import org.apache.cloudstack.api.response.ExtractResponse;
 import org.apache.cloudstack.backup.Backup;
 import org.apache.cloudstack.backup.InternalBackupService;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 @APICommand(name = "downloadValidationScreenshot", description = "Download validation screenshot of given backup.",
         responseObject = ExtractResponse.class, since = "4.23.0", requestHasSensitiveInfo = false,

@@ -32,6 +32,7 @@ import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
 import org.eclipse.jetty.server.SslConnectionFactory;
 import org.eclipse.jetty.util.ssl.SslContextFactory;
+import org.eclipse.jetty.websocket.server.WebSocketUpgradeHandler;
 
 public class ConsoleProxyNoVNCServer {
 
@@ -53,10 +54,17 @@ public class ConsoleProxyNoVNCServer {
         return Integer.parseInt(portStr);
     }
 
+    private WebSocketUpgradeHandler createHandler() {
+        return WebSocketUpgradeHandler.from(server, container ->
+                container.addMapping("/*", (request, response, callback) -> {
+                    response.setAcceptedSubProtocol("binary");
+                    return new ConsoleProxyNoVNCHandler();
+                }));
+    }
+
     public ConsoleProxyNoVNCServer() {
         this.server = new Server();
-        ConsoleProxyNoVNCHandler handler = new ConsoleProxyNoVNCHandler();
-        this.server.setHandler(handler);
+        this.server.setHandler(createHandler());
 
         final HttpConfiguration httpConfig = new HttpConfiguration();
         httpConfig.setSendServerVersion(false);
@@ -68,8 +76,7 @@ public class ConsoleProxyNoVNCServer {
 
     public ConsoleProxyNoVNCServer(byte[] ksBits, String ksPassword) {
         this.server = new Server();
-        ConsoleProxyNoVNCHandler handler = new ConsoleProxyNoVNCHandler();
-        this.server.setHandler(handler);
+        this.server.setHandler(createHandler());
 
         try {
             final HttpConfiguration httpConfig = new HttpConfiguration();
@@ -78,7 +85,7 @@ public class ConsoleProxyNoVNCServer {
             httpConfig.setSendServerVersion(false);
 
             final HttpConfiguration httpsConfig = new HttpConfiguration(httpConfig);
-            httpsConfig.addCustomizer(new SecureRequestCustomizer());
+            httpsConfig.addCustomizer(new SecureRequestCustomizer(false));
 
             final SslContextFactory.Server sslContextFactory = new SslContextFactory.Server();
             char[] passphrase = ksPassword != null ? ksPassword.toCharArray() : null;

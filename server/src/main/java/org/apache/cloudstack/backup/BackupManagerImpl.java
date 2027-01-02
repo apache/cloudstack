@@ -40,7 +40,7 @@ import com.cloud.storage.VolumeApiService;
 import com.cloud.utils.exception.BackupProviderException;
 import com.cloud.utils.fsm.NoTransitionException;
 import com.cloud.vm.VirtualMachineManager;
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 import javax.naming.ConfigurationException;
 
 import com.cloud.vm.VmDiskInfo;

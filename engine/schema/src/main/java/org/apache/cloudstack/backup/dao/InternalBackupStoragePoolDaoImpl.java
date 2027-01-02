@@ -21,7 +21,7 @@ import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
 import org.apache.cloudstack.backup.InternalBackupStoragePoolVO;
 
-import javax.annotation.PostConstruct;
+import jakarta.annotation.PostConstruct;
 import java.util.List;
 
 public class InternalBackupStoragePoolDaoImpl extends GenericDaoBase<InternalBackupStoragePoolVO, Long> implements InternalBackupStoragePoolDao {

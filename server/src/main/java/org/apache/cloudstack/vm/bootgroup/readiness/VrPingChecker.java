@@ -20,7 +20,7 @@ package org.apache.cloudstack.vm.bootgroup.readiness;
 import java.util.List;
 import java.util.Map;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.commons.lang3.StringUtils;

@@ -26,7 +26,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 import javax.ws.rs.core.HttpHeaders;
 
 import org.apache.cloudstack.auth.UserOAuth2Authenticator;

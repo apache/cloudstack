@@ -28,7 +28,6 @@ import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509ExtendedTrustManager;
-import java.io.IOException;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.ByteBuffer;
@@ -121,8 +120,12 @@ public class WebSocketReverseProxy extends WebSocketClient {
     @Override
     public void onMessage(ByteBuffer bytes) {
         try {
-            this.remoteSession.getRemote().sendBytes(bytes);
-        } catch (IOException e) {
+            final org.eclipse.jetty.websocket.api.Callback.Completable callback = new org.eclipse.jetty.websocket.api.Callback.Completable();
+            this.remoteSession.sendBinary(bytes, callback);
+            callback.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
             logger.error("Error proxing msg from websocket to client side: " + e.getLocalizedMessage());
             e.printStackTrace();
         }

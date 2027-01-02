@@ -28,7 +28,7 @@ import org.apache.cloudstack.api.response.ResourceScheduleResponse;
 import org.apache.cloudstack.schedule.ResourceScheduleManager;
 import org.apache.commons.lang3.EnumUtils;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 import java.util.List;
 
 @APICommand(name = "listResourceSchedule", description = "List Resource Schedules", responseObject = ResourceScheduleResponse.class,

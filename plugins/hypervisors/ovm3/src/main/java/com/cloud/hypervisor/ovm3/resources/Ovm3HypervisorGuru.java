@@ -17,7 +17,7 @@
 
 package com.cloud.hypervisor.ovm3.resources;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 import org.apache.cloudstack.storage.command.StorageSubSystemCommand;
 

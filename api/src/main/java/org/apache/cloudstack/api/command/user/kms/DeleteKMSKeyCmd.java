@@ -36,7 +36,7 @@ import org.apache.cloudstack.framework.kms.KMSException;
 import org.apache.cloudstack.kms.KMSKey;
 import org.apache.cloudstack.kms.KMSManager;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 @APICommand(name = "deleteKMSKey",
             description = "Deletes a KMS key (only if not in use)",

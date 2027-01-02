@@ -19,7 +19,7 @@ package org.apache.cloudstack.vm.bootgroup;
 
 import java.util.List;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 import org.apache.commons.collections.CollectionUtils;
 import org.springframework.stereotype.Component;

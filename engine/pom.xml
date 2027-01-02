@@ -49,7 +49,6 @@
         <module>components-api</module>
         <module>orchestration</module>
         <module>schema</module>
-        <module>service</module>
         <module>storage</module>
         <module>storage/cache</module>
         <module>storage/configdrive</module>

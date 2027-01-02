@@ -38,7 +38,7 @@ import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.framework.kms.KMSException;
 import org.apache.cloudstack.kms.KMSManager;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 @APICommand(name = "createKMSKey",
             description = "Creates a new KMS key (Key Encryption Key) for encryption",

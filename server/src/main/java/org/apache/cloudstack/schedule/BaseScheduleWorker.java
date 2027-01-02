@@ -41,8 +41,8 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang.time.DateUtils;
 import org.springframework.scheduling.support.CronExpression;
 
-import javax.inject.Inject;
-import javax.persistence.EntityExistsException;
+import jakarta.inject.Inject;
+import jakarta.persistence.EntityExistsException;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Calendar;

@@ -25,7 +25,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.locks.ReentrantLock;
 
-import javax.inject.Inject;
+import jakarta.inject.Inject;
 
 import net.juniper.contrail.api.ApiConnector;
 import net.juniper.contrail.api.ApiObjectBase;
