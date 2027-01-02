@@ -79,8 +79,9 @@ public interface UserPasswordResetManager {
     ConfigKey<String> UserPasswordResetDomainURL = new ConfigKey<>(ConfigKey.CATEGORY_ADVANCED,
             String.class, "user.password.reset.mail.domain.url", null,
             "Domain URL (along with scheme - http:// or https:// and port as applicable) for reset password links sent to the user via email. " +
-                    "If this is not set, CloudStack would determine the domain url based on the first management server from 'host' setting " +
-                    "and http scheme based on the https.enabled flag from server.properties file in the management server.", true,
+                    "If the host used in the user's request matches the common name of a GUI theme, that host (and port) is used instead of this setting. " +
+                    "When there is no such match, this URL is used. If this is not set either, CloudStack uses the first management server from the 'host' setting, " +
+                    "with the port and the scheme based on the https.enabled flag in server.properties.", true,
             ConfigKey.Scope.Global);
 
     void setResetTokenAndSend(UserAccount userAccount);
