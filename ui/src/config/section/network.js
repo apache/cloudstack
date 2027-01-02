@@ -415,7 +415,7 @@ export default {
           icon: 'edit-outlined',
           label: 'label.edit',
           dataView: true,
-          args: ['name'],
+          args: ['name', 'description'],
           show: (record) => { return record.name !== 'default' }
         },
         {

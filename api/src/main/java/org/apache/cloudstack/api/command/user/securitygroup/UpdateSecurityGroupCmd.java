@@ -48,6 +48,9 @@ public class UpdateSecurityGroupCmd extends BaseCustomIdCmd {
     @Parameter(name = ApiConstants.NAME, type = CommandType.STRING, description = "The new name of the security group.")
     private String name;
 
+    @Parameter(name = ApiConstants.DESCRIPTION, type = CommandType.STRING, description = "The new description of the security group.")
+    private String description;
+
     /////////////////////////////////////////////////////
     /////////////////// Accessors ///////////////////////
     /////////////////////////////////////////////////////
@@ -58,6 +61,10 @@ public class UpdateSecurityGroupCmd extends BaseCustomIdCmd {
 
     public String getName() {
         return name;
+    }
+
+    public String getDescription() {
+        return description;
     }
 
     /////////////////////////////////////////////////////
