@@ -104,6 +104,8 @@ class TestVmSnapshot(cloudstackTestCase):
             assert False, "get_template() failed to return template\
                     with description %s" % cls.services["ostype"]
 
+        cls.root_disk_size = int(math.ceil(template.size / (1024 ** 3)))
+
         cls.template = template
         cls.root_disk_size = int(math.ceil(template.size / (1024 ** 3)))
 

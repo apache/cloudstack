@@ -88,6 +88,7 @@ class TestData():
     diskOfferingMedium = "diskOfferingMedium"
     diskOfferingLarge = "diskOfferingLarge"
     diskOfferingCustom = "diskOfferingCustom"
+    diskOfferingCustomAdditionalZone = "diskOfferingCustomAdditionalZone"
     domainId = "domainId"
     hypervisor = "hypervisor"
     login = "login"
@@ -374,6 +375,13 @@ class TestData():
                 TestData.tags: sp_template_1,
                 "storagetype": "shared"
             },
+            TestData.diskOfferingCustomAdditionalZone: {
+                "name": "Test-Custom-Zone-B",
+                "displaytext": "Custom Disk Offering",
+                "custom": True,
+                "hypervisorsnapshotreserve": 200,
+                "storagetype": "shared"
+            },
             TestData.volume_1: {
                 TestData.diskName: "test-volume-1",
             },
@@ -581,10 +589,12 @@ class StorPoolHelper():
 
         apiclient.authorizeSecurityGroupIngress(cmd)
 
+        # A new command, so the TCP rule's port range doesn't carry over to the ICMP one
+        cmd = authorizeSecurityGroupIngress.authorizeSecurityGroupIngressCmd()
         cmd.protocol = 'ICMP'
-        cmd.icmptype = "-1"
-        cmd.icmpcode = "-1"
-        # Authorize to only account not CIDR
+        cmd.icmptype = -1
+        cmd.icmpcode = -1
+        cmd.cidrlist = '0.0.0.0/0'
         cmd.securitygroupid = id
         cmd.account = account
         cmd.domainid = domainid
@@ -940,11 +950,11 @@ class StorPoolHelper():
             ostypes = apiclient.listOsTypes(sub_cmd)
 
             if not isinstance(ostypes, list):
-                cls.fail("Unable to find Ostype id with desc: %s" %
+                raise Exception("Unable to find Ostype id with desc: %s" %
                          services["ostype"])
             cmd.ostypeid = ostypes[0].id
         else:
-            cls.fail("Unable to find Ostype is required for creating template")
+            raise Exception("Unable to find Ostype is required for creating template")
 
         cmd.isfeatured = True
         cmd.ispublic = True
@@ -954,8 +964,8 @@ class StorPoolHelper():
         cmd.zoneid = zone_id
         apiclient.createTemplate(cmd)
         templates = Template.list(apiclient, name=name, templatefilter="self")
-        if not isinstance(templates, list) and len(templates) < 0:
-            cls.fail("Unable to find created template with name %s" % name)
+        if not isinstance(templates, list) or len(templates) == 0:
+            raise Exception("Unable to find created template with name %s" % name)
         template = Template(templates[0].__dict__)
         return template
 
@@ -963,16 +973,18 @@ class StorPoolHelper():
     def verify_snapshot_copies(cls, userapiclient, snapshot_id, zone_ids):
         snapshot_entries = Snapshot.list(userapiclient, id=snapshot_id, showunique=False)
         if not isinstance(snapshot_entries, list):
-            cls.fail("Unable to list snapshot for multiple zones")
+            raise Exception("Unable to list snapshot for multiple zones")
         snapshots = set()
         new_list = []
         for obj in snapshot_entries:
             if obj.zoneid not in snapshots:
                 new_list.append(obj)
                 snapshots.add(obj.zoneid)
-
+        logging.debug("new list %s" % new_list)
+        logging.debug("zone IDs %s" % zone_ids)
+        logging.debug("snapshot entries %s" % snapshot_entries)
         if len(new_list) != len(zone_ids):
-            cls.fail("Undesired list snapshot size for multiple zones")
+            raise Exception("Undesired list snapshot size for multiple zones")
         for zone_id in zone_ids:
             zone_found = False
             for entry in new_list:
@@ -980,4 +992,4 @@ class StorPoolHelper():
                     zone_found = True
                     break
             if zone_found == False:
-                cls.fail("Unable to find snapshot entry for the zone ID: %s" % zone_id)
+                raise Exception("Unable to find snapshot entry for the zone ID: %s" % zone_id)

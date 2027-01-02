@@ -17,6 +17,7 @@
 
 # Import Local Modules
 import pprint
+import math
 import random
 import subprocess
 import time
@@ -179,6 +180,12 @@ class TestMigrateVolumeToAnotherPool(cloudstackTestCase):
             account = "system"
         )
 
+        if template == FAILED:
+            assert False, "get_template() failed to return template\
+                    with description %s" % cls.services["ostype"]
+
+        cls.root_disk_size = int(math.ceil(template.size / (1024 ** 3)))
+
         cls.nfs_storage_pool = nfs_storage_pool[0]
         if cls.nfs_storage_pool.state == "Maintenance":
             cls.nfs_storage_pool = StoragePool.cancelMaintenance(cls.apiclient, cls.nfs_storage_pool.id)
@@ -209,7 +216,7 @@ class TestMigrateVolumeToAnotherPool(cloudstackTestCase):
             domainid=cls.account.domainid,
             serviceofferingid=nfs_service_offering.id,
             hypervisor=cls.hypervisor,
-            rootdisksize=10
+            rootdisksize=cls.root_disk_size
             )
         cls.vm2 = VirtualMachine.create(cls.apiclient,
             {"name":"StorPool-%s" % uuid.uuid4() },
@@ -220,7 +227,7 @@ class TestMigrateVolumeToAnotherPool(cloudstackTestCase):
             domainid=cls.account.domainid,
             serviceofferingid=nfs_service_offering.id,
             hypervisor= cls.hypervisor,
-            rootdisksize=10
+            rootdisksize=cls.root_disk_size
             )
         cls.vm3 = VirtualMachine.create(cls.apiclient,
             {"name":"StorPool-%s" % uuid.uuid4() },
@@ -231,7 +238,7 @@ class TestMigrateVolumeToAnotherPool(cloudstackTestCase):
             domainid=cls.account.domainid,
             serviceofferingid=nfs_service_offering.id,
             hypervisor= cls.hypervisor,
-            rootdisksize=10
+            rootdisksize=cls.root_disk_size
             )
         cls.vm4 = VirtualMachine.create(cls.apiclient,
             {"name":"StorPool-%s" % uuid.uuid4() },
@@ -242,7 +249,7 @@ class TestMigrateVolumeToAnotherPool(cloudstackTestCase):
             domainid=cls.account.domainid,
             serviceofferingid=ceph_service_offering.id,
             hypervisor= cls.hypervisor,
-            rootdisksize=10
+            rootdisksize=cls.root_disk_size
             )
         cls.vm5 = VirtualMachine.create(cls.apiclient,
             {"name":"StorPool-%s" % uuid.uuid4() },
@@ -253,16 +260,12 @@ class TestMigrateVolumeToAnotherPool(cloudstackTestCase):
             domainid=cls.account.domainid,
             serviceofferingid=ceph_service_offering.id,
             hypervisor= cls.hypervisor,
-            rootdisksize=10
+            rootdisksize=cls.root_disk_size
             )
         cls.storage_pool = StoragePool.update(cls.apiclient,
                                               id=cls.storage_pool.id,
                                               tags = ["ssd, nfs"])
 
-
-        if template == FAILED:
-            assert False, "get_template() failed to return template\
-                    with description %s" % cls.services["ostype"]
 
         cls.services["domainid"] = cls.domain.id
         cls.services["small"]["zoneid"] = cls.zone.id
