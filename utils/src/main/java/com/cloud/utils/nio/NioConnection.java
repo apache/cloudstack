@@ -271,16 +271,19 @@ public abstract class NioConnection implements Callable<Boolean> {
                     sslEngine.setUseClientMode(false);
                     sslEngine.setEnabledProtocols(SSLUtils.getSupportedProtocols(sslEngine.getEnabledProtocols()));
                     sslEngine.beginHandshake();
-                    if (!Link.doHandshake(socketChannel, sslEngine, getSslHandshakeTimeout())) {
+                    final Link link = new Link(socketAddress, nioConnection);
+                    if (!Link.doHandshake(socketChannel, sslEngine, getSslHandshakeTimeout(), link)) {
                         throw new IOException("SSL handshake timed out with " + socketAddress);
                     }
-                    logger.trace("SSL: Handshake done");
-                    final Link link = new Link(socketAddress, nioConnection);
-                    link.setSSLEngine(sslEngine);
-                    link.setKey(socketChannel.register(key.selector(), SelectionKey.OP_READ, link));
+                    logger.trace("SSL: Handshake done with {} protocol: {}, cipher suite: {}",
+                            socketAddress, sslEngine.getSession().getProtocol(),
+                            sslEngine.getSession().getCipherSuite());
+                    final SelectionKey linkKey = socketChannel.register(key.selector(), SelectionKey.OP_READ, link);
+                    link.setKey(linkKey);
                     final Task task = _factory.create(Task.Type.CONNECT, link, null);
                     registerLink(socketAddress, link);
                     _executor.submit(task);
+                    readPendingData(link, linkKey);
                 } catch (final GeneralSecurityException | IOException e) {
                     _factory.unregisterNewConnection(socketAddress);
                     logger.trace("Connection closed with {} due to failure: {}", socket.getRemoteSocketAddress(), e.getMessage());
@@ -321,17 +324,14 @@ public abstract class NioConnection implements Callable<Boolean> {
         try {
             final SocketChannel socketChannel = (SocketChannel)key.channel();
             logger.trace("Reading from: {}", socketChannel.socket().toString());
-            final byte[] data = link.read(socketChannel);
-            if (data == null) {
-                logger.trace("Packet is incomplete. Waiting for more.");
-                return;
-            }
-            final Task task = _factory.create(Task.Type.DATA, link, data);
-
-            try {
-                _executor.submit(task);
-            } catch (final Exception e) {
-                logger.warn("Exception occurred when submitting the task", e);
+            byte[] data;
+            while ((data = link.read(socketChannel)) != null) {
+                final Task task = _factory.create(Task.Type.DATA, link, data);
+                try {
+                    _executor.submit(task);
+                } catch (final Exception e) {
+                    logger.warn("Exception occurred when submitting the task", e);
+                }
             }
         } catch (final Exception e) {
             logDebug(e, key, 1);
@@ -414,6 +414,16 @@ public abstract class NioConnection implements Callable<Boolean> {
                     } finally {
                         final Link link = (Link)todo.att;
                         link.terminated();
+                    }
+                }
+                break;
+            case ChangeRequest.READ:
+                key = (SelectionKey)todo.key;
+                if (key != null && key.isValid()) {
+                    try {
+                        read(key);
+                    } catch (final IOException e) {
+                        logDebug(e, key, 4);
                     }
                 }
                 break;
@@ -542,6 +552,19 @@ public abstract class NioConnection implements Callable<Boolean> {
         _selector.wakeup();
     }
 
+    /**
+     * Schedules a read on the selector thread for bytes the handshake already took off the socket.
+     */
+    protected void readPendingData(final Link link, final SelectionKey key) {
+        if (!link.hasPendingNetData()) {
+            return;
+        }
+        synchronized (this) {
+            _todos.add(new ChangeRequest(key, ChangeRequest.READ, 0, null));
+        }
+        _selector.wakeup();
+    }
+
     public void change(final int ops, final SelectionKey key, final Object att) {
         final ChangeRequest todo = new ChangeRequest(key, ChangeRequest.CHANGEOPS, ops, att);
         synchronized (this) {
@@ -580,6 +603,7 @@ public abstract class NioConnection implements Callable<Boolean> {
         public static final int REGISTER = 1;
         public static final int CHANGEOPS = 2;
         public static final int CLOSE = 3;
+        public static final int READ = 4;
 
         public Object key;
         public int type;
