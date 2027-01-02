@@ -59,6 +59,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.apache.cloudstack.utils.bytescale.ByteScaleUtils;
 
 public class KVMGuru extends HypervisorGuruBase implements HypervisorGuru {
@@ -375,7 +376,14 @@ public class KVMGuru extends HypervisorGuruBase implements HypervisorGuru {
             }
            // the networks of the (possibly expunged) VM may not be available, so always keep the config drive device id free
            Set<Long> reservedDeviceIds = volumeApiService.getReservedDeviceIds(vm, true);
+           Set<String> currentVolumeUuids = backupProvider.restoresIntoCurrentVolumes() ?
+                   _volumeDao.findByInstance(vm.getId()).stream().map(VolumeVO::getUuid).collect(Collectors.toSet()) : Set.of();
            for (Backup.VolumeInfo VMVolToRestore : vm.getBackupVolumeList()) {
+               if (!currentVolumeUuids.isEmpty() && !currentVolumeUuids.contains(VMVolToRestore.getUuid())) {
+                   logger.debug("Not attaching backed up volume [{}] to VM [{}]: it is no longer attached to it, and the backup was restored into the VM's current volumes.",
+                           VMVolToRestore.getUuid(), vmInternalName);
+                   continue;
+               }
                VolumeVO volume = _volumeDao.findByUuidIncludingRemoved(VMVolToRestore.getUuid());
                volume.setState(Volume.State.Ready);
                _volumeDao.update(volume.getId(), volume);

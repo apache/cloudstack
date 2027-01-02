@@ -1797,6 +1797,11 @@ public class NASBackupProvider extends AdapterBase implements BackupProvider, Co
     }
 
     @Override
+    public boolean restoresIntoCurrentVolumes() {
+        return true;
+    }
+
+    @Override
     public boolean supportsMemoryVmSnapshot() {
         return false;
     }

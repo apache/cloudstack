@@ -1959,4 +1959,9 @@ public class NASBackupProviderTest {
         }
         Mockito.when(volumeDao.findByInstance(vmId)).thenReturn(vols);
     }
+
+    @Test
+    public void testRestoresIntoCurrentVolumes() {
+        Assert.assertTrue(nasBackupProvider.restoresIntoCurrentVolumes());
+    }
 }

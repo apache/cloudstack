@@ -111,6 +111,16 @@ public interface BackupProvider {
     boolean restoreVMFromBackup(VirtualMachine vm, Backup backup, boolean quickRestore, Long hostId);
 
     /**
+     * Whether {@link #restoreVMFromBackup} writes the backup into the volumes the instance has now, instead of
+     * into the volumes that were backed up. These differ, for example, once the instance was reinstalled.
+     * When {@code true}, a backed up volume that is no longer attached to the instance is not attached again
+     * after the restore. Defaults to {@code false}: the backed up volumes are attached to the instance.
+     */
+    default boolean restoresIntoCurrentVolumes() {
+        return false;
+    }
+
+    /**
      * Restore a volume from a backup
      */
     Pair<Boolean, String> restoreBackedUpVolume(Backup backup, Backup.VolumeInfo backupVolumeInfo, String hostIp, String dataStoreUuid,
