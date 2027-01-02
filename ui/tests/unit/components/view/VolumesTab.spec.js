@@ -76,7 +76,7 @@ describe('Components > View > VolumesTab.vue', () => {
       server.listen(0, '127.0.0.1', resolve)
     })
     axios.defaults.baseURL = `http://127.0.0.1:${server.address().port}`
-    axios.defaults.adapter = require('axios/lib/adapters/http')
+    axios.defaults.adapter = 'http'
   })
 
   afterAll(() => new Promise(resolve => server.close(resolve)))
