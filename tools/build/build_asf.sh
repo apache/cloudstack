@@ -107,6 +107,9 @@ perl -pi -e "s/-SNAPSHOT//" tools/docker/Dockerfile.s390x
 perl -pi -e "s/-SNAPSHOT//" plugins/hypervisors/ovm/pom.xml
 perl -pi -e "s/-SNAPSHOT//" plugins/hypervisors/ovm3/pom.xml
 
+echo 'pinning reproducible build timestamp (source tarball has no .git)'
+BUILD_TIMESTAMP=`git log -1 --format=%cI` perl -pi -e 's/\$\{git\.commit\.time\}/$ENV{BUILD_TIMESTAMP}/' pom.xml tools/checkstyle/pom.xml
+
 case "$currentversion" in
   *-SNAPSHOT*)
     perl -pi -e 's/-SNAPSHOT//' debian/rules
