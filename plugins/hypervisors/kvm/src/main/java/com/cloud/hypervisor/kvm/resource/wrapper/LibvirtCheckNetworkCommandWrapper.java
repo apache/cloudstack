@@ -19,7 +19,9 @@
 
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.CheckNetworkAnswer;
@@ -38,12 +40,8 @@ public final class LibvirtCheckNetworkCommandWrapper extends CommandWrapper<Chec
     public Answer execute(final CheckNetworkCommand command, final LibvirtComputingResource libvirtComputingResource) {
         final List<PhysicalNetworkSetupInfo> phyNics = command.getPhysicalNetworkInfoList();
         String errMsg = null;
-        String guestNetworkLabel = null;
 
         for (final PhysicalNetworkSetupInfo nic : phyNics) {
-            if (StringUtils.isNotBlank(nic.getGuestNetworkName())) {
-                guestNetworkLabel = nic.getGuestNetworkName();
-            }
             if (!libvirtComputingResource.checkNetwork(Networks.TrafficType.Guest, nic.getGuestNetworkName())) {
                 errMsg = "Can not find network: " + nic.getGuestNetworkName();
                 break;
@@ -56,12 +54,27 @@ public final class LibvirtCheckNetworkCommandWrapper extends CommandWrapper<Chec
             }
         }
 
-        libvirtComputingResource.setGuestTrafficLabel(guestNetworkLabel);
-
         if (errMsg != null) {
             return new CheckNetworkAnswer(command, false, errMsg);
         } else {
-            return new CheckNetworkAnswer(command, true, null);
+            final CheckNetworkAnswer answer = new CheckNetworkAnswer(command, true, null);
+            answer.setVlanFilteringEnabledByPhysicalNetwork(getPerPhysicalNetworkCapability(phyNics, libvirtComputingResource::isBridgeVlanFilteringEnabled));
+            answer.setStpEnabledByPhysicalNetwork(getPerPhysicalNetworkCapability(phyNics, libvirtComputingResource::isBridgeStpEnabled));
+            return answer;
         }
+    }
+
+    // Each physical network's own guest bridge may or may not have vlan_filtering/STP enabled, independent of any
+    // other physical network on this host, so each capability is reported per physical network rather than once for the host.
+    private Map<Long, Boolean> getPerPhysicalNetworkCapability(final List<PhysicalNetworkSetupInfo> phyNics,
+            final java.util.function.Predicate<String> bridgeCapability) {
+        final Map<Long, Boolean> capabilityByPhysicalNetwork = new HashMap<>();
+        for (final PhysicalNetworkSetupInfo nic : phyNics) {
+            if (nic.getPhysicalNetworkId() == null || StringUtils.isBlank(nic.getGuestNetworkName())) {
+                continue;
+            }
+            capabilityByPhysicalNetwork.put(nic.getPhysicalNetworkId(), bridgeCapability.test(nic.getGuestNetworkName()));
+        }
+        return capabilityByPhysicalNetwork;
     }
 }

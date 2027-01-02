@@ -96,7 +96,9 @@ public class FindHostsForMigrationCmd extends BaseListCmd {
             if (!suitableForMigration && vm != null) {
                 hostResponse.setUnsuitableReason(_mgr.getMultiNetworkNicUnsuitableReason(vm, host));
             }
-            hostResponse.setMigrationCaution(_mgr.getGuestBridgeStpMigrationCaution(host));
+            if (vm != null) {
+                hostResponse.setMigrationCaution(_mgr.getGuestBridgeStpMigrationCaution(vm, host));
+            }
 
             hostResponse.setObjectName("host");
             hostResponses.add(hostResponse);
