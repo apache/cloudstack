@@ -23,6 +23,7 @@ import com.ceph.rados.IoCTX;
 import com.ceph.rados.Rados;
 import com.ceph.rados.exceptions.RadosException;
 import com.ceph.rbd.Rbd;
+import com.ceph.rbd.RbdException;
 import com.ceph.rbd.RbdImage;
 import com.cloud.agent.properties.AgentProperties;
 import com.cloud.agent.properties.AgentPropertiesFileHandler;
@@ -50,6 +51,13 @@ public final class CephUtil {
     private static final String CLIENT_MOUNT_TIMEOUT = "client_mount_timeout";
     private static final String RADOS_OSD_OP_TIMEOUT = "rados_osd_op_timeout";
     private static final String RADOS_MON_OP_TIMEOUT = "rados_mon_op_timeout";
+
+    private static final int ENOENT = 2;
+    private static final int EBUSY = 16;
+    // Ceph drops the watch of a killed client when it times out (osd_client_watch_timeout, 30 seconds by default),
+    // so removing the image can fail for about that long
+    private static final int REMOVE_BUSY_ATTEMPTS = 12;
+    private static final long REMOVE_BUSY_WAIT_MS = 5000;
 
     private CephUtil() {
     }
@@ -182,6 +190,81 @@ public final class CephUtil {
             rbd.close(image);
         } catch (Exception e) {
             logger.warn("Failed to close RBD image [{}].", imageName, e);
+        }
+    }
+
+    /** What to do with an open image, see {@link #withImage}. */
+    @FunctionalInterface
+    public interface RbdImageFunction<T> {
+        T apply(RbdImage image) throws RbdException;
+    }
+
+    /**
+     * Opens the image, applies the function to it and closes the image again on every path. A failure to close is logged
+     * and does not hide the result of the function, or the exception it threw.
+     *
+     * @param readOnly open the image read only, which suits reading its size or contents: it does not register a
+     *                 watcher on the image or take the exclusive lock, which a running Instance holds
+     */
+    public static <T> T withImage(Rbd rbd, String imageName, boolean readOnly, RbdImageFunction<T> function) throws RbdException {
+        RbdImage image = readOnly ? rbd.openReadOnly(imageName) : rbd.open(imageName);
+        try {
+            return function.apply(image);
+        } finally {
+            closeQuietly(rbd, image, imageName);
+        }
+    }
+
+    /**
+     * Whether the image exists. It is looked up by name and opened read only, so the cost does not grow with the number
+     * of images in the pool, as it would when listing them, and it cannot take the exclusive lock.
+     */
+    public static boolean imageExists(IoCTX io, String imageName) throws RbdException {
+        try {
+            return withImage(new Rbd(io), imageName, true, image -> true);
+        } catch (RbdException e) {
+            if (e.getReturnValue() == -ENOENT) {
+                return false;
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Removes the image, retrying while it is still in use.
+     *
+     * @return false if the image did not exist
+     */
+    public static boolean removeImage(IoCTX io, String imageName) throws RbdException {
+        return removeImage(new Rbd(io), imageName, REMOVE_BUSY_ATTEMPTS, REMOVE_BUSY_WAIT_MS);
+    }
+
+    /**
+     * When qemu-img is killed (for instance on a timeout), Ceph keeps its watch on the image until the watch times out
+     * (osd_client_watch_timeout, 30 seconds by default), and removing the image fails with EBUSY until then. Retry the
+     * removal while it is busy.
+     *
+     * @return false if the image did not exist
+     */
+    static boolean removeImage(Rbd rbd, String imageName, int attempts, long waitMillis) throws RbdException {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                rbd.remove(imageName);
+                return true;
+            } catch (RbdException e) {
+                if (e.getReturnValue() == -ENOENT) {
+                    return false;
+                }
+                if (e.getReturnValue() != -EBUSY || attempt >= attempts) {
+                    throw e;
+                }
+                logger.debug("RBD image {} is still in use, retrying to remove it in {} ms (attempt {} of {})", imageName, waitMillis, attempt, attempts);
+                try {
+                    Thread.sleep(waitMillis);
+                } catch (InterruptedException ie) {
+                    logger.debug("[ignored] interrupted while waiting to retry removing RBD image {}.", imageName);
+                }
+            }
         }
     }
 }

@@ -730,17 +730,14 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
             io = r.ioCtxCreate(pool.getSourceDir());
             Rbd rbd = new Rbd(io);
             // The image is only stat'ed, so it is opened read only and cannot take the exclusive lock.
-            RbdImage image = rbd.openReadOnly(volumeUuid);
-            try {
+            return CephUtil.withImage(rbd, volumeUuid, true, image -> {
                 RbdImageInfo rbdInfo = image.stat();
                 KVMPhysicalDisk disk = new KVMPhysicalDisk(pool.getSourceDir() + "/" + volumeUuid, volumeUuid, pool);
                 disk.setFormat(PhysicalDiskFormat.RAW);
                 disk.setSize(rbdInfo.size);
                 disk.setVirtualSize(rbdInfo.size);
                 return disk;
-            } finally {
-                closeRbdImage(rbd, image, volumeUuid);
-            }
+            });
         } catch (RadosException e) {
             logger.error("A Ceph RADOS operation failed (" + e.getReturnValue() + "). The error was: " + e.getMessage()
                     + " - " + ErrorCode.getErrorMessage(e.getReturnValue()));
@@ -775,17 +772,10 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
                 try {
                     Rbd rbd = new Rbd(io);
                     // The image is only stat'ed, so it is opened read only: a running Instance holds its exclusive lock.
-                    RbdImage rbdImage = rbd.openReadOnly(image);
-                    try {
+                    return CephUtil.withImage(new Rbd(io), image, true, rbdImage -> {
                         RbdImageInfo info = rbdImage.stat();
                         return info.size - getRbdLuks2HeaderSize(info.obj_size);
-                    } finally {
-                        try {
-                            rbd.close(rbdImage);
-                        } catch (RbdException ignored) {
-                            // the size was read already, a failing close must not hide it
-                        }
-                    }
+                    });
                 } finally {
                     r.ioCtxDestroy(io);
                 }
@@ -823,8 +813,7 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
     }
 
     private void reserveRbdLuks2Header(Rbd rbd, String image, long size) throws RbdException {
-        RbdImage rbdImage = rbd.open(image);
-        try {
+        CephUtil.withImage(rbd, image, false, rbdImage -> {
             RbdImageInfo info = rbdImage.stat();
             long imageSize = size + getRbdLuks2HeaderSize(info.obj_size);
             if (info.size < imageSize) {
@@ -832,22 +821,8 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
                         image, toHumanReadableSize(imageSize), toHumanReadableSize(info.obj_size));
                 rbdImage.resize(imageSize);
             }
-        } finally {
-            closeRbdImage(rbd, rbdImage, image);
-        }
-    }
-
-    /**
-     * Closes an RBD image without throwing, so that a failure to close cannot discard a
-     * successful result or hide the exception that is already on its way out.
-     */
-    private void closeRbdImage(Rbd rbd, RbdImage image, String volumeUuid) {
-        try {
-            rbd.close(image);
-        } catch (RbdException e) {
-            logger.warn("Failed to close RBD image " + volumeUuid + " (" + e.getReturnValue() + "): "
-                    + e.getMessage() + " - " + ErrorCode.getErrorMessage(e.getReturnValue()));
-        }
+            return null;
+        });
     }
 
     /**
@@ -1391,15 +1366,13 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
 
     protected boolean rbdImageExists(KVMStoragePool pool, String imageName) throws RadosException, RbdException {
         Rados r = connectToCeph(pool);
+        IoCTX io = null;
         try {
-            IoCTX io = r.ioCtxCreate(pool.getSourceDir());
-            try {
-                return Arrays.asList(new Rbd(io).list()).contains(imageName);
-            } finally {
-                r.ioCtxDestroy(io);
-            }
+            io = r.ioCtxCreate(pool.getSourceDir());
+            return CephUtil.imageExists(io, imageName);
         } finally {
-            r.shutDown();
+            CephUtil.ioCtxDestroyQuietly(r, io);
+            CephUtil.shutDownQuietly(r);
         }
     }
 
@@ -1407,24 +1380,21 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
      * Removes an RBD image left behind by a failed copy, so that it does not make every later copy fail with "File exists"
      */
     protected void removeRbdImageQuietly(KVMStoragePool pool, String imageName) {
+        Rados r = null;
+        IoCTX io = null;
         try {
-            Rados r = connectToCeph(pool);
-            try {
-                IoCTX io = r.ioCtxCreate(pool.getSourceDir());
-                try {
-                    Rbd rbd = new Rbd(io);
-                    if (Arrays.asList(rbd.list()).contains(imageName)) {
-                        rbd.remove(imageName);
-                        logger.info("Removed the incomplete RBD image {}/{} left by the failed copy", pool.getSourceDir(), imageName);
-                    }
-                } finally {
-                    r.ioCtxDestroy(io);
-                }
-            } finally {
-                r.shutDown();
+            r = connectToCeph(pool);
+            io = r.ioCtxCreate(pool.getSourceDir());
+            if (CephUtil.removeImage(io, imageName)) {
+                logger.info("Removed the incomplete RBD image {}/{} left by the failed copy", pool.getSourceDir(), imageName);
+            } else {
+                logger.debug("The RBD image {}/{} is already gone, nothing to remove", pool.getSourceDir(), imageName);
             }
-        } catch (RadosException | RbdException e) {
+        } catch (RbdException | RadosException e) {
             logger.warn("Failed to remove the incomplete RBD image {}/{} left by the failed copy, remove it manually: {}", pool.getSourceDir(), imageName, e.getMessage());
+        } finally {
+            CephUtil.ioCtxDestroyQuietly(r, io);
+            CephUtil.shutDownQuietly(r);
         }
     }
 
@@ -1675,13 +1645,13 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
                             logger.debug("Successfully cloned " + template.getName() + "@" + rbdTemplateSnapName + " to " + disk.getName());
                             /* We also need to resize the image if the VM was deployed with a larger root disk size */
                             if (disk.getVirtualSize() > template.getVirtualSize()) {
-                                RbdImage diskImage = rbd.open(disk.getName());
-                                try {
-                                    diskImage.resize(disk.getVirtualSize());
-                                    logger.debug("Resized " + disk.getName() + " to " + toHumanReadableSize(disk.getVirtualSize()));
-                                } finally {
-                                    CephUtil.closeQuietly(rbd, diskImage, disk.getName());
-                                }
+                                final String cloneName = disk.getName();
+                                final long cloneSize = disk.getVirtualSize();
+                                CephUtil.withImage(rbd, cloneName, false, diskImage -> {
+                                    diskImage.resize(cloneSize);
+                                    logger.debug("Resized " + cloneName + " to " + toHumanReadableSize(cloneSize));
+                                    return null;
+                                });
                             }
 
                         }
@@ -1808,7 +1778,7 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
             try {
                 cloneSize = luksSnapshotSize - getRbdLuks2HeaderSize(cloneImage.stat().obj_size);
             } finally {
-                closeRbdImage(rbdClient, cloneImage, newUuid);
+                CephUtil.closeQuietly(rbdClient, cloneImage, newUuid);
             }
         } catch (RadosException | RbdException e) {
             logger.error("Failed to create encrypted CoW clone {}: {}", newUuid, e.getMessage());
