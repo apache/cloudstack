@@ -5681,6 +5681,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             try {
                 if (vm.getHostId() != null && !vm.getHostId().equals(vm.getPowerHostId())) {
                     if (!followPowerOnReportFromAnotherHost(vm)) {
+                        // Handle the next report of this instance again, so a copy that could not be stopped is retried.
+                        _vmDao.resetVmPowerStateTracking(vm.getId());
                         break;
                     }
                     logger.info("Detected out of band VM migration from host {} to host {}", () -> _hostDao.findById(vm.getHostId()), () -> _hostDao.findById(vm.getPowerHostId()));
@@ -5827,13 +5829,14 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
      * order can not find both sides of a migration running.
      *
      * When the reporting host does not answer the instance as running, for example because it is paused there,
-     * nothing is stopped. The report is followed only when the recorded host does not run the instance either: a
-     * paused second copy would otherwise take the instance away from the host it runs on, and the next report of
-     * that host would take it back.
+     * nothing is stopped. The report is followed only when the recorded host answers that it does not run the
+     * instance, or is down or removed: a paused second copy would otherwise take the instance away from the host it
+     * runs on, and the next report of that host would take it back.
      *
      * When the recorded host does not answer, nothing is known about its copy. Following the report then could move
      * the instance to the second copy and have the first one stopped once its host answers again, so the report is
-     * left for a later one, unless the recorded host is down or removed.
+     * left for a later one, unless the recorded host is down or removed. A report that is not followed resets the
+     * power state tracking of the instance, so the next report is handled again and a failed stop is retried.
      *
      * Limited to KVM, where every host answers for its own instances.
      *
@@ -5843,15 +5846,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         if (!HypervisorType.KVM.equals(vm.getHypervisorType())) {
             return true;
         }
-        if (!PowerState.PowerOn.equals(getVmPowerStateOn(vm, vm.getPowerHostId()))) {
-            if (PowerState.PowerOn.equals(getVmPowerStateOn(vm, vm.getHostId()))) {
-                logger.info("Instance {} is reported by host {}, which does not answer it as running, and it is running on host {} it is recorded on. Not moving it.",
-                        vm, vm.getPowerHostId(), vm.getHostId());
-                return false;
-            }
-            duplicateInstanceAlerts.remove(vm.getId());
-            return true;
-        }
+        final boolean runningOnReportingHost = PowerState.PowerOn.equals(getVmPowerStateOn(vm, vm.getPowerHostId()));
         final PowerState stateOnRecordedHost = getVmPowerStateOn(vm, vm.getHostId());
         if (stateOnRecordedHost == null) {
             if (isHostGone(vm.getHostId())) {
@@ -5860,12 +5855,16 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             }
             logger.info("Instance {} is reported running by host {}, and host {} it is recorded on did not answer. Not moving it until that host answers.",
                     vm, vm.getPowerHostId(), vm.getHostId());
-            _vmDao.resetVmPowerStateTracking(vm.getId());
             return false;
         }
         if (!PowerState.PowerOn.equals(stateOnRecordedHost)) {
             duplicateInstanceAlerts.remove(vm.getId());
             return true;
+        }
+        if (!runningOnReportingHost) {
+            logger.info("Instance {} is reported by host {}, which does not answer it as running, and it is running on host {} it is recorded on. Not moving it.",
+                    vm, vm.getPowerHostId(), vm.getHostId());
+            return false;
         }
         handleDuplicateInstanceOnReportingHost(vm);
         return false;
