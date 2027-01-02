@@ -22,13 +22,19 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import org.apache.cloudstack.utils.qemu.QemuImg;
 import org.apache.cloudstack.utils.qemu.QemuImgException;
 import org.apache.cloudstack.utils.qemu.QemuImgFile;
+import org.apache.cloudstack.utils.rbd.RbdEncryption;
 import org.apache.logging.log4j.Logger;
 
 import org.junit.After;
@@ -39,6 +45,7 @@ import org.junit.runner.RunWith;
 import org.libvirt.Connect;
 import org.libvirt.StoragePool;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
@@ -47,6 +54,10 @@ import org.mockito.MockitoAnnotations;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import com.ceph.rbd.RbdException;
+import com.ceph.rbd.RbdImage;
+import com.ceph.rbd.jna.RbdImageInfo;
+import com.ceph.rbd.jna.RbdSnapInfo;
 import com.cloud.hypervisor.kvm.resource.LibvirtConnection;
 import com.cloud.hypervisor.kvm.resource.LibvirtStoragePoolDef;
 import com.cloud.storage.Storage;
@@ -441,5 +452,231 @@ public class LibvirtStorageAdaptorTest {
         Assert.assertTrue(error.contains("rbd:cloudstack/vol-1:"));
         Assert.assertTrue(error.contains("rbd:cloudstack/vol-2:"));
         Assert.assertFalse(error.contains(CEPH_KEY));
+    }
+
+    private static final String BASE_SNAP = "cloudstack-base-snap";
+    private static final String OLD_LUKS_SNAP = "cloudstack-base-snap-luks";
+    private static final String LUKS_SNAP = "cloudstack-base-snap-luks2";
+    private static final long TEMPLATE_SIZE = 4L << 30;
+    private static final long LUKS_SNAP_SIZE = TEMPLATE_SIZE + (16L << 20);
+    private static final long TIMEOUT = 10800000L;
+
+    private static RbdSnapInfo rbdSnapshot(String name, long size) {
+        RbdSnapInfo info = new RbdSnapInfo();
+        info.name = name;
+        info.size = size;
+        return info;
+    }
+
+    /**
+     * A template image of {@link #TEMPLATE_SIZE} with objects of 4 MiB that keeps track of its size and of its
+     * snapshots: a snapshot gets the size the image has when it is taken, as on Ceph.
+     */
+    private RbdImage templateImageWithSnapshots(String... names) throws RbdException {
+        RbdImage image = Mockito.mock(RbdImage.class);
+        long[] imageSize = {TEMPLATE_SIZE};
+        List<RbdSnapInfo> snaps = new ArrayList<>();
+        for (String name : names) {
+            snaps.add(rbdSnapshot(name, BASE_SNAP.equals(name) ? TEMPLATE_SIZE : LUKS_SNAP_SIZE));
+        }
+        RbdImageInfo imageInfo = Mockito.mock(RbdImageInfo.class);
+        imageInfo.obj_size = 4L << 20;
+        Mockito.lenient().when(image.stat()).thenReturn(imageInfo);
+        Mockito.lenient().when(image.snapList()).thenReturn(snaps);
+        Mockito.lenient().doAnswer(invocation -> {
+            imageSize[0] = invocation.getArgument(0);
+            return null;
+        }).when(image).resize(anyLong());
+        Mockito.lenient().doAnswer(invocation -> {
+            snaps.add(rbdSnapshot(invocation.getArgument(0), imageSize[0]));
+            return null;
+        }).when(image).snapCreate(anyString());
+        // the snapshots the image starts with are protected, the ones taken later are once snapProtect is called
+        Set<String> protectedSnaps = new HashSet<>(Arrays.asList(names));
+        Mockito.lenient().doAnswer(invocation -> protectedSnaps.contains(invocation.<String>getArgument(0)))
+                .when(image).snapIsProtected(anyString());
+        Mockito.lenient().doAnswer(invocation -> {
+            protectedSnaps.add(invocation.getArgument(0));
+            return null;
+        }).when(image).snapProtect(anyString());
+        return image;
+    }
+
+    private KVMPhysicalDisk rbdTemplate() {
+        KVMPhysicalDisk template = Mockito.mock(KVMPhysicalDisk.class);
+        Mockito.lenient().when(template.getName()).thenReturn("tmpl");
+        return template;
+    }
+
+    private KVMStoragePool rbdPool() {
+        KVMStoragePool pool = Mockito.mock(KVMStoragePool.class);
+        Mockito.lenient().when(pool.getSourceHost()).thenReturn("1.2.3.4");
+        Mockito.lenient().when(pool.getSourcePort()).thenReturn(6789);
+        Mockito.lenient().when(pool.getAuthUserName()).thenReturn("cloudstack");
+        Mockito.lenient().when(pool.getAuthSecret()).thenReturn("secret");
+        Mockito.lenient().when(pool.getSourceDir()).thenReturn("cloudstack");
+        return pool;
+    }
+
+    private LibvirtStorageAdaptor adaptorWith(RbdEncryption rbdEncryption) {
+        LibvirtStorageAdaptor adaptor = Mockito.spy(new LibvirtStorageAdaptor(null));
+        Mockito.doReturn(rbdEncryption).when(adaptor).createRbdEncryption();
+        return adaptor;
+    }
+
+    @Test
+    public void prepareLuksTemplateSnapshotCreatesBaseSnapshotWhenFirstDeployIsEncrypted() throws Exception {
+        RbdImage image = templateImageWithSnapshots();
+        RbdEncryption rbdEncryption = Mockito.mock(RbdEncryption.class);
+
+        long snapshotSize = adaptorWith(rbdEncryption).prepareLuksTemplateSnapshot(image, rbdTemplate(), rbdPool(), LUKS_SNAP, TIMEOUT);
+
+        Assert.assertEquals(LUKS_SNAP_SIZE, snapshotSize);
+        // the base snapshot must exist, and still hold the template's original size and data, before the rewrite reads it;
+        // the template is grown only for its snapshot and shrunk back
+        InOrder order = Mockito.inOrder(image, rbdEncryption);
+        order.verify(image).snapCreate(BASE_SNAP);
+        order.verify(image).snapProtect(BASE_SNAP);
+        order.verify(image).resize(LUKS_SNAP_SIZE);
+        order.verify(rbdEncryption).copyTemplateDense("1.2.3.4", 6789, "cloudstack", "secret", "cloudstack", "tmpl", BASE_SNAP, TIMEOUT);
+        order.verify(image).resize(LUKS_SNAP_SIZE);
+        order.verify(image).snapCreate(LUKS_SNAP);
+        order.verify(image).snapProtect(LUKS_SNAP);
+        order.verify(image).resize(TEMPLATE_SIZE);
+    }
+
+    @Test
+    public void prepareLuksTemplateSnapshotUpgradesOldLuksSnapshotUsingExistingBase() throws Exception {
+        RbdImage image = templateImageWithSnapshots(BASE_SNAP, OLD_LUKS_SNAP);
+        RbdEncryption rbdEncryption = Mockito.mock(RbdEncryption.class);
+
+        adaptorWith(rbdEncryption).prepareLuksTemplateSnapshot(image, rbdTemplate(), rbdPool(), LUKS_SNAP, TIMEOUT);
+
+        Mockito.verify(image, never()).snapCreate(BASE_SNAP);
+        Mockito.verify(rbdEncryption).copyTemplateDense("1.2.3.4", 6789, "cloudstack", "secret", "cloudstack", "tmpl", BASE_SNAP, TIMEOUT);
+        Mockito.verify(image).snapCreate(LUKS_SNAP);
+    }
+
+    @Test
+    public void prepareLuksTemplateSnapshotTakesTheTemplateSizeFromItsBaseSnapshot() throws Exception {
+        RbdImage image = templateImageWithSnapshots(BASE_SNAP);
+        // another deployment is preparing the template and has it grown right now
+        image.resize(LUKS_SNAP_SIZE);
+        Mockito.clearInvocations(image);
+        RbdEncryption rbdEncryption = Mockito.mock(RbdEncryption.class);
+
+        long snapshotSize = adaptorWith(rbdEncryption).prepareLuksTemplateSnapshot(image, rbdTemplate(), rbdPool(), LUKS_SNAP, TIMEOUT);
+
+        Assert.assertEquals(LUKS_SNAP_SIZE, snapshotSize);
+        Mockito.verify(image, Mockito.times(2)).resize(LUKS_SNAP_SIZE);
+        Mockito.verify(image).resize(TEMPLATE_SIZE);
+        Mockito.verify(image, never()).resize(LUKS_SNAP_SIZE + (16L << 20));
+    }
+
+    @Test
+    public void prepareLuksTemplateSnapshotDoesNothingWhenAlreadyPrepared() throws Exception {
+        RbdImage image = templateImageWithSnapshots(BASE_SNAP, LUKS_SNAP);
+        RbdEncryption rbdEncryption = Mockito.mock(RbdEncryption.class);
+
+        long snapshotSize = adaptorWith(rbdEncryption).prepareLuksTemplateSnapshot(image, rbdTemplate(), rbdPool(), LUKS_SNAP, TIMEOUT);
+
+        Assert.assertEquals(LUKS_SNAP_SIZE, snapshotSize);
+        Mockito.verify(image, never()).resize(anyLong());
+        Mockito.verify(image, never()).snapCreate(anyString());
+        Mockito.verifyNoInteractions(rbdEncryption);
+    }
+
+    @Test
+    public void prepareLuksTemplateSnapshotTakesNoSnapshotWhenRewriteFailsAndRetryStartsOver() throws Exception {
+        RbdImage image = templateImageWithSnapshots();
+        RbdEncryption rbdEncryption = Mockito.mock(RbdEncryption.class);
+        Mockito.doThrow(new CloudRuntimeException("qemu-img failed")).doNothing().when(rbdEncryption)
+                .copyTemplateDense(anyString(), Mockito.anyInt(), anyString(), anyString(), anyString(), anyString(), anyString(), anyLong());
+        LibvirtStorageAdaptor adaptor = adaptorWith(rbdEncryption);
+
+        Assert.assertThrows(CloudRuntimeException.class,
+                () -> adaptor.prepareLuksTemplateSnapshot(image, rbdTemplate(), rbdPool(), LUKS_SNAP, TIMEOUT));
+        // a snapshot of a half-rewritten template would be cloned from forever; the template is not left grown
+        Mockito.verify(image, never()).snapCreate(LUKS_SNAP);
+        Mockito.verify(image).resize(TEMPLATE_SIZE);
+
+        // next deploy: the base snapshot is there now, the rewrite runs again and the snapshot is taken
+        adaptor.prepareLuksTemplateSnapshot(image, rbdTemplate(), rbdPool(), LUKS_SNAP, TIMEOUT);
+        Mockito.verify(image, Mockito.times(1)).snapCreate(BASE_SNAP);
+        Mockito.verify(rbdEncryption, Mockito.times(2)).copyTemplateDense("1.2.3.4", 6789, "cloudstack", "secret", "cloudstack", "tmpl", BASE_SNAP, TIMEOUT);
+        Mockito.verify(image).snapCreate(LUKS_SNAP);
+    }
+
+    @Test
+    public void prepareLuksTemplateSnapshotUsesTheSnapshotAnotherDeploymentTookMeanwhile() throws Exception {
+        RbdImage image = templateImageWithSnapshots(BASE_SNAP);
+        RbdEncryption rbdEncryption = Mockito.mock(RbdEncryption.class);
+        List<RbdSnapInfo> snaps = image.snapList();
+        Mockito.doAnswer(invocation -> {
+            snaps.add(rbdSnapshot(LUKS_SNAP, LUKS_SNAP_SIZE));
+            throw new RbdException("File exists", -17);
+        }).when(image).snapCreate(LUKS_SNAP);
+
+        long snapshotSize = adaptorWith(rbdEncryption).prepareLuksTemplateSnapshot(image, rbdTemplate(), rbdPool(), LUKS_SNAP, TIMEOUT);
+
+        Assert.assertEquals(LUKS_SNAP_SIZE, snapshotSize);
+        Mockito.verify(image).resize(TEMPLATE_SIZE);
+    }
+
+    @Test
+    public void prepareLuksTemplateSnapshotProtectsBaseSnapshotAnotherDeploymentJustCreated() throws Exception {
+        RbdImage image = templateImageWithSnapshots();
+        RbdEncryption rbdEncryption = Mockito.mock(RbdEncryption.class);
+        List<RbdSnapInfo> snaps = image.snapList();
+        // the other deployment has created the base snapshot and not protected it yet
+        Mockito.doAnswer(invocation -> {
+            snaps.add(rbdSnapshot(BASE_SNAP, TEMPLATE_SIZE));
+            throw new RbdException("File exists", -17);
+        }).when(image).snapCreate(BASE_SNAP);
+
+        long snapshotSize = adaptorWith(rbdEncryption).prepareLuksTemplateSnapshot(image, rbdTemplate(), rbdPool(), LUKS_SNAP, TIMEOUT);
+
+        Assert.assertEquals(LUKS_SNAP_SIZE, snapshotSize);
+        Mockito.verify(image).snapProtect(BASE_SNAP);
+        Mockito.verify(image).snapCreate(LUKS_SNAP);
+    }
+
+    @Test
+    public void prepareLuksTemplateSnapshotProtectsSnapshotLeftUnprotected() throws Exception {
+        RbdImage image = templateImageWithSnapshots(BASE_SNAP);
+        // an earlier deployment took the snapshot and did not get to protect it
+        image.snapList().add(rbdSnapshot(LUKS_SNAP, LUKS_SNAP_SIZE));
+        RbdEncryption rbdEncryption = Mockito.mock(RbdEncryption.class);
+
+        long snapshotSize = adaptorWith(rbdEncryption).prepareLuksTemplateSnapshot(image, rbdTemplate(), rbdPool(), LUKS_SNAP, TIMEOUT);
+
+        Assert.assertEquals(LUKS_SNAP_SIZE, snapshotSize);
+        Mockito.verify(image).snapProtect(LUKS_SNAP);
+        Mockito.verify(image, never()).snapCreate(anyString());
+        Mockito.verifyNoInteractions(rbdEncryption);
+    }
+
+    @Test
+    public void prepareLuksTemplateSnapshotFailsWhenSnapshotCannotBeProtected() throws Exception {
+        RbdImage image = templateImageWithSnapshots(BASE_SNAP);
+        RbdEncryption rbdEncryption = Mockito.mock(RbdEncryption.class);
+        Mockito.doThrow(new RbdException("Read-only file system", -30)).when(image).snapProtect(LUKS_SNAP);
+        LibvirtStorageAdaptor adaptor = adaptorWith(rbdEncryption);
+
+        Assert.assertThrows(RbdException.class,
+                () -> adaptor.prepareLuksTemplateSnapshot(image, rbdTemplate(), rbdPool(), LUKS_SNAP, TIMEOUT));
+        Mockito.verify(image).resize(TEMPLATE_SIZE);
+    }
+
+    @Test
+    public void prepareLuksTemplateSnapshotFailsWhenSnapshotCannotBeTaken() throws Exception {
+        RbdImage image = templateImageWithSnapshots(BASE_SNAP);
+        RbdEncryption rbdEncryption = Mockito.mock(RbdEncryption.class);
+        Mockito.doThrow(new RbdException("No space left", -28)).when(image).snapCreate(LUKS_SNAP);
+        LibvirtStorageAdaptor adaptor = adaptorWith(rbdEncryption);
+
+        Assert.assertThrows(RbdException.class,
+                () -> adaptor.prepareLuksTemplateSnapshot(image, rbdTemplate(), rbdPool(), LUKS_SNAP, TIMEOUT));
+        Mockito.verify(image).resize(TEMPLATE_SIZE);
     }
 }
