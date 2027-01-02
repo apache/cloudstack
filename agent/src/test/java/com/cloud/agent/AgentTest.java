@@ -20,11 +20,18 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -32,6 +39,11 @@ import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.nio.ByteBuffer;
+import java.nio.channels.ClosedChannelException;
+import java.util.Collections;
+import java.util.List;
 
 import javax.naming.ConfigurationException;
 
@@ -39,13 +51,19 @@ import org.apache.logging.log4j.Logger;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import com.cloud.agent.api.ShutdownCommand;
+import com.cloud.agent.transport.Request;
 import com.cloud.resource.ServerResource;
+import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.backoff.impl.ConstantTimeBackoff;
 import com.cloud.utils.nio.Link;
 import com.cloud.utils.nio.NioConnection;
+import com.cloud.utils.nio.Task;
 
 @RunWith(MockitoJUnitRunner.class)
 public class AgentTest {
@@ -253,5 +271,126 @@ public class AgentTest {
         verify(mockConnection).stop();
         verify(mockConnection).cleanUp();
         verify(mockBackoff, times(3)).waitBeforeRetry();
+    }
+
+    private static final List<String> AVOID_MS_LIST = Collections.singletonList("192.0.2.1");
+
+    private Agent migrateAgentConnection(Link link) throws IOException {
+        Agent spyAgent = spy(agent);
+        spyAgent.setLink(link);
+        doNothing().when(spyAgent).reconnect(any(), any(), anyBoolean());
+        try (ServerSocket otherMs = new ServerSocket(0)) {
+            when(shell.getHosts()).thenReturn(new String[] {"192.0.2.1", "localhost"});
+            when(shell.getPort()).thenReturn(otherMs.getLocalPort());
+            ReflectionTestUtils.invokeMethod(spyAgent, "migrateAgentConnection", AVOID_MS_LIST);
+        }
+        return spyAgent;
+    }
+
+    private void verifyShutdownSent(ByteBuffer[] data, String detail) throws Exception {
+        ByteBuffer request = ByteBuffer.allocate(data[0].remaining() + data[1].remaining());
+        request.put(data[0]).put(data[1]);
+        ShutdownCommand cmd = (ShutdownCommand)Request.parse(request.array()).getCommand();
+        assertEquals(ShutdownCommand.Requested, cmd.getReason());
+        assertEquals(detail, cmd.getDetail());
+    }
+
+    @Test
+    public void testMigrateAgentConnectionSendsShutdownBeforeReconnect() throws Exception {
+        Link oldLink = mock(Link.class);
+        Agent spyAgent = migrateAgentConnection(oldLink);
+
+        ArgumentCaptor<ByteBuffer[]> data = ArgumentCaptor.forClass(ByteBuffer[].class);
+        InOrder order = inOrder(oldLink, spyAgent);
+        order.verify(oldLink).send(data.capture());
+        order.verify(spyAgent).reconnect(oldLink, "localhost", true);
+        verifyShutdownSent(data.getValue(), "Moving to another management server");
+    }
+
+    @Test
+    public void testMigrateAgentConnectionReconnectsWhenShutdownCannotBeSent() throws Exception {
+        Link oldLink = mock(Link.class);
+        doThrow(new ClosedChannelException()).when(oldLink).send(any(ByteBuffer[].class));
+        Agent spyAgent = migrateAgentConnection(oldLink);
+        verify(spyAgent).reconnect(oldLink, "localhost", true);
+    }
+
+    @Test
+    public void testMigrateAgentConnectionKeepsLinkWhenNoOtherManagementServer() throws Exception {
+        Link oldLink = mock(Link.class);
+        agent.setLink(oldLink);
+        when(shell.getHosts()).thenReturn(new String[] {"192.0.2.1"});
+        assertThrows(CloudRuntimeException.class,
+                () -> ReflectionTestUtils.invokeMethod(agent, "migrateAgentConnection", AVOID_MS_LIST));
+        verify(oldLink, never()).send(any(ByteBuffer[].class));
+    }
+
+    @Test
+    public void testDisconnectOfMigratedLinkIsIgnored() throws Exception {
+        Link oldLink = mock(Link.class);
+        Agent spyAgent = migrateAgentConnection(oldLink);
+        Task disconnect = spyAgent.create(Task.Type.DISCONNECT, oldLink, null);
+        ReflectionTestUtils.invokeMethod(disconnect, "doTask", disconnect);
+        verify(spyAgent, times(1)).reconnect(any(), any(), anyBoolean());
+        verify(shell, never()).setConnectionTransfer(false);
+    }
+
+    @Test
+    public void testDisconnectOfNewLinkAfterMigrationReconnects() throws Exception {
+        Agent spyAgent = migrateAgentConnection(mock(Link.class));
+        Link newLink = mock(Link.class);
+        Task disconnect = spyAgent.create(Task.Type.DISCONNECT, newLink, null);
+        // skips the wait before reconnecting
+        Thread.currentThread().interrupt();
+        ReflectionTestUtils.invokeMethod(disconnect, "doTask", disconnect);
+        verify(spyAgent).reconnect(newLink, null, false);
+    }
+
+    private Agent runPreferredHostChecker(Link link, boolean reconnectAllowed) throws IOException {
+        Agent spyAgent = spy(agent);
+        spyAgent.setLink(link);
+        spyAgent.reconnectAllowed = reconnectAllowed;
+        lenient().doNothing().when(spyAgent).reconnect(any(), any(), anyBoolean());
+        try (ServerSocket preferredMs = new ServerSocket(0)) {
+            when(shell.getHosts()).thenReturn(new String[] {"localhost", "192.0.2.1"});
+            when(shell.getConnectedHost()).thenReturn("192.0.2.1");
+            when(shell.getPort()).thenReturn(preferredMs.getLocalPort());
+            spyAgent.new PreferredHostCheckerTask().runInContext();
+        }
+        return spyAgent;
+    }
+
+    @Test
+    public void testPreferredHostCheckerSendsShutdownBeforeReconnect() throws Exception {
+        Link oldLink = mock(Link.class);
+        Agent spyAgent = runPreferredHostChecker(oldLink, true);
+
+        ArgumentCaptor<ByteBuffer[]> data = ArgumentCaptor.forClass(ByteBuffer[].class);
+        InOrder order = inOrder(oldLink, spyAgent);
+        order.verify(oldLink).send(data.capture());
+        order.verify(spyAgent).reconnect(oldLink, "localhost", false);
+        verifyShutdownSent(data.getValue(), "Moving to another management server");
+
+        Task disconnect = spyAgent.create(Task.Type.DISCONNECT, oldLink, null);
+        ReflectionTestUtils.invokeMethod(disconnect, "doTask", disconnect);
+        verify(spyAgent, times(1)).reconnect(any(), any(), anyBoolean());
+    }
+
+    @Test
+    public void testPreferredHostCheckerKeepsLinkWhenReconnectIsNotAllowed() throws Exception {
+        Link oldLink = mock(Link.class);
+        Agent spyAgent = runPreferredHostChecker(oldLink, false);
+        verify(oldLink, never()).send(any(ByteBuffer[].class));
+        verify(spyAgent, never()).reconnect(any(), any(), anyBoolean());
+    }
+
+    @Test
+    public void testStopSendsShutdown() throws Exception {
+        Link link = mock(Link.class);
+        agent.setLink(link);
+        agent.stop(ShutdownCommand.Requested, "test");
+        ArgumentCaptor<ByteBuffer[]> data = ArgumentCaptor.forClass(ByteBuffer[].class);
+        verify(link).send(data.capture());
+        verifyShutdownSent(data.getValue(), "test");
     }
 }
