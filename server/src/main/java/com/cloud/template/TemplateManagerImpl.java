@@ -2201,6 +2201,22 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
         }
     }
 
+    /**
+     * Whether a volume is the root disk of a VM that has the {@link VmDetailConstants#KVM_HONOUR_DISK_CONTROLLER} detail set
+     * to true, that is, a disk which boots from the bus the disk controller details of the VM name.
+     */
+    protected boolean isVmHonouringDiskController(Volume volume) {
+        if (volume == null || volume.getInstanceId() == null || !Volume.Type.ROOT.equals(volume.getVolumeType())) {
+            return false;
+        }
+        UserVmVO userVm = _userVmDao.findById(volume.getInstanceId());
+        if (userVm == null) {
+            return false;
+        }
+        _userVmDao.loadDetails(userVm);
+        return userVm.getDetails() != null && Boolean.parseBoolean(userVm.getDetails().get(VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER));
+    }
+
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_TEMPLATE_CREATE, eventDescription = "Creating Template", create = true)
     public VMTemplateVO createPrivateTemplateRecord(CreateTemplateCmd cmd, Account templateOwner) throws ResourceAllocationException {
@@ -2411,6 +2427,11 @@ public class TemplateManagerImpl extends ManagerBase implements TemplateManager,
                             details.putAll(vmDetails);
                         }
                     }
+                }
+                // KVM_HONOUR_DISK_CONTROLLER may have been copied above from the source template or the VM. Keep it only when the volume
+                // is the root disk of a VM that has it: only such a disk is known to boot from the disk controller the details name.
+                if (!isVmHonouringDiskController(volume)) {
+                    details.remove(VmDetailConstants.KVM_HONOUR_DISK_CONTROLLER);
                 }
                 if (cmd.getDetails() != null) {
                     details.remove(VmDetailConstants.ENCRYPTED_PASSWORD); // new password will be generated during vm deployment from password enabled template
