@@ -99,6 +99,11 @@ public class DirectAgentManagerSimpleImpl extends ManagerBase implements AgentMa
     }
 
     @Override
+    public int getTimeout(Command cmd) {
+        return cmd.getWait();
+    }
+
+    @Override
     public Answer easySend(Long hostId, Command cmd) {
         try {
             return this.send(hostId, cmd);
