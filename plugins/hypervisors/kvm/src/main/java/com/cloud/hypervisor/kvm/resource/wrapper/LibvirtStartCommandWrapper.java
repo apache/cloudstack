@@ -30,6 +30,7 @@ import com.cloud.agent.resource.virtualnetwork.VRScripts;
 import com.cloud.hypervisor.kvm.storage.KVMStoragePool;
 import com.cloud.utils.FileUtil;
 import org.apache.cloudstack.storage.to.VolumeObjectTO;
+import org.apache.cloudstack.utils.numa.NumaPlacementException;
 import org.apache.commons.collections4.CollectionUtils;
 import org.libvirt.Connect;
 import org.libvirt.DomainInfo.DomainState;
@@ -172,6 +173,9 @@ public final class LibvirtStartCommandWrapper extends CommandWrapper<StartComman
                 libvirtComputingResource.handleVmStartFailure(conn, vmName, vm);
             }
             return new StartAnswer(command, e.getMessage());
+        } catch (final NumaPlacementException e) {
+            logger.warn("Unable to start the NUMA-aware VM [{}] on this host: {}", vmName, e.getMessage());
+            return new StartAnswer(command, String.format("Unable to start the NUMA-aware VM on this host: %s", e.getMessage()));
         } finally {
             if (state != DomainState.VIR_DOMAIN_RUNNING) {
                 storagePoolMgr.disconnectPhysicalDisksViaVmSpec(vmSpec);
