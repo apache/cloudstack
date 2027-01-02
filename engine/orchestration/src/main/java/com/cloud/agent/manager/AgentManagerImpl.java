@@ -893,10 +893,10 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
                         virtv2vInPlaceSupport, qemuImgRbdSupport, vddkRbdDirectImportSupport)) {
                     _hostDao.loadDetails(host);
                     boolean updateNeeded = false;
-                    if (syncBooleanHostCapability(host, Host.HOST_UEFI_ENABLE, uefiEnabled)) {
+                    if (syncHostDetail(host, Host.HOST_UEFI_ENABLE, uefiEnabled)) {
                         updateNeeded = true;
                     }
-                    if (syncBooleanHostCapability(host, Host.HOST_KVM_DISK_ONLY_VM_SNAPSHOT_NVRAM, diskOnlyVmSnapshotNvramSupport)) {
+                    if (syncHostDetail(host, Host.HOST_KVM_DISK_ONLY_VM_SNAPSHOT_NVRAM, diskOnlyVmSnapshotNvramSupport)) {
                         updateNeeded = true;
                     }
                     if (StringUtils.isNotBlank(virtv2vVersion) && !virtv2vVersion.equals(host.getDetails().get(Host.HOST_VIRTV2V_VERSION))) {
@@ -911,29 +911,20 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
                         host.getDetails().put(Host.HOST_VDDK_SUPPORT, vddkSupport);
                         updateNeeded = true;
                     }
-                    if (syncBooleanHostCapability(host, Host.HOST_VLAN_FILTERING_ENABLED, vlanFilteringEnabled)) {
+                    if (syncHostDetail(host, Host.HOST_VLAN_FILTERING_ENABLED, vlanFilteringEnabled)) {
                         updateNeeded = true;
                     }
-                    if (syncBooleanHostCapability(host, Host.HOST_GUEST_BRIDGE_STP_ENABLED, guestBridgeStpEnabled)) {
+                    if (syncHostDetail(host, Host.HOST_GUEST_BRIDGE_STP_ENABLED, guestBridgeStpEnabled)) {
                         updateNeeded = true;
                     }
-                    if (syncBooleanHostCapability(host, Host.HOST_VLAN_TRUNK_XML_SUPPORTED, vlanTrunkXmlSupported)) {
+                    if (syncHostDetail(host, Host.HOST_VLAN_TRUNK_XML_SUPPORTED, vlanTrunkXmlSupported)) {
                         updateNeeded = true;
                     }
-                    if (!StringUtils.defaultString(vddkLibDir).equals(StringUtils.defaultString(host.getDetails().get(Host.HOST_VDDK_LIB_DIR)))) {
-                        if (StringUtils.isBlank(vddkLibDir)) {
-                            host.getDetails().remove(Host.HOST_VDDK_LIB_DIR);
-                        } else {
-                            host.getDetails().put(Host.HOST_VDDK_LIB_DIR, vddkLibDir);
-                        }
+                    // An explicit blank clears the stored value. Older agents may omit these keys.
+                    if (vddkLibDir != null && syncHostDetail(host, Host.HOST_VDDK_LIB_DIR, vddkLibDir)) {
                         updateNeeded = true;
                     }
-                    if (!StringUtils.defaultString(vddkVersion).equals(StringUtils.defaultString(host.getDetails().get(Host.HOST_VDDK_VERSION)))) {
-                        if (StringUtils.isBlank(vddkVersion)) {
-                            host.getDetails().remove(Host.HOST_VDDK_VERSION);
-                        } else {
-                            host.getDetails().put(Host.HOST_VDDK_VERSION, vddkVersion);
-                        }
+                    if (vddkVersion != null && syncHostDetail(host, Host.HOST_VDDK_VERSION, vddkVersion)) {
                         updateNeeded = true;
                     }
                     if (StringUtils.isNotBlank(vmwareCbtSupport) && !vmwareCbtSupport.equals(host.getDetails().get(Host.HOST_VDDK_BLOCKCOPY_SUPPORT))) {
@@ -1006,7 +997,7 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
         return attache;
     }
 
-    protected boolean syncBooleanHostCapability(HostVO host, String capabilityName, String advertisedValue) {
+    protected boolean syncHostDetail(HostVO host, String capabilityName, String advertisedValue) {
         if (StringUtils.isNotBlank(advertisedValue)) {
             if (!advertisedValue.equals(host.getDetails().get(capabilityName))) {
                 host.getDetails().put(capabilityName, advertisedValue);
