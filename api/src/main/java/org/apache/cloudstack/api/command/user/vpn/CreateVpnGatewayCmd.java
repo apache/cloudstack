@@ -45,13 +45,14 @@ public class CreateVpnGatewayCmd extends BaseAsyncCreateCmd {
                type = CommandType.UUID,
                entityType = VpcResponse.class,
                required = true,
-               description = "Public IP address id of the VPN gateway")
+               description = "ID of the VPC in which to create the VPN gateway")
     private Long vpcId;
 
     @Parameter(name = ApiConstants.IP_ADDRESS_ID,
             type = CommandType.UUID,
             entityType = IPAddressResponse.class,
-            description = "the public IP address ID for which VPN gateway is being enabled. By default the source NAT IP or router IP will be used.",
+            description = "ID of the public IP address to use for the VPN gateway. If omitted, the VPC virtual router uses the source NAT IP or router IP. "
+                    + "NSX reuses a retained VPN gateway IP for this VPC or allocates a dedicated public IP if none exists.",
             since = "4.21.0")
     private Long ipAddressId;
 

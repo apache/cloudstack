@@ -195,6 +195,13 @@ public interface IpAddressManager {
     IpAddress allocateIp(Account ipOwner, boolean isSystem, Account caller, User callerId, DataCenter zone, Boolean displayIp, String ipaddress)
             throws ConcurrentOperationException, ResourceAllocationException, InsufficientAddressCapacityException;
 
+    /**
+     * Allocate a new public IP and lock it before committing the allocation.
+     * The caller must release the IP address DAO lock after reserving the address.
+     */
+    IPAddressVO allocateIpAndLock(Account owner, Account caller, User callerUser, DataCenter zone)
+            throws ConcurrentOperationException, InsufficientAddressCapacityException;
+
     PublicIp assignPublicIpAddressFromVlans(long dcId, Long podId, Account owner, VlanType type, List<Long> vlanDbIds, Long networkId, String requestedIp, String requestedGateway, boolean isSystem)
             throws InsufficientAddressCapacityException;
 

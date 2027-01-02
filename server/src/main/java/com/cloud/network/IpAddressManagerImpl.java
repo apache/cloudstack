@@ -29,6 +29,8 @@ import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.Collections;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import javax.inject.Inject;
@@ -1504,6 +1506,36 @@ public class IpAddressManagerImpl extends ManagerBase implements IpAddressManage
     @Override
     public IpAddress allocateIp(final Account ipOwner, final boolean isSystem, Account caller, User callerUser, final DataCenter zone, final Boolean displayIp, final String ipaddress)
             throws ConcurrentOperationException, InsufficientAddressCapacityException, CloudRuntimeException {
+        return allocateIp(ipOwner, isSystem, caller, callerUser, zone, displayIp, ipaddress, null);
+    }
+
+    @DB
+    @Override
+    public IPAddressVO allocateIpAndLock(Account owner, Account caller, User callerUser, DataCenter zone)
+            throws ConcurrentOperationException, InsufficientAddressCapacityException {
+        AtomicReference<IPAddressVO> lockedIp = new AtomicReference<>();
+        try {
+            allocateIp(owner, false, caller, callerUser, zone, null, null, ip -> {
+                // Allocation holds the row lock. A worker holding the named lock may already be waiting for that row.
+                IPAddressVO locked = _ipAddressDao.acquireInLockTable(ip.getId(), 0);
+                if (locked == null) {
+                    throw new CloudRuntimeException("Unable to lock newly allocated public IP " + ip.getId());
+                }
+                lockedIp.set(locked);
+            });
+            return lockedIp.get();
+        } catch (InsufficientAddressCapacityException | RuntimeException e) {
+            // A failed commit or notification must not leave a lock that the caller never received.
+            if (lockedIp.get() != null) {
+                _ipAddressDao.releaseFromLockTable(lockedIp.get().getId());
+            }
+            throw e;
+        }
+    }
+
+    private IpAddress allocateIp(Account ipOwner, boolean isSystem, Account caller, User callerUser, DataCenter zone,
+                                 Boolean displayIp, String ipaddress, Consumer<PublicIp> beforeCommit)
+            throws ConcurrentOperationException, InsufficientAddressCapacityException {
 
         final VlanType vlanType = VlanType.VirtualNetwork;
         final boolean assign = false;
@@ -1556,6 +1588,9 @@ public class IpAddressManagerImpl extends ManagerBase implements IpAddressManage
                         ex.addProxyObject(ApiDBUtils.findZoneById(zone.getId()).getUuid());
                         throw ex;
 
+                    }
+                    if (beforeCommit != null) {
+                        beforeCommit.accept(ip);
                     }
                     CallContext.current().setEventDetails("IP address ID: " + ip.getUuid());
                     Ip ipAddress = ip.getAddress();
@@ -1686,6 +1721,26 @@ public class IpAddressManagerImpl extends ManagerBase implements IpAddressManage
     @Override
     public IPAddressVO associateIPToGuestNetwork(long ipId, long networkId, boolean releaseOnFailure) throws ResourceAllocationException, ResourceUnavailableException,
             InsufficientAddressCapacityException, ConcurrentOperationException {
+        if (_ipAddressDao.findById(ipId) == null) {
+            return null;
+        }
+        IPAddressVO ip = _ipAddressDao.acquireInLockTable(ipId);
+        if (ip == null) {
+            throw new CloudRuntimeException("Unable to lock public IP for network association");
+        }
+        try {
+            // Check before any association or release-on-failure cleanup can change the address.
+            if (_networkModel.isIpAddressReserved(ip)) {
+                throw new InvalidParameterValueException("IP address is reserved by a network provider and cannot be associated with a network");
+            }
+            return associateIPToGuestNetworkLocked(ipId, networkId, releaseOnFailure);
+        } finally {
+            _ipAddressDao.releaseFromLockTable(ipId);
+        }
+    }
+
+    private IPAddressVO associateIPToGuestNetworkLocked(long ipId, long networkId, boolean releaseOnFailure)
+            throws ResourceAllocationException, ResourceUnavailableException, InsufficientAddressCapacityException, ConcurrentOperationException {
         Account caller = CallContext.current().getCallingAccount();
         Account owner = null;
 
@@ -2750,17 +2805,30 @@ public class IpAddressManagerImpl extends ManagerBase implements IpAddressManage
     }
 
     @Override
-    public void updateSourceNatIpAddress(IPAddressVO requestedIp, List<IPAddressVO> userIps) throws Exception{
-        Transaction.execute((TransactionCallbackWithException<IpAddress, Exception>) status -> {
-            // update all other IPs to not be sourcenat, should be at most one
-            for(IPAddressVO oldIpAddress :userIps) {
-                oldIpAddress.setSourceNat(false);
-                _ipAddressDao.update(oldIpAddress.getId(), oldIpAddress);
+    @DB
+    public void updateSourceNatIpAddress(IPAddressVO requestedIp, List<IPAddressVO> userIps) throws Exception {
+        IPAddressVO lockedIp = _ipAddressDao.acquireInLockTable(requestedIp.getId());
+        if (lockedIp == null) {
+            throw new CloudRuntimeException("Unable to lock public IP for source NAT update");
+        }
+        try {
+            if (_networkModel.isIpAddressReserved(lockedIp)) {
+                throw new InvalidParameterValueException("IP address is reserved by a network provider and cannot be used for source NAT");
             }
-            requestedIp.setSourceNat(true);
-            _ipAddressDao.update(requestedIp.getId(),requestedIp);
-            return requestedIp;
-        });
+            Transaction.execute((TransactionCallbackWithException<IpAddress, Exception>) status -> {
+                // update all other IPs to not be sourcenat, should be at most one
+                for (IPAddressVO oldIpAddress : userIps) {
+                    oldIpAddress.setSourceNat(false);
+                    _ipAddressDao.update(oldIpAddress.getId(), oldIpAddress);
+                }
+                lockedIp.setSourceNat(true);
+                _ipAddressDao.update(lockedIp.getId(), lockedIp);
+                requestedIp.setSourceNat(true);
+                return lockedIp;
+            });
+        } finally {
+            _ipAddressDao.releaseFromLockTable(requestedIp.getId());
+        }
     }
 
     @Override
