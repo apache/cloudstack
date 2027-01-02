@@ -22,7 +22,13 @@ then
     exit 1
 fi
 
-ipsec status  vpn-$1 > /tmp/vpn-$1.status
+if [ -x /usr/sbin/swanctl ] && [ -x /usr/sbin/charon-systemd ]
+then
+    # swanctl warns on stderr about plugins built into charon only; the agent would parse that as the result.
+    swanctl --list-sas --ike vpn-$(echo $1 | tr '.:' '__') > /tmp/vpn-$1.status 2>/dev/null
+else
+    ipsec status  vpn-$1 > /tmp/vpn-$1.status
+fi
 
 cat /tmp/vpn-$1.status | grep "ESTABLISHED" > /dev/null
 ipsecok=$?

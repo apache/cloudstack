@@ -33,6 +33,7 @@
 import os
 import logging
 from . import CsHelper
+from . import CsSwanctl
 from .CsFile import CsFile
 from .CsProcess import CsProcess
 from .CsApp import CsPasswdSvc
@@ -243,7 +244,7 @@ class CsRedundant(object):
 
         cmd = "%s -C %s" % (self.CONNTRACKD_BIN, self.CONNTRACKD_CONF)
         CsHelper.execute("%s -s" % cmd)
-        CsHelper.service("ipsec", "stop")
+        CsHelper.service(CsSwanctl.service_name(), "stop")
         CsHelper.service("xl2tpd", "stop")
         CsHelper.service("dnsmasq", "stop")
         CsHelper.service("radvd", "stop")
@@ -285,7 +286,7 @@ class CsRedundant(object):
             CsHelper.service("conntrackd", "restart")
         else:
             CsHelper.service("conntrackd", "stop")
-        CsHelper.service("ipsec", "stop")
+        CsHelper.service(CsSwanctl.service_name(), "stop")
         CsHelper.service("xl2tpd", "stop")
 
         interfaces = [interface for interface in self.address.get_interfaces() if interface.needs_vrrp()]
@@ -352,7 +353,7 @@ class CsRedundant(object):
         CsHelper.execute("%s -f" % cmd)
         CsHelper.execute("%s -R" % cmd)
         CsHelper.execute("%s -B" % cmd)
-        CsHelper.service("ipsec", "restart")
+        CsHelper.service(CsSwanctl.service_name(), "restart")
         CsHelper.service("xl2tpd", "restart")
 
         interfaces = [interface for interface in self.address.get_interfaces() if interface.needs_vrrp()]

@@ -43,6 +43,7 @@ from cs.CsProcess import CsProcess
 from cs.CsStaticRoutes import CsStaticRoutes
 from cs.CsVpcGuestNetwork import CsVpcGuestNetwork
 from cs.CsBgpPeers import CsBgpPeers
+from cs import CsSwanctl
 
 ICMP_TYPE_ANY = "{ echo-reply, destination-unreachable, source-quench, redirect, echo-request, time-exceeded, \
     parameter-problem, timestamp-request, timestamp-reply, info-request, info-reply, address-mask-request, \
@@ -1152,9 +1153,11 @@ class CsSite2SiteVpn(CsDataBag):
     VPNCONFDIR = "/etc/ipsec.d"
 
     def process(self):
+        self.swanctl = CsSwanctl.available()
+        self.confdir = CsSwanctl.CONF_DIR if self.swanctl else self.VPNCONFDIR
         self.confips = []
         # collect a list of configured vpns
-        for file in os.listdir(self.VPNCONFDIR):
+        for file in os.listdir(self.confdir):
             m = re.search("^ipsec.vpn-(.*).conf", file)
             if m:
                 self.confips.append(m.group(1))
@@ -1176,7 +1179,7 @@ class CsSite2SiteVpn(CsDataBag):
                 logging.error("Request for ipsec to %s not possible because ip is not configured", local_ip)
                 continue
 
-            CsHelper.start_if_stopped("ipsec")
+            CsHelper.start_if_stopped(CsSwanctl.service_name())
             self.configure_iptables(dev, local_ip, self.dbag[vpn])
             self.configure_ipsec(local_ip, self.dbag[vpn])
 
@@ -1186,6 +1189,12 @@ class CsSite2SiteVpn(CsDataBag):
 
     def deletevpn(self, ip):
         logging.info("Removing VPN configuration for %s", ip)
+        if self.swanctl:
+            # Unload first: while the trap is installed, guest traffic would bring the SA back up.
+            os.remove("%s/ipsec.vpn-%s.conf" % (self.confdir, ip))
+            CsSwanctl.load()
+            CsSwanctl.terminate(CsSwanctl.s2s_name(ip))
+            return
         CsHelper.execute("ipsec down vpn-%s" % ip)
         CsHelper.execute("ipsec down vpn-%s" % ip)
         vpnconffile = "%s/ipsec.vpn-%s.conf" % (self.VPNCONFDIR, ip)
@@ -1210,6 +1219,9 @@ class CsSite2SiteVpn(CsDataBag):
                             "-A INPUT -s %s -d %s -j MARK --set-xmark 0x524/0xffffffff" % (net, obj['local_guest_cidr'])])
 
     def configure_ipsec(self, local_ip, obj):
+        if self.swanctl:
+            self.configure_swanctl(local_ip, obj)
+            return
         leftpeer = obj['local_public_ip']
         rightpeer = obj['peer_gateway_ip']
         peerlist = obj['peer_guest_cidr_list'].replace(' ', '')
@@ -1285,6 +1297,26 @@ class CsSite2SiteVpn(CsDataBag):
                 break
             time.sleep(1)
 
+        self.trigger(peerlistarr)
+
+    def configure_swanctl(self, local_ip, obj):
+        rightpeer = obj['peer_gateway_ip']
+        peerlistarr = obj['peer_guest_cidr_list'].replace(' ', '').split(',')
+        if obj.get('split_connections'):
+            peers = peerlistarr
+        else:
+            peers = [','.join(peerlistarr)]
+
+        if rightpeer in self.confips:
+            self.confips.remove(rightpeer)
+        vpnconffile = "%s/ipsec.vpn-%s.conf" % (self.confdir, rightpeer)
+        if CsSwanctl.write(vpnconffile, CsSwanctl.site2site(local_ip, obj, peers)):
+            logging.info("Configured vpn %s %s", obj['local_public_ip'], rightpeer)
+        # Loading installs the trap policies before it returns.
+        CsSwanctl.load()
+        self.trigger(peerlistarr)
+
+    def trigger(self, peerlistarr):
         # With 'auto=route', connections are established on an attempt to
         # communicate over the S2S VPN. This uses ping to initialize the connection.
         for peer in peerlistarr:
@@ -1359,6 +1391,7 @@ class CsRemoteAccessVpn(CsDataBag):
     VPNCONFDIR = "/etc/ipsec.d"
 
     def process(self):
+        self.swanctl = CsSwanctl.available()
         self.confips = []
 
         logging.debug(self.dbag)
@@ -1372,7 +1405,7 @@ class CsRemoteAccessVpn(CsDataBag):
             if vpnconfig['create']:
                 logging.debug("Enabling remote access vpn on " + public_ip)
 
-                CsHelper.start_if_stopped("ipsec")
+                CsHelper.start_if_stopped(CsSwanctl.service_name())
 
                 logging.debug("Remote accessvpn  data bag %s",  self.dbag)
                 config_changed = False
@@ -1385,15 +1418,21 @@ class CsRemoteAccessVpn(CsDataBag):
                     config_changed = self.configure_l2tpIpsec(public_ip, self.dbag[public_ip])
                     self.remoteaccessvpn_iptables(self.dbag[public_ip]['public_interface'], public_ip, self.dbag[public_ip])
 
-                CsHelper.execute("ipsec update")
+                if self.swanctl:
+                    CsSwanctl.load()
+                else:
+                    CsHelper.execute("ipsec update")
+                    CsHelper.execute("ipsec rereadsecrets")
                 if config_changed:
                     CsHelper.execute("systemctl restart xl2tpd")
                 else:
                     CsHelper.execute("systemctl start xl2tpd")
-                CsHelper.execute("ipsec rereadsecrets")
             else:
                 logging.debug("Disabling remote access vpn .....")
-                CsHelper.execute("ipsec down L2TP-PSK")
+                if self.swanctl:
+                    CsSwanctl.terminate("L2TP-PSK")
+                else:
+                    CsHelper.execute("ipsec down L2TP-PSK")
                 CsHelper.execute("systemctl stop xl2tpd")
 
     def configure_l2tpIpsec(self, left, obj):
@@ -1408,16 +1447,21 @@ class CsRemoteAccessVpn(CsDataBag):
         iprange = obj['ip_range']
         psk = obj['preshared_key']
 
-        # Left
-        l2tpfile = CsFile(l2tpconffile)
-        l2tpfile.addeq(" left=%s" % left)
-        l2tpfile.addeq(" leftid=%s" % obj['vpn_server_ip'])
-        l2tp_changed = l2tpfile.commit()
+        if self.swanctl:
+            l2tp_changed = CsSwanctl.write("%s/l2tp.conf" % CsSwanctl.CONF_DIR,
+                                           CsSwanctl.l2tp("L2TP-PSK", left, obj['vpn_server_ip'], psk))
+            secret_changed = False
+        else:
+            # Left
+            l2tpfile = CsFile(l2tpconffile)
+            l2tpfile.addeq(" left=%s" % left)
+            l2tpfile.addeq(" leftid=%s" % obj['vpn_server_ip'])
+            l2tp_changed = l2tpfile.commit()
 
-        secret = CsFile(vpnsecretfilte)
-        secret.empty()
-        secret.addeq(": PSK \"%s\"" % (psk))
-        secret_changed = secret.commit()
+            secret = CsFile(vpnsecretfilte)
+            secret.empty()
+            secret.addeq(": PSK \"%s\"" % (psk))
+            secret_changed = secret.commit()
 
         xl2tpdconf = CsFile(xl2tpdconffile)
         xl2tpdconf.addeq("ip range = %s" % iprange)

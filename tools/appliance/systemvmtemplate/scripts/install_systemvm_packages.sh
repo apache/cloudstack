@@ -76,7 +76,7 @@ function install_packages() {
     frr \
     isc-dhcp-client \
     sharutils genisoimage \
-    strongswan libcharon-extra-plugins libstrongswan-extra-plugins strongswan-charon strongswan-starter \
+    strongswan libcharon-extra-plugins libstrongswan-extra-plugins charon-systemd strongswan-swanctl \
     virt-what open-vm-tools qemu-guest-agent hyperv-daemons cloud-guest-utils \
     conntrack apt-transport-https ca-certificates curl gnupg  gnupg-agent
 
