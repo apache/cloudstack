@@ -16,6 +16,7 @@
 // under the License.
 package org.apache.cloudstack.api.command.user.securitygroup;
 
+import java.util.List;
 
 import org.apache.cloudstack.acl.RoleType;
 import org.apache.cloudstack.acl.SecurityChecker.AccessType;
@@ -48,6 +49,19 @@ public class UpdateSecurityGroupCmd extends BaseCustomIdCmd {
     @Parameter(name = ApiConstants.NAME, type = CommandType.STRING, description = "The new name of the security group.")
     private String name;
 
+    @Parameter(name = ApiConstants.ADDITIONAL_IP_RANGES, type = CommandType.LIST, collectionType = CommandType.STRING,
+            since = "25.0", authorized = {RoleType.Admin},
+            description = "Additional IP ranges, in CIDR notation, that Instances in this security group may use as their own addresses"
+                    + " for incoming and outgoing traffic, besides their assigned IPs."
+                    + " Replaces the current list; an empty value removes all additional IP ranges. If omitted, the list stays unchanged.")
+    private List<String> additionalIpRanges;
+
+    @Parameter(name = ApiConstants.ADDITIONAL_IP_RANGES_ARP, type = CommandType.BOOLEAN,
+            since = "25.0", authorized = {RoleType.Admin},
+            description = "Whether Instances in this security group may also use ARP for the additional IPv4 ranges, for example to take over a floating IP."
+                    + " This setting does not restrict the additional IPv6 ranges.")
+    private Boolean additionalIpRangesArp;
+
     /////////////////////////////////////////////////////
     /////////////////// Accessors ///////////////////////
     /////////////////////////////////////////////////////
@@ -58,6 +72,14 @@ public class UpdateSecurityGroupCmd extends BaseCustomIdCmd {
 
     public String getName() {
         return name;
+    }
+
+    public List<String> getAdditionalIpRanges() {
+        return additionalIpRanges;
+    }
+
+    public Boolean getAdditionalIpRangesArp() {
+        return additionalIpRangesArp;
     }
 
     /////////////////////////////////////////////////////

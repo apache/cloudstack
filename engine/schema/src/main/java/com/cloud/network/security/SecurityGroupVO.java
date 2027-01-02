@@ -50,6 +50,12 @@ public class SecurityGroupVO implements SecurityGroup {
     @Column(name = "uuid")
     private String uuid;
 
+    @Column(name = "additional_ip_ranges", length = 4096)
+    private String additionalIpRanges;
+
+    @Column(name = "additional_ip_ranges_arp")
+    private boolean additionalIpRangesArp;
+
     public SecurityGroupVO() {
         uuid = UUID.randomUUID().toString();
     }
@@ -105,6 +111,22 @@ public class SecurityGroupVO implements SecurityGroup {
 
     public void setUuid(String uuid) {
         this.uuid = uuid;
+    }
+
+    public String getAdditionalIpRanges() {
+        return additionalIpRanges;
+    }
+
+    public void setAdditionalIpRanges(String additionalIpRanges) {
+        this.additionalIpRanges = additionalIpRanges;
+    }
+
+    public boolean isAdditionalIpRangesArp() {
+        return additionalIpRangesArp;
+    }
+
+    public void setAdditionalIpRangesArp(boolean additionalIpRangesArp) {
+        this.additionalIpRangesArp = additionalIpRangesArp;
     }
 
     @Override

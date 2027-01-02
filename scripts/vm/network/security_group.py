@@ -240,6 +240,7 @@ def destroy_network_rules_for_vm(vm_name, vif=None):
             pass
     remove_rule_log_for_vm(vm_name)
     remove_secip_log_for_vm(vm_name)
+    remove_additional_ip_ranges_log_for_vm(vm_name)
 
     return True
 
@@ -439,7 +440,33 @@ def write_secip_log_for_vm (vmName, secIps, vmId):
     return result
 
 
-def create_ipset_forvm(ipsetname, type='iphash', family='inet'):
+def remove_additional_ip_ranges_log_for_vm(vm_name):
+    logfilename = logpath + vm_name + ".ipranges"
+    try:
+        os.remove(logfilename)
+    except:
+        logging.debug("Failed to delete additional IP ranges log file " + logfilename)
+
+
+def write_additional_ip_ranges_log_for_vm(vm_name, ip_ranges, ip_ranges_with_arp):
+    logfilename = logpath + vm_name + ".ipranges"
+    logging.debug("Writing log to " + logfilename)
+    # Replace the file in one step, an IP range that is missing in it would never be removed
+    with open(logfilename + ".tmp", 'w') as logf:
+        logf.write(ip_ranges + ',' + ip_ranges_with_arp + '\n')
+    os.rename(logfilename + ".tmp", logfilename)
+
+
+def get_additional_ip_ranges_log_for_vm(vm_name):
+    logfilename = logpath + vm_name + ".ipranges"
+    if not os.path.exists(logfilename):
+        return ['', '']
+
+    with open(logfilename) as logf:
+        return logf.readline().rstrip().split(',')
+
+
+def create_ipset_forvm(ipsetname, type='hash:net', family='inet'):
     result = True
     try:
         logging.debug("Creating ipset chain .... " + ipsetname)
@@ -460,10 +487,60 @@ def add_to_ipset(ipsetname, ips, action):
             logging.debug("vm ip " + str(ip))
             execute("ipset " + action + " " + ipsetname + " " + str(ip))
         except:
-            logging.debug("vm ip already in ip set " + str(ip))
+            logging.debug("Ignoring failure to execute ipset " + action + " for " + str(ip) + " in ipset " + ipsetname)
             continue
 
     return result
+
+
+def update_ipv4_and_ipv6_ipset(vm_name, ips, action):
+    vmipsetName = ipset_chain_name(vm_name)
+    ip4s, ip6s = split_ips_by_family(ips)
+
+    add_to_ipset(vmipsetName, ip4s, action)
+
+    # The IPv6 addresses have an ipset of their own
+    add_to_ipset(vmipsetName + '-6', ip6s, action)
+
+
+def wait_until_ipset_is_unused(ipsetname):
+    # With nftables, the kernel may release the ipset of deleted rules a moment later
+    for i in range(0, 30):
+        if "References: 0" in execute("ipset list -t " + ipsetname):
+            return
+        time.sleep(0.1)
+    logging.debug("ipset " + ipsetname + " is still in use")
+
+
+def convert_ipset_to_hash_net(vm_name):
+    ipsetname = ipset_chain_name(vm_name)
+    tmp_ipsetname = ipsetname[0:27] + "-tmp"
+    vmchain_default = '-'.join(iptables_chain_name(vm_name).split('-')[:-1]) + "-def"
+    rules = execute("iptables-save -t filter | grep -e '^-A " + vmchain_default + " '")
+
+    # The rules still use the temporary ipset if the last conversion has been interrupted
+    if "--match-set " + tmp_ipsetname + " " not in rules and "Type: hash:net" in execute("ipset list -t " + ipsetname):
+        logging.debug("ipset '" + ipsetname + "' already is of type hash:net")
+        return
+
+    logging.debug("ipset '" + ipsetname + "' only holds single IPs, converting it to type hash:net")
+
+    # An ipset cannot be replaced while rules use it. Switch the rules to a temporary ipset and back,
+    # all of them at once, so that the Instance stays protected and connected.
+    for old_name, new_name in [(ipsetname, tmp_ipsetname), (tmp_ipsetname, ipsetname)]:
+        if "--match-set " + old_name + " " not in rules:
+            continue
+        ips = execute("ipset list " + old_name).split("Members:")[1].split()
+        create_ipset_forvm(new_name)
+        add_to_ipset(new_name, ips, "-A")
+        rules = rules.replace("--match-set " + old_name + " ", "--match-set " + new_name + " ")
+        execute("iptables-restore -n -w <<EOF\n*filter\n-F " + vmchain_default + "\n" + rules + "COMMIT\nEOF")
+        wait_until_ipset_is_unused(old_name)
+
+    try:
+        execute("ipset -X " + tmp_ipsetname)
+    except:
+        logging.debug("Ignoring failure to delete ipset " + tmp_ipsetname)
 
 
 def network_rules_vmSecondaryIp(vm_name, vm_mac, ip_secondary, action):
@@ -471,15 +548,10 @@ def network_rules_vmSecondaryIp(vm_name, vm_mac, ip_secondary, action):
     logging.debug("vmMac = " + vm_mac)
     logging.debug("action = "+ action)
 
-    vmchain = vm_name
-    vmchain6 = vmchain + '-6'
-
-    ip4s, ip6s = split_ips_by_family(ip_secondary)
-
-    add_to_ipset(vmchain, ip4s, action)
-
-    #add ipv6 addresses to ipv6 ipset
-    add_to_ipset(vmchain6, ip6s, action)
+    update_ipv4_and_ipv6_ipset(vm_name, ip_secondary, action)
+    if action == "-D":
+        # The IP can be one of the additional IP ranges as well
+        update_ipv4_and_ipv6_ipset(vm_name, get_additional_ip_ranges_log_for_vm(vm_name)[0], "-exist -A")
 
     #add ebtables rules for the secondary ip
     refactor_ebtable_rules(vm_name)
@@ -503,7 +575,31 @@ def ebtables_rules_vmip (vmname, vmmac, ips, action):
             execute("ebtables -t nat " + action + " " + vmchain_inips + " -p ARP -s " + vmmac + " --arp-mac-src " + vmmac + " --arp-ip-src " + ip + " -j RETURN")
             execute("ebtables -t nat " + action + " " + vmchain_outips + " -p ARP --arp-ip-dst " + ip + " -j RETURN")
         except:
-            logging.debug("Failed to program ebtables rules for secondary ip %s for vm %s with action %s" % (ip, vmname, action))
+            logging.debug("Failed to program ebtables rules for ip %s for vm %s with action %s" % (ip, vmname, action))
+
+
+def update_additional_ip_ranges(vm_name, vm_ip, vm_ip6, vm_mac, sec_ips, ip_ranges, ip_ranges_with_arp):
+    old_ip_ranges, old_ip_ranges_with_arp = get_additional_ip_ranges_log_for_vm(vm_name)
+    if not ip_ranges and not old_ip_ranges:
+        return
+
+    convert_ipset_to_hash_net(vm_name)
+
+    removed_ip_ranges = [ip_range for ip_range in old_ip_ranges.split(';') if ip_range not in ip_ranges.split(';')]
+    if removed_ip_ranges:
+        update_ipv4_and_ipv6_ipset(vm_name, removed_ip_ranges, "-exist -D")
+        # One of them can be an IP of the Instance
+        vm_ips = [ip for ip in [vm_ip, vm_ip6] + sec_ips.split(';') if ip and ip != "0"]
+        update_ipv4_and_ipv6_ipset(vm_name, vm_ips, "-exist -A")
+    # Always start without the old rules, ebtables would add an existing rule once more
+    ebtables_rules_vmip(vm_name, vm_mac, old_ip_ranges_with_arp.split(';'), "-D")
+
+    # Log the IP ranges before adding them, so that they can be removed even if this update gets interrupted
+    write_additional_ip_ranges_log_for_vm(vm_name, ip_ranges, ip_ranges_with_arp)
+
+    update_ipv4_and_ipv6_ipset(vm_name, ip_ranges, "-exist -A")
+    ebtables_rules_vmip(vm_name, vm_mac, ip_ranges_with_arp.split(';'), "-I")
+
 
 def check_default_network_rules(vm_name, vm_id, vm_ip, vm_ip6, vm_mac, vif, brname, sec_ips, is_first_nic=False):
     brfw = get_br_fw(brname)
@@ -527,6 +623,9 @@ def check_default_network_rules(vm_name, vm_id, vm_ip, vm_ip6, vm_mac, vif, brna
             ips = sec_ips.split(';')
             ips.pop()
             ebtables_rules_vmip(vm_name, vm_mac, ips, "-I")
+            if is_first_nic:
+                # The new chains do not contain the ARP rules for the additional IP ranges yet
+                write_additional_ip_ranges_log_for_vm(vm_name, get_additional_ip_ranges_log_for_vm(vm_name)[0], '')
     return True
 
 def default_network_rules(vm_name, vm_id, vm_ip, vm_ip6, vm_mac, vif, brname, sec_ips, is_first_nic=False):
@@ -569,6 +668,9 @@ def default_network_rules(vm_name, vm_id, vm_ip, vm_ip6, vm_mac, vif, brname, se
         if not create_ipset_forvm(vmipsetName6, family='inet6', type='hash:net'):
            logging.debug("failed to create ivp6 ipset for rule %s", vmipsetName6)
            return False
+
+        # The new ipsets and chains do not contain the additional IP ranges yet
+        remove_additional_ip_ranges_log_for_vm(vm_name)
 
     #add primary nic ip to ipset
     if not add_to_ipset(vmipsetName, [vm_ip], action ):
@@ -1095,7 +1197,7 @@ def parse_network_rules(rules):
     return ret
 
 
-def add_network_rules(vm_name, vm_id, vm_ip, vm_ip6, signature, seqno, vmMac, rules, vif, brname, sec_ips):
+def add_network_rules(vm_name, vm_id, vm_ip, vm_ip6, signature, seqno, vmMac, rules, vif, brname, sec_ips, additional_ip_ranges, additional_ip_ranges_with_arp):
     try:
         vmName = vm_name
         domId = get_vm_id(vmName)
@@ -1117,13 +1219,20 @@ def add_network_rules(vm_name, vm_id, vm_ip, vm_ip6, signature, seqno, vmMac, ru
         vmchain = iptables_chain_name(vm_name)
         egress_vmchain = egress_chain_name(vm_name)
 
+        if additional_ip_ranges is None or additional_ip_ranges_with_arp is None:
+            # Not passed, so keep the ones of the last update
+            additional_ip_ranges, additional_ip_ranges_with_arp = get_additional_ip_ranges_log_for_vm(vm_name)
+
         try:
+            # Before flushing the chains, because new connections to the Instance are dropped until its rules are back
+            update_additional_ip_ranges(vm_name, vm_ip, vm_ip6, vmMac, sec_ips, additional_ip_ranges, additional_ip_ranges_with_arp)
             for chain in [vmchain, egress_vmchain]:
                 execute('iptables -F ' + chain)
                 execute('ip6tables -F ' + chain)
         except:
             logging.debug("Error flushing iptables rules for " + vm_name + ". Presuming firewall rules deleted, re-initializing." )
             default_network_rules(vm_name, vm_id, vm_ip, vm_ip6, vmMac, vif, brname, sec_ips, True)
+            update_additional_ip_ranges(vm_name, vm_ip, vm_ip6, vmMac, sec_ips, additional_ip_ranges, additional_ip_ranges_with_arp)
 
         egressrule_v4 = 0
         egressrule_v6 = 0
@@ -1603,6 +1712,8 @@ if __name__ == '__main__':
     parser.add_argument("--hostIp", dest="hostIp")
     parser.add_argument("--hostMacAddr", dest="hostMacAddr")
     parser.add_argument("--nicsecips", dest="nicSecIps")
+    parser.add_argument("--additionalipranges", dest="additionalIpRanges")
+    parser.add_argument("--additionaliprangeswitharp", dest="additionalIpRangesWithArp")
     parser.add_argument("--action", dest="action")
     parser.add_argument("--privnic", dest="privnic")
     parser.add_argument("--isFirstNic", action="store_true", dest="isFirstNic")
@@ -1634,7 +1745,7 @@ if __name__ == '__main__':
     elif cmd == "get_rule_logs_for_vms":
         get_rule_logs_for_vms()
     elif cmd == "add_network_rules":
-        add_network_rules(args.vmName, args.vmID, args.vmIP, args.vmIP6, args.sig, args.seq, args.vmMAC, args.rules, args.vif, args.brname, args.nicSecIps)
+        add_network_rules(args.vmName, args.vmID, args.vmIP, args.vmIP6, args.sig, args.seq, args.vmMAC, args.rules, args.vif, args.brname, args.nicSecIps, args.additionalIpRanges, args.additionalIpRangesWithArp)
     elif cmd == "network_rules_vmSecondaryIp":
         network_rules_vmSecondaryIp(args.vmName, args.vmMAC, args.nicSecIps, args.action)
     elif cmd == "cleanup_rules":

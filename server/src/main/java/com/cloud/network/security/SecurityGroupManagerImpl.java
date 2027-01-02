@@ -25,6 +25,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -125,6 +126,8 @@ import com.cloud.vm.dao.UserVmDao;
 import com.cloud.vm.dao.VMInstanceDao;
 
 public class SecurityGroupManagerImpl extends ManagerBase implements SecurityGroupManager, SecurityGroupService, StateListener<State, VirtualMachine.Event, VirtualMachine> {
+
+    private static final int MAX_ADDITIONAL_IP_RANGES_LENGTH = 4096;
 
     @Inject
     SecurityGroupDao _securityGroupDao;
@@ -525,10 +528,33 @@ public class SecurityGroupManagerImpl extends ManagerBase implements SecurityGro
         }
         SecurityGroupRulesCmd cmd = new SecurityGroupRulesCmd(guestIp, guestIp6, guestMac, vmName, vmId, signature, seqnum, ingressResult.toArray(new IpPortAndProto[ingressResult.size()]),
                 egressResult.toArray(new IpPortAndProto[egressResult.size()]), secIps);
+        addAdditionalIpRangesToCommand(cmd, vmId);
 
         final VirtualMachineTO to = getVmTO(vmId);
         cmd.setVmTO(to);
         return cmd;
+    }
+
+    /**
+     * Adds the additional IP ranges of all security groups of the Instance to the command, sorted and without duplicates.
+     * The Instance may only use ARP for the IPv4 ranges of those groups that permit it.
+     */
+    private void addAdditionalIpRangesToCommand(SecurityGroupRulesCmd cmd, long vmId) {
+        Set<String> additionalIpRanges = new TreeSet<>();
+        Set<String> additionalIpRangesWithArp = new TreeSet<>();
+        for (SecurityGroupVO group : getSecurityGroupsForVm(vmId)) {
+            if (StringUtils.isEmpty(group.getAdditionalIpRanges())) {
+                continue;
+            }
+            for (String ipRange : group.getAdditionalIpRanges().split(",")) {
+                additionalIpRanges.add(ipRange);
+                if (group.isAdditionalIpRangesArp() && NetUtils.isValidIp4Cidr(ipRange)) {
+                    additionalIpRangesWithArp.add(ipRange);
+                }
+            }
+        }
+        cmd.setAdditionalIpRanges(new ArrayList<>(additionalIpRanges));
+        cmd.setAdditionalIpRangesWithArp(new ArrayList<>(additionalIpRangesWithArp));
     }
 
     protected VirtualMachineTO getVmTO(Long vmId) {
@@ -924,14 +950,23 @@ public class SecurityGroupManagerImpl extends ManagerBase implements SecurityGro
             throw new InvalidParameterValueException("Unable to create security group, a group with name " + name + " already exists.");
         }
 
-        return createSecurityGroup(cmd.getSecurityGroupName(), cmd.getDescription(), owner.getDomainId(), owner.getAccountId(), owner.getAccountName());
+        String additionalIpRanges = normalizeAdditionalIpRanges(cmd.getAdditionalIpRanges());
+
+        return createSecurityGroup(cmd.getSecurityGroupName(), cmd.getDescription(), owner.getDomainId(), owner.getAccountId(), owner.getAccountName(), additionalIpRanges,
+                Boolean.TRUE.equals(cmd.getAdditionalIpRangesArp()));
     }
 
     @Override
     public SecurityGroupVO createSecurityGroup(String name, String description, Long domainId, Long accountId, String accountName) {
+        return createSecurityGroup(name, description, domainId, accountId, accountName, null, false);
+    }
+
+    private SecurityGroupVO createSecurityGroup(String name, String description, Long domainId, Long accountId, String accountName, String additionalIpRanges, boolean additionalIpRangesArp) {
         SecurityGroupVO group = _securityGroupDao.findByAccountAndName(accountId, name);
         if (group == null) {
             group = new SecurityGroupVO(name, description, domainId, accountId);
+            group.setAdditionalIpRanges(additionalIpRanges);
+            group.setAdditionalIpRangesArp(additionalIpRangesArp);
             group = _securityGroupDao.persist(group);
             logger.debug("Created security group {} for account [id: {}, name: {}]", group, accountId, accountName);
         } else {
@@ -939,6 +974,40 @@ public class SecurityGroupManagerImpl extends ManagerBase implements SecurityGro
         }
 
         return group;
+    }
+
+    /**
+     * Checks the additional IP ranges of a security group and cuts off the host bits.
+     *
+     * @return the comma separated list as it is stored in the database, null if there are no IP ranges
+     */
+    protected String normalizeAdditionalIpRanges(List<String> ipRanges) {
+        if (ipRanges == null || ipRanges.isEmpty()) {
+            return null;
+        }
+
+        Set<String> normalizedIpRanges = new LinkedHashSet<>();
+        for (String ipRange : ipRanges) {
+            String trimmedIpRange = ipRange.trim();
+            String normalizedIpRange;
+            if (NetUtils.isValidIp4Cidr(trimmedIpRange)) {
+                normalizedIpRange = NetUtils.getCleanIp4Cidr(trimmedIpRange);
+            } else if (NetUtils.isValidIp6Cidr(trimmedIpRange)) {
+                normalizedIpRange = NetUtils.standardizeIp6Cidr(trimmedIpRange);
+            } else {
+                throw new InvalidParameterValueException("Invalid IP range " + ipRange + ", it must be in CIDR notation");
+            }
+            if (normalizedIpRange.endsWith("/0")) {
+                throw new InvalidParameterValueException("The IP range " + ipRange + " is not allowed because it covers all addresses");
+            }
+            normalizedIpRanges.add(normalizedIpRange);
+        }
+
+        String additionalIpRanges = String.join(",", normalizedIpRanges);
+        if (additionalIpRanges.length() > MAX_ADDITIONAL_IP_RANGES_LENGTH) {
+            throw new InvalidParameterValueException("The list of additional IP ranges must not be longer than " + MAX_ADDITIONAL_IP_RANGES_LENGTH + " characters");
+        }
+        return additionalIpRanges;
     }
 
     @Override
@@ -1168,6 +1237,9 @@ public class SecurityGroupManagerImpl extends ManagerBase implements SecurityGro
     public SecurityGroup updateSecurityGroup(UpdateSecurityGroupCmd cmd) {
         final Long groupId = cmd.getId();
         final String newName = cmd.getName();
+        final boolean updateAdditionalIpRanges = cmd.getAdditionalIpRanges() != null;
+        final Boolean additionalIpRangesArp = cmd.getAdditionalIpRangesArp();
+        final boolean updateHosts = updateAdditionalIpRanges || additionalIpRangesArp != null;
         Account caller = CallContext.current().getCallingAccount();
 
         SecurityGroupVO group = _securityGroupDao.findById(groupId);
@@ -1175,19 +1247,21 @@ public class SecurityGroupManagerImpl extends ManagerBase implements SecurityGro
             throw new InvalidParameterValueException("Unable to find security group: " + groupId + "; failed to update security group.");
         }
 
-        if (newName == null) {
-            logger.debug("security group [{}] name is not changed.", group);
+        if (newName == null && !updateHosts) {
+            logger.debug("security group [{}] is not changed.", group);
             return group;
         }
 
-        if (StringUtils.isBlank(newName)) {
+        if (newName != null && StringUtils.isBlank(newName)) {
             throw new InvalidParameterValueException("Security group name cannot be empty");
         }
 
         // check permissions
         _accountMgr.checkAccess(caller, null, true, group);
 
-        return Transaction.execute(new TransactionCallback<SecurityGroupVO>() {
+        final String additionalIpRanges = normalizeAdditionalIpRanges(cmd.getAdditionalIpRanges());
+
+        SecurityGroupVO updatedGroup = Transaction.execute(new TransactionCallback<SecurityGroupVO>() {
             @Override
             public SecurityGroupVO doInTransaction(TransactionStatus status) {
                 SecurityGroupVO group = _securityGroupDao.lockRow(groupId, true);
@@ -1195,18 +1269,32 @@ public class SecurityGroupManagerImpl extends ManagerBase implements SecurityGro
                     throw new InvalidParameterValueException("Unable to find security group by id " + groupId);
                 }
 
-                if (newName.equals(group.getName())) {
+                final boolean rename = newName != null && !newName.equals(group.getName());
+                if (!rename && !updateHosts) {
                     logger.debug("security group [{}] name is not changed.", group);
                     return group;
-                } else if (newName.equalsIgnoreCase(SecurityGroupManager.DEFAULT_GROUP_NAME)) {
-                    throw new InvalidParameterValueException("The security group name " + SecurityGroupManager.DEFAULT_GROUP_NAME + " is reserved");
                 }
 
-                if (group.getName().equalsIgnoreCase(SecurityGroupManager.DEFAULT_GROUP_NAME)) {
-                    throw new InvalidParameterValueException("The default security group cannot be renamed");
+                if (rename) {
+                    if (newName.equalsIgnoreCase(SecurityGroupManager.DEFAULT_GROUP_NAME)) {
+                        throw new InvalidParameterValueException("The security group name " + SecurityGroupManager.DEFAULT_GROUP_NAME + " is reserved");
+                    }
+
+                    if (group.getName().equalsIgnoreCase(SecurityGroupManager.DEFAULT_GROUP_NAME)) {
+                        throw new InvalidParameterValueException("The default security group cannot be renamed");
+                    }
+
+                    group.setName(newName);
                 }
 
-                group.setName(newName);
+                if (updateAdditionalIpRanges) {
+                    group.setAdditionalIpRanges(additionalIpRanges);
+                }
+
+                if (additionalIpRangesArp != null) {
+                    group.setAdditionalIpRangesArp(additionalIpRangesArp);
+                }
+
                 _securityGroupDao.update(groupId, group);
 
                 logger.debug("Updated security group {}", group);
@@ -1214,6 +1302,12 @@ public class SecurityGroupManagerImpl extends ManagerBase implements SecurityGro
                 return group;
             }
         });
+
+        if (updateHosts) {
+            scheduleRulesetUpdateToHosts(_securityGroupVMMapDao.listVmIdsBySecurityGroup(groupId), true, null);
+        }
+
+        return updatedGroup;
     }
 
     @DB

@@ -26,6 +26,8 @@ select
     `security_group`.`name` AS `name`,
     `security_group`.`description` AS `description`,
     `security_group`.`uuid` AS `uuid`,
+    `security_group`.`additional_ip_ranges` AS `additional_ip_ranges`,
+    `security_group`.`additional_ip_ranges_arp` AS `additional_ip_ranges_arp`,
     `account`.`id` AS `account_id`,
     `account`.`uuid` AS `account_uuid`,
     `account`.`account_name` AS `account_name`,

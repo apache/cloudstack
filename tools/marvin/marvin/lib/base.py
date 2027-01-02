@@ -4590,6 +4590,14 @@ class SecurityGroup:
         cmd.id = self.id
         apiclient.deleteSecurityGroup(cmd)
 
+    def update(self, apiclient, **kwargs):
+        """Update Security Group"""
+
+        cmd = updateSecurityGroup.updateSecurityGroupCmd()
+        cmd.id = self.id
+        [setattr(cmd, k, v) for k, v in list(kwargs.items())]
+        return apiclient.updateSecurityGroup(cmd)
+
     def authorize(self, apiclient, services,
                   account=None, domainid=None, projectid=None):
         """Authorize Ingress Rule"""

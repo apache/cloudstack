@@ -504,3 +504,7 @@ CALL `cloud`.`IDEMPOTENT_ADD_KEY`('i_event__async_job_id', 'cloud.event', '(`asy
 
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_requested', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Cancel requested flag'' ');
 CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.async_job', 'cancel_delivered', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Set once the cancel stopped or refused a command of the job, on any management server'' ');
+
+-- Additional IP ranges that Instances in a security group may use as their own addresses
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.security_group', 'additional_ip_ranges', 'VARCHAR(4096) DEFAULT NULL COMMENT ''Additional IP ranges that Instances in the group may use as their own addresses besides their assigned IPs'' ');
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.security_group', 'additional_ip_ranges_arp', 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT ''Whether Instances in the group may also use ARP for the additional IPv4 ranges'' ');

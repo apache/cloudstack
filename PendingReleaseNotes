@@ -124,3 +124,27 @@ KVM console:
   * Added the global setting `consoleproxy.kvm.multiple.viewers.enabled` to allow
     multiple users to simultaneously access the console of the same KVM user VM.
     The setting defaults to false to preserve the existing single-viewer behavior.
+
+24.0.0 > 25.0.0:
+  * Admins can now allow additional IP ranges for the Instances in a security
+    group. The Instances may use these IPs as their own addresses, besides the
+    IPs that CloudStack assigned to them, for example for a floating IP or for
+    routed networks behind an Instance.
+
+    The ranges are set with the new parameter additionalipranges of
+    createSecurityGroup and updateSecurityGroup. On an update, a new list
+    replaces the old one, an empty value removes all ranges, and the list stays
+    unchanged if the parameter is omitted. Ranges that cover all addresses
+    (0.0.0.0/0 and ::/0) are rejected.
+
+    ARP is not allowed for the additional IPv4 ranges by default. It can be
+    turned on with additionaliprangesarp=true, which is needed if an Instance
+    should take over a floating IP in its own network. Without it, an
+    Instance may fail to open connections from an additional IP while it does
+    not know the MAC address of its gateway. Setting
+    net.ipv4.conf.all.arp_announce=2 in the Instance avoids this.
+
+    On XenServer and XCP-ng, additional IPv6 ranges have no effect, because
+    security groups drop all IPv6 traffic there.
+
+    Existing security groups have no additional IP ranges and work as before.

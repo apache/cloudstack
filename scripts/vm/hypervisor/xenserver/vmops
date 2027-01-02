@@ -322,6 +322,12 @@ def ingress_chain_name_ipset(vm_name):
     name = chain_name_ipset(vm_name)
     return name
 
+#name of the ipset that holds the IPs of the vm itself
+def vm_ips_ipset_name(vm_name):
+    if len(vm_name) > 28:
+        vm_name = vm_name[0:27]
+    return vm_name
+
 @echo
 def can_bridge_firewall(session, args):
     try:
@@ -522,6 +528,7 @@ def destroy_network_rules_for_vm(session, args):
 
     remove_rule_log_for_vm(vm_name)
     remove_secip_log_for_vm(vm_name)
+    remove_additional_ip_ranges_log_for_vm(vm_name)
 
     if 1 in [ vm_name.startswith(c) for c in ['r-', 's-', 'v-', 'l-'] ]:
         return 'true'
@@ -689,6 +696,9 @@ def network_rules_vmSecondaryIp(session, args):
     #vm_name =  '-'.join(vm_name.split('-')[:-1])
     vmchain = chain_name(vm_name)
     add_to_ipset(vmchain, [ip_secondary], action)
+    if action == "-D":
+        #the IP can be one of the additional IP ranges as well
+        add_to_ipset(vm_ips_ipset_name(vm_name), get_additional_ip_ranges_log_for_vm(vm_name)[0], "-A")
 
     #add arptables rules for the secondary ip
     arp_rules_vmip(vmchain, vifs, [ip_secondary], vm_mac, action)
@@ -769,32 +779,63 @@ def add_to_ipset(ipsetname, ips, action):
             logging.debug("vm ip " + ip)
             util.pread2(['ipset', action, ipsetname, ip])
         except:
-            logging.debug("vm ip already in ip set" + ip)
+            logging.debug("Ignoring failure to execute ipset " + action + " for " + ip + " in ipset " + ipsetname)
             continue
 
     return result
 
 @echo
 def arp_rules_vmip (vm_chain, vifs, ips, vm_mac, action):
-    try:
-        if action == "-A":
-            action = "-I"
-        for vif in vifs:
-            for vm_ip in ips:
+    if action == "-A":
+        action = "-I"
+    result = 'true'
+    for vif in vifs:
+        for vm_ip in ips:
+            rules = [
                 #accept any arp requests to this vm as long as the request is for this vm's ip
-                util.pread2(['arptables',  action, vm_chain, '-o', vif, '--opcode', 'Request', '--destination-ip', vm_ip, '-j', 'ACCEPT'])
+                ['-o', vif, '--opcode', 'Request', '--destination-ip', vm_ip, '-j', 'ACCEPT'],
                 #accept any arp replies to this vm as long as the mac and ip matches
-                util.pread2(['arptables',  action, vm_chain, '-o', vif, '--opcode', 'Reply', '--destination-mac', vm_mac, '--destination-ip', vm_ip, '-j', 'ACCEPT'])
+                ['-o', vif, '--opcode', 'Reply', '--destination-mac', vm_mac, '--destination-ip', vm_ip, '-j', 'ACCEPT'],
                 #accept arp replies into the bridge as long as the source mac and ips match the vm
-                util.pread2(['arptables',  action, vm_chain, '-i', vif, '--opcode', 'Reply', '--source-mac',  vm_mac, '--source-ip',  vm_ip, '-j', 'ACCEPT'])
+                ['-i', vif, '--opcode', 'Reply', '--source-mac',  vm_mac, '--source-ip',  vm_ip, '-j', 'ACCEPT'],
                 #accept any arp requests from this vm. In the future this can be restricted to deny attacks on hosts
                 #also important to restrict source ip and src mac in these requests as they can be used to update arp tables on destination
-                util.pread2(['arptables',  action, vm_chain, '-i', vif, '--opcode', 'Request',  '--source-mac',  vm_mac, '--source-ip',  vm_ip, '-j', 'RETURN'])
-    except:
-        logging.debug("Failed to program arptables  rules for ip")
-        return 'false'
+                ['-i', vif, '--opcode', 'Request',  '--source-mac',  vm_mac, '--source-ip',  vm_ip, '-j', 'RETURN']
+            ]
+            for rule in rules:
+                #one by one, so that a missing rule does not keep the others from being deleted
+                try:
+                    util.pread2(['arptables', action, vm_chain] + rule)
+                except:
+                    logging.debug("Failed to program arptables  rules for ip " + vm_ip)
+                    result = 'false'
 
-    return 'true'
+    return result
+
+@echo
+def update_additional_ip_ranges(vm_name, vm_ip, vm_mac, sec_ips, vifs, ip_ranges, ip_ranges_with_arp):
+    old_ip_ranges, old_ip_ranges_with_arp = get_additional_ip_ranges_log_for_vm(vm_name)
+    if not ip_ranges and not old_ip_ranges:
+        return
+
+    vmipset = vm_ips_ipset_name(vm_name)
+    vmchain = chain_name(vm_name)
+
+    removed_ip_ranges = [ip_range for ip_range in old_ip_ranges if ip_range not in ip_ranges]
+    if removed_ip_ranges:
+        add_to_ipset(vmipset, removed_ip_ranges, "-D")
+        #one of them can be an IP of the vm
+        add_to_ipset(vmipset, [vm_ip] + [ip for ip in split_ips(sec_ips) if ip != "0"], "-A")
+    #always start without the old rules, arptables would add an existing rule once more
+    for ip_range in old_ip_ranges_with_arp:
+        arp_rules_vmip(vmchain, vifs, [ip_range], vm_mac, "-D")
+
+    #log the IP ranges before adding them, so that they can be removed even if this update gets interrupted
+    write_additional_ip_ranges_log_for_vm(vm_name, ip_ranges, ip_ranges_with_arp)
+
+    add_to_ipset(vmipset, ip_ranges, "-A")
+    for ip_range in ip_ranges_with_arp:
+        arp_rules_vmip(vmchain, vifs, [ip_range], vm_mac, "-A")
 
 
 @echo
@@ -853,13 +894,14 @@ def default_network_rules(session, args):
     except:
         util.pread2(['iptables', '-F', vmchain_default])
 
-    vmipset = vm_name
-    if len(vmipset) > 28:
-        vmipset = vmipset[0:27]
+    vmipset = vm_ips_ipset_name(vm_name)
     #create ipset and add vm ips to that ip set
     if create_ipset_forvm(vmipset) == False:
        logging.debug(" failed to create ipset for rule " + str(tokens))
        return 'false'
+
+    #the new ipset and chains do not contain the additional IP ranges yet
+    remove_additional_ip_ranges_log_for_vm(vm_name)
 
     #add primary nic ip to ipset
     if add_to_ipset(vmipset, [vm_ip], action ) == False:
@@ -1030,6 +1072,9 @@ def network_rules_for_rebooted_vm(session, vmName):
         for ip in vmips:
             arp_rules_vmip(vmchain, vifs, [ip], vm_mac, "-A")
 
+    #add arp rules for the additional ip ranges
+    for ip_range in get_additional_ip_ranges_log_for_vm(vm_name)[1]:
+        arp_rules_vmip(vmchain, vifs, [ip_range], vm_mac, "-A")
 
     default_ebtables_antispoof_rules(vmchain, vifs, vm_ip, vm_mac)
     rewrite_rule_log_for_vm(vm_name, curr_domid)
@@ -1307,6 +1352,36 @@ def remove_secip_log_for_vm(vmName):
 
     return result
 
+def split_ips(ips):
+    return [ip for ip in ips.split(';') if ip]
+
+@echo
+def write_additional_ip_ranges_log_for_vm(vm_name, ip_ranges, ip_ranges_with_arp):
+    logfilename = "/var/run/cloud/" + vm_name + ".ipranges"
+    logging.debug("Writing log to " + logfilename)
+    #replace the file in one step, an IP range that is missing in it would never be removed
+    with open(logfilename + ".tmp", 'w') as logf:
+        logf.write(';'.join(ip_ranges) + ',' + ';'.join(ip_ranges_with_arp) + '\n')
+    os.rename(logfilename + ".tmp", logfilename)
+
+@echo
+def get_additional_ip_ranges_log_for_vm(vm_name):
+    logfilename = "/var/run/cloud/" + vm_name + ".ipranges"
+    if not os.path.exists(logfilename):
+        return [[], []]
+
+    with open(logfilename) as logf:
+        [ip_ranges, ip_ranges_with_arp] = logf.readline().rstrip().split(',')
+    return [split_ips(ip_ranges), split_ips(ip_ranges_with_arp)]
+
+@echo
+def remove_additional_ip_ranges_log_for_vm(vm_name):
+    logfilename = "/var/run/cloud/" + vm_name + ".ipranges"
+    try:
+        os.remove(logfilename)
+    except:
+        logging.debug("Failed to delete additional IP ranges log file " + logfilename)
+
 @echo
 def write_rule_log_for_vm(vmName, vmID, vmIP, domID, signature, seqno, vmMac='ff:ff:ff:ff:ff:ff'):
     vm_name = vmName
@@ -1403,6 +1478,8 @@ def network_rules(session, args):
     signature = args.pop('signature')
     seqno = args.pop('seqno')
     sec_ips = args.get("secIps")
+    ip_ranges = args.get('additionalIpRanges')
+    ip_ranges_with_arp = args.get('additionalIpRangesWithArp')
     deflated = 'false'
 
     try:
@@ -1437,6 +1514,12 @@ def network_rules(session, args):
         pass
 
 
+    if ip_ranges is None or ip_ranges_with_arp is None:
+        #not passed, so keep the ones of the last update
+        [ip_ranges, ip_ranges_with_arp] = get_additional_ip_ranges_log_for_vm(vm_name)
+    else:
+        [ip_ranges, ip_ranges_with_arp] = [split_ips(ip_ranges), split_ips(ip_ranges_with_arp)]
+
     reason = 'seqno_change_or_sig_change'
     [reprogramDefault, reprogramChain, rewriteLog] = \
              check_rule_log_for_vm (vm_name, vm_id, vm_ip, domid, signature, seqno)
@@ -1446,6 +1529,8 @@ def network_rules(session, args):
         reason = 'seqno_same_sig_same'
         if rewriteLog:
             reason = 'seqno_increased_sig_same'
+            #the signature does not cover the additional IP ranges
+            update_additional_ip_ranges(vm_name, vm_ip, vm_mac, sec_ips, vifs, ip_ranges, ip_ranges_with_arp)
             write_rule_log_for_vm(vm_name, vm_id, vm_ip, domid, signature, seqno, vm_mac)
         logging.debug("Programming network rules for vm  %s seqno=%s signature=%s guestIp=%s,"\
                " do nothing, reason=%s" % (vm_name, seqno, signature, vm_ip, reason))
@@ -1459,6 +1544,9 @@ def network_rules(session, args):
         logging.debug("Change detected in vmId or vmIp or domId, resetting default rules")
         default_network_rules(session, args)
         reason = 'domid_change'
+
+    #before flushing the chains, because new connections to the vm are dropped until its rules are back
+    update_additional_ip_ranges(vm_name, vm_ip, vm_mac, sec_ips, vifs, ip_ranges, ip_ranges_with_arp)
 
     rules = args.pop('rules')
     logging.debug("Network rules compressed in base64 [%s]." % rules)

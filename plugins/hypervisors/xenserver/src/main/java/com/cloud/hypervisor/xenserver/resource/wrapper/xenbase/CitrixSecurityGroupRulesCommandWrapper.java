@@ -19,6 +19,10 @@
 
 package com.cloud.hypervisor.xenserver.resource.wrapper.xenbase;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.stream.Collectors;
 
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.SecurityGroupRuleAnswer;
@@ -26,6 +30,7 @@ import com.cloud.agent.api.SecurityGroupRulesCmd;
 import com.cloud.hypervisor.xenserver.resource.CitrixResourceBase;
 import com.cloud.resource.CommandWrapper;
 import com.cloud.resource.ResourceWrapper;
+import com.cloud.utils.net.NetUtils;
 import com.xensource.xenapi.Connection;
 
 @ResourceWrapper(handles =  SecurityGroupRulesCmd.class)
@@ -45,9 +50,13 @@ public final class CitrixSecurityGroupRulesCommandWrapper extends CommandWrapper
                     SecurityGroupRuleAnswer.FailureReason.CANNOT_BRIDGE_FIREWALL);
         }
 
-        final String result = citrixResourceBase.callHostPlugin(conn, "vmops", "network_rules", "vmName", command.getVmName(), "vmIP", command.getGuestIp(), "vmMAC",
+        final List<String> params = new ArrayList<>(Arrays.asList("vmName", command.getVmName(), "vmIP", command.getGuestIp(), "vmMAC",
                 command.getGuestMac(), "vmID", Long.toString(command.getVmId()), "signature", command.getSignature(), "seqno", Long.toString(command.getSeqNum()), "deflated",
-                "true", "rules", command.compressStringifiedRules(), "secIps", command.getSecIpsString());
+                "true", "rules", command.compressStringifiedRules(), "secIps", command.getSecIpsString()));
+        addIpRangesParameter(params, "additionalIpRanges", command.getAdditionalIpRanges());
+        addIpRangesParameter(params, "additionalIpRangesWithArp", command.getAdditionalIpRangesWithArp());
+
+        final String result = citrixResourceBase.callHostPlugin(conn, "vmops", "network_rules", params.toArray(new String[0]));
 
         if (result == null || result.isEmpty() || !Boolean.parseBoolean(result)) {
             logger.warn("Failed to program network rules for vm " + command.getVmName());
@@ -56,6 +65,14 @@ public final class CitrixSecurityGroupRulesCommandWrapper extends CommandWrapper
             logger.info("Programmed network rules for vm " + command.getVmName() + " guestIp=" + command.getGuestIp() + ", ingress numrules="
                     + command.getIngressRuleSet().size() + ", egress numrules=" + command.getEgressRuleSet().size());
             return new SecurityGroupRuleAnswer(command);
+        }
+    }
+
+    /** Adds the list of ranges if not null, an empty list removes the old ranges */
+    private void addIpRangesParameter(final List<String> params, final String name, final List<String> ipRanges) {
+        if (ipRanges != null) {
+            params.add(name);
+            params.add(ipRanges.stream().filter(NetUtils::isValidIp4Cidr).map(ipRange -> ipRange + ";").collect(Collectors.joining()));
         }
     }
 }

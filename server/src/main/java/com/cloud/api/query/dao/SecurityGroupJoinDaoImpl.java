@@ -80,6 +80,8 @@ public class SecurityGroupJoinDaoImpl extends GenericDaoBase<SecurityGroupJoinVO
         sgResponse.setId(vsg.getUuid());
         sgResponse.setName(vsg.getName());
         sgResponse.setDescription(vsg.getDescription());
+        sgResponse.setAdditionalIpRanges(vsg.getAdditionalIpRanges());
+        sgResponse.setAdditionalIpRangesArp(vsg.isAdditionalIpRangesArp());
 
         ApiResponseHelper.populateOwner(sgResponse, vsg);
 
