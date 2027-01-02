@@ -94,6 +94,8 @@ import org.apache.commons.lang3.StringUtils;
 
 public class CAManagerImpl extends ManagerBase implements CAManager {
 
+    private static final String KVM_VNC_TLS_RELOAD_SCRIPT = "kvm-vnc-tls-reload.sh";
+
     @Inject
     private CrlDao crlDao;
     @Inject
@@ -325,6 +327,7 @@ public class CAManagerImpl extends ManagerBase implements CAManager {
             provisionCertificateViaSsh(sshConnection, hostIp, host.getName(), caProvider);
 
             String sudoPrefix = "root".equals(username) ? "" : "sudo ";
+            reloadVncTlsCertificateOnRunningVmsViaSsh(sshConnection, sudoPrefix, hostIp);
             SSHCmdHelper.sshExecuteCmd(sshConnection, sudoPrefix + "systemctl restart libvirtd");
             SSHCmdHelper.sshExecuteCmd(sshConnection, sudoPrefix + "systemctl restart cloudstack-agent");
 
@@ -336,6 +339,20 @@ public class CAManagerImpl extends ManagerBase implements CAManager {
             if (sshConnection != null) {
                 sshConnection.close();
             }
+        }
+    }
+
+    /**
+     * Live-reloads the VNC TLS certificate on running VMs with VNC TLS enabled, via the KVM script, since
+     * a libvirtd/cloudstack-agent restart does not affect running VMs. Per-VM failures are logged, not fatal.
+     */
+    private void reloadVncTlsCertificateOnRunningVmsViaSsh(final Connection sshConnection, final String sudoPrefix, final String hostIp) {
+        final SSHCmdHelper.SSHCmdResult result = SSHCmdHelper.sshExecuteCmdWithResult(sshConnection,
+                sudoPrefix + "/usr/share/cloudstack-common/scripts/vm/hypervisor/kvm/" + KVM_VNC_TLS_RELOAD_SCRIPT);
+        if (!result.isSuccess()) {
+            logger.warn("Failed to reload VNC TLS certificate on running VMs via SSH on host: {}, error: {}", hostIp, result.getStdErr());
+        } else if (!result.getStdOut().isEmpty()) {
+            logger.info("VNC TLS certificate reload on running VMs via SSH on host {}: {}", hostIp, result.getStdOut());
         }
     }
 
