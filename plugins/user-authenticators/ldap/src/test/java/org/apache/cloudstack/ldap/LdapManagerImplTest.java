@@ -39,6 +39,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.util.Date;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
@@ -181,5 +182,25 @@ public class LdapManagerImplTest {
         ReflectionTestUtils.setField(cmd, "accountName", "jdoe");
         ReflectionTestUtils.setField(cmd, "accountType", Account.Type.NORMAL.ordinal());
         return cmd;
+    }
+
+    /**
+     * The provider can be set per domain and may differ from the global one.
+     */
+    @Test
+    public void testGetUserUsesProviderOfDomain() throws Exception {
+        LdapContextFactory contextFactory = Mockito.mock(LdapContextFactory.class);
+        LdapConfiguration configuration = Mockito.mock(LdapConfiguration.class);
+        LdapUserManagerFactory userManagerFactory = Mockito.mock(LdapUserManagerFactory.class);
+        LdapUserManager adUserManager = Mockito.mock(LdapUserManager.class);
+        LdapUser expected = new LdapUser("user", "user@example.com", "first", "last", "CN=user,DC=example,DC=com", "", false, null);
+
+        when(configuration.getLdapProvider(DOMAIN_ID)).thenReturn(LdapUserManager.Provider.MICROSOFTAD);
+        when(userManagerFactory.getInstance(LdapUserManager.Provider.MICROSOFTAD)).thenReturn(adUserManager);
+        when(adUserManager.getUser("user", null, DOMAIN_ID)).thenReturn(expected);
+
+        LdapManagerImpl manager = new LdapManagerImpl(null, contextFactory, userManagerFactory, configuration);
+
+        assertSame(expected, manager.getUser("user", DOMAIN_ID));
     }
 }
