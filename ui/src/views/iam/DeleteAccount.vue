@@ -33,6 +33,15 @@
     </a-alert>
     </div>
     <div style="margin-bottom: 10px">
+      <a-spin v-if="loadingResources" />
+      <a-descriptions v-else-if="resourceCounts.length" :title="$t('label.resources')" size="small" :column="1" bordered>
+        <a-descriptions-item v-for="item in resourceCounts" :key="item.label" :label="$t(item.label)">
+          {{ item.value }}
+        </a-descriptions-item>
+      </a-descriptions>
+      <a-alert v-else type="warning" :message="$t('label.resources') + ': ' + $t('label.unavailable')" />
+    </div>
+    <div style="margin-bottom: 10px">
       <a-alert>
         <template #message>
           <div v-html="$t('message.delete.account.confirm')"></div>
@@ -48,14 +57,14 @@
     <p v-if="error" class="error">{{ error }}</p>
     <div :span="24" class="actions">
       <a-button @click="closeModal">{{ $t('label.cancel') }}</a-button>
-      <a-button type="primary" ref="submit" @click="handleSubmit">{{ $t('label.ok') }}</a-button>
+      <a-button type="primary" ref="submit" :disabled="loadingResources" @click="handleSubmit">{{ $t('label.ok') }}</a-button>
     </div>
   </a-form>
 </template>
 
 <script>
 import { ref, reactive } from 'vue'
-import { postAPI } from '@/api'
+import { getAPI, postAPI } from '@/api'
 
 export default {
   name: 'DeleteAccount',
@@ -67,14 +76,52 @@ export default {
   },
   data () {
     return {
+      account: null,
+      loadingResources: false,
       error: '',
       isDeleting: false
     }
   },
+  computed: {
+    resourceCounts () {
+      const fields = {
+        vmtotal: 'label.instances',
+        vmrunning: 'label.running.vms',
+        vmstopped: 'label.stopped.vms',
+        volumetotal: 'label.volumes',
+        snapshottotal: 'label.snapshots',
+        networktotal: 'label.networks',
+        vpctotal: 'label.vpcs',
+        iptotal: 'label.public.ips',
+        templatetotal: 'label.templates',
+        backuptotal: 'label.backups',
+        buckettotal: 'label.buckets'
+      }
+      return Object.entries(fields)
+        .filter(([field]) => this.account?.[field] != null)
+        .map(([field, label]) => ({ label, value: this.account[field] }))
+    }
+  },
   created () {
     this.initForm()
+    this.fetchResourceCounts()
   },
   methods: {
+    async fetchResourceCounts () {
+      this.loadingResources = true
+      try {
+        const { listaccountsresponse } = await getAPI('listAccounts', {
+          id: this.resource.id,
+          details: 'resource',
+          listall: true
+        })
+        this.account = listaccountsresponse.account?.find(account => account.id === this.resource.id)
+      } catch {
+        this.account = null
+      } finally {
+        this.loadingResources = false
+      }
+    },
     initForm () {
       this.formRef = ref()
       this.form = reactive({})
@@ -87,7 +134,7 @@ export default {
     },
     handleSubmit (e) {
       e.preventDefault()
-      if (this.isDeleting) return // Prevent double submission
+      if (this.isDeleting || this.loadingResources) return
       this.formRef.value.validate().then(async () => {
         if (this.form.name !== this.resource.name) {
           this.error = `${this.$t('message.error.account.delete.name.mismatch')}`
