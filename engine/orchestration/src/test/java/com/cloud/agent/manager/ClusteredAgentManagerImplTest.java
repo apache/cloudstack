@@ -20,14 +20,17 @@ package com.cloud.agent.manager;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.CancelJobCommand;
 import com.cloud.agent.api.Command;
+import com.cloud.cluster.agentlb.dao.HostTransferMapDao;
 import com.cloud.cluster.ClusterManager;
 import com.cloud.cluster.ClusterServicePdu;
 import com.cloud.configuration.ManagementServiceConfiguration;
+import com.cloud.exception.AgentUnavailableException;
 import com.cloud.serializer.GsonHelper;
 import org.apache.cloudstack.framework.jobs.AsyncJobManager;
 import com.cloud.ha.HighAvailabilityManagerImpl;
 import com.cloud.host.HostVO;
 import com.cloud.host.Status;
+import com.cloud.host.Status.Event;
 import com.cloud.host.dao.HostDao;
 import com.cloud.resource.ResourceManagerImpl;
 import org.junit.Before;
@@ -51,6 +54,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -237,5 +241,57 @@ public class ClusteredAgentManagerImplTest {
         clusteredAgentManagerImpl.scanDirectAgentToLoad();
         verify(clusteredAgentManagerImpl).investigate(agentAttache);
         verify(clusteredAgentManagerImpl).loadDirectlyConnectedHost(hostVO, false);
+    }
+
+    @Test
+    public void rebalanceHostDisconnectsIndirectAgentInsteadOfDirectRebalanceTest() throws AgentUnavailableException {
+        ClusteredAgentManagerImpl clusteredAgentManagerImpl = Mockito.spy(new ClusteredAgentManagerImpl());
+        clusteredAgentManagerImpl._nodeId = 1L;
+        clusteredAgentManagerImpl._hostTransferDao = mock(HostTransferMapDao.class);
+
+        long hostId = 10L;
+        AgentAttache indirectAttache = mock(ClusteredAgentAttache.class);
+        when(clusteredAgentManagerImpl.findAttache(hostId)).thenReturn(indirectAttache);
+        doReturn(true).when(clusteredAgentManagerImpl).handleDisconnectWithoutInvestigation(indirectAttache, Event.AgentDisconnected, true, true);
+        doNothing().when(clusteredAgentManagerImpl).finishRebalance(hostId, 2L, Event.RebalanceCompleted);
+
+        boolean result = clusteredAgentManagerImpl.rebalanceHost(hostId, 1L, 2L, false);
+
+        assertTrue(result);
+        verify(clusteredAgentManagerImpl).handleDisconnectWithoutInvestigation(indirectAttache, Event.AgentDisconnected, true, true);
+        verify(clusteredAgentManagerImpl, never()).startRebalance(hostId);
+    }
+
+    @Test
+    public void rebalanceIndirectAgentReportsFailureWhenDisconnectFailsTest() {
+        ClusteredAgentManagerImpl clusteredAgentManagerImpl = Mockito.spy(new ClusteredAgentManagerImpl());
+
+        long hostId = 12L;
+        AgentAttache indirectAttache = mock(ClusteredAgentAttache.class);
+        doReturn(false).when(clusteredAgentManagerImpl).handleDisconnectWithoutInvestigation(indirectAttache, Event.AgentDisconnected, true, true);
+        doNothing().when(clusteredAgentManagerImpl).finishRebalance(hostId, 2L, Event.RebalanceFailed);
+
+        boolean result = clusteredAgentManagerImpl.rebalanceIndirectAgent(hostId, 2L, indirectAttache);
+
+        assertFalse(result);
+        verify(clusteredAgentManagerImpl).finishRebalance(hostId, 2L, Event.RebalanceFailed);
+    }
+
+    @Test
+    public void rebalanceHostStillUsesDirectRebalanceForDirectAgentTest() throws AgentUnavailableException {
+        ClusteredAgentManagerImpl clusteredAgentManagerImpl = Mockito.spy(new ClusteredAgentManagerImpl());
+        clusteredAgentManagerImpl._nodeId = 1L;
+
+        long hostId = 11L;
+        AgentAttache directAttache = mock(ClusteredDirectAgentAttache.class);
+        when(clusteredAgentManagerImpl.findAttache(hostId)).thenReturn(directAttache);
+        doReturn(false).when(clusteredAgentManagerImpl).startRebalance(hostId);
+        doNothing().when(clusteredAgentManagerImpl).finishRebalance(hostId, 2L, Event.RebalanceFailed);
+
+        boolean result = clusteredAgentManagerImpl.rebalanceHost(hostId, 1L, 2L, false);
+
+        assertFalse(result);
+        verify(clusteredAgentManagerImpl).startRebalance(hostId);
+        verify(clusteredAgentManagerImpl, never()).handleDisconnectWithoutInvestigation(any(), any(), anyBoolean(), anyBoolean());
     }
 }

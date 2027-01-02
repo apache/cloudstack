@@ -825,7 +825,7 @@ public class ClusteredAgentManagerImpl extends AgentManagerImpl implements Clust
         final List<ManagementServerHostVO> allMS = _mshostDao.listBy(ManagementServerHost.State.Up);
         final QueryBuilder<HostVO> sc = QueryBuilder.create(HostVO.class);
         sc.and(sc.entity().getManagementServerId(), Op.NNULL);
-        sc.and(sc.entity().getType(), Op.EQ, Host.Type.Routing);
+        sc.and(sc.entity().getType(), Op.IN, (Object[]) AgentLoadBalancerPlanner.REBALANCEABLE_HOST_TYPES);
         final List<HostVO> allManagedAgents = sc.list();
 
         int avLoad;
@@ -1098,6 +1098,11 @@ public class ClusteredAgentManagerImpl extends AgentManagerImpl implements Clust
     protected boolean rebalanceHost(final long hostId, final long currentOwnerId, final long futureOwnerId, final boolean isConnectionTransfer) throws AgentUnavailableException {
         boolean result = true;
         if (currentOwnerId == _nodeId) {
+            final AgentAttache attache = findAttache(hostId);
+            if (attache != null && !(attache instanceof ClusteredDirectAgentAttache)) {
+                return rebalanceIndirectAgent(hostId, futureOwnerId, attache);
+            }
+
             if (!startRebalance(hostId)) {
                 logger.debug("Failed to start agent rebalancing");
                 finishRebalance(hostId, futureOwnerId, Event.RebalanceFailed);
@@ -1151,6 +1156,22 @@ public class ClusteredAgentManagerImpl extends AgentManagerImpl implements Clust
             }
         }
 
+        return result;
+    }
+
+    /**
+     * Rebalances an indirectly connected agent (KVM host, SSVM, CPVM) by disconnecting it.
+     * Such an agent connects to a management server itself, so it cannot be handed over to a
+     * specific future owner. After the disconnect, it reconnects using its own indirect agent
+     * load balancing configuration (the {@code host} setting and {@code indirect.agent.lb.algorithm}),
+     * which determines the management server it ends up on.
+     *
+     * @return true if the agent was disconnected
+     */
+    protected boolean rebalanceIndirectAgent(final long hostId, final long futureOwnerId, final AgentAttache attache) {
+        logger.debug("Disconnecting indirectly connected agent {} (id={}) so it reconnects using its own load balancing configuration", attache, hostId);
+        final boolean result = handleDisconnectWithoutInvestigation(attache, Event.AgentDisconnected, true, true);
+        finishRebalance(hostId, futureOwnerId, result ? Event.RebalanceCompleted : Event.RebalanceFailed);
         return result;
     }
 
@@ -1649,11 +1670,11 @@ public class ClusteredAgentManagerImpl extends AgentManagerImpl implements Clust
                     if (!_agentLbHappened) {
                         QueryBuilder<HostVO> sc = QueryBuilder.create(HostVO.class);
                         sc.and(sc.entity().getManagementServerId(), Op.NNULL);
-                        sc.and(sc.entity().getType(), Op.EQ, Host.Type.Routing);
+                        sc.and(sc.entity().getType(), Op.IN, (Object[]) AgentLoadBalancerPlanner.REBALANCEABLE_HOST_TYPES);
                         final List<HostVO> allManagedRoutingAgents = sc.list();
 
                         sc = QueryBuilder.create(HostVO.class);
-                        sc.and(sc.entity().getType(), Op.EQ, Host.Type.Routing);
+                        sc.and(sc.entity().getType(), Op.IN, (Object[]) AgentLoadBalancerPlanner.REBALANCEABLE_HOST_TYPES);
                         final List<HostVO> allAgents = sc.list();
                         final double allHostsCount = allAgents.size();
                         final double managedHostsCount = allManagedRoutingAgents.size();
