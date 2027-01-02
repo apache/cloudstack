@@ -32,7 +32,7 @@ from collections import OrderedDict
 from fcntl import flock, LOCK_EX, LOCK_UN
 
 from cs.CsDatabag import CsDataBag
-from cs.CsNetfilter import CsNetfilters
+from cs.CsNetfilter import CsNetfilters, apply_nft_tables
 from cs.CsDhcp import CsDhcp
 from cs.CsRedundant import *
 from cs.CsFile import CsFile
@@ -687,34 +687,6 @@ class CsAcl(CsDataBag):
         CsHelper.execute("ipset -L | grep Name:  | awk {'print $2'} | ipset flush")
         CsHelper.execute("ipset -L | grep Name:  | awk {'print $2'} | ipset destroy")
 
-    def flushAllIpv4RoutingRules(self):
-        if not self.config.is_routed():
-            return
-        logging.info("Flush all Routing firewall rules")
-        address_family = 'ip'
-        table = 'ip4_firewall'
-        tables = CsHelper.execute("nft list tables %s | grep %s" % (address_family, table))
-        if any(table in t for t in tables):
-            CsHelper.execute("nft delete table %s %s" % (address_family, table))
-
-    def flushAllIpv4RoutingACLRules(self):
-        if not self.config.is_routed():
-            return
-        logging.info("Flush all ACL rules for routing network")
-        address_family = 'ip'
-        table = 'ip4_acl'
-        tables = CsHelper.execute("nft list tables %s | grep %s" % (address_family, table))
-        if any(table in t for t in tables):
-            CsHelper.execute("nft delete table %s %s" % (address_family, table))
-
-    def flushAllIpv6Rules(self):
-        logging.info("Flush all IPv6 ACL rules")
-        address_family = 'ip6'
-        table = 'ip6_acl'
-        tables = CsHelper.execute("nft list tables %s | grep %s" % (address_family, table))
-        if any(table in t for t in tables):
-            CsHelper.execute("nft delete table %s %s" % (address_family, table))
-
     def process(self):
         if self.config.is_routed() and not self.config.is_vpc():
             self.add_routing_rules()
@@ -857,14 +829,6 @@ class CsIpv6Firewall(CsDataBag):
     """
         Deal with IPv6 Firewall
     """
-
-    def flushAllRules(self):
-        logging.info("Flush all IPv6 firewall rules")
-        address_family = 'ip6'
-        table = 'ip6_firewall'
-        tables = CsHelper.execute("nft list tables %s | grep %s" % (address_family, table))
-        if any(table in t for t in tables):
-            CsHelper.execute("nft delete table %s %s" % (address_family, table))
 
     def process(self):
         fw = self.config.get_ipv6_fw()
@@ -1736,7 +1700,6 @@ class IpTablesExecutor:
 
     def process(self):
         acls = CsAcl('networkacl', self.config)
-        acls.flushAllIpv6Rules()
         acls.process()
 
         acls = CsAcl('firewallrules', self.config)
@@ -1744,7 +1707,6 @@ class IpTablesExecutor:
         acls.process()
 
         ip6_fw = CsIpv6Firewall('ipv6firewallrules', self.config)
-        ip6_fw.flushAllRules()
         ip6_fw.process()
 
         fwd = CsForwardingRules("forwardingrules", self.config)
@@ -1763,24 +1725,9 @@ class IpTablesExecutor:
         nf = CsNetfilters()
         nf.compare(self.config.get_fw())
 
-        logging.info("Configuring nftables IPv4 firewall rules %s" % self.config.get_nft_ipv4_fw())
-        acls.flushAllIpv4RoutingRules()
-        nf = CsNetfilters()
-        nf.apply_nft_ipv4_rules(self.config.get_nft_ipv4_fw(), "firewall")
+        logging.info("Configuring nftables rules")
+        apply_nft_tables(self.config)
         acls.flushAllIptablesRules()
-
-        logging.info("Configuring nftables IPv4 ACL rules %s" % self.config.get_nft_ipv4_acl())
-        acls.flushAllIpv4RoutingACLRules()
-        nf = CsNetfilters()
-        nf.apply_nft_ipv4_rules(self.config.get_nft_ipv4_acl(), "acl")
-
-        logging.info("Configuring nftables IPv6 ACL rules %s" % self.config.get_ipv6_acl())
-        nf = CsNetfilters()
-        nf.apply_ip6_rules(self.config.get_ipv6_acl(), "acl")
-
-        logging.info("Configuring nftables IPv6 firewall rules %s" % self.config.get_ipv6_fw())
-        nf = CsNetfilters()
-        nf.apply_ip6_rules(self.config.get_ipv6_fw(), "firewall")
 
         logging.debug("Configuring iptables rules done ...saving rules")
 

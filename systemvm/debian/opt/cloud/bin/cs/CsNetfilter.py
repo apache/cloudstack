@@ -18,6 +18,8 @@
 from . import CsHelper
 from .CsDatabag import CsCmdLine
 import logging
+import re
+import subprocess
 
 
 class CsChain(object):
@@ -222,106 +224,133 @@ class CsNetfilters(object):
         The rule will not actually be removed on the host """
         self.rules[:] = [x for x in self.rules if not x == rule]
 
-    def add_ip6_chain(self, address_family, table, chain, hook, action):
-        chain_policy = ""
+
+# The native nftables tables: routed-mode IPv4 firewall and ACLs, IPv6 firewall
+# and ACLs. All of them are replaced in one "nft -f" transaction, so packets see
+# either the old rules or the new ones, never a table that is gone or half built.
+NFT_TABLES = [("ip", "ip4_firewall"), ("ip", "ip4_acl"), ("ip6", "ip6_acl"), ("ip6", "ip6_firewall")]
+ICMP4_RULE = "icmp type { echo-request, echo-reply } accept"
+ICMP6_RULE = "icmpv6 type { echo-request, echo-reply, nd-neighbor-solicit, nd-router-advert, nd-neighbor-advert } accept"
+CT_RULE = "ct state established,related accept"
+
+
+class NftTable(object):
+    """ A native nft table built from config entries, in the order "nft add" commands would have built it """
+
+    def __init__(self, family, name, icmp_rule, ct_hooks):
+        self.family = family
+        self.name = name
+        self.icmp_rule = icmp_rule
+        self.ct_hooks = ct_hooks
+        self.chains = {}
+
+    def add_chain(self, name, hook, action):
+        chain = self.chains.setdefault(name, {"hook": None, "policy": None, "rules": []})
         if hook:
-            chain_policy = "type filter hook %s priority 0;" % hook
-        if chain_policy and action:
-            chain_policy = "%s policy %s;" % (chain_policy, action)
-        CsHelper.execute("nft add chain %s %s %s '{ %s }'" % (address_family, table, chain, chain_policy))
-        if hook == "input" or hook == "output":
-            CsHelper.execute("nft add rule %s %s %s icmpv6 type { echo-request, echo-reply, \
-                nd-neighbor-solicit, nd-router-advert, nd-neighbor-advert } accept" % (address_family, table, chain))
-        if hook == "input" or hook == "forward":
-            CsHelper.execute("nft add rule %s %s %s ct state established,related accept" % (address_family, table, chain))
+            chain["hook"] = hook
+            if action:
+                chain["policy"] = action
+        if hook in ("input", "output"):
+            chain["rules"].append(self.icmp_rule)
+        if hook in self.ct_hooks:
+            chain["rules"].append(CT_RULE)
 
-    def add_ip4_chain(self, address_family, table, chain, hook, action):
-        chain_policy = ""
-        if hook:
-            chain_policy = "type filter hook %s priority 0;" % hook
-        if chain_policy and action:
-            chain_policy = "%s policy %s;" % (chain_policy, action)
-        CsHelper.execute("nft add chain %s %s %s '{ %s }'" % (address_family, table, chain, chain_policy))
-        if hook == "input" or hook == "output":
-            CsHelper.execute("nft add rule %s %s %s icmp type { echo-request, echo-reply } accept" % (address_family, table, chain))
-        elif hook == "forward":
-            CsHelper.execute("nft add rule %s %s %s ct state established,related accept" % (address_family, table, chain))
-
-    def apply_nft_ipv4_rules(self, rules, type):
-        if len(rules) == 0:
-            return
-
-        address_family = 'ip'
-        table = 'ip4_firewall'
-        default_chains = [
-            {"chain": "INPUT", "hook": "input", "action": "drop"},
-            {"chain": "FORWARD", "hook": "forward", "action": "accept"},
-            {"chain": "OUTPUT", "hook": "output", "action": "accept"}
-        ]
-        if type == "acl":
-            table = 'ip4_acl'
-            default_chains = [
-                {"chain": "INPUT", "hook": "input", "action": "drop"},
-                {"chain": "FORWARD", "hook": "forward", "action": "accept"},
-                {"chain": "OUTPUT", "hook": "output", "action": "accept"}
-            ]
-        tables = CsHelper.execute("nft list tables %s | grep %s" % (address_family, table))
-        if any(table in t for t in tables):
-            CsHelper.execute("nft delete table %s %s" % (address_family, table))
-        CsHelper.execute("nft add table %s %s" % (address_family, table))
-        for chain in default_chains:
-            self.add_ip4_chain(address_family, table, chain['chain'], chain['hook'], chain['action'])
-        for fw in rules:
+    def add_entries(self, default_chains, entries):
+        for chain, hook, action in default_chains:
+            self.add_chain(chain, hook, action)
+        for fw in entries:
             chain = fw['chain']
-            type = fw['type']
-            rule = None
-            if 'rule' in fw:
-                rule = fw['rule']
-            if type == "chain":
+            rule = fw.get('rule')
+            if fw['type'] == "chain":
                 hook = ""
                 if "output" in chain:
                     hook = "output"
                 elif "input" in chain:
                     hook = "input"
-                self.add_ip4_chain(address_family, table, chain, hook, rule)
-            else:
-                logging.info("Add: rule=%s in address_family=%s table=%s, chain=%s", rule, address_family, table, chain)
-                CsHelper.execute("nft add rule %s %s %s %s" % (address_family, table, chain, rule))
+                self.add_chain(chain, hook, rule)
+                continue
+            # "nft add rule" failed for these: a chain or jump target not created yet
+            jump = re.search(r"\b(?:jump|goto) (\S+)", rule)
+            if chain not in self.chains or (jump and jump.group(1) not in self.chains):
+                logging.error("Skipping rule for a chain that does not exist: table=%s chain=%s rule=%s", self.name, chain, rule)
+                continue
+            logging.info("Add: rule=%s in address_family=%s table=%s, chain=%s", rule, self.family, self.name, chain)
+            self.chains[chain]["rules"].append(rule)
 
-    def apply_ip6_rules(self, rules, type):
-        if len(rules) == 0:
-            return
-        address_family = 'ip6'
-        table = 'ip6_firewall'
-        default_chains = [
-            {"chain": "fw_input", "hook": "input", "action": "drop"},
-            {"chain": "fw_forward", "hook": "forward", "action": "accept"}
-        ]
-        if type == "acl":
-            table = 'ip6_acl'
-            default_chains = [
-                {"chain": "acl_input", "hook": "input", "action": "drop"},
-                {"chain": "acl_forward", "hook": "forward", "action": "accept"}
-            ]
-        CsHelper.execute("nft add table %s %s" % (address_family, table))
-        for chain in default_chains:
-            self.add_ip6_chain(address_family, table, chain['chain'], chain['hook'], chain['action'])
-        for fw in rules:
-            chain = fw['chain']
-            type = fw['type']
-            rule = None
-            if 'rule' in fw:
-                rule = fw['rule']
-            if type == "chain":
-                hook = ""
-                if "output" in chain:
-                    hook = "output"
-                elif "input" in chain:
-                    hook = "input"
-                self.add_ip6_chain(address_family, table, chain, hook, rule)
-            else:
-                logging.info("Add: rule=%s in address_family=%s table=%s, chain=%s", rule, address_family, table, chain)
-                CsHelper.execute("nft add rule %s %s %s %s" % (address_family, table, chain, rule))
+    def render(self):
+        lines = ["table %s %s {" % (self.family, self.name)]
+        for name, chain in self.chains.items():
+            lines.append("\tchain %s {" % name)
+            if chain["hook"]:
+                header = "\t\ttype filter hook %s priority 0;" % chain["hook"]
+                if chain["policy"]:
+                    header += " policy %s;" % chain["policy"]
+                lines.append(header)
+            lines += ["\t\t%s" % rule for rule in chain["rules"]]
+            lines.append("\t}")
+        lines.append("}")
+        return lines
+
+
+def nft_ruleset(config):
+    """ The nft input that replaces every native table; a table with no entries is removed """
+    ip4_chains = [("INPUT", "input", "drop"), ("FORWARD", "forward", "accept"), ("OUTPUT", "output", "accept")]
+    desired = [
+        ("ip4_firewall", ip4_chains, config.get_nft_ipv4_fw()),
+        ("ip4_acl", ip4_chains, config.get_nft_ipv4_acl()),
+        ("ip6_acl", [("acl_input", "input", "drop"), ("acl_forward", "forward", "accept")], config.get_ipv6_acl()),
+        ("ip6_firewall", [("fw_input", "input", "drop"), ("fw_forward", "forward", "accept")], config.get_ipv6_fw()),
+    ]
+    lines = []
+    for family, name in NFT_TABLES:
+        lines += ["table %s %s {}" % (family, name), "delete table %s %s" % (family, name)]
+    for name, default_chains, entries in desired:
+        if len(entries) == 0:
+            continue
+        if name.startswith("ip6"):
+            table = NftTable("ip6", name, ICMP6_RULE, ("input", "forward"))
+        else:
+            table = NftTable("ip", name, ICMP4_RULE, ("forward",))
+        table.add_entries(default_chains, entries)
+        lines += table.render()
+    return "\n".join(lines) + "\n"
+
+
+def nft_load(ruleset):
+    proc = subprocess.run(["nft", "-f", "-"], input=ruleset.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode == 0:
+        return None
+    return proc.stderr.decode()
+
+
+def nft_failed_rule_line(ruleset, error):
+    """ The line number of the rule nft rejected, if the error is in a rule inside a chain """
+    match = re.search(r"^/dev/stdin:(\d+):", error, re.MULTILINE)
+    if not match:
+        return None
+    line = int(match.group(1))
+    lines = ruleset.split("\n")
+    if line < 1 or line > len(lines) or not lines[line - 1].startswith("\t\t") or \
+            lines[line - 1].strip().startswith("type "):
+        return None
+    return line
+
+
+def apply_nft_tables(config):
+    ruleset = nft_ruleset(config)
+    # each pass drops one line, so this ends
+    while True:
+        error = nft_load(ruleset)
+        if error is None:
+            return True
+        line = nft_failed_rule_line(ruleset, error)
+        if line is None:
+            logging.error("Failed to load the nftables rules, the previous rules stay: %s", error.strip())
+            return False
+        # a rule nft rejects is left out, as a failed "nft add rule" was
+        lines = ruleset.split("\n")
+        logging.error("Leaving out a rule nft rejects: %s (%s)", lines[line - 1].strip(), error.strip())
+        ruleset = "\n".join(lines[:line - 1] + lines[line:])
 
 
 class CsNetfilter(object):
