@@ -32,6 +32,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -47,9 +49,13 @@ import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.libvirt.Connect;
+import org.libvirt.Domain;
+import org.libvirt.DomainInfo;
+import org.libvirt.LibvirtException;
 import org.libvirt.StorageVol;
 import org.mockito.InOrder;
 import org.mockito.Mock;
+import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.Spy;
@@ -59,6 +65,8 @@ import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.xml.sax.SAXException;
 
+import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.Command;
 import com.cloud.agent.api.MigrateCommand;
 import com.cloud.agent.api.MigrateCommand.MigrateDiskInfo;
 import com.cloud.storage.StoragePoolInformation;
@@ -67,20 +75,37 @@ import com.cloud.agent.api.MigrateCommand.MigrateDiskInfo.DiskType;
 import com.cloud.agent.api.MigrateCommand.MigrateDiskInfo.DriverType;
 import com.cloud.agent.api.MigrateCommand.MigrateDiskInfo.Source;
 import com.cloud.agent.api.VgpuTypesInfo;
+import com.cloud.agent.api.to.DiskTO;
 import com.cloud.agent.api.to.DpdkTO;
 import com.cloud.agent.api.to.GPUDeviceTO;
 import com.cloud.agent.api.to.NetworkTO;
 import com.cloud.agent.api.to.NicTO;
 import com.cloud.agent.api.to.VirtualMachineTO;
 import com.cloud.network.Networks;
+import com.cloud.hypervisor.kvm.resource.disconnecthook.MigrationCancelHook;
+import com.cloud.hypervisor.kvm.resource.MigrateKVMAsync;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.hypervisor.kvm.resource.LibvirtConnection;
 import com.cloud.hypervisor.kvm.resource.LibvirtVMDef.DiskDef;
+import com.cloud.utils.Ternary;
 import com.cloud.utils.exception.CloudRuntimeException;
 import org.apache.cloudstack.gpu.GpuDevice;
 
 @RunWith(MockitoJUnitRunner.class)
 public class LibvirtMigrateCommandWrapperTest {
+    private static final String LOST_VM = "i-2-3-VM";
+    private static final String LOST_DESTINATION = "192.0.2.10";
+
+    private LibvirtComputingResource resource;
+    private LibvirtUtilitiesHelper utilitiesHelper;
+    private Connect sourceConnection;
+    private Connect destinationConnection;
+    private Domain sourceDomain;
+    private Domain destinationDomain;
+    private VirtualMachineTO instance;
+    private MigrateCommand migration;
+    private final List<Ternary<String, Boolean, String>> snapshots = new ArrayList<>();
+
     String fullfile =
 "<domain type='kvm' id='4'>\n" +
 "  <name>i-6-6-VM</name>\n" +
@@ -1549,5 +1574,167 @@ public class LibvirtMigrateCommandWrapperTest {
         devices.addAll(createTestMdevGpuDevice());
 
         return devices;
+    }
+
+    private void prepareMigration() throws Exception {
+        resource = Mockito.spy(new LibvirtComputingResource());
+        utilitiesHelper = Mockito.mock(LibvirtUtilitiesHelper.class);
+        sourceConnection = Mockito.mock(Connect.class);
+        destinationConnection = Mockito.mock(Connect.class);
+        sourceDomain = Mockito.mock(Domain.class);
+        destinationDomain = Mockito.mock(Domain.class);
+        instance = Mockito.mock(VirtualMachineTO.class);
+        snapshots.add(new Ternary<>("snapshot", true, "<domainsnapshot/>"));
+
+        Mockito.lenient().doReturn(utilitiesHelper).when(resource).getLibvirtUtilitiesHelper();
+        Mockito.lenient().doReturn(false).when(resource).isHostSecured();
+        Mockito.lenient().doReturn(false).when(resource).hostSupportsVlanFiltering();
+        Mockito.lenient().doReturn(0).when(resource).calculateCpuShares(instance);
+        Mockito.lenient().doReturn(new ArrayList<>()).when(resource).getInterfaces(sourceConnection, LOST_VM);
+        Mockito.lenient().doReturn(new ArrayList<>()).when(resource).getDisks(sourceConnection, LOST_VM);
+        Mockito.lenient().doReturn(snapshots).when(resource).cleanVMSnapshotMetadata(sourceDomain);
+        Mockito.lenient().doNothing().when(resource).restoreVMSnapshotMetadata(sourceDomain, LOST_VM, snapshots);
+        Mockito.lenient().doReturn(true).when(resource).destroyNetworkRulesForVM(sourceConnection, LOST_VM);
+        Mockito.lenient().when(utilitiesHelper.getConnectionByVmName(LOST_VM)).thenReturn(sourceConnection);
+        Mockito.lenient().when(utilitiesHelper.retrieveQemuConnection("qemu+tcp://" + LOST_DESTINATION + "/system")).thenReturn(destinationConnection);
+        Mockito.lenient().when(sourceConnection.domainLookupByName(LOST_VM)).thenReturn(sourceDomain);
+        Mockito.lenient().when(sourceDomain.getXMLDesc(1)).thenReturn("<domain type='kvm'><devices/></domain>");
+        DomainInfo running = new DomainInfo();
+        running.state = DomainInfo.DomainState.VIR_DOMAIN_RUNNING;
+        Mockito.lenient().when(destinationDomain.getInfo()).thenReturn(running);
+        Mockito.lenient().when(instance.getDisks()).thenReturn(new DiskTO[0]);
+        Mockito.lenient().when(instance.getNics()).thenReturn(new NicTO[0]);
+
+        migration = new MigrateCommand(LOST_VM, LOST_DESTINATION, false, instance, false);
+        resource.requestReceived(new Command[] {migration});
+    }
+
+    private interface Worker {
+        Domain run() throws Exception;
+    }
+
+    private static MockedConstruction<MigrateKVMAsync> migrationWorker(Worker worker) {
+        return Mockito.mockConstruction(MigrateKVMAsync.class,
+                (mock, context) -> Mockito.when(mock.call()).thenAnswer(invocation -> worker.run()));
+    }
+
+    private static void assertNoWorkerRan(MockedConstruction<MigrateKVMAsync> workers) {
+        for (MigrateKVMAsync worker : workers.constructed()) {
+            Assert.assertTrue(Mockito.mockingDetails(worker).getInvocations().isEmpty());
+        }
+    }
+
+    private Answer migrate() {
+        return new LibvirtMigrateCommandWrapper().execute(migration, resource);
+    }
+
+    private static LibvirtException libvirtError(String message) {
+        LibvirtException error = Mockito.mock(LibvirtException.class);
+        Mockito.lenient().when(error.getMessage()).thenReturn(message);
+        Mockito.lenient().when(error.getStackTrace()).thenReturn(new StackTraceElement[0]);
+        return error;
+    }
+
+    @Test
+    public void migrationIsNotStartedWhenTheConnectionWasLostWhileItPrepared() throws Exception {
+        prepareMigration();
+        Mockito.when(utilitiesHelper.retrieveQemuConnection("qemu+tcp://" + LOST_DESTINATION + "/system")).thenAnswer(invocation -> {
+            resource.disconnected();
+            return destinationConnection;
+        });
+
+        try (MockedConstruction<MigrateKVMAsync> workers = migrationWorker(() -> destinationDomain)) {
+            Answer answer = migrate();
+
+            assertFalse(answer.getResult());
+            assertTrue(answer.getDetails().contains("connection to the management server was lost"));
+            assertNoWorkerRan(workers);
+        }
+        Mockito.verify(resource).restoreVMSnapshotMetadata(sourceDomain, LOST_VM, snapshots);
+        Mockito.verify(resource).removeDisconnectHook(Mockito.any(MigrationCancelHook.class));
+    }
+
+    @Test
+    public void abortIsRepeatedWhenTheConnectionIsLostAsTheJobStarts() throws Exception {
+        prepareMigration();
+        CountDownLatch aborted = new CountDownLatch(1);
+        LibvirtException noJobYet = libvirtError("Requested operation is not valid: no job is active on the domain");
+        LibvirtException canceled = libvirtError("operation aborted: migration out job: canceled by client");
+        Mockito.when(sourceDomain.abortJob()).thenThrow(noJobYet).thenAnswer(invocation -> {
+            aborted.countDown();
+            return 0;
+        });
+
+        try (MockedConstruction<MigrateKVMAsync> workers = migrationWorker(() -> {
+            resource.disconnected();
+            if (aborted.await(10, TimeUnit.SECONDS)) {
+                throw canceled;
+            }
+            return destinationDomain;
+        })) {
+            Answer answer = migrate();
+
+            assertFalse(answer.getResult());
+        }
+        Mockito.verify(sourceDomain, Mockito.atLeast(2)).abortJob();
+        Mockito.verify(resource).restoreVMSnapshotMetadata(sourceDomain, LOST_VM, snapshots);
+    }
+
+    @Test
+    public void migrationThatFinishedBeforeTheAbortIsReportedAsDone() throws Exception {
+        prepareMigration();
+        CountDownLatch attempts = new CountDownLatch(2);
+        LibvirtException noJob = libvirtError("Requested operation is not valid: no job is active on the domain");
+        Mockito.when(sourceDomain.abortJob()).thenAnswer(invocation -> {
+            attempts.countDown();
+            throw noJob;
+        });
+
+        try (MockedConstruction<MigrateKVMAsync> workers = migrationWorker(() -> {
+            resource.disconnected();
+            attempts.await(5, TimeUnit.SECONDS);
+            return destinationDomain;
+        })) {
+            Answer answer = migrate();
+
+            assertTrue(answer.getResult());
+        }
+        Mockito.verify(sourceDomain, Mockito.atLeast(2)).abortJob();
+        Mockito.verify(resource, Mockito.never()).restoreVMSnapshotMetadata(sourceDomain, LOST_VM, snapshots);
+    }
+
+    @Test
+    public void migrationWithAConnectionGoesOn() throws Exception {
+        prepareMigration();
+
+        try (MockedConstruction<MigrateKVMAsync> workers = migrationWorker(() -> {
+            // longer than the second after which the wait loop looks at the connection
+            Thread.sleep(1500);
+            return destinationDomain;
+        })) {
+            Answer answer = migrate();
+
+            assertTrue(answer.getResult());
+            assertEquals(1, workers.constructed().size());
+        }
+        Mockito.verify(sourceDomain, Mockito.never()).abortJob();
+    }
+
+    @Test
+    public void clvmVolumesGoBackToExclusiveModeWhenAWaitingMigrationIsGivenUp() throws Exception {
+        prepareMigration();
+        List<DiskDef> disks = new ArrayList<>();
+        Mockito.doReturn(disks).when(resource).getDisks(sourceConnection, LOST_VM);
+        resource.disconnected();
+
+        try (MockedStatic<LibvirtComputingResource> statics = Mockito.mockStatic(LibvirtComputingResource.class)) {
+            Answer answer = migrate();
+
+            assertFalse(answer.getResult());
+            assertTrue(answer.getDetails().contains("connection to the management server was lost"));
+            statics.verify(() -> LibvirtComputingResource.modifyClvmVolumesStateForMigration(disks, instance,
+                    LibvirtComputingResource.ClvmVolumeState.EXCLUSIVE));
+        }
+        Mockito.verifyNoInteractions(sourceDomain);
     }
 }

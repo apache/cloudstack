@@ -28,6 +28,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.List;
 
 import javax.inject.Inject;
@@ -44,11 +45,17 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentMatchers;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.mockito.quality.Strictness;
 
 import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.CheckVirtualMachineAnswer;
+import com.cloud.agent.api.CheckVirtualMachineCommand;
+import com.cloud.agent.api.Command;
 import com.cloud.alert.AlertManager;
 import com.cloud.consoleproxy.ConsoleProxyManager;
 import com.cloud.dc.ClusterDetailsDao;
@@ -56,6 +63,7 @@ import com.cloud.dc.DataCenterVO;
 import com.cloud.dc.HostPodVO;
 import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.dc.dao.HostPodDao;
+import com.cloud.exception.AgentUnavailableException;
 import com.cloud.ha.HighAvailabilityManager.Step;
 import com.cloud.ha.HighAvailabilityManager.WorkType;
 import com.cloud.ha.dao.HighAvailabilityDao;
@@ -78,8 +86,10 @@ import com.cloud.vm.UserVmManager;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.VirtualMachine;
+import com.cloud.vm.VirtualMachine.PowerState;
 import com.cloud.vm.VirtualMachineManager;
 import com.cloud.vm.dao.VMInstanceDao;
+import org.apache.cloudstack.context.CallContext;
 import org.springframework.test.util.ReflectionTestUtils;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -511,5 +521,280 @@ public class HighAvailabilityManagerImplTest {
         boolean result = highAvailabilityManagerSpy.checkAndCancelWorkIfNeeded(mockWork);
         assertFalse(result);
         Mockito.verify(mockWork, Mockito.never()).setStep(Mockito.any());
+    }
+
+    private static final long VM_ID = 21L;
+    private static final long DESTINATION_ID = 2L;
+    private static final long SOURCE_ID = 3L;
+    private static final long UPDATED = 9L;
+    private static final long RESTART_RETRY_SECONDS = 600;
+    private static final long INVESTIGATE_RETRY_SECONDS = 60;
+    private static final String VM_UUID = "vm-uuid";
+
+    private VMInstanceVO haInstance;
+    private HostVO destinationHost;
+    private Investigator otherInvestigator;
+    private FenceBuilder fencer;
+
+    private HostVO routingHost(long id, Status status, HypervisorType hypervisorType) {
+        HostVO host = Mockito.mock(HostVO.class);
+        Mockito.lenient().when(host.getId()).thenReturn(id);
+        Mockito.lenient().when(host.getStatus()).thenReturn(status);
+        Mockito.lenient().when(host.getState()).thenReturn(status);
+        Mockito.lenient().when(host.getHypervisorType()).thenReturn(hypervisorType);
+        Mockito.lenient().when(_hostDao.findById(id)).thenReturn(host);
+        return host;
+    }
+
+    private HaWorkVO restartOfAnInstance(VirtualMachine.State state, HypervisorType hypervisorType, Status destinationStatus)
+            throws Exception {
+        haInstance = Mockito.mock(VMInstanceVO.class);
+        Mockito.lenient().when(haInstance.getId()).thenReturn(VM_ID);
+        Mockito.lenient().when(haInstance.getUuid()).thenReturn(VM_UUID);
+        Mockito.lenient().when(haInstance.getInstanceName()).thenReturn("i-2-21-VM");
+        Mockito.lenient().when(haInstance.getState()).thenReturn(state);
+        Mockito.lenient().when(haInstance.getType()).thenReturn(VirtualMachine.Type.User);
+        Mockito.lenient().when(haInstance.getHostId()).thenReturn(DESTINATION_ID);
+        Mockito.lenient().when(haInstance.getUpdated()).thenReturn(UPDATED);
+        Mockito.lenient().when(haInstance.getHypervisorType()).thenReturn(hypervisorType);
+        Mockito.lenient().when(haInstance.isHaEnabled()).thenReturn(true);
+        Mockito.lenient().when(_itMgr.findById(VM_ID)).thenReturn(haInstance);
+
+        destinationHost = routingHost(DESTINATION_ID, destinationStatus, hypervisorType);
+        Mockito.lenient().when(_dcDao.findById(Mockito.anyLong())).thenReturn(Mockito.mock(DataCenterVO.class));
+        Mockito.lenient().when(_podDao.findById(Mockito.anyLong())).thenReturn(Mockito.mock(HostPodVO.class));
+
+        CheckOnAgentInvestigator checkOnAgent = new CheckOnAgentInvestigator();
+        checkOnAgent._agentMgr = _agentMgr;
+        otherInvestigator = Mockito.mock(Investigator.class);
+        Mockito.lenient().when(otherInvestigator.isVmAlive(Mockito.any(), Mockito.any())).thenThrow(new Investigator.UnknownVM());
+        highAvailabilityManager.setInvestigators(Arrays.asList(checkOnAgent, otherInvestigator));
+        fencer = Mockito.mock(FenceBuilder.class);
+        Mockito.lenient().when(fencer.fenceOff(Mockito.any(), Mockito.any())).thenReturn(false);
+        highAvailabilityManager.setFenceBuilders(Arrays.asList(fencer));
+        ReflectionTestUtils.setField(highAvailabilityManager, "_restartRetryInterval", (int) RESTART_RETRY_SECONDS);
+        ReflectionTestUtils.setField(highAvailabilityManager, "_investigateRetryInterval", (int) INVESTIGATE_RETRY_SECONDS);
+
+        HaWorkVO work = new HaWorkVO(VM_ID, VirtualMachine.Type.User, WorkType.HA, Step.Investigating, DESTINATION_ID, state, 0, UPDATED, null);
+        ReflectionTestUtils.setField(work, "id", 1L);
+        return work;
+    }
+
+    private void hostAnswers(long hostId, PowerState state, boolean confirmedNotRunning) throws Exception {
+        CheckVirtualMachineAnswer answer = new CheckVirtualMachineAnswer(new CheckVirtualMachineCommand("i-2-21-VM"), state, null);
+        if (confirmedNotRunning) {
+            answer.setConfirmedNotRunning(Boolean.TRUE);
+        }
+        Mockito.when(_agentMgr.send(Mockito.eq(hostId), Mockito.any(Command.class))).thenReturn(answer);
+    }
+
+    private void hostIsUnreachable(long hostId) throws Exception {
+        Mockito.when(_agentMgr.send(Mockito.eq(hostId), Mockito.any(Command.class))).thenThrow(new AgentUnavailableException(hostId));
+    }
+
+    private void otherInvestigatorFindsItAliveOn(HostVO host) throws Exception {
+        Mockito.lenient().doReturn(true).when(otherInvestigator).isVmAlive(Mockito.any(), Mockito.eq(host));
+    }
+
+    private void fencerFences(HostVO host) {
+        Mockito.lenient().doReturn(true).when(fencer).fenceOff(Mockito.any(), Mockito.eq(host));
+    }
+
+    private Long restart(HaWorkVO work) throws Exception {
+        VMInstanceVO started = Mockito.mock(VMInstanceVO.class);
+        Mockito.lenient().when(started.getState()).thenReturn(VirtualMachine.State.Running);
+        Mockito.lenient().when(started.getHostId()).thenReturn(4L);
+        Mockito.lenient().when(_instanceDao.findById(VM_ID)).thenReturn(started);
+        Mockito.lenient().when(volumeMgr.canVmRestartOnAnotherServer(VM_ID)).thenReturn(true);
+        try (MockedStatic<CallContext> callContext = Mockito.mockStatic(CallContext.class,
+                Mockito.withSettings().strictness(Strictness.LENIENT))) {
+            CallContext context = Mockito.mock(CallContext.class);
+            callContext.when(CallContext::current).thenReturn(context);
+            callContext.when(() -> CallContext.register(ArgumentMatchers.eq(context), Mockito.any())).thenReturn(context);
+            return highAvailabilityManager.restart(work);
+        }
+    }
+
+    private void assertStoppedAndStartedElsewhere(HaWorkVO work, Long nextTry) throws Exception {
+        assertNull(nextTry);
+        assertEquals(Step.Scheduled, work.getStep());
+        Mockito.verify(_itMgr).advanceStop(VM_UUID, true);
+        Mockito.verify(userVmManager).startVirtualMachineForHA(Mockito.eq(haInstance), Mockito.any(), Mockito.isNull());
+    }
+
+    private void assertNothingStoppedAndWorkEnded(Long nextTry) throws Exception {
+        Mockito.verify(_itMgr, Mockito.never()).advanceStop(Mockito.anyString(), Mockito.anyBoolean());
+        Mockito.verifyNoInteractions(userVmManager);
+        assertNull(nextTry);
+    }
+
+    private void assertNothingStoppedAndTriedAgain(HaWorkVO work, Long nextTry, long afterSeconds) throws Exception {
+        Mockito.verify(_itMgr, Mockito.never()).advanceStop(Mockito.anyString(), Mockito.anyBoolean());
+        Mockito.verifyNoInteractions(userVmManager);
+        assertNotNull(nextTry);
+        long expected = (System.currentTimeMillis() >> 10) + afterSeconds;
+        assertTrue("next try " + nextTry + ", expected about " + expected, Math.abs(expected - nextTry) <= 5);
+        assertEquals(Step.Investigating, work.getStep());
+    }
+
+    private void verifyAlert() {
+        Mockito.verify(_alertMgr).sendAlert(Mockito.eq(AlertManager.AlertType.ALERT_TYPE_USERVM), Mockito.anyLong(), Mockito.any(),
+                Mockito.anyString(), Mockito.anyString());
+    }
+
+    @Test
+    public void unknownAnswerOfAPausedDestinationStopsNothing() throws Exception {
+        HaWorkVO work = restartOfAnInstance(VirtualMachine.State.Migrating, HypervisorType.KVM, Status.Up);
+        hostAnswers(DESTINATION_ID, PowerState.PowerUnknown, false);
+        otherInvestigatorFindsItAliveOn(destinationHost);
+
+        assertNothingStoppedAndWorkEnded(restart(work));
+    }
+
+    @Test
+    public void unknownAnswerFromEveryInvestigatorAndNoFenceStopsNothing() throws Exception {
+        HaWorkVO work = restartOfAnInstance(VirtualMachine.State.Migrating, HypervisorType.KVM, Status.Up);
+        hostAnswers(DESTINATION_ID, PowerState.PowerUnknown, false);
+
+        assertNothingStoppedAndTriedAgain(work, restart(work), RESTART_RETRY_SECONDS);
+
+        Mockito.verify(fencer).fenceOff(haInstance, destinationHost);
+        verifyAlert();
+    }
+
+    private HostVO sourceHost;
+
+    private HaWorkVO restartOfAMigratingInstanceWithAFencedDestination(Status sourceStatus) throws Exception {
+        HaWorkVO work = restartOfAnInstance(VirtualMachine.State.Migrating, HypervisorType.KVM, Status.Down);
+        sourceHost = routingHost(SOURCE_ID, sourceStatus, HypervisorType.KVM);
+        Mockito.lenient().when(haInstance.getLastHostId()).thenReturn(SOURCE_ID);
+        hostIsUnreachable(DESTINATION_ID);
+        fencerFences(destinationHost);
+        return work;
+    }
+
+    private void removeDestinationHost() {
+        Mockito.when(destinationHost.getRemoved()).thenReturn(new Date());
+        Mockito.when(_hostDao.findById(DESTINATION_ID)).thenReturn(null);
+        Mockito.when(_hostDao.findByIdIncludingRemoved(DESTINATION_ID)).thenReturn(destinationHost);
+    }
+
+    @Test
+    public void deadDestinationDoesNotStopAnInstanceThatRunsOnItsSource() throws Exception {
+        HaWorkVO work = restartOfAMigratingInstanceWithAFencedDestination(Status.Up);
+        hostAnswers(SOURCE_ID, PowerState.PowerOn, false);
+
+        assertNothingStoppedAndWorkEnded(restart(work));
+    }
+
+    @Test
+    public void removedDestinationDoesNotStopAnInstanceThatRunsOnItsSource() throws Exception {
+        HaWorkVO work = restartOfAMigratingInstanceWithAFencedDestination(Status.Up);
+        removeDestinationHost();
+        hostAnswers(SOURCE_ID, PowerState.PowerOn, false);
+
+        assertNothingStoppedAndWorkEnded(restart(work));
+    }
+
+    @Test
+    public void removedDestinationIsStoppedWhenTheSourceDoesNotRunTheInstance() throws Exception {
+        HaWorkVO work = restartOfAMigratingInstanceWithAFencedDestination(Status.Up);
+        removeDestinationHost();
+        hostAnswers(SOURCE_ID, PowerState.PowerOff, true);
+
+        assertNull(restart(work));
+
+        Mockito.verify(_itMgr).advanceStop(VM_UUID, true);
+        Mockito.verify(userVmManager).startVirtualMachineForHA(Mockito.eq(haInstance), Mockito.any(), Mockito.isNull());
+    }
+
+    @Test
+    public void instanceIsStoppedWhenBothHostsDoNotRunIt() throws Exception {
+        HaWorkVO work = restartOfAnInstance(VirtualMachine.State.Migrating, HypervisorType.KVM, Status.Up);
+        sourceHost = routingHost(SOURCE_ID, Status.Up, HypervisorType.KVM);
+        Mockito.when(haInstance.getLastHostId()).thenReturn(SOURCE_ID);
+        hostAnswers(DESTINATION_ID, PowerState.PowerOff, true);
+        hostAnswers(SOURCE_ID, PowerState.PowerOff, true);
+
+        assertStoppedAndStartedElsewhere(work, restart(work));
+
+        Mockito.verifyNoInteractions(fencer);
+    }
+
+    @Test
+    public void unknownSourceStopsNothing() throws Exception {
+        HaWorkVO work = restartOfAMigratingInstanceWithAFencedDestination(Status.Up);
+        hostIsUnreachable(SOURCE_ID);
+
+        assertNothingStoppedAndTriedAgain(work, restart(work), RESTART_RETRY_SECONDS);
+
+        Mockito.verify(fencer).fenceOff(haInstance, sourceHost);
+        verifyAlert();
+    }
+
+    @Test
+    public void removedSourceStopsNothing() throws Exception {
+        HaWorkVO work = restartOfAMigratingInstanceWithAFencedDestination(Status.Up);
+        Mockito.when(_hostDao.findById(SOURCE_ID)).thenReturn(null);
+
+        assertNothingStoppedAndTriedAgain(work, restart(work), RESTART_RETRY_SECONDS);
+
+        verifyAlert();
+    }
+
+    @Test
+    public void instanceWithoutALastHostIsNotStopped() throws Exception {
+        HaWorkVO work = restartOfAMigratingInstanceWithAFencedDestination(Status.Up);
+        Mockito.when(haInstance.getLastHostId()).thenReturn(null);
+
+        assertNothingStoppedAndTriedAgain(work, restart(work), RESTART_RETRY_SECONDS);
+
+        verifyAlert();
+    }
+
+    @Test
+    public void aliveOnASourceThatIsNotUpIsTriedAgain() throws Exception {
+        HaWorkVO work = restartOfAMigratingInstanceWithAFencedDestination(Status.Disconnected);
+        hostIsUnreachable(SOURCE_ID);
+        otherInvestigatorFindsItAliveOn(sourceHost);
+
+        assertNothingStoppedAndTriedAgain(work, restart(work), INVESTIGATE_RETRY_SECONDS);
+    }
+
+    private void assertSourceIsNotAsked(HaWorkVO work) throws Exception {
+        assertStoppedAndStartedElsewhere(work, restart(work));
+
+        Mockito.verify(_hostDao, Mockito.never()).findById(SOURCE_ID);
+        Mockito.verify(_agentMgr, Mockito.never()).send(Mockito.eq(SOURCE_ID), Mockito.any(Command.class));
+    }
+
+    @Test
+    public void sourceIsNotAskedForARunningInstance() throws Exception {
+        HaWorkVO work = restartOfAnInstance(VirtualMachine.State.Running, HypervisorType.KVM, Status.Down);
+        Mockito.lenient().when(haInstance.getLastHostId()).thenReturn(SOURCE_ID);
+        hostIsUnreachable(DESTINATION_ID);
+        fencerFences(destinationHost);
+
+        assertSourceIsNotAsked(work);
+    }
+
+    @Test
+    public void sourceIsNotAskedOnAnotherHypervisor() throws Exception {
+        HaWorkVO work = restartOfAnInstance(VirtualMachine.State.Migrating, HypervisorType.XenServer, Status.Up);
+        Mockito.lenient().when(haInstance.getLastHostId()).thenReturn(SOURCE_ID);
+        hostAnswers(DESTINATION_ID, PowerState.PowerOff, false);
+
+        assertSourceIsNotAsked(work);
+    }
+
+    @Test
+    public void sourceThatIsTheDestinationIsNotAskedTwice() throws Exception {
+        HaWorkVO work = restartOfAnInstance(VirtualMachine.State.Migrating, HypervisorType.KVM, Status.Up);
+        Mockito.when(haInstance.getLastHostId()).thenReturn(DESTINATION_ID);
+        hostAnswers(DESTINATION_ID, PowerState.PowerOff, true);
+
+        assertStoppedAndStartedElsewhere(work, restart(work));
+
+        Mockito.verify(_agentMgr).send(Mockito.eq(DESTINATION_ID), Mockito.any(Command.class));
     }
 }

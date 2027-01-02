@@ -137,7 +137,7 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
     IAgentShell shell;
     NioConnection connection;
     ServerResource serverResource;
-    Link link;
+    volatile Link link;
     Long id;
     String _uuid;
     String _name;
@@ -1012,6 +1012,27 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
         reconnect(link, preferredMSHost, true);
     }
 
+    /** Tells the resource about a request before it waits for a request thread. A failure must not lose the request. */
+    private void notifyRequestReceived(final Request request, final Link link) {
+        try {
+            serverResource.requestReceived(request.getCommands());
+            // reconnect() clears the link before it tells the resource, so a request that the resource took note of too late is found here
+            if (this.link != link) {
+                serverResource.requestAbandoned(request.getCommands());
+            }
+        } catch (final Throwable th) {
+            logger.warn("The resource could not take note of the received request {}", request.getSequence(), th);
+        }
+    }
+
+    private void notifyRequestFinished(final Request request) {
+        try {
+            serverResource.requestFinished(request.getCommands());
+        } catch (final Throwable th) {
+            logger.warn("The resource could not take note of the end of request {}", request.getSequence(), th);
+        }
+    }
+
     public void processResponse(final Response response, final Link link) {
         final Answer answer = response.getAnswer();
         logger.debug("Received response: {}", response.toString());
@@ -1288,7 +1309,11 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
         protected void doTask(final Task task) throws TaskExecutionException {
             final Request req = (Request)get();
             if (!(req instanceof Response)) {
-                processRequest(req, task.getLink());
+                try {
+                    processRequest(req, task.getLink());
+                } finally {
+                    notifyRequestFinished(req);
+                }
             }
         }
     }
@@ -1300,6 +1325,16 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
 
         public ServerHandler(final Task.Type type, final Link link, final Request req) {
             super(type, link, req);
+        }
+
+        private void submitRequest(final Request request) {
+            notifyRequestReceived(request, getLink());
+            try {
+                requestHandler.submit(new AgentRequestHandler(getType(), getLink(), request));
+            } catch (final Throwable th) {
+                notifyRequestFinished(request);
+                throw th;
+            }
         }
 
         @Override
@@ -1318,7 +1353,7 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
                         processResponse((Response)request, task.getLink());
                     } else {
                         //put the requests from mgt server into another thread pool, as the request may take a longer time to finish. Don't block the NIO main thread pool
-                        requestHandler.submit(new AgentRequestHandler(getType(), getLink(), request));
+                        submitRequest(request);
                     }
                 } catch (final ClassNotFoundException e) {
                     logger.error("Unable to find this request ");

@@ -100,6 +100,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
     private static final String GRAPHICS_ELEM_START = "<graphics";
     private static final String CONTENTS_WILDCARD = "(?s).*";
     private static final String CDROM_LABEL = "hdc";
+    private static final String CONNECTION_LOST = "The connection to the management server was lost before the migration started";
 
     protected String createMigrationURI(final String destinationIp, final LibvirtComputingResource libvirtComputingResource) {
         if (StringUtils.isEmpty(destinationIp)) {
@@ -111,6 +112,15 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
     @Override
     public Answer execute(final MigrateCommand command, final LibvirtComputingResource libvirtComputingResource) {
         final String vmName = command.getVmName();
+
+        // the management server may have decided since then what happened to the instance, so it must not move any more
+        if (libvirtComputingResource.isMigrationAbandoned(command)) {
+            logger.warn("Not starting the migration of VM [{}]: {}", vmName, CONNECTION_LOST);
+            returnClvmVolumesToExclusiveMode(command, libvirtComputingResource);
+            libvirtComputingResource.createOrUpdateLogFileForCommand(command, Command.State.FAILED);
+            return new MigrateAnswer(command, false, CONNECTION_LOST, null);
+        }
+
         final Map<String, Boolean> vlanToPersistenceMap = command.getVlanToPersistenceMap();
         final String destinationUri = createMigrationURI(command.getDestinationIp(), libvirtComputingResource);
         final List<MigrateDiskInfo> migrateDiskInfoList = command.getMigrateDiskInfoList();
@@ -241,7 +251,6 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
 
             //run migration in thread so we can monitor it
             logger.info("Starting live migration of instance {} to destination host {} having the final XML configuration: {}.", vmName, dconn.getURI(), maskSensitiveInfoInXML(xmlDesc));
-            final ExecutorService executor = Executors.newFixedThreadPool(1);
             boolean migrateNonSharedInc = command.isMigrateNonSharedInc() && !migrateStorageManaged;
 
             // add cancel hook before we start. If migration fails to start and hook is called, it's non-fatal
@@ -253,6 +262,14 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
             final Callable<Domain> worker = new MigrateKVMAsync(libvirtComputingResource, dm, dconn, xmlDesc,
                     migrateStorage, migrateNonSharedInc,
                     command.isAutoConvergence(), vmName, command.getDestinationIp(), migrateDiskLabels);
+
+            // the last look before the job starts, after the cancel hook is in place
+            if (libvirtComputingResource.isMigrationAbandoned(command)) {
+                logger.warn("Not starting the migration of VM [{}]: {}", vmName, CONNECTION_LOST);
+                throw new IOException(CONNECTION_LOST);
+            }
+
+            final ExecutorService executor = Executors.newFixedThreadPool(1);
             final Future<Domain> migrateThread = executor.submit(worker);
             executor.shutdown();
             long sleeptime = 0;
@@ -281,6 +298,10 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                 }
                 if (sleeptime % 1000 == 0) {
                     logger.info("Waiting for migration of {} to complete, waited {}ms.", vmName, sleeptime);
+                    // an abort finds nothing to stop until the job exists, so it is repeated until the migration has ended
+                    if (libvirtComputingResource.isMigrationAbandoned(command)) {
+                        abortAbandonedMigration(dm, vmName);
+                    }
                 }
 
                 // abort the vm migration if the job is executed more than vm.migrate.wait
@@ -437,6 +458,31 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
         }
 
         return new MigrateAnswer(command, result == null, result, null);
+    }
+
+    private void abortAbandonedMigration(final Domain dm, final String vmName) {
+        try {
+            dm.abortJob();
+            logger.warn("Aborted the migration of VM [{}] because the connection to the management server was lost", vmName);
+        } catch (final LibvirtException e) {
+            logger.info("No migration job of VM [{}] to abort, it has not started yet or has ended: {}", vmName, e.getMessage());
+        }
+    }
+
+    /**
+     * PreMigrationCommand has put the CLVM volumes of the instance into shared mode. A failed migration puts them back, so
+     * one that is given up before it starts has to do the same.
+     */
+    private void returnClvmVolumesToExclusiveMode(final MigrateCommand command, final LibvirtComputingResource libvirtComputingResource) {
+        final VirtualMachineTO to = command.getVirtualMachine();
+        final String vmName = command.getVmName();
+        try {
+            final Connect conn = libvirtComputingResource.getLibvirtUtilitiesHelper().getConnectionByVmName(vmName);
+            LibvirtComputingResource.modifyClvmVolumesStateForMigration(libvirtComputingResource.getDisks(conn, vmName), to,
+                    LibvirtComputingResource.ClvmVolumeState.EXCLUSIVE);
+        } catch (final LibvirtException e) {
+            logger.warn("Unable to return the CLVM volumes of VM [{}] to exclusive mode: {}", vmName, e.getMessage());
+        }
     }
 
     private void logMigrationFailure(String vmName, String destinationUri, Exception exception) {

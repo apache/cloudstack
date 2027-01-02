@@ -21,7 +21,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -32,8 +34,10 @@ import org.libvirt.Connect;
 import org.libvirt.Domain;
 import org.libvirt.DomainInfo;
 import org.libvirt.DomainInfo.DomainState;
+import org.libvirt.Error.ErrorNumber;
 import org.libvirt.LibvirtException;
 import org.mockito.Mock;
+import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import com.cloud.agent.api.CheckVirtualMachineAnswer;
@@ -72,10 +76,10 @@ public class LibvirtCheckVirtualMachineCommandWrapperTest {
         DomainInfo domainInfo = new DomainInfo();
         domainInfo.state = DomainState.VIR_DOMAIN_RUNNING;
 
-        when(libvirtComputingResource.getVmState(conn, VM_NAME)).thenReturn(PowerState.PowerOn);
         when(libvirtComputingResource.getVncPort(conn, VM_NAME)).thenReturn(5900);
         when(conn.domainLookupByName(VM_NAME)).thenReturn(domain);
         when(domain.getInfo()).thenReturn(domainInfo);
+        when(libvirtComputingResource.convertToPowerState(domainInfo.state)).thenReturn(PowerState.PowerOn);
 
         CheckVirtualMachineAnswer answer = (CheckVirtualMachineAnswer) wrapper.execute(command, libvirtComputingResource);
 
@@ -89,32 +93,36 @@ public class LibvirtCheckVirtualMachineCommandWrapperTest {
         DomainInfo domainInfo = new DomainInfo();
         domainInfo.state = DomainState.VIR_DOMAIN_PAUSED;
 
-        when(libvirtComputingResource.getVmState(conn, VM_NAME)).thenReturn(PowerState.PowerOn);
         when(libvirtComputingResource.getVncPort(conn, VM_NAME)).thenReturn(5901);
         when(conn.domainLookupByName(VM_NAME)).thenReturn(domain);
         when(domain.getInfo()).thenReturn(domainInfo);
+        when(libvirtComputingResource.convertToPowerState(domainInfo.state)).thenReturn(PowerState.PowerOn);
 
         CheckVirtualMachineAnswer answer = (CheckVirtualMachineAnswer) wrapper.execute(command, libvirtComputingResource);
 
         assertTrue(answer.getResult());
         assertEquals(PowerState.PowerUnknown, answer.getState());
         assertEquals(Integer.valueOf(5901), answer.getVncPort());
+        assertNull(answer.getConfirmedNotRunning());
     }
 
     @Test
     public void testExecuteVmPoweredOffReturnsStateWithNullVncPort() throws LibvirtException {
-        when(libvirtComputingResource.getVmState(conn, VM_NAME)).thenReturn(PowerState.PowerOff);
+        domainIs(DomainState.VIR_DOMAIN_SHUTOFF);
+        when(libvirtComputingResource.convertToPowerState(DomainState.VIR_DOMAIN_SHUTOFF)).thenReturn(PowerState.PowerOff);
 
         CheckVirtualMachineAnswer answer = (CheckVirtualMachineAnswer) wrapper.execute(command, libvirtComputingResource);
 
         assertTrue(answer.getResult());
         assertEquals(PowerState.PowerOff, answer.getState());
         assertNull(answer.getVncPort());
+        assertEquals(Boolean.TRUE, answer.getConfirmedNotRunning());
     }
 
     @Test
     public void testExecuteVmStateUnknownReturnsStateWithNullVncPort() throws LibvirtException {
-        when(libvirtComputingResource.getVmState(conn, VM_NAME)).thenReturn(PowerState.PowerUnknown);
+        domainIs(DomainState.VIR_DOMAIN_NOSTATE);
+        when(libvirtComputingResource.convertToPowerState(DomainState.VIR_DOMAIN_NOSTATE)).thenReturn(PowerState.PowerUnknown);
 
         CheckVirtualMachineAnswer answer = (CheckVirtualMachineAnswer) wrapper.execute(command, libvirtComputingResource);
 
@@ -128,10 +136,10 @@ public class LibvirtCheckVirtualMachineCommandWrapperTest {
         DomainInfo domainInfo = new DomainInfo();
         domainInfo.state = DomainState.VIR_DOMAIN_RUNNING;
 
-        when(libvirtComputingResource.getVmState(conn, VM_NAME)).thenReturn(PowerState.PowerOn);
         when(libvirtComputingResource.getVncPort(conn, VM_NAME)).thenReturn(null);
         when(conn.domainLookupByName(VM_NAME)).thenReturn(domain);
         when(domain.getInfo()).thenReturn(domainInfo);
+        when(libvirtComputingResource.convertToPowerState(domainInfo.state)).thenReturn(PowerState.PowerOn);
 
         CheckVirtualMachineAnswer answer = (CheckVirtualMachineAnswer) wrapper.execute(command, libvirtComputingResource);
 
@@ -156,7 +164,8 @@ public class LibvirtCheckVirtualMachineCommandWrapperTest {
     public void testExecuteLibvirtExceptionOnGetVncPortReturnsFailure() throws LibvirtException {
         LibvirtException libvirtException = mock(LibvirtException.class);
         when(libvirtException.getMessage()).thenReturn("VNC port error");
-        when(libvirtComputingResource.getVmState(conn, VM_NAME)).thenReturn(PowerState.PowerOn);
+        domainIs(DomainState.VIR_DOMAIN_RUNNING);
+        when(libvirtComputingResource.convertToPowerState(DomainState.VIR_DOMAIN_RUNNING)).thenReturn(PowerState.PowerOn);
         when(libvirtComputingResource.getVncPort(conn, VM_NAME)).thenThrow(libvirtException);
 
         CheckVirtualMachineAnswer answer = (CheckVirtualMachineAnswer) wrapper.execute(command, libvirtComputingResource);
@@ -169,8 +178,6 @@ public class LibvirtCheckVirtualMachineCommandWrapperTest {
     public void testExecuteLibvirtExceptionOnDomainLookupReturnsFailure() throws LibvirtException {
         LibvirtException libvirtException = mock(LibvirtException.class);
         when(libvirtException.getMessage()).thenReturn("Domain not found");
-        when(libvirtComputingResource.getVmState(conn, VM_NAME)).thenReturn(PowerState.PowerOn);
-        when(libvirtComputingResource.getVncPort(conn, VM_NAME)).thenReturn(5900);
         when(conn.domainLookupByName(VM_NAME)).thenThrow(libvirtException);
 
         CheckVirtualMachineAnswer answer = (CheckVirtualMachineAnswer) wrapper.execute(command, libvirtComputingResource);
@@ -181,11 +188,101 @@ public class LibvirtCheckVirtualMachineCommandWrapperTest {
 
     @Test
     public void testExecuteCallsGetLibvirtUtilitiesHelper() throws LibvirtException {
-        when(libvirtComputingResource.getVmState(conn, VM_NAME)).thenReturn(PowerState.PowerOff);
+        domainIs(DomainState.VIR_DOMAIN_SHUTOFF);
+        when(libvirtComputingResource.convertToPowerState(DomainState.VIR_DOMAIN_SHUTOFF)).thenReturn(PowerState.PowerOff);
 
         wrapper.execute(command, libvirtComputingResource);
 
         verify(libvirtComputingResource).getLibvirtUtilitiesHelper();
         verify(libvirtUtilitiesHelper).getConnectionByVmName(VM_NAME);
+    }
+
+    private LibvirtComputingResource realResource() throws LibvirtException {
+        LibvirtComputingResource resource = spy(new LibvirtComputingResource());
+        doReturn(libvirtUtilitiesHelper).when(resource).getLibvirtUtilitiesHelper();
+        return resource;
+    }
+
+    private void domainIs(DomainState state) throws LibvirtException {
+        DomainInfo domainInfo = new DomainInfo();
+        domainInfo.state = state;
+        when(conn.domainLookupByName(VM_NAME)).thenReturn(domain);
+        when(domain.getInfo()).thenReturn(domainInfo);
+    }
+
+    private CheckVirtualMachineAnswer check(LibvirtComputingResource resource) {
+        return (CheckVirtualMachineAnswer) wrapper.execute(command, resource);
+    }
+
+    private LibvirtException libvirtFailure(ErrorNumber errorNumber) {
+        org.libvirt.Error error = mock(org.libvirt.Error.class);
+        Mockito.lenient().when(error.getCode()).thenReturn(errorNumber);
+        LibvirtException failure = mock(LibvirtException.class);
+        Mockito.lenient().when(failure.getError()).thenReturn(error);
+        Mockito.lenient().when(failure.getMessage()).thenReturn(errorNumber.name());
+        // the spy reads the stack trace of an exception that a real method logs
+        Mockito.lenient().when(failure.getStackTrace()).thenReturn(new StackTraceElement[0]);
+        return failure;
+    }
+
+    private void domainIsMissing() throws LibvirtException {
+        LibvirtException gone = libvirtFailure(ErrorNumber.VIR_ERR_NO_DOMAIN);
+        when(conn.domainLookupByName(VM_NAME)).thenThrow(gone);
+    }
+
+    private static void assertAnswer(CheckVirtualMachineAnswer answer, PowerState state, Boolean confirmedNotRunning) {
+        assertTrue(answer.getResult());
+        assertEquals(state, answer.getState());
+        assertEquals(confirmedNotRunning, answer.getConfirmedNotRunning());
+    }
+
+    @Test
+    public void missingDomainIsConfirmedNotRunning() throws LibvirtException {
+        LibvirtComputingResource resource = realResource();
+        domainIsMissing();
+
+        assertAnswer(check(resource), PowerState.PowerOff, Boolean.TRUE);
+    }
+
+    @Test
+    public void domainThatIsShuttingDownIsOffButNotConfirmed() throws LibvirtException {
+        LibvirtComputingResource resource = realResource();
+        domainIs(DomainState.VIR_DOMAIN_SHUTDOWN);
+
+        assertAnswer(check(resource), PowerState.PowerOff, null);
+    }
+
+    @Test
+    public void crashedDomainIsNotConfirmed() throws LibvirtException {
+        LibvirtComputingResource resource = realResource();
+        domainIs(DomainState.VIR_DOMAIN_CRASHED);
+
+        assertAnswer(check(resource), PowerState.PowerUnknown, null);
+    }
+
+    @Test
+    public void domainThatDisappearsDuringTheCheckIsAnsweredAsMissing() throws LibvirtException {
+        LibvirtComputingResource resource = realResource();
+        LibvirtException gone = libvirtFailure(ErrorNumber.VIR_ERR_NO_DOMAIN);
+        when(conn.domainLookupByName(VM_NAME)).thenReturn(domain);
+        when(domain.getInfo()).thenThrow(gone);
+
+        CheckVirtualMachineAnswer answer = check(resource);
+
+        assertAnswer(answer, PowerState.PowerOff, Boolean.TRUE);
+        assertNull(answer.getVncPort());
+        verify(domain).free();
+    }
+
+    @Test
+    public void domainIsFreedWhenItsStateCannotBeRead() throws LibvirtException {
+        LibvirtException failure = libvirtFailure(ErrorNumber.VIR_ERR_INTERNAL_ERROR);
+        when(conn.domainLookupByName(VM_NAME)).thenReturn(domain);
+        when(domain.getInfo()).thenThrow(failure);
+
+        CheckVirtualMachineAnswer answer = check(libvirtComputingResource);
+
+        assertFalse(answer.getResult());
+        verify(domain).free();
     }
 }

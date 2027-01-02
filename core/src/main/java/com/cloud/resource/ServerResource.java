@@ -93,6 +93,18 @@ public interface ServerResource extends Manager {
 
     default void processPingAnswer(PingAnswer answer) {};
 
+    /** Called when a request arrives, before it waits for a thread. executeRequest() gets the same command objects later. */
+    default void requestReceived(Command[] commands) {
+    }
+
+    /** Called after requestReceived() when the connection of the request was lost in the meantime, so disconnected() may have missed it. */
+    default void requestAbandoned(Command[] commands) {
+    }
+
+    /** Called once for each received request, when its handling ended in any way, even if it was never run. */
+    default void requestFinished(Command[] commands) {
+    }
+
     /** Null when the request's work can be stopped, otherwise what the hypervisor reports. Defaults to a refusal: a resource that has not implemented cancellation must not claim it. */
     default String checkRequestSequenceIsNotCancellable(long sequence) {
         return "this host does not support cancelling a running command";

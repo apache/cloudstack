@@ -165,6 +165,7 @@ import org.xml.sax.SAXException;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.Command;
 import com.cloud.agent.api.HostVmStateReportEntry;
+import com.cloud.agent.api.MigrateCommand;
 import com.cloud.agent.api.PingAnswer;
 import com.cloud.agent.api.PingCommand;
 import com.cloud.agent.api.PingRoutingCommand;
@@ -697,6 +698,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     protected List<DisconnectHook> _disconnectHooks = new CopyOnWriteArrayList<>();
     // the same hooks keyed by the request that registered them
     private final KvmCancellableRequests cancellableRequests = new KvmCancellableRequests();
+    private final KvmPendingMigrations pendingMigrations = new KvmPendingMigrations();
 
     @Override
     public ExecutionResult executeInVR(final String routerIp, final String script, final String args) {
@@ -2468,6 +2470,38 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         }
     }
 
+    @Override
+    public void requestReceived(final Command[] commands) {
+        for (final Command command : commands) {
+            if (command instanceof MigrateCommand) {
+                pendingMigrations.received((MigrateCommand) command);
+            }
+        }
+    }
+
+    @Override
+    public void requestAbandoned(final Command[] commands) {
+        for (final Command command : commands) {
+            if (command instanceof MigrateCommand) {
+                pendingMigrations.abandon((MigrateCommand) command);
+            }
+        }
+    }
+
+    @Override
+    public void requestFinished(final Command[] commands) {
+        for (final Command command : commands) {
+            if (command instanceof MigrateCommand) {
+                pendingMigrations.finished((MigrateCommand) command);
+            }
+        }
+    }
+
+    /** Whether the connection to the management server was lost after the migration was received and before it ended. */
+    public boolean isMigrationAbandoned(final MigrateCommand command) {
+        return pendingMigrations.isAbandoned(command);
+    }
+
     public boolean wasRequestCancelled(final long sequence) {
         return cancellableRequests.wasCancelRequested(sequence);
     }
@@ -2949,6 +2983,13 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     public PowerState convertToPowerState(final DomainState ps) {
         final PowerState state = POWER_STATES_TABLE.get(ps);
         return state == null ? PowerState.PowerUnknown : state;
+    }
+
+    /**
+     * Whether libvirt answered that the domain does not exist. Any other error says nothing about the domain.
+     */
+    public static boolean isDomainNotFound(final LibvirtException e) {
+        return e.getError() != null && e.getError().getCode() == Error.ErrorNumber.VIR_ERR_NO_DOMAIN;
     }
 
     public PowerState getVmState(final Connect conn, final String vmName) {
@@ -7334,6 +7375,9 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
     @Override
     public void disconnected() {
+        // before the hooks so a migration that has not added its hook yet sees this mark
+        pendingMigrations.abandonAll();
+
         LOGGER.info("Detected agent disconnect event, running through " + _disconnectHooks.size() + " disconnect hooks");
         for (DisconnectHook hook : _disconnectHooks) {
             hook.start();

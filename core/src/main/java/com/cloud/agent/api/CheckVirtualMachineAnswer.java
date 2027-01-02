@@ -25,6 +25,8 @@ public class CheckVirtualMachineAnswer extends Answer {
 
     Integer vncPort;
     PowerState state;
+    /** TRUE when the KVM agent confirms that the instance does not exist on the host or is shut off. Null means "not known"; it is never FALSE. */
+    private Boolean confirmedNotRunning;
 
     protected CheckVirtualMachineAnswer() {
     }
@@ -49,5 +51,13 @@ public class CheckVirtualMachineAnswer extends Answer {
 
     public PowerState getState() {
         return state;
+    }
+
+    public Boolean getConfirmedNotRunning() {
+        return confirmedNotRunning;
+    }
+
+    public void setConfirmedNotRunning(Boolean confirmedNotRunning) {
+        this.confirmedNotRunning = confirmedNotRunning;
     }
 }
