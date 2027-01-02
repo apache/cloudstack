@@ -96,11 +96,8 @@ public class LdapContextFactory {
             return false;
         }
 
-        try {
-            KeyStore.getInstance("JKS").load(
-                new FileInputStream(trustStore),
-                trustStorePassword.toCharArray()
-            );
+        try (FileInputStream fis = new FileInputStream(trustStore)) {
+            KeyStore.getInstance("JKS").load(fis, trustStorePassword.toCharArray());
             return true;
         } catch (Exception e) {
             logger.warn("Failed to validate truststore: {}", e.getMessage());

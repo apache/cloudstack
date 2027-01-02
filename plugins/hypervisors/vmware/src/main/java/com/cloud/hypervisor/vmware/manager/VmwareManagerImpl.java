@@ -279,9 +279,10 @@ public class VmwareManagerImpl extends ManagerBase implements VmwareManager, Vmw
             return true;
         }
         boolean copyNeeded = false;
-        try {
-            String srcIsoMd5 = DigestUtils.md5Hex(new FileInputStream(srcIso));
-            String destIsoMd5 = DigestUtils.md5Hex(new FileInputStream(destIso));
+        try (FileInputStream srcStream = new FileInputStream(srcIso);
+             FileInputStream destStream = new FileInputStream(destIso)) {
+            String srcIsoMd5 = DigestUtils.md5Hex(srcStream);
+            String destIsoMd5 = DigestUtils.md5Hex(destStream);
             copyNeeded = !StringUtils.equals(srcIsoMd5, destIsoMd5);
             if (copyNeeded) {
                 logger.debug(String.format("MD5 checksum: %s for source ISO: %s is different from MD5 checksum: %s from destination ISO: %s", srcIsoMd5, srcIso.getAbsolutePath(), destIsoMd5, destIso.getAbsolutePath()));
