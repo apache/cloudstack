@@ -66,11 +66,13 @@ import org.springframework.core.type.filter.TypeFilter;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.junit4.SpringJUnit4ClassRunner;
 import org.springframework.test.context.support.AnnotationConfigContextLoader;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import javax.inject.Inject;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -283,6 +285,39 @@ public class ApplicationLoadBalancerTest extends TestCase {
 
         _appLbSvc.createApplicationLoadBalancer("alena", "alena", Scheme.Internal, validGuestNetworkId, "10.2.1.1", 22, 22, "roundrobin", validGuestNetworkId,
             validAccountId, true);
+    }
+
+    /**
+     * TESTS FOR .detectInternalLbRulesConflict
+     */
+
+    @Test
+    //Positive test - second rule on the same IP and network, with a different port
+        public
+        void createSecondRuleOnSameIpAndNetwork() throws NetworkRuleConflictException {
+        ApplicationLoadBalancerRuleVO existingRule = createInternalLbRule(1L, 80, 1000L);
+        ApplicationLoadBalancerRuleVO newRule = createInternalLbRule(2L, 443, 1000L);
+        Mockito.when(_lbDao.listBySourceIpAndNotRevoked(newRule.getSourceIp(), 1000L)).thenReturn(List.of(existingRule));
+
+        _appLbSvc.detectInternalLbRulesConflict(newRule);
+    }
+
+    @Test(expected = NetworkRuleConflictException.class)
+    //Negative test - second rule on the same IP is for a different network
+        public
+        void createSecondRuleOnSameIpAndDifferentNetwork() throws NetworkRuleConflictException {
+        ApplicationLoadBalancerRuleVO existingRule = createInternalLbRule(1L, 80, 1001L);
+        ApplicationLoadBalancerRuleVO newRule = createInternalLbRule(2L, 443, 1000L);
+        Mockito.when(_lbDao.listBySourceIpAndNotRevoked(newRule.getSourceIp(), 1000L)).thenReturn(List.of(existingRule));
+
+        _appLbSvc.detectInternalLbRulesConflict(newRule);
+    }
+
+    private ApplicationLoadBalancerRuleVO createInternalLbRule(long id, int port, long networkId) {
+        ApplicationLoadBalancerRuleVO rule = new ApplicationLoadBalancerRuleVO("lb", "lb", port, port, "roundrobin", networkId, validAccountId, 1L, new Ip(validRequestedIp),
+            1000L, Scheme.Internal);
+        ReflectionTestUtils.setField(rule, "id", id);
+        return rule;
     }
 
     private static NetworkVO setId(NetworkVO vo, long id) {
