@@ -271,6 +271,7 @@ export default {
           this.verifybuttonstate = true
         }
         postAPI('validateUserTwoFactorAuthenticationCode', { codefor2fa: values.code }).then(response => {
+          this.$store.commit('SET_2FA_ENABLED', true)
           this.$message.success({
             content: `${this.$t('label.action.enable.two.factor.authentication')}`,
             duration: 2

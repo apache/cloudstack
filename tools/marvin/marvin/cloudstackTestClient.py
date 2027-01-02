@@ -153,7 +153,7 @@ class CSTestClient(object):
                 getuser_keys.id = user_id
                 getuser_keys_res = self.__apiClient.getUserKeys(getuser_keys)
 
-                if getuser_keys_res['apikey'] is None:
+                if getuser_keys_res['apikey'] is None or getuser_keys_res['secretkey'] is None:
                     ret = self.__getKeys(user_id)
                     if ret == FAILED:
                         self.__logger.error("__createApiClient: API Client "
@@ -214,16 +214,8 @@ class CSTestClient(object):
             if not register_user_res:
                 return FAILED
 
-            getuser_keys = getUserKeys.getUserKeysCmd()
-            getuser_keys.id = userid
-            getuser_keys_res = self.__apiClient.getUserKeys(getuser_keys)
-            if getuser_keys_res is None:
-                self.__logger.error("__createApiClient: API "
-                                    "Client Creation Failed")
-                return FAILED
-
-            api_key = getuser_keys_res['apikey']
-            security_key = getuser_keys_res['secretkey']
+            api_key = register_user_res.apikey
+            security_key = register_user_res.secretkey
             return (api_key, security_key)
         except Exception as e:
             self.__logger.exception("Exception Occurred Under __geKeys : "
@@ -373,9 +365,9 @@ class CSTestClient(object):
                                 "Client Creation Failed")
 
             apiKey = getuser_keys_res.apikey
-            securityKey = getuser_keys_res.secretkey
+            securityKey = getuser_keys_res['secretkey']
 
-            if apiKey is None:
+            if apiKey is None or securityKey is None:
                 ret = self.__getKeys(userId)
                 if ret != FAILED:
                     mgmt_details.apiKey = ret[0]

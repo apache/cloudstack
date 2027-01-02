@@ -16,6 +16,11 @@
 // under the License.
 package com.cloud.api;
 
+import org.apache.cloudstack.api.ApiErrorCode;
+import org.apache.cloudstack.api.ServerApiException;
+import org.apache.cloudstack.api.auth.APIAuthenticationManager;
+import org.apache.cloudstack.api.command.admin.user.GetUserKeysCmd;
+import com.cloud.api.auth.ValidateUserTwoFactorAuthenticationCodeCmd;
 import com.cloud.domain.Domain;
 import com.cloud.domain.DomainVO;
 import com.cloud.exception.CloudAuthenticationException;
@@ -339,5 +344,30 @@ public class ApiServerTest {
     @Test(expected = PermissionDeniedException.class)
     public void testCheckCommandAvailableThrowsWhenUserNull() throws Exception {
         ReflectionTestUtils.invokeMethod(apiServer, "checkCommandAvailable", null, "listVirtualMachines", InetAddress.getByName("127.0.0.1"), null, new ApiKeyPairPermission[0]);
+    }
+
+    @Test
+    public void handleRequestVerifiesTwoFactorCodeBeforeRunningTheCommand() {
+        Map<String, List<Class<?>>> apiMap = (Map<String, List<Class<?>>>) ReflectionTestUtils.getField(ApiServer.class, "s_apiNameCmdClassMap");
+        Map<String, List<Class<?>>> original = new HashMap<>(apiMap);
+        apiMap.put("getUserKeys", List.of(GetUserKeysCmd.class));
+        apiMap.put("validateUserTwoFactorAuthenticationCode", List.of(ValidateUserTwoFactorAuthenticationCodeCmd.class));
+        ReflectionTestUtils.setField(apiServer, "authManager", mock(APIAuthenticationManager.class));
+        Mockito.doThrow(new ServerApiException(ApiErrorCode.TWO_FACTOR_CODE_REQUIRED, "code required"))
+                .when(accountManager).verifyTwoFactorAuthenticationForApi(eq("getUserKeys"), any());
+        try {
+            Map<String, Object> params = new HashMap<>();
+            params.put("command", new String[] {"getUserKeys"});
+            ServerApiException e = Assert.assertThrows(ServerApiException.class,
+                    () -> apiServer.handleRequest(params, "json", new StringBuilder()));
+            Assert.assertEquals(ApiErrorCode.TWO_FACTOR_CODE_REQUIRED, e.getErrorCode());
+
+            Assert.assertTrue(ApiServer.isDispatchableApi("getuserkeys"));
+            Assert.assertFalse(ApiServer.isDispatchableApi("validateUserTwoFactorAuthenticationCode"));
+            Assert.assertFalse(ApiServer.isDispatchableApi("unknown"));
+        } finally {
+            apiMap.clear();
+            apiMap.putAll(original);
+        }
     }
 }

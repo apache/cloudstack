@@ -198,6 +198,11 @@ public interface AccountManager extends AccountService, Configurable {
 
     void verifyUsingTwoFactorAuthenticationCode(String code, Long domainId, Long userAccountId);
 
+    /**
+     * Checks the 2FA code of the caller if it is required for the API, and removes the code from the parameters.
+     */
+    void verifyTwoFactorAuthenticationForApi(String command, Map<String, String> params);
+
     UserTwoFactorAuthenticationSetupResponse setupUserTwoFactorAuthentication(SetupUserTwoFactorAuthenticationCmd cmd);
 
     List<String> getApiNameList();

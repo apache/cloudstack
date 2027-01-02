@@ -37,7 +37,7 @@ const additionalGetAPICommandsList = [
   'verifyoauthcodeandgetuser'
 ]
 
-export function getAPI (command, args = {}) {
+export function getAPI (command, args = {}, config = {}) {
   args.command = command
   args.response = 'json'
 
@@ -47,6 +47,7 @@ export function getAPI (command, args = {}) {
   }
 
   return axios({
+    ...config,
     params: {
       ...args
     },

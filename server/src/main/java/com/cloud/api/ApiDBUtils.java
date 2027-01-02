@@ -2018,6 +2018,9 @@ public class ApiDBUtils {
     public static UserResponse newUserResponse(ResponseView view, Long domainId, UserAccountJoinVO usr) {
         ApiKeyPairVO lastKeyPair = searchForLatestUserKeyPair(usr.getId());
         UserResponse response = s_userAccountJoinDao.newUserResponse(view, usr, lastKeyPair);
+        if (response.getSecretKey() != null && !s_accountService.isSecretKeyViewAllowed(usr.getDomainId())) {
+            response.setSecretKey(null);
+        }
         // Populate user account role information
         if (usr.getAccountRoleId() != null) {
             Role role = s_roleService.findRole( usr.getAccountRoleId());

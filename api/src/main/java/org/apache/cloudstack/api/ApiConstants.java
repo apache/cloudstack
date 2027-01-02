@@ -1120,6 +1120,7 @@ public class ApiConstants {
     public static final String NSX_CONTROLLER_ID = "nsxcontrollerid";
     public static final String S3_ACCESS_KEY = "accesskey";
     public static final String SECRET_KEY = "secretkey";
+    public static final String SECRET_KEY_VIEWABLE = "secretkeyviewable";
     public static final String S3_END_POINT = "endpoint";
     public static final String S3_BUCKET_NAME = "bucket";
     public static final String S3_SIGNER = "s3signer";

@@ -153,6 +153,9 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
 
     private static final Pattern REGEX_SESSION_KEY = Pattern.compile("sessionkey=[A-Za-z0-9_-]+");
 
+    // removes the two factor authentication code request param and its value
+    private static final Pattern REGEX_2FA_CODE = Pattern.compile("codefor2fa(=|%3D)((?!%26)[^&\\s'\",}])*", Pattern.CASE_INSENSITIVE);
+
     private static final Pattern REGEX_REDUNDANT_AND = Pattern.compile("(&|%26)(&|%26)+");
 
     // a Ceph key given as ":key=<key>" in an rbd: image URI, or as "--key <key>" to the rbd CLI
@@ -165,6 +168,7 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils {
             cleanResult = REGEX_PASSWORD_QUERYSTRING.matcher(stringToClean).replaceAll("");
             cleanResult = REGEX_PASSWORD_JSON.matcher(cleanResult).replaceAll("");
             cleanResult = REGEX_SESSION_KEY.matcher(cleanResult).replaceAll("");
+            cleanResult = REGEX_2FA_CODE.matcher(cleanResult).replaceAll("");
             final Matcher detailsMatcher = REGEX_PASSWORD_DETAILS.matcher(cleanResult);
             while (detailsMatcher.find()) {
                 final Matcher detailsIndexMatcher = REGEX_PASSWORD_DETAILS_INDEX.matcher(detailsMatcher.group());

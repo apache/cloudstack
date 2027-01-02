@@ -80,6 +80,7 @@ import org.apache.cloudstack.api.ResponseObject;
 import org.apache.cloudstack.api.ResponseObject.ResponseView;
 import org.apache.cloudstack.api.ServerApiException;
 import org.apache.cloudstack.api.auth.APIAuthenticationManager;
+import org.apache.cloudstack.api.auth.APIAuthenticator;
 import org.apache.cloudstack.api.command.admin.host.ListHostsCmd;
 import org.apache.cloudstack.api.command.admin.router.ListRoutersCmd;
 import org.apache.cloudstack.api.command.admin.storage.ListStoragePoolsCmd;
@@ -269,7 +270,7 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
     private static final Set<String> sensitiveFields = new HashSet<>(Arrays.asList(
         "password", "secretkey", "apikey", "token",
         "sessionkey", "accesskey", "signature",
-        "authorization", "credential", "secret"
+        "authorization", "credential", "secret", "codefor2fa"
     ));
 
     private static final ConfigKey<Integer> IntegrationAPIPort = new ConfigKey<>(ConfigKey.CATEGORY_ADVANCED
@@ -694,6 +695,8 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
                         logger.error("No APICommand annotation found for class {}", cmdClass.getCanonicalName());
                         throw new CloudRuntimeException("No APICommand annotation found for class " + cmdClass.getCanonicalName());
                     }
+
+                    accountMgr.verifyTwoFactorAuthenticationForApi(command[0], paramMap);
 
                     BaseCmd cmdObj = (BaseCmd)cmdClass.getDeclaredConstructor().newInstance();
                     cmdObj = ComponentContext.inject(cmdObj);
@@ -1487,6 +1490,14 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
         for (final APIChecker apiChecker : apiAccessCheckers) {
             apiChecker.checkAccess(user, commandName, keyPair, apiKeyPairPermissions);
         }
+    }
+
+    /**
+     * Returns whether the API exists and goes through {@link #handleRequest}, i.e. it is not an authentication API.
+     */
+    public static boolean isDispatchableApi(String apiName) {
+        return s_apiNameCmdClassMap.entrySet().stream()
+                .anyMatch(e -> e.getKey().equalsIgnoreCase(apiName) && e.getValue().stream().noneMatch(APIAuthenticator.class::isAssignableFrom));
     }
 
     @Override

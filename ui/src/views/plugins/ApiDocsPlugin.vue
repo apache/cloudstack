@@ -111,6 +111,10 @@
                 <a-button><a href="https://github.com/apache/cloudstack-cloudmonkey/wiki/Usage" target="_blank">{{ $t('label.open.documentation') }} (CLI)</a></a-button>
                 <br/>
                 <br/>
+                <a-button v-if="!showKeys && 'getUserKeys' in $store.getters.apis" @click="fetchUserKeys">
+                  <template #icon><key-outlined /></template>
+                  {{ $t('label.show.api.keys') }}
+                </a-button>
                 <div v-if="showKeys">
                   <key-outlined />
                   <strong>
@@ -128,6 +132,7 @@
                     {{ userkeys.apikey.substring(0, 20) }}...
                   </div>
                   <br/>
+                  <template v-if="userkeys.secretkey">
                   <lock-outlined />
                   <strong>
                     {{ $t('label.secretkey') }}
@@ -143,6 +148,8 @@
                   <div>
                     {{ userkeys.secretkey.substring(0, 20) }}...
                   </div>
+                  </template>
+                  <span v-else>{{ $t('message.secretkey.not.available') }}</span>
                 </div>
               </template>
             </a-result>
@@ -197,18 +204,19 @@ export default {
       ]
     }
   },
-  created () {
-    if (!('getUserKeys' in this.$store.getters.apis)) {
-      return
-    }
-    getAPI('getUserKeys', { id: this.$store.getters.userInfo.id }).then(json => {
-      this.userkeys = json.getuserkeysresponse.userkeys
-      if (this.userkeys && this.userkeys.secretkey) {
-        this.showKeys = true
-      }
-    })
-  },
   methods: {
+    fetchUserKeys () {
+      getAPI('getUserKeys', { id: this.$store.getters.userInfo.id }).then(json => {
+        this.userkeys = json.getuserkeysresponse.userkeys
+        if (this.userkeys?.apikey) {
+          this.showKeys = true
+        } else {
+          this.$message.warning(this.$t('message.no.api.keys'))
+        }
+      }).catch(error => {
+        this.$notifyError(error)
+      })
+    },
     showApi (api) {
       this.selectedApi = api
       this.selectedParams = this.$store.getters.apis[api].params

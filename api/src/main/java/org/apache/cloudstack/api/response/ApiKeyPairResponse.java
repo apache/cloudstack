@@ -43,6 +43,10 @@ public class ApiKeyPairResponse extends BaseResponseWithAnnotations {
     @Param(description = "The secret key of the registered user.", isSensitive = true)
     private String userSecretKey;
 
+    @SerializedName(ApiConstants.SECRET_KEY_VIEWABLE)
+    @Param(description = "Whether the secret key can be viewed after the API key pair is generated. If true and the secret key is not returned, a 2FA code is needed to view it.", since = "24.0.0")
+    private Boolean secretKeyViewable;
+
     @SerializedName(ApiConstants.USER_ID)
     @Param(description = "ID of the user that owns the keypair.")
     private String userId;
@@ -129,6 +133,14 @@ public class ApiKeyPairResponse extends BaseResponseWithAnnotations {
 
     public void setSecretKey(String secretKey) {
         this.userSecretKey = secretKey;
+    }
+
+    public Boolean getSecretKeyViewable() {
+        return secretKeyViewable;
+    }
+
+    public void setSecretKeyViewable(Boolean secretKeyViewable) {
+        this.secretKeyViewable = secretKeyViewable;
     }
 
     public String getId() {

@@ -1299,12 +1299,13 @@ export default {
       if (!('getUserKeys' in this.$store.getters.apis)) {
         return
       }
-      getAPI('getUserKeys', { id: this.resource.id }).then(json => {
+      // Only the API key access is needed here, don't ask for a 2FA code for it
+      getAPI('getUserKeys', { id: this.resource.id }, { skipTwoFactorPrompt: true }).then(json => {
         if (!this.isAdmin()) {
           this.newResource.apikeyaccess = json.getuserkeysresponse.userkeys.apikeyaccess ? 'Enabled' : 'Disabled'
         }
         this.$emit('change-resource', this.newResource)
-      })
+      }).catch(() => {})
     },
     getTags () {
       if (!('listTags' in this.$store.getters.apis) || !this.resource || !this.resource.id) {
