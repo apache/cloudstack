@@ -961,13 +961,53 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         return deviceId;
     }
 
-    private NicProfile importNic(UnmanagedInstanceTO.Nic nic, VirtualMachine vm, Network network, Network.IpAddresses ipAddresses, int deviceId, boolean isDefaultNic, boolean forced) throws InsufficientVirtualNetworkCapacityException, InsufficientAddressCapacityException {
+    protected NicProfile importNic(UnmanagedInstanceTO.Nic nic, VirtualMachine vm, Network network, Network.IpAddresses ipAddresses, int deviceId, boolean isDefaultNic, boolean forced) throws InsufficientVirtualNetworkCapacityException, InsufficientAddressCapacityException {
+        String macAddress = getEffectiveMacAddress(nic, ipAddresses);
         DataCenterVO dataCenterVO = dataCenterDao.findById(network.getDataCenterId());
-        Pair<NicProfile, Integer> result = networkOrchestrationService.importNic(nic.getMacAddress(), deviceId, network, isDefaultNic, vm, ipAddresses, dataCenterVO, forced);
+        Pair<NicProfile, Integer> result = networkOrchestrationService.importNic(macAddress, deviceId, network, isDefaultNic, vm, ipAddresses, dataCenterVO, forced);
         if (result == null) {
             throw Exceptions.serverApiException(ApiErrorCode.INTERNAL_ERROR, "vm.import.nic.import.failed", Map.of("nic", nic.getNicId()));
         }
         return result.first();
+    }
+
+    /**
+     * Prefers the caller-supplied MAC (from nicmacaddresslist) and falls back to the hypervisor-reported one.
+     */
+    private String getEffectiveMacAddress(UnmanagedInstanceTO.Nic nic, Network.IpAddresses ipAddresses) {
+        return ipAddresses != null && StringUtils.isNotEmpty(ipAddresses.getMacAddress())
+                ? ipAddresses.getMacAddress()
+                : nic.getMacAddress();
+    }
+
+    /**
+     * Merges caller-supplied MAC addresses into the NIC IP address map.
+     * For each NIC entry in {@code nicMacAddressMap}, the MAC address is set on the corresponding
+     * {@link Network.IpAddresses} object. If no IP address entry exists for a given NIC, a new
+     * {@link Network.IpAddresses} object is created to carry the MAC.
+     *
+     * @param nicIpAddressMap  map of NIC ID to IP addresses (may be empty, never null after cmd getter)
+     * @param nicMacAddressMap map of NIC ID to validated/standardized MAC address strings
+     * @return merged map with MAC addresses populated where supplied by the caller
+     */
+    protected Map<String, Network.IpAddresses> mergeNicMacAddresses(
+            final Map<String, Network.IpAddresses> nicIpAddressMap,
+            final Map<String, String> nicMacAddressMap) {
+        if (MapUtils.isEmpty(nicMacAddressMap)) {
+            return nicIpAddressMap;
+        }
+        Map<String, Network.IpAddresses> merged = new HashMap<>(nicIpAddressMap);
+        for (Map.Entry<String, String> entry : nicMacAddressMap.entrySet()) {
+            String nicId = entry.getKey();
+            String mac = entry.getValue();
+            Network.IpAddresses existing = merged.get(nicId);
+            if (existing != null) {
+                existing.setMacAddress(mac);
+            } else {
+                merged.put(nicId, new Network.IpAddresses(null, null, mac));
+            }
+        }
+        return merged;
     }
 
     private void cleanupFailedImportVM(final UserVm userVm) {
@@ -1448,7 +1488,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
         checkVmwareInstanceNameForImportInstance(cluster.getHypervisorType(), instanceName, hostName, zone);
         final Map<String, Long> nicNetworkMap = cmd.getNicNetworkList();
-        final Map<String, Network.IpAddresses> nicIpAddressMap = cmd.getNicIpAddressList();
+        final Map<String, Network.IpAddresses> nicIpAddressMap = mergeNicMacAddresses(cmd.getNicIpAddressList(), cmd.getNicMacAddressList());
         final Map<String, Long> dataDiskOfferingMap = cmd.getDataDiskToDiskOfferingList();
         final Map<String, String> details = cmd.getDetails();
         final boolean forced = cmd.isForced();
@@ -2163,18 +2203,19 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 ipAddresses = nicIpAddressMap.get(nic.getNicId());
             }
             boolean autoImport = ipAddresses != null && ipAddresses.getIp4Address() != null && ipAddresses.getIp4Address().equalsIgnoreCase("auto");
-            checkUnmanagedNicAndNetworkMacAddressForImport(network, nic, forced);
+            checkUnmanagedNicAndNetworkMacAddressForImport(network, nic, ipAddresses, forced);
             checkUnmanagedNicAndNetworkForImport(displayName, nic, network, zone, owner, autoImport, Hypervisor.HypervisorType.KVM);
             checkUnmanagedNicAndNetworkHostnameForImport(displayName, nic, network, hostName);
             checkUnmanagedNicIpAndNetworkForImport(displayName, nic, network, ipAddresses);
         }
     }
 
-    private void checkUnmanagedNicAndNetworkMacAddressForImport(NetworkVO network, UnmanagedInstanceTO.Nic nic, boolean forced) {
-        NicVO existingNic = nicDao.findByNetworkIdAndMacAddress(network.getId(), nic.getMacAddress());
+    private void checkUnmanagedNicAndNetworkMacAddressForImport(NetworkVO network, UnmanagedInstanceTO.Nic nic, Network.IpAddresses ipAddresses, boolean forced) {
+        String macAddress = getEffectiveMacAddress(nic, ipAddresses);
+        NicVO existingNic = nicDao.findByNetworkIdAndMacAddress(network.getId(), macAddress);
         if (existingNic != null && !forced) {
             throw Exceptions.cloudRuntimeException("vm.import.convert.nic.mac.exists",
-                    Map.of("nic", nic, "macAddress", nic.getMacAddress(), "network", network));
+                    Map.of("nic", nic, "macAddress", macAddress, "network", network));
         }
     }
 
@@ -2307,9 +2348,12 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         }
         for (Map.Entry<String, Long> mapping : nicNetworkMap.entrySet()) {
             String nicId = mapping.getKey();
-            if (effective.containsKey(nicId)) {
+            // An entry may carry only a MAC address (nicmacaddresslist); its IP must still be auto-filled
+            Network.IpAddresses callerAddresses = effective.get(nicId);
+            if (callerAddresses != null && StringUtils.isNotEmpty(callerAddresses.getIp4Address())) {
                 continue;
             }
+            String callerMac = callerAddresses == null ? null : callerAddresses.getMacAddress();
             NetworkVO network = networkDao.findById(mapping.getValue());
             if (network == null || network.getGuestType() == Network.GuestType.L2 || StringUtils.isBlank(network.getCidr())) {
                 continue;
@@ -2337,12 +2381,12 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             }
             if (preservedIp != null) {
                 logger.info("Preserving static source IP {} for NIC {} in network {}", preservedIp, nicId, network.getUuid());
-                effective.put(nicId, new Network.IpAddresses(preservedIp, null));
+                effective.put(nicId, new Network.IpAddresses(preservedIp, null, callerMac));
             } else {
                 // Isolated/shared networks reject import NICs without an IP; "auto" makes the
                 // network orchestrator pick a free address instead (see allocateNic import path).
                 logger.info("No preservable source IP for NIC {}; falling back to automatic allocation in network {}", nicId, network.getUuid());
-                effective.put(nicId, new Network.IpAddresses("auto", null));
+                effective.put(nicId, new Network.IpAddresses("auto", null, callerMac));
             }
         }
         return effective;
@@ -3222,7 +3266,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         }
 
         final Map<String, Long> nicNetworkMap = cmd.getNicNetworkList();
-        final Map<String, Network.IpAddresses> nicIpAddressMap = cmd.getNicIpAddressList();
+        final Map<String, Network.IpAddresses> nicIpAddressMap = mergeNicMacAddresses(cmd.getNicIpAddressList(), cmd.getNicMacAddressList());
         final Map<String, Long> dataDiskOfferingMap = cmd.getDataDiskToDiskOfferingList();
         final Map<String, String> details = cmd.getDetails();
 
