@@ -53,11 +53,17 @@ import java.io.File;
 import java.io.IOException;
 import java.io.StringWriter;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.math.BigInteger;
 import java.net.URLDecoder;
 import java.nio.charset.Charset;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.interfaces.RSAPublicKey;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -1110,5 +1116,67 @@ public class CertServiceTest {
                 "-----END CERTIFICATE-----";
         final CertServiceImpl certService = new CertServiceImpl();
         certService.validate(certificate, key, null, certChains, false);
+    }
+
+    /**
+     * RSA public key whose algorithm name is a distinct (non-interned) String instance,
+     * so an identity comparison against the "RSA" literal would not match.
+     */
+    private static RSAPublicKey withNonInternedAlgorithm(final RSAPublicKey delegate) {
+        return new RSAPublicKey() {
+            @Override
+            public BigInteger getPublicExponent() {
+                return delegate.getPublicExponent();
+            }
+
+            @Override
+            public BigInteger getModulus() {
+                return delegate.getModulus();
+            }
+
+            @Override
+            public String getAlgorithm() {
+                return new String(delegate.getAlgorithm());
+            }
+
+            @Override
+            public String getFormat() {
+                return delegate.getFormat();
+            }
+
+            @Override
+            public byte[] getEncoded() {
+                return delegate.getEncoded();
+            }
+        };
+    }
+
+    private static void invokeValidateKeys(final PublicKey pubKey, final PrivateKey privKey) throws Throwable {
+        final Method validateKeys = CertServiceImpl.class.getDeclaredMethod("validateKeys", PublicKey.class, PrivateKey.class);
+        validateKeys.setAccessible(true);
+        try {
+            validateKeys.invoke(new CertServiceImpl(), pubKey, privKey);
+        } catch (final InvocationTargetException e) {
+            throw e.getCause();
+        }
+    }
+
+    @Test
+    public void validateKeysAcceptsMatchingRsaKeyPair() throws Throwable {
+        final KeyPairGenerator keyPairGenerator = KeyPairGenerator.getInstance("RSA");
+        keyPairGenerator.initialize(2048);
+        final KeyPair keyPair = keyPairGenerator.generateKeyPair();
+
+        invokeValidateKeys(withNonInternedAlgorithm((RSAPublicKey) keyPair.getPublic()), keyPair.getPrivate());
+    }
+
+    @Test(expected = IllegalStateException.class)
+    public void validateKeysRejectsMismatchedRsaKeyPair() throws Throwable {
+        final KeyPairGenerator keyPairGenerator = KeyPairGenerator.getInstance("RSA");
+        keyPairGenerator.initialize(2048);
+        final KeyPair keyPair = keyPairGenerator.generateKeyPair();
+        final KeyPair otherKeyPair = keyPairGenerator.generateKeyPair();
+
+        invokeValidateKeys(withNonInternedAlgorithm((RSAPublicKey) keyPair.getPublic()), otherKeyPair.getPrivate());
     }
 }
