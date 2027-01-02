@@ -23,6 +23,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 
 import java.io.File;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -30,11 +31,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import org.apache.cloudstack.storage.command.CopyCmdAnswer;
 import org.apache.cloudstack.storage.command.DeleteCommand;
 import org.apache.cloudstack.storage.command.QuerySnapshotZoneCopyAnswer;
 import org.apache.cloudstack.storage.command.QuerySnapshotZoneCopyCommand;
 import org.apache.cloudstack.storage.to.SnapshotObjectTO;
 import org.apache.cloudstack.storage.to.TemplateObjectTO;
+import org.apache.cloudstack.storage.to.VolumeObjectTO;
+import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.Logger;
 import org.junit.Assert;
 import org.junit.Test;
@@ -47,7 +51,11 @@ import org.mockito.junit.MockitoJUnitRunner;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import com.cloud.agent.api.to.DataStoreTO;
+import com.cloud.agent.api.to.NfsTO;
 import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.hypervisor.Hypervisor.HypervisorType;
+import com.cloud.storage.JavaStorageLayer;
+import com.cloud.storage.Storage.ImageFormat;
 import com.cloud.utils.EncryptionUtil;
 import com.cloud.utils.net.NetUtils;
 
@@ -284,5 +292,55 @@ public class NfsSecondaryStorageResourceTest {
         Assert.assertNull(ReflectionTestUtils.getField(resource, "_storageIp"));
         Assert.assertNull(ReflectionTestUtils.getField(resource, "_storageNetmask"));
         Assert.assertNull(ReflectionTestUtils.getField(resource, "_storageGateway"));
+    }
+
+    private TemplateObjectTO createTemplateFromSnapshotOfRawVolume(byte[] snapshot) throws Exception {
+        Path directory = Files.createTempDirectory("template-from-snapshot");
+        try {
+            Path source = Files.write(directory.resolve("snapshot"), snapshot);
+            Path destination = Files.createDirectory(directory.resolve("template"));
+            JavaStorageLayer storage = new JavaStorageLayer();
+            storage.configure("storage", new HashMap<>());
+            ReflectionTestUtils.setField(resource, "_storage", storage);
+
+            VolumeObjectTO volume = Mockito.mock(VolumeObjectTO.class);
+            Mockito.when(volume.getFormat()).thenReturn(ImageFormat.RAW);
+            SnapshotObjectTO snapshotTO = Mockito.mock(SnapshotObjectTO.class);
+            Mockito.when(snapshotTO.getHypervisorType()).thenReturn(HypervisorType.KVM);
+            Mockito.when(snapshotTO.getVolume()).thenReturn(volume);
+            Mockito.when(snapshotTO.getPath()).thenReturn("snapshot");
+            TemplateObjectTO templateTO = Mockito.mock(TemplateObjectTO.class);
+            Mockito.when(templateTO.getPath()).thenReturn("template");
+            Mockito.when(templateTO.getName()).thenReturn("name");
+            Mockito.doReturn(source.toFile()).when(resource).getFile(Mockito.eq("snapshot"), any(), any());
+            Mockito.doReturn(destination.toFile()).when(resource).getFile(Mockito.eq("template"), any(), any());
+
+            CopyCmdAnswer answer = (CopyCmdAnswer)resource.copySnapshotToTemplateFromNfsToNfs(null, snapshotTO, new NfsTO(), templateTO, new NfsTO());
+            Assert.assertTrue(answer.getDetails(), answer.getResult());
+            return (TemplateObjectTO)answer.getNewData();
+        } finally {
+            FileUtils.deleteDirectory(directory.toFile());
+        }
+    }
+
+    @Test
+    public void copySnapshotToTemplateUsesTheFormatOfAQcow2SnapshotOfARawVolume() throws Exception {
+        long virtualSize = 1024L * 1024 * 1024;
+        byte[] snapshot = ByteBuffer.allocate(1024).put(new byte[] {'Q', 'F', 'I', (byte)0xfb}).putInt(3).putLong(24, virtualSize).array();
+
+        TemplateObjectTO template = createTemplateFromSnapshotOfRawVolume(snapshot);
+
+        Assert.assertEquals(ImageFormat.QCOW2, template.getFormat());
+        Assert.assertEquals("template/snapshot.qcow2", template.getPath());
+        Assert.assertEquals(virtualSize, template.getSize().longValue());
+    }
+
+    @Test
+    public void copySnapshotToTemplateKeepsTheFormatOfARawSnapshot() throws Exception {
+        TemplateObjectTO template = createTemplateFromSnapshotOfRawVolume(new byte[1024]);
+
+        Assert.assertEquals(ImageFormat.RAW, template.getFormat());
+        Assert.assertEquals("template/snapshot.raw", template.getPath());
+        Assert.assertEquals(1024L, template.getSize().longValue());
     }
 }

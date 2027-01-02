@@ -180,6 +180,7 @@ import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.NetUtils;
 import com.cloud.utils.script.OutputInterpreter;
 import com.cloud.utils.script.Script;
+import com.cloud.utils.storage.QCOW2Utils;
 import com.cloud.utils.storage.S3.S3Utils;
 import com.cloud.vm.SecondaryStorageVm;
 import com.google.common.collect.Maps;
@@ -977,6 +978,10 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
             } else {
                 srcFormat = ImageFormat.QCOW2;
             }
+            // The snapshots of RAW volumes, such as those on RBD, are backed up as QCOW2
+            if (srcFormat == ImageFormat.RAW && QCOW2Utils.isQcow2(srcFile.getAbsolutePath())) {
+                srcFormat = ImageFormat.QCOW2;
+            }
 
             // get snapshot file name
             String templateName = srcFile.getName();
@@ -1001,8 +1006,6 @@ public class NfsSecondaryStorageResource extends ServerResourceBase implements S
                 try {
                     /**
                      * Snapshots might be in either QCOW2 or RAW image format
-                     *
-                     * For example RBD snapshots are in RAW format
                      */
                     Processor processor = null;
                     if (srcFormat == ImageFormat.QCOW2) {
