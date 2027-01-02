@@ -73,6 +73,7 @@ import org.apache.cloudstack.jobs.JobInfo;
 import org.apache.cloudstack.jobs.JobInfo.Status;
 import org.apache.cloudstack.managed.context.ManagedContextRunnable;
 import org.apache.cloudstack.management.ManagementServerHost;
+import org.apache.cloudstack.threadcontext.ThreadContextUtil;
 import org.apache.cloudstack.utils.identity.ManagementServerNode;
 import org.apache.logging.log4j.ThreadContext;
 
@@ -703,6 +704,18 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
                         }
                     }
                     ThreadContext.put("logcontextid", logContext);
+
+                    if (StringUtils.isBlank(ThreadContext.get(ThreadContextUtil.MDC_UUID_KEY))) {
+                        logger.debug("Updating UUID ThreadContext value");
+                        // the job's own entity comes first; a child job without one inherits its parent's
+                        ThreadContextUtil.extractAndSetUuidFromCmdInfo(job.getCmdInfo());
+                        if (StringUtils.isBlank(ThreadContext.get(ThreadContextUtil.MDC_UUID_KEY)) && StringUtils.isNotBlank(related)) {
+                            AsyncJob parentJob = _jobDao.findByIdIncludingRemoved(Long.parseLong(related));
+                            if (parentJob != null && StringUtils.isNotBlank(parentJob.getCmdInfo())) {
+                                ThreadContextUtil.extractAndSetUuidFromCmdInfo(parentJob.getCmdInfo());
+                            }
+                        }
+                    }
 
                     // cancelled between being queued and being picked up: nothing to run
                     final AsyncJobVO current = _jobDao.findById(job.getId());

@@ -75,7 +75,7 @@ public class ConstantTimeBackoffTest {
     public void configureWithValue() {
         final ConstantTimeBackoff backoff = new ConstantTimeBackoff();
         HashMap<String, Object> params = new HashMap<String, Object>();
-        params.put("seconds", "100");
+        params.put("backoff.seconds", "100");
         backoff.configure("foo", params);
         Assert.assertEquals(100000, backoff.getTimeToWait());
     }
@@ -109,5 +109,19 @@ public class ConstantTimeBackoffTest {
         Thread.sleep(100);
         logger.debug("testing wakeup");
         Assert.assertTrue(backoff.wakeup(thread.getName()));
+    }
+
+    @Test
+    public void testConfigureRejectsNonPositiveOrNonNumericSeconds() {
+        for (String value : new String[] {"-5", "0", "abc", ""}) {
+            HashMap<String, Object> params = new HashMap<String, Object>();
+            params.put("backoff.seconds", value);
+            try {
+                new ConstantTimeBackoff().configure("foo", params);
+                Assert.fail("backoff.seconds=" + value + " should be rejected");
+            } catch (IllegalArgumentException expected) {
+                Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("backoff.seconds"));
+            }
+        }
     }
 }
