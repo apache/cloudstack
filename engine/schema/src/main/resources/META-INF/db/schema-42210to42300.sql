@@ -651,3 +651,33 @@ WHERE `name`='user.vm.readonly.details' AND `value` IS NOT NULL;
 -- usage records introduced in 4.22.1 (cumulative and per-VM) can coexist. See #13399.
 CALL `cloud_usage`.`IDEMPOTENT_DROP_INDEX`('id', 'cloud_usage.usage_volume');
 CALL `cloud_usage`.`IDEMPOTENT_ADD_UNIQUE_INDEX`('cloud_usage.usage_volume', 'id', '(volume_id ASC, created ASC, vm_id ASC)');
+
+-- Add sort_key column to networks and initialize existing Guest networks in id DESC order
+CALL `cloud`.`IDEMPOTENT_ADD_COLUMN`('cloud.networks', 'sort_key', 'int NOT NULL DEFAULT 0 COMMENT "sort key used for customising sort method"');
+
+DROP PROCEDURE IF EXISTS `cloud`.`INIT_NETWORK_SORT_KEY`;
+CREATE PROCEDURE `cloud`.`INIT_NETWORK_SORT_KEY`()
+BEGIN
+    DECLARE v_done INT DEFAULT 0
+;   DECLARE v_network_id BIGINT UNSIGNED
+;   DECLARE v_sort_key INT DEFAULT 0
+;   DECLARE cur CURSOR FOR
+        SELECT `id` FROM `cloud`.`networks`
+        WHERE `traffic_type` = 'Guest' AND `removed` IS NULL
+        ORDER BY `id` DESC
+;   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = 1
+;   IF NOT EXISTS (SELECT 1 FROM `cloud`.`networks` WHERE `sort_key` != 0) THEN
+        OPEN cur
+;       read_loop: LOOP
+            FETCH cur INTO v_network_id
+;           IF v_done THEN
+                LEAVE read_loop
+;           END IF
+;           SET v_sort_key = v_sort_key + 1
+;           UPDATE `cloud`.`networks` SET `sort_key` = v_sort_key WHERE `id` = v_network_id
+;       END LOOP
+;       CLOSE cur
+;   END IF
+; END;
+CALL `cloud`.`INIT_NETWORK_SORT_KEY`();
+DROP PROCEDURE IF EXISTS `cloud`.`INIT_NETWORK_SORT_KEY`;

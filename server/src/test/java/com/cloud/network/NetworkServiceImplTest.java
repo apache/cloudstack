@@ -42,18 +42,22 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import org.apache.cloudstack.acl.SecurityChecker.AccessType;
 import org.apache.cloudstack.alert.AlertService;
 import org.apache.cloudstack.api.command.admin.network.AssociateNetworkToNicCmd;
 import org.apache.cloudstack.api.command.admin.network.ChangeNicPrimaryNetworkCmd;
 import org.apache.cloudstack.api.command.admin.network.DisassociateNetworkFromNicCmd;
 import org.apache.cloudstack.api.command.admin.network.CreateNetworkCmdByAdmin;
+import org.apache.cloudstack.api.command.admin.network.UpdateNetworkCmdByAdmin;
 import org.apache.cloudstack.api.command.user.address.UpdateQuarantinedIpCmd;
 import org.apache.cloudstack.api.command.user.network.CreateNetworkCmd;
+import org.apache.cloudstack.api.command.user.network.ListNetworksCmd;
 import org.apache.cloudstack.api.command.user.network.UpdateNetworkCmd;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.network.RoutedIpv4Manager;
+import org.apache.cloudstack.query.QueryService;
 import org.apache.cloudstack.storage.template.VnfTemplateManager;
 import org.junit.After;
 import org.junit.Assert;
@@ -61,6 +65,7 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.InOrder;
 import org.mockito.InjectMocks;
@@ -152,6 +157,8 @@ import com.cloud.user.dao.UserDao;
 import com.cloud.utils.Pair;
 import com.cloud.utils.component.ComponentContext;
 import com.cloud.utils.db.EntityManager;
+import com.cloud.utils.db.Filter;
+import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.Ip;
@@ -1474,6 +1481,120 @@ public class NetworkServiceImplTest {
         Mockito.when(networkOfferingVO.getGuestType()).thenReturn(Network.GuestType.Isolated);
 
         Assert.assertFalse(service.getAndValidateSupportForKeepMacAddressOnPublicNicParameter(false, networkOfferingVO));
+    }
+
+    @Test
+    public void testUpdateGuestNetworkSortKeyOnlyReturnsBeforeRestartOrReimplementPaths() throws Exception {
+        long networkId = 42L;
+        UserVO activeUser = new UserVO(1L, "admin", "password", "Admin", "User", "admin@example.com",
+                "UTC", UUID.randomUUID().toString(), User.Source.UNKNOWN);
+        AccountVO callerAccount = new AccountVO("admin", 1L, "domain", Account.Type.ADMIN, "acct-uuid");
+        callerAccount.setId(1L);
+        when(_accountService.getActiveUser(anyLong())).thenReturn(activeUser);
+        when(_accountService.getActiveAccountById(anyLong())).thenReturn(callerAccount);
+
+        NetworkVO networkVO = new NetworkVO(Networks.TrafficType.Guest, Networks.Mode.Dhcp,
+                Networks.BroadcastDomainType.Vlan, 1L, Network.State.Implemented, 1L, 1L, false);
+        ReflectionTestUtils.setField(networkVO, "id", networkId);
+        networkVO.setAccountId(1L);
+        networkVO.setSortKey(2);
+
+        NetworkOfferingVO guestOffering = Mockito.mock(NetworkOfferingVO.class);
+        when(guestOffering.isSystemOnly()).thenReturn(false);
+        when(networkDao.findById(networkId)).thenReturn(networkVO);
+        when(networkOfferingDao.findByIdIncludingRemoved(1L)).thenReturn(guestOffering);
+
+        UpdateNetworkCmdByAdmin adminCmd = new UpdateNetworkCmdByAdmin();
+        ReflectionTestUtils.setField(adminCmd, "id", networkId);
+        ReflectionTestUtils.setField(adminCmd, "sortKey", 7);
+
+        Network updated = service.updateGuestNetwork(adminCmd);
+
+        Assert.assertEquals(7, updated.getSortKey());
+        Mockito.verify(networkDao).update(networkId, networkVO);
+        Mockito.verify(accountManager).checkAccess(callerAccount, AccessType.OperateEntry, true, networkVO);
+        Mockito.verify(routerDao, Mockito.never()).findByNetwork(anyLong());
+        Mockito.verify(ipAddressDao, Mockito.never()).listByNetworkId(anyLong());
+        Mockito.verify(_networkMgr, Mockito.never()).shutdownNetworkElementsAndResources(any(), anyBoolean(), any());
+        Mockito.verify(_networkMgr, Mockito.never()).shutdownNetwork(anyLong(), any(), anyBoolean());
+        Mockito.verify(_networkMgr, Mockito.never()).implementNetworkElementsAndResources(any(), any(), any(), any());
+    }
+
+    @Test
+    public void testIsSortKeyOnlyUpdateChecksOtherParameters() {
+        UpdateNetworkCmdByAdmin cmd = new UpdateNetworkCmdByAdmin();
+        ReflectionTestUtils.setField(cmd, "id", 1L);
+        Assert.assertFalse(service.isSortKeyOnlyUpdate(cmd));
+
+        ReflectionTestUtils.setField(cmd, "sortKey", 3);
+        Assert.assertTrue(service.isSortKeyOnlyUpdate(cmd));
+
+        ReflectionTestUtils.setField(cmd, "hideIpAddressUsage", Boolean.FALSE);
+        Assert.assertFalse(service.isSortKeyOnlyUpdate(cmd));
+
+        ReflectionTestUtils.setField(cmd, "hideIpAddressUsage", null);
+        ReflectionTestUtils.setField(cmd, "name", "renamed");
+        Assert.assertFalse(service.isSortKeyOnlyUpdate(cmd));
+    }
+
+    @Test
+    public void testSearchForNetworksSortsBySortKeyThenIdDesc() throws Exception {
+        service._domainDao = domainDaoMock;
+        service._accountDao = accountDaoMock;
+
+        when(accountMock.getId()).thenReturn(1L);
+        when(accountMock.getDomainId()).thenReturn(1L);
+        when(accountManager.isRootAdmin(1L)).thenReturn(true);
+        when(accountManager.isAdmin(1L)).thenReturn(true);
+        when(domainDaoMock.findById(1L)).thenReturn(domainVOMock);
+        when(domainVOMock.getPath()).thenReturn("/");
+
+        SearchBuilder<NetworkVO> networkSb = Mockito.mock(SearchBuilder.class, Mockito.RETURNS_DEEP_STUBS);
+        SearchBuilder<NetworkOfferingVO> offeringSb = Mockito.mock(SearchBuilder.class, Mockito.RETURNS_DEEP_STUBS);
+        SearchBuilder<DataCenterVO> dcSb = Mockito.mock(SearchBuilder.class, Mockito.RETURNS_DEEP_STUBS);
+        SearchBuilder<DomainVO> domainSb = Mockito.mock(SearchBuilder.class, Mockito.RETURNS_DEEP_STUBS);
+        SearchBuilder<AccountVO> accountSb = Mockito.mock(SearchBuilder.class, Mockito.RETURNS_DEEP_STUBS);
+        SearchCriteria<NetworkVO> sc = Mockito.mock(SearchCriteria.class, Mockito.RETURNS_DEEP_STUBS);
+
+        when(networkDao.createSearchBuilder()).thenReturn(networkSb);
+        when(networkOfferingDao.createSearchBuilder()).thenReturn(offeringSb);
+        when(_dcDao.createSearchBuilder()).thenReturn(dcSb);
+        when(domainDaoMock.createSearchBuilder()).thenReturn(domainSb);
+        when(accountDaoMock.createSearchBuilder()).thenReturn(accountSb);
+        when(networkSb.entity()).thenReturn(Mockito.mock(NetworkVO.class));
+        when(offeringSb.entity()).thenReturn(Mockito.mock(NetworkOfferingVO.class));
+        when(dcSb.entity()).thenReturn(Mockito.mock(DataCenterVO.class));
+        when(domainSb.entity()).thenReturn(Mockito.mock(DomainVO.class));
+        when(accountSb.entity()).thenReturn(Mockito.mock(AccountVO.class));
+        when(networkSb.create()).thenReturn(sc);
+
+        NetworkVO firstPriority = new NetworkVO();
+        ReflectionTestUtils.setField(firstPriority, "id", 10L);
+        firstPriority.setSortKey(1);
+        NetworkVO secondPriority = new NetworkVO();
+        ReflectionTestUtils.setField(secondPriority, "id", 11L);
+        secondPriority.setSortKey(2);
+        NetworkVO newlyCreatedAfterReorder = new NetworkVO();
+        ReflectionTestUtils.setField(newlyCreatedAfterReorder, "id", 12L);
+        newlyCreatedAfterReorder.setSortKey(3);
+
+        List<NetworkVO> orderedResults = Arrays.asList(firstPriority, secondPriority, newlyCreatedAfterReorder);
+        when(networkDao.searchAndCount(eq(sc), any(Filter.class))).thenReturn(new Pair<>(orderedResults, orderedResults.size()));
+
+        ListNetworksCmd listCmd = new ListNetworksCmd();
+        ReflectionTestUtils.setField(listCmd, "isSystem", Boolean.TRUE);
+
+        overrideDefaultConfigValue(QueryService.SortKeyAscending, "_defaultValue", "true");
+        Pair<List<? extends Network>, Integer> result = service.searchForNetworks(listCmd);
+
+        ArgumentCaptor<Filter> filterCaptor = ArgumentCaptor.forClass(Filter.class);
+        Mockito.verify(networkDao).searchAndCount(eq(sc), filterCaptor.capture());
+        Assert.assertEquals(" ORDER BY networks.sort_key ASC , networks.id DESC ", filterCaptor.getValue().getOrderBy());
+        Assert.assertEquals(Arrays.asList(10L, 11L, 12L), Arrays.asList(
+                result.first().get(0).getId(),
+                result.first().get(1).getId(),
+                result.first().get(2).getId()));
+        Assert.assertNotEquals(newlyCreatedAfterReorder.getId(), result.first().get(0).getId());
     }
 
     @Test

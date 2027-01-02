@@ -206,6 +206,9 @@ public class NetworkVO implements Network {
     @Column(name = "keep_mac_address_on_public_nic")
     private boolean keepMacAddressOnPublicNic = true;
 
+    @Column(name = "sort_key")
+    private int sortKey = 0;
+
     @Transient
     Integer networkCidrSize;
 
@@ -785,5 +788,14 @@ public class NetworkVO implements Network {
 
     public void setKeepMacAddressOnPublicNic(boolean keepMacAddressOnPublicNic) {
         this.keepMacAddressOnPublicNic = keepMacAddressOnPublicNic;
+    }
+
+    @Override
+    public int getSortKey() {
+        return sortKey;
+    }
+
+    public void setSortKey(int sortKey) {
+        this.sortKey = sortKey;
     }
 }

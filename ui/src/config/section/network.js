@@ -47,6 +47,9 @@ export default {
           fields.push('account')
         }
         fields.push('zonename')
+        if (isAdmin()) {
+          fields.push('order')
+        }
         return fields
       },
       details: () => {

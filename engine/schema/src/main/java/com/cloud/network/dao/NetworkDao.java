@@ -145,4 +145,6 @@ public interface NetworkDao extends GenericDao<NetworkVO, Long>, StateDao<State,
     List<NetworkVO> getAllPersistentNetworksFromZone(long dataCenterId);
 
     NetworkVO findByZoneIdAndAccountIdAndGuestTypeAndName(long zoneId, long accountId, GuestType guestType, String name);
+
+    int getNextGuestNetworkSortKey(boolean ascending);
 }

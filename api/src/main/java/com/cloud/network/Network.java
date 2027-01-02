@@ -550,4 +550,6 @@ public interface Network extends ControlledEntity, StateObject<Network.State>, I
     Integer getNetworkCidrSize();
 
     boolean getKeepMacAddressOnPublicNic();
+
+    int getSortKey();
 }

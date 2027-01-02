@@ -85,6 +85,7 @@ import org.apache.cloudstack.network.NetworkPermissionVO;
 import org.apache.cloudstack.network.RoutedIpv4Manager;
 import org.apache.cloudstack.network.dao.NetworkPermissionDao;
 import org.apache.cloudstack.network.element.InternalLoadBalancerElementService;
+import org.apache.cloudstack.query.QueryService;
 import org.apache.cloudstack.reservation.dao.ReservationDao;
 import org.apache.cloudstack.storage.template.VnfTemplateManager;
 import org.apache.commons.collections.CollectionUtils;
@@ -3379,7 +3380,8 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
             offset = null;
             limit = null;
         }
-        Filter searchFilter = new Filter(NetworkVO.class, "id", false, offset, limit);
+        Filter searchFilter = new Filter(NetworkVO.class, "sortKey", QueryService.SortKeyAscending.value(), offset, limit);
+        searchFilter.addOrderBy(NetworkVO.class, "id", false);
         SearchBuilder<NetworkVO> sb = _networksDao.createSearchBuilder();
 
         if (forVpc != null) {
@@ -3500,6 +3502,38 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
         }
 
         return new Pair<>(result.first(), result.second());
+    }
+
+    /**
+     * Returns true when {@code cmd} updates only the network's sort key, allowing an early return
+     * before MTU checks, router lookups, or network restart/re-implement paths.
+     */
+    protected boolean isSortKeyOnlyUpdate(final UpdateNetworkCmd cmd) {
+        if (cmd.getSortKey() == null) {
+            return false;
+        }
+        if (cmd instanceof UpdateNetworkCmdByAdmin && ((UpdateNetworkCmdByAdmin) cmd).isHideIpAddressUsageSpecified()) {
+            return false;
+        }
+        return !ObjectUtils.anyNotNull(
+                cmd.getNetworkName(),
+                cmd.getDisplayText(),
+                cmd.getNetworkDomain(),
+                cmd.getNetworkOfferingId(),
+                cmd.getGuestVmCidr(),
+                cmd.getDisplayNetwork(),
+                cmd.getCustomId(),
+                cmd.getPublicMtu(),
+                cmd.getPrivateMtu(),
+                cmd.getIp4Dns1(),
+                cmd.getIp4Dns2(),
+                cmd.getIp6Dns1(),
+                cmd.getIp6Dns2(),
+                cmd.getSourceNatIP(),
+                cmd.getKeepMacAddressOnPublicNic())
+                && !Boolean.TRUE.equals(cmd.getChangeCidr())
+                && !Boolean.TRUE.equals(cmd.getUpdateInSequence())
+                && !cmd.getForced();
     }
 
     private void addAccountSpecificNetworksToSearch(SearchCriteria<NetworkVO> additionalSC, SearchBuilder<NetworkVO> sb,
@@ -4035,6 +4069,7 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
         String ip6Dns1 = cmd.getIp6Dns1();
         String ip6Dns2 = cmd.getIp6Dns2();
         Boolean keepMacAddressOnPublicNic = cmd.getKeepMacAddressOnPublicNic();
+        Integer sortKey = cmd.getSortKey();
 
         boolean restartNetwork = false;
 
@@ -4066,6 +4101,12 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
         _accountMgr.checkAccess(callerAccount, AccessType.OperateEntry, true, network);
         _accountMgr.checkAccess(_accountMgr.getActiveAccountById(network.getAccountId()), offering, _dcDao.findById(network.getDataCenterId()));
 
+        if (isSortKeyOnlyUpdate(cmd)) {
+            network.setSortKey(sortKey);
+            _networksDao.update(networkId, network);
+            return network;
+        }
+
         restartNetwork |= checkAndUpdateRouterSourceNatIp(cmd, network);
 
         if (cmd instanceof UpdateNetworkCmdByAdmin) {
@@ -4095,6 +4136,10 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
 
         if (keepMacAddressOnPublicNic != null) {
             network.setKeepMacAddressOnPublicNic(getAndValidateSupportForKeepMacAddressOnPublicNicParameter(keepMacAddressOnPublicNic, offering));
+        }
+
+        if (sortKey != null) {
+            network.setSortKey(sortKey);
         }
 
         // display flag is not null and has changed

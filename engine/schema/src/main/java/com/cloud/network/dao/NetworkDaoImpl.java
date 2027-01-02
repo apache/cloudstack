@@ -88,6 +88,8 @@ public class NetworkDaoImpl extends GenericDaoBase<NetworkVO, Long>implements Ne
     GenericSearchBuilder<NetworkVO, Long> GarbageCollectedSearch;
     SearchBuilder<NetworkVO> PrivateNetworkSearch;
     SearchBuilder<NetworkVO> NetworkDomainSearch;
+    GenericSearchBuilder<NetworkVO, Integer> MaxSortKeySearch;
+    GenericSearchBuilder<NetworkVO, Integer> MinSortKeySearch;
 
     @Inject
     ResourceTagDao _tagsDao;
@@ -291,6 +293,18 @@ public class NetworkDaoImpl extends GenericDaoBase<NetworkVO, Long>implements Ne
         join10.and("vpc", join10.entity().getVpcId(), Op.EQ);
         PrivateNetworkSearch.join("vpcgateways", join10, PrivateNetworkSearch.entity().getId(), join10.entity().getNetworkId(), JoinBuilder.JoinType.INNER);
         PrivateNetworkSearch.done();
+
+        MaxSortKeySearch = createSearchBuilder(Integer.class);
+        MaxSortKeySearch.select(null, Func.MAX, MaxSortKeySearch.entity().getSortKey());
+        MaxSortKeySearch.and("trafficType", MaxSortKeySearch.entity().getTrafficType(), Op.EQ);
+        MaxSortKeySearch.and("removed", MaxSortKeySearch.entity().getRemoved(), Op.NULL);
+        MaxSortKeySearch.done();
+
+        MinSortKeySearch = createSearchBuilder(Integer.class);
+        MinSortKeySearch.select(null, Func.MIN, MinSortKeySearch.entity().getSortKey());
+        MinSortKeySearch.and("trafficType", MinSortKeySearch.entity().getTrafficType(), Op.EQ);
+        MinSortKeySearch.and("removed", MinSortKeySearch.entity().getRemoved(), Op.NULL);
+        MinSortKeySearch.done();
     }
 
     @Override
@@ -967,5 +981,17 @@ public class NetworkDaoImpl extends GenericDaoBase<NetworkVO, Long>implements Ne
         sc.setParameters("name", name);
 
         return findOneBy(sc);
+    }
+
+    @Override
+    public int getNextGuestNetworkSortKey(boolean ascending) {
+        SearchCriteria<Integer> sc = ascending ? MaxSortKeySearch.create() : MinSortKeySearch.create();
+        sc.setParameters("trafficType", TrafficType.Guest);
+        List<Integer> results = customSearch(sc, null);
+        Integer current = (results != null && !results.isEmpty()) ? results.get(0) : null;
+        if (current == null) {
+            return 1;
+        }
+        return ascending ? current + 1 : current - 1;
     }
 }

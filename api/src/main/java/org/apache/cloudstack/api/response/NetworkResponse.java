@@ -347,6 +347,10 @@ public class NetworkResponse extends BaseResponseWithAssociatedNetwork implement
     @Param(description = "DNS subdomain associated to the network", since = "4.23.0")
     private String dnsSubdomain;
 
+    @SerializedName(ApiConstants.SORT_KEY)
+    @Param(description = "Sort key of the network", since = "4.23.0", authorized = {RoleType.Admin})
+    private Integer sortKey;
+
     public NetworkResponse() {}
 
     public Boolean getDisplayNetwork() {
@@ -737,5 +741,13 @@ public class NetworkResponse extends BaseResponseWithAssociatedNetwork implement
 
     public void setDnsSubdomain(String dnsSubdomain) {
         this.dnsSubdomain = dnsSubdomain;
+    }
+
+    public Integer getSortKey() {
+        return sortKey;
+    }
+
+    public void setSortKey(Integer sortKey) {
+        this.sortKey = sortKey;
     }
 }

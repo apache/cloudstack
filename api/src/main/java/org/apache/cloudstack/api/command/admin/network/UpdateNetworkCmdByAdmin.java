@@ -38,4 +38,8 @@ public class UpdateNetworkCmdByAdmin extends UpdateNetworkCmd implements AdminCm
         }
         return hideIpAddressUsage;
     }
+
+    public boolean isHideIpAddressUsageSpecified() {
+        return hideIpAddressUsage != null;
+    }
 }

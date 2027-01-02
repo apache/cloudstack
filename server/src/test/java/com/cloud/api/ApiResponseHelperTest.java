@@ -55,6 +55,7 @@ import org.apache.cloudstack.api.response.DirectDownloadCertificateResponse;
 import org.apache.cloudstack.api.response.GuestOSCategoryResponse;
 import org.apache.cloudstack.api.response.IPAddressResponse;
 import org.apache.cloudstack.api.response.IpQuarantineResponse;
+import org.apache.cloudstack.api.response.NetworkResponse;
 import org.apache.cloudstack.api.response.NicResponse;
 import org.apache.cloudstack.api.response.NicSecondaryIpResponse;
 import org.apache.cloudstack.api.response.ResourceIconResponse;
@@ -77,9 +78,13 @@ import org.apache.cloudstack.vm.UnmanagedInstanceTO;
 import com.cloud.api.query.dao.UserVmJoinDao;
 import com.cloud.capacity.Capacity;
 import com.cloud.configuration.Resource;
+import com.cloud.dc.DataCenterVO;
+import com.cloud.dc.dao.ASNumberDao;
 import com.cloud.domain.DomainVO;
 import com.cloud.host.HostVO;
 import com.cloud.network.IpAddress;
+import com.cloud.network.Network;
+import com.cloud.network.NetworkProfile;
 import com.cloud.network.Networks;
 import com.cloud.network.PhysicalNetworkTrafficType;
 import com.cloud.network.PublicIpQuarantine;
@@ -91,6 +96,7 @@ import com.cloud.network.as.dao.AutoScaleVmGroupVmMapDao;
 import com.cloud.network.dao.IPAddressDao;
 import com.cloud.network.dao.IPAddressVO;
 import com.cloud.network.dao.LoadBalancerVO;
+import com.cloud.network.dao.NetworkDetailsDao;
 import com.cloud.network.dao.NetworkServiceMapDao;
 import com.cloud.network.dao.NetworkVO;
 import com.cloud.network.dao.PhysicalNetworkVO;
@@ -98,8 +104,13 @@ import com.cloud.network.dao.PhysicalNetworkTrafficTypeVO;
 import com.cloud.network.rules.PortForwardingRuleVO;
 import com.cloud.network.security.SecurityGroupVO;
 import com.cloud.offerings.NetworkOfferingVO;
+import com.cloud.offerings.dao.NetworkOfferingDao;
 import com.cloud.resource.icon.ResourceIconVO;
 import com.cloud.service.ServiceOfferingVO;
+import com.cloud.user.dao.UserStatisticsDao;
+import com.cloud.utils.Pair;
+import com.cloud.utils.db.SearchBuilder;
+import com.cloud.utils.db.SearchCriteria;
 import com.cloud.server.ResourceIcon;
 import com.cloud.server.ResourceIconManager;
 import com.cloud.server.ResourceTag;
@@ -122,6 +133,7 @@ import com.cloud.user.AccountVO;
 import com.cloud.user.User;
 import com.cloud.user.UserData;
 import com.cloud.user.UserDataVO;
+import com.cloud.user.UserStatisticsVO;
 import com.cloud.user.UserVO;
 import com.cloud.user.dao.UserDataDao;
 import com.cloud.utils.db.EntityManager;
@@ -851,6 +863,66 @@ public class ApiResponseHelperTest {
             Assertions.assertEquals(expected.getHostName(), response.getHostName());
             Assertions.assertEquals(expected.getVmId(), response.getVmId());
             Assertions.assertEquals(expected.getVmName(), response.getVmName());
+        }
+    }
+
+    @Test
+    public void testCreateNetworkResponseExposesSortKeyOnlyForFullView() {
+        NetworkVO network = new NetworkVO(1L, Networks.TrafficType.Guest, Networks.Mode.Dhcp, Networks.BroadcastDomainType.Vlan,
+                2L, 1L, 2L, 3L, "shared-net", "Shared Net", "cs.local", Network.GuestType.Shared,
+                1L, null, null, false, null, false);
+        network.setSortKey(42);
+        network.setState(Network.State.Implemented);
+
+        NetworkOfferingVO offering = Mockito.mock(NetworkOfferingVO.class);
+        when(offering.getUuid()).thenReturn("offering-uuid");
+        when(offering.getName()).thenReturn("SharedOffering");
+        when(offering.getDisplayText()).thenReturn("Shared Offering");
+        when(offering.getAvailability()).thenReturn(com.cloud.offering.NetworkOffering.Availability.Optional);
+        when(offering.isSupportsVmAutoScaling()).thenReturn(false);
+
+        NetworkProfile profile = Mockito.mock(NetworkProfile.class);
+        DataCenterVO zone = Mockito.mock(DataCenterVO.class);
+        when(zone.getUuid()).thenReturn("zone-uuid");
+        when(zone.getName()).thenReturn("Zone1");
+
+        NetworkDetailsDao networkDetailsDaoMock = Mockito.mock(NetworkDetailsDao.class);
+        ASNumberDao asNumberDaoMock = Mockito.mock(ASNumberDao.class);
+        NetworkOfferingDao networkOfferingDaoMock = Mockito.mock(NetworkOfferingDao.class);
+        UserStatisticsDao userStatsDaoMock = Mockito.mock(UserStatisticsDao.class);
+        SearchBuilder userStatsSb = Mockito.mock(SearchBuilder.class, Mockito.RETURNS_DEEP_STUBS);
+        SearchCriteria userStatsSc = Mockito.mock(SearchCriteria.class);
+
+        ReflectionTestUtils.setField(apiResponseHelper, "networkDetailsDao", networkDetailsDaoMock);
+        ReflectionTestUtils.setField(apiResponseHelper, "asNumberDao", asNumberDaoMock);
+        ReflectionTestUtils.setField(apiResponseHelper, "networkOfferingDao", networkOfferingDaoMock);
+        ReflectionTestUtils.setField(apiResponseHelper, "userStatsDao", userStatsDaoMock);
+
+        when(networkDetailsDaoMock.listDetails(1L)).thenReturn(Collections.emptyList());
+        when(networkOfferingDaoMock.findByIdIncludingRemoved(2L)).thenReturn(offering);
+        when(networkOfferingDaoMock.isRoutedNetwork(2L)).thenReturn(false);
+        when(networkOfferingDaoMock.isIpv6Supported(2L)).thenReturn(false);
+        when(userStatsDaoMock.createSearchBuilder()).thenReturn(userStatsSb);
+        when(userStatsSb.entity()).thenReturn(Mockito.mock(UserStatisticsVO.class));
+        when(userStatsSb.create()).thenReturn(userStatsSc);
+        when(userStatsDaoMock.search(userStatsSc, null)).thenReturn(Collections.emptyList());
+
+        try (MockedStatic<ApiDBUtils> ignored = Mockito.mockStatic(ApiDBUtils.class)) {
+            when(ApiDBUtils.getNetworkProfile(1L)).thenReturn(profile);
+            when(ApiDBUtils.findDnsZoneByNetworkId(1L)).thenReturn(new Pair<>(null, null));
+            when(ApiDBUtils.findZoneById(1L)).thenReturn(zone);
+            when(ApiDBUtils.findNetworkOfferingById(2L)).thenReturn(offering);
+            when(ApiDBUtils.findAccountById(2L)).thenReturn(new AccountVO());
+            when(ApiDBUtils.findDomainById(1L)).thenReturn(new DomainVO());
+            when(ApiDBUtils.getNetworkCapabilities(1L, 1L)).thenReturn(Collections.emptyMap());
+            when(ApiDBUtils.listNetworkOfferingServices(2L)).thenReturn(Collections.emptyMap());
+            when(ApiDBUtils.listByResourceTypeAndId(ResourceTag.ResourceObjectType.Network, 1L)).thenReturn(Collections.emptyList());
+
+            NetworkResponse fullResponse = apiResponseHelper.createNetworkResponse(ResponseObject.ResponseView.Full, network);
+            assertEquals(Integer.valueOf(42), fullResponse.getSortKey());
+
+            NetworkResponse restrictedResponse = apiResponseHelper.createNetworkResponse(ResponseObject.ResponseView.Restricted, network);
+            assertNull(restrictedResponse.getSortKey());
         }
     }
 
