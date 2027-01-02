@@ -39,6 +39,8 @@ public interface SecurityGroupManager {
 
     public boolean addInstanceToGroups(UserVm userVm, List<Long> groups);
 
+    public void replaceInstanceGroups(UserVm vm, List<Long> groups);
+
     public void removeInstanceFromGroups(UserVm userVm);
 
     public void fullSync(long agentId, HashMap<String, Pair<Long, Long>> newGroupStates);

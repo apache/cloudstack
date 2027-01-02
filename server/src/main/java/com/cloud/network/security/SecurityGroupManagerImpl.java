@@ -463,8 +463,7 @@ public class SecurityGroupManagerImpl extends ManagerBase implements SecurityGro
         // For each group, find the security rules that allow the group
         for (SecurityGroupVMMapVO mapVO : groupsForVm) {// FIXME: use custom sql in the dao
             //Add usage events for security group assign
-            UsageEventUtils.publishUsageEvent(EventTypes.EVENT_SECURITY_GROUP_ASSIGN, vm.getAccountId(), vm.getDataCenterId(), vm.getId(), mapVO.getSecurityGroupId(), vm
-                    .getClass().getName(), vm.getUuid());
+            publishMembershipUsageEvent(vm, mapVO.getSecurityGroupId(), EventTypes.EVENT_SECURITY_GROUP_ASSIGN);
 
             List<SecurityGroupRuleVO> allowingRules = _securityGroupRuleDao.listByAllowedSecurityGroupId(mapVO.getSecurityGroupId());
             // For each security rule that allows a group that the vm belongs to, find the group it belongs to
@@ -479,14 +478,18 @@ public class SecurityGroupManagerImpl extends ManagerBase implements SecurityGro
         // For each group, find the security rules that allow the group
         for (SecurityGroupVMMapVO mapVO : groupsForVm) {// FIXME: use custom sql in the dao
             //Add usage events for security group remove
-            UsageEventUtils.publishUsageEvent(EventTypes.EVENT_SECURITY_GROUP_REMOVE, vm.getAccountId(), vm.getDataCenterId(), vm.getId(), mapVO.getSecurityGroupId(), vm
-                    .getClass().getName(), vm.getUuid());
+            publishMembershipUsageEvent(vm, mapVO.getSecurityGroupId(), EventTypes.EVENT_SECURITY_GROUP_REMOVE);
 
             List<SecurityGroupRuleVO> allowingRules = _securityGroupRuleDao.listByAllowedSecurityGroupId(mapVO.getSecurityGroupId());
             // For each security rule that allows a group that the vm belongs to, find the group it belongs to
             affectedVms.addAll(getAffectedVmsForSecurityRules(allowingRules));
         }
         return affectedVms;
+    }
+
+    void publishMembershipUsageEvent(VMInstanceVO vm, long groupId, String eventType) {
+        UsageEventUtils.publishUsageEvent(eventType, vm.getAccountId(), vm.getDataCenterId(), vm.getId(), groupId,
+                vm.getClass().getName(), vm.getUuid());
     }
 
     protected List<Long> getAffectedVmsForSecurityRules(List<SecurityGroupRuleVO> allowingRules) {
@@ -1136,6 +1139,79 @@ public class SecurityGroupManagerImpl extends ManagerBase implements SecurityGro
         }
         return false;
 
+    }
+
+    @Override
+    @DB
+    public void replaceInstanceGroups(UserVm vm, List<Long> groups) {
+        long vmId = vm.getId();
+        if (_userVMDao.acquireInLockTable(vmId) == null) {
+            throw new ConcurrentModificationException(String.format("Failed to acquire lock on VM %s", vm.getUuid()));
+        }
+
+        List<Long> affectedVms;
+        try {
+            TransactionCallback<List<Long>> replace = status -> replaceInstanceGroupsInTransaction(vm, groups);
+            affectedVms = Transaction.execute(replace);
+        } finally {
+            _userVMDao.releaseFromLockTable(vmId);
+        }
+        if (!affectedVms.isEmpty()) {
+            scheduleRulesetUpdateToHosts(affectedVms, true, null);
+        }
+    }
+
+    List<Long> replaceInstanceGroupsInTransaction(UserVm vm, List<Long> groups) {
+        long vmId = vm.getId();
+        VMInstanceVO lockedVm = _vmDao.lockRow(vmId, true);
+        if (lockedVm == null || (lockedVm.getState() != State.Running && lockedVm.getState() != State.Stopped)) {
+            throw new InvalidParameterValueException(String.format("VM %s must be running or stopped to update security groups", vm.getUuid()));
+        }
+        if (!isVmSecurityGroupEnabled(vmId)) {
+            throw new InvalidParameterValueException("Security groups are not supported on the VM's networks");
+        }
+
+        Set<Long> requestedGroups = new TreeSet<>(groups);
+        Set<Long> addedGroups = new TreeSet<>(requestedGroups);
+        List<SecurityGroupVMMapVO> removedMappings = new ArrayList<>();
+        for (SecurityGroupVMMapVO mapping : _securityGroupVMMapDao.listByInstanceId(vmId)) {
+            addedGroups.remove(mapping.getSecurityGroupId());
+            if (!requestedGroups.contains(mapping.getSecurityGroupId())) {
+                removedMappings.add(mapping);
+            }
+        }
+        for (Long groupId : addedGroups) {
+            if (_securityGroupDao.lockRow(groupId, true) == null) {
+                throw new InvalidParameterValueException("Unable to find security group with ID " + groupId);
+            }
+        }
+
+        Set<Long> changedGroups = new HashSet<>(addedGroups);
+        for (SecurityGroupVMMapVO mapping : removedMappings) {
+            if (!_securityGroupVMMapDao.expunge(mapping.getId())) {
+                throw new CloudRuntimeException("Failed to remove a security group membership for VM " + vm.getUuid());
+            }
+            changedGroups.add(mapping.getSecurityGroupId());
+        }
+        for (Long groupId : addedGroups) {
+            _securityGroupVMMapDao.persist(new SecurityGroupVMMapVO(groupId, vmId));
+        }
+
+        if (lockedVm.getState() == State.Stopped || changedGroups.isEmpty()) {
+            return Collections.emptyList();
+        }
+        for (SecurityGroupVMMapVO mapping : removedMappings) {
+            publishMembershipUsageEvent(lockedVm, mapping.getSecurityGroupId(), EventTypes.EVENT_SECURITY_GROUP_REMOVE);
+        }
+        for (Long groupId : addedGroups) {
+            publishMembershipUsageEvent(lockedVm, groupId, EventTypes.EVENT_SECURITY_GROUP_ASSIGN);
+        }
+        Set<Long> affectedVms = new HashSet<>();
+        affectedVms.add(vmId);
+        for (Long groupId : changedGroups) {
+            affectedVms.addAll(getAffectedVmsForSecurityRules(_securityGroupRuleDao.listByAllowedSecurityGroupId(groupId)));
+        }
+        return new ArrayList<>(affectedVms);
     }
 
     @Override

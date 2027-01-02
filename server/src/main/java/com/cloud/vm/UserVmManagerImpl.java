@@ -3596,19 +3596,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                             _accountMgr.getActiveAccountById(vm.getAccountId()),
                             zone, networkIds, securityGroupIdList)
             ) {
-                updateSecurityGroup(vm, securityGroupIdList);
+                _securityGroupMgr.replaceInstanceGroups(vm, securityGroupIdList);
             }
-        }
-    }
-
-    private void updateSecurityGroup(UserVmVO vm, List<Long> securityGroupIdList) {
-        if (vm.getState() == State.Stopped) {
-            // Remove instance from security groups
-            _securityGroupMgr.removeInstanceFromGroups(vm);
-            // Add instance in provided groups
-            _securityGroupMgr.addInstanceToGroups(vm, securityGroupIdList);
-        } else {
-            throw Exceptions.invalidParameterValueException("vm.update.securitygroup.vm.not.stopped", Map.of("instance", vm));
         }
     }
 
