@@ -45,7 +45,7 @@ public class SecurityGroupJoinVO extends BaseViewVO implements ControlledViewEnt
     @Column(name = "uuid")
     private String uuid;
 
-    @Column(name = "additional_ip_ranges")
+    @Column(name = "additional_ip_ranges", length = 4096)
     private String additionalIpRanges;
 
     @Column(name = "additional_ip_ranges_arp")

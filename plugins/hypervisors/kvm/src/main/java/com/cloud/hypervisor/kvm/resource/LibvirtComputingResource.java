@@ -6061,8 +6061,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         return true;
     }
 
+    /** Adds the list of ranges if not null, an empty list removes the old ranges */
     private void addIpRangesOption(final Script cmd, final String option, final List<String> ipRanges) {
-        // An empty list removes the IP ranges of the last update, without the option they are kept
         if (ipRanges != null) {
             cmd.add(option, ipRanges.stream().map(ipRange -> ipRange + ";").collect(Collectors.joining()));
         }

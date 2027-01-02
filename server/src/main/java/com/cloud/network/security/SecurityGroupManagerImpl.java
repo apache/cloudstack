@@ -127,7 +127,6 @@ import com.cloud.vm.dao.VMInstanceDao;
 
 public class SecurityGroupManagerImpl extends ManagerBase implements SecurityGroupManager, SecurityGroupService, StateListener<State, VirtualMachine.Event, VirtualMachine> {
 
-    // size of the column security_group.additional_ip_ranges
     private static final int MAX_ADDITIONAL_IP_RANGES_LENGTH = 4096;
 
     @Inject
@@ -1005,7 +1004,6 @@ public class SecurityGroupManagerImpl extends ManagerBase implements SecurityGro
         }
 
         String additionalIpRanges = String.join(",", normalizedIpRanges);
-        // the DAO would silently cut off a longer list, which can turn a /24 at the end into a /2
         if (additionalIpRanges.length() > MAX_ADDITIONAL_IP_RANGES_LENGTH) {
             throw new InvalidParameterValueException("The list of additional IP ranges must not be longer than " + MAX_ADDITIONAL_IP_RANGES_LENGTH + " characters");
         }

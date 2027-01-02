@@ -68,10 +68,9 @@ public final class CitrixSecurityGroupRulesCommandWrapper extends CommandWrapper
         }
     }
 
+    /** Adds the list of ranges if not null, an empty list removes the old ranges */
     private void addIpRangesParameter(final List<String> params, final String name, final List<String> ipRanges) {
-        // An empty list removes the IP ranges of the last update, without the parameter they are kept
         if (ipRanges != null) {
-            // The host drops all IPv6 traffic of Instances with security groups
             params.add(name);
             params.add(ipRanges.stream().filter(NetUtils::isValidIp4Cidr).map(ipRange -> ipRange + ";").collect(Collectors.joining()));
         }
