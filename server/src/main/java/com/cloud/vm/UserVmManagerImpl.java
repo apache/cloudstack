@@ -358,6 +358,7 @@ import com.cloud.storage.VMTemplateZoneVO;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeApiService;
 import com.cloud.storage.VolumeVO;
+import com.cloud.storage.snapshot.SnapshotManager;
 import com.cloud.storage.clvm.ClvmPoolManager;
 import com.cloud.storage.dao.DiskOfferingDao;
 import com.cloud.storage.dao.GuestOSCategoryDao;
@@ -498,6 +499,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     private UserDao _userDao;
     @Inject
     private SnapshotDao _snapshotDao;
+    @Inject
+    private SnapshotManager snapshotManager;
     @Inject
     private GuestOSDao _guestOSDao;
     @Inject
@@ -6891,6 +6894,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 throw Exceptions.invalidParameterValueException("vm.deploy.snapshot.not.found");
             }
             _accountMgr.checkAccess(caller, null, true, snapshot);
+            snapshotManager.validateSnapshotIsNotKvmFileBasedNoCopy(snapshot, "deploy an Instance");
             VolumeInfo volumeOfSnapshot = getVolume(snapshot.getVolumeId(), templateId, true);
             if (volumeOfSnapshot != null) {
                 templateId = volumeOfSnapshot.getTemplateId();
@@ -7671,7 +7675,15 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             throw Exceptions.invalidParameterValueException("vm.migrate.storage.snapshots.exist");
         }
 
+        validateVmVolumesHaveNoKvmFileBasedNoCopySnapshots(vmId, "migrate the storage of its Instance");
+
         return vm;
+    }
+
+    protected void validateVmVolumesHaveNoKvmFileBasedNoCopySnapshots(long vmId, String operation) {
+        for (VolumeVO volume : _volsDao.findByInstance(vmId)) {
+            snapshotManager.validateVolumeHasNoKvmFileBasedNoCopySnapshots(volume, operation);
+        }
     }
 
     private VirtualMachine findMigratedVm(long vmId, VirtualMachine.Type vmType) {
@@ -8464,6 +8476,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 CollectionUtils.isNotEmpty(_vmSnapshotDao.findByVm(vmId))) {
             throw Exceptions.invalidParameterValueException("vm.migrate.storage.instance.snapshots.exist");
         }
+
+        validateVmVolumesHaveNoKvmFileBasedNoCopySnapshots(vmId, "migrate its Instance with storage");
 
         Pair<Host, Host> sourceDestinationHosts = getHostsForMigrateVmWithStorage(vm, destinationHost);
         Host srcHost = sourceDestinationHosts.first();
