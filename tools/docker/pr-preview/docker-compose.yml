@@ -1,0 +1,35 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+# Usually started through cs-pr-preview.sh, which sets ARTIFACTS_DIR.
+
+services:
+  cloudstack:
+    build: .
+    image: ${RUNNER_IMAGE:-cloudstack-pr-preview-runner:local}
+    # The management server ID comes from the MAC address. Docker can change it on a restart,
+    # and the hosts then disconnect after a few minutes.
+    mac_address: 02:42:ac:12:00:02
+    volumes:
+      - ${ARTIFACTS_DIR:?set ARTIFACTS_DIR to an extracted PR build}:/artifacts:ro
+    ports:
+      - "${BIND:-127.0.0.1}:${HTTP_PORT:-8080}:8080"
+      - "${BIND:-127.0.0.1}:${API_PORT:-8096}:8096"
+    environment:
+      - DEPLOY_ZONE=${DEPLOY_ZONE:-true}
+      - ZONE_CFG=${ZONE_CFG:-/artifacts/setup/dev/advdualzone.cfg}
+      - JAVA_OPTS=${JAVA_OPTS:--Xmx2G}
