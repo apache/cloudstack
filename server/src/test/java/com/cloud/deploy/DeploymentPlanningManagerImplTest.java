@@ -980,6 +980,45 @@ public class DeploymentPlanningManagerImplTest {
         }
     }
 
+    /**
+     * The last host of the VM was removed: the planner skips it and goes on to the other hosts
+     */
+    @Test
+    public void planDeploymentSkipsLastHostThatWasRemovedTest() throws Exception {
+        long removedHostId = hostId + 1;
+        HostVO host = Mockito.spy(new HostVO("host"));
+        Map<String, String> hostDetails = new HashMap<>();
+        hostDetails.put(Host.HOST_VOLUME_ENCRYPTION, "true");
+        host.setDetails(hostDetails);
+        Mockito.when(host.getStatus()).thenReturn(Status.Up);
+
+        VolumeVO vol1 = new VolumeVO("vol1", dataCenterId, podId, 1L, 1L, instanceId, "folder", "path", Storage.ProvisioningType.THIN, (long) 10 << 30, Volume.Type.ROOT);
+        vol1.setPassphraseId(1L);
+
+        DeploymentClusterPlanner planner = setupMocksForPlanDeploymentHostTests(host, vol1);
+
+        // the profile, its VM and the avoid list are mocks shared by all tests of this class
+        VirtualMachine vm = vmProfile.getVirtualMachine();
+        Mockito.when(vm.getLastHostId()).thenReturn(removedHostId);
+        Mockito.when(vmProfile.getTemplate()).thenReturn(Mockito.mock(VMTemplateVO.class));
+        Mockito.when(avoids.shouldAvoid((DataCenterVO) ArgumentMatchers.any())).thenReturn(false);
+        Mockito.when(hostDao.findById(removedHostId)).thenReturn(null);
+        // the real dao dereferences the host it is given
+        Mockito.doThrow(new NullPointerException("host is null")).when(hostDao).loadDetails(ArgumentMatchers.isNull());
+
+        DataCenterDeployment plan = new DataCenterDeployment(dataCenterId, podId, clusterId, null, null, null);
+        try {
+            DeployDestination dest = _dpm.planDeployment(vmProfile, plan, avoids, planner);
+
+            Assert.assertNotNull("The planner should find a host other than the removed last host", dest);
+            Assert.assertEquals(host, dest.getHost());
+            verify(hostDao, Mockito.never()).loadDetails(ArgumentMatchers.isNull());
+        } finally {
+            // the dao mock is shared as well
+            Mockito.doNothing().when(hostDao).loadDetails(ArgumentMatchers.isNull());
+        }
+    }
+
     @Test
     public void failEncRootPlannerHostSupportingEncryptionTest() {
         HostVO host = Mockito.spy(new HostVO("host"));
