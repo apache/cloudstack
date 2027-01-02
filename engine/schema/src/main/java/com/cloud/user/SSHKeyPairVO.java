@@ -47,7 +47,7 @@ public class SSHKeyPairVO implements SSHKeyPair {
     @Column(name = "domain_id")
     private long domainId;
 
-    @Column(name = "keypair_name")
+    @Column(name = "keypair_name", length = 256)
     private String name;
 
     @Column(name = "fingerprint")

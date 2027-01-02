@@ -35,7 +35,7 @@ public class UsageEventDetailsVO {
     @Column(name = "name", nullable = false)
     String key;
 
-    @Column(name = "value")
+    @Column(name = "value", length = 1024)
     String value;
 
     public UsageEventDetailsVO() {

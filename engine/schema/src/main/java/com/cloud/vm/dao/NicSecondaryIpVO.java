@@ -89,7 +89,7 @@ public class NicSecondaryIpVO implements NicSecondaryIp {
     @Column(name = "vmId")
     long vmId;
 
-    @Column(name = "description")
+    @Column(name = "description", length = 2048)
     String description;
 
     @Override

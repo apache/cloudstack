@@ -76,7 +76,7 @@ public class VmwareCbtMigrationCycleVO implements VmwareCbtMigrationCycle {
     @Enumerated(value = EnumType.STRING)
     private State state;
 
-    @Column(name = "description")
+    @Column(name = "description", length = 1024)
     private String description;
 
     @Column(name = "created")

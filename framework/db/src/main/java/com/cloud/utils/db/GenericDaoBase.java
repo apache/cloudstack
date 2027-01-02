@@ -51,6 +51,7 @@ import java.util.Optional;
 import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 
 import javax.naming.ConfigurationException;
 import javax.persistence.AttributeConverter;
@@ -131,6 +132,57 @@ import org.springframework.util.ClassUtils;
 public abstract class GenericDaoBase<T, ID extends Serializable> extends ComponentLifecycleBase implements GenericDao<T, ID>, ComponentMethodInterceptable {
 
     protected final static TimeZone s_gmtTimeZone = TimeZone.getTimeZone("GMT");
+
+    /**
+     * Decides what happens to a String that is written to a column and is longer than the {@link Column#length()} of its field.
+     * When it answers false (the default) the value is cut to that length and a warning is logged;
+     * when it answers true a {@link ValueTooLongException} is thrown and nothing is written.
+     */
+    private static volatile BooleanSupplier refusingValuesTooLong = () -> false;
+
+    public static void setRefusingValuesTooLong(final BooleanSupplier refusing) {
+        refusingValuesTooLong = refusing != null ? refusing : () -> false;
+    }
+
+    public static boolean isRefusingValuesTooLong() {
+        try {
+            return refusingValuesTooLong.getAsBoolean();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    protected void handleValueTooLong(final Attribute attr, final int valueLength, final int maxLength) {
+        final String fieldName = attr.field != null ? attr.field.getName() : attr.columnName;
+        if (isRefusingValuesTooLong()) {
+            throw new ValueTooLongException(fieldName, valueLength, maxLength);
+        }
+        logger.warn("Value for {} ({}.{}) is {} characters long, but only {} fit; saving the first {} characters.",
+                fieldName, attr.table, attr.columnName, valueLength, maxLength, maxLength);
+    }
+
+    /**
+     * Compares the {@link Column#length()} of the String fields of this DAO's VO with the size of their database columns.
+     * @param columnSizes maximum character length per column, keyed by lower case "table.column"
+     * @return a description per String field that is shorter in the VO than in the database, so longer values get cut short
+     */
+    public List<String> findFieldsShorterThanColumns(final Map<String, Long> columnSizes) {
+        final List<String> result = new ArrayList<>();
+        for (final Attribute attr : _allAttributes.values()) {
+            if (attr.field == null || attr.field.getType() != String.class || attr.field.getDeclaredAnnotation(Convert.class) != null
+                    || attr.table == null || attr.columnName == null) {
+                continue;
+            }
+            final Long columnSize = columnSizes.get((attr.table + "." + attr.columnName).toLowerCase());
+            final Column column = attr.field.getAnnotation(Column.class);
+            final int length = column != null ? column.length() : 255;
+            if (columnSize != null && columnSize > length) {
+                result.add(String.format("%s.%s (%s.%s): field length %d, column size %d", attr.field.getDeclaringClass().getSimpleName(),
+                        attr.field.getName(), attr.table, attr.columnName, length, columnSize));
+            }
+        }
+        return result;
+    }
 
     /**
      * Returns a fresh GMT {@link Calendar} for a single JDBC get/set timestamp call. Calendar is
@@ -884,7 +936,7 @@ public abstract class GenericDaoBase<T, ID extends Serializable> extends Compone
 
             int i = 1;
             for (final Ternary<Attribute, Boolean, Object> value : changes) {
-                prepareAttribute(i++, pstmt, value.first(), value.third());
+                prepareAttribute(i++, pstmt, value.first(), value.third(), true);
             }
 
             for (Pair<Attribute, Object> value : sc.getValues()) {
@@ -1779,6 +1831,17 @@ public abstract class GenericDaoBase<T, ID extends Serializable> extends Compone
 
     @DB()
     protected void prepareAttribute(final int j, final PreparedStatement pstmt, final Attribute attr, Object value) throws SQLException {
+        prepareAttribute(j, pstmt, attr, value, false);
+    }
+
+    /**
+     * Binds a value to a statement parameter.
+     * @param writing true when the value is stored in the column (insert or update), false when it only selects rows.
+     *                A String that is written and longer than its {@link Column#length()} is cut short or refused,
+     *                according to {@link #isRefusingValuesTooLong()}; a String that only selects rows is always cut short.
+     */
+    @DB()
+    protected void prepareAttribute(final int j, final PreparedStatement pstmt, final Attribute attr, Object value, final boolean writing) throws SQLException {
         if (attr.is(Attribute.Flag.DaoGenerated) && value == null) {
             value = generateValue(attr);
             if (attr.field == null) {
@@ -1819,6 +1882,9 @@ public abstract class GenericDaoBase<T, ID extends Serializable> extends Compone
 
             // to support generic localization, utilize MySql UTF-8 support
             if (length < str.length()) {
+                if (writing) {
+                    handleValueTooLong(attr, str.length(), length);
+                }
                 try {
                     if (attr.is(Attribute.Flag.Encrypted)) {
                         pstmt.setBytes(j, DBEncryptionUtil.encrypt(str.substring(0, length)).getBytes("UTF-8"));
@@ -1910,7 +1976,7 @@ public abstract class GenericDaoBase<T, ID extends Serializable> extends Compone
         for (int i = 0; i < attrs.length; i++) {
             j = i + index;
             try {
-                prepareAttribute(j, pstmt, attrs[i], attrs[i].field != null ? attrs[i].field.get(entity) : null);
+                prepareAttribute(j, pstmt, attrs[i], attrs[i].field != null ? attrs[i].field.get(entity) : null, true);
             } catch (final IllegalArgumentException e) {
                 throw new CloudRuntimeException("IllegalArgumentException", e);
             } catch (final IllegalAccessException e) {

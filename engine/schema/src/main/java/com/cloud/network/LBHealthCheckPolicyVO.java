@@ -48,7 +48,7 @@ public class LBHealthCheckPolicyVO implements HealthCheckPolicy {
     @Column(name = "pingpath")
     private String pingPath;
 
-    @Column(name = "description")
+    @Column(name = "description", length = 4096)
     private String description;
 
     @Column(name = "uuid")

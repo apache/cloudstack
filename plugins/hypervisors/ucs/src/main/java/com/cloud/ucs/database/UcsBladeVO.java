@@ -44,10 +44,10 @@ public class UcsBladeVO implements InternalIdentity, Identity {
     @Column(name = "host_id")
     private Long hostId;
 
-    @Column(name = "dn")
+    @Column(name = "dn", length = 512)
     private String dn;
 
-    @Column(name = "profile_dn")
+    @Column(name = "profile_dn", length = 512)
     private String profileDn;
 
     @Override

@@ -164,10 +164,10 @@ public class NetworkVO implements Network {
     @Column(name = "specify_ip_ranges")
     boolean specifyIpRanges = false;
 
-    @Column(name = "ip6_gateway")
+    @Column(name = "ip6_gateway", length = 1024)
     String ip6Gateway;
 
-    @Column(name = "ip6_cidr")
+    @Column(name = "ip6_cidr", length = 1024)
     String ip6Cidr;
 
     @Column(name = "display_network", updatable = true, nullable = false)

@@ -48,7 +48,7 @@ public class InstanceBootGroupReadinessRuleDetailsVO implements ResourceDetail {
     @Column(name = "name")
     private String name;
 
-    @Column(name = "value")
+    @Column(name = "value", length = 65535)
     private String value;
 
     @Column(name = "display")

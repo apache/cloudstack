@@ -54,13 +54,13 @@ public class LBStickinessPolicyVO implements StickinessPolicy {
     @Column(name = "name")
     private String name;
 
-    @Column(name = "description")
+    @Column(name = "description", length = 4096)
     private String description;
 
     @Column(name = "method_name")
     private String methodName;
 
-    @Column(name = "params")
+    @Column(name = "params", length = 4096)
     private String paramsInDB;
 
     @Column(name = "uuid")

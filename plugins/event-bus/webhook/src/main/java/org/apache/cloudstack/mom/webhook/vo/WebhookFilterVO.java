@@ -60,7 +60,7 @@ public class WebhookFilterVO implements WebhookFilter {
     @Enumerated(value = EnumType.STRING)
     private MatchType matchType;
 
-    @Column(name = "value", nullable = false, length = 128)
+    @Column(name = "value", nullable = false, length = 256)
     private String value;
 
     @Column(name = GenericDao.CREATED_COLUMN)

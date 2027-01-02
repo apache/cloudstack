@@ -51,7 +51,7 @@ public class UsageVO implements Usage, InternalIdentity {
     @Column(name = "domain_id")
     private Long domainId = null;
 
-    @Column(name = "description")
+    @Column(name = "description", length = 1024)
     private String description = null;
 
     @Column(name = "usage_display")

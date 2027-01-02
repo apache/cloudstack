@@ -44,7 +44,7 @@ public class KeystoreVO implements InternalIdentity {
     @Column(name = "key", length = 65535)
     private String key;
 
-    @Column(name = "domain_suffix")
+    @Column(name = "domain_suffix", length = 256)
     private String domainSuffix;
 
     @Column(name = "seq")

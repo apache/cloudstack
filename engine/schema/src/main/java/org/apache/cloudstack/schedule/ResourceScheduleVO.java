@@ -48,7 +48,7 @@ public class ResourceScheduleVO implements ResourceSchedule {
     @Column(name = "uuid", nullable = false)
     String uuid;
 
-    @Column(name = "description")
+    @Column(name = "description", length = 1024)
     String description;
 
     @Enumerated(value = EnumType.STRING)

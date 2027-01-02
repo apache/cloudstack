@@ -63,7 +63,7 @@ public class LoadBalancerVO extends FirewallRuleVO implements LoadBalancer {
     @Column(name = "lb_protocol")
     String lbProtocol;
 
-    @Column(name = "cidr_list")
+    @Column(name = "cidr_list", length = 4096)
     String cidrList;
 
     public LoadBalancerVO() {
