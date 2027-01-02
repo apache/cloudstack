@@ -764,7 +764,7 @@
     "vm.updatenicip.network.not.right.state": "Network is not in the right state to update vm nic ip. Correct states are: {{allowedStates}}.",
     "vm.updatenicip.nic.not.found": "The specified NIC could not be found.",
     "vm.updatenicip.nic.not.user.vm": "The nic is not belongs to user vm.",
-    "vm.updatenicip.not.supported.l2.network": "UpdateVmNicIpCmd is not supported in L2 network.",
+    "vm.updatenicip.not.supported.guest.type": "UpdateVmNicIpCmd is not supported in {{guestType}} networks.",
     "vm.updatenicip.offering.not.found": "There is no network offering with the network.",
     "vm.updatenicip.pod.id.null": "Instance Pod ID is null in Basic zone; can't decide the range for IP allocation.",
     "vm.updatenicip.vm.not.found": "There is no vm with the nic.",

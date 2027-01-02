@@ -2127,7 +2127,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 return null;
             }
         } else {
-            throw Exceptions.invalidParameterValueException("vm.updatenicip.not.supported.l2.network");
+            throw Exceptions.invalidParameterValueException("vm.updatenicip.not.supported.guest.type", Map.of(
+                    "guestType", network.getGuestType()));
         }
 
         logger.debug("Updating IPv4 address of NIC " + nicVO + " to " + ipaddr + "/" + nicVO.getIPv4Netmask() + " with gateway " + nicVO.getIPv4Gateway());
