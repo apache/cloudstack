@@ -19,6 +19,7 @@
 
 package org.apache.cloudstack.cluster;
 
+import com.cloud.agent.api.VlanTrunkMigrationHelper;
 import com.cloud.api.ApiGsonHelper;
 import com.cloud.api.query.dao.HostJoinDao;
 import com.cloud.api.query.vo.HostJoinVO;
@@ -34,8 +35,11 @@ import com.cloud.event.EventVO;
 import com.cloud.event.dao.EventDao;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.host.Host;
+import com.cloud.host.HostLoad;
+import com.cloud.host.HostLoadService;
 import com.cloud.host.HostVO;
 import com.cloud.host.dao.HostDao;
+import com.cloud.network.dao.NetworkDao;
 import com.cloud.offering.ServiceOffering;
 import com.cloud.org.Cluster;
 import com.cloud.server.ManagementServer;
@@ -44,6 +48,7 @@ import com.cloud.user.Account;
 import com.cloud.user.User;
 import com.cloud.utils.DateUtil;
 import com.cloud.utils.Pair;
+import com.cloud.storage.dao.VolumeDao;
 import com.cloud.utils.Ternary;
 import com.cloud.utils.component.ComponentContext;
 import com.cloud.utils.component.ManagerBase;
@@ -52,12 +57,14 @@ import com.cloud.utils.db.GlobalLock;
 import com.cloud.utils.db.Transaction;
 import com.cloud.utils.db.TransactionCallback;
 import com.cloud.utils.exception.CloudRuntimeException;
+import com.cloud.vm.NicVO;
 import com.cloud.vm.VMInstanceDetailVO;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachineProfile;
 import com.cloud.vm.VirtualMachineProfileImpl;
 import com.cloud.vm.VmDetailConstants;
+import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.cloud.vm.dao.VMInstanceDao;
 import org.apache.cloudstack.api.ApiCommandResourceType;
@@ -145,6 +152,18 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
 
     @Inject
     AffinityGroupVMMapDao affinityGroupVMMapDao;
+
+    @Inject
+    VolumeDao volumeDao;
+
+    @Inject
+    HostLoadService hostLoadService;
+
+    @Inject
+    NicDao nicDao;
+
+    @Inject
+    NetworkDao networkDao;
 
     List<ClusterDrsAlgorithm> drsAlgorithms = new ArrayList<>();
 
@@ -383,6 +402,32 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
                 vmToStorageMotionCache, vmIdServiceOfferingMap, originalHostIdVmIdMap, hostVmMap, hostCpuMap, hostMemoryMap);
     }
 
+    private Map<Long, HostLoad> getHostLoadMap(Map<Long, Ternary<Long, Long, Long>> hostCpuMap) {
+        Map<Long, HostLoad> hostLoadMap = new HashMap<>();
+        for (Long hostId : hostCpuMap.keySet()) {
+            hostLoadMap.put(hostId, hostLoadService.getLoad(hostId));
+        }
+        return hostLoadMap;
+    }
+
+    /**
+     * Returns the exclusions of the VMs for the next DRS iteration. Affinity only changes for VMs that share a group
+     * with the one just moved, so after the first pass only those are re-evaluated rather than every VM in the
+     * cluster.
+     */
+    private Map<Long, ExcludeList> updateVmToExcludesMap(Map<Long, ExcludeList> vmToExcludesMap, Set<Long> staleAffinityVmIds,
+            List<VirtualMachine> vmList, Map<Long, Host> hostMap, Set<Long> vmsWithAffinityGroups,
+            Map<Long, List<? extends Host>> vmToCompatibleHostsCache, Map<Long, ServiceOffering> vmIdServiceOfferingMap) {
+        if (vmToExcludesMap == null) {
+            return getVmToExcludesMap(vmList, hostMap, vmsWithAffinityGroups, vmToCompatibleHostsCache, vmIdServiceOfferingMap, null);
+        }
+        if (!staleAffinityVmIds.isEmpty()) {
+            vmToExcludesMap.putAll(getVmToExcludesMap(vmList, hostMap, vmsWithAffinityGroups,
+                    vmToCompatibleHostsCache, vmIdServiceOfferingMap, staleAffinityVmIds));
+        }
+        return vmToExcludesMap;
+    }
+
     private List<Ternary<VirtualMachine, Host, Host>> getMigrationPlans(
             long maxIterations, Cluster cluster, Map<Long, Host> hostMap, List<VirtualMachine> vmList,
             Set<Long> vmsWithAffinityGroups, Map<Long, List<? extends Host>> vmToCompatibleHostsCache,
@@ -393,12 +438,15 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
         ClusterDrsAlgorithm algorithm = getDrsAlgorithm(ClusterDrsAlgorithm.valueIn(cluster.getId()));
         int iteration = 0;
         List<Ternary<VirtualMachine, Host, Host>> migrationPlan = new ArrayList<>();
-        while (iteration < maxIterations && algorithm.needsDrs(cluster, new ArrayList<>(hostCpuMap.values()),
-                new ArrayList<>(hostMemoryMap.values()))) {
+        Map<Long, ExcludeList> vmToExcludesMap = null;
+        Set<Long> staleAffinityVmIds = new HashSet<>();
+        Map<Long, HostLoad> hostLoadMap = getHostLoadMap(hostCpuMap);
+        algorithm.prepare(cluster, hostCpuMap, hostMemoryMap, hostLoadMap);
+
+        while (iteration < maxIterations && algorithm.needsDrs(cluster, hostCpuMap, hostMemoryMap, hostLoadMap)) {
 
             logger.debug("Starting DRS iteration {} for cluster {}", iteration + 1, cluster);
-            // Re-evaluate affinity constraints with current (simulated) VM placements
-            Map<Long, ExcludeList> vmToExcludesMap = getVmToExcludesMap(vmList, hostMap, vmsWithAffinityGroups,
+            vmToExcludesMap = updateVmToExcludesMap(vmToExcludesMap, staleAffinityVmIds, vmList, hostMap, vmsWithAffinityGroups,
                     vmToCompatibleHostsCache, vmIdServiceOfferingMap);
 
             logger.debug("Completed affinity evaluation for DRS iteration {} for cluster {}", iteration + 1, cluster);
@@ -429,6 +477,7 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
             hostMemoryMap.get(vm.getHostId()).first(hostMemoryMap.get(vm.getHostId()).first() - vmMemory);
             hostMemoryMap.get(destHost.getId()).first(hostMemoryMap.get(destHost.getId()).first() + vmMemory);
             vm.setHostId(destHost.getId());
+            staleAffinityVmIds = affinityPeersOf(vm, vmsWithAffinityGroups);
             iteration++;
         }
         return migrationPlan;
@@ -468,11 +517,34 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
         }
     }
 
+    /**
+     * The VMs whose affinity picture changes when the given VM moves: the VM itself, and everything
+     * sharing an affinity group with it.
+     */
+    protected Set<Long> affinityPeersOf(VirtualMachine vm, Set<Long> vmsWithAffinityGroups) {
+        Set<Long> peers = new HashSet<>();
+        peers.add(vm.getId());
+        if (!vmsWithAffinityGroups.contains(vm.getId())) {
+            return peers;
+        }
+        for (AffinityGroupVMMapVO mapping : affinityGroupVMMapDao.listByInstanceId(vm.getId())) {
+            peers.addAll(affinityGroupVMMapDao.listVmIdsByAffinityGroup(mapping.getAffinityGroupId()));
+        }
+        return peers;
+    }
+
+    /**
+     * @param onlyVmIds
+     *         when set, re-evaluates just these VMs rather than the whole cluster
+     */
     private Map<Long, ExcludeList> getVmToExcludesMap(List<VirtualMachine> vmList, Map<Long, Host> hostMap,
             Set<Long> vmsWithAffinityGroups, Map<Long, List<? extends Host>> vmToCompatibleHostsCache,
-            Map<Long, ServiceOffering> vmIdServiceOfferingMap) {
+            Map<Long, ServiceOffering> vmIdServiceOfferingMap, Set<Long> onlyVmIds) {
         Map<Long, ExcludeList> vmToExcludesMap = new HashMap<>();
         for (VirtualMachine vm : vmList) {
+            if (onlyVmIds != null && !onlyVmIds.contains(vm.getId())) {
+                continue;
+            }
             if (vmToCompatibleHostsCache.containsKey(vm.getId())) {
                 Host srcHost = hostMap.get(vm.getHostId());
                 if (srcHost != null) {
@@ -507,6 +579,10 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
      * Use listHostsForMigrationOfVM to get hosts validated by getCapableSuitableHosts
      * This ensures DRS uses the same validation as "find host for migration" command
      *
+     * Working out where a VM could go is the expensive part of planning: it runs the host allocators and inspects
+     * every volume. VMs that would get the same answer are grouped and the work is done once for the group. In a
+     * cluster of similar VMs this is the difference between one pass per VM and one pass per handful.
+     *
      * @param vmList List of VMs to pre-compute suitable hosts for
      * @return Pair of VM to compatible hosts map and VM to storage motion requirement map
      */
@@ -522,20 +598,28 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
                 .map(VMInstanceDetailVO::getResourceId)
                 .collect(Collectors.toSet());
 
+        Map<String, Ternary<Pair<List<? extends Host>, Integer>, List<? extends Host>, Map<Host, Boolean>>> byEquivalence =
+                new HashMap<>();
+        int computed = 0;
+
         for (VirtualMachine vm : vmList) {
-            // Skip ineligible VMs
             if (shouldSkipVMForDRS(vm, skipDrsVmIds)) {
                 logger.debug("Skipping VM {} for DRS as it is ineligible.", vm);
                 continue;
             }
 
-            try {
-                // Use listHostsForMigrationOfVM to get suitable hosts (validated by getCapableSuitableHosts)
-                // This ensures the same validation as the "find host for migration" command
-                Ternary<Pair<List<? extends Host>, Integer>, List<? extends Host>, Map<Host, Boolean>> hostsForMigration =
-                        managementServer.listHostsForMigrationOfVM(vm, 0L, 500L, null, vmList);
+            String key = migrationEquivalenceKeyOrOwn(vm);
 
-                List<? extends Host> suitableHosts = hostsForMigration.second(); // Get suitable hosts (validated by HostAllocator)
+            try {
+                Ternary<Pair<List<? extends Host>, Integer>, List<? extends Host>, Map<Host, Boolean>> hostsForMigration =
+                        byEquivalence.get(key);
+                if (hostsForMigration == null) {
+                    hostsForMigration = managementServer.listHostsForMigrationOfVM(vm, 0L, 500L, null, vmList);
+                    byEquivalence.put(key, hostsForMigration);
+                    computed++;
+                }
+
+                List<? extends Host> suitableHosts = hostsForMigration.second();
                 Map<Host, Boolean> requiresStorageMotion = hostsForMigration.third();
 
                 if (suitableHosts != null && !suitableHosts.isEmpty()) {
@@ -546,7 +630,88 @@ public class ClusterDrsServiceImpl extends ManagerBase implements ClusterDrsServ
                 logger.debug("Could not get suitable hosts for VM {}: {}", vm, e.getMessage());
             }
         }
+        logger.debug("Worked out candidate hosts for {} VMs in {} passes", vmToCompatibleHostsCache.size(), computed);
         return new Pair<>(vmToCompatibleHostsCache, vmToStorageMotionCache);
+    }
+
+    /**
+     * The migration equivalence key of the VM. A VM whose key cannot be worked out is treated as one of a kind rather
+     * than dropped.
+     */
+    private String migrationEquivalenceKeyOrOwn(VirtualMachine vm) {
+        try {
+            return migrationEquivalenceKey(vm);
+        } catch (Exception e) {
+            logger.debug("Could not group VM {} with others, considering it on its own", vm, e);
+            return "vm-" + vm.getId();
+        }
+    }
+
+    /**
+     * VM details that narrow which hosts a VM can run on. Matched as prefixes and case
+     * insensitively, so that related keys are covered without listing each one.
+     */
+    private static final List<String> PLACEMENT_AFFECTING_DETAIL_PREFIXES = List.of(
+            "uefi", "boot", "dpdk", "cpunumber", "cpuspeed", "memory", "rootdisk", "nic", "gpu", "vgpu",
+            "extraconfig", "hypervisortoolsversion", "kvm", "vmware", "hyperv");
+
+    /**
+     * Identifies VMs that would get the same answer from listHostsForMigrationOfVM.
+     *
+     * The answer depends on what the VM asks for, where it is now, the volumes that would have to
+     * follow it, its affinity groups, and its owner, because hosts dedicated to an account or domain
+     * are open only to that owner's VMs. Rather than enumerate everything that could possibly
+     * matter and risk missing one, a VM is only grouped when it has none of the per-VM inputs that
+     * are known to change the answer - a custom offering whose size comes from the VM rather than
+     * the offering, a boot mode or device setting, and so on. Anything else is worked out on its
+     * own, which costs what it always did.
+     *
+     * @return a key shared with equivalent VMs, or one unique to this VM when it cannot be grouped
+     */
+    protected String migrationEquivalenceKey(VirtualMachine vm) {
+        ServiceOffering offering = serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId());
+        if (offering == null || offering.isDynamic() || hasPlacementAffectingDetails(vm) || hasPlacementAffectingNics(vm)) {
+            return "vm-" + vm.getId();
+        }
+
+        List<String> volumes = volumeDao.findCreatedByInstance(vm.getId()).stream()
+                .filter(volume -> volume.getPoolId() != null)
+                .map(volume -> volume.getPoolId() + ":" + volume.getDiskOfferingId() + ":" + volume.getSize())
+                .sorted()
+                .collect(Collectors.toList());
+        List<Long> groupIds = affinityGroupVMMapDao.listByInstanceId(vm.getId()).stream()
+                .map(AffinityGroupVMMapVO::getAffinityGroupId)
+                .sorted()
+                .collect(Collectors.toList());
+        return String.format("%s|%s|%s|%s|%s|%s|%s|%s", vm.getServiceOfferingId(), vm.getTemplateId(), vm.getHostId(),
+                vm.getHypervisorType(), vm.getAccountId(), vm.getDomainId(), volumes, groupIds);
+    }
+
+    /**
+     * Whether the VM carries any detail that narrows the hosts it can run on. Such a VM is never
+     * grouped with another, because the details are per VM and two VMs on the same offering can
+     * differ entirely.
+     */
+    protected boolean hasPlacementAffectingDetails(VirtualMachine vm) {
+        Map<String, String> details = vmInstanceDetailsDao.listDetailsKeyPairs(vm.getId());
+        if (MapUtils.isEmpty(details)) {
+            return false;
+        }
+        for (String key : details.keySet()) {
+            if (PLACEMENT_AFFECTING_DETAIL_PREFIXES.stream().anyMatch(prefix -> key.toLowerCase().startsWith(prefix))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the VM has a multi-VLAN trunk nic or a VLAN 1 guest nic. Either one limits the VM to
+     * hosts with or without VLAN filtering, so it cannot share another VM's candidate hosts.
+     */
+    protected boolean hasPlacementAffectingNics(VirtualMachine vm) {
+        List<NicVO> nics = nicDao.listByVmId(vm.getId());
+        return VlanTrunkMigrationHelper.hasTrunkNic(nics) || VlanTrunkMigrationHelper.hasNativeVlanGuestNic(nics, networkDao);
     }
 
     /**
