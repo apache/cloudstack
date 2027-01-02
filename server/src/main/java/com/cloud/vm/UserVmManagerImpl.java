@@ -7973,7 +7973,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         if (vm.getState() != State.Running || vm.getHostId() == null) {
             return;
         }
-        String reason = VlanTrunkMigrationHelper.getNativeVlanUnsuitableReason(network, vm.getHostId(), _hostDetailsDao);
+        String reason = VlanTrunkMigrationHelper.getNativeVlanUnsuitableReason(network, vm.getHostId(), _hostDetailsDao,
+                NetworkOrchestrationService.MultiNetworkNicEnabled.valueIn(vm.getDataCenterId()));
         if (reason != null) {
             throw Exceptions.invalidParameterValueException("vm.addnic.native.vlan.unsuitable", Map.of("network", network, "instance", vm, "reason", reason));
         }
@@ -8000,7 +8001,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     }
 
     private String getVlanFilteringUnsuitableReason(VMInstanceVO vm, Host host) {
-        return VlanTrunkMigrationHelper.getVlanFilteringUnsuitableReason(vm.getId(), host.getId(), _nicDao, _networkDao, _hostDetailsDao);
+        return VlanTrunkMigrationHelper.getVlanFilteringUnsuitableReason(vm.getId(), host.getId(), _nicDao, _networkDao, _hostDetailsDao,
+                NetworkOrchestrationService.MultiNetworkNicEnabled.valueIn(vm.getDataCenterId()));
     }
 
     private boolean isOnSupportedHypevisorForMigration(VMInstanceVO vm) {

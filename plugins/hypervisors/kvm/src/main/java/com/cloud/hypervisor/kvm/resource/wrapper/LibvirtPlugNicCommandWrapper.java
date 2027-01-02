@@ -88,14 +88,25 @@ public final class LibvirtPlugNicCommandWrapper extends CommandWrapper<PlugNicCo
                 logger.debug("Assigning PCI slot 0x" + String.format("%02x", nextSlot) + " to hot-plugged NIC");
             }
 
+            final boolean linkDownUntilVlansApplied = nic.getBroadcastType() == BroadcastDomainType.Vlan && vifDriver.needsManualVlanMembership(nic);
+            if (linkDownUntilVlansApplied) {
+                interfaceDef.setLinkStateUp(false);
+            }
             vm.attachDevice(interfaceDef.toString());
 
-            if (nic.getBroadcastType() == BroadcastDomainType.Vlan) {
-                try {
-                    final InterfaceDef liveInterfaceDef = libvirtComputingResource.getInterface(conn, vmName, nic.getMac());
-                    vifDriver.ensureVlanTrunkMembership(liveInterfaceDef, nic);
-                } catch (CloudRuntimeException e) {
-                    throw new InternalErrorException("Failed to locate live tap for trunk nic " + nic.getMac() + ": " + e.getMessage());
+            boolean vlansApplied = false;
+            try {
+                if (nic.getBroadcastType() == BroadcastDomainType.Vlan) {
+                    applyVlanMembership(libvirtComputingResource, conn, vmName, nic, vifDriver);
+                }
+                if (linkDownUntilVlansApplied) {
+                    interfaceDef.setLinkStateUp(nic.isEnabled());
+                    vm.updateDeviceFlags(interfaceDef.toString(), Domain.DeviceModifyFlags.LIVE);
+                }
+                vlansApplied = true;
+            } finally {
+                if (!vlansApplied && linkDownUntilVlansApplied) {
+                    detachCutOffNic(vm, interfaceDef, vmName, nic);
                 }
             }
 
@@ -126,6 +137,25 @@ public final class LibvirtPlugNicCommandWrapper extends CommandWrapper<PlugNicCo
                     logger.trace("Ignoring libvirt error.", l);
                 }
             }
+        }
+    }
+
+    private void applyVlanMembership(LibvirtComputingResource libvirtComputingResource, Connect conn, String vmName, NicTO nic,
+            VifDriver vifDriver) throws InternalErrorException, LibvirtException {
+        try {
+            final InterfaceDef liveInterfaceDef = libvirtComputingResource.getInterface(conn, vmName, nic.getMac());
+            vifDriver.ensureVlanTrunkMembership(liveInterfaceDef, nic);
+        } catch (CloudRuntimeException e) {
+            throw new InternalErrorException("Failed to locate live tap for trunk nic " + nic.getMac() + ": " + e.getMessage());
+        }
+    }
+
+    // left attached, a retry would find the nic by its MAC and report success with the link still down
+    private void detachCutOffNic(Domain vm, InterfaceDef interfaceDef, String vmName, NicTO nic) {
+        try {
+            vm.detachDevice(interfaceDef.toString());
+        } catch (final LibvirtException e) {
+            logger.warn("Failed to detach nic {} from VM {} after its plug failed; it stays attached with its link down", nic.getMac(), vmName, e);
         }
     }
 

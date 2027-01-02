@@ -22,6 +22,8 @@ package com.cloud.hypervisor.kvm.resource.wrapper;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.UpdateVmNicAnswer;
 import com.cloud.agent.api.UpdateVmNicCommand;
+import com.cloud.agent.api.to.NicTO;
+import com.cloud.exception.InternalErrorException;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.hypervisor.kvm.resource.LibvirtVMDef.InterfaceDef;
 import com.cloud.resource.CommandWrapper;
@@ -46,11 +48,14 @@ public final class LibvirtUpdateVmNicCommandWrapper extends CommandWrapper<Updat
             vm = libvirtComputingResource.getDomain(conn, vmName);
 
             final InterfaceDef nic = libvirtComputingResource.getInterface(conn, vmName, nicMacAddress);
+            if (isEnabled) {
+                applyVlanMembership(nic, command.getNic(), libvirtComputingResource);
+            }
             nic.setLinkStateUp(isEnabled);
             vm.updateDeviceFlags(nic.toString(), Domain.DeviceModifyFlags.LIVE);
 
             return new UpdateVmNicAnswer(command, true, "success");
-        } catch (final LibvirtException e) {
+        } catch (final LibvirtException | InternalErrorException e) {
             final String msg = String.format(" Update NIC failed due to %s.", e);
             logger.warn(msg, e);
             return new UpdateVmNicAnswer(command, false, msg);
@@ -62,6 +67,16 @@ public final class LibvirtUpdateVmNicCommandWrapper extends CommandWrapper<Updat
                     logger.trace("Ignoring libvirt error.", l);
                 }
             }
+        }
+    }
+
+    /**
+     * A nic cut off for lacking its VLANs sits on the bridge's default VLAN 1, so they are applied before its link is raised
+     */
+    private void applyVlanMembership(InterfaceDef liveInterface, NicTO nic, LibvirtComputingResource libvirtComputingResource)
+            throws InternalErrorException {
+        if (nic != null) {
+            libvirtComputingResource.getVifDriver(nic.getType(), nic.getName()).ensureVlanTrunkMembership(liveInterface, nic);
         }
     }
 }
