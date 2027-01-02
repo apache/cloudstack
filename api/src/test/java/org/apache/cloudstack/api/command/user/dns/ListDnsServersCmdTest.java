@@ -18,12 +18,15 @@ package org.apache.cloudstack.api.command.user.dns;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.mockito.Mockito.when;
 
 import org.apache.cloudstack.api.response.DnsServerResponse;
 import org.apache.cloudstack.api.response.ListResponse;
 import org.apache.cloudstack.dns.DnsProviderType;
 import org.junit.Test;
+
+import com.cloud.exception.InvalidParameterValueException;
 
 public class ListDnsServersCmdTest extends BaseDnsCmdTest {
 
@@ -46,7 +49,21 @@ public class ListDnsServersCmdTest extends BaseDnsCmdTest {
     public void testGetProviderTypeNull() throws Exception {
         ListDnsServersCmd cmd = createCmd();
         setField(cmd, "providerType", null);
-        assertEquals(DnsProviderType.PowerDNS, cmd.getProviderType());
+        assertNull(cmd.getProviderType());
+    }
+
+    @Test
+    public void testGetProviderTypeBunnyDns() throws Exception {
+        ListDnsServersCmd cmd = createCmd();
+        setField(cmd, "providerType", "bunnydns");
+        assertEquals(DnsProviderType.BunnyDNS, cmd.getProviderType());
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void testGetProviderTypeInvalidThrows() throws Exception {
+        ListDnsServersCmd cmd = createCmd();
+        setField(cmd, "providerType", "NoSuchProvider");
+        cmd.getProviderType();
     }
 
     @Test
