@@ -544,7 +544,9 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
 
         logger.debug("This VM has last host_id: {}", vm.getLastHostId());
         HostVO lastHost = _hostDao.findById(vm.getLastHostId());
-        _hostDao.loadDetails(lastHost);
+        if (lastHost != null) {
+            _hostDao.loadDetails(lastHost);
+        }
         if (canUseLastHost(lastHost, avoids, plan, vm, offering, volumesRequireEncryption)) {
             _hostDao.loadHostTags(lastHost);
             if (lastHost.getStatus() != Status.Up) {
