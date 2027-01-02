@@ -97,13 +97,20 @@ public class ProjectJoinDaoImpl extends GenericDaoBase<ProjectJoinVO, Long> impl
         List<Map<String, String>> ownersList = new ArrayList<>();
         for (ProjectAccount projectAccount: projectAccounts) {
             Map<String, String> ownerDetails = new HashMap<>();
+            Account ownerAccount = _accountDao.findById(projectAccount.getAccountId());
+            if (ownerAccount == null) {
+                logger.debug("Skipping owner of project [{}] because account [{}] no longer exists.", proj.getUuid(), projectAccount.getAccountId());
+                continue;
+            }
+            ownerDetails.put("account", ownerAccount.getAccountName());
             if (projectAccount.getUserId() != null) {
                 User user = userDao.findById(projectAccount.getUserId());
-                ownerDetails.put("account", _accountDao.findById(projectAccount.getAccountId()).getAccountName());
+                if (user == null) {
+                    logger.debug("Skipping owner of project [{}] because user [{}] no longer exists.", proj.getUuid(), projectAccount.getUserId());
+                    continue;
+                }
                 ownerDetails.put("user", user.getUsername());
                 ownerDetails.put("userid", user.getUuid());
-            } else {
-                ownerDetails.put("account", _accountDao.findById(projectAccount.getAccountId()).getAccountName());
             }
             ownersList.add(ownerDetails);
         }
