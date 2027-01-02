@@ -60,7 +60,8 @@ function cleanup_misc() {
   rm -fr /var/lib/apt/*
   rm -fr /var/cache/apt/*
   rm -fr /var/cache/debconf/*old
-  rm -fr /usr/share/doc
+  find /usr/share/doc -type f ! -name copyright -delete
+  find /usr/share/doc -mindepth 1 -type d -empty -delete
   rm -fr /usr/share/man
   rm -fr /usr/share/info
   rm -fr /usr/share/lintian
