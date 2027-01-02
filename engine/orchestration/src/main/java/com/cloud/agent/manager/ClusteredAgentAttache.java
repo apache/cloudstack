@@ -20,7 +20,6 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.SocketChannel;
-import java.util.Collections;
 import java.util.LinkedList;
 
 import javax.net.ssl.SSLEngine;
@@ -40,6 +39,7 @@ public class ClusteredAgentAttache extends ConnectedAgentAttache implements Rout
     private boolean _forward = false;
     protected final LinkedList<Request> _transferRequests;
     protected boolean _transferMode = false;
+    private boolean disconnected = false;
 
     static public void initialize(final ClusteredAgentManagerImpl agentMgr) {
         s_clusteredAgentMgr = agentMgr;
@@ -102,6 +102,22 @@ public class ClusteredAgentAttache extends ConnectedAgentAttache implements Rout
         }
 
         super.cancel(seq);
+        removeRequestToTransfer(seq);
+    }
+
+    /** A held command never reached the host, and asking the host would wait for the transfer to end. */
+    @Override
+    protected String checkExecutionIsNotCancellable(final long seq) {
+        return isHeldForTransfer(seq) ? null : super.checkExecutionIsNotCancellable(seq);
+    }
+
+    @Override
+    protected boolean cancelRunning(final long seq) {
+        if (removeRequestToTransfer(seq)) {
+            logger.debug(LOG_SEQ_FORMATTED_STRING, seq, "Was held for the transfer of the host and never reached it");
+            return true;
+        }
+        return super.cancelRunning(seq);
     }
 
     @Override
@@ -139,11 +155,13 @@ public class ClusteredAgentAttache extends ConnectedAgentAttache implements Rout
             registerListener(req.getSequence(), listener);
         }
 
-        if (_transferMode) {
-
-            logger.debug(LOG_SEQ_FORMATTED_STRING, seq, "Holding request as the corresponding agent is in transfer mode: ");
-
-            synchronized (this) {
+        synchronized (this) {
+            if (disconnected) {
+                unregisterListener(seq);
+                throw new AgentUnavailableException("The host was disconnected", _id);
+            }
+            if (_transferMode) {
+                logger.debug(LOG_SEQ_FORMATTED_STRING, seq, "Holding request as the corresponding agent is in transfer mode: ");
                 addRequestToTransfer(req);
                 return;
             }
@@ -211,8 +229,10 @@ public class ClusteredAgentAttache extends ConnectedAgentAttache implements Rout
         return _transferMode;
     }
 
-    public Request getRequestToTransfer() {
+    /** Ends the transfer mode when none is left, under the same lock, so that no command is held after the last one was taken. */
+    public synchronized Request getRequestToTransfer() {
         if (_transferRequests.isEmpty()) {
+            _transferMode = false;
             return null;
         } else {
             return _transferRequests.pop();
@@ -220,24 +240,28 @@ public class ClusteredAgentAttache extends ConnectedAgentAttache implements Rout
     }
 
     protected synchronized void addRequestToTransfer(final Request req) {
-        int index = findTransferRequest(req);
-        assert (index < 0) : "How can we get index again? " + index + ":" + req.toString();
-        _transferRequests.add(-index - 1, req);
+        addInOrder(_transferRequests, req);
     }
 
-    protected synchronized int findTransferRequest(final Request req) {
-        return Collections.binarySearch(_transferRequests, req, s_reqComparator);
+    private synchronized boolean isHeldForTransfer(final long seq) {
+        return _transferRequests.stream().anyMatch(req -> req.getSequence() == seq);
+    }
+
+    /** Does not tell apart commands of two management servers with the same sequence, which is too unlikely to handle. */
+    private synchronized boolean removeRequestToTransfer(final long seq) {
+        return _transferRequests.removeIf(req -> req.getSequence() == seq);
     }
 
     @Override
     public void disconnect(final Status state) {
+        // before the listeners are told, or the sender of a command that comes in meanwhile would wait for the timeout
+        refuseRequests();
         super.disconnect(state);
-        _transferRequests.clear();
     }
 
-    @Override
-    public void cleanup(final Status state) {
-        super.cleanup(state);
+    private synchronized void refuseRequests() {
+        disconnected = true;
+        _transferMode = false;
         _transferRequests.clear();
     }
 }
