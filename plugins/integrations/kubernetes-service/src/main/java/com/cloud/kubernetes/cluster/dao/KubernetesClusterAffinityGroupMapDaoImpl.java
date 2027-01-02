@@ -81,4 +81,12 @@ public class KubernetesClusterAffinityGroupMapDaoImpl extends GenericDaoBase<Kub
         sc.setParameters("affinityGroupId", affinityGroupId);
         return listBy(sc);
     }
+
+    @Override
+    public int removeByClusterIdAndNodeType(long clusterId, String nodeType) {
+        SearchCriteria<KubernetesClusterAffinityGroupMapVO> sc = clusterIdAndNodeTypeSearch.create();
+        sc.setParameters("clusterId", clusterId);
+        sc.setParameters("nodeType", nodeType);
+        return remove(sc);
+    }
 }
