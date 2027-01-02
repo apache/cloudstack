@@ -822,11 +822,19 @@ public class IpAddressManagerImpl extends ManagerBase implements IpAddressManage
                 logger.debug("Releasing ip {}; sourceNat = {}", ip, ip.isSourceNat());
             }
 
-            if (ip.getAssociatedWithNetworkId() != null) {
-                Network network = _networksDao.findById(ip.getAssociatedWithNetworkId());
+            Long associatedNetworkId = ip.getAssociatedWithNetworkId();
+            Network associatedNetwork = null;
+            if (associatedNetworkId != null) {
+                associatedNetwork = _networksDao.findById(associatedNetworkId);
+                if (associatedNetwork == null) {
+                    logger.warn("Associated network {} was not found while releasing public IP {}; skipping IP association updates", associatedNetworkId, addrId);
+                }
+            }
+
+            if (associatedNetwork != null) {
                 try {
-                    if (!applyIpAssociations(network, rulesContinueOnErrFlag)) {
-                        logger.warn("Unable to apply ip address associations for " + network);
+                    if (!applyIpAssociations(associatedNetwork, rulesContinueOnErrFlag)) {
+                        logger.warn("Unable to apply ip address associations for " + associatedNetwork);
                         success = false;
                     }
                 } catch (ResourceUnavailableException e) {
