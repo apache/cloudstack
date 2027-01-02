@@ -154,7 +154,12 @@ public class KVMHostActivityChecker extends AdapterBase implements ActivityCheck
             return Status.Disconnected;
         }
         try {
-            return waitForClvmLeaseExpiry(host, hostStatusFromItself);
+            Status hostStatus = waitForClvmLeaseExpiry(host, hostStatusFromItself);
+            // the agent may have reconnected during the wait; a Down host is not asked again, so its restarts are not delayed
+            if (hostStatus != Status.Down && checkHostStatusWithSameHost(host) == Status.Up) {
+                return Status.Up;
+            }
+            return hostStatus;
         } finally {
             hostsWaitingForClvmLease.remove(host.getId());
         }

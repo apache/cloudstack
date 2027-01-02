@@ -166,6 +166,7 @@ public class KVMHostActivityCheckerTest {
         KVMHostActivityChecker spied = prepareUnreachableHostWithUpNeighbour(true, true, true, false);
         assertEquals(Status.Down, spied.getHostAgentStatus(host));
         verify(agentMgr, times(3)).easySend(eq(9L), any(CheckOnHostCommand.class));
+        verify(agentMgr, times(1)).easySend(eq(8L), any(CheckOnHostCommand.class));
     }
 
     @Test
@@ -178,6 +179,13 @@ public class KVMHostActivityCheckerTest {
     public void testClvmLeaseWaitContinuesWhenNoNeighbourAnswersAPoll() {
         KVMHostActivityChecker spied = prepareUnreachableHostWithUpNeighbour(true, true, null, false);
         assertEquals(Status.Down, spied.getHostAgentStatus(host));
+    }
+
+    @Test
+    public void testHostIsUpWhenItsAgentReconnectsDuringTheClvmLeaseWait() {
+        KVMHostActivityChecker spied = prepareUnreachableHostWithUpNeighbour(true, true);
+        when(agentMgr.easySend(eq(8L), any(CheckOnHostCommand.class))).thenReturn(null, new CheckOnHostAnswer(null, true, ""));
+        assertEquals(Status.Up, spied.getHostAgentStatus(host));
     }
 
     @Test
