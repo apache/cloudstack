@@ -1354,6 +1354,7 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
             throw new CloudRuntimeException("Failed to find backup offering of the VM backup.");
         }
         validateBackupVolumes(backup, vm, offering);
+        validateVolumeStatesForRestore(vm);
         String backupDetailsInMessage = ReflectionToStringBuilderUtils.reflectOnlySelectedFields(backup, "uuid", "externalId", "vmId", "name");
         tryRestoreVM(backup, vm, offering, backupDetailsInMessage, quickRestore, hostId);
 
@@ -1397,6 +1398,27 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
     }
 
     /**
+     * Checks that every volume of the VM can be moved to {@link Volume.State#Restoring} before any state is changed.
+     * For example, the new ROOT volume of a reinstalled VM stays in {@link Volume.State#Allocated} until the VM is started, and cannot be restored.
+     */
+    protected void validateVolumeStatesForRestore(VMInstanceVO vm) {
+        for (VolumeVO volume : volumeDao.findIncludingRemovedByInstanceAndType(vm.getId(), null)) {
+            if (isVolumeTransitionAllowed(volume, Volume.Event.RestoreRequested)) {
+                continue;
+            }
+            String errMsg = String.format("Unable to restore Instance [%s] from Backup as its volume [%s] is in state [%s].", vm.getUuid(), volume.getUuid(), volume.getState());
+            if (Volume.State.Allocated.equals(volume.getState())) {
+                errMsg += " Start and stop the Instance once, so that the volume is created on primary storage, and then try again.";
+            }
+            throw new CloudRuntimeException(errMsg);
+        }
+    }
+
+    private boolean isVolumeTransitionAllowed(VolumeVO volume, Volume.Event event) {
+        return Volume.State.getStateMachine().getPossibleEvents(volume.getState()).contains(event);
+    }
+
+    /**
      * Tries to restore a VM from a backup. <br/>
      * First update the VM state to {@link VirtualMachine.Event#RestoringRequested} and its volume states to {@link Volume.Event#RestoreRequested}, <br/>
      * and then try to restore the backup. <br/>
@@ -1423,13 +1445,32 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
         // ensure that no provider-side exception is missed. Therefore, we have a proper handling of exceptions, and rollbacks if needed.
         } catch (Exception e) {
             logger.error(String.format("Failed to restore backup [%s] due to: [%s].", backupDetailsInMessage, e.getMessage()), e);
-            updateVolumeState(vm, Volume.Event.RestoreFailed, Volume.State.Ready);
-            updateVmState(vm, VirtualMachine.Event.RestoringFailed, VirtualMachine.State.Stopped);
+            updateStatesAfterFailedRestore(vm);
             if (e instanceof BackupProviderException) {
                 throw e;
             }
             throw new CloudRuntimeException(String.format("Error restoring Instance from Backup [%s].", backupDetailsInMessage));
         }
+    }
+
+    /**
+     * Updates the volume and VM states after a failed restore. Volumes that never entered {@link Volume.State#Restoring} are left as they are,
+     * and a failure to update the volumes does not prevent the VM from leaving {@link VirtualMachine.State#Restoring}.
+     */
+    private void updateStatesAfterFailedRestore(VMInstanceVO vm) {
+        try {
+            Transaction.execute(TransactionLegacy.CLOUD_DB, (TransactionCallback<VolumeVO>) status -> {
+                for (VolumeVO volume : volumeDao.findIncludingRemovedByInstanceAndType(vm.getId(), null)) {
+                    if (isVolumeTransitionAllowed(volume, Volume.Event.RestoreFailed)) {
+                        tryToUpdateStateOfSpecifiedVolume(volume, Volume.Event.RestoreFailed, Volume.State.Ready);
+                    }
+                }
+                return null;
+            });
+        } catch (Exception e) {
+            logger.error("Failed to update the volume states of VM [{}] after a failed restore.", vm, e);
+        }
+        updateVmState(vm, VirtualMachine.Event.RestoringFailed, VirtualMachine.State.Stopped);
     }
 
     /**
@@ -1608,8 +1649,7 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
     }
 
     private void processRestoreBackupToVMFailure(VMInstanceVO vm, Backup backup, Long eventId) {
-        updateVolumeState(vm, Volume.Event.RestoreFailed, Volume.State.Ready);
-        updateVmState(vm, VirtualMachine.Event.RestoringFailed, VirtualMachine.State.Stopped);
+        updateStatesAfterFailedRestore(vm);
         ActionEventUtils.onCompletedActionEvent(User.UID_SYSTEM, vm.getAccountId(), EventVO.LEVEL_ERROR, EventTypes.EVENT_VM_CREATE_FROM_BACKUP,
                 String.format("Failed to create Instance %s from backup %s", vm.getInstanceName(), backup.getUuid()),
                 vm.getId(), ApiCommandResourceType.VirtualMachine.toString(), eventId);
