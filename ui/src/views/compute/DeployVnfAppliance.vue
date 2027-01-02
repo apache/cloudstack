@@ -324,6 +324,7 @@
                     <div v-if="vm.templateid && templateNics && templateNics.length > 0">
                       <instance-nics-network-select-list-view
                         :nics="templateNics"
+                        :owner="owner"
                         :zoneid="selectedZone"
                         @select="handleNicsNetworkSelection" />
                     </div>
@@ -360,6 +361,7 @@
                   <div>
                     <vnf-nics-selection
                       :items="templateVnfNics"
+                      :owner="owner"
                       :templateNics="templateNics"
                       :networks="networks"
                       :canTrunkNics="canTrunkNics"
@@ -389,6 +391,8 @@
                 :status="zoneSelected ? 'process' : 'wait'">
                 <template #description>
                   <security-group-selection
+                    :domainId="owner.domainid"
+                    :account="owner.account"
                     :zoneId="zoneId"
                     :value="securitygroupids"
                     :loading="loading.networks"
@@ -895,6 +899,10 @@ export default {
     InstanceNicsNetworkSelectListView
   },
   props: {
+    owner: {
+      type: Object,
+      default: () => ({})
+    },
     visible: {
       type: Boolean
     },
@@ -1089,6 +1097,7 @@ export default {
         serviceOfferings: {
           list: 'listServiceOfferings',
           options: {
+            ...this.owner,
             zoneid: _.get(this.zone, 'id'),
             issystem: false,
             page: 1,
@@ -1099,6 +1108,7 @@ export default {
         diskOfferings: {
           list: 'listDiskOfferings',
           options: {
+            ...this.owner,
             zoneid: _.get(this.zone, 'id'),
             page: 1,
             pageSize: 10,
@@ -1120,28 +1130,31 @@ export default {
         affinityGroups: {
           list: 'listAffinityGroups',
           options: {
+            ...this.owner,
             page: 1,
             pageSize: 10,
             keyword: undefined,
-            listall: false
+            listall: !!this.owner.account
           }
         },
         sshKeyPairs: {
           list: 'listSSHKeyPairs',
           options: {
+            ...this.owner,
             page: 1,
             pageSize: 10,
             keyword: undefined,
-            listall: false
+            listall: !!this.owner.account
           }
         },
         userDatas: {
           list: 'listUserData',
           options: {
+            ...this.owner,
             page: 1,
             pageSize: 10,
             keyword: undefined,
-            listall: false
+            listall: !!this.owner.account
           }
         },
         networks: {
@@ -1152,6 +1165,7 @@ export default {
             projectid: store.getters.project ? store.getters.project.id : null,
             domainid: store.getters.project && store.getters.project.id ? null : store.getters.userInfo.domainid,
             account: store.getters.project && store.getters.project.id ? null : store.getters.userInfo.account,
+            ...this.owner,
             page: 1,
             pageSize: 10,
             keyword: undefined,
@@ -1737,7 +1751,7 @@ export default {
         }
         if (!apiName) return resolve(zones)
 
-        getAPI(apiName, params).then(json => {
+        getAPI(apiName, { ...params, ...this.owner }).then(json => {
           let objectName
           const responseName = [apiName.toLowerCase(), 'response'].join('')
           for (const key in json[responseName]) {
@@ -1837,6 +1851,7 @@ export default {
       getAPI('listInstanceGroups', {
         account: this.$store.getters.userInfo.account,
         domainid: this.$store.getters.userInfo.domainid,
+        ...this.owner,
         listall: true
       }).then(response => {
         const groups = response.listinstancegroupsresponse.instancegroup || []
@@ -1967,7 +1982,7 @@ export default {
       }
       this.form.userdataid = id
       this.userDataParams = []
-      getAPI('listUserData', { id: id }).then(json => {
+      getAPI('listUserData', { id: id, ...this.owner }).then(json => {
         const resp = json.listuserdataresponse?.userdata || []
         if (resp.length > 0) {
           var params = resp[0]?.params || null
@@ -1990,7 +2005,7 @@ export default {
       }
       this.templateUserDataParams = []
 
-      getAPI('listUserData', { id: id }).then(json => {
+      getAPI('listUserData', { id: id, ...this.owner }).then(json => {
         const resp = json?.listuserdataresponse?.userdata || []
         if (resp) {
           var params = resp[0]?.params || null
@@ -2171,7 +2186,7 @@ export default {
 
         let networkIds = []
 
-        let createVnfAppData = {}
+        let createVnfAppData = { ...this.owner }
         // step 1 : select zone
         createVnfAppData.zoneid = values.zoneid
         createVnfAppData.podid = values.podid
@@ -2590,7 +2605,7 @@ export default {
       })
     },
     fetchTemplates (templateFilter, params) {
-      const args = Object.assign({}, params)
+      const args = { ...params, ...this.owner }
       if (this.isModernImageSelection && this.form.guestoscategoryid && !['-1', '0'].includes(this.form.guestoscategoryid)) {
         args.oscategoryid = this.form.guestoscategoryid
       }
@@ -2666,7 +2681,7 @@ export default {
       let guestOsFetch = null
       for (const [name, param] of Object.entries(this.params)) {
         if (this.queryNetworkId && name === 'networks') {
-          param.options = { id: this.queryNetworkId }
+          param.options = { id: this.queryNetworkId, ...this.owner }
         }
         const shouldLoad = !('isLoad' in param) || param.isLoad
         if (!shouldLoad) continue
