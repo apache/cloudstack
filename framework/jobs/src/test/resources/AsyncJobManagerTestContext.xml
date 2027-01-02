@@ -31,7 +31,7 @@
     <import resource="commonContext.xml"/>
     <import resource="classpath*:spring-framework-jobs-core-context.xml"/>
     <bean id="AsyncJobManagerTestConfiguration"
-    	class="org.apache.cloudstack.framework.jobs.AsyncJobManagerTestConfiguration" />
+        class="org.apache.cloudstack.framework.jobs.AsyncJobManagerTestConfiguration" />
     <bean id="TestJobDispatcher" class="org.apache.cloudstack.framework.jobs.AsyncJobTestDispatcher">
         <property name="name" value="TestJobDispatcher" />
     </bean>
