@@ -26,6 +26,7 @@ import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -33,6 +34,9 @@ import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 
 import javax.naming.ConfigurationException;
@@ -41,12 +45,16 @@ import org.apache.logging.log4j.Logger;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.MockedConstruction;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import com.cloud.resource.ServerResource;
+import com.cloud.utils.backoff.BackoffAlgorithm;
 import com.cloud.utils.backoff.impl.ConstantTimeBackoff;
+import com.cloud.utils.exception.NioConnectionException;
 import com.cloud.utils.nio.Link;
+import com.cloud.utils.nio.NioClient;
 import com.cloud.utils.nio.NioConnection;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -277,5 +285,54 @@ public class AgentTest {
     public void testGetAvoidMsHostsForReconnectWithoutAvoidList() {
         when(shell.getAvoidHosts()).thenReturn(null);
         assertNull(agent.getAvoidMsHostsForReconnect());
+    }
+
+    private List<String> reconnectAndGetAttemptedHosts(List<String> hosts, List<String> avoidHosts, String preferredHost, String reachableHost) {
+        // Finite, so that a reconnect loop that never ends fails the test instead of hanging it
+        Iterator<String> nextHosts = Collections.nCopies(5, hosts).stream().flatMap(List::stream).iterator();
+        when(shell.getHosts()).thenReturn(hosts.toArray(new String[0]));
+        when(shell.getNextHost()).thenAnswer(invocation -> nextHosts.next());
+        when(shell.getAvoidHosts()).thenReturn(avoidHosts);
+        when(shell.getBackoffAlgorithm()).thenReturn(mock(BackoffAlgorithm.class));
+        ReflectionTestUtils.setField(agent, "connection", mock(NioClient.class));
+
+        List<String> attemptedHosts = new ArrayList<>();
+        try (MockedConstruction<NioClient> ignored = mockConstruction(NioClient.class, (client, context) -> {
+            String host = (String) context.arguments().get(1);
+            attemptedHosts.add(host);
+            when(client.getHost()).thenReturn(host);
+            if (host.equals(reachableHost)) {
+                when(client.isStartup()).thenReturn(true);
+            } else {
+                doThrow(new NioConnectionException("Connection refused")).when(client).start();
+            }
+        })) {
+            agent.reconnect(null, preferredHost, preferredHost != null);
+        }
+        verify(shell).updateConnectedHost(reachableHost);
+        return attemptedHosts;
+    }
+
+    @Test
+    public void testReconnectTriesHostWhenAllHostsAreInAvoidList() {
+        assertEquals(List.of("10.1.1.1"), reconnectAndGetAttemptedHosts(List.of("10.1.1.1"), List.of("10.1.1.1"), null, "10.1.1.1"));
+    }
+
+    @Test
+    public void testReconnectSkipsHostInAvoidListWhenAnotherHostIsReachable() {
+        assertEquals(List.of("10.1.1.2"),
+                reconnectAndGetAttemptedHosts(List.of("10.1.1.1", "10.1.1.2"), List.of("10.1.1.1"), null, "10.1.1.2"));
+    }
+
+    @Test
+    public void testReconnectTriesHostInAvoidListOnlyAfterFullPass() {
+        assertEquals(List.of("10.1.1.2", "10.1.1.3", "10.1.1.1"),
+                reconnectAndGetAttemptedHosts(List.of("10.1.1.1", "10.1.1.2", "10.1.1.3"), List.of("10.1.1.1"), null, "10.1.1.1"));
+    }
+
+    @Test
+    public void testReconnectWithPreferredHostTriesAllOtherHostsBeforeHostInAvoidList() {
+        assertEquals(List.of("10.1.1.2", "10.1.1.2", "10.1.1.3", "10.1.1.1"),
+                reconnectAndGetAttemptedHosts(List.of("10.1.1.1", "10.1.1.2", "10.1.1.3"), List.of("10.1.1.1"), "10.1.1.2", "10.1.1.1"));
     }
 }

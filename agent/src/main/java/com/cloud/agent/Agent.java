@@ -646,6 +646,8 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
             host = shell.getNextHost();
         }
         List<String> avoidMSHostList = getAvoidMsHostsForReconnect();
+        // The preferred host does not count towards the full pass over the configured hosts
+        int hostsLeftToHonourAvoidList = shell.getHosts().length + (org.apache.commons.lang3.StringUtils.isBlank(preferredMSHost) ? 0 : 1);
         do {
             if (CollectionUtils.isEmpty(avoidMSHostList) || !avoidMSHostList.contains(host)) {
                 connection = new NioClient(getAgentName(), host, shell.getPort(), shell.getWorkers(), shell.getSslHandshakeTimeout(), this);
@@ -661,6 +663,12 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
             }
             shell.getBackoffAlgorithm().waitBeforeRetry();
             host = shell.getNextHost();
+            hostsLeftToHonourAvoidList--;
+            if (hostsLeftToHonourAvoidList <= 0 && CollectionUtils.isNotEmpty(avoidMSHostList) && !connection.isStartup()) {
+                // The avoid list is not updated while disconnected, so it may be outdated
+                logger.warn("Could not reconnect to any management server outside the avoid list {}, ignoring the avoid list from now on", avoidMSHostList);
+                avoidMSHostList = Collections.emptyList();
+            }
         } while (!connection.isStartup());
         shell.updateConnectedHost(((NioClient)connection).getHost());
         logger.info("Connected to the host: {}", shell.getConnectedHost());
