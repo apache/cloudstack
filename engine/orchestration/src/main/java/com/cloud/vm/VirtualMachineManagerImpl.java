@@ -322,8 +322,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
     private static final String VM_SYNC_ALERT_SUBJECT = "VM state sync alert";
 
-    /** Instances with a second copy left running, by the host of that copy, so the alert is raised once. */
-    private final Map<Long, Long> duplicateInstanceAlerts = new ConcurrentHashMap<>();
+    /** Instances with a second copy left running, by the hosts of those copies, so the alert is raised once per instance and host. */
+    private final Map<Long, Set<Long>> duplicateInstanceAlerts = new ConcurrentHashMap<>();
 
     @Inject
     private UserVmManager _userVmMgr;
@@ -5826,6 +5826,11 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
      * before the destination starts running, and a paused instance is not answered as running, so asking in this
      * order can not find both sides of a migration running.
      *
+     * When the reporting host does not answer the instance as running, for example because it is paused there,
+     * nothing is stopped. The report is followed only when the recorded host does not run the instance either: a
+     * paused second copy would otherwise take the instance away from the host it runs on, and the next report of
+     * that host would take it back.
+     *
      * When the recorded host does not answer, nothing is known about its copy. Following the report then could move
      * the instance to the second copy and have the first one stopped once its host answers again, so the report is
      * left for a later one, unless the recorded host is down or removed.
@@ -5839,6 +5844,11 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             return true;
         }
         if (!PowerState.PowerOn.equals(getVmPowerStateOn(vm, vm.getPowerHostId()))) {
+            if (PowerState.PowerOn.equals(getVmPowerStateOn(vm, vm.getHostId()))) {
+                logger.info("Instance {} is reported by host {}, which does not answer it as running, and it is running on host {} it is recorded on. Not moving it.",
+                        vm, vm.getPowerHostId(), vm.getHostId());
+                return false;
+            }
             duplicateInstanceAlerts.remove(vm.getId());
             return true;
         }
@@ -5850,6 +5860,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             }
             logger.info("Instance {} is reported running by host {}, and host {} it is recorded on did not answer. Not moving it until that host answers.",
                     vm, vm.getPowerHostId(), vm.getHostId());
+            _vmDao.resetVmPowerStateTracking(vm.getId());
             return false;
         }
         if (!PowerState.PowerOn.equals(stateOnRecordedHost)) {
@@ -5889,9 +5900,12 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             final StopCommand stop = buildUnconditionalStopCommand(vm);
             stop.setForceStop(true);
             final Answer answer = _agentMgr.send(powerHostId, stop);
-            if (answer != null && answer.getResult()) {
+            if (answer != null && answer.getResult() && StringUtils.isBlank(answer.getDetails())) {
                 logger.info("Stopped the copy of instance {} on host {}.", vm, powerHostId);
-                duplicateInstanceAlerts.remove(vm.getId());
+                final Set<Long> hosts = duplicateInstanceAlerts.get(vm.getId());
+                if (hosts != null) {
+                    hosts.remove(powerHostId);
+                }
                 return;
             }
             reason = answer == null ? "no answer from host" : answer.getDetails();
@@ -5900,7 +5914,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         }
         logger.warn("Instance {} is running on host {} and is also running on host {}, where it is left running because it could not be stopped: {}",
                 vm, vm.getHostId(), powerHostId, reason);
-        if (!powerHostId.equals(duplicateInstanceAlerts.put(vm.getId(), powerHostId))) {
+        if (duplicateInstanceAlerts.computeIfAbsent(vm.getId(), id -> ConcurrentHashMap.newKeySet()).add(powerHostId)) {
             _alertMgr.sendAlert(AlertManager.AlertType.ALERT_TYPE_SYNC, vm.getDataCenterId(), vm.getPodIdToDeployIn(),
                     VM_SYNC_ALERT_SUBJECT, String.format("Instance %s is running on host %s and is also reported running by host %s. "
                             + "The copy on host %s was not stopped and needs to be stopped there.",
