@@ -1072,6 +1072,14 @@
                                         <exclude>META-INF/maven/**</exclude>
                                     </excludes>
                                 </filter>
+                                <!-- It bundles BouncyCastle, which the packages have as separate signed jars -->
+                                <filter>
+                                    <artifact>io.netris:netris-java-sdk</artifact>
+                                    <excludes>
+                                        <exclude>org/bouncycastle/**</exclude>
+                                        <exclude>META-INF/versions/*/org/bouncycastle/**</exclude>
+                                    </excludes>
+                                </filter>
                             </filters>
                         </configuration>
                     </execution>
