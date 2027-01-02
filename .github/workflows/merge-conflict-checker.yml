@@ -17,8 +17,10 @@
 
 name: "PR Merge Conflict Check"
 on:
+  push:
+    branches: [main, '4.22', '4.20']
   schedule:
-    - cron: '*/10 * * * *'
+    - cron: '17 * * * *'
   workflow_dispatch:
 
 permissions: {}
@@ -28,9 +30,11 @@ concurrency:
 
 jobs:
   triage:
+    if: github.repository == 'apache/cloudstack'
     permissions:
       pull-requests: write # for eps1lon/actions-label-merge-conflict to label PRs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
+    timeout-minutes: 15
     steps:
       - name: Conflict Check
         uses: eps1lon/actions-label-merge-conflict@0273be72a0bbd58fcd71d0d6c02c209b50d1e5e1 # v3.1.0
