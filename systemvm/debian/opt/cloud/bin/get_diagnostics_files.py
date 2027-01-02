@@ -57,7 +57,7 @@ def zip_files(files):
             if os.path.isfile(f):
                 try:
                     zf.write(f, f[f.rfind('/') + 1:])
-                except OSError or RuntimeError as e:
+                except (OSError, RuntimeError) as e:
                     files_not_found_list.append(f)
                 else:
                     files_found_list.append(f)
