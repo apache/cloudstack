@@ -156,6 +156,8 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
     private static final long DEFAULT_STARTUP_WAIT = 180;
     long startupWait = DEFAULT_STARTUP_WAIT;
     boolean reconnectAllowed = true;
+    // Link to the management server this agent is moving away from
+    private volatile Link migratedLink;
 
     //For time sensitive task, e.g. PingTask
     ThreadPoolExecutor outRequestHandler;
@@ -345,27 +347,31 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
         scavengeOldAgentObjects();
     }
 
+    private void sendShutdown(final String reason, final String detail) {
+        final ShutdownCommand cmd = new ShutdownCommand(reason, detail);
+        try {
+            if (link != null) {
+                final Request req = new Request(id != null ? id : -1, -1, cmd, false);
+                link.send(req.toBytes());
+            }
+        } catch (final ClosedChannelException e) {
+            logger.warn("Unable to send: {}", cmd.toString());
+        } catch (final Exception e) {
+            logger.warn("Unable to send: {} due to exception: {}", cmd.toString(), e);
+        }
+        logger.debug("Sending shutdown to management server");
+        try {
+            Thread.sleep(1000);
+        } catch (final InterruptedException e) {
+            logger.debug("Who the heck interrupted me here?");
+        }
+    }
+
     public void stop(final String reason, final String detail) {
         logger.info("Stopping the agent: Reason = {}{}", reason, (detail != null ? ": Detail = " + detail : ""));
         reconnectAllowed = false;
         if (connection != null) {
-            final ShutdownCommand cmd = new ShutdownCommand(reason, detail);
-            try {
-                if (link != null) {
-                    final Request req = new Request(id != null ? id : -1, -1, cmd, false);
-                    link.send(req.toBytes());
-                }
-            } catch (final ClosedChannelException e) {
-                logger.warn("Unable to send: {}", cmd.toString());
-            } catch (final Exception e) {
-                logger.warn("Unable to send: {} due to exception: {}", cmd.toString(), e);
-            }
-            logger.debug("Sending shutdown to management server");
-            try {
-                Thread.sleep(1000);
-            } catch (final InterruptedException e) {
-                logger.debug("Who the heck interrupted me here?");
-            }
+            sendShutdown(reason, detail);
             connection.stop();
             connection = null;
             link = null;
@@ -1011,7 +1017,17 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
         shell.resetHostCounter();
         shell.setAvoidHosts(avoidMsList);
         shell.setConnectionTransfer(true);
+        sendShutdownBeforeMove();
         reconnect(link, preferredMSHost, true);
+    }
+
+    /**
+     * Tells the current management server that the disconnect is expected, so it doesn't investigate the host.
+     * It closes the link in response, and that must not trigger another reconnect.
+     */
+    private void sendShutdownBeforeMove() {
+        migratedLink = link;
+        sendShutdown(ShutdownCommand.Requested, "Moving to another management server");
     }
 
     public void processResponse(final Response response, final Link link) {
@@ -1331,6 +1347,10 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
                     logger.error("Error parsing task", e);
                 }
             } else if (task.getType() == Task.Type.DISCONNECT) {
+                if (task.getLink() == migratedLink) {
+                    logger.debug("Ignoring disconnect task - {}, the agent is moving to another management server", () -> getLinkLog(task.getLink()));
+                    return;
+                }
                 try {
                     // an issue has been found if reconnect immediately after disconnecting.
                     // wait 5 seconds before reconnecting
@@ -1422,11 +1442,12 @@ public class Agent implements HandlerFactory, IAgentControl, AgentStatusUpdater 
                 } catch (final IOException e) {
                     logger.debug("Host: {} is not reachable", preferredMSHost);
                 }
-                if (isHostUp && link != null && commandsInProgress.get() == 0) {
+                if (isHostUp && link != null && reconnectAllowed && commandsInProgress.get() == 0) {
                     if (logger.isDebugEnabled()) {
                         logger.debug("Preferred host {} is found to be reachable, trying to reconnect", preferredMSHost);
                     }
                     shell.resetHostCounter();
+                    sendShutdownBeforeMove();
                     reconnect(link, preferredMSHost, false);
                 }
             } catch (Throwable t) {
