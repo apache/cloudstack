@@ -472,7 +472,7 @@ public class DefaultVMSnapshotStrategy extends ManagerBase implements VMSnapshot
         UserVmVO vm = userVmDao.findById(vmSnapshot.getVmId());
         String cantHandleLog = String.format("Default VM snapshot cannot handle VM snapshot for [%s]", vm);
 
-        if (isRunningVMVolumeOnCLVMStorage(vm, cantHandleLog)) {
+        if (isRunningVMVolumeOnCLVMStorage(vm, cantHandleLog) || hasVolumeOnClvmNgStorage(vm, cantHandleLog)) {
             return StrategyPriority.CANT_HANDLE;
         }
 
@@ -501,6 +501,18 @@ public class DefaultVMSnapshotStrategy extends ManagerBase implements VMSnapshot
         return vmSnapshotDao.remove(vmSnapshot.getId());
     }
 
+    /** Internal snapshots grow the qcow2 file, which cannot happen on a fixed size CLVM_NG LV; those VMs are handled by the KVM file based strategy. */
+    protected boolean hasVolumeOnClvmNgStorage(UserVmVO vm, String cantHandleLog) {
+        for (VolumeVO volume : volumeDao.findByInstance(vm.getId())) {
+            StoragePool pool = primaryDataStoreDao.findById(volume.getPoolId());
+            if (pool != null && pool.getPoolType() == Storage.StoragePoolType.CLVM_NG) {
+                logger.debug("{} - the VM has a volume on CLVM_NG storage (pool: {}), which only supports external VM snapshots.", cantHandleLog, pool.getName());
+                return true;
+            }
+        }
+        return false;
+    }
+
     protected boolean isRunningVMVolumeOnCLVMStorage(UserVmVO vm, String cantHandleLog) {
         Long vmId = vm.getId();
         if (State.Running.equals(vm.getState())) {
@@ -522,7 +534,7 @@ public class DefaultVMSnapshotStrategy extends ManagerBase implements VMSnapshot
         UserVmVO vm = userVmDao.findById(vmId);
         String cantHandleLog = String.format("Default VM snapshot cannot handle VM snapshot for [%s]", vm);
 
-        if (isRunningVMVolumeOnCLVMStorage(vm, cantHandleLog)) {
+        if (isRunningVMVolumeOnCLVMStorage(vm, cantHandleLog) || hasVolumeOnClvmNgStorage(vm, cantHandleLog)) {
             return StrategyPriority.CANT_HANDLE;
         }
 

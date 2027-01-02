@@ -152,6 +152,9 @@ public interface VolumeService {
      */
     Long findVolumeLockHost(VolumeInfo volume);
 
+    /** Host that currently holds the CLVM lock of the volume, or null; unlike findVolumeLockHost it never guesses. */
+    Long queryVolumeLockHost(VolumeInfo volume);
+
     /**
      * Performs lightweight CLVM lock migration for a volume to a target host.
      * This transfers the LVM exclusive lock without copying data (CLVM volumes are on shared cluster storage).

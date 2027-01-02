@@ -100,6 +100,7 @@ import org.libvirt.SchedUlongParameter;
 import org.libvirt.StorageVol;
 import org.libvirt.VcpuInfo;
 import org.libvirt.jna.virDomainMemoryStats;
+import org.mockito.verification.VerificationMode;
 import org.mockito.ArgumentCaptor;
 import org.mockito.BDDMockito;
 import org.mockito.InOrder;
@@ -7187,6 +7188,50 @@ public class LibvirtComputingResourceTest {
         }
     }
 
+    /** Runs the leftover cleanup for a child merged into "parent", and verifies whether it deletes that child. */
+    private void assertLeftoverMergedDeltaDeletion(String backingStore, boolean childPresent, VerificationMode expectedDeletions) {
+        DiskDef diskDef = Mockito.mock(DiskDef.class);
+        DataTO childTO = Mockito.mock(DataTO.class);
+        DataTO parentTO = Mockito.mock(DataTO.class);
+        KVMStoragePool pool = Mockito.mock(KVMStoragePool.class);
+        VolumeObjectTO volume = Mockito.mock(VolumeObjectTO.class);
+        Mockito.lenient().doReturn("/dev/vg/top").when(diskDef).getDiskPath();
+        Mockito.lenient().doReturn(List.of(backingStore)).when(diskDef).getBackingStoreList();
+        Mockito.lenient().doReturn("child").when(childTO).getPath();
+        Mockito.lenient().doReturn("parent").when(parentTO).getPath();
+        Mockito.lenient().doReturn("/dev/vg/child").when(pool).getLocalPathFor("child");
+        Mockito.lenient().doReturn(childPresent).when(libvirtComputingResourceSpy).isDeltaPresent(pool, "child");
+        Mockito.lenient().doNothing().when(libvirtComputingResourceSpy).deleteMergedDelta(volume, false, "/dev/vg/child");
+
+        libvirtComputingResourceSpy.deleteLeftoverMergedDelta(diskDef, pool, childTO, parentTO, volume);
+
+        Mockito.verify(libvirtComputingResourceSpy, expectedDeletions).deleteMergedDelta(volume, false, "/dev/vg/child");
+    }
+
+    @Test
+    public void deleteLeftoverMergedDeltaDeletesMergedChild() {
+        assertLeftoverMergedDeltaDeletion("/dev/vg/parent", true, Mockito.times(1));
+    }
+
+    @Test
+    public void deleteLeftoverMergedDeltaKeepsChildWhenParentIsNotInChain() {
+        assertLeftoverMergedDeltaDeletion("/dev/vg/other", true, Mockito.never());
+    }
+
+    @Test
+    public void deleteLeftoverMergedDeltaDoesNothingWhenChildIsGone() {
+        assertLeftoverMergedDeltaDeletion("/dev/vg/parent", false, Mockito.never());
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void ensureDeltaNotInImageChainThrowsWhenImageStillDependsOnDelta() throws Exception {
+        DataTO deltaTO = Mockito.mock(DataTO.class);
+        Mockito.doReturn("child").when(deltaTO).getPath();
+        Mockito.doReturn(true).when(libvirtComputingResourceSpy).isDeltaInImageChain("/dev/vg/top", "child");
+
+        libvirtComputingResourceSpy.ensureDeltaNotInImageChain("/dev/vg/top", deltaTO, Mockito.mock(VolumeObjectTO.class));
+    }
+
     @Test
     public void isVolumeAlreadyMergedTestChildIsDiskPath() {
         DiskDef diskDef = Mockito.mock(DiskDef.class);
@@ -7260,6 +7305,59 @@ public class LibvirtComputingResourceTest {
         Mockito.doReturn(jobInfo).when(domainMock).getBlockJobInfo("vda", 0);
 
         libvirtComputingResourceSpy.abortLeftoverCommitBlockJob(domainMock, "vda", "vm");
+    }
+
+    @Test
+    public void isDeltaPresentAsksTheVolumeGroupOnBlockPools() {
+        KVMStoragePool pool = Mockito.mock(KVMStoragePool.class);
+        KVMStoragePoolManager storagePoolManager = Mockito.mock(KVMStoragePoolManager.class);
+        Mockito.doReturn(storagePoolManager).when(libvirtComputingResourceSpy).getStoragePoolMgr();
+        Mockito.when(storagePoolManager.usesBlockVmSnapshotDeltas(pool)).thenReturn(true);
+        Mockito.when(storagePoolManager.vmSnapshotDeltaExists(pool, "inactive-delta")).thenReturn(true);
+
+        Assert.assertTrue(libvirtComputingResourceSpy.isDeltaPresent(pool, "inactive-delta"));
+    }
+
+    @Test
+    public void ensureDeltaParentIsExclusiveActivatesParentOnBlockPools() {
+        KVMStoragePoolManager storagePoolManager = Mockito.mock(KVMStoragePoolManager.class);
+        KVMStoragePool pool = Mockito.mock(KVMStoragePool.class);
+        Mockito.doReturn(storagePoolManager).when(libvirtComputingResourceSpy).getStoragePoolMgr();
+        Mockito.when(storagePoolManager.usesBlockVmSnapshotDeltas(pool)).thenReturn(true);
+        Mockito.doNothing().when(libvirtComputingResourceSpy).activateExclusively("/dev/vg/parent");
+
+        libvirtComputingResourceSpy.ensureDeltaParentIsExclusive(pool, "/dev/vg/parent");
+
+        Mockito.verify(libvirtComputingResourceSpy).activateExclusively("/dev/vg/parent");
+    }
+
+    @Test
+    public void ensureDeltaParentIsExclusiveFailsWithClearErrorWhenParentIsHeldElsewhere() {
+        KVMStoragePoolManager storagePoolManager = Mockito.mock(KVMStoragePoolManager.class);
+        KVMStoragePool pool = Mockito.mock(KVMStoragePool.class);
+        Mockito.doReturn(storagePoolManager).when(libvirtComputingResourceSpy).getStoragePoolMgr();
+        Mockito.when(storagePoolManager.usesBlockVmSnapshotDeltas(pool)).thenReturn(true);
+        Mockito.doThrow(new CloudRuntimeException("lock held")).when(libvirtComputingResourceSpy).activateExclusively("/dev/vg/parent");
+
+        try {
+            libvirtComputingResourceSpy.ensureDeltaParentIsExclusive(pool, "/dev/vg/parent");
+            Assert.fail("Expected the merge to be refused.");
+        } catch (CloudRuntimeException e) {
+            Assert.assertTrue(e.getMessage().contains("lvchange -an /dev/vg/parent"));
+            Assert.assertTrue(e.getMessage().contains("lock held"));
+        }
+    }
+
+    @Test
+    public void ensureDeltaParentIsExclusiveDoesNothingOnFilePools() {
+        KVMStoragePoolManager storagePoolManager = Mockito.mock(KVMStoragePoolManager.class);
+        KVMStoragePool pool = Mockito.mock(KVMStoragePool.class);
+        Mockito.doReturn(storagePoolManager).when(libvirtComputingResourceSpy).getStoragePoolMgr();
+        Mockito.when(storagePoolManager.usesBlockVmSnapshotDeltas(pool)).thenReturn(false);
+
+        libvirtComputingResourceSpy.ensureDeltaParentIsExclusive(pool, "/dev/vg/parent");
+
+        Mockito.verify(libvirtComputingResourceSpy, Mockito.never()).activateExclusively(Mockito.anyString());
     }
 
     @Test (expected = CloudRuntimeException.class)

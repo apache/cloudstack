@@ -25,16 +25,20 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.apache.cloudstack.storage.clvm.command.ClvmLockTransferCommand;
+import java.util.Collections;
+
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.MockedConstruction;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import com.cloud.agent.api.Answer;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
+import com.cloud.hypervisor.kvm.storage.clvm.ClvmBackingChain;
 import com.cloud.utils.script.Script;
 
 /**
@@ -77,10 +81,33 @@ public class LibvirtClvmLockTransferCommandWrapperTest {
             assertTrue(answer.getDetails().contains(TEST_VOLUME_UUID));
 
             // Verify script was constructed with correct parameters
-            assertEquals(1, scriptMock.constructed().size());
-            Script script = scriptMock.constructed().get(0);
+            assertEquals(2, scriptMock.constructed().size());
+            Script script = scriptMock.constructed().get(1);
             verify(script).add("-an");
             verify(script).add(TEST_LV_PATH);
+        }
+    }
+
+    @Test
+    public void testExecute_DeactivateAlsoDeactivatesSnapshotLayers() {
+        ClvmLockTransferCommand cmd = new ClvmLockTransferCommand(
+                ClvmLockTransferCommand.Operation.DEACTIVATE,
+                TEST_LV_PATH,
+                TEST_VOLUME_UUID
+        );
+
+        try (MockedStatic<ClvmBackingChain> chain = Mockito.mockStatic(ClvmBackingChain.class);
+             MockedConstruction<Script> scriptMock = Mockito.mockConstruction(Script.class,
+                (mock, context) -> when(mock.execute()).thenReturn(null))) {
+            chain.when(() -> ClvmBackingChain.getSnapshotLayerLvPaths(TEST_LV_PATH)).thenReturn(Collections.singletonList("/dev/vg/layer"));
+
+            Answer answer = wrapper.execute(cmd, libvirtComputingResource);
+
+            assertTrue(answer.getResult());
+            assertEquals(2, scriptMock.constructed().size());
+            verify(scriptMock.constructed().get(0)).add("-an");
+            verify(scriptMock.constructed().get(0)).add(TEST_LV_PATH);
+            verify(scriptMock.constructed().get(1)).add("-an", "/dev/vg/layer");
         }
     }
 
@@ -207,7 +234,7 @@ public class LibvirtClvmLockTransferCommandWrapperTest {
             assertNotNull(answer);
             // Should still execute, but may fail or succeed depending on lvchange behavior
             // At minimum, it should handle null gracefully
-            assertEquals(1, scriptMock.constructed().size());
+            assertEquals(2, scriptMock.constructed().size());
         }
     }
 
@@ -303,7 +330,7 @@ public class LibvirtClvmLockTransferCommandWrapperTest {
                       answer.getResult());
 
             // Verify that Script was constructed exactly once
-            assertEquals("Script should be constructed once", 1, scriptMock.constructed().size());
+            assertEquals("Script should be constructed for the chain read and the lvchange", 2, scriptMock.constructed().size());
         }
     }
 
@@ -324,7 +351,7 @@ public class LibvirtClvmLockTransferCommandWrapperTest {
                 })) {
 
             wrapper.execute(deactivateCmd, libvirtComputingResource);
-            verify(scriptMock.constructed().get(0)).add("-an");
+            verify(scriptMock.constructed().get(1)).add("-an");
         }
 
         // ACTIVATE_EXCLUSIVE -> -aey

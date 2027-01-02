@@ -3079,27 +3079,25 @@ public class VolumeServiceImpl implements VolumeService {
     }
 
     @Override
+    public Long queryVolumeLockHost(VolumeInfo volume) {
+        StoragePoolVO pool = storagePoolDao.findById(volume.getPoolId());
+        return clvmPoolManager.getClvmLockHostId(volume.getId(), volume.getUuid(), volume.getPath(), pool, true);
+    }
+
+    @Override
     public Long findVolumeLockHost(VolumeInfo volume) {
         if (volume == null) {
             logger.warn("Cannot find volume lock host: volume is null");
             return null;
         }
 
-        StoragePoolVO pool = storagePoolDao.findById(volume.getPoolId());
-
-        Long lockHostId = clvmPoolManager.getClvmLockHostId(
-                volume.getId(),
-                volume.getUuid(),
-                volume.getPath(),
-                pool,
-                true
-        );
-
+        Long lockHostId = queryVolumeLockHost(volume);
         if (lockHostId != null) {
             logger.debug("Found actual lock host {} for volume {}", lockHostId, volume.getUuid());
             return lockHostId;
         }
 
+        StoragePoolVO pool = storagePoolDao.findById(volume.getPoolId());
         Long instanceId = volume.getInstanceId();
         if (instanceId != null) {
             VMInstanceVO vmInstance = vmDao.findById(instanceId);

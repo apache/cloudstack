@@ -143,6 +143,9 @@ public class LibvirtDomainXMLParser {
                         }
                     } else if (type.equalsIgnoreCase("block")) {
                         parseDiskBlock(def, device, diskDev, diskLabel, bus, diskFile, i);
+                        if (device.equalsIgnoreCase("disk")) {
+                            parseBackingFiles(disk, def);
+                        }
                     }
                     if (StringUtils.isNotBlank(diskCacheMode)) {
                         def.setCacheMode(DiskDef.DiskCacheMode.valueOf(diskCacheMode.toUpperCase()));
@@ -423,6 +426,9 @@ public class LibvirtDomainXMLParser {
         while (backingStoreNodeList.getLength() > 0) {
             Element backingStore = (Element)backingStoreNodeList.item(0);
             String path = getAttrValue("source", "file", backingStore);
+            if (StringUtils.isEmpty(path)) {
+                path = getAttrValue("source", "dev", backingStore);
+            }
             if (StringUtils.isEmpty(path)) {
                 break;
             }

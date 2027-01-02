@@ -22,9 +22,11 @@ import static org.apache.cloudstack.storage.vmsnapshot.KvmFileBasedStorageVmSnap
 import static org.apache.cloudstack.storage.vmsnapshot.KvmFileBasedStorageVmSnapshotStrategy.KVM_FILE_BASED_STORAGE_SNAPSHOT_NVRAM;
 import static org.apache.cloudstack.storage.vmsnapshot.KvmFileBasedStorageVmSnapshotStrategy.KVM_FILE_BASED_STORAGE_SNAPSHOT_STRATEGY;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.fail;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
-import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -48,6 +50,9 @@ import org.apache.cloudstack.backup.InternalBackupService;
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.StrategyPriority;
+import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
+import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
+import org.apache.cloudstack.engine.subsystem.api.storage.VolumeService;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreVO;
@@ -75,6 +80,7 @@ import com.cloud.host.HostVO;
 import com.cloud.host.dao.HostDao;
 import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.storage.DataStoreRole;
+import com.cloud.storage.Storage;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.VolumeDao;
@@ -103,6 +109,8 @@ public class KvmFileBasedStorageVmSnapshotStrategyTest {
     private HostDetailsDao hostDetailsDao;
     private HostDao hostDao;
     private PrimaryDataStoreDao storagePoolDao;
+    private VolumeService volumeService;
+    private VolumeDataFactory volumeDataFactory;
 
     @Before
     public void setup() {
@@ -123,6 +131,10 @@ public class KvmFileBasedStorageVmSnapshotStrategyTest {
         strategy.snapshotDataStoreDao = snapshotDataStoreDao;
         strategy.hostDao = hostDao;
         strategy.storagePool = storagePoolDao;
+        volumeService = mock(VolumeService.class);
+        volumeDataFactory = mock(VolumeDataFactory.class);
+        strategy.volumeService = volumeService;
+        strategy.volumeDataFactory = volumeDataFactory;
         strategy.resourceLimitManager = mock(ResourceLimitService.class);
         strategy.snapshotDataFactory = mock(SnapshotDataFactory.class);
         strategy.userVmDao = mock(UserVmDao.class);
@@ -153,6 +165,94 @@ public class KvmFileBasedStorageVmSnapshotStrategyTest {
         method.invoke(strategy, vmSnapshot, Collections.emptyMap(), answer, userVm, vmSnapshotVO, 0L, null);
 
         verify(vmSnapshotDetailsDao).addDetail(42L, KVM_FILE_BASED_STORAGE_SNAPSHOT_NVRAM, "nvram/42.fd", false);
+    }
+
+    @Test
+    public void testProcessCreateVmSnapshotAnswerPersistsMemoryPath() throws Exception {
+        VMSnapshot vmSnapshot = mock(VMSnapshot.class);
+        CreateDiskOnlyVmSnapshotAnswer answer = mock(CreateDiskOnlyVmSnapshotAnswer.class);
+        UserVm userVm = mock(UserVm.class);
+        VMSnapshotVO vmSnapshotVO = mock(VMSnapshotVO.class);
+
+        when(vmSnapshot.getId()).thenReturn(42L);
+        when(vmSnapshot.getUuid()).thenReturn("vm-snapshot");
+        when(answer.getMapVolumeToSnapshotSize()).thenReturn(Collections.emptyMap());
+        when(answer.getMemorySnapshotPath()).thenReturn("memory/42.img");
+
+        Method method = KvmFileBasedStorageVmSnapshotStrategy.class.getDeclaredMethod("processCreateVmSnapshotAnswer", VMSnapshot.class, java.util.Map.class,
+                CreateDiskOnlyVmSnapshotAnswer.class, UserVm.class, VMSnapshotVO.class, long.class, VMSnapshotVO.class);
+        method.setAccessible(true);
+        method.invoke(strategy, vmSnapshot, Collections.emptyMap(), answer, userVm, vmSnapshotVO, 0L, null);
+
+        verify(vmSnapshotDetailsDao).addDetail(42L, "kvmFileBasedStorageSnapshotMemory", "memory/42.img", false);
+    }
+
+    @Test
+    public void testRevertVMSnapshotWithMemoryFailsForStoppedVm() {
+        UserVmVO userVm = mock(UserVmVO.class);
+        VMSnapshotVO vmSnapshot = mock(VMSnapshotVO.class);
+
+        when(vmSnapshot.getVmId()).thenReturn(10L);
+        when(vmSnapshot.getType()).thenReturn(VMSnapshot.Type.DiskAndMemory);
+        when(userVm.getState()).thenReturn(VirtualMachine.State.Stopped);
+        when(strategy.userVmDao.findById(10L)).thenReturn(userVm);
+
+        try {
+            strategy.revertVMSnapshot(vmSnapshot);
+            fail("Expected the revert to be refused.");
+        } catch (CloudRuntimeException e) {
+            assertEquals("VM must be running to revert a VM snapshot with memory.", e.getMessage());
+        }
+    }
+
+    @Test
+    public void testDeleteSidecarsIfNeededPassesMemoryPathToAgentCommand() {
+        long hostId = 40L;
+
+        VMSnapshotVO vmSnapshot = mock(VMSnapshotVO.class);
+        VMSnapshotDetailsVO memoryDetail = new VMSnapshotDetailsVO(20L, "kvmFileBasedStorageSnapshotMemory", "memory/20.img", false);
+        PrimaryDataStoreTO primaryDataStore = mock(PrimaryDataStoreTO.class);
+
+        when(vmSnapshot.getId()).thenReturn(20L);
+        when(vmSnapshot.getUuid()).thenReturn("vm-snapshot");
+        when(vmSnapshotDetailsDao.findDetail(20L, "kvmFileBasedStorageSnapshotMemory")).thenReturn(memoryDetail);
+        when(agentMgr.easySend(eq(hostId), any())).thenReturn(new Answer(null, true, null));
+
+        strategy.deleteNvramSnapshotIfNeeded(vmSnapshot, hostId, primaryDataStore);
+
+        verify(agentMgr).easySend(eq(hostId), argThat(command -> command instanceof DeleteDiskOnlyVmSnapshotCommand
+                && "memory/20.img".equals(((DeleteDiskOnlyVmSnapshotCommand) command).getMemorySnapshotPath())
+                && ((DeleteDiskOnlyVmSnapshotCommand) command).getNvramSnapshotPath() == null));
+    }
+
+    @Test
+    public void testHasInternalMemorySnapshotIgnoresFileBasedMemorySnapshots() {
+        VMSnapshotVO fileBased = mock(VMSnapshotVO.class);
+        VMSnapshotVO internal = mock(VMSnapshotVO.class);
+        VMSnapshotVO beingCreated = mock(VMSnapshotVO.class);
+        when(fileBased.getId()).thenReturn(1L);
+        when(internal.getId()).thenReturn(2L);
+        when(beingCreated.getId()).thenReturn(3L);
+        when(fileBased.getState()).thenReturn(VMSnapshot.State.Ready);
+        when(internal.getState()).thenReturn(VMSnapshot.State.Ready);
+        when(beingCreated.getState()).thenReturn(VMSnapshot.State.Allocated);
+        when(vmSnapshotDetailsDao.findDetails(3L, "kvmFileBasedStorageSnapshot")).thenReturn(Collections.emptyList());
+        when(vmSnapshotDetailsDao.findDetails(1L, "kvmFileBasedStorageSnapshot")).thenReturn(List.of(new VMSnapshotDetailsVO(1L, "kvmFileBasedStorageSnapshot", "1", true)));
+        when(vmSnapshotDetailsDao.findDetails(2L, "kvmFileBasedStorageSnapshot")).thenReturn(Collections.emptyList());
+
+        when(vmSnapshotDao.findByVmAndByType(10L, VMSnapshot.Type.DiskAndMemory)).thenReturn(List.of(fileBased, beingCreated));
+        assertFalse(strategy.hasInternalMemorySnapshot(10L));
+
+        when(vmSnapshotDao.findByVmAndByType(10L, VMSnapshot.Type.DiskAndMemory)).thenReturn(List.of(fileBased, internal));
+        assertTrue(strategy.hasInternalMemorySnapshot(10L));
+    }
+
+    @Test
+    public void testIsExternalMemorySnapshotSupportedRequiresARunningVmAndTheZoneSetting() {
+        VirtualMachine stopped = mock(VirtualMachine.class);
+        when(stopped.getState()).thenReturn(VirtualMachine.State.Stopped);
+
+        assertFalse(strategy.isExternalMemorySnapshotSupported(stopped));
     }
 
     @Test
@@ -714,5 +814,78 @@ public class KvmFileBasedStorageVmSnapshotStrategyTest {
         when(storagePool.getDataCenterId()).thenReturn(dataCenterId);
         when(host.getId()).thenReturn(hostId);
         when(hostDao.listAllUpAndEnabledNonHAHosts(Host.Type.Routing, clusterId, podId, dataCenterId, null)).thenReturn(List.of(host));
+    }
+
+    @Test
+    public void pickHostForVmStoppedUsesLockHolderAndMovesOtherLocks() {
+        UserVm userVm = Mockito.mock(UserVm.class);
+        when(userVm.getState()).thenReturn(VirtualMachine.State.Stopped);
+        StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
+        when(pool.getPoolType()).thenReturn(Storage.StoragePoolType.CLVM_NG);
+        when(storagePoolDao.findById(5L)).thenReturn(pool);
+        VolumeVO volume1 = Mockito.mock(VolumeVO.class);
+        VolumeInfo info1 = Mockito.mock(VolumeInfo.class);
+        when(volume1.getId()).thenReturn(1L);
+        when(volume1.getPoolId()).thenReturn(5L);
+        when(volumeDataFactory.getVolume(1L)).thenReturn(info1);
+        when(volumeService.queryVolumeLockHost(info1)).thenReturn(7L);
+        VolumeVO volume2 = Mockito.mock(VolumeVO.class);
+        VolumeInfo info2 = Mockito.mock(VolumeInfo.class);
+        when(volume2.getId()).thenReturn(2L);
+        when(volume2.getPoolId()).thenReturn(5L);
+        when(volumeDataFactory.getVolume(2L)).thenReturn(info2);
+        when(volumeService.queryVolumeLockHost(info2)).thenReturn(8L);
+        when(strategy.volumeDao.findByInstance(3L)).thenReturn(List.of(volume1, volume2));
+        when(volumeService.transferVolumeLock(info2, 8L, 7L)).thenReturn(true);
+        when(hostDao.findById(7L)).thenReturn(mock(HostVO.class));
+
+        assertEquals(Long.valueOf(7L), strategy.pickHostForVm(userVm, 3L));
+
+        Mockito.verify(volumeService).transferVolumeLock(info2, 8L, 7L);
+        Mockito.verify(vmSnapshotHelper, Mockito.never()).pickRunningHost(3L);
+    }
+
+    @Test
+    public void pickHostForVmRunningDoesNotQueryLocks() {
+        UserVm userVm = Mockito.mock(UserVm.class);
+        when(userVm.getState()).thenReturn(VirtualMachine.State.Running);
+        when(vmSnapshotHelper.pickRunningHost(3L)).thenReturn(9L);
+
+        assertEquals(Long.valueOf(9L), strategy.pickHostForVm(userVm, 3L));
+
+        Mockito.verifyNoInteractions(volumeService);
+    }
+
+    @Test
+    public void pickHostForVmStoppedMovesLocksOffHostInMaintenance() {
+        UserVm userVm = Mockito.mock(UserVm.class);
+        when(userVm.getState()).thenReturn(VirtualMachine.State.Stopped);
+        StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
+        when(pool.getPoolType()).thenReturn(Storage.StoragePoolType.CLVM_NG);
+        when(storagePoolDao.findById(5L)).thenReturn(pool);
+        VolumeVO volume1 = Mockito.mock(VolumeVO.class);
+        VolumeInfo info1 = Mockito.mock(VolumeInfo.class);
+        when(volume1.getId()).thenReturn(1L);
+        when(volume1.getPoolId()).thenReturn(5L);
+        when(volumeDataFactory.getVolume(1L)).thenReturn(info1);
+        when(volumeService.queryVolumeLockHost(info1)).thenReturn(7L);
+        VolumeVO volume2 = Mockito.mock(VolumeVO.class);
+        VolumeInfo info2 = Mockito.mock(VolumeInfo.class);
+        when(volume2.getId()).thenReturn(2L);
+        when(volume2.getPoolId()).thenReturn(5L);
+        when(volumeDataFactory.getVolume(2L)).thenReturn(info2);
+        when(volumeService.queryVolumeLockHost(info2)).thenReturn(8L);
+        when(strategy.volumeDao.findByInstance(3L)).thenReturn(List.of(volume1, volume2));
+        HostVO holder = mock(HostVO.class);
+        when(holder.isInMaintenanceStates()).thenReturn(true);
+        when(hostDao.findById(7L)).thenReturn(holder);
+        when(vmSnapshotHelper.pickRunningHost(3L)).thenReturn(9L);
+        when(volumeService.transferVolumeLock(info1, 7L, 9L)).thenReturn(true);
+        when(volumeService.transferVolumeLock(info2, 8L, 9L)).thenReturn(true);
+
+        assertEquals(Long.valueOf(9L), strategy.pickHostForVm(userVm, 3L));
+
+        Mockito.verify(volumeService).transferVolumeLock(info1, 7L, 9L);
+        Mockito.verify(volumeService).transferVolumeLock(info2, 8L, 9L);
     }
 }

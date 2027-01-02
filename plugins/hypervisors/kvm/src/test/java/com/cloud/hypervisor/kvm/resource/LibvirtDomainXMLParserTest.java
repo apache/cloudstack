@@ -528,4 +528,18 @@ public class LibvirtDomainXMLParserTest extends TestCase {
         Assert.assertFalse(nic.isVlanTrunk());
         Assert.assertEquals(-1, nic.getVlanTag());
     }
+
+    @Test
+    public void parseDomainXMLReadsBackingChainOfBlockDisks() {
+        String xml = "<domain type='kvm'><devices><disk type='block' device='disk'>"
+                + "<driver name='qemu' type='qcow2'/><source dev='/dev/vg/top'/>"
+                + "<backingStore type='block'><format type='qcow2'/><source dev='/dev/vg/middle'/>"
+                + "<backingStore type='block'><format type='qcow2'/><source dev='/dev/vg/base'/><backingStore/></backingStore>"
+                + "</backingStore><target dev='vda' bus='virtio'/></disk></devices></domain>";
+
+        LibvirtDomainXMLParser parser = new LibvirtDomainXMLParser();
+        parser.parseDomainXML(xml);
+
+        Assert.assertEquals(List.of("middle", "base"), parser.getDisks().get(0).getBackingStoreList());
+    }
 }

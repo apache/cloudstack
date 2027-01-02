@@ -16,6 +16,8 @@
 // under the License.
 package com.cloud.hypervisor.kvm.storage;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -151,5 +153,57 @@ public interface StorageAdaptor {
 
     default void createTemplate(String templatePath, String templateUuid, int timeout, KVMStoragePool pool) {
         // no-op
+    }
+
+    default boolean usesBlockVmSnapshotDeltas(KVMStoragePool pool) {
+        return false;
+    }
+
+    default KVMPhysicalDisk createVmSnapshotDelta(String deltaName, String backingPath, KVMStoragePool pool) {
+        throw new UnsupportedOperationException("VM snapshot block deltas are not supported by " + getClass().getSimpleName());
+    }
+
+    default void activateVmSnapshotDelta(KVMStoragePool pool, String deltaPath) {
+        // file based deltas are always accessible
+    }
+
+    default void activateVmSnapshotDeltaImage(KVMStoragePool pool, String deltaPath) {
+        // file based deltas are always accessible
+    }
+
+    default void releaseVmSnapshotDelta(KVMStoragePool pool, String deltaPath) {
+        // file based deltas are always accessible
+    }
+
+    /** Releases the layers a revert leaves out of the disk chain, which would otherwise stay locked on this host. */
+    default void releaseVmSnapshotLayers(KVMStoragePool pool, String oldDeltaPath, String newDeltaPath) {
+    }
+
+    default boolean vmSnapshotDeltaExists(KVMStoragePool pool, String deltaName) {
+        throw new UnsupportedOperationException("VM snapshot block deltas are not supported by " + getClass().getSimpleName());
+    }
+
+    default void saveVmSnapshotSidecar(KVMStoragePool pool, String relativePath, Path source) throws IOException {
+        throw new UnsupportedOperationException("VM snapshot sidecars are not supported by " + getClass().getSimpleName());
+    }
+
+    default Path materializeVmSnapshotSidecar(KVMStoragePool pool, String relativePath) throws IOException {
+        throw new UnsupportedOperationException("VM snapshot sidecars are not supported by " + getClass().getSimpleName());
+    }
+
+    default void deleteVmSnapshotSidecar(KVMStoragePool pool, String relativePath) throws IOException {
+        throw new UnsupportedOperationException("VM snapshot sidecars are not supported by " + getClass().getSimpleName());
+    }
+
+    default String createVmSnapshotMemoryFile(KVMStoragePool pool, String relativePath, long size) throws IOException {
+        throw new UnsupportedOperationException("VM snapshot memory files are not supported by " + getClass().getSimpleName());
+    }
+
+    default String activateVmSnapshotMemoryFile(KVMStoragePool pool, String relativePath) throws IOException {
+        throw new UnsupportedOperationException("VM snapshot memory files are not supported by " + getClass().getSimpleName());
+    }
+
+    default void releaseVmSnapshotMemoryFile(KVMStoragePool pool, String relativePath) throws IOException {
+        throw new UnsupportedOperationException("VM snapshot memory files are not supported by " + getClass().getSimpleName());
     }
 }
