@@ -17,8 +17,10 @@
 package com.cloud.agent.manager.allocator.impl;
 
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.junit.Before;
@@ -30,6 +32,8 @@ import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import com.cloud.host.Host;
+import com.cloud.vm.VMInstanceVO;
+import com.cloud.vm.VirtualMachine;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
@@ -127,12 +131,12 @@ public class WeightedHostScorerTest {
     public void testBusyHostIsHeldBackByThreshold() {
         Host quiet = host("quiet");
         Host busy = host("busy");
-        Mockito.when(hostLoadTracker.getLoad(quiet.getId())).thenReturn(new HostLoad(0.10, 0.10, 10));
-        Mockito.when(hostLoadTracker.getLoad(busy.getId())).thenReturn(new HostLoad(0.99, 0.10, 10));
+        Map<Long, HostLoad> loads = Map.of(quiet.getId(), new HostLoad(0.10, 0.10, 10),
+                busy.getId(), new HostLoad(0.99, 0.10, 10));
 
         List<Host> healthy = new ArrayList<>();
         List<Host> tooBusy = new ArrayList<>();
-        scorer.partitionByUtilisation(null, new ArrayList<>(List.of(quiet, busy)), healthy, tooBusy);
+        scorer.partitionByUtilisation(null, new ArrayList<>(List.of(quiet, busy)), loads, Map.of(), healthy, tooBusy);
 
         assertEquals(1, healthy.size());
         assertSame(quiet, healthy.get(0));
@@ -143,14 +147,98 @@ public class WeightedHostScorerTest {
     public void testThresholdIsIgnoredWhenEveryHostIsBusy() {
         Host a = host("a");
         Host b = host("b");
-        Mockito.when(hostLoadTracker.getLoad(Mockito.anyLong())).thenReturn(new HostLoad(0.99, 0.99, 10));
+        HostLoad saturated = new HostLoad(0.99, 0.99, 10);
+        Map<Long, HostLoad> loads = Map.of(a.getId(), saturated, b.getId(), saturated);
 
         List<Host> healthy = new ArrayList<>();
         List<Host> tooBusy = new ArrayList<>();
-        scorer.partitionByUtilisation(null, new ArrayList<>(List.of(a, b)), healthy, tooBusy);
+        scorer.partitionByUtilisation(null, new ArrayList<>(List.of(a, b)), loads, Map.of(), healthy, tooBusy);
 
         assertEquals("both hosts are over threshold", 2, tooBusy.size());
         assertTrue(healthy.isEmpty());
+    }
+
+    @Test
+    public void testArrivingMemoryRaisesTheScore() {
+        HostLoad load = new HostLoad(0.2, 0.4, 10);
+        double measuredOnly = scorer.scoreHostIn(null, 0.1, 0.1, load, 0.4, 10, 0);
+        double withArrivals = scorer.scoreHostIn(null, 0.1, 0.1, load, 0.6, 10, 0);
+        assertTrue("memory still arriving must count against a host", withArrivals > measuredOnly);
+        assertEquals("with nothing arriving the score is unchanged",
+                score(0.1, 0.1, load, 10, 0), measuredOnly, 1e-9);
+    }
+
+    /**
+     * An unmeasured host has no memory-used term, but arriving memory still reaches the dominant resource.
+     */
+    @Test
+    public void testArrivingMemoryCountsAgainstAnUnmeasuredHost() {
+        double nothingArriving = scorer.scoreHostIn(null, 0.1, 0.1, HostLoad.UNKNOWN, 0, 10, 0);
+        double arriving = scorer.scoreHostIn(null, 0.1, 0.1, HostLoad.UNKNOWN, 0.5, 10, 0);
+        assertTrue(arriving > nothingArriving);
+    }
+
+    /**
+     * Both hosts measure the same; one has memory arriving that takes it past the threshold.
+     */
+    @Test
+    public void testArrivingMemoryCountsAgainstTheMemoryThreshold() {
+        Host quiet = host("quiet");
+        Host filling = host("filling");
+        HostLoad load = new HostLoad(0.10, 0.70, 10);
+        Map<Long, HostLoad> loads = Map.of(quiet.getId(), load, filling.getId(), load);
+        Map<Long, Double> inUse = Map.of(quiet.getId(), 0.70, filling.getId(), 0.95);
+
+        List<Host> healthy = new ArrayList<>();
+        List<Host> tooBusy = new ArrayList<>();
+        scorer.partitionByUtilisation(null, new ArrayList<>(List.of(quiet, filling)), loads, inUse, healthy, tooBusy);
+
+        assertEquals(List.of(quiet), healthy);
+        assertEquals(List.of(filling), tooBusy);
+    }
+
+    private VMInstanceVO vm(VirtualMachine.State state, long changedAt) {
+        VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+        Mockito.lenient().when(vm.getState()).thenReturn(state);
+        Mockito.lenient().when(vm.getUpdateTime()).thenReturn(new Date(changedAt));
+        return vm;
+    }
+
+    @Test
+    public void testVmStillMigratingInCountsInFull() {
+        long measuredAt = 10_000_000L;
+        HostLoad load = new HostLoad(0.1, 0.4, 10, measuredAt);
+        assertEquals(1.0, scorer.unseenFraction(vm(VirtualMachine.State.Migrating, measuredAt - 3_600_000L), load), 1e-9);
+        assertEquals(1.0, scorer.unseenFraction(vm(VirtualMachine.State.Starting, measuredAt - 3_600_000L), load), 1e-9);
+    }
+
+    /**
+     * The VM became Running after the newest reading, or within a sample interval before it.
+     */
+    @Test
+    public void testVmNotYetInAnyReadingCountsInFull() {
+        long measuredAt = 10_000_000L;
+        HostLoad load = new HostLoad(0.1, 0.4, 10, measuredAt);
+        assertEquals(1.0, scorer.unseenFraction(vm(VirtualMachine.State.Running, measuredAt + 1_000L), load), 1e-9);
+        assertEquals(1.0, scorer.unseenFraction(vm(VirtualMachine.State.Running, measuredAt - 30_000L), load), 1e-9);
+    }
+
+    @Test
+    public void testVmFadesOutAsTheAverageCatchesUp() {
+        long measuredAt = 10_000_000L;
+        HostLoad load = new HostLoad(0.1, 0.4, 10, measuredAt);
+        long sampleInterval = HostLoadTracker.HostLoadSampleInterval.value() * 1000L;
+        long halfLife = HostLoadTracker.HostLoadHalfLife.value() * 1000L;
+
+        assertEquals("one half life of readings shows half of it", 0.5,
+                scorer.unseenFraction(vm(VirtualMachine.State.Running, measuredAt - sampleInterval - halfLife), load), 1e-6);
+        assertEquals(0.125, scorer.unseenFraction(
+                vm(VirtualMachine.State.Running, measuredAt - sampleInterval - 3 * halfLife), load), 1e-6);
+    }
+
+    @Test
+    public void testVmOnAnUnmeasuredHostCountsInFull() {
+        assertEquals(1.0, scorer.unseenFraction(vm(VirtualMachine.State.Running, 0L), HostLoad.UNKNOWN), 1e-9);
     }
 
     @Test

@@ -144,6 +144,12 @@ public interface VMInstanceDao extends GenericDao<VMInstanceVO, Long>, StateDao<
      */
     Map<Long, Ternary<Long, Long, Long>> countVmsByHost(long dcId, Long podId, Long clusterId, Date changedStateAfter);
 
+    /**
+     * VMs on the given hosts that are Starting or Migrating in, or that became Running after
+     * {@code changedStateAfter}: the VMs whose memory a host's load average may not show yet.
+     */
+    List<VMInstanceVO> listArrivingOnHosts(List<Long> hostIds, Date changedStateAfter);
+
     Long countRunningAndStartingByAccount(long accountId);
 
     Long countByZoneAndState(long zoneId, State state);

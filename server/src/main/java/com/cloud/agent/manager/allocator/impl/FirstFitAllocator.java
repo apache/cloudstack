@@ -213,7 +213,9 @@ public class FirstFitAllocator extends BaseAllocator {
         } else if (firstfitleastconsumed.toString().equals(vmAllocationAlgorithm)) {
             hosts = reorderHostsByCapacity(plan, hosts);
         } else if (balancedweighted.toString().equals(vmAllocationAlgorithm)) {
-            hosts = weightedHostScorer.rank(plan.getDataCenterId(), plan.getPodId(), plan.getClusterId(), hosts);
+            long vmMemoryMb = offering != null && offering.getRamSize() != null ? offering.getRamSize() : 0;
+            hosts = weightedHostScorer.rank(plan.getDataCenterId(), plan.getPodId(), plan.getClusterId(), hosts,
+                    vmMemoryMb);
         }
 
         logger.debug("FirstFitAllocator has {} hosts to check for allocation {}.", hosts.size(), hosts);

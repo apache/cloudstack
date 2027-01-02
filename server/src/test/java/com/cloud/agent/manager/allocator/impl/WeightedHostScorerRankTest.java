@@ -41,7 +41,11 @@ import com.cloud.capacity.dao.CapacityDao;
 import com.cloud.dc.ClusterDetailsDao;
 import com.cloud.dc.ClusterDetailsVO;
 import com.cloud.host.Host;
+import com.cloud.service.ServiceOfferingVO;
+import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.utils.Ternary;
+import com.cloud.vm.VMInstanceVO;
+import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.dao.VMInstanceDao;
 
 import static org.junit.Assert.assertEquals;
@@ -74,6 +78,9 @@ public class WeightedHostScorerRankTest {
     @Mock
     private HostLoadTracker hostLoadTracker;
 
+    @Mock
+    private ServiceOfferingDao serviceOfferingDao;
+
     @InjectMocks
     private WeightedHostScorer scorer = new WeightedHostScorer();
 
@@ -81,6 +88,8 @@ public class WeightedHostScorerRankTest {
     private final List<CapacityVO> capacities = new ArrayList<>();
     private final Map<Long, Ternary<Long, Long, Long>> vmCounts = new HashMap<>();
     private final Map<Long, Host> hosts = new HashMap<>();
+    private final List<VMInstanceVO> arriving = new ArrayList<>();
+    private long nextVmId = 1000L;
 
     @Before
     public void setUp() {
@@ -93,6 +102,22 @@ public class WeightedHostScorerRankTest {
                 .thenReturn(capacities);
         Mockito.lenient().when(vmInstanceDao.countVmsByHost(Mockito.eq(ZONE), Mockito.any(), Mockito.eq(CLUSTER), Mockito.any()))
                 .thenReturn(vmCounts);
+        Mockito.lenient().when(vmInstanceDao.listArrivingOnHosts(Mockito.any(), Mockito.any())).thenReturn(arriving);
+    }
+
+    /** A VM on its way to a host, of the given size. */
+    private void arriving(long hostId, VirtualMachine.State state, int memoryMb) {
+        long vmId = nextVmId++;
+        long offeringId = vmId;
+        VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+        Mockito.lenient().when(vm.getId()).thenReturn(vmId);
+        Mockito.lenient().when(vm.getHostId()).thenReturn(hostId);
+        Mockito.lenient().when(vm.getState()).thenReturn(state);
+        Mockito.lenient().when(vm.getServiceOfferingId()).thenReturn(offeringId);
+        ServiceOfferingVO offering = Mockito.mock(ServiceOfferingVO.class);
+        Mockito.lenient().when(offering.getRamSize()).thenReturn(memoryMb);
+        Mockito.lenient().when(serviceOfferingDao.findByIdIncludingRemoved(vmId, offeringId)).thenReturn(offering);
+        arriving.add(vm);
     }
 
     private CapacityVO capacity(long hostId, short type, long used, long total) {
@@ -176,6 +201,53 @@ public class WeightedHostScorerRankTest {
         for (int attempt = 0; attempt < 50; attempt++) {
             assertEquals("the only healthy host must always lead", "healthy", rankedNames(input).get(0));
         }
+    }
+
+    /**
+     * Allocation charges a 128 GiB VM against four times the host's memory and the VM count terms ignore its size, so
+     * without the arriving memory the two hosts are nearly equal.
+     */
+    @Test
+    public void testAMigratingVmCountsAtItsRealSize() {
+        Host target = host(1L, "target", 0.30, 0.20, new HostLoad(0.20, 0.40, 10), 30);
+        Host other = host(2L, "other", 0.30, 0.20, new HostLoad(0.20, 0.40, 10), 30);
+        arriving(1L, VirtualMachine.State.Migrating, 128 * 1024);
+
+        Map<Long, Double> scores = scorer.score(ZONE, 1L, CLUSTER, Arrays.asList(target, other));
+
+        assertTrue("a host receiving 128 GiB must score clearly worse: " + scores,
+                scores.get(target.getId()) - scores.get(other.getId()) > 0.05);
+    }
+
+    /**
+     * The filling host is measured at 70%, with 240 GiB on its way: 91% of its real memory.
+     */
+    @Test
+    public void testArrivingMemoryTakesAHostOverTheMemoryThreshold() {
+        Host filling = host(1L, "filling", 0.10, 0.10, new HostLoad(0.10, 0.70, 10), 10);
+        Host roomy = host(2L, "roomy", 0.50, 0.50, new HostLoad(0.50, 0.50, 10), 50);
+        for (int i = 0; i < 3; i++) {
+            arriving(1L, VirtualMachine.State.Migrating, 80 * 1024);
+        }
+
+        for (int attempt = 0; attempt < 50; attempt++) {
+            assertEquals("roomy", rankedNames(Arrays.asList(filling, roomy)).get(0));
+        }
+    }
+
+    @Test
+    public void testAVmThatWouldTakeAHostOverTheMemoryThresholdIsHeldBack() {
+        Host nearlyFull = host(1L, "nearlyFull", 0.10, 0.10, new HostLoad(0.10, 0.85, 10), 10);
+        Host roomy = host(2L, "roomy", 0.50, 0.50, new HostLoad(0.50, 0.50, 10), 50);
+        List<Host> input = Arrays.asList(nearlyFull, roomy);
+
+        Set<String> leadersForSmallVm = new HashSet<>();
+        for (int attempt = 0; attempt < 50; attempt++) {
+            leadersForSmallVm.add(scorer.rank(ZONE, 1L, CLUSTER, input, 2048).get(0).getName());
+            assertEquals("a 128 GiB VM would take nearlyFull to 96%", "roomy",
+                    scorer.rank(ZONE, 1L, CLUSTER, input, 128 * 1024).get(0).getName());
+        }
+        assertTrue("a small VM still fits on nearlyFull", leadersForSmallVm.contains("nearlyFull"));
     }
 
     @Test

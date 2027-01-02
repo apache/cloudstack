@@ -27,11 +27,17 @@ public class HostLoad {
     private final double cpuUtilisation;
     private final double memoryUtilisation;
     private final long samples;
+    private final long measuredAt;
 
     public HostLoad(double cpuUtilisation, double memoryUtilisation, long samples) {
+        this(cpuUtilisation, memoryUtilisation, samples, 0);
+    }
+
+    public HostLoad(double cpuUtilisation, double memoryUtilisation, long samples, long measuredAt) {
         this.cpuUtilisation = cpuUtilisation;
         this.memoryUtilisation = memoryUtilisation;
         this.samples = samples;
+        this.measuredAt = measuredAt;
     }
 
     public double getCpuUtilisation() {
@@ -44,6 +50,13 @@ public class HostLoad {
 
     public long getSamples() {
         return samples;
+    }
+
+    /**
+     * When the newest reading was folded into the average, in epoch milliseconds. 0 if unknown.
+     */
+    public long getMeasuredAt() {
+        return measuredAt;
     }
 
     /**

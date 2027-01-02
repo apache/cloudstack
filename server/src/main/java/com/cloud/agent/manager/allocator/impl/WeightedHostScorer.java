@@ -40,8 +40,12 @@ import com.cloud.dc.ClusterDetailsDao;
 import com.cloud.dc.ClusterDetailsVO;
 import com.cloud.host.Host;
 import com.cloud.host.HostScoringWeights;
+import com.cloud.service.ServiceOfferingVO;
+import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.utils.Ternary;
 import com.cloud.utils.component.AdapterBase;
+import com.cloud.vm.VMInstanceVO;
+import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VmDetailConstants;
 import com.cloud.vm.dao.VMInstanceDao;
 
@@ -101,7 +105,8 @@ public class WeightedHostScorer extends AdapterBase implements Configurable, Hos
 
     public static final ConfigKey<Double> MemoryUtilisationThreshold = new ConfigKey<>(ConfigKey.CATEGORY_ADVANCED,
             Double.class, "host.weighted.memory.utilisation.threshold", "0.90",
-            "Hosts whose measured memory utilisation is above this fraction are held back from new VMs. "
+            "Hosts whose memory in use is above this fraction of their real memory are held back from new VMs. "
+                    + "Memory in use is the measured average plus VMs still arriving and the VM being placed. "
                     + "Ignored if it would leave nowhere to deploy. Set to 1 to disable.",
             true, ConfigKey.Scope.Cluster);
 
@@ -122,6 +127,12 @@ public class WeightedHostScorer extends AdapterBase implements Configurable, Hos
 
     private static final Ternary<Long, Long, Long> NO_VMS = new Ternary<>(0L, 0L, 0L);
 
+    /**
+     * How many half lives of the load average an arriving VM's memory is looked for. After five,
+     * less than 4% of it is still missing from the average.
+     */
+    private static final int ARRIVAL_HALF_LIVES = 5;
+
     @Inject
     private CapacityDao capacityDao;
 
@@ -134,6 +145,9 @@ public class WeightedHostScorer extends AdapterBase implements Configurable, Hos
     @Inject
     private HostLoadTracker hostLoadTracker;
 
+    @Inject
+    private ServiceOfferingDao serviceOfferingDao;
+
     protected Random random = new Random();
 
     /**
@@ -141,13 +155,24 @@ public class WeightedHostScorer extends AdapterBase implements Configurable, Hos
      * order at the end of the list rather than being dropped.
      */
     public List<Host> rank(long zoneId, Long podId, Long clusterId, List<? extends Host> hosts) {
+        return rank(zoneId, podId, clusterId, hosts, 0);
+    }
+
+    /**
+     * As {@link #rank(long, Long, Long, List)}, for a VM of the given memory size. A host that the
+     * VM would take over the memory utilisation threshold is held back like one already over it.
+     */
+    public List<Host> rank(long zoneId, Long podId, Long clusterId, List<? extends Host> hosts, long vmMemoryMb) {
         List<Host> candidates = distinctHosts(hosts);
         if (candidates.size() <= 1) {
             return candidates;
         }
 
         Map<Long, Ternary<Long, Long, Long>> vmCounts = countVmsByHost(zoneId, podId, clusterId);
-        Map<Long, Double> scores = score(zoneId, clusterId, candidates, vmCounts);
+        Map<Long, HostLoad> loads = loads(candidates);
+        List<CapacityVO> capacities = listCapacities(zoneId, clusterId);
+        Map<Long, Double> memoryInUse = memoryInUse(candidates, capacities, loads, System.currentTimeMillis());
+        Map<Long, Double> scores = score(clusterId, candidates, capacities, vmCounts, loads, memoryInUse);
 
         List<Host> unscored = new ArrayList<>();
         List<Host> measured = new ArrayList<>();
@@ -155,7 +180,7 @@ public class WeightedHostScorer extends AdapterBase implements Configurable, Hos
         for (Host host : candidates) {
             if (!scores.containsKey(host.getId())) {
                 unscored.add(host);
-            } else if (hostLoadTracker.getLoad(host.getId()).isUsable()) {
+            } else if (loads.get(host.getId()).isUsable()) {
                 measured.add(host);
             } else {
                 unmeasured.add(host);
@@ -168,7 +193,8 @@ public class WeightedHostScorer extends AdapterBase implements Configurable, Hos
 
         List<Host> healthy = new ArrayList<>();
         List<Host> tooBusy = new ArrayList<>();
-        partitionByUtilisation(clusterId, measured, healthy, tooBusy);
+        partitionByUtilisation(clusterId, measured, loads,
+                withPlacedVm(memoryInUse, realMemory(capacities), vmMemoryMb), healthy, tooBusy);
 
         // held back for having too many VMs still starting. Taken out of healthy, so a host that is
         // fine on resources but already working through a queue of starts stops attracting more.
@@ -207,6 +233,9 @@ public class WeightedHostScorer extends AdapterBase implements Configurable, Hos
         if (!backedUp.isEmpty()) {
             logger.debug("Holding back {} host(s) with too many VMs still starting: {}", backedUp.size(), backedUp);
         }
+        if (!unmeasured.isEmpty()) {
+            logger.debug("Holding back {} host(s) with no recent load sample: {}", unmeasured.size(), unmeasured);
+        }
         logger.debug("Weighted host ranking: {}", () -> result.stream()
                 .filter(h -> scores.containsKey(h.getId()))
                 .map(h -> String.format("%s=%.4f", h.getName(), scores.get(h.getId())))
@@ -240,14 +269,14 @@ public class WeightedHostScorer extends AdapterBase implements Configurable, Hos
     }
 
     protected Map<Long, Double> score(long zoneId, Long podId, Long clusterId, List<? extends Host> hosts) {
-        return score(zoneId, clusterId, hosts, countVmsByHost(zoneId, podId, clusterId));
+        Map<Long, HostLoad> loads = loads(hosts);
+        List<CapacityVO> capacities = listCapacities(zoneId, clusterId);
+        return score(clusterId, hosts, capacities, countVmsByHost(zoneId, podId, clusterId), loads,
+                memoryInUse(hosts, capacities, loads, System.currentTimeMillis()));
     }
 
-    protected Map<Long, Double> score(long zoneId, Long clusterId, List<? extends Host> hosts,
-            Map<Long, Ternary<Long, Long, Long>> vmCounts) {
-        List<CapacityVO> capacities = capacityDao.listHostCapacityByCapacityTypes(zoneId, clusterId,
-                List.of(Capacity.CAPACITY_TYPE_CPU, Capacity.CAPACITY_TYPE_MEMORY));
-
+    protected Map<Long, Double> score(Long clusterId, List<? extends Host> hosts, List<CapacityVO> capacities,
+            Map<Long, Ternary<Long, Long, Long>> vmCounts, Map<Long, HostLoad> loads, Map<Long, Double> memoryInUse) {
         Map<Long, Double[]> allocated = allocatedFractions(capacities);
 
         Weights weights = new Weights(clusterId);
@@ -258,10 +287,141 @@ public class WeightedHostScorer extends AdapterBase implements Configurable, Hos
                 continue;
             }
             Ternary<Long, Long, Long> counts = vmCounts.getOrDefault(host.getId(), NO_VMS);
-            scores.put(host.getId(), scoreHost(weights, alloc[0], alloc[1], hostLoadTracker.getLoad(host.getId()),
-                    counts.first(), counts.second()));
+            scores.put(host.getId(), scoreHost(weights, alloc[0], alloc[1], loads.get(host.getId()),
+                    memoryInUse.getOrDefault(host.getId(), 0.0), counts.first(), counts.second()));
         }
         return scores;
+    }
+
+    /**
+     * Each host's load read once, so every step of a ranking sees the same figures.
+     */
+    protected Map<Long, HostLoad> loads(List<? extends Host> hosts) {
+        Map<Long, HostLoad> loads = new HashMap<>();
+        for (Host host : hosts) {
+            loads.put(host.getId(), hostLoadTracker.getLoad(host.getId()));
+        }
+        return loads;
+    }
+
+    protected List<CapacityVO> listCapacities(long zoneId, Long clusterId) {
+        return capacityDao.listHostCapacityByCapacityTypes(zoneId, clusterId,
+                List.of(Capacity.CAPACITY_TYPE_CPU, Capacity.CAPACITY_TYPE_MEMORY));
+    }
+
+    /**
+     * Each host's memory in use as a fraction of its real memory: the measured average plus the
+     * memory of VMs arriving on it that the average does not show yet.
+     *
+     * The average is sampled once a minute and smoothed over minutes, so on its own it sees almost
+     * none of a burst of migrations or starts. Allocation sees them at once but is measured against
+     * the overprovisioned total, so a large VM barely moves it. Counting arriving VMs here at their
+     * real size makes each placement visible to the next one.
+     *
+     * A host without usable load figures gets the arriving memory alone.
+     */
+    protected Map<Long, Double> memoryInUse(List<? extends Host> hosts, List<CapacityVO> capacities,
+            Map<Long, HostLoad> loads, long now) {
+        Map<Long, Long> realMemory = realMemory(capacities);
+        Map<Long, Double> arrivingBytes = new HashMap<>();
+        List<Long> hostIds = hosts.stream().map(Host::getId).filter(realMemory::containsKey).collect(Collectors.toList());
+        Map<Long, Integer> offeringMemory = new HashMap<>();
+        for (VMInstanceVO vm : vmInstanceDao.listArrivingOnHosts(hostIds, new Date(now - arrivalWindowMillis()))) {
+            HostLoad load = loads.get(vm.getHostId());
+            Integer memoryMb = vmMemoryMb(vm, offeringMemory);
+            if (load == null || memoryMb == null) {
+                continue;
+            }
+            arrivingBytes.merge(vm.getHostId(), memoryMb * 1024.0 * 1024.0 * unseenFraction(vm, load), Double::sum);
+        }
+
+        Map<Long, Double> inUse = new HashMap<>();
+        for (Long hostId : hostIds) {
+            HostLoad load = loads.get(hostId);
+            double measured = load != null && load.isUsable() ? load.getMemoryUtilisation() : 0;
+            inUse.put(hostId, clamp(measured + arrivingBytes.getOrDefault(hostId, 0.0) / realMemory.get(hostId)));
+        }
+        return inUse;
+    }
+
+    /**
+     * Each host's memory in bytes as op_host_capacity holds it, before overprovisioning.
+     */
+    protected Map<Long, Long> realMemory(List<CapacityVO> capacities) {
+        Map<Long, Long> realMemory = new HashMap<>();
+        for (CapacityVO capacity : capacities) {
+            if (capacity.getCapacityType() == Capacity.CAPACITY_TYPE_MEMORY && capacity.getTotalCapacity() > 0) {
+                realMemory.put(capacity.getHostOrPoolId(), capacity.getTotalCapacity());
+            }
+        }
+        return realMemory;
+    }
+
+    /**
+     * Memory in use on each host once a VM of the given size is placed there.
+     */
+    protected Map<Long, Double> withPlacedVm(Map<Long, Double> memoryInUse, Map<Long, Long> realMemory,
+            long vmMemoryMb) {
+        Map<Long, Double> after = new HashMap<>();
+        memoryInUse.forEach((hostId, inUse) ->
+                after.put(hostId, clamp(inUse + vmMemoryMb * 1024.0 * 1024.0 / realMemory.get(hostId))));
+        return after;
+    }
+
+    /**
+     * How far back a VM that became Running can still be partly missing from a host's average: the
+     * average may be up to host.load.stale.after old, its newest reading up to a sample interval
+     * older still, and it then takes a few half lives to catch up.
+     */
+    private long arrivalWindowMillis() {
+        long seconds = Math.max(1, HostLoadTracker.HostLoadStaleAfter.value())
+                + Math.max(1, HostLoadTracker.HostLoadSampleInterval.value())
+                + (long) ARRIVAL_HALF_LIVES * Math.max(0, HostLoadTracker.HostLoadHalfLife.value());
+        return seconds * 1000L;
+    }
+
+    /**
+     * The memory of the VM's offering in MiB, or null if it has none. A custom offering keeps each VM's size in the
+     * VM's details, so only fixed sizes are cached in {@code offeringMemory}.
+     */
+    private Integer vmMemoryMb(VMInstanceVO vm, Map<Long, Integer> offeringMemory) {
+        Integer cached = offeringMemory.get(vm.getServiceOfferingId());
+        if (cached != null) {
+            return cached;
+        }
+        ServiceOfferingVO offering = serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId());
+        if (offering == null || offering.getRamSize() == null) {
+            return null;
+        }
+        if (!offering.isDynamic()) {
+            offeringMemory.put(vm.getServiceOfferingId(), offering.getRamSize());
+        }
+        return offering.getRamSize();
+    }
+
+    /**
+     * The share of an arriving VM's memory that the host's average does not show yet.
+     *
+     * A VM still Starting or Migrating in counts in full. Once Running, readings taken after the
+     * change carry its memory, and the average absorbs a step change by half every half life, so
+     * the missing share halves each half life from there. The newest reading can be up to a sample
+     * interval older than the time it was folded, so that much is not counted as catching up. A half life of 0 means
+     * no smoothing: the newest reading is taken as it is, so nothing is missing.
+     */
+    protected double unseenFraction(VMInstanceVO vm, HostLoad load) {
+        if (vm.getState() != VirtualMachine.State.Running || vm.getUpdateTime() == null || !load.isUsable()) {
+            return 1;
+        }
+        double caughtUpSeconds = (load.getMeasuredAt() - vm.getUpdateTime().getTime()) / 1000.0
+                - Math.max(1, HostLoadTracker.HostLoadSampleInterval.value());
+        if (caughtUpSeconds <= 0) {
+            return 1;
+        }
+        int halfLife = HostLoadTracker.HostLoadHalfLife.value();
+        if (halfLife <= 0) {
+            return 0;
+        }
+        return Math.pow(0.5, caughtUpSeconds / halfLife);
     }
 
     /**
@@ -324,13 +484,25 @@ public class WeightedHostScorer extends AdapterBase implements Configurable, Hos
      */
     protected double scoreHostIn(Long clusterId, double cpuAllocated, double memoryAllocated, HostLoad load,
             long vmCount, long recentStarts) {
-        return scoreHost(new Weights(clusterId), cpuAllocated, memoryAllocated, load, vmCount, recentStarts);
+        return scoreHostIn(clusterId, cpuAllocated, memoryAllocated, load,
+                load.isUsable() ? load.getMemoryUtilisation() : 0, vmCount, recentStarts);
     }
 
+    protected double scoreHostIn(Long clusterId, double cpuAllocated, double memoryAllocated, HostLoad load,
+            double memoryInUse, long vmCount, long recentStarts) {
+        return scoreHost(new Weights(clusterId), cpuAllocated, memoryAllocated, load, memoryInUse, vmCount,
+                recentStarts);
+    }
+
+    /**
+     * A host with no usable load figures is ranked on allocation and arriving memory alone, and is placed behind every
+     * measured host by the caller rather than being assumed idle.
+     *
+     * @param memoryInUse measured memory plus memory still arriving, as a fraction of real memory;
+     *        see {@link #memoryInUse}
+     */
     protected double scoreHost(Weights weights, double cpuAllocated, double memoryAllocated, HostLoad load,
-            long vmCount, long recentStarts) {
-        // a host with no usable load figures is ranked on allocation alone, and is placed behind
-        // every measured host by the caller rather than being assumed idle
+            double memoryInUse, long vmCount, long recentStarts) {
         double cpuUsedWeight = load.isUsable() ? weights.cpuUsed : 0;
         double memoryUsedWeight = load.isUsable() ? weights.memoryUsed : 0;
 
@@ -345,7 +517,7 @@ public class WeightedHostScorer extends AdapterBase implements Configurable, Hos
             mean = (weights.cpuAllocated * cpuAllocated
                     + cpuUsedWeight * load.getCpuUtilisation()
                     + weights.memoryAllocated * memoryAllocated
-                    + memoryUsedWeight * load.getMemoryUtilisation()
+                    + memoryUsedWeight * memoryInUse
                     + weights.vmCount * vmCountTerm
                     + weights.recentStart * recentStartTerm) / weightSum;
         }
@@ -353,7 +525,8 @@ public class WeightedHostScorer extends AdapterBase implements Configurable, Hos
         if (weights.dominant <= 0) {
             return mean;
         }
-        return (mean + weights.dominant * dominantResource(cpuAllocated, memoryAllocated, load)) / (1 + weights.dominant);
+        return (mean + weights.dominant * dominantResource(cpuAllocated, memoryAllocated, load, memoryInUse))
+                / (1 + weights.dominant);
     }
 
     /**
@@ -361,23 +534,25 @@ public class WeightedHostScorer extends AdapterBase implements Configurable, Hos
      * each resource and the larger is taken, because memory that has been reclaimed from idle
      * guests can be taken back as soon as those guests get busy.
      */
-    protected double dominantResource(double cpuAllocated, double memoryAllocated, HostLoad load) {
+    protected double dominantResource(double cpuAllocated, double memoryAllocated, HostLoad load,
+            double memoryInUse) {
         double cpu = load.isUsable() ? Math.max(cpuAllocated, load.getCpuUtilisation()) : cpuAllocated;
-        double memory = load.isUsable() ? Math.max(memoryAllocated, load.getMemoryUtilisation()) : memoryAllocated;
-        return Math.max(cpu, memory);
+        return Math.max(cpu, Math.max(memoryAllocated, memoryInUse));
     }
 
     /**
      * Splits measurably busy hosts out from the rest. Only hosts with load samples can be held
      * back; a host that cannot be measured is dealt with by the caller.
      */
-    protected void partitionByUtilisation(Long clusterId, List<Host> measured, List<Host> healthy, List<Host> tooBusy) {
+    protected void partitionByUtilisation(Long clusterId, List<Host> measured, Map<Long, HostLoad> loads,
+            Map<Long, Double> memoryInUse, List<Host> healthy, List<Host> tooBusy) {
         double cpuThreshold = valueIn(CpuUtilisationThreshold, clusterId);
         double memoryThreshold = valueIn(MemoryUtilisationThreshold, clusterId);
 
         for (Host host : measured) {
-            HostLoad load = hostLoadTracker.getLoad(host.getId());
-            if (load.getCpuUtilisation() > cpuThreshold || load.getMemoryUtilisation() > memoryThreshold) {
+            HostLoad load = loads.get(host.getId());
+            double memory = memoryInUse.getOrDefault(host.getId(), load.getMemoryUtilisation());
+            if (load.getCpuUtilisation() > cpuThreshold || memory > memoryThreshold) {
                 tooBusy.add(host);
             } else {
                 healthy.add(host);

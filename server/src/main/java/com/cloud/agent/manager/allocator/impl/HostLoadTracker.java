@@ -16,7 +16,9 @@
 // under the License.
 package com.cloud.agent.manager.allocator.impl;
 
+import java.util.EnumSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -28,10 +30,15 @@ import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.Configurable;
 import org.apache.cloudstack.managed.context.ManagedContextRunnable;
 
+import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.GetHostStatsAnswer;
+import com.cloud.agent.api.GetHostStatsCommand;
 import com.cloud.host.HostStats;
 import com.cloud.host.HostVO;
 import com.cloud.host.Status;
 import com.cloud.host.dao.HostDao;
+import com.cloud.resource.ResourceState;
 import com.cloud.server.StatsCollector;
 import com.cloud.deploy.DeploymentClusterPlanner;
 import com.cloud.deploy.DeploymentPlanner.AllocationAlgorithm;
@@ -90,7 +97,20 @@ public class HostLoadTracker extends ManagerBase implements Configurable {
     @Inject
     private StatsCollector statsCollector;
 
+    @Inject
+    private AgentManager agentManager;
+
+    /**
+     * Hosts in maintenance that StatsCollector skips. A host still preparing for maintenance is
+     * left out: it is no placement target, and its agent is busy migrating VMs, so a stats request
+     * would queue behind the migrations and hold up sampling of every other host.
+     */
+    private static final Set<ResourceState> IN_MAINTENANCE = EnumSet.of(ResourceState.Maintenance,
+            ResourceState.ErrorInMaintenance);
+
     private final Map<Long, Sample> samples = new ConcurrentHashMap<>();
+
+    private final Map<Long, HostStats> readingsFromBeforeMaintenance = new ConcurrentHashMap<>();
 
     private ScheduledExecutorService executor;
 
@@ -124,16 +144,56 @@ public class HostLoadTracker extends ManagerBase implements Configurable {
 
     protected void sampleAllHosts() {
         if (!isInUse()) {
-            samples.clear();
+            clear();
             return;
         }
         for (HostVO host : hostDao.listByType(com.cloud.host.Host.Type.Routing)) {
             if (host.getStatus() != Status.Up) {
                 samples.remove(host.getId());
+                readingsFromBeforeMaintenance.remove(host.getId());
                 continue;
             }
-            record(host.getId(), statsCollector.getHostStats(host.getId()));
+            record(host.getId(), readStats(host));
         }
+    }
+
+    /**
+     * StatsCollector does not poll hosts in maintenance, so those are asked directly. Otherwise a
+     * host's average goes stale while it is out, and when it comes back it is ranked behind every
+     * measured host until StatsCollector and this tracker have both run again.
+     *
+     * When the host comes back, StatsCollector still holds the reading it took before maintenance
+     * until it next polls. That reading is older than the ones taken directly, so it is skipped.
+     */
+    protected HostStats readStats(HostVO host) {
+        long hostId = host.getId();
+        HostStats collected = statsCollector.getHostStats(hostId);
+        if (IN_MAINTENANCE.contains(host.getResourceState())) {
+            if (collected != null) {
+                readingsFromBeforeMaintenance.put(hostId, collected);
+            }
+            return askInMaintenance(host);
+        }
+        HostStats old = readingsFromBeforeMaintenance.get(hostId);
+        if (old != null && old == collected) {
+            return null;
+        }
+        readingsFromBeforeMaintenance.remove(hostId);
+        return collected;
+    }
+
+    /**
+     * Asks the host's agent for its stats. The command bypasses host maintenance, as the agent connection refuses most
+     * commands while its host is in maintenance.
+     */
+    private HostStats askInMaintenance(HostVO host) {
+        GetHostStatsCommand command = new GetHostStatsCommand(host.getGuid(), host.getName(), host.getId());
+        command.setBypassHostMaintenance(true);
+        Answer answer = agentManager.easySend(host.getId(), command);
+        if (answer instanceof GetHostStatsAnswer && answer.getResult()) {
+            return ((GetHostStatsAnswer) answer).getHostStats();
+        }
+        return null;
     }
 
     /**
@@ -194,6 +254,7 @@ public class HostLoadTracker extends ManagerBase implements Configurable {
 
     protected void clear() {
         samples.clear();
+        readingsFromBeforeMaintenance.clear();
     }
 
     private static double clamp(double value) {
@@ -254,7 +315,7 @@ public class HostLoadTracker extends ManagerBase implements Configurable {
         }
 
         private HostLoad toHostLoad() {
-            return new HostLoad(cpu, memory, count);
+            return new HostLoad(cpu, memory, count, updatedAt);
         }
     }
 }
