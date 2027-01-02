@@ -73,7 +73,7 @@ function install_packages() {
     haproxy \
     haveged \
     radvd \
-    frr \
+    frr frr-pythontools \
     isc-dhcp-client \
     sharutils genisoimage \
     strongswan libcharon-extra-plugins libstrongswan-extra-plugins strongswan-charon strongswan-starter \
