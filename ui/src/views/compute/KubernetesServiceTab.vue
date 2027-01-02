@@ -26,7 +26,7 @@
         <DetailsTab :resource="resource" :loading="loading" />
       </a-tab-pane>
       <a-tab-pane v-if="resource.clustertype === 'CloudManaged'" :tab="$t('label.access')" key="access">
-        <a-card :title="$t('label.kubeconfig.cluster')" :loading="versionLoading">
+        <a-card :title="$t('label.kubeconfig.cluster')" :loading="versionLoading || clusterConfigFetching">
           <div v-if="clusterConfig !== ''">
             <a-textarea :value="clusterConfig" :rows="5" readonly />
             <div :span="24" class="action-button">
@@ -242,6 +242,8 @@ export default {
     return {
       clusterConfigLoading: false,
       clusterConfig: '',
+      clusterConfigRequest: 0,
+      clusterConfigFetching: false,
       versionLoading: false,
       kubernetesVersion: {},
       kubectlLinuxLink: 'https://storage.googleapis.com/kubernetes-release/release/v1.16.0/bin/linux/amd64/kubectl',
@@ -313,6 +315,10 @@ export default {
       handler (newData, oldData) {
         if (newData && newData !== oldData) {
           this.handleFetchData()
+          if (this.currentTab === 'access' && this.resource.clustertype === 'CloudManaged' && (newData.id !== oldData?.id ||
+            (newData.state !== oldData?.state && this.clusterConfig === '' && !this.clusterConfigFetching))) {
+            this.fetchKubernetesClusterConfig()
+          }
           if (this.resource.ipaddress) {
             this.vmColumns = this.vmColumns.filter(x => x.dataIndex !== 'ipaddress')
           } else {
@@ -323,6 +329,12 @@ export default {
     },
     '$route.fullPath': function () {
       this.setCurrentTab()
+    },
+    currentTab (tab) {
+      // The kubeconfig may be issued per request, so fetch it only when it is shown
+      if (tab === 'access' && this.resource.clustertype === 'CloudManaged') {
+        this.fetchKubernetesClusterConfig()
+      }
     }
   },
   mounted () {
@@ -365,7 +377,6 @@ export default {
       return !(obj !== null && obj !== undefined && Object.keys(obj).length > 0 && obj.constructor === Object)
     },
     handleFetchData () {
-      this.fetchKubernetesClusterConfig()
       this.fetchKubernetesVersion()
       this.fetchInstances()
       this.fetchPublicIpAddress()
@@ -384,12 +395,16 @@ export default {
       })
     },
     fetchKubernetesClusterConfig () {
-      this.clusterConfigLoading = true
+      this.clusterConfigFetching = true
       this.clusterConfig = ''
+      const request = ++this.clusterConfigRequest
       if (!this.isObjectEmpty(this.resource)) {
         var params = {}
         params.id = this.resource.id
         getAPI('getKubernetesClusterConfig', params).then(json => {
+          if (request !== this.clusterConfigRequest) {
+            return
+          }
           const config = json.getkubernetesclusterconfigresponse.clusterconfig
           if (!this.isObjectEmpty(config) &&
             this.isValidValueForKey(config, 'configdata') &&
@@ -401,12 +416,13 @@ export default {
               description: this.$t('message.error.retrieve.kubeconfig')
             })
           }
+        }).catch(error => {
+          if (request === this.clusterConfigRequest) {
+            this.$notifyError(error)
+          }
         }).finally(() => {
-          this.clusterConfigLoading = false
-          if (!this.isObjectEmpty(this.kubernetesVersion) && this.isValidValueForKey(this.kubernetesVersion, 'semanticversion')) {
-            this.kubectlLinuxLink = 'https://dl.k8s.io/release/v' + this.kubernetesVersion.semanticversion + '/bin/linux/amd64/kubectl'
-            this.kubectlMacLink = 'https://dl.k8s.io/release/v' + this.kubernetesVersion.semanticversion + '/bin/darwin/amd64/kubectl'
-            this.kubectlWindowsLink = 'https://dl.k8s.io/release/v' + this.kubernetesVersion.semanticversion + '/bin/windows/amd64/kubectl.exe'
+          if (request === this.clusterConfigRequest) {
+            this.clusterConfigFetching = false
           }
         })
       }
