@@ -985,7 +985,7 @@ public class DeploymentPlanningManagerImplTest {
      */
     @Test
     public void planDeploymentSkipsLastHostThatWasRemovedTest() throws Exception {
-        long removedHostId = hostId + 100;
+        long removedHostId = hostId + 1;
         HostVO host = Mockito.spy(new HostVO("host"));
         Map<String, String> hostDetails = new HashMap<>();
         hostDetails.put(Host.HOST_VOLUME_ENCRYPTION, "true");
